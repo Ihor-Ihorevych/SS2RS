@@ -1255,13 +1255,35 @@ picks one by distance, not by screen coverage (`docs/LOD.md`). New:
 - `QualitySettings::lod_bias` is read as 2 to its power times the distance: 0 is the original's own.
 
 The view's zoom factor (`tan(horizontal fov / 2)`) is inferred from the reciprocal of the factor the crumbs' draw distance
-takes (amendment 31); the original's cull distance and fade-out are not built.
+takes (amendment 31); the cull distance and fade-out are amendment 53.
 
 ### Amendment 52: error scopes and the GPU report (T04-001b)
 
 - `Renderer::checked(what, work)` and `Renderer::gpu_problems()` are new: `work` runs with out-of-memory and validation errors caught and logged
   (one clear line each) instead of reaching wgpu's panicking handler. The renderer's own start-up is inside such a scope.
 - `ss2_render::gpu::gpu_report()` returns the lines of `ss2-app --gpu-report`: the adapters, the features each offers, the renderer's device and what it falls short of.
+
+### Amendment 53: mesh cull distance and fade-out (T04-024c)
+
+The original draws no mesh of a model past its cull distance and fades it out over the last metres (`docs/LOD.md`).
+New:
+
+- `ss2_render_api::model_cull`: `MeshCull` (a model's mesh cull distance, fade length, own cull distance and box),
+  `PlacementCull` (the cull distance and fade length a placement carries of its own), `MeshCull::opacity` (1 whole, 0 gone,
+  between while it fades), `cull_factor`, `box_distance`, `stretch_of`.
+- `ss2_world::scene::ModelCull` is `ModelData::cull` and `SkinnedModelData::cull` (`None`: drawn at every distance), read
+  from the mesh's and the model's files; `Instance::cull` is the placement's own (`ss2_format_wld::StaticModel::cull_distance`
+  and `fade_length`). `ModelData::mesh_cull` and `SkinnedModelData::mesh_cull` give the renderer's value with the model's box.
+- `ss2_render::Renderer::set_mesh_cull`, `set_skinned_mesh_cull` (before the batches or draws that use the mesh are set) and
+  `set_placement_culls` (the placements with values of their own, by matrix, before `set_world`). A mesh given none is
+  drawn everywhere, as before.
+- The distance a placement is judged at, for its level of detail and its cull alike, is now the eye's distance to the **box**
+  of its model (the original does this; amendment 51 took the origin) when the mesh has a `MeshCull`; a mesh with a level
+  but no cull keeps the origin. The cull compares it, times the view's zoom and the square root of `2` to `lod_bias`, with
+  the smaller of the mesh's and the placement's distance times the largest scale, times `view_distance`.
+- A placement in its fade is drawn as a share of its pixels (a dither) equal to its opacity: a static instance carries the
+  faded share in the unused last float of its lighting coefficients, a skinned draw in the same float of its lighting
+  buffer; the renderer writes it only when it changes. The instance buffer of a world is now also a copy destination.
 
 ## Open questions
 

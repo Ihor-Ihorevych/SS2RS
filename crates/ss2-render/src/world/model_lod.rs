@@ -1,15 +1,19 @@
-//! Levels of detail by distance (RFC 0013 amendment 51, T04-024b): a mesh that is a level of a model
-//! ([`ss2_render_api::model_lod::MeshLod`]) is drawn only where the model's level for that distance is this mesh's.
+//! Levels of detail and cull distances by distance (RFC 0013 amendments 51, T04-024b, and 53, T04-024c): a mesh that is a
+//! level of a model ([`ss2_render_api::model_lod::MeshLod`]) is drawn only where the model's level for that distance is
+//! this mesh's, and a mesh that has a [`MeshCull`] is not drawn past the model's cull distance and fades out before it.
 //!
-//! The distance is the eye's to the placement's origin (its matrix's translation), scaled by
-//! [`ss2_render_api::model_lod::lod_distance`]: the view's zoom, the quality bias and the placement's largest scale.
-//! A static batch keeps one origin and one scale per instance (`BatchLod`), and the frame draws the runs of
-//! consecutive instances that choose its level; a skinned draw is shown or not by its transform's origin.
+//! The distance is the eye's to the placement's **box** (the model's own box, moved by the placement's matrix) when the
+//! mesh has a cull, else to its origin (the matrix's translation), scaled by [`ss2_render_api::model_lod::lod_distance`]
+//! for the level and by [`ss2_render_api::model_cull::cull_factor`] for the cull: the view's zoom, the quality bias and
+//! the placement's largest scale. A static batch keeps one place per instance ([`BatchLod`]) and, once a frame
+//! ([`LodState::update`]), the runs of consecutive instances that are drawn and each instance's opacity; a skinned draw
+//! is judged by its transform ([`LodState::opacity_of_skinned`]).
 
 use std::collections::HashMap;
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
+use ss2_render_api::model_cull::{MeshCull, PlacementCull, box_distance, cull_factor, stretch_of};
 use ss2_render_api::model_lod::{MeshLod, lod_distance};
 use ss2_render_api::{Camera, Projection};
 
@@ -17,14 +21,14 @@ use super::{GpuBatch, MeshHandle, SkinnedMeshHandle, WorldGpu};
 use crate::context::RenderError;
 
 /// The instance ranges of one batch that are drawn this frame ([`WorldGpu::drawn_runs`]).
-pub(super) enum Runs {
+pub(super) enum Runs<'a> {
     /// The whole batch.
     All(Option<Range<u32>>),
-    /// The runs that choose the batch's level.
-    Some(std::vec::IntoIter<Range<u32>>),
+    /// The runs that were chosen for the frame ([`LodState::update`]).
+    Some(std::iter::Cloned<std::slice::Iter<'a, Range<u32>>>),
 }
 
-impl Iterator for Runs {
+impl Iterator for Runs<'_> {
     type Item = Range<u32>;
 
     fn next(&mut self) -> Option<Range<u32>> {
@@ -36,11 +40,11 @@ impl Iterator for Runs {
 }
 
 impl WorldGpu {
-    /// The instance ranges of `b` to draw: all of them, or for a batch whose mesh is a level of detail the runs that
-    /// choose its level at the frame's eye.
-    pub(super) fn drawn_runs(&self, b: &GpuBatch) -> Runs {
+    /// The instance ranges of `b` to draw: all of them, or for a batch whose mesh has a level of detail or a cull
+    /// distance the runs that are drawn at the frame's eye.
+    pub(super) fn drawn_runs<'a>(&self, b: &'a GpuBatch) -> Runs<'a> {
         match &b.lod {
-            Some(lod) => Runs::Some(self.lod.runs(lod, &b.instances).into_iter()),
+            Some(lod) => Runs::Some(lod.runs.iter().cloned()),
             None => Runs::All(Some(b.instances.clone())),
         }
     }
@@ -53,7 +57,7 @@ impl WorldGpu {
         lod: MeshLod,
     ) -> Result<(), RenderError> {
         let index = self.mesh_index(mesh)?;
-        self.lod.tag_mesh(index, lod);
+        self.lod.tag_mesh(index).lod = Some(lod);
         Ok(())
     }
 
@@ -64,8 +68,41 @@ impl WorldGpu {
         lod: MeshLod,
     ) -> Result<(), RenderError> {
         let index = self.skinned_mesh_index(mesh)?;
-        self.lod.tag_skinned(index, lod);
+        self.lod.tag_skinned(index).lod = Some(lod);
         Ok(())
+    }
+
+    /// Give `mesh` its model's cull distance and fade-out (RFC 0013 amendment 53). Call it before the batches that use
+    /// the mesh are set.
+    pub(crate) fn set_mesh_cull(
+        &mut self,
+        mesh: MeshHandle,
+        cull: MeshCull,
+    ) -> Result<(), RenderError> {
+        let index = self.mesh_index(mesh)?;
+        self.lod.tag_mesh(index).cull = Some(cull);
+        Ok(())
+    }
+
+    /// [`WorldGpu::set_mesh_cull`] for a skinned mesh, which takes effect for the draws that use it at once.
+    pub(crate) fn set_skinned_mesh_cull(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        cull: MeshCull,
+    ) -> Result<(), RenderError> {
+        let index = self.skinned_mesh_index(mesh)?;
+        self.lod.tag_skinned(index).cull = Some(cull);
+        Ok(())
+    }
+
+    /// The placements that carry their own cull distance or fade length, by their matrix (RFC 0013 amendment 53): a
+    /// static instance placed by exactly one of them takes its values. Call it before the batches are set.
+    pub(crate) fn set_placement_culls(&mut self, placements: &[(Mat4, PlacementCull)]) {
+        self.lod.overrides = placements
+            .iter()
+            .filter(|(m, c)| c.is_set() && m.is_finite())
+            .map(|(m, c)| (super::matrix_key(m), *c))
+            .collect();
     }
 
     /// The quality's `lod_bias` ([`ss2_render_api::model_lod::distance_factor`]), from the next frame on.
@@ -78,19 +115,69 @@ impl WorldGpu {
     pub(crate) fn lod_bias(&self) -> f32 {
         self.lod.bias
     }
+
+    /// Judge every placement that has a level of detail or a cull distance at this frame's eye: the runs each static
+    /// batch draws, and the opacity of the placements that fade out, written into their instances (a faded placement
+    /// carries `1 - opacity` in the free float of its lighting, which the fragment shader dithers away). Call it after
+    /// [`LodState::begin_frame`].
+    pub(super) fn update_levels(&mut self, queue: &wgpu::Queue) {
+        if let Some(buffer) = &self.instances {
+            for b in &mut self.batches {
+                let Some(lod) = &mut b.lod else { continue };
+                let first = b.instances.start;
+                self.lod.update(lod, first, |instance, faded| {
+                    let at = (u64::from(instance) * super::INSTANCE_FLOATS as u64
+                        + super::FADE_SLOT as u64)
+                        * 4;
+                    queue.write_buffer(buffer, at, bytemuck::bytes_of(&faded));
+                });
+            }
+        }
+        for d in &mut self.skinned {
+            let opacity = self.lod.opacity_of_skinned(d.mesh, &d.transform);
+            d.opacity = opacity;
+            let faded = fade_byte(opacity);
+            if faded != d.faded {
+                d.faded = faded;
+                let at = (super::FADE_SLOT - 16) as u64 * 4;
+                queue.write_buffer(&d.sh, at, bytemuck::bytes_of(&byte_to_fade(faded)));
+            }
+        }
+    }
 }
 
-/// The levels of detail the world is drawn with.
+/// The share of an instance that is faded away, 0 (whole) to 255 (gone), for an opacity.
+fn fade_byte(opacity: f32) -> u8 {
+    ((1.0 - opacity.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+/// What the shader reads for a [`fade_byte`].
+pub(super) fn byte_to_fade(faded: u8) -> f32 {
+    f32::from(faded) / 255.0
+}
+
+/// What a mesh brings: its model's level of detail and cull distance.
+#[derive(Clone, Default)]
+pub(super) struct MeshTag {
+    lod: Option<MeshLod>,
+    cull: Option<MeshCull>,
+}
+
+/// The levels of detail and cull distances the world is drawn with.
 pub(super) struct LodState {
-    /// The quality bias ([`ss2_render_api::quality::QualitySettings::lod_bias`]): 2 to this multiplies every distance.
+    /// The quality bias ([`ss2_render_api::quality::QualitySettings::lod_bias`]): 2 to this multiplies every level
+    /// distance, 2 to half of it every cull distance.
     pub(super) bias: f32,
-    /// The static meshes that are a level of a model, by mesh index.
-    meshes: HashMap<u32, MeshLod>,
+    /// The static meshes that are a level of a model or have a cull distance, by mesh index.
+    meshes: HashMap<u32, MeshTag>,
     /// The skinned meshes that are, by mesh index.
-    skinned: HashMap<u32, MeshLod>,
-    /// The eye and the view's zoom of the frame being drawn.
+    skinned: HashMap<u32, MeshTag>,
+    /// The placements with a cull distance of their own, by matrix.
+    overrides: HashMap<[u32; 16], PlacementCull>,
+    /// The eye, the view's zoom and the view-distance option of the frame being drawn.
     eye: Vec3,
     zoom: f32,
+    view_distance: f32,
 }
 
 impl Default for LodState {
@@ -99,25 +186,33 @@ impl Default for LodState {
             bias: 0.0,
             meshes: HashMap::new(),
             skinned: HashMap::new(),
+            overrides: HashMap::new(),
             eye: Vec3::ZERO,
             zoom: 1.0,
+            view_distance: 1.0,
         }
     }
 }
 
-/// What a batch needs to choose its instances: its level and each instance's origin and scale.
-pub(super) struct BatchLod {
-    lod: MeshLod,
-    places: Vec<(Vec3, f32)>,
+/// One instance of a batch: where it stands and what it says about itself.
+struct Place {
+    matrix: Mat4,
+    inverse: Mat4,
+    stretch: f32,
+    own: PlacementCull,
 }
 
-/// The largest scale of a model-to-world matrix: its longest axis.
-fn stretch_of(m: &Mat4) -> f32 {
-    m.x_axis
-        .truncate()
-        .length()
-        .max(m.y_axis.truncate().length())
-        .max(m.z_axis.truncate().length())
+/// What a batch needs to choose its instances: its mesh's tag and each instance's place, then what was chosen for the
+/// frame.
+pub(super) struct BatchLod {
+    tag: MeshTag,
+    places: Vec<Place>,
+    /// The runs of the batch's instances (indices into the instance buffer) that are drawn this frame.
+    runs: Vec<Range<u32>>,
+    /// Each instance's opacity this frame.
+    opacity: Vec<f32>,
+    /// What each instance's instance buffer holds as its fade ([`fade_byte`]).
+    written: Vec<u8>,
 }
 
 /// The view's zoom for the level choice: `tan(horizontal fov / 2)`, 1 for an orthographic view (the reciprocal of
@@ -130,91 +225,160 @@ fn zoom_of(camera: &Camera, aspect: f32) -> f32 {
 }
 
 impl LodState {
-    /// Make mesh `index` a level of a model.
-    pub(super) fn tag_mesh(&mut self, index: u32, lod: MeshLod) {
-        self.meshes.insert(index, lod);
+    /// The tag of static mesh `index`, made when it has none.
+    pub(super) fn tag_mesh(&mut self, index: u32) -> &mut MeshTag {
+        self.meshes.entry(index).or_default()
     }
 
-    /// Make skinned mesh `index` a level of a model.
-    pub(super) fn tag_skinned(&mut self, index: u32, lod: MeshLod) {
-        self.skinned.insert(index, lod);
+    /// The tag of skinned mesh `index`, made when it has none.
+    pub(super) fn tag_skinned(&mut self, index: u32) -> &mut MeshTag {
+        self.skinned.entry(index).or_default()
     }
 
     /// Forget every tag (the world's meshes are gone).
     pub(super) fn clear(&mut self) {
         self.meshes.clear();
         self.skinned.clear();
+        self.overrides.clear();
     }
 
     /// Whether static mesh `index` is a level of detail after the first: what the lighting boxes leave out.
     pub(super) fn is_coarser(&self, index: u32) -> bool {
-        self.meshes.get(&index).is_some_and(|l| l.level > 0)
+        self.meshes
+            .get(&index)
+            .and_then(|t| t.lod.as_ref())
+            .is_some_and(|l| l.level > 0)
     }
 
-    /// Take the frame's eye and zoom.
-    pub(super) fn begin_frame(&mut self, camera: &Camera, aspect: f32) {
+    /// Take the frame's eye, zoom and view-distance option.
+    pub(super) fn begin_frame(&mut self, camera: &Camera, aspect: f32, view_distance: f32) {
         self.eye = camera.position;
         self.zoom = zoom_of(camera, aspect);
+        self.view_distance = view_distance;
     }
 
-    fn level_at(&self, lod: &MeshLod, origin: Vec3, stretch: f32) -> bool {
-        let distance = lod_distance(self.eye.distance(origin), self.zoom, self.bias, stretch);
-        lod.is_drawn_at(distance)
+    /// How opaque a placement of a mesh with `tag` is drawn: 0 where the level of detail is another or the model is
+    /// past its cull distance, 1 whole, between while it fades out.
+    fn opacity(
+        &self,
+        tag: &MeshTag,
+        matrix: &Mat4,
+        inverse: &Mat4,
+        stretch: f32,
+        own: PlacementCull,
+    ) -> f32 {
+        let distance = match &tag.cull {
+            Some(c) => box_distance(self.eye, matrix, inverse, &c.bounds),
+            None => self.eye.distance(matrix.w_axis.truncate()),
+        };
+        if let Some(lod) = &tag.lod
+            && !lod.is_drawn_at(lod_distance(distance, self.zoom, self.bias, stretch))
+        {
+            return 0.0;
+        }
+        match &tag.cull {
+            Some(c) => c.opacity(
+                distance * self.zoom * cull_factor(self.bias),
+                stretch,
+                own,
+                self.view_distance,
+            ),
+            None => 1.0,
+        }
     }
 
     /// What `mesh` (a static mesh index) needs of a batch drawing it at `instances`; `None` for a mesh that is no level
-    /// of a model, which draws all of its instances.
+    /// of a model and has no cull distance, which draws all of its instances.
     pub(super) fn batch_of(&self, mesh: u32, instances: &[Mat4]) -> Option<BatchLod> {
-        let lod = self.meshes.get(&mesh)?.clone();
-        let places = instances
+        let tag = self.meshes.get(&mesh)?.clone();
+        let places: Vec<Place> = instances
             .iter()
-            .map(|m| (m.w_axis.truncate(), stretch_of(m)))
+            .map(|m| Place {
+                matrix: *m,
+                inverse: m.inverse(),
+                stretch: stretch_of(m),
+                own: self
+                    .overrides
+                    .get(&super::matrix_key(m))
+                    .copied()
+                    .unwrap_or_default(),
+            })
             .collect();
-        Some(BatchLod { lod, places })
+        Some(BatchLod {
+            tag,
+            runs: Vec::new(),
+            opacity: vec![1.0; places.len()],
+            written: vec![0; places.len()],
+            places,
+        })
     }
 
-    /// The runs of consecutive instances of the batch (`range` of the instance buffer, one place each) whose
-    /// level is the batch's own.
-    pub(super) fn runs(&self, batch: &BatchLod, range: &Range<u32>) -> Vec<Range<u32>> {
-        let mut runs = Vec::new();
+    /// Judge the batch (its instances start at `first` in the instance buffer) at this frame's eye: its runs and
+    /// opacities; `write` is told each instance whose faded share changed, with the share (0 whole, 1 gone).
+    pub(super) fn update(&self, batch: &mut BatchLod, first: u32, mut write: impl FnMut(u32, f32)) {
+        batch.runs.clear();
         let mut start = None;
-        for (i, &(origin, stretch)) in (range.start..range.end).zip(&batch.places) {
-            let shown = self.level_at(&batch.lod, origin, stretch);
+        for (k, place) in batch.places.iter().enumerate() {
+            let at = first + k as u32;
+            let opacity = self.opacity(
+                &batch.tag,
+                &place.matrix,
+                &place.inverse,
+                place.stretch,
+                place.own,
+            );
+            batch.opacity[k] = opacity;
+            let shown = opacity > 0.0;
             match (shown, start) {
-                (true, None) => start = Some(i),
+                (true, None) => start = Some(at),
                 (false, Some(s)) => {
-                    runs.push(s..i);
+                    batch.runs.push(s..at);
                     start = None;
                 }
                 _ => {}
             }
+            if shown {
+                let faded = fade_byte(opacity);
+                if faded != batch.written[k] {
+                    batch.written[k] = faded;
+                    write(at, byte_to_fade(faded));
+                }
+            }
         }
         if let Some(s) = start {
-            runs.push(s..range.end.min(range.start + batch.places.len() as u32));
+            batch.runs.push(s..first + batch.places.len() as u32);
         }
-        runs
     }
 
-    /// Whether instance `instance` (an index of the instance buffer) of a batch that starts at `first` is drawn at
-    /// this level.
+    /// Whether instance `instance` (an index of the instance buffer) of a batch that starts at `first` is drawn this
+    /// frame.
     pub(super) fn shows(&self, batch: &BatchLod, first: u32, instance: u32) -> bool {
         batch
-            .places
+            .opacity
             .get((instance - first) as usize)
-            .is_none_or(|&(origin, stretch)| self.level_at(&batch.lod, origin, stretch))
+            .is_none_or(|&o| o > 0.0)
     }
 
-    /// Whether the skinned draw of skinned mesh `mesh` placed by `transform` is drawn at this distance.
-    pub(super) fn shows_skinned(&self, mesh: u32, transform: &Mat4) -> bool {
-        self.skinned.get(&mesh).is_none_or(|lod| {
-            self.level_at(lod, transform.w_axis.truncate(), stretch_of(transform))
-        })
+    /// How opaque the skinned draw of skinned mesh `mesh` placed by `transform` is drawn at this eye (1 for a mesh
+    /// with neither a level of detail nor a cull distance).
+    pub(super) fn opacity_of_skinned(&self, mesh: u32, transform: &Mat4) -> f32 {
+        match self.skinned.get(&mesh) {
+            Some(tag) => self.opacity(
+                tag,
+                transform,
+                &transform.inverse(),
+                stretch_of(transform),
+                PlacementCull::default(),
+            ),
+            None => 1.0,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ss2_render_api::Aabb;
     use ss2_render_api::model_lod::DistanceLods;
 
     fn state_at(eye: Vec3) -> LodState {
@@ -232,24 +396,42 @@ mod tests {
         Mat4::from_translation(Vec3::new(x, 0.0, 0.0))
     }
 
+    fn level(s: &mut LodState, mesh: u32, level: u8) {
+        s.tag_mesh(mesh).lod = Some(MeshLod::new(lods(), level).unwrap());
+    }
+
+    /// The runs a batch of mesh `mesh` at `places` draws, its instances starting at `first`.
+    fn runs(s: &LodState, mesh: u32, places: &[Mat4], first: u32) -> Vec<Range<u32>> {
+        let mut b = s.batch_of(mesh, places).unwrap();
+        s.update(&mut b, first, |_, _| {});
+        b.runs
+    }
+
+    fn model(cull: f32) -> MeshCull {
+        MeshCull {
+            cull,
+            fade_length: 10.0,
+            object_cull: 1000.0,
+            bounds: Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0)),
+        }
+    }
+
     #[test]
     fn a_batch_draws_the_runs_of_instances_at_its_level() {
         let mut s = state_at(Vec3::ZERO);
-        s.tag_mesh(0, MeshLod::new(lods(), 0).unwrap());
-        s.tag_mesh(1, MeshLod::new(lods(), 1).unwrap());
+        level(&mut s, 0, 0);
+        level(&mut s, 1, 1);
         // Distances 5, 15, 20, 5, 40, 12.
         let places: Vec<Mat4> = [5.0, 15.0, 20.0, 5.0, 40.0, 12.0].map(at).to_vec();
-        let near = s.batch_of(0, &places).unwrap();
-        let mid = s.batch_of(1, &places).unwrap();
         assert!(
             s.batch_of(7, &places).is_none(),
             "an untagged mesh draws everything"
         );
-        let range = 100..106;
-        assert_eq!(s.runs(&near, &range), vec![100..101, 103..104]);
-        assert_eq!(s.runs(&mid, &range), vec![101..103, 104..106]);
-        assert!(s.shows(&near, 100, 103) && !s.shows(&near, 100, 104));
-        assert!(s.shows(&mid, 100, 105) && s.shows(&mid, 100, 104));
+        assert_eq!(runs(&s, 0, &places, 100), vec![100..101, 103..104]);
+        assert_eq!(runs(&s, 1, &places, 100), vec![101..103, 104..106]);
+        let mut mid = s.batch_of(1, &places).unwrap();
+        s.update(&mut mid, 100, |_, _| {});
+        assert!(s.shows(&mid, 100, 105) && s.shows(&mid, 100, 104) && !s.shows(&mid, 100, 103));
     }
 
     #[test]
@@ -258,12 +440,11 @@ mod tests {
         let places: Vec<Mat4> = (0..500).map(|i| at(i as f32 * 0.37 - 20.0)).collect();
         let levels = DistanceLods::new(vec![10.0, 30.0, 70.0]).unwrap();
         for l in 0..3 {
-            s.tag_mesh(l, MeshLod::new(levels.clone(), l as u8).unwrap());
+            s.tag_mesh(l).lod = Some(MeshLod::new(levels.clone(), l as u8).unwrap());
         }
         let mut count = vec![0u32; 500];
         for l in 0..3 {
-            let b = s.batch_of(l, &places).unwrap();
-            for r in s.runs(&b, &(0..500)) {
+            for r in runs(&s, l, &places, 0) {
                 for i in r {
                     count[i as usize] += 1;
                 }
@@ -275,11 +456,8 @@ mod tests {
     #[test]
     fn the_bias_and_the_stretch_move_the_switch() {
         let mut s = state_at(Vec3::ZERO);
-        s.tag_mesh(0, MeshLod::new(lods(), 0).unwrap());
-        let near = |s: &LodState, m: Mat4| {
-            let b = s.batch_of(0, &[m]).unwrap();
-            !s.runs(&b, &(0..1)).is_empty()
-        };
+        level(&mut s, 0, 0);
+        let near = |s: &LodState, m: Mat4| !runs(s, 0, &[m], 0).is_empty();
         assert!(near(&s, at(9.0)));
         assert!(!near(&s, at(11.0)));
         // A model twice as big keeps its finest level twice as far; a bias of 1 halves the reach.
@@ -294,17 +472,104 @@ mod tests {
     #[test]
     fn a_zoomed_view_judges_models_nearer() {
         let mut s = state_at(Vec3::ZERO);
-        s.tag_skinned(3, MeshLod::new(lods(), 0).unwrap());
-        assert!(!s.shows_skinned(3, &at(12.0)));
+        s.tag_skinned(3).lod = Some(MeshLod::new(lods(), 0).unwrap());
+        let shown = |s: &LodState, mesh: u32, x: f32| s.opacity_of_skinned(mesh, &at(x)) > 0.0;
+        assert!(!shown(&s, 3, 12.0));
         s.zoom = 0.5;
-        assert!(s.shows_skinned(3, &at(12.0)));
-        assert!(
-            s.shows_skinned(9, &at(500.0)),
-            "an untagged mesh is always shown"
-        );
+        assert!(shown(&s, 3, 12.0));
+        assert!(shown(&s, 9, 500.0), "an untagged mesh is always shown");
         assert!(!s.is_coarser(3));
-        s.tag_mesh(4, MeshLod::new(lods(), 1).unwrap());
+        s.tag_mesh(4).lod = Some(MeshLod::new(lods(), 1).unwrap());
         assert!(s.is_coarser(4));
+    }
+
+    #[test]
+    fn a_mesh_with_a_cull_distance_is_gone_past_it_and_fades_before_it() {
+        let mut s = state_at(Vec3::ZERO);
+        s.tag_mesh(0).cull = Some(model(150.0));
+        // The box is 1 m each way, so the distance to it is the one to the origin less 1 m.
+        let places: Vec<Mat4> = [100.0, 146.0, 150.0, 152.0, 400.0].map(at).to_vec();
+        let mut b = s.batch_of(0, &places).unwrap();
+        let mut writes = Vec::new();
+        s.update(&mut b, 10, |i, f| writes.push((i, f)));
+        assert_eq!(b.runs, vec![10..13]);
+        assert_eq!(b.opacity[0], 1.0);
+        assert!((b.opacity[1] - 0.5).abs() < 1e-5, "{}", b.opacity[1]);
+        assert!(b.opacity[2] > 0.0 && b.opacity[2] < 0.15);
+        assert_eq!(&b.opacity[3..], &[0.0, 0.0]);
+        // Only the fading ones are written, once.
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].0, 11);
+        assert!((writes[0].1 - 0.5).abs() < 0.01);
+        writes.clear();
+        s.update(&mut b, 10, |i, f| writes.push((i, f)));
+        assert!(writes.is_empty(), "nothing changed, nothing is written");
+        // Coming back whole writes a clean slate.
+        s.eye = Vec3::new(100.0, 0.0, 0.0);
+        s.update(&mut b, 10, |i, f| writes.push((i, f)));
+        assert!(writes.iter().all(|&(_, f)| f < 0.5));
+        assert_eq!(b.runs, vec![10..14]);
+    }
+
+    #[test]
+    fn a_placement_with_its_own_cull_distance_takes_it() {
+        let mut s = state_at(Vec3::ZERO);
+        s.tag_mesh(0).cull = Some(model(150.0));
+        let tree = at(60.0);
+        s.overrides.insert(
+            crate::world::matrix_key(&tree),
+            PlacementCull {
+                cull: Some(40.0),
+                fade_length: Some(0.0),
+            },
+        );
+        assert!(runs(&s, 0, &[tree], 0).is_empty());
+        assert_eq!(runs(&s, 0, &[at(60.0 + 1e-3)], 0), vec![0..1]);
+    }
+
+    #[test]
+    fn the_bias_and_the_view_option_move_the_cull_distance() {
+        let mut s = state_at(Vec3::ZERO);
+        s.tag_mesh(0).cull = Some(model(100.0));
+        let drawn = |s: &LodState, x: f32| !runs(s, 0, &[at(x)], 0).is_empty();
+        assert!(drawn(&s, 98.0) && !drawn(&s, 102.0));
+        // A bias of 2 (the Low preset, `ren_fLODBias` 4) halves it; Ultra's -0.5 keeps it 19 % farther.
+        s.bias = 2.0;
+        assert!(drawn(&s, 49.0) && !drawn(&s, 52.0));
+        s.bias = -0.5;
+        assert!(drawn(&s, 117.0) && !drawn(&s, 121.0));
+        s.bias = 0.0;
+        s.view_distance = 2.0;
+        assert!(drawn(&s, 198.0) && !drawn(&s, 202.0));
+        // A zoomed view judges models nearer: farther away.
+        s.view_distance = 1.0;
+        s.zoom = 0.5;
+        assert!(drawn(&s, 198.0));
+    }
+
+    #[test]
+    fn a_skinned_draw_fades_with_its_distance() {
+        let mut s = state_at(Vec3::ZERO);
+        s.tag_skinned(3).cull = Some(model(150.0));
+        assert_eq!(s.opacity_of_skinned(3, &at(50.0)), 1.0);
+        let faded = s.opacity_of_skinned(3, &at(146.0));
+        assert!((faded - 0.5).abs() < 1e-5, "{faded}");
+        assert_eq!(s.opacity_of_skinned(3, &at(300.0)), 0.0);
+        assert_eq!(s.opacity_of_skinned(9, &at(300.0)), 1.0);
+    }
+
+    #[test]
+    fn the_level_and_the_cull_are_judged_from_the_same_box_distance() {
+        // A long wall: its origin is far, its box is near. The finest level is drawn while the eye is within its
+        // switch distance of the box.
+        let mut s = state_at(Vec3::ZERO);
+        level(&mut s, 0, 0);
+        s.tag_mesh(0).cull = Some(MeshCull {
+            bounds: Aabb::new(Vec3::new(-50.0, -1.0, -1.0), Vec3::new(50.0, 1.0, 1.0)),
+            ..model(500.0)
+        });
+        assert_eq!(runs(&s, 0, &[at(55.0)], 0), vec![0..1]);
+        assert!(runs(&s, 0, &[at(70.0)], 0).is_empty());
     }
 
     #[test]

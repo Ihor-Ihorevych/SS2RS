@@ -118,6 +118,8 @@ struct VertexOut {
     @location(6) third_uv: vec2<f32>,
     // Below 0 for a mirrored placement.
     @location(7) @interpolate(flat) turned: f32,
+    // How much of the placement is faded away at its cull distance: 0 whole, 1 gone (T04-024c).
+    @location(8) @interpolate(flat) faded: f32,
 };
 // Whether this side of a one-sided surface is hidden: the game draws the front (counter-clockwise) side alone, and a
 // mirrored placement (`turned`: the sign of its matrix' determinant) turns its triangles round (T04-141).
@@ -140,6 +142,8 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
     out.level = level_light(sh, unit(out.normal));
+    // The coefficients' unused float.
+    out.faded = v.sh_6.w;
     return out;
 }
 
@@ -188,6 +192,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.third_uv = v.second_uv.zw;
     out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     out.level = level_light(skinned_lighting.c, unit(out.normal));
+    out.faded = skinned_lighting.c[6].w;
     return out;
 }
 
@@ -303,6 +308,10 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     let coverage_test = A2C && material.params.x > 0.0;
     let coverage = clamp((texel.a - material.params.x) / max(edge, 1e-4) + 0.5, 0.0, 1.0);
     if !coverage_test && texel.a < select(material.params.x, dithered, material.params.x < 0.0) {
+        discard;
+    }
+    // A placement fading out at its cull distance is drawn as a share of its pixels equal to what is left of it.
+    if f.faded > 0.0 && 1.0 - f.faded < dithered {
         discard;
     }
     let n = normalize(f.normal);
