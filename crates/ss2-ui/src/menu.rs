@@ -84,6 +84,9 @@ pub enum MenuCommand {
     /// "Single Player" of the original's main menu: the host shows the profile list first and, when the player has chosen
     /// a profile, calls [`Menu::open_single`] (T10-094).
     OpenProfiles,
+    /// "Profile Settings" of the original's main menu (T10-095): the host shows the profile list, and the profile chosen there opens the page of the player's
+    /// own settings.
+    OpenProfileSettings,
     /// "Co-op" of the main menu (T08-044): the host shows the host and join screen.
     OpenCoop,
     /// "Extras" of the main menu (T10-091): the host shows the list of the game's movies.
@@ -133,6 +136,8 @@ pub(crate) enum Action {
     Open(ScreenId),
     /// The profile list before the single player screen (T10-094).
     Profiles,
+    /// The profile list before the page of the player's settings (T10-095).
+    ProfileSettings,
     /// The co-op screen (T08-044).
     Coop,
     /// The movies (T10-091).
@@ -329,6 +334,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Open(ScreenId::Options),
             },
             Item::Button {
+                label: "PROFILE SETTINGS",
+                action: ProfileSettings,
+            },
+            Item::Button {
                 label: "MODS",
                 action: Mods,
             },
@@ -427,15 +436,15 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
         ],
         ScreenId::GameOver => &[
             Item::Button {
-                label: "Continue Playing",
+                label: "CONTINUE PLAYING",
                 action: ContinuePlaying,
             },
             Item::Button {
-                label: "Restart Level",
+                label: "RESTART LEVEL",
                 action: RestartLevel,
             },
             Item::Button {
-                label: "Load Game",
+                label: "LOAD GAME",
                 action: LoadGame,
             },
         ],
@@ -564,6 +573,12 @@ impl Menu {
         let screen = self.single_screen();
         self.stack.push(screen);
         self.reset_focus();
+    }
+
+    /// Open the options screen as the "Options" entry does (T10-095: the profile settings open its pages directly): the host answers [`MenuCommand::OpenOptions`] by
+    /// building the panel, and Back from the panel returns to the screen below.
+    pub fn open_options_screen(&mut self) -> Vec<MenuCommand> {
+        self.perform(Action::Open(ScreenId::Options))
     }
 
     /// Show the main screen.
@@ -928,6 +943,7 @@ impl Menu {
                 Vec::new()
             }
             Action::Profiles => vec![MenuCommand::OpenProfiles],
+            Action::ProfileSettings => vec![MenuCommand::OpenProfileSettings],
             Action::Coop => vec![MenuCommand::OpenCoop],
             Action::Extras => vec![MenuCommand::OpenExtras],
             Action::Mods => vec![MenuCommand::OpenMods],
@@ -1202,7 +1218,7 @@ mod tests {
         assert!(matches!(
             items(ScreenId::GameOver)[0],
             Item::Button {
-                label: "Continue Playing",
+                label: "CONTINUE PLAYING",
                 ..
             }
         ));
@@ -1226,7 +1242,7 @@ mod tests {
         assert!(matches!(
             items(ScreenId::GameOver)[1],
             Item::Button {
-                label: "Restart Level",
+                label: "RESTART LEVEL",
                 ..
             }
         ));

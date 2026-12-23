@@ -271,6 +271,7 @@ fn lake(mass: f32) -> (GameplayWorld, QueryWorld, EntityId) {
             min: Vec3::new(-100.0, -3.0, -100.0),
             max: Vec3::new(100.0, 1.0, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     world.props.get_mut(&stone).unwrap().mass = mass;
@@ -602,10 +603,16 @@ fn a_prop_too_heavy_to_lift_is_dragged_along_the_floor_and_a_light_one_is_lifted
 
 #[test]
 fn a_heavy_prop_thrown_from_where_it_was_held_spins_a_light_one_does_not() {
-    for (mass, spins) in [(33.3_f32, false), (300.0, true)] {
+    // T09-124: and a light one does whose flags have it held by the grip.
+    for (mass, by_grip, spins) in [
+        (33.3_f32, false, false),
+        (300.0, false, true),
+        (33.3, true, true),
+    ] {
         let (mut world, ids) = world();
         let stone = ids[2];
         world.props.get_mut(&stone).unwrap().mass = mass;
+        world.props.get_mut(&stone).unwrap().by_grip = by_grip;
         // Take hold near one end of it.
         let eye = Vec3::new(20.4, 2.0, 0.0);
         assert!(world.take_prop_from(stone, eye, Vec3::NEG_Y));

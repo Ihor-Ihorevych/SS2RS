@@ -75,6 +75,25 @@ impl OptionsPanel {
         self
     }
 
+    /// Open the page captioned `title` as the first screen, with the focus on the row `row` (the page's first when `None`), the way the original's profile
+    /// settings link to its controls and its game options: Back from the page leaves the options screen instead of showing the page of links. `false`, and
+    /// nothing changes, when the panel has no hub or no such page.
+    pub fn open_direct(&mut self, title: &str, row: Option<&str>) -> bool {
+        let Some(page) = self
+            .hub
+            .as_ref()
+            .and_then(|h| h.pages.iter().position(|p| p.title == title))
+        else {
+            return false;
+        };
+        self.open_page(page);
+        if let Some(row) = row {
+            self.screen.focus_row(row);
+        }
+        self.direct = Some(page);
+        true
+    }
+
     /// The hub of pages, if the panel has one.
     pub fn hub(&self) -> Option<&OptionsHub> {
         self.hub.as_ref()
@@ -328,7 +347,8 @@ impl OptionsPanel {
                     return;
                 };
                 let from = self.page;
-                let parent = hub.parent_of(from);
+                // The page the screen was opened on has nothing behind it, though another page may link to it.
+                let parent = hub.parent_of(from).filter(|_| self.direct != Some(from));
                 let entry = hub.entries.iter().position(|&e| e == from);
                 self.screen.revert();
                 self.scroll = 0;

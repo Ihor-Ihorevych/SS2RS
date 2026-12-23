@@ -61,6 +61,7 @@ impl AppState {
             MenuCommand::OpenOptions | MenuCommand::OptionsApplied => {}
             // The profile list opens over the menu (T10-094); choosing a profile opens the single player screen.
             MenuCommand::OpenProfiles
+            | MenuCommand::OpenProfileSettings
             | MenuCommand::OpenCoop
             | MenuCommand::OpenExtras
             | MenuCommand::OpenMods => {}
