@@ -216,7 +216,7 @@ impl Answer {
             Answer::Chosen { dir, save_error } => {
                 if let Some(e) = save_error {
                     wizard.set_notice(format!(
-                        "Your choice could not be saved ({e}); you will be asked again next time"
+                        "SS2RSWizard.NotSaved=Your choice could not be saved ({e}); you will be asked again next time"
                     ));
                 }
                 Step::Chosen(dir)

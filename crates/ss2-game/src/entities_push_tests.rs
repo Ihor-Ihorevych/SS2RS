@@ -5,6 +5,7 @@ use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
 use crate::fluids::Fluid;
+use crate::free_body::Surface;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
 
@@ -218,16 +219,22 @@ fn a_crate_the_level_put_in_water_floats_up() {
             damping: 0.85,
         },
     );
+    // A material half as heavy as water (T09-798).
+    let wood = Surface {
+        density: 500.0,
+        ..Surface::DEFAULT
+    };
+    world.model_surfaces.insert(BOX.into(), wood);
     world.wake_props_in_water();
-    let splashes: Vec<usize> = (0..360)
+    let splashes: Vec<usize> = (0..720)
         .map(|_| {
             physics.set_dynamic(world.colliders());
             world.step_props(&physics, DT).len()
         })
         .collect();
-    // 100 kg in a cubic metre: a tenth of it under.
+    // It floats half under.
     let y = at(&world, ids[0]).y;
-    assert!((y - 2.4).abs() < 0.15, "floats at {y}");
+    assert!((y - 2.0).abs() < 0.1, "floats at {y}");
     // It was in the water from the start (it may splash coming back down after it bobbed out).
     let first: usize = splashes[..30].iter().sum();
     assert_eq!(first, 0, "{splashes:?}");

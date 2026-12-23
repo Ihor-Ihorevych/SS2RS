@@ -12,20 +12,22 @@
 
 use ss2_game::entities::{GameplayWorld, ObjectiveState};
 use ss2_platform_api::{Binding, GamepadButton, InputEvent, KeyCode};
-use ss2_ui::hud::{NetricsaLevel, ObjectiveLine, strip_key};
+use ss2_ui::hud::{NetricsaLevel, ObjectiveLine};
+use ss2_ui::l10n::StringTable;
 
 use super::{App, Phase};
 use crate::controls::{DISPLAY_NETRICSA, USE};
-use crate::level_end::difficulty_name;
+use crate::level_end::difficulty_string;
 
 /// The objectives the page lists: every one that was started, newest slot first (`listed_objectives`), with its
 /// added text; one without a text is left out. An accomplished or failed one is dimmed.
-pub(crate) fn objective_lines(world: &GameplayWorld) -> Vec<ObjectiveLine> {
+pub(crate) fn objective_lines(world: &GameplayWorld, strings: &StringTable) -> Vec<ObjectiveLine> {
     world
         .listed_objectives()
         .into_iter()
         .filter_map(|(id, objective)| {
-            let text = strip_key(world.objective_text(id)).trim();
+            let line = crate::strings::script_line(strings, world.objective_text(id));
+            let text = line.trim();
             (!text.is_empty()).then(|| ObjectiveLine {
                 text: text.to_owned(),
                 dimmed: objective.state != ObjectiveState::Activated,
@@ -40,13 +42,16 @@ pub(crate) fn level_info(
     name: &str,
     description: String,
     par_seconds: u32,
+    strings: &StringTable,
 ) -> NetricsaLevel {
     let level = session.level_statistics(par_seconds);
     NetricsaLevel {
         name: name.to_owned(),
         description,
         score: level.score,
-        difficulty: difficulty_name(level.difficulty).to_owned(),
+        difficulty: strings
+            .translate(difficulty_string(level.difficulty))
+            .into_owned(),
         kills: level.kills,
         lives: level.lives,
         secrets: level.secrets,
@@ -111,12 +116,13 @@ impl App {
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
-        let lines = objective_lines(playing.session.gameplay());
+        let lines = objective_lines(playing.session.gameplay(), self.hud.strings());
         let level = level_info(
             &playing.session,
             self.levels.name_of(&playing.level_id).as_str(),
             self.levels.description_of(&playing.level_id),
             self.levels.par_seconds(&playing.level_id),
+            self.hud.strings(),
         );
         self.hud.open_netricsa(lines, level);
         // What was held (a walking key) must not stay held while the world stands.

@@ -261,6 +261,17 @@ impl GameplayWorld {
         )
     }
 
+    /// How an upright box `height` tall standing at `feet` is in the level's fluids
+    /// ([`fluids::box_in`]).
+    #[must_use]
+    pub fn soak_at(&self, feet: Vec3, height: f32) -> Option<fluids::Soak> {
+        if self.fluids.is_empty() {
+            return None;
+        }
+        let boxes = self.fluids().map(|(_, fluid, at)| (fluid, at));
+        fluids::box_in(boxes, feet, height)
+    }
+
     /// Let the level's fluids lift and slow the projectiles that fall, over `dt` (T07-067,
     /// [`crate::projectile::ProjectileWorld::soak_falling`]).
     pub fn soak_projectiles(

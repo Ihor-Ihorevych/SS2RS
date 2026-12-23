@@ -111,6 +111,8 @@ pub struct PatrolState {
     pub patrol_abilities: Option<u32>,
     /// `en_maMoveAbilitiesTemp`: the abilities to restore, while a patrol has them masked.
     pub saved_abilities: Option<AbilityMask>,
+    /// The marker the brain's patrol runs through, from where it was given (T09-133).
+    pub run_through: Option<crate::goal_point::RunThrough>,
     /// The patrol's latent call ended: the script waiting on it is woken by the caller.
     latent_ended: bool,
     /// The puppet's own stream for its movers.
@@ -139,6 +141,7 @@ impl PatrolState {
             recheck_at: None,
             patrol_abilities: None,
             saved_abilities: None,
+            run_through: None,
             latent_ended: false,
             rng: MoverRng::new(key),
         }

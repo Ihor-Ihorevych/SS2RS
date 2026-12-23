@@ -276,7 +276,10 @@ pub use spawners::is_arena_level;
 #[path = "entities_patrol.rs"]
 mod patrol_glue;
 pub use anim_hulls::{animated_hull_serials, posed_hull_candidates};
-pub use appear::{macro_animated_serials, macro_hidden_serials};
+pub use appear::{
+    macro_animated_serials, macro_animated_serials_in, macro_hidden_serials,
+    macro_hidden_serials_in,
+};
 pub use barriers::{
     BarrierCollision, BarrierSet, Body as BarrierBody, FieldCategory, HullCategory,
     Mover as BarrierMover, PAIRS as BARRIER_PAIRS,
@@ -1869,6 +1872,21 @@ fn pack_amounts(record: &Record) -> [u32; items::AMMO_INDICES] {
         }
     }
     amounts
+}
+
+/// What a repair item's record says it mends (T09-321): the entity's own copy, else its property record's.
+fn repair_amount(record: &Record) -> Option<f32> {
+    [
+        ("CRepairItemEntity", "en_slRepairAmount"),
+        ("CRepairItemProperties", "ep_slRepairAmount"),
+    ]
+    .into_iter()
+    .find_map(
+        |(owner, name)| match record.find(&MemberKey::named(owner, name)) {
+            Some(RecordValue::Int(amount)) => Some(*amount as f32),
+            _ => None,
+        },
+    )
 }
 
 fn is_dormant_template(record: &Record, owner: &str) -> bool {
@@ -3467,6 +3485,9 @@ impl GameplayWorld {
         if let ItemEffect::AmmoPack { amounts } = &mut effect {
             *amounts = pack_amounts(record);
         }
+        if let ItemEffect::Repair { amount } = &mut effect {
+            *amount = repair_amount(record).unwrap_or(items::REPAIR_AMOUNT);
+        }
         let transform = self
             .model
             .world_transform(id)
@@ -3930,7 +3951,17 @@ impl GameplayWorld {
         // Decoded once for every pass below that reads the file's objects (T07-091).
         let parsed =
             ss2_sim::wld_records::ParsedWld::parse(wld_bytes).map_err(GameplayError::Record)?;
-        let wld = &parsed;
+        self.spawn_level_in(&parsed)
+    }
+
+    /// [`Self::spawn_level`] of a world already decoded (T02-045).
+    ///
+    /// # Errors
+    /// The world could not be read into records ([`GameplayError::Record`]).
+    pub fn spawn_level_in(
+        &mut self,
+        wld: &ss2_sim::wld_records::ParsedWld<'_>,
+    ) -> Result<SpawnReport, GameplayError> {
         let records = ss2_sim::wld_records::world_records_in(wld).map_err(GameplayError::Record)?;
         // T09-075: the formations, launchers and multi-spawner template lists the spawners point at.
         if let Ok(objects) = ss2_sim::wld_records::spawner_objects_in(wld) {
@@ -3947,7 +3978,7 @@ impl GameplayWorld {
         self.collect_music(&records, &report);
         // T09-046: the level's path markers and tactics (their movers are objects of the file).
         self.collect_patrol_data(Some(wld), &records, &report);
-        self.collect_boss_data(wld_bytes, &records, &report);
+        self.collect_boss_data(wld, &records, &report);
         // T09-080: the cameras' own animation sets, from the same bytes.
         self.collect_camera_anims(wld, &records, &report);
         // T09-108: and the clips of the static models stored in the world itself.
@@ -3956,6 +3987,8 @@ impl GameplayWorld {
                 .ok()
                 .map(|m| m.anim_sets)
         });
+        // T09-154: the hulls of the prop models stored in the world itself.
+        self.collect_in_world_mechanisms(&records, wld);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
         self.attach_barrier_geometry(Some(wld));
         // T09-142: the killers' volumes and the freezing zones.
@@ -3969,7 +4002,7 @@ impl GameplayWorld {
         // T09-255: the camera shakers.
         self.collect_shakers(&records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
-        self.load_macros(wld_bytes, &report);
+        self.load_macros(wld, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
         // the same bytes. `ss2_sim::wld_records::mover_anim_sets` is keyed by the mover's own
         // entity id (`Record::id`), the same id `records`/`report.entities` share order with —
@@ -5442,6 +5475,9 @@ impl GameplayWorld {
         }
         let mut granted = Vec::new();
         let mut refused = Vec::new();
+        // T09-321: a repair item mends what the player rides.
+        let ride = self.ride_of(player_entity_id(self.acting_slot));
+        let mut ride = ride.and_then(|(id, _)| self.puppets.get_mut(&id));
         for (&id, item) in &self.items {
             // T09-175: what a character holds is out of the player's reach.
             if self.picks.is_held(id)
@@ -5458,7 +5494,17 @@ impl GameplayWorld {
                         | ItemEffect::Weapon { .. }
                         | ItemEffect::AmmoPack { .. }
                 );
-            match items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut()) {
+            let picked = if let ItemEffect::Repair { amount } = item.effect {
+                ride.as_deref_mut().filter(|r| r.present()).and_then(|r| {
+                    let (health, picked) = items::repairs(amount, r.health, r.max_health)?;
+                    r.health = health;
+                    pickups.add_score(picked.score);
+                    Some(picked)
+                })
+            } else {
+                items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut())
+            };
+            match picked {
                 Some(picked) => {
                     granted.push(id);
                     out.push(picked);
@@ -6430,6 +6476,10 @@ impl GameplayWorld {
                             .ground_limits(puppet.motion.as_ref())
                             .fall,
                         key,
+                        period: puppet
+                            .brain
+                            .as_ref()
+                            .and_then(|b| b.def.think_period.as_ref()),
                     });
                     puppet.blackboard.set_navigation(out.mode);
                     if out.wants_plan {
@@ -7032,31 +7082,23 @@ impl GameplayWorld {
                 let steered = if free || leaping {
                     wanted
                 } else {
-                    let crowd = &crowd;
-                    let mut clear = |direction: Vec3, reach: f32| {
-                        let swept = crate::hull::slide(
-                            physics,
-                            &hull,
-                            limits.climb(ground_env.gravity),
-                            from,
-                            direction * reach,
-                            statics,
-                        );
-                        if swept.delta.length() + 0.05 < reach {
-                            return false;
-                        }
-                        let goes = from + direction * reach;
-                        let kept = crowd.constrain(key, &me, from, goes);
-                        (kept - goes).length() < 0.05
-                    };
-                    puppet.steer.adjust(
-                        puppet.steer_switches,
-                        from,
+                    let walk = crate::steer::Walk {
+                        at: from,
                         wanted,
                         dt,
-                        puppet.ground.last_block(),
-                        &mut clear,
-                    )
+                        acceleration: puppet
+                            .motion
+                            .as_ref()
+                            .and_then(|m| m.environment(puppet.medium()))
+                            .map_or(0.0, |env| env.acceleration),
+                        touch: puppet.ground.last_touch(),
+                        turns_aside: !puppet.circles(),
+                    };
+                    puppet
+                        .steer
+                        .adjust(puppet.steer_switches, &walk, &mut |probe| {
+                            crate::hull::feel(physics, from, probe)
+                        })
                 };
                 // T09-099: it gets up to its speed and skids to a stop (`crate::inertia`); a boss that nothing
                 // stops and an action's own move go as they are told.
@@ -7135,15 +7177,11 @@ impl GameplayWorld {
                     landed.y = landed.y.max(top);
                 }
                 crowd.moved(key, landed);
-                // Held: a wall, a body or a field cut the move to under half of what was wanted.
                 let want = Vec3::new(wanted.x, 0.0, wanted.z).length() * share.min(1.0);
                 let moved = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z);
-                let got = moved.length();
                 // Its own walk only: not what a crowd or a wall pushed it on top of that.
                 let own = moved.clamp_length_max(Vec3::new(steered.x, 0.0, steered.z).length());
                 puppet.vigour.set_walk(own / dt, now);
-                let held = want > 1e-4 && got < 0.5 * want;
-                puppet.steer.note_move(held);
                 puppet.steer.note_progress(landed, want, dt);
                 // T09-064: a circling puppet that a wall stopped turns round (`OnWallHit`;
                 // stand-in: the wall the ground step met, `Ground::last_block`).

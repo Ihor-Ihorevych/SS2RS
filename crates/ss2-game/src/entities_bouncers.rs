@@ -1,9 +1,10 @@
-//! The level's bouncers run against the player and the puppets (roadmap T09-166; the rules are
-//! [`crate::bouncers`]). A child of `entities`.
+//! The level's bouncers run against the player, the puppets, the items and the free props
+//! (roadmap T09-166, T09-253; the rules are [`crate::bouncers`]). A child of `entities`.
 //!
 //! A bouncer's volume is its own primitive hull, and one a mover carries moves (and turns its
 //! launch direction) with it. The player's new velocity is handed back to the play session,
-//! which sets it; a puppet that walks the level is thrown on an arc ([`super::flight`]).
+//! which sets it; a puppet that walks the level is thrown on an arc ([`super::flight`]); an item
+//! or a prop gets the velocity on its free body ([`crate::free_body`]).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
@@ -12,8 +13,37 @@ use super::hazard_glue::{number, primitive_hull};
 use super::{GameplayWorld, player_entity_id, transform_matrix};
 use crate::bouncers::Bouncer;
 use crate::player_hull::PlayerHull;
+use crate::prop_hulls::bounds_of;
 use crate::triggers::Toucher;
 use ss2_physics::controller::AirControl;
+
+/// An item or a free prop as a pad sees it.
+enum Loose {
+    /// An item's pickup hull.
+    Item(Toucher),
+    /// A prop's hulls, by their box.
+    Prop(EntityId, Vec3, Vec3),
+}
+
+/// An item's pickup hull as a toucher: upright in the item's own frame.
+fn item_toucher(item: &super::ItemRuntime) -> Toucher {
+    let up = item
+        .model_transform
+        .transform_vector3(Vec3::Y)
+        .try_normalize()
+        .unwrap_or(Vec3::Y);
+    let middle = (item.hull.bottom + item.hull.top) * 0.5;
+    let half = ((item.hull.top - item.hull.bottom) * 0.5 - item.hull.radius).max(0.0);
+    Toucher {
+        entity: item.entity,
+        axis: (
+            item.position + up * (middle - half),
+            item.position + up * (middle + half),
+        ),
+        radius: item.hull.radius.max(0.0),
+        is_player: false,
+    }
+}
 
 /// The three numbers of a vector member of a record.
 fn vector(record: &Record, owner: &str, name: &str) -> Option<Vec3> {
@@ -169,8 +199,8 @@ impl GameplayWorld {
         direction.try_normalize()
     }
 
-    /// Run the bouncers for `dt` seconds against every puppet's hull and, when given, the player's
-    /// (its hull and its velocity). A puppet that walks the level is thrown on its arc; the
+    /// Run the bouncers for `dt` seconds against every puppet's hull, the items, the free props
+    /// and, when given, the player's (its hull and its velocity). A puppet that walks the level is thrown on its arc; the
     /// player's new velocity and the air window of the pad that threw it, if one did, are returned
     /// for the play session to set (T07-089).
     pub fn step_bouncers(
@@ -211,6 +241,27 @@ impl GameplayWorld {
         );
         let mut thrown_players: Vec<(u32, Vec3, AirControl)> = Vec::new();
         let mut thrown_puppets = Vec::new();
+        // T09-253: the pad's category also meets items and props. A floating item is of another
+        // category (`item_no_gravity`), and one in a hand has no body of its own.
+        let mut loose: Vec<Loose> = self
+            .items
+            .iter()
+            .filter(|&(&id, item)| {
+                !item.no_gravity && !self.picks.is_held(id) && !self.flow.hidden.contains(&id)
+            })
+            .map(|(_, item)| Loose::Item(item_toucher(item)))
+            .collect();
+        loose.extend(
+            self.props
+                .values()
+                .filter(|p| !self.flow.hidden.contains(&p.entity) && self.prop_is_free(p))
+                .filter_map(|p| {
+                    let b = bounds_of(p.hulls())?;
+                    Some(Loose::Prop(p.entity, b.min, b.max))
+                }),
+        );
+        let mut thrown_items = Vec::new();
+        let mut thrown_props = Vec::new();
         for (&id, bouncer) in &mut self.bouncers {
             if self.flow.hidden.contains(&id) || !bouncer.active {
                 continue;
@@ -257,7 +308,50 @@ impl GameplayWorld {
                     ));
                 }
             }
+            // A body that is no puppet gets the velocity alone: no mass, no air window.
+            for body in &loose {
+                match *body {
+                    Loose::Item(toucher) => {
+                        if !bouncer.touches(placement, &toucher)
+                            || !bouncer.throw(toucher.entity, now)
+                        {
+                            continue;
+                        }
+                        if let Some(item) = self.items.get(&toucher.entity) {
+                            let v = item.body.velocity();
+                            thrown_items
+                                .push((toucher.entity, bouncer.exit_velocity(direction, v)));
+                        }
+                    }
+                    Loose::Prop(prop, min, max) => {
+                        if !bouncer.touches_box(placement, min, max) || !bouncer.throw(prop, now) {
+                            continue;
+                        }
+                        let v = self
+                            .props
+                            .get(&prop)
+                            .and_then(|p| p.loose)
+                            .map_or(Vec3::ZERO, |b| b.velocity());
+                        thrown_props.push((prop, bouncer.exit_velocity(direction, v)));
+                    }
+                }
+            }
         }
+        for (id, velocity) in thrown_items {
+            if let Some(item) = self.items.get_mut(&id) {
+                item.body.set_velocity(velocity);
+                item.riding = None;
+            }
+        }
+        // What lay on a thrown prop is left without it.
+        let mut left = Vec::new();
+        for (id, velocity) in thrown_props {
+            if let Some(body) = self.wake_prop(id) {
+                body.set_velocity(velocity);
+                left.extend(self.props.get(&id).and_then(|p| bounds_of(p.hulls())));
+            }
+        }
+        self.wake_props_on(&left);
         for (id, velocity, air) in thrown_puppets {
             self.throw_puppet(id, velocity, air);
         }

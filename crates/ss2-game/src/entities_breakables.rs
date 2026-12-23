@@ -15,6 +15,12 @@
 //!   and the app draws the phase [`GameplayWorld::broken_scenery`] names. A placement the scene
 //!   set apart (a script's or a mover's) shows the part of its phase (`entities_mover_parts`).
 //!
+//! * **A model that only tells of a hit (T09-261).** `ReportDamage` works on every static model, whether it can break
+//!   or not (the rabbit targets of `1_5`, the doll of `4_1`, the switch of `7_3`): `OnReceiveDamage` notes the hit and
+//!   sends `Damaged` before it asks for destruction data. A blast reaches only what has such data
+//!   (`CanReceiveRangeDamage`). One that cannot break joins the roster when a script first asks
+//!   ([`GameplayWorld::take_unheard_statics`]), with one phase that never ends.
+//!
 //! * **The owner's departure (T09-611).** The retail data lets rockets, grenades and cannon balls
 //!   break houses, towers and walls. The owner does not want the *player* to be able to, so what
 //!   the player deals (his shots, grenades, rockets, blasts, kicks: every hit whose dealer is
@@ -95,6 +101,30 @@ pub struct StaticSetup {
     pub scene_index: Option<usize>,
     /// Its size factor, for the effects of a break.
     pub stretch: f32,
+}
+
+impl StaticSetup {
+    /// The setup of a model that cannot break, for a script that asks to hear of a hit (T09-261): `triangles` of the
+    /// static world are its own, none for a placement the scene set apart.
+    #[must_use]
+    pub fn telling(serial: u32, model: &str, bounds: Aabb, triangles: Range<u32>) -> Self {
+        Self {
+            serial,
+            phases: vec![PhaseData {
+                model: model.into(),
+                custom: None,
+                breaks: false,
+            }],
+            bounds: vec![bounds],
+            triangles: vec![triangles],
+            scene_index: None,
+            stretch: 1.0,
+        }
+    }
+
+    fn only_tells(&self) -> bool {
+        matches!(self.phases.as_slice(), [only] if !only.breaks && only.custom.is_none())
+    }
 }
 
 #[cfg(test)]
@@ -189,6 +219,11 @@ impl StaticBreakable {
         self.setup.phases.get(self.phase).map(|p| p.model.as_str())
     }
 
+    /// Whether it cannot break and is here only to tell of a hit (module docs).
+    fn only_tells(&self) -> bool {
+        self.setup.only_tells()
+    }
+
     /// `IsDestroyed` (`CStaticModelEntity::IsDestroyed`): nothing is left of it, or it stands as a
     /// model that cannot break any more in place of the one placed.
     #[must_use]
@@ -267,6 +302,10 @@ impl DamageTarget for StaticBreakable {
 
     fn blast_points_at(&self, centre: Vec3) -> [Vec3; 3] {
         [self.nearest(centre); 3]
+    }
+
+    fn takes_area_damage(&self) -> bool {
+        self.damageable()
     }
 
     /// Scenery is nobody's foe: no homing, no serious bomb.
@@ -349,6 +388,8 @@ pub(super) struct Scenery {
     /// The static models parented to a static model.
     children: BTreeMap<EntityId, Vec<EntityId>>,
     death_spawners: BTreeMap<EntityId, EntityId>,
+    /// Static models off the roster that a script asked to tell of a hit (T09-261).
+    unheard: Vec<EntityId>,
     /// Changes of the static world the physics has not taken.
     changes: Vec<(Range<u32>, bool)>,
     revision: u64,
@@ -411,6 +452,7 @@ impl GameplayWorld {
     /// static model for is ignored. Returns how many were taken.
     pub fn register_static_breakables(&mut self, setups: Vec<StaticSetup>) -> usize {
         let mut taken = 0;
+        let mut looks = false;
         for setup in setups {
             let Some(&entity) = self.flow.static_serial.get(&setup.serial) else {
                 continue;
@@ -424,7 +466,8 @@ impl GameplayWorld {
             };
             let disabled = self.scenery.disabled.contains(&entity);
             // A placement set apart shows the part of the phase its entity is at.
-            if setup.scene_index.is_none() {
+            let tells = setup.only_tells();
+            if setup.scene_index.is_none() && !tells {
                 let models = setup.phases.iter().map(|p| p.model.as_str());
                 self.mover_parts.set_phases(entity, models);
             }
@@ -449,9 +492,26 @@ impl GameplayWorld {
                 },
             );
             taken += 1;
+            looks |= !tells;
         }
-        self.scenery.revision += 1;
+        // One that only tells of hits looks as it did.
+        self.scenery.revision += u64::from(looks);
         taken
+    }
+
+    /// The serials of the static models off the roster that scripts asked to tell of a hit since the last call
+    /// (T09-261): the session answers with [`StaticSetup::telling`].
+    pub fn take_unheard_statics(&mut self) -> std::collections::BTreeSet<u32> {
+        let asked = std::mem::take(&mut self.scenery.unheard);
+        if asked.is_empty() {
+            return std::collections::BTreeSet::new();
+        }
+        self.flow
+            .static_serial
+            .iter()
+            .filter(|(_, id)| asked.contains(id))
+            .map(|(&serial, _)| serial)
+            .collect()
     }
 
     /// Take over which triangles of the static world belong to which static model (by the serial in
@@ -473,12 +533,17 @@ impl GameplayWorld {
     /// The static model `id`, if it can break.
     #[must_use]
     pub fn static_breakable(&self, id: EntityId) -> Option<&StaticBreakable> {
-        self.scenery.roster.get(&id)
+        self.scenery.roster.get(&id).filter(|s| !s.only_tells())
     }
 
     /// Every static model that can break, in entity order.
     pub fn static_breakables(&self) -> impl Iterator<Item = &StaticBreakable> + '_ {
-        self.scenery.roster.values()
+        self.scenery.roster.values().filter(|s| !s.only_tells())
+    }
+
+    /// The collider the boxes of static model `id` carry when it is hit as itself.
+    pub(super) fn static_collider(&self, id: EntityId) -> Option<ColliderId> {
+        self.scenery.roster.get(&id).map(StaticBreakable::collider)
     }
 
     /// How many phases of static model `id` are gone.
@@ -676,10 +741,13 @@ impl GameplayWorld {
         })
     }
 
-    /// Arm `ReportDamage` on the static model `id` when it is on the roster.
+    /// Arm `ReportDamage` on the static model `id`; one off the roster is asked for
+    /// ([`Self::take_unheard_statics`]) and armed when it comes.
     pub(super) fn report_static_damage(&mut self, id: EntityId) {
         if let Some(s) = self.scenery.roster.get_mut(&id) {
             s.report = true;
+        } else if self.is_static_model(id) {
+            self.scenery.unheard.push(id);
         }
     }
 

@@ -1305,13 +1305,14 @@ impl AppAudio {
         }
     }
 
-    /// Once a frame, with what the puppets drawn are playing. Gives back the splashes of their steps
+    /// Once a frame, with what the puppets drawn are playing and where their `foot` slots are. Gives back the splashes of their steps
     /// in water, for the particles (T07-065; none without a sound device).
     pub(crate) fn animations<'a>(
         &mut self,
         sounds: &mut LevelAudio,
         vfs: &dyn Vfs,
         session: &PlaySession,
+        foot: &dyn Fn(EntityId, &str) -> Option<Vec3>,
         playing: impl Iterator<Item = Playing<'a>>,
     ) -> Vec<CombatFx> {
         let Some(audio) = &mut self.audio else {
@@ -1319,7 +1320,7 @@ impl AppAudio {
         };
         let ears = session.camera().position;
         let ground = |at| session.ground_material(at);
-        sounds.anims.hear(audio, vfs, ears, &ground, playing)
+        sounds.anims.hear(audio, vfs, ears, &ground, foot, playing)
     }
 
     /// A level script says `sound` as `speaker`.

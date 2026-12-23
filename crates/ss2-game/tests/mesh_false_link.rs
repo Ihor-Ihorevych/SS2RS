@@ -87,6 +87,7 @@ fn a_puppet_on_the_spiral_ramp_does_not_wedge_at_the_link_to_the_slab_over_it() 
             plan_granted: true,
             fall: 8.0,
             key: 7,
+            period: None,
         });
         let goal = match out.command {
             NavCommand::Goto(g) => g,

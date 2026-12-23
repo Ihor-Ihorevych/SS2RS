@@ -29,6 +29,18 @@ fn split_tagged(tagged: &str) -> Option<(&str, &str)> {
     Some((key, default))
 }
 
+/// Our own strings (the `SS2RS*` keys) in the languages this build carries: no table of an install has them, and the
+/// first-run wizard shows before there is an install. `locale` is a folder name of the original's kind (`deu`).
+/// **Stand-in:** German only, the one language the retail install has a folder for.
+#[must_use]
+pub fn own_table(locale: &str) -> StringTable {
+    let mut table = StringTable::new();
+    if locale.to_ascii_lowercase().starts_with("de") {
+        table.add_table(include_str!("own_deu.txt"));
+    }
+    table
+}
+
 /// The translations that are loaded, by key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StringTable {
@@ -59,6 +71,11 @@ impl StringTable {
             added += 1;
         }
         added
+    }
+
+    /// Put the entries of `other` over these.
+    pub fn extend(&mut self, other: StringTable) {
+        self.entries.extend(other.entries);
     }
 
     /// How many entries the table holds.
@@ -133,6 +150,14 @@ mod tests {
         // The other tags give the same key.
         assert_eq!(table.translate("DTRSHealthItem.Name=H"), "Leben\nzwei");
         assert_eq!(table.translate("TTRS:HealthItem.Name=H"), "Leben\nzwei");
+    }
+
+    #[test]
+    fn our_own_strings_come_with_the_build_for_german() {
+        let title = "SS2RSWizard.Title=Find Serious Sam 2";
+        assert_ne!(own_table("deu").translate(title), "Find Serious Sam 2");
+        assert_eq!(own_table("fra").translate(title), "Find Serious Sam 2");
+        assert!(own_table("").is_empty());
     }
 
     #[test]

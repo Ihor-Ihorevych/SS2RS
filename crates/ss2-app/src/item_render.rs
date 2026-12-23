@@ -54,6 +54,7 @@
 //! [`ss2_game::entities::GameplayWorld::alive_items`] reports now — a picked-up item's instance
 //! is simply not in that next build.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_core::math::{Mat4, Vec3};
@@ -68,6 +69,7 @@ use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{
     LoadOptions, StandaloneModel, load_model_parted_by_bone, load_standalone_model,
+    load_world_models,
 };
 use ss2_world::scene::ModelData;
 
@@ -439,6 +441,36 @@ impl ItemModelCache {
         }
     }
 
+    /// Load and upload the models stored in the level file `wld` that props show (T09-154),
+    /// under the names the game knows them by (`models`, by object id).
+    pub(crate) fn load_in_world(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        wld: &VfsPath,
+        models: &BTreeMap<u32, String>,
+    ) {
+        if models.is_empty() {
+            return;
+        }
+        let objects: Vec<u32> = models.keys().copied().collect();
+        let built = match load_world_models(vfs, wld, &objects, &LoadOptions::default()) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(level = wld.as_str(), error = %e, "props' models not loaded");
+                return;
+            }
+        };
+        for (object, built) in built {
+            let Some(name) = models.get(&object) else {
+                continue;
+            };
+            let model = upload(renderer, name, built, Mat4::IDENTITY);
+            self.models
+                .insert(name.clone(), model.into_iter().collect());
+        }
+    }
+
     /// Load and upload the model at `model_path` now, if it is not yet (T09-282).
     pub(crate) fn load(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) {
         self.get_or_load(renderer, vfs, model_path);
@@ -548,15 +580,18 @@ pub(crate) fn shadow_casters(
         .alive_items()
         .zip(world.item_effects())
         .filter(|(_, effect)| matches!(effect, ItemEffect::Weapon { .. }))
-        .map(|(item, _)| (item.model_path.as_deref(), item.drawn_transform()));
+        .map(|(item, _)| {
+            let path = item.model_path.as_deref().map(Cow::Borrowed);
+            (path, item.drawn_transform())
+        });
     let props = world
         .alive_props()
         .filter(|p| p.casts_shadow && p.swung_part().is_none())
-        .map(|p| (p.model_path.as_deref(), p.drawn_transform()));
+        .map(|p| (p.model_key(), p.drawn_transform()));
     weapons
         .chain(props)
         .filter_map(|(path, transform)| {
-            let bounds = cache.bounds_of(path?)?;
+            let bounds = cache.bounds_of(&path?)?;
             Some(crate::blob_shadow::Caster {
                 transform,
                 bounds,
@@ -611,24 +646,27 @@ pub(crate) fn rebuild(
     // one is not here).
     let drawn = world
         .alive_items()
-        .map(|i| (i.model_path.as_deref(), i.drawn_transform(), i.entity))
+        .map(|i| {
+            let path = i.model_path.as_deref().map(Cow::Borrowed);
+            (path, i.drawn_transform(), i.entity)
+        })
         .chain(
             world
                 .alive_props()
                 // A swung platform is drawn in parts, below.
                 .filter(|p| p.swung_part().is_none())
-                .map(|p| (p.model_path.as_deref(), p.drawn_transform(), p.entity)),
+                .map(|p| (p.model_key(), p.drawn_transform(), p.entity)),
         );
     // T09-020d: the diamond hands of `4_4_bossarena`, their crystals and the beams between them.
     let hands = world.diamond_models();
     let drawn = drawn.chain(
         hands
             .iter()
-            .map(|(entity, model, transform)| (Some(*model), *transform, *entity)),
+            .map(|(entity, model, transform)| (Some(Cow::Borrowed(*model)), *transform, *entity)),
     );
     for (model_path, transform, entity) in drawn {
         report.total += 1;
-        let Some(model_path) = model_path.map(str::to_string) else {
+        let Some(model_path) = model_path.map(Cow::into_owned) else {
             continue;
         };
         instances
@@ -718,6 +756,50 @@ mod tests {
     fn an_empty_cache_resolves_nothing() {
         let cache = ItemModelCache::new();
         assert!(cache.models.is_empty());
+    }
+
+    /// Data-gated, headless: the props of `dm_metropolis` whose models the level stores itself
+    /// are all drawn (T09-154). Skips without `SS2_DATA_DIR` or a GPU adapter.
+    #[test]
+    fn the_props_of_models_stored_in_the_world_are_drawn() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+        let level = levels.iter().find(|l| l.id == "dm_metropolis").unwrap();
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("renderer creation failed: {e}"),
+        };
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&level.wld).unwrap()).unwrap();
+        let mut cache = ItemModelCache::new();
+        cache.load_in_world(
+            &mut renderer,
+            &vfs,
+            &level.wld,
+            &world.in_world_prop_models(),
+        );
+        let stored: Vec<_> = world
+            .alive_props()
+            .filter(|p| p.model_path.is_none())
+            .collect();
+        let drawn = stored
+            .iter()
+            .filter(|p| p.model_key().is_some_and(|k| cache.bounds_of(&k).is_some()))
+            .count();
+        // Props, those whose model gives them health, those with a death spawner.
+        eprintln!("census: {:?}", world.prop_census());
+        eprintln!(
+            "{drawn} of {} props of models stored in the world",
+            stored.len()
+        );
+        assert!(drawn >= 14, "{drawn}");
+        assert_eq!(drawn, stored.len());
     }
 
     /// Data-gated: every one of `2_3_branchester`'s recognised items whose wrapper `.mdl` has no

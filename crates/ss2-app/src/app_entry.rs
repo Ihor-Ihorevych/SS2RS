@@ -209,6 +209,17 @@ impl Entry {
         let Some(vfs) = vfs else {
             return Ok(());
         };
+        // T09-154: the models a level stores itself for its props (`dm_metropolis`).
+        let in_world = playing.session.gameplay().in_world_prop_models();
+        if !in_world.is_empty()
+            && let Some(level) = ss2_vfs::levels::discover_levels(vfs)
+                .ok()
+                .and_then(|l| l.into_iter().find(|l| l.id == playing.level_id))
+        {
+            playing
+                .item_cache
+                .load_in_world(renderer, vfs, &level.wld, &in_world);
+        }
         // T09-282: what can fly is read now, not in the frame it appears.
         let gameplay = playing.session.gameplay();
         let flying = gameplay.flying_models();
@@ -416,6 +427,7 @@ impl super::App {
             asks,
             &self.menu_view,
             visible,
+            self.hud.strings(),
         );
         playing.entry = Some(entry);
         Ok(true)

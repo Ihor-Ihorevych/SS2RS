@@ -45,6 +45,7 @@ pub mod foe;
 pub mod force_fields;
 pub mod free_body;
 pub mod freefly;
+pub mod goal_point;
 pub mod ground;
 pub mod hand_grenade;
 pub mod hanging;

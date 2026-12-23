@@ -14,6 +14,7 @@ use ss2_game::settings::{
     COOP_ONLY_ROWS, GameSettings, GameplaySettings, QUALITY_PRESET_ROW, build_screen_with_all_rows,
     options_hub, options_text_has_quality, options_text_has_row,
 };
+use ss2_game::settings::{LANGUAGE_ROW, language_words};
 use ss2_platform::touch_controls::TouchSettings;
 use ss2_platform_api::{MonitorInfo, resolution_list, select_monitor};
 use ss2_render_api::quality::QualityTier;
@@ -122,6 +123,8 @@ pub(crate) struct NetShown<'a> {
     pub(crate) net_graph: bool,
     /// Whether the player is hosting a co-op game (the rows that matter only to a host show).
     pub(crate) hosting: bool,
+    /// The languages there is something for (`crate::strings::folders`), for the Game page's row.
+    pub(crate) languages: &'a [String],
 }
 
 /// The options screen showing `game`; `None` (and a warning) if it cannot be built, which leaves the menu on its built-in rows.
@@ -162,6 +165,7 @@ pub(crate) fn panel(
             crate::touch_options::load(&mut screen, touch);
         }
         crate::net_options::load(&mut screen, net.prefs, net.net_graph);
+        screen.set_choices(LANGUAGE_ROW, language_words(net.languages, &game.language));
         Ok(screen)
     }) {
         Ok(mut screen) => match options_hub(&screen) {

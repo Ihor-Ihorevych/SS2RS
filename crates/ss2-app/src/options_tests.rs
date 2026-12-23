@@ -126,6 +126,7 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
         None,
         &StringTable::new(),
         &crate::options::NetShown {
+            languages: &[],
             prefs: &crate::coop_lan::CoopPrefs::default(),
             net_graph: false,
             hosting: false,
@@ -215,6 +216,7 @@ fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on()
             None,
             &StringTable::new(),
             &crate::options::NetShown {
+                languages: &[],
                 prefs: &crate::coop_lan::CoopPrefs::default(),
                 net_graph: false,
                 hosting: false,
@@ -263,6 +265,7 @@ fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
             detected,
             &StringTable::new(),
             &crate::options::NetShown {
+                languages: &[],
                 prefs: &crate::coop_lan::CoopPrefs::default(),
                 net_graph: false,
                 hosting: false,
@@ -316,6 +319,7 @@ fn the_captions_come_from_the_installs_text_tables_where_it_has_them() {
             None,
             strings,
             &crate::options::NetShown {
+                languages: &[],
                 prefs: &crate::coop_lan::CoopPrefs::default(),
                 net_graph: false,
                 hosting: false,
@@ -369,6 +373,7 @@ fn the_rules_of_a_co_op_game_show_on_the_game_page_only_for_a_host() {
             None,
             &StringTable::new(),
             &crate::options::NetShown {
+                languages: &[],
                 prefs: &prefs,
                 net_graph: false,
                 hosting,

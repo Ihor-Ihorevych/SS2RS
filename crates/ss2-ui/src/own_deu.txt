@@ -1,0 +1,27 @@
+SS2RS own strings, German
+SS2RSWizard.Title=Serious Sam 2 suchen
+SS2RSWizard.EnterPath=Ordnerpfad eingeben
+SS2RSWizard.SearchAgain=Erneut suchen
+SS2RSWizard.Quit=Beenden
+SS2RSWizard.BackToMenu=Zurück zum Menü
+SS2RSWizard.UseFolder=Diesen Ordner verwenden
+SS2RSWizard.ChooseOther=Anderen Ordner wählen
+SS2RSWizard.Looking=Deine Serious-Sam-2-Installation wird gesucht...
+SS2RSWizard.Moment=Das dauert einen Moment.
+SS2RSWizard.Checking=Ordner wird geprüft...
+SS2RSWizard.ReadsArchives=Alle Archive werden gelesen, das dauert einen Moment.
+SS2RSWizard.Saved=Gespeichert. Start...
+SS2RSWizard.NoneFound=Keine Installation gefunden.
+SS2RSWizard.FoundSome={n} Ordner gefunden ({first}-{last} angezeigt). Wähle einen:
+SS2RSWizard.FoundOne=Ein Ordner gefunden. Wähle ihn oder gib einen anderen ein:
+SS2RSWizard.FoundMany={n} Ordner gefunden. Wähle einen:
+SS2RSWizard.Nothing=Nichts gefunden. Gib den Ordner ein, der All_PC_01.gro enthält.
+SS2RSWizard.Contains=Der Ordner, der All_PC_01.gro enthält
+SS2RSWizard.Paste=Pfad einfügen oder tippen. Enter prüft ihn, Escape geht zurück.
+SS2RSWizard.Check=Ordner prüfen
+SS2RSWizard.Back=Zurück
+SS2RSWizard.MoreLines=... und {n} weitere Zeilen (ss2-doctor zeigt alle)
+SS2RSWizard.TypeFirst=Gib zuerst den Ordnerpfad ein
+SS2RSWizard.ChooseAnother=Wähle einen anderen Serious-Sam-2-Ordner. Der bisherige bleibt, bis ein neuer gewählt ist.
+SS2RSWizard.NotSaved=Die Wahl konnte nicht gespeichert werden; beim nächsten Mal wird erneut gefragt
+SS2RSOptions.opslLanguage.Name=Sprache

@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod display;
 pub mod gamepad;
 pub mod input;
+pub mod locale;
 pub mod nav;
 pub mod system_ui;
 pub mod touch;
