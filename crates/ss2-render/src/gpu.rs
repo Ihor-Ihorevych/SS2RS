@@ -927,6 +927,13 @@ pub(crate) async fn request_gpu(
             surface_usage,
         });
     }
+    if crate::golden::adapter_required() {
+        // Not `NoAdapter`: the tests skip on that one, and this run must not pass on nothing.
+        return Err(RenderError::Device(format!(
+            "no GPU adapter, and {} says there must be one: {last_error}",
+            crate::golden::REQUIRE_ADAPTER_ENV
+        )));
+    }
     Err(RenderError::NoAdapter(last_error))
 }
 

@@ -76,9 +76,9 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
     let flags = int(1).unwrap_or(0);
     let life_time = num(24).ok_or_else(|| format!("{}: no bp_fLifeTime", path.as_str()))? as f32;
     let explodes_on_first_touch = int(27).unwrap_or(1) != 0;
-    // Only a bouncing class needs its body's material: that of its model's (`bp_pmcModel`,
-    // position 0) default mechanism.
-    let body = (!explodes_on_first_touch)
+    // Only a bouncing class and a falling one need their body's material: that of its model's
+    // (`bp_pmcModel`, position 0) default mechanism.
+    let material = (!explodes_on_first_touch || flags == 1)
         .then(|| {
             let model = nth_member(&params.root, PARAMS_OWNER, 0)?.as_file()?;
             let bytes = vfs.read(&VfsPath::new(model).ok()?).ok()?;
@@ -86,6 +86,15 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         })
         .flatten()
         .unwrap_or(Surface::DEFAULT);
+    // A class that bursts on its first touch takes only the density, for the water (T07-067).
+    let body = if explodes_on_first_touch {
+        Surface {
+            density: material.density,
+            ..Surface::DEFAULT
+        }
+    } else {
+        material
+    };
     // T09-785: a solid one with hit points can be shot out of the air.
     let of = |name: &str| params.root.find(name);
     let solid = of("gpp_pnProjectileNature").and_then(ParamValue::as_i64) == Some(0);

@@ -4,6 +4,7 @@
 //! game data needed here — `projectile_data_tests.rs` covers the data-gated loader.
 
 use super::*;
+use ss2_core::math::Mat4;
 use ss2_physics::query::{PhysMaterialId, QueryWorld};
 use ss2_physics::spatial::TriMesh;
 
@@ -1687,4 +1688,56 @@ fn a_push_is_tilted_up_and_has_its_own_size() {
     assert!((push.y / push.x - 0.5).abs() < 1e-5);
     // -1 in a file: it does not push.
     assert_eq!(tilted_impulse(Vec3::X, 0.5, -1.0), Vec3::ZERO);
+}
+
+/// One second of a body thrown level, `deep` under water, its material of `density`: where it
+/// ends and how fast it goes.
+fn after_a_second(mut class: ProjectileClass, density: f32, deep: bool) -> (Vec3, Vec3) {
+    class.body.density = density;
+    class.flying_speed = 10.0;
+    let water = crate::fluids::Fluid {
+        min: Vec3::splat(-100.0),
+        max: Vec3::splat(100.0),
+        density: 1000.0,
+        damping: 0.85,
+    };
+    let empty = QueryWorld::new();
+    let gravity = Vec3::new(0.0, -10.0, 0.0);
+    let mut world = ProjectileWorld::new();
+    let id = world.spawn(basic_spawn(class, Vec3::ZERO, Vec3::X));
+    for _ in 0..100 {
+        world.soak_falling(
+            |at, radius| {
+                deep.then(|| crate::fluids::ball_in([(&water, Mat4::IDENTITY)], at, radius))
+                    .flatten()
+            },
+            gravity,
+            0.01,
+        );
+        world.step(0.01, &empty, gravity, &[]);
+    }
+    (world.position(id).unwrap(), world.velocity(id).unwrap())
+}
+
+#[test]
+fn water_slows_a_thrown_body_and_lifts_it_by_its_material() {
+    let dry = after_a_second(grenade_class(10.0), 2000.0, false);
+    assert!((dry.1.x - 10.0).abs() < 1e-4);
+    let iron = after_a_second(grenade_class(10.0), 8000.0, true);
+    assert!(
+        (iron.1.x - 10.0 * (-0.85_f32).exp()).abs() < 1e-3,
+        "{}",
+        iron.1
+    );
+    assert!(iron.0.y < 0.0 && iron.0.y > dry.0.y, "{} {}", iron.0, dry.0);
+    // Lighter than the water: it rises.
+    let light = after_a_second(grenade_class(10.0), 500.0, true);
+    assert!(light.0.y > 0.0, "{}", light.0);
+}
+
+#[test]
+fn water_leaves_a_flying_body_alone() {
+    let dry = after_a_second(rocket_class(10.0), 500.0, false);
+    let wet = after_a_second(rocket_class(10.0), 500.0, true);
+    assert_eq!(dry, wet);
 }

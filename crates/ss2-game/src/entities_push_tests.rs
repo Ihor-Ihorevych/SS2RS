@@ -213,6 +213,7 @@ fn a_crate_the_level_put_in_water_floats_up() {
             min: Vec3::new(-100.0, -3.0, -100.0),
             max: Vec3::new(100.0, 2.0, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     world.wake_props_in_water();

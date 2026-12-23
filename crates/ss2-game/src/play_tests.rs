@@ -3152,6 +3152,7 @@ fn flooded(surface: f32) -> PlaySession {
             min: Vec3::new(-100.0, -5.0, -100.0),
             max: Vec3::new(100.0, surface, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     s

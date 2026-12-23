@@ -271,6 +271,7 @@ fn lake(mass: f32) -> (GameplayWorld, QueryWorld, EntityId) {
             min: Vec3::new(-100.0, -3.0, -100.0),
             max: Vec3::new(100.0, 1.0, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     world.props.get_mut(&stone).unwrap().mass = mass;

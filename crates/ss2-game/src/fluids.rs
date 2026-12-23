@@ -31,8 +31,16 @@
 //! once, then again only after a quarter of a second without touching ([`splash_due`]), at the
 //! height of the surface over the prop's box ([`PropSplash`]), as big as the prop ([`splash_stretch`]).
 //! A prop that is free to move floats or sinks with the physics: this engine lifts it by
-//! Archimedes' rule ([`lift_in`]) and slows it by a drag of its own ([`WATER_DRAG`], a stand-in:
-//! the solver's fluid force was not read).
+//! Archimedes' rule ([`lift_in`]) and slows it by a drag of its own ([`WATER_DRAG`], a stand-in).
+//!
+//! **Thrown and fired bodies** (T07-067, from the decompiled original, medium). The solver's fluid
+//! force acts only on a body whose gravity is on. It lifts it by the fluid's weight under the
+//! volume that is in, times the body's mass over its volume over its **material's** density, so as
+//! a multiple of the body's own weight the lift is the fluid's density over the material's, times
+//! the fraction under; and it multiplies the body's velocity and spin by `exp(-k * step)`, `k`
+//! being the fluid's second number ([`Fluid::damping`]), however little of the body is in.
+//! Projectiles that fall do this ([`ball_in`], [`lift_in`], [`damping_over`]); props, debris and
+//! corpses still use the stand-ins above.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -64,7 +72,7 @@ pub const SPLASH_GAP: f32 = 0.25;
 /// A prop's splash is this much bigger than its effect's own per metre of the diagonal of its
 /// hulls' box (the original's effect size is `1 + 0.1 * (diagonal / 2)`).
 const SPLASH_PER_METRE: f32 = 0.05;
-/// The drag of water on a free body, per second (**stand-in**: the solver's was not read).
+/// The drag of water on a free body, per second (**stand-in**: not the original's [`Fluid::damping`]).
 pub const WATER_DRAG: f32 = 4.0;
 /// The drag coefficient of a free body that goes through water fast ([`quadratic_drag`], **stand-in**).
 const WATER_DRAG_COEFFICIENT: f32 = 1.0;
@@ -166,6 +174,68 @@ pub struct Fluid {
     pub max: Vec3,
     /// `CFluidHull.1`, kilograms per cubic metre.
     pub density: f32,
+    /// `CFluidHull.2`, per second (0.85 or 1.25): how fast the fluid takes the speed of a body in
+    /// it ([`damping_over`]).
+    #[serde(default = "water_damping")]
+    pub damping: f32,
+}
+
+/// The damping of the common water (`CFluidHull.2`), for a fluid saved without one.
+fn water_damping() -> f32 {
+    0.85
+}
+
+/// How a ball stands in a fluid (T07-067).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Soak {
+    /// [`Fluid::density`].
+    pub density: f32,
+    /// [`Fluid::damping`].
+    pub damping: f32,
+    /// The fraction of the ball's volume in the fluid, above 0 and up to 1.
+    pub ratio: f32,
+}
+
+/// The fluid of `boxes` that a ball of `radius` at `centre` is in, the one with the highest
+/// surface if several reach it.
+#[must_use]
+pub fn ball_in<'a>(
+    boxes: impl IntoIterator<Item = (&'a Fluid, Mat4)>,
+    centre: Vec3,
+    radius: f32,
+) -> Option<Soak> {
+    if !(radius > 0.0 && radius.is_finite()) {
+        return None;
+    }
+    let low = centre.y - radius;
+    // The share of the ball's volume below the height `y`.
+    let below = |y: f32| {
+        let h = ((y - low) / radius).clamp(0.0, 2.0);
+        h * h * (3.0 - h) * 0.25
+    };
+    boxes
+        .into_iter()
+        .filter_map(|(fluid, placement)| {
+            let column = fluid.column_at(placement, centre)?;
+            let ratio = below(column.surface) - below(column.bottom);
+            (ratio > 0.0).then_some((
+                column.surface,
+                Soak {
+                    density: column.density,
+                    damping: fluid.damping,
+                    ratio,
+                },
+            ))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, soak)| soak)
+}
+
+/// What is left of a body's speed after `dt` seconds in a fluid of `damping` ([`Fluid::damping`]).
+#[must_use]
+pub fn damping_over(damping: f32, dt: f32) -> f32 {
+    let lost = damping * dt;
+    if lost > 0.0 { (-lost).exp() } else { 1.0 }
 }
 
 impl Fluid {

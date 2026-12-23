@@ -256,3 +256,19 @@ fn only_the_bombs_launch_horizontally() {
     let rocket = load_projectile_for_weapon(&vfs, ROCKET_LAUNCHER, false).unwrap();
     assert!(!rocket.horizontal_launch);
 }
+
+/// T07-067: a falling class knows the density of its body's material, also when it bursts on its
+/// first touch: the cannon ball is iron, the launcher's grenade has no material at all.
+#[test]
+fn a_falling_projectile_knows_its_material_s_density() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    for (index, density) in [
+        (CANNON, 7800.0),
+        (GRENADE_LAUNCHER, Surface::DEFAULT.density),
+    ] {
+        let class = load_projectile_for_weapon(&vfs, index, false).unwrap();
+        assert!(class.falls_under_gravity, "weapon {index}");
+        assert_eq!(class.body.density, density, "weapon {index}");
+    }
+}

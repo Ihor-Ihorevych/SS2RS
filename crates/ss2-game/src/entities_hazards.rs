@@ -106,6 +106,11 @@ fn fluid_hull(decoded: &Decoded, id: u32) -> Option<Fluid> {
         min: Vec3::new(x0.min(x1), y0.min(y1), z0.min(z1)),
         max: Vec3::new(x0.max(x1), y0.max(y1), z0.max(z1)),
         density,
+        damping: decoded
+            .types
+            .member(hull, "CFluidHull", "2")
+            .and_then(|v| v.as_f64())
+            .map_or(0.85, |v| v as f32),
     })
 }
 
@@ -249,6 +254,28 @@ impl GameplayWorld {
             feet,
             height,
         )
+    }
+
+    /// Let the level's fluids lift and slow the projectiles that fall, over `dt` (T07-067,
+    /// [`crate::projectile::ProjectileWorld::soak_falling`]).
+    pub fn soak_projectiles(
+        &self,
+        projectiles: &mut crate::projectile::ProjectileWorld,
+        gravity: Vec3,
+        dt: f32,
+    ) {
+        if self.fluids.is_empty() || !(dt.is_finite() && dt > 0.0) {
+            return;
+        }
+        let water: Vec<_> = self
+            .fluids()
+            .map(|(_, fluid, placement)| (fluid, placement))
+            .collect();
+        projectiles.soak_falling(
+            |centre, radius| fluids::ball_in(water.iter().copied(), centre, radius),
+            gravity,
+            dt,
+        );
     }
 
     /// How deep in water the living puppet `id` stands (T07-065): the fraction of its hull under

@@ -60,8 +60,9 @@
 //!   in a hull, and for props and puppets, the body still stays until that thing is gone.
 //! - A body that cannot be moved out of what it is in rests where it was before the step.
 //! - In water (T07-064, [`Wet`]) a body is lifted by the fluid and slowed by a drag of its own: the
-//!   solver's fluid force was not read, so the lift is Archimedes' (the fluid's density over the body's, times the
-//!   fraction under) and the drag a stand-in.
+//!   lift is Archimedes' (the fluid's density over the body's, times the fraction under) and the drag a
+//!   stand-in. Both differ from the solver's force, read later for projectiles (T07-067,
+//!   [`crate::fluids`]).
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -105,6 +106,9 @@ pub struct Surface {
     pub friction: f32,
     /// `CMaterialAttributes.3`: 0.448 to 0.772 in the shipped materials.
     pub bounce: f32,
+    /// `CMaterialAttributes.1`, kilograms per cubic metre: what a body of this material is lifted
+    /// against in a fluid (T07-067, [`crate::fluids`]).
+    pub density: f32,
 }
 
 impl Surface {
@@ -120,6 +124,8 @@ impl Surface {
     pub const DEFAULT: Self = Self {
         friction: std::f32::consts::FRAC_1_SQRT_2,
         bounce: 0.547_72,
+        // What the original's hull without any material counts as.
+        density: 10_000.0,
     };
 
     /// The surface of the physical material `material` (a number that is not finite or is
@@ -136,6 +142,7 @@ impl Surface {
         Self {
             friction: number(material.friction, Self::DEFAULT.friction),
             bounce: number(material.attribute3, Self::DEFAULT.bounce),
+            density: number(material.density, Self::DEFAULT.density),
         }
     }
 
