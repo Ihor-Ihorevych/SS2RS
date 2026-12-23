@@ -148,12 +148,16 @@ Columns: method; what it does; **Basis** (`R` the function was decompiled and re
 | `GetFrontDirEul` | The front direction (flattened into the horizontal plane when `app_bFrontDirInXZPlane`). | P |
 | `GetMaxAxesVelocities` | The three per-axis velocity limits (`app_fMaxFrontVel`, `app_fMaxUpVel`, `app_fMaxRightVel`) times the velocity multiplier. | P |
 | `GetPuppetParamsClass` | Answers `CAircraftPuppetParams`. | P |
-| `LerpToDesiredVelocityAndLook` | The flight step: per-axis acceleration and deceleration towards the desired velocity, angular acceleration and velocity limits for heading, pitch and bank, and the leaning (`app_bLeanPWhenMoving...`, `app_fMaxLeanP`, `app_fMaxLeanB`, air resistance for leaning). | P |
+| `LerpToDesiredVelocityAndLook` | The flight step: per-axis acceleration and deceleration towards the desired velocity, angular acceleration and velocity limits for heading, pitch and bank, and the leaning (`app_bLeanPWhenMoving...`, `app_fMaxLeanP`, `app_fMaxLeanB`, air resistance for leaning). What an AI aircraft asks of it is below. | P |
 | `MovingIn3DArea` | Yes. | R |
 | `OnCreate` | Base create. | P |
 | `OnStep` | Empty (the movement step does the work). | R |
 | `ResetDynamicMembers` | Base reset plus the last velocity members. | P |
 | `SetCurrentMechanism` | Base switch plus the flight setup (error `Aircraft puppet model (...) mechanism (...) ...`). | P |
+
+#### The speeds of an AI aircraft (read in full, T09-100)
+
+`LerpToDesiredVelocityAndLook` and `CPuppetEntity::CalculateDesiredTempoAndLookDir`, medium. The wanted speed along each of the aircraft's axes is that axis's top speed times the tempo along it times the puppet's velocity multiplier; a motor then takes the aircraft there with the axis's acceleration, and brakes with its deceleration, as forces times the body's mass. The tempo starts as the unit vector to the goal point. When the goal is ahead of the front and the aircraft does not move backwards, the tempo is changed so that the speeds keep the direction to the goal: each part is divided by its axis's top speed and the result made a unit vector again. A puppet that cannot strafe has its level part (ahead and to the side together) divided by the front speed instead, so nearly nothing is asked of its right motor. With the goal behind, or while it moves backwards, the unit vector is used as it is. The tempo is zero when the puppet may not move, so the motors brake.
 
 ### `CHovercraftPuppetEntity` (Hovercraft, 13 methods)
 
