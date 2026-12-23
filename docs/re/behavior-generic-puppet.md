@@ -158,7 +158,7 @@ The generic base's `OnThisBehaviorFinished`, **only when the behaviour is an att
 2. **Run-time confirmation** of the approach distances, the kick moment and the end order for `Kleerofski`, `Neanderthal` and `Footballer`; the local-move walk length against the formula: **T01-158**.
 3. **The product order of the two quaternions** of `DoLocalMove` (matters only for a pitched base direction, i.e. when the foe is above or below the puppet) and the exact start of the walk of the local move when the previous one was still running: **T01-280**.
 4. **Why `CBAAnimation` has a `moveDuring` flag** when the animation stage stops the puppet itself (section 2.1), and whether a brain state change during an animation can move it: **T01-280**.
-5. **The player's own attack entry** (`DoAttack`): T01-264.
+5. **The player's own attack entry** (`DoAttack`): answered in `puppet-attacks.md` section 3.1 (T01-264).
 
 ## Test vectors
 

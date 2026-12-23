@@ -626,6 +626,9 @@ pub trait DamageTarget {
     /// Apply `hit`. Returns whether this hit was fatal, for a caller that wants kill credit
     /// (e.g. [`apply_explosion`]'s own [`KillCredit`]s).
     fn receive_damage(&mut self, hit: DamageHit) -> bool;
+    /// A melee blow's kick on the body itself (T09-122), given before its damage and whether or
+    /// not that is refused. Nothing by default: a blast's impulse does not come this way.
+    fn body_kick(&mut self, _impulse: Vec3) {}
 }
 
 /// Whether `hit` met `target`: its collider, or a triangle of the static world that is its.

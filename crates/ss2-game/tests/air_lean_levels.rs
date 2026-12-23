@@ -86,3 +86,58 @@ fn a_helicopter_flying_at_the_player_pitches_its_nose_down() {
         "no more than the helicopter's 45 degrees"
     );
 }
+
+/// T09-100: the right motor of the retail fighter gives 1 m/s, so it flies along its nose and
+/// comes round by turning; before, it slid at its foe at 50 m/s whichever way it faced.
+#[test]
+fn a_retail_fighter_flies_along_its_nose() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let physics = floor();
+    let profile = AiProfile::default();
+    let record = Record {
+        // It faces -Z; the player is 30 m to its right (it notices nobody much further off).
+        placement: Some(Transform::new([0.0, 0.0, 0.0, 1.0], [-30.0, 12.0, 0.0])),
+        ..Record::new(1, "SAircraftCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(format!("{DB}/Puppets/Vehicles/Fighter01_Mental.ep")),
+    )
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(300))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(300))
+    .member(
+        "SPuppetEntity",
+        "en_pcbCharacterBehavior",
+        RecordValue::File(format!("{DB}/Behaviors/Enemies/Fighter01_Mental.cb")),
+    );
+    let mut world = GameplayWorld::new();
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    world.resolve_enemy_attacks(&vfs, &profile);
+    world.puppet_mut(id).unwrap().alignment = Alignment::Evil;
+    let eye = Vec3::new(0.0, 1.95, 0.0);
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let dt = 1.0 / 60.0;
+    let start = world.puppet(id).unwrap().position;
+    let (mut from, mut slip, mut fastest) = (start, 0.0_f32, 0.0_f32);
+    for _ in 0..300 {
+        world.think_ai(&physics, &[eye], &profile, dt);
+        let puppet = world.puppet(id).unwrap();
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let velocity = (puppet.position - from) / dt;
+        from = puppet.position;
+        let right = rotation * Vec3::X;
+        let right = Vec3::new(right.x, 0.0, right.z).normalize();
+        slip = slip.max(velocity.dot(right).abs());
+        fastest = fastest.max(velocity.length());
+    }
+    println!(
+        "moved {:.1} m, at most {fastest:.1} m/s, {slip:.1} m/s to its side",
+        from.distance(start)
+    );
+    assert!(from.distance(start) > 20.0, "it flew");
+    assert!(fastest < 60.0, "no faster than its file: {fastest}");
+    assert!(slip < 5.0, "along its nose, not sideways: {slip}");
+}

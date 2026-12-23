@@ -1693,6 +1693,10 @@ impl DamageTarget for PuppetRuntime {
         self.alignment == Alignment::Evil
     }
 
+    fn body_kick(&mut self, impulse: Vec3) {
+        self.kick_body(impulse);
+    }
+
     fn is_puppet(&self) -> bool {
         true
     }
@@ -1716,9 +1720,9 @@ impl DamageTarget for PuppetRuntime {
     }
 
     /// Runs `hit` through [`crate::damage::receive_damage`] (module docs on the armour split,
-    /// `crate::damage` module docs on the pipeline itself) and applies any resulting knockback to
-    /// [`Self::position`] directly, since this engine's puppets have no velocity to apply a real
-    /// impulse to. A dealer is evil unless it is the player or a character that is not evil; the
+    /// `crate::damage` module docs on the pipeline itself). The hit's impulse does not move a
+    /// living puppet: it adds up in `corpse_fall::DeathMotion` for the knock-out and the body it
+    /// leaves (a melee kick's own push is [`Self::body_kick`]). A dealer is evil unless it is the player or a character that is not evil; the
     /// co-op divisor is exercised by `crate::damage`'s own unit tests only, until a co-op session
     /// exists.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
@@ -5996,18 +6000,39 @@ impl GameplayWorld {
             puppet.forget_damage(dt);
             puppet.on_arc = in_flight.contains_key(&puppet.entity);
             puppet.death_motion.tick(puppet.position, dt);
-            // The shove of the hits it took (`DeathMotion::push`), stopped by a wall.
-            let shove = puppet.death_motion.shove_step(dt);
+            // The shove of the hits it took (`DeathMotion::push`) and a melee kick's, stopped by
+            // a wall.
+            let brake = puppet
+                .motion
+                .as_ref()
+                .and_then(|m| m.environment(puppet.medium()))
+                .map(|e| e.deceleration);
+            let airborne = puppet.ground.is_falling();
+            let shove = puppet.death_motion.shove_step(dt, brake, airborne);
             if shove != Vec3::ZERO {
                 let chest = Vec3::new(0.0, 0.8, 0.0);
+                let side = shove.normalize_or_zero() * puppet.hull.radius;
                 if clear_line(
                     physics,
                     puppet.position + chest,
-                    puppet.position + shove + chest,
+                    puppet.position + shove + side + chest,
                     puppet.collider_id(),
                 ) {
                     puppet.position += shove;
                     puppet.death_motion.shoved(shove);
+                    // One in the air goes on with its jump; one on a floor, or carried into
+                    // one that rises (a ramp), looks for its floor again.
+                    let under = shove.length() + 0.05;
+                    if puppet.ground.is_falling()
+                        && clear_line(
+                            physics,
+                            puppet.position + Vec3::Y * under,
+                            puppet.position + Vec3::Y * 0.02,
+                            puppet.collider_id(),
+                        )
+                    {
+                        puppet.ground.carried_to(puppet.position);
+                    }
                 } else {
                     puppet.death_motion.stop_shove();
                 }
@@ -6373,7 +6398,7 @@ impl GameplayWorld {
                 let ava = brain_plan
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
-                let rate = env.turn_rate(false, puppet_rnd, &ava);
+                let rate = env.turn_rate(false, puppet_rnd, &ava) * puppet.patrol.turn_multiplier();
                 if rate > 0.0 {
                     exec_ctx.turn_time = angle.to_radians() / rate;
                 }
@@ -6883,14 +6908,15 @@ impl GameplayWorld {
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                 let yaw = facing::heading_of(puppet_forward(puppet));
+                let patrol_turn = puppet.patrol.turn_multiplier();
                 let result = puppet.turning.step(&facing::TurnInput {
                     yaw,
                     dt,
                     want: walk.map(facing::heading_of),
                     look,
-                    moving_rate: env.turn_rate(true, puppet_rnd, &ava),
-                    standing_rate: env.turn_rate(false, puppet_rnd, &ava),
-                    allowed_angle: motion.allowed_angle,
+                    moving_rate: env.turn_rate(true, puppet_rnd, &ava) * patrol_turn,
+                    standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
+                    allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
                     cone: if look_ahead {
                         0.0
@@ -6975,19 +7001,19 @@ impl GameplayWorld {
                         (env.acceleration * drive, env.deceleration * brake)
                     });
                 let to = match goal {
-                    Some((goal, pass)) => air::fly(
-                        &mut puppet.vigour,
-                        puppet.position,
-                        goal,
-                        pass,
-                        speed,
-                        thrust,
-                        dt,
-                    ),
-                    None => {
-                        puppet.vigour.stop_flying();
-                        puppet.position
+                    Some((goal, pass)) => {
+                        puppet.vigour.end_coast();
+                        air::fly(
+                            &mut puppet.vigour,
+                            puppet.position,
+                            goal,
+                            pass,
+                            speed,
+                            thrust,
+                            dt,
+                        )
                     }
+                    None => puppet.vigour.coast(puppet.position, thrust.1, dt),
                 };
                 // A scripted flight to a marker goes where it is sent.
                 if steering.movement_goal_override.is_some() && puppet.patrol.air.is_none() {
@@ -7235,10 +7261,32 @@ impl GameplayWorld {
                         .map_or((0.0, 0.0), |env| {
                             (env.acceleration * drive, env.deceleration * brake)
                         });
-                    let flown = if steered {
+                    let aim = steered.then(|| {
                         let mut aim = crate::air_flight::aim(&flight);
                         // T09-121: a pass is flown through its point, not braked for it.
                         aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
+                        aim
+                    });
+                    // T09-250: one with nowhere to fly to keeps what a launcher gave it.
+                    let coasting = puppet.vigour.is_coasting();
+                    // T09-100: an aircraft flies by its three motors, and brakes when it may not
+                    // fly on; a step of its action's own stays one.
+                    let motors = self
+                        .rides
+                        .air_motors(puppet.params_path.as_deref())
+                        .filter(|_| steered || new_position == from);
+                    let flown = if let Some(motors) = motors {
+                        let drive = crate::air_flight::Drive {
+                            to: aim,
+                            yaw: facing::heading_of(puppet_forward(puppet)) + turned,
+                            strafes: puppet.abilities() & crate::motion::MA_CAN_STRAFE_H != 0,
+                            thrust: (drive, brake),
+                        };
+                        // Thrown by a launcher (T09-250), it is steered or braked on from that velocity.
+                        puppet.vigour.end_coast();
+                        puppet.vigour.fly_motors(&motors, from, &drive, dt)
+                    } else if let Some(aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
+                        puppet.vigour.end_coast();
                         air::fly(
                             &mut puppet.vigour,
                             from,
@@ -7249,8 +7297,7 @@ impl GameplayWorld {
                             dt,
                         )
                     } else {
-                        puppet.vigour.stop_flying();
-                        new_position
+                        puppet.vigour.coast(new_position, thrust.1, dt)
                     };
                     // T09-514: what an aircraft asked of this step, before the players' bodies
                     // cut it, is the speed its contact kick goes by (a flying boss kicks by
@@ -7450,7 +7497,9 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
         || match puppet.medium() {
             // T09-131: a land puppet in the air (walked off a ledge, jumped, thrown) is in the
             // fall pose.
-            Medium::Land if puppet.in_the_air() => moving_anim::pose::FALL,
+            Medium::Land if puppet.on_arc || puppet.ground.in_fall_pose() => {
+                moving_anim::pose::FALL
+            }
             Medium::Land if status.crouching() => moving_anim::pose::CROUCH,
             Medium::Land => moving_anim::pose::STAND,
             Medium::Air => moving_anim::pose::FLY,

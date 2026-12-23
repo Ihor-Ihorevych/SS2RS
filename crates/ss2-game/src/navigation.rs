@@ -310,6 +310,9 @@ impl NavSettings {
             brake: motion
                 .and_then(|m| m.environments[0])
                 .map_or(crate::ground::DEFAULT_BRAKE, |e| e.deceleration),
+            drive: motion
+                .and_then(|m| m.environments[0])
+                .map_or(crate::ground::DEFAULT_DRIVE, |e| e.acceleration),
         }
     }
 }
