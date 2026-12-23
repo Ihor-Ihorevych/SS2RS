@@ -2,12 +2,12 @@
 //!
 //! What the install's meshes carry (`docs/re/bmf.md`): one to four levels of detail in a `.bmf`, each with a *switch
 //! distance* in metres (the Kleer: 10, 30, 70 and 150; the tank: 30, 60, 100 and 200). What the engine does with
-//! them (read as behaviour, not copied): it takes the distance from the eye to the model's origin, **divides it by the
+//! them (read as behaviour, not copied): it takes the distance from the eye to the model's box (its origin for a mesh without a [`crate::model_cull::MeshCull`]), **divides it by the
 //! model's largest stretch** (a model stretched to twice its size is judged at half the distance), multiplies it by
 //! the view's zoom factor (`tan(horizontal fov / 2)`: a zoomed-in view judges models nearer, so finer) and by its `ren_fLODBias` setting (1 unless the player changed it), and draws the **first
 //! level whose switch distance is above that number**; beyond the last switch distance it draws the last level. There
 //! is no impostor, no blending between two levels and no hysteresis: a level changes at once. (Past the mesh's cull
-//! distance the engine draws nothing and fades the mesh out over its last metres; that is not done here.)
+//! distance the engine draws nothing and fades the mesh out over its last metres: that is [`crate::model_cull`].)
 //!
 //! This module is that rule, over plain numbers: [`DistanceLods`] is a model's list of switch distances and
 //! [`lod_distance`] is the number it is compared with. It is the **only** model level policy the engine uses; the
