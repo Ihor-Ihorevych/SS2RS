@@ -110,6 +110,8 @@ fn a_sound_is_decoded_and_handed_to_the_sink() {
         bank.stats(),
         BankStats {
             ready: 2,
+            // 441 mono frames and 100 stereo ones, four bytes a sample.
+            decoded_bytes: (441 + 100 * 2) * 4,
             ..BankStats::default()
         }
     );

@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use ss2_audio::bank::SoundStatus;
 use ss2_audio::{AudioEngine, EngineConfig, NullDevice, decode};
 use ss2_audio_api::{Audio, Bus};
 use ss2_core::math::Vec3;
@@ -192,7 +193,9 @@ fn a_level_plays_its_sound_entities() {
         let setups = session.gameplay().static_sounds().to_vec();
         let looping = setups
             .iter()
-            .find(|s| s.autoplay && s.loops() && s.fall_off > 20.0 && s.volume > 0.5)
+            .find(|s| {
+                s.autoplay && s.loops() && s.flags & 2 != 0 && s.fall_off > 20.0 && s.volume > 0.5
+            })
             .expect("the level has a looping autoplay sound")
             .clone();
         (
@@ -721,4 +724,44 @@ fn the_beam_gun_burns_a_target_and_its_start_loop_and_stop_reach_the_output() {
     r.play(1.5);
     assert_eq!(5000.0 - health(&mut r).unwrap(), burnt, "nothing after");
     assert_eq!(playing(&r), [false, false]);
+}
+
+/// T02-046: the audio a level keeps decoded, at its start (data-gated; run by name with `--nocapture`).
+#[test]
+fn measure_the_audio_a_level_keeps_decoded() {
+    let dir = ss2_testkit::require_game_data!();
+    for level in ["1_1_jungle", "3_2_chifang_city", "7_7_mental"] {
+        let mut r = rig(&dir, level);
+        r.until_playing();
+        r.play(2.0);
+        let bank = r.audio().bank();
+        assert!(bank.wait_idle(Duration::from_secs(30)));
+        let stats = bank.stats();
+        let mut largest = Vec::new();
+        let mut streamed = Vec::new();
+        for id in (1..20_000).filter_map(ss2_audio_api::SoundId::from_raw) {
+            match (bank.status(id), bank.path_of(id)) {
+                (
+                    Some(SoundStatus::Ready {
+                        frames, channels, ..
+                    }),
+                    Some(path),
+                ) => largest.push((frames * usize::from(channels) * 4, path)),
+                (Some(SoundStatus::Streamed { .. }), Some(path)) => streamed.push(path),
+                _ => {}
+            }
+        }
+        // Measured 64 to 68 MiB: far past that, decoding on first play or 16-bit samples would be worth their cost.
+        assert!(stats.decoded_bytes < 128 * 1024 * 1024, "{stats:?}");
+        largest.sort_unstable_by(|a, b| b.cmp(a));
+        let weapons: usize = largest
+            .iter()
+            .filter(|(_, p)| p.to_lowercase().contains("/sounds/weapons/"))
+            .map(|(bytes, _)| bytes)
+            .sum();
+        eprintln!("{level}: {stats:?}; weapons {weapons} bytes; streamed {streamed:?}");
+        for (bytes, path) in largest.iter().take(5) {
+            eprintln!("  {bytes} {path}");
+        }
+    }
 }

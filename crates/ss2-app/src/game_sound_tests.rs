@@ -1,4 +1,4 @@
-use ss2_audio_api::{AudioCall, NullAudio};
+use ss2_audio_api::{AudioCall, Bus, NullAudio, PlayParams};
 
 use super::*;
 
@@ -18,6 +18,7 @@ fn setup(entity: EntityId, flags: u32, autoplay: bool) -> StaticSoundSetup {
         hot_spot: 10.0,
         fall_off: 100.0,
         position: Vec3::new(5.0, 1.0, -3.0),
+        cone: None,
     }
 }
 
@@ -696,4 +697,60 @@ fn the_chosen_output_device_reaches_the_engine() {
         assert!(std::time::Instant::now() < end, "still on {:?}", open(&app));
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// The parameters the one voice plays with.
+fn played(flags: u32) -> PlayParams {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, flags, false)]);
+    let once = [StaticSoundCommand::PlayOnce(ENTITY)];
+    step(&mut sounds, &mut audio, &once, 0.0);
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!("{:?}", audio.calls())
+    };
+    *audio.voice(voice).unwrap().1
+}
+
+/// T06-066: `SndFlags` 2 places a sound, 4 centres it inside the hot spot, 8 puts it on the music slider.
+#[test]
+fn the_flags_of_a_sound_entity_say_how_it_is_heard() {
+    let flat = played(0);
+    assert_eq!((flat.spatial, flat.bus), (None, Bus::Sfx));
+    let plain = played(2).spatial.expect("placed");
+    assert!(!plain.front_blend);
+    assert!(played(6).spatial.expect("placed").front_blend);
+    assert_eq!(played(10).bus, Bus::Music);
+}
+
+/// T06-066: a cone is heard from where the ears are, and follows them; with flag 4 it is not there inside the hot spot.
+#[test]
+fn a_cone_follows_the_listener() {
+    let mut entity = setup(ENTITY, 2, false);
+    entity.cone = Some(ss2_game::entities::SoundCone {
+        forward: Vec3::NEG_Z,
+        inner: 90.0,
+        outer: 180.0,
+        outside: 0.0,
+    });
+    let at = entity.position;
+    let (ahead, behind) = (at - Vec3::Z * 50.0, at + Vec3::Z * 50.0);
+    let volume = |flags: u32, ears: Vec3| {
+        let mut audio = NullAudio::new();
+        let mut entity = entity.clone();
+        entity.flags = flags;
+        let mut sounds = LevelSounds::register(&mut audio, &[entity]);
+        sounds.hear(ahead);
+        let looped = [StaticSoundCommand::PlayLooping(ENTITY)];
+        step(&mut sounds, &mut audio, &looped, 0.0);
+        sounds.hear(ears);
+        step(&mut sounds, &mut audio, &[], 0.1);
+        let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+            panic!("{:?}", audio.calls())
+        };
+        audio.voice(voice).unwrap().1.volume
+    };
+    assert_eq!(volume(2, ahead), 0.5);
+    assert_eq!(volume(2, behind), 0.0);
+    assert_eq!(volume(6, at + Vec3::Z * 5.0), 0.5, "inside the hot spot");
+    assert_eq!(volume(6, behind), 0.0);
 }

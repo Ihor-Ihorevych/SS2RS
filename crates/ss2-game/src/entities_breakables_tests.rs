@@ -1,6 +1,6 @@
 //! Tests of the static models that break (hand-built records and setups).
 
-use ss2_sim::Transform;
+use ss2_sim::{RecordMember, Transform};
 
 use super::*;
 use crate::projectile::{DamageType, met};
@@ -545,4 +545,33 @@ fn a_tall_kicker_s_walking_kick_reaches_a_low_model() {
     let v = Vec3::new(0.0, 0.0, -5.0);
     let kicks = world.kick_around(ids[1], [v, v], 5.0, dealer, Kicker::Puppet);
     assert_eq!(kicks.kicked, 1);
+}
+
+/// T06-066: an effect that hangs on a model ends when the model breaks, auto start or not, and its sound with it.
+#[test]
+fn an_effect_on_a_model_that_breaks_stops_emitting_and_sounding() {
+    use super::super::level_flow::{EffectState, StaticSoundCommand};
+    let sound = RecordMember {
+        owner: "CEffectProperties".into(),
+        name: "pes_pbsSound".into(),
+        value: RecordValue::File("Sounds/Fire.wav".into()),
+    };
+    let fire = Record {
+        parent: Some(1),
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(2, "CEffectEntity")
+    }
+    .member("CEffectEntity", "en_bAutoStart", RecordValue::Int(1))
+    .member("CEffectProperties", "10", RecordValue::Struct(vec![sound]));
+    let (mut world, ids) = world(&[model(1), fire], vec![palm(1)]);
+    assert_eq!(world.effect_emitting(ids[1]), Some(true));
+    let _ = world.take_static_sound_commands();
+    world.action_for_test(MacroValue::Entity(ids[0]), "macDestroyOnePhase", &[]);
+    let _ = world.settle_scenery();
+    assert_eq!(world.effect_emitting(ids[1]), Some(false));
+    assert_eq!(world.effect_state(ids[1]), Some(EffectState::Terminating));
+    assert_eq!(
+        world.take_static_sound_commands(),
+        [StaticSoundCommand::Stop(ids[1])]
+    );
 }
