@@ -282,7 +282,13 @@ pub fn near_any(players: &[PlayerNet], at: Vec3, radius: f32) -> bool {
 pub(super) fn puppet_bytes(p: &crate::entities::replica::PuppetNet) -> (Vec<u8>, Vec<u8>) {
     let mut w = Writer::default();
     w.puppet(p);
-    let blob = rmp_serde::to_vec(&(p.intent, &p.locomotion)).unwrap_or_default();
+    // T08-089: its tools and its gun only for one that has any: most of a crowd have not.
+    let blob = if p.tools.is_empty() && p.gun == 0 {
+        rmp_serde::to_vec(&(p.intent, &p.locomotion))
+    } else {
+        rmp_serde::to_vec(&(p.intent, &p.locomotion, &p.tools, p.gun))
+    }
+    .unwrap_or_default();
     (w.0, blob)
 }
 
