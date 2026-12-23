@@ -59,7 +59,7 @@ A forced moving-animation pose (`en_mapDesiredPose`) overrides the result while 
 
 ### 5. Turning
 
-- **Cones:** `lpbp_fMaxLookAroundAngleH` and `...P` (degrees). Both are 0 while the leap's "no turning" flag and a second member (not identified) are both set.
+- **Cones:** `lpbp_fMaxLookAroundAngleH` and `...P` (degrees). Both are 0 while two members are both set (T01-267, **medium**): the "no turning" flag (set by a leap until `GenLeapStartRotate`, and by `CalculateDesiredTempoAndLookDir` while the puppet turns towards a direction 1 degree or more off) and a second one that is set by default, cleared by `OnBeginCGS` and set again by `OnEndCGS` (so it is clear during a consecutive generic shooting). The look of a rider (`LerpToDesiredLookRider`) uses the same test.
 - **Front heading** turns towards the desired front by at most the turn speed (environment record range blended by `en_fRnd`, moving or standing pair, x its multiplier, x the turning multiplier that a leap sets to 0) x the step. With move type `MT_GOAL_POINT` the snap window is 0.05 s. With `MT_DRIVE_STEER_LOOK` the sideways part of the desired tempo steers the heading.
 - **Drawn model:** follows the front heading at `lpbp_fRenderableRotationOverride` degrees per second when that is 0 or more, else at the global game parameter. The relative look, clamped to the cones, goes to the spine adjuster.
 - **Move direction** (animation): moving, from the quadrant; standing, "stop", "turning left" or "turning right" by the size and sign of the model's turn this step (limits not read).
