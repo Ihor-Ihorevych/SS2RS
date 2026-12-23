@@ -376,6 +376,7 @@ fn a_grenade_in_a_field_is_carried_and_one_out_of_it_is_not() {
     let mut projectiles = crate::projectile::ProjectileWorld::new();
     use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
     let class = ProjectileClass {
+        shot_down: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: true,

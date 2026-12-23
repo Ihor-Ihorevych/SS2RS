@@ -39,6 +39,7 @@ mod author.
 
 ### Fixed
 
+- You can shoot enemy rockets, bombs, footballs and fireballs out of the air, as in the original; bullets used to fly through them.
 - You hear enemies and items appear: the short sound the original plays where something is spawned was missing.
 - Destroy what brings the enemies and the fight ends as soon as the last of them is dead, without a wait for the ones that can no longer come.
 - Turrets that appear during a fight are seen tilting their guns up and down at you and swing them with some weight; only those there from the start did.

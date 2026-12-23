@@ -63,9 +63,8 @@
 //!   projectile that covers less than a quarter of the distance it should in a quarter second
 //!   explodes; a wall touch already explodes it here).
 //! - **Not modelled**: piercing; the random spin a model gets at creation (a rendering
-//!   concern, out of scope here); puppet-only effects (`bp_bExplodesOnPuppets`); a projectile's own
-//!   health (`gpp_slHealth`, "a rocket can be shot out of the air" — no incoming-damage entry point
-//!   exists for a projectile here, since there is nothing yet to shoot one down with).
+//!   concern, out of scope here); puppet-only effects (`bp_bExplodesOnPuppets`).
+//! - **Shot out of the air** (T09-785): [`crate::shot_down`].
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, sweep_hit};
@@ -75,6 +74,7 @@ use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 use crate::combat_fx::{ProjectileBurst, ProjectileContact, ProjectileSource, ProjectileView};
 use crate::damage::{Dealer, KillCredit};
 use crate::free_body::{Surface, SurfaceTable, bounce_over, solid_filter};
+use crate::shot_down::{Missile, ShotDown};
 
 /// The sphere this module casts each step to detect a touch against the world. **Provisional**
 /// (module docs): the real projectile's own collision radius is not a number the clean-room specs
@@ -349,6 +349,10 @@ pub struct ProjectileClass {
     pub min_power_seeking_ratio: f32,
     /// How a homing projectile finds its target (`bp_fSeek*`, [`SeekParams`]).
     pub seek: SeekParams,
+    /// What it takes to shoot it out of the air (T09-785). Only the machine that decides about
+    /// damage needs it: it is neither saved nor sent.
+    #[serde(skip)]
+    pub shot_down: ShotDown,
 }
 
 /// The members of a homing projectile's file that choose a target (`docs/re/projectile-classes.md`
@@ -775,6 +779,9 @@ struct Projectile {
     /// T08-015: on a co-op client, how long it has flown on by itself since the last snapshot, seconds.
     #[serde(skip)]
     coasted: f32,
+    /// What is left of [`ProjectileClass::shot_down`]'s hit points.
+    #[serde(skip)]
+    health: f32,
 }
 
 /// What a predicted missile remembers (T08-067).
@@ -1308,8 +1315,36 @@ impl ProjectileWorld {
                 .map(|(_, fired_tick)| Predicted { fired_tick }),
             blend: Vec3::ZERO,
             coasted: 0.0,
+            health: event.class.shot_down.health,
         });
         id
+    }
+
+    /// The projectiles a shot of `shooter` can shoot out of the air, all but its own (T09-785);
+    /// hand them back to [`Self::wound`] after the shot.
+    #[must_use]
+    pub fn shootable(&self, shooter: TargetId) -> Vec<Missile> {
+        self.live
+            .iter()
+            .filter(|p| p.health > 0.0 && p.owner != shooter && !p.hit_at_once)
+            .map(|p| Missile {
+                id: p.id,
+                at: p.position,
+                radius: p.class.shot_down.radius,
+                dealt: 0.0,
+            })
+            .collect()
+    }
+
+    /// Take what `missiles` were dealt from the projectiles' hit points: one that has none left
+    /// bursts where it is on its next step.
+    pub fn wound(&mut self, missiles: &[Missile]) {
+        for m in missiles.iter().filter(|m| m.dealt > 0.0) {
+            if let Some(p) = self.live.iter_mut().find(|p| p.id == m.id) {
+                p.health -= m.dealt;
+                p.hit_at_once |= p.health <= 0.0;
+            }
+        }
     }
 
     /// Tell projectile `id` it hit something at the moment it was made (`docs/re/projectile-launch.md` section 2.3,

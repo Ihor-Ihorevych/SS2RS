@@ -264,6 +264,7 @@ mod missiles {
 
     fn rocket() -> ProjectileClass {
         ProjectileClass {
+            shot_down: Default::default(),
             body: crate::free_body::Surface::DEFAULT,
             source: crate::combat_fx::ProjectileSource::NONE,
             falls_under_gravity: false,

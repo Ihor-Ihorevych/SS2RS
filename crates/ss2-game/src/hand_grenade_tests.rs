@@ -11,6 +11,7 @@ pub(crate) fn retail() -> HandGrenade {
     };
     HandGrenade {
         class: ProjectileClass {
+            shot_down: Default::default(),
             source: ProjectileSource::NONE,
             body: crate::free_body::Surface::DEFAULT,
             falls_under_gravity: true,

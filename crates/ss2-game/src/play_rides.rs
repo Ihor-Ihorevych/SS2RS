@@ -1017,15 +1017,19 @@ impl PlaySession {
         }
         // The ride itself is not among the colliders while a player sits in it.
         let mut bodies = ss2_physics::query::QueryWorld::new();
+        // T09-785: what the enemies fired can be shot out of the air.
+        let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
+        let sight = crate::shot_down::WithMissiles::new(&self.physics, &missiles);
         bodies.set_dynamic(
             self.gameplay
                 .colliders()
                 .into_iter()
                 .filter(|c| c.layers == crate::hull::PUPPET_LAYER)
+                .chain(crate::shot_down::colliders(&missiles))
                 .collect(),
         );
         let context = RayContext {
-            world: &self.physics,
+            world: &sight,
             owner: PLAYER_TARGET,
             owner_collider: None,
             player: None,
@@ -1033,6 +1037,11 @@ impl PlaySession {
             skip: &[],
         };
         let mut targets = self.gameplay.damage_targets_mut();
+        targets.extend(
+            missiles
+                .iter_mut()
+                .map(|m| m as &mut dyn crate::projectile::DamageTarget),
+        );
         let rays = enemy_bullets::fire_rays(
             &bullets,
             ring,
@@ -1044,6 +1053,7 @@ impl PlaySession {
             &mut targets,
         );
         drop(targets);
+        self.projectiles.wound(&missiles);
         let killed: Vec<TargetId> = rays
             .iter()
             .filter_map(|r| match r.end {

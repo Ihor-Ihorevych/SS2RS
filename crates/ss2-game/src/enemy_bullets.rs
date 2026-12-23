@@ -251,6 +251,7 @@ pub fn clamp_to_barrel(
 #[must_use]
 pub fn physical_bullet_class(shot: &BulletShot) -> ProjectileClass {
     ProjectileClass {
+        shot_down: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,

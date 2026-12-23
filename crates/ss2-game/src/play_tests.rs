@@ -1054,6 +1054,7 @@ use crate::projectile::{Pair, ProjectileClass};
 /// fixture).
 fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
     ProjectileClass {
+        shot_down: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
@@ -2263,6 +2264,7 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
 /// splash that reaches the owner.
 fn splash_class(area: f32, owner_multiplier: f32, life: f32) -> ProjectileClass {
     ProjectileClass {
+        shot_down: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         life_time: life,
         ignore_launcher_period: 0.0,
@@ -2355,6 +2357,7 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
     let cam = s.camera();
     let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
     let flame = ProjectileClass {
+        shot_down: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         damage_type: DamageType::Heat,
         ..test_projectile(6.0, 60.0)
@@ -2399,6 +2402,7 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
 #[test]
 fn a_flame_goes_out_on_touching_water() {
     let flame = ProjectileClass {
+        shot_down: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         damage_type: DamageType::Heat,
         ..test_projectile(6.0, 60.0)
@@ -2577,6 +2581,7 @@ fn an_enemy_projectile_bursting_on_the_level_hurts_a_player_beside_it() {
     // Into the floor three metres to the side: it never comes near the player's hull.
     let from = s.feet() + Vec3::new(3.0, 2.0, 0.0);
     let class = ProjectileClass {
+        shot_down: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         area_damage: Pair::flat(25.0),
         damage_hotspot: Pair::flat(5.0),
@@ -2765,6 +2770,7 @@ fn a_held_saw_cuts_the_enemy_in_front_until_it_dies() {
 /// A class read from a file, as the presentation can look it up.
 fn sourced_class(name: &str) -> ProjectileClass {
     ProjectileClass {
+        shot_down: Default::default(),
         source: crate::combat_fx::ProjectileSource::of(name),
         ..test_projectile(6.0, 30.0)
     }
@@ -2841,6 +2847,7 @@ fn a_flame_taking_hold_is_queued_and_the_puppet_burns_until_the_flame_is_out() {
     let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
     assert!(s.burning_puppets().is_empty());
     let flame = ProjectileClass {
+        shot_down: Default::default(),
         damage_type: DamageType::Heat,
         ..test_projectile(6.0, 60.0)
     };
@@ -3679,4 +3686,109 @@ fn a_pickup_goes_to_the_player_who_touches_it() {
         "the second player got the life"
     );
     let _ = held::FIRE;
+}
+
+/// T09-785: an enemy's projectile `ahead` metres before the player's eye, hanging there, with
+/// `health` hit points.
+fn enemy_missile(s: &mut PlaySession, owner: TargetId, ahead: f32, health: f32) -> ProjectileId {
+    let camera = s.aim_camera();
+    let class = ProjectileClass {
+        source: crate::combat_fx::ProjectileSource::NONE,
+        shot_down: crate::shot_down::ShotDown {
+            health,
+            radius: 0.3,
+        },
+        life_time: 1000.0,
+        ..test_projectile(0.0, 0.0)
+    };
+    s.projectiles.spawn(ProjectileSpawn {
+        class,
+        position: camera.position + camera.forward() * ahead,
+        direction: camera.forward(),
+        launch_velocity: Some(0.0),
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner,
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    })
+}
+
+/// T09-785: the player's bullets wear an enemy's rocket down, and it bursts where it is.
+#[test]
+fn a_bullet_shoots_an_enemy_s_projectile_out_of_the_air() {
+    use crate::projectile::DamageTarget as _;
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let enemy = TargetId(777);
+    let weak = enemy_missile(&mut s, enemy, 6.0, 5.0);
+    let own = enemy_missile(&mut s, PLAYER_TARGET, 4.0, 5.0);
+    let magic = enemy_missile(&mut s, enemy, 5.0, 0.0);
+    // Only the enemy's solid one is a target at all.
+    let mut missiles = s.projectiles.shootable(PLAYER_TARGET);
+    assert_eq!(missiles.iter().map(|m| m.id).collect::<Vec<_>>(), [weak]);
+    // The straight ray meets it, and not the world behind it.
+    let camera = s.aim_camera();
+    let ray = Ray::new(camera.position, camera.forward()).unwrap();
+    let hit = crate::shot_down::WithMissiles::new(&s.physics, &missiles)
+        .raycast(&ray, 100.0, &QueryFilter::default())
+        .expect("the missile");
+    assert_eq!(hit.collider, Some(missiles[0].collider_id()));
+    assert!((hit.distance - 5.7).abs() < 1.0e-3, "{}", hit.distance);
+    let bullet = |amount: f32| DamageHit {
+        amount,
+        damage_type: DamageType::Unset,
+        dealer: PLAYER_TARGET,
+        direction: camera.forward(),
+        point: hit.point,
+    };
+    // Two of its five points: it flies on.
+    assert!(!missiles[0].receive_damage(bullet(2.0)), "never a kill");
+    s.projectiles.wound(&missiles);
+    run(&mut s, &PlayInput::default(), 0.05);
+    assert!(s.projectiles.is_alive(weak));
+    // The other three: it bursts where it is, and is nobody's kill.
+    let mut missiles = s.projectiles.shootable(PLAYER_TARGET);
+    missiles[0].receive_damage(bullet(3.0));
+    let (at, kills) = (s.projectiles.position(weak).unwrap(), s.kills);
+    s.projectiles.wound(&missiles);
+    s.update(&PlayInput::default(), 1.0 / 60.0);
+    assert!(!s.projectiles.is_alive(weak));
+    assert!(s.last_explosions().iter().any(|e| e.position == at));
+    assert_eq!(s.kills, kills);
+    assert!(s.projectiles.is_alive(own) && s.projectiles.is_alive(magic));
+}
+
+/// T09-785: a blast of the player's wears down the projectiles around it; an enemy's does not.
+#[test]
+fn a_blast_of_the_player_s_takes_the_enemies_projectiles_with_it() {
+    for (owner, gone) in [(PLAYER_TARGET, true), (TargetId(778), false)] {
+        let mut s = session();
+        run(&mut s, &PlayInput::default(), 0.5);
+        let missile = enemy_missile(&mut s, TargetId(777), 40.0, 20.0);
+        let at = s.projectiles.position(missile).unwrap();
+        let blast = ProjectileClass {
+            source: crate::combat_fx::ProjectileSource::NONE,
+            area_damage: Pair::flat(50.0),
+            damage_hotspot: Pair::flat(4.0),
+            damage_falloff: Pair::flat(6.0),
+            ..test_projectile(0.0, 0.0)
+        };
+        let shot = s.projectiles.spawn(ProjectileSpawn {
+            class: blast,
+            position: at + Vec3::Y,
+            direction: Vec3::Y,
+            launch_velocity: Some(0.0),
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner,
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        s.projectiles.hit_at_once(shot);
+        run(&mut s, &PlayInput::default(), 0.1);
+        assert_eq!(s.projectiles.is_alive(missile), !gone);
+    }
 }

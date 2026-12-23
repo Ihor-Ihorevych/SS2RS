@@ -31,6 +31,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use crate::combat_fx::ProjectileSource;
 use crate::free_body::Surface;
 use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
+use crate::shot_down::ShotDown;
 use crate::weapon_data::{nth_member, weapon_params_path};
 
 const PARAMS_OWNER: &str = "SBaseProjectileParams";
@@ -73,7 +74,27 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         })
         .flatten()
         .unwrap_or(Surface::DEFAULT);
+    // T09-785: a solid one with hit points can be shot out of the air.
+    let of = |name: &str| params.root.find(name);
+    let solid = of("gpp_pnProjectileNature").and_then(ParamValue::as_i64) == Some(0);
+    let health = of("gpp_slHealth")
+        .and_then(ParamValue::as_i64)
+        .unwrap_or(-1);
+    let shot_down = if solid && health > 0 {
+        let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
+        let hull = nth_member(&params.root, PARAMS_OWNER, 0)
+            .and_then(ParamValue::as_file)
+            .and_then(read)
+            .and_then(|bytes| crate::hull::Hull::from_model(&bytes, &read));
+        ShotDown {
+            health: health as f32,
+            radius: hull.map_or(crate::projectile::PROBE_RADIUS, |h| h.radius),
+        }
+    } else {
+        ShotDown::default()
+    };
     Ok(ProjectileClass {
+        shot_down,
         source: ProjectileSource::of(path.as_str()),
         body,
         falls_under_gravity: flags == 1,
