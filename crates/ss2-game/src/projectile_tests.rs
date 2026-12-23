@@ -1810,6 +1810,6 @@ fn solid_projectiles_meet_and_magic_ones_pass() {
         piercing: Pair::flat(300.0),
         ..solid()
     };
-    assert_eq!(head_on(ball.clone(), solid()), (1, 1));
-    assert_eq!(head_on(ball.clone(), ball), (2, 0));
+    assert_eq!(head_on(ball, solid()), (1, 1));
+    assert_eq!(head_on(ball, ball), (2, 0));
 }
