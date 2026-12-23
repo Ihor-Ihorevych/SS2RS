@@ -983,6 +983,11 @@ impl AppAudio {
         }
     }
 
+    /// Read a changed sound file again (T02-011b); whether the bank had it.
+    pub(crate) fn reload_sound(&self, path: &ss2_vfs::VfsPath) -> bool {
+        self.audio.as_ref().is_some_and(|a| a.reload_sound(path))
+    }
+
     /// The game data folder changed: sounds come from `vfs` now.
     pub(crate) fn set_vfs(&mut self, vfs: Arc<dyn Vfs>) {
         if let Some(audio) = &mut self.audio {

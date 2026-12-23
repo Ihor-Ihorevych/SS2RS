@@ -730,6 +730,8 @@ struct App {
     /// T08-061: the lines of a dead co-op player watching a teammate (else `None`).
     spectating: Option<[String; 2]>,
     levels: Arc<Levels>,
+    /// The developer mode's watch over loose files (T02-011b).
+    hot_reload: crate::app_hot_reload::Watch,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
     phase: Option<Phase>,
@@ -1114,6 +1116,7 @@ impl App {
             spectating: None,
             scoreboard: Vec::new(),
             levels: Arc::new(levels),
+            hot_reload: Default::default(),
             sound: AppAudio::none(),
             phase: None,
             controls: PlayControls::with_keys(keys),
@@ -5229,6 +5232,17 @@ impl AppHandler for App {
         self.run_console_requests();
         self.cheats_tick();
         self.console_audio_tick();
+        if let Some(loose) = self.levels.loose() {
+            // Weapon numbers are not read again in a co-op game, where each side would get its own.
+            let weapons = match (&mut self.phase, self.levels.vfs()) {
+                (Some(Phase::Playing(playing)), Some(vfs)) if self.coop.is_none() => {
+                    Some((&mut playing.weapon_cache, vfs))
+                }
+                _ => None,
+            };
+            let dt = frame.delta.as_secs_f32();
+            self.hot_reload.tick(dt, loose, &self.sound, weapons);
+        }
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.

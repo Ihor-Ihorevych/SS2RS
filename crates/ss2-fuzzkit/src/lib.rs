@@ -161,4 +161,22 @@ pub const TARGETS: &[Target] = &[
         run: net_chunks,
         seeds: seeds::net_chunks,
     },
+    Target {
+        name: "video_cues",
+        parsers: "ss2_video::{parse_cues, companion_path}",
+        run: video_cues,
+        seeds: seeds::video_cues,
+    },
+    Target {
+        name: "preload_list",
+        parsers: "ss2_vfs::{parse_preload, preload_path}",
+        run: preload_list,
+        seeds: seeds::preload_list,
+    },
+    Target {
+        name: "server_config",
+        parsers: "ss2_server::config::ServerSettings::{from_toml, validate, apply_launch_options}",
+        run: server_config,
+        seeds: seeds::server_config,
+    },
 ];

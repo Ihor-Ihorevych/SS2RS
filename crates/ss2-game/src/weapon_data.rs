@@ -781,6 +781,21 @@ impl WeaponDataCache {
         self.loaded[slot].as_ref()
     }
 
+    /// Read every cached weapon from `vfs` again, its files having changed (T02-011b, developer mode). A weapon that
+    /// cannot be read now keeps what it had.
+    pub fn reload(&mut self, vfs: &dyn Vfs) {
+        for (index, slot) in (0u16..).zip(&mut self.loaded) {
+            if slot.is_some() {
+                match load_weapon(vfs, index, self.deathmatch) {
+                    Ok(data) => *slot = Some(data),
+                    Err(e) => {
+                        tracing::warn!(weapon = index, error = %e, "weapon data not reloaded")
+                    }
+                }
+            }
+        }
+    }
+
     /// Seed `index`'s data directly, bypassing `vfs` entirely — for a test's own fixed
     /// [`WeaponData`], or a caller that already loaded it some other way. Overwrites whatever was
     /// cached for `index` before.

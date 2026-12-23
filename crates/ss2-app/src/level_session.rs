@@ -74,6 +74,8 @@ pub(crate) struct GameData {
     crumbs_level: AtomicU8,
     /// The mods this run plays with and what was said about the choice (T13-001b).
     mods: crate::mod_choice::ModsInUse,
+    /// The watched loose files of the developer mode (`--hot-reload`, T02-011b).
+    loose: Option<ss2_vfs::LooseContent>,
 }
 
 /// No crumbs level chosen: the install's `Sam2.ini` decides.
@@ -114,6 +116,8 @@ impl GameData {
         mut vfs: ss2_vfs::LayeredVfs,
         mods: crate::mod_choice::ModsInUse,
     ) -> Result<Self, String> {
+        // Under the player's own files, which stay on top.
+        let loose = crate::app_hot_reload::mount(dir, &mut vfs, crate::app_hot_reload::enabled());
         if let Ok(bytes) = std::fs::read(dir.join(OPTIONS_FILE)) {
             let mut loose = ss2_vfs::MemoryVfs::new();
             loose
@@ -126,7 +130,13 @@ impl GameData {
         }
         let mut game = Self::from_vfs(Arc::new(vfs))?;
         game.mods = mods;
+        game.loose = loose;
         Ok(game)
+    }
+
+    /// The loose files watched in the developer mode; `None` without it.
+    pub(crate) fn loose(&self) -> Option<&ss2_vfs::LooseContent> {
+        self.loose.as_ref()
     }
 
     /// The mods this run plays with, and what was said about the choice.
@@ -143,6 +153,7 @@ impl GameData {
             levels,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
             mods: crate::mod_choice::ModsInUse::default(),
+            loose: None,
         })
     }
 

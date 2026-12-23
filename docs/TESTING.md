@@ -183,7 +183,7 @@ test workflow yet.
   a machine that has the data (see T12-002).
 - **When:** planned nightly. Not on pull requests.
 
-### 3.9 Property tests (exists for the physics queries, T07-025)
+### 3.9 Property tests (the physics queries, T07-025, and the walker, T07-025b)
 
 - **What:** `proptest` generates random meshes, rays and sphere sweeps and checks them against a slow brute-force answer or an invariant, then shrinks a failure to a minimal input. In
   `crates/ss2-physics/tests/properties.rs`: the BVH ray cast equals a loop over every triangle and does not depend on triangle order; a ray respects its maximum distance; a sphere sweep **never tunnels**
@@ -193,7 +193,8 @@ test workflow yet.
   its minimal input; copy it into an ordinary test next to the fix (proptest's own regression file does not work for integration tests, so it is switched off).
 - **What it found:** one thing, in the first run: a sphere of **radius 0** can report a touch where a ray misses a triangle by about 2e-3 (the zero-radius edge test is a tangent test). It is not a bug for the controller (radius is never 0),
   so the property is one-directional (a sphere is never later than a ray) and the slop is recorded in the test.
-- **Not covered:** "no stuck in corners" and "no tunneling at maximum speed" of the **character controller** (T07-005 does not exist: T07-025b); other crates (a fuzz-like property for the replay and save readers exists as fuzz targets, not here).
+- **The walker** (`crates/ss2-physics/tests/walker_properties.rs`, T07-025b, 64 cases each): in a thin-walled closed room, any keys, frame times, power-ups and launches of up to 150 m/s along each axis leave the body inside after every step; a body pushed into a wedge of any angle walks out again; the same inputs give the same bits, run again and on two threads. It found nothing (also with 4,000 cases).
+- **Not covered:** moving colliders, water and slopes for the walker; other crates (a fuzz-like property for the replay and save readers exists as fuzz targets, not here).
 
 ### 3.10 Fuzz tests (T12-007; the game-format targets are T02-030)
 
