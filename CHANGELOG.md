@@ -42,6 +42,7 @@ mod author.
 ### Fixed
 
 - Your character cries out as in the original: a short drop off a ledge is heard, a swimmer's jump is not, and a wound under water is silent.
+- Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
