@@ -628,6 +628,9 @@ pub(crate) struct WorldGpu {
     material_layout: wgpu::BindGroupLayout,
     /// Indexed by `repeat_u as usize + 2 * repeat_v as usize + 4 * border as usize` ([`WorldGpu::wrap`]).
     samplers: [wgpu::Sampler; 8],
+    /// What a lightmap is read with: clamped, linear, **no anisotropy** (T05-010: the original sets a lightmap's
+    /// anisotropy to 1 whatever the quality setting says, `lmp_bAllowAnisotropy` being 0 at every level).
+    lightmap_sampler: wgpu::Sampler,
     white: wgpu::TextureView,
     meshes: Vec<GpuMesh>,
     textures: Vec<GpuTexture>,
@@ -1119,6 +1122,15 @@ impl WorldGpu {
             sampler(false, true, true),
             sampler(true, true, true),
         ];
+        let lightmap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("lightmap sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 1,
+            lod_min_clamp: f32::from(sampling.skipped_mips),
+            ..Default::default()
+        });
         let white = device
             .create_texture_with_data(
                 queue,
@@ -1186,6 +1198,7 @@ impl WorldGpu {
             camera_group,
             material_layout,
             samplers,
+            lightmap_sampler,
             white,
             meshes: Vec::new(),
             textures: Vec::new(),
@@ -1830,7 +1843,7 @@ impl WorldGpu {
                 // A lightmap belongs to one placement and never repeats.
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.samplers[0]),
+                    resource: wgpu::BindingResource::Sampler(&self.lightmap_sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
