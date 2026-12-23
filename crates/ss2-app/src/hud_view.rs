@@ -10,6 +10,7 @@
 use ss2_game::entities::AimedPuppet;
 use ss2_game::items::{ItemEffect, PowerUpIndex};
 use ss2_game::power_ups::duration_seconds;
+use ss2_game::radar::Radar;
 use ss2_game::way_markers::{self, WayMarker, WayMarkerKind};
 use ss2_game::weapon_data::AmmoKind;
 use ss2_game::weapon_slots::WeaponSelection;
@@ -19,8 +20,8 @@ use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
     AmmoIcon, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState, Insets,
-    ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, ScopeShown, Talker,
-    VERTICAL_ROWS, WeaponListShown, edge_for, overlays, scope,
+    ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, RadarDot, RadarShown,
+    ScopeShown, Talker, VERTICAL_ROWS, WeaponListShown, edge_for, overlays, scope,
 };
 use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, Rect, Vec2};
@@ -61,6 +62,8 @@ pub(crate) struct HudView {
     /// The way point markers of this frame and their pulse, 0 to 1 (T09-092).
     way_marks: Vec<WayMark>,
     way_pulse: f32,
+    /// The radar, while the game option puts it on the screen (T09-291).
+    radar: Option<RadarShown>,
     /// A level script keeps Netricsa's icon up.
     netricsa: bool,
     /// Seconds the icon stays up for a found secret.
@@ -134,6 +137,24 @@ pub(crate) fn way_marks(
         .collect()
 }
 
+/// The game's radar as the HUD draws it, its dial's corner at `corner` on the HUD canvas (T09-291).
+pub(crate) fn radar_shown(corner: (f32, f32), radar: &Radar) -> RadarShown {
+    let dot = |mark: &ss2_game::radar::RadarMark| {
+        let argb = mark.kind.argb();
+        let [a, r, g, b] = argb.to_be_bytes().map(|c| f32::from(c) / 255.0);
+        RadarDot {
+            at: mark.at,
+            color: Color([r, g, b, a]),
+            arrow: mark.arrow,
+        }
+    };
+    RadarShown {
+        corner,
+        turn: radar.turn,
+        dots: radar.marks.iter().map(dot).collect(),
+    }
+}
+
 /// The marker's picture at the top of its pulse, window pixels (`ggp_pixNavBeaconCrosshairSize`).
 const WAY_MARK_PIXELS: f32 = 100.0;
 
@@ -197,6 +218,7 @@ impl HudView {
             target_age: 0.0,
             way_marks: Vec::new(),
             way_pulse: 0.0,
+            radar: None,
             netricsa: false,
             netricsa_left: 0.0,
             page: None,
@@ -219,6 +241,7 @@ impl HudView {
         self.power_ups.clear();
         self.target = None;
         self.way_marks.clear();
+        self.radar = None;
         self.netricsa = false;
         self.netricsa_left = 0.0;
         self.page = None;
@@ -292,6 +315,17 @@ impl HudView {
     pub(crate) fn set_way_marks(&mut self, marks: Vec<WayMark>, pulse: f32) {
         self.way_marks = marks;
         self.way_pulse = pulse;
+    }
+
+    /// The radar of this frame; `None` draws none.
+    pub(crate) fn set_radar(&mut self, radar: Option<RadarShown>) {
+        self.radar = radar;
+    }
+
+    /// The radar of this frame.
+    #[cfg(test)]
+    pub(crate) fn radar(&self) -> Option<&RadarShown> {
+        self.radar.as_ref()
     }
 
     /// Whether a level script keeps Netricsa's icon up.
@@ -502,6 +536,9 @@ impl HudView {
                 overlays::boss(m, &res, &mut self.frame, &name, ratio, icon);
             }
             overlays::power_ups(m, &res, &mut self.frame, &self.power_ups);
+            if let Some(radar) = &self.radar {
+                ss2_ui::hud::radar::radar(m, &res, &mut self.frame, radar);
+            }
             for mark in &self.way_marks {
                 way_mark(&mut self.frame, m, &res, mark, self.way_pulse);
             }

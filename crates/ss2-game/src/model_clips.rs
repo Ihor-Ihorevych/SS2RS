@@ -115,6 +115,9 @@ pub enum BlastKind {
     /// T09-347: the puppet appears at this moment of its appear animation
     /// (`CPuppetAppearAnimEvent`; no parameters).
     PuppetAppear,
+    /// T09-114: a spawn source lets a spawnee go at this moment of its spawn animation
+    /// (`CPuppetReleaseSpawneeAnimEvent`); the event's `id` names the attachment it leaves.
+    ReleaseSpawnee,
 }
 
 /// One attack event of a clip.
@@ -334,7 +337,9 @@ fn blast_events(
     let mut out: Vec<BlastEvent> = a
         .events
         .iter()
-        .filter(|e| e.flags & 1 == 0)
+        // A spawn source's release event is kept whatever its flags: without it the source's
+        // spawner would wait for the end of the clip.
+        .filter(|e| e.flags & 1 == 0 || e.class.ends_with("ReleaseSpawneeAnimEvent"))
         .filter_map(|e| {
             let (kind, member) = match e.class.as_str() {
                 "SMeleeDamageAnimEvent" | "CMeleeDamageAnimEvent" => {
@@ -351,6 +356,9 @@ fn blast_events(
                 "CThrowDeathToolsAnimEvent" => (BlastKind::DeathTools, ""),
                 "CPuppetDisappearAnimEvent" => (BlastKind::PuppetDisappear, ""),
                 "CPuppetAppearAnimEvent" => (BlastKind::PuppetAppear, ""),
+                "SPuppetReleaseSpawneeAnimEvent" | "CPuppetReleaseSpawneeAnimEvent" => {
+                    (BlastKind::ReleaseSpawnee, "psae_idAttachment")
+                }
                 _ => return None,
             };
             if matches!(kind, BlastKind::PuppetDisappear | BlastKind::PuppetAppear) {
@@ -362,7 +370,10 @@ fn blast_events(
                     places: Vec::new(),
                 });
             }
-            let tool = !matches!(kind, BlastKind::Melee | BlastKind::Shoot | BlastKind::Macro);
+            let tool = !matches!(
+                kind,
+                BlastKind::Melee | BlastKind::Shoot | BlastKind::Macro | BlastKind::ReleaseSpawnee
+            );
             if tool && e.flags & 4 != 0 {
                 return None;
             }
@@ -400,6 +411,29 @@ fn clip_length(a: &ss2_format_ans::Animation) -> f32 {
 }
 
 impl ModelClips {
+    /// The clips (names and lengths only) of a model whose animation sets are all stored inside
+    /// it, such as one embedded in a world file (T09-108). `None` when a set is external or could
+    /// not be read: what the model's clips are is then not known.
+    #[must_use]
+    pub fn from_embedded_sets(sets: &[AnimSetSource]) -> Option<Self> {
+        let mut clips = Vec::new();
+        for source in sets {
+            match source {
+                AnimSetSource::Embedded(set) => clips.extend(
+                    set.animations
+                        .iter()
+                        .map(|a| Clip::plain(a.name.clone(), clip_length(a))),
+                ),
+                AnimSetSource::None => {}
+                AnimSetSource::External(_) | AnimSetSource::Unreadable(_) => return None,
+            }
+        }
+        Some(Self {
+            clips,
+            ..Self::default()
+        })
+    }
+
     /// Read the model at `model_path` through `vfs`: its animation sets (embedded or external
     /// `.ans`) and its animation scheme chain.
     ///
@@ -919,6 +953,42 @@ pub type SharedClips = Arc<ClipTable>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T09-114: a spawn source's release events are kept with the flag that drops an attack's
+    /// events (the spawner puppet's and the gun turret's carry it).
+    #[test]
+    fn a_release_event_is_kept_whatever_its_flags() {
+        let event = |class: &str, member: &str, flags| ss2_format_ans::AnimEvent {
+            class: class.into(),
+            frame: 20.0,
+            flags,
+            only_in_first_loop: false,
+            params: vec![ss2_format_ans::EventParam {
+                owner: class.into(),
+                name: member.into(),
+                value: ss2_format_ans::EventValue::Name("Barrel01".into()),
+            }],
+        };
+        let animation = ss2_format_ans::Animation {
+            name: "Spawn".into(),
+            first_frame: 0,
+            last_frame: 39,
+            seconds_per_frame: 0.05,
+            fps: 20.0,
+            translations: Vec::new(),
+            rotations: Vec::new(),
+            scalars: Vec::new(),
+            events: vec![
+                event("SPuppetReleaseSpawneeAnimEvent", "psae_idAttachment", 1),
+                event("SPuppetFireAnimEvent", "pfae_idBlast", 1),
+            ],
+        };
+        let events = blast_events(&animation, &AttachmentRig::default(), &[]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, BlastKind::ReleaseSpawnee);
+        assert_eq!(events[0].id, "Barrel01");
+        assert!((events[0].seconds - 1.0).abs() < 1e-6);
+    }
 
     fn alt(weight: u32, clip: &str, seconds: Option<f32>) -> ClipAlternative {
         ClipAlternative {
