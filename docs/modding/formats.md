@@ -122,8 +122,9 @@ are not read; a skinned mesh is exported without its skeleton. [Spec](https://gi
 **`.mtr`** is a material: one or more *shader presets*, each a list of configs that pair a shader class (shade, specular,
 reflection, refraction, blended layers, terrain, ...) with numbered parameters and texture references. The same preset
 objects are embedded in `.bmf` and `.mdl` files (7,391 of them). **Verified:** structure on all 91 files, shader class codes,
-member layout. **Unknown:** what each shader computes (the shader programs are not in the data), blend types, the modifier
-members; the role of a texture slot is inferred from the textures that fill it. [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mtr.md).
+member layout. **Unknown:** parts of what each shader computes; the role of a texture slot of some classes is inferred from
+the textures that fill it. What SS2RS draws of a material: [materials and shaders](materials.md).
+[Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mtr.md).
 
 **`.mdl`** is a model: a mesh reference, materials, attachments, animation host, physics and destruction parts (3,707 files).
 `ss2-format-mdl` reads the part a static renderer needs: the bounding box, the mesh of each mesh instance (embedded in the model

@@ -20,6 +20,7 @@
 
 - [Start here: what a mod is, layout, load order](modding/start-here.md)
 - [File formats](modding/formats.md)
+- [Materials and shaders](modding/materials.md)
 - [Mod API reference](modding/api.md)
 - [Tutorial: the example mod](modding/tutorial.md)
 - [Troubleshooting: every ss2-doctor message](modding/troubleshooting.md)
