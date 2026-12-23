@@ -622,6 +622,10 @@ impl ApplicationHandler for Driver<'_> {
         }
         if let Some(window) = &self.window {
             window.window().request_redraw();
+        } else if system_ui::system_ui().is_some_and(|ui| ui.is_gone()) {
+            // T03-097: `winit` does not pass on that Android destroys the activity, and the system waits for this loop to
+            // end: with it running on, the process stays with its main thread stuck, and the app opened again hangs in it.
+            event_loop.exit();
         }
     }
 

@@ -221,7 +221,43 @@ fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>
     Ok(Some(text.try_to_string(env)?))
 }
 
+/// Whether the activity is being destroyed or has been.
+fn destroyed(env: &mut Env, activity: &JObject) -> JniResult<bool> {
+    env.call_method(activity, jni_str!("isDestroyed"), jni_sig!("()Z"), &[])?
+        .z()
+}
+
+/// End the activity and then this process (T03-097). A process of ours cannot take a second activity: `winit` makes one
+/// event loop in a process's life, and the client's globals belong to the first. Android would keep the process and
+/// open the app in it the next time.
+pub fn end_process(app: &AndroidApp) {
+    let ended = with_activity(app, |env, activity| {
+        // The system takes the activity off its list before this returns, so it does not start it again when the
+        // process goes.
+        env.call_method(activity, jni_str!("finish"), jni_sig!("()V"), &[])?;
+        let process = env.find_class(jni_str!("android/os/Process"))?;
+        let pid = env
+            .call_static_method(&process, jni_str!("myPid"), jni_sig!("()I"), &[])?
+            .i()?;
+        env.call_static_method(
+            &process,
+            jni_str!("killProcess"),
+            jni_sig!("(I)V"),
+            &[JValue::Int(pid)],
+        )?;
+        Ok(())
+    });
+    if let Err(error) = ended {
+        tracing::warn!("the process was not ended by the system: {error}");
+        std::process::exit(0);
+    }
+}
+
 impl SystemUi for AndroidSystemUi {
+    fn is_gone(&self) -> bool {
+        with_activity(&self.app, destroyed).unwrap_or(false)
+    }
+
     fn enter_immersive(&self) {
         let app = self.app.clone();
         self.app.run_on_java_main_thread(Box::new({

@@ -39,6 +39,7 @@ mod author.
 
 ### Fixed
 
+- Android: the game no longer hangs when you swipe it away and open it again, or open it again after EXIT.
 - Shots no longer stop at walls that are not there: an enemy in plain view inside a container or a house, or seen out of one, gets the crosshair's marker and can be hit, with every weapon. Enemies see and shoot through the same places.
 - Co-op: turning the mouse wheel fast could leave a second player with one gun on the screen while another one fired. The two can no longer differ, and a stronger weapon a second player picks up comes to the hand.
 - Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.

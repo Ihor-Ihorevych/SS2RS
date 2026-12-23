@@ -100,6 +100,12 @@ pub trait SystemUi: Send + Sync {
         None
     }
 
+    /// Whether the system has destroyed the app's screen for good (Android: the app was swiped away, T03-097). The window
+    /// loop asks while there is no window, and ends when it is so.
+    fn is_gone(&self) -> bool {
+        false
+    }
+
     /// Take every touch and key that waits and answer it unseen ([`answer_input`]). Returns how many there were.
     fn answer_input(&self) -> usize {
         0
