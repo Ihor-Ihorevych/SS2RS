@@ -342,6 +342,7 @@ fn uniform_of(b: &WaterBatch, frame: &WaterFrame, srgb: bool) -> [f32; UNIFORM_F
     // The weight of the plain bump sample against the scattered one.
     u[21] = 1.0 - 0.75 * b.scattering.clamp(0.0, 1.0);
     u[22] = b.flatness.max(1.0);
+    u[23] = f32::from(u8::from(b.opaque));
     let strength = b.wave_strength.clamp(0.0, 2.0);
     let mut sum = [0.0f32; 2];
     for (i, [height, length, degrees, offset]) in frame.waves.into_iter().enumerate() {

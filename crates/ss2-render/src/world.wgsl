@@ -366,6 +366,10 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     if shaded && material.look.w >= 0.0 {
         return vec4<f32>(mix(colour, vec3<f32>(material.look.w), amount), texel.a);
     }
-    let alpha = select(select(1.0, texel.a, material.base_u.w > 0.5), coverage, coverage_test);
+    if shaded && material.base_u.w > 0.5 && !coverage_test {
+        // A see-through surface fades out by the squared share the fog leaves of it, as in the game (T04-140).
+        return vec4<f32>(colour, texel.a * (1.0 - amount) * (1.0 - amount));
+    }
+    let alpha = select(1.0, coverage, coverage_test);
     return vec4<f32>(mix(colour, camera.fog_colour.rgb, amount), alpha);
 }

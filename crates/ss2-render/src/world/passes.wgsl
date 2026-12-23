@@ -370,5 +370,9 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     if params.kind.z >= 0.0 {
         return vec4<f32>(mix(colour, vec3<f32>(params.kind.z), amount), out.a);
     }
-    return vec4<f32>(mix(colour, camera.fog_colour.rgb, amount), select(1.0, out.a, params.c.y > 0.5));
+    if params.c.y > 0.5 {
+        // A see-through surface fades out by the squared share the fog leaves of it, as in the game (T04-140).
+        return vec4<f32>(colour, out.a * (1.0 - amount) * (1.0 - amount));
+    }
+    return vec4<f32>(mix(colour, camera.fog_colour.rgb, amount), 1.0);
 }

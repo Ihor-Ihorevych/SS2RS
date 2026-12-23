@@ -1758,6 +1758,51 @@ fn a_viewer_high_in_the_cube_sees_the_ceiling_sooner() {
     );
 }
 
+/// A see-through surface does not turn the fog's colour: it fades out by the squared share the fog leaves (T04-140).
+#[test]
+fn fog_fades_a_see_through_surface_out() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let white = r.create_texture(&TextureData::solid([255; 4])).unwrap();
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![WorldBatch {
+        texture: Some(white),
+        shade: Some(crate::ShadeLook {
+            shades: [None; 3],
+            ..shade_on(
+                white,
+                false,
+                ss2_render_api::particles::ParticleBlend::Alpha,
+            )
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    }])
+    .unwrap();
+    let mut shot = |strength: f32| {
+        r.set_fog(Some(ss2_render_api::scene_data::Fog {
+            colour: [1.0, 0.0, 0.0],
+            near: 0.1,
+            far: 0.2,
+            strength,
+        }))
+        .unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    let (clear, half, full) = (shot(0.0), shot(0.5), shot(1.0));
+    assert_ne!(clear, SKY_PX);
+    assert_eq!(full, SKY_PX, "nothing of it is left");
+    // Half the fog leaves half of it, squared a quarter; blended in stored values, as the game does.
+    let want = [0, 1, 2].map(|c| {
+        let (sky, own) = (u32::from(SKY_PX[c]), u32::from(clear[c]));
+        ((3 * sky + own) / 4) as u8
+    });
+    let want = [want[0], want[1], want[2], half[3]];
+    assert!(close(half, want, 2), "{clear:?} {half:?}");
+}
+
 #[test]
 fn fog_greys_out_the_far_surface_and_leaves_the_near_one_and_the_sky_alone() {
     let _gpu = gpu_test_guard();
