@@ -3100,6 +3100,47 @@ fn a_fatal_hit_leaves_a_corpse_that_is_cleaned_up_after_its_own_budget() {
     assert_eq!(world.corpses().count(), 0);
 }
 
+/// T09-066: a killed puppet whose fall has a `Ragdoll` event lies down as a stiff body, and its model with it.
+#[test]
+fn a_corpse_goes_limp_and_its_model_lies_with_it() {
+    use crate::limp_body::{LimpBody, LimpFall};
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(404, 10, 10, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.position = Vec3::ZERO;
+    puppet.model_transform = Mat4::IDENTITY;
+    puppet.legged = true;
+    puppet.params_path = Some("a.ep".into());
+    // The clip keeps the model's bone upright and tilted a little; the body has to fall over by itself.
+    let shape = (Vec3::new(0.3, 1.0, 0.2), Vec3::Y);
+    let tilt = (Vec3::ZERO, Quat::from_rotation_x(-0.4));
+    let limp = LimpBody::of_falls(vec![LimpFall::held("Fall", 0.1, shape, tilt)]);
+    world.anims.puppet_clips.insert(
+        "a.ep".into(),
+        (
+            Arc::new(crate::model_clips::ModelClips::default().with_limp_body(limp)),
+            0.2,
+        ),
+    );
+    world.damage_targets_mut()[0].receive_damage(punch_hit(300.0));
+    world.sync_deaths();
+    world.corpses[0].clip = Some("Fall".into());
+    let physics = corpse_fall::tests::floor();
+    for _ in 0..240 {
+        world.step_corpses(&physics, 1.0 / 60.0);
+    }
+    let corpse = world.corpses().next().unwrap();
+    let up = corpse.model_transform.transform_vector3(Vec3::Y);
+    // Upright in the clip, so the model is turned back by the tilt from the lying body.
+    let lying = corpse.model_transform * Mat4::from_quat(tilt.1);
+    assert!(
+        lying.transform_vector3(Vec3::Y).y.abs() < 0.1,
+        "it lies: {up}"
+    );
+    assert!(corpse.position.y.abs() < 0.05, "at {}", corpse.position);
+}
+
 /// Determinism: an identical trace of hit/chase/attack ticks gives an identical [`AnimIntent`]
 /// history and an identical corpse-cleanup outcome on every run.
 #[test]

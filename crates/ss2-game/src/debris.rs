@@ -21,7 +21,7 @@
 //! [`crate::fluids`].
 
 #[path = "debris_box.rs"]
-mod boxes;
+pub(crate) mod boxes;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_mdl::{DestructionConfig, DestructionDebris, Spread, WeightedDebris};
@@ -167,7 +167,7 @@ pub const MAX_PIECES: usize = 256;
 /// against the death records' impulses (1,000 to 2,000) make the heavy ones fly at 10 to 70 m/s.
 pub const MAX_BLAST_SPEED: f32 = 100.0;
 /// The share of its speed a piece keeps when it meets something.
-const BOUNCE: f32 = 0.35;
+pub(crate) const BOUNCE: f32 = 0.35;
 /// A piece slower than this on a floor lies still, metres a second.
 const REST_SPEED: f32 = 1.5;
 /// A piece in water takes this many steps of a tick.

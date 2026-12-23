@@ -267,15 +267,7 @@ codebase does not have at all yet.
   effects-pipeline.md` "Death, corpses and gibbing", `destruction.md`) — replacing T09-004's own
   corpse, which never gibs today (every death just plays the one death clip and sinks on its own
   timer) · `M` · `P2` · Deps: T09-004 *Delivered: the dying test, the explosion damage, its particles and sounds and the corpse's death clip and sinking were already there (T09-004, T09-087, T09-190). Added: an exploding death throws the debris of its model's destruction configuration (head, limbs, torso, flesh, flower and metal parts, read with the level), each piece with the trail effect its file names (blood, smoke; at most 48 at once); a burst character throws off its death tools; a sinking corpse plays `CorpseDisappear.pfx` and `Disappear.wav`. Checked with unit tests and one offscreen frame of a barbarian in `1_1_jungle`; not played. Left: T09-303.*
-- [~] **T09-066** [INPRG @Ihor-Ihorevych/agent · branch `T09-066-ragdoll-handoff-split-off` · 2026-12-23] · Ragdoll handoff (split off T09-004): on the knock-out/death animation's own
-  `Ragdoll` animation event (`OnAnimEventRagdoll`, `docs/re/puppet-legged-sequences.md` section 1
-  step 4), switch the puppet's mechanism to its model's `Ragdoll`/`RagdollSimple` mechanism
-  (collision category kept for a living knock-out, `corpse` for a dead one) and carry the old
-  mechanism's velocity over; for a living knock-out, the later get-up (`CLerpToAnimAdjuster`,
-  step 5) stands the puppet up at the ragdoll body's own position/facing and restores the default
-  mechanism — T09-004's own knock-out/death clip plays with no physics handoff at all today (the
-  puppet's draw transform never leaves its own fixed placement) · `M` · `P2` · Deps: T09-004,
-  T09-058
+- [ ] **T09-066** · Ragdoll handoff, what is left (split off T09-004): a **living** knocked-out puppet still lies as its clip has it, without the handoff and without the get-up at the body's place and facing (`CLerpToAnimAdjuster`, `docs/re/puppet-legged-sequences.md` section 1 step 5) · `S` · `P3` · Deps: T09-004, T09-058 · *Delivered (2026-12-23):* the dead: at the `Ragdoll` event of its fall a body becomes the stiff body of its model's `RagdollSimple` mechanism with the speed it had, its bone goes with it and the clip moves the rest (`ss2_game::limp_body`, `entities_corpse_fall.rs`). Stand-ins: it meets the level as a piece of debris does (planes, no body against body), and a mechanism of several parts on joints (the Albino's) is one stiff body. The jointed `Ragdoll` mechanism is behind a developer's switch in the original and is not used.
 - [x] **T09-067** · Level transition: the real end sequence (split off T09-025b): drive the full · *Delivered (found on audit 2026-12-22, no new code): the level's end runs as the original's: the outro movie, then the statistics screen, then the next level loads, with the episode and intro movies on arrival and the campaign's end sequence (`ss2-app` `app_movies.rs`, T06-011, T06-060, T09-269; `ss2_ui::statistics_screen`). It is not driven by the `campaign::state::Campaign` stage machine: that is T09-069.*
   `ss2_game::campaign::state::Campaign` stage machine (Outro, Load, EpisodeMovie, Intro, Spawn)
   for a level change, playing the level's own outro/episode/intro movies (T06) and the statistics

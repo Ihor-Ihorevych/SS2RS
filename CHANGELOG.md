@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Dead enemies fall as in the original: part of the way through the fall the body goes limp, keeps its speed, trips, rolls over and comes to lie the way the ground does, also on a slope.
 - Shots no longer go through the visible side of mirrored walls, such as two houses in the first part of the city (7_1).
 - The double-barrelled shotgun tears enemies to pieces up close, as in the original: every pellet of the shot counts, also those that land after the one that kills.
 - A killed enemy is thrown as in the original: each pellet adds its own push, so a full shot at close range sends a light enemy flying and hardly moves a heavy one; rockets, grenades, cannonballs and exploding enemies push as hard as their own files say. A shot no longer shoves an enemy that is still alive.
