@@ -1091,6 +1091,7 @@ impl AppAudio {
                 ready = stats.ready,
                 streamed = stats.streamed,
                 failed = stats.failed,
+                decoded_mib = stats.decoded_bytes / (1024 * 1024),
                 "level sounds loaded"
             );
         }
