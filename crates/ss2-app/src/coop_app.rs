@@ -119,11 +119,12 @@ impl CoopApp {
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::app_host(*port)?,
+                rt: coop_net::app_host(*port, &args.password)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
-                rt: coop_net::app_client(addr, &args.name, clock.now_us())?.manual_adopt(),
+                rt: coop_net::app_client(addr, &args.name, &args.password, clock.now_us())?
+                    .manual_adopt(),
             },
         };
         tracing::info!(level, "co-op: {}", status_of(&live));
@@ -151,7 +152,10 @@ impl CoopApp {
             _ => None,
         };
         let beacon = match &live {
-            Live::Host { port, .. } => crate::coop_discovery::HostBeacon::open(*port),
+            Live::Host { port, .. } => {
+                let locked = !args.password.is_empty();
+                crate::coop_discovery::HostBeacon::open(*port, locked)
+            }
             Live::Client { .. } => None,
         };
         Ok(Self {

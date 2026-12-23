@@ -14,6 +14,7 @@ use ss2_game::coop::{
     CoopHost, CoopReplica, MAX_PLAYERS, NetInput, PlayerSlot, SNAPSHOT_HZ, TICK_HZ, held, pressed,
 };
 use ss2_game::play::PlayInput;
+use ss2_net::session::MAX_PASSWORD;
 
 /// The port a host listens on unless told otherwise.
 pub const DEFAULT_PORT: u16 = 25600;
@@ -52,6 +53,8 @@ pub struct CoopArgs {
     pub name: String,
     /// `--dedicated` (T08-004): a host nobody plays on, without a window.
     pub dedicated: bool,
+    /// `--password WORD` (T08-090): what a host asks for and a client gives; empty for none.
+    pub password: String,
 }
 
 static LAUNCH: OnceLock<CoopArgs> = OnceLock::new();
@@ -77,6 +80,7 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
     let mut name: Option<String> = None;
     let mut connect: Option<String> = None;
     let mut dedicated = false;
+    let mut password = String::new();
     let mut words = args.into_iter().peekable();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -95,6 +99,12 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
                 host = Some(port);
             }
             "--dedicated" => dedicated = true,
+            "--password" => {
+                password = words
+                    .next()
+                    .filter(|p| !p.is_empty() && p.len() <= MAX_PASSWORD)
+                    .ok_or("--password needs a word of up to 128 bytes")?;
+            }
             "--name" => {
                 let value = words
                     .next_if(|n| !n.starts_with("--"))
@@ -127,12 +137,16 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
         (None, Some(addr)) => CoopRole::Client {
             addr: with_default_port(&addr),
         },
+        (None, None) if !password.is_empty() => {
+            return Err("--password needs --host or --connect".into());
+        }
         (None, None) => return Ok((None, rest)),
     };
     let args = CoopArgs {
         role,
         name,
         dedicated,
+        password,
     };
     Ok((Some(args), rest))
 }

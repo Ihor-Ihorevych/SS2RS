@@ -325,11 +325,11 @@ fn coop_shot(
         "session" => press(1),
         "levels" => {
             press(1);
-            press(6);
+            press(7);
         }
         "rules" | "items" => {
             press(1);
-            press(if what == "rules" { 4 } else { 5 });
+            press(if what == "rules" { 5 } else { 6 });
         }
         "address" => press(2),
         _ => {}
@@ -344,6 +344,7 @@ fn coop_shot(
             level: level.to_string(),
             players: n,
             max_players: 4,
+            locked: n == 2,
             build,
         };
         screen.set_found_games(vec![

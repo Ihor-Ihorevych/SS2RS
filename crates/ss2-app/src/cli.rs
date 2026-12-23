@@ -499,6 +499,7 @@ pub const APP_HELP: &str = concat!(
     "  --chapter NAME         start --level at its chapter NAME (e.g. Boss_Fight_Chapter)\n",
     "  --host [PORT]          host a co-op game of --level\n",
     "  --name NAME            the name the other players see\n",
+    "  --password WORD        the password of the co-op game to host or to join\n",
     "  --dedicated            host without playing: no window (needs the game files; type quit to stop)\n",
 );
 

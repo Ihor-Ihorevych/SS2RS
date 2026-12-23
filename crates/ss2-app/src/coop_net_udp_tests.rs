@@ -565,6 +565,37 @@ fn a_second_client_with_the_same_name_is_refused_in_words() {
     assert_eq!(rig.connected(a), Some(1));
 }
 
+/// T08-090: only who knows the password gets a seat; the refusal is the word the menu asks again on.
+#[test]
+fn a_game_with_a_password_seats_only_who_knows_it() {
+    let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let port = t.local_addr().unwrap().port();
+    let mut rig = Rig::new(super::host_with(t, "pw"), port);
+    let addr = format!("127.0.0.1:{port}");
+    let a = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| refusal_of(r, a).is_some()));
+    let why = refusal_of(&rig, a).unwrap();
+    assert!(why.contains("wrong password"), "{why}");
+    let text = ss2_ui::coop_addr::refused_text(&why, &addr);
+    assert!(text.contains("wrong password"), "{text}");
+    assert!(rig.hg.seated.is_empty());
+
+    let remote = addr.parse().unwrap();
+    let mut t = UdpTransport::bind_for(remote).unwrap();
+    let server = t.connect_to(remote);
+    let mut rt = super::client_with(t, server, "Bob", "pw", 0);
+    let mut now = rig.now;
+    for _ in 0..400 {
+        rig.run_until(1, |_| false);
+        now += 16_667;
+        rt.idle(now);
+        if matches!(rt.state(), ConnState::Connected(_)) {
+            return;
+        }
+    }
+    panic!("{:?}", rt.state());
+}
+
 #[test]
 fn a_full_host_says_so() {
     let t = UdpTransport::bind("127.0.0.1:0").unwrap();

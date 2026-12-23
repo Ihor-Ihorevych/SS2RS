@@ -40,7 +40,14 @@ fn build_of(compat: &Compat) -> Build {
 }
 
 /// What a hosted game answers.
-fn host_info(port: u16, name: &str, level: &str, players: usize, max_players: u8) -> ServerInfo {
+fn host_info(
+    port: u16,
+    name: &str,
+    level: &str,
+    players: usize,
+    max_players: u8,
+    locked: bool,
+) -> ServerInfo {
     let ours = coop_net::handshake();
     let mut name = clip(name, MAX_NAME);
     if name.is_empty() {
@@ -56,7 +63,7 @@ fn host_info(port: u16, name: &str, level: &str, players: usize, max_players: u8
         protocol: ours.version,
         schema_hash: ours.schema_hash,
         mods_hash: MOD_HASH,
-        password: false,
+        password: locked,
     }
 }
 
@@ -65,19 +72,21 @@ pub(crate) struct HostBeacon {
     responder: LanResponder,
     port: u16,
     max_players: u8,
+    locked: bool,
 }
 
 impl HostBeacon {
     /// Listens for searches for the game on UDP `port`. `None` (and a log line) when the discovery port is taken: the
     /// game goes on, friends type the address.
-    pub(crate) fn open(port: u16) -> Option<Self> {
+    pub(crate) fn open(port: u16, locked: bool) -> Option<Self> {
         let max_players = coop_net::max_players();
         let at = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT));
-        match LanResponder::bind(at, host_info(port, "", "", 1, max_players)) {
+        match LanResponder::bind(at, host_info(port, "", "", 1, max_players, locked)) {
             Ok(responder) => Some(Self {
                 responder,
                 port,
                 max_players,
+                locked,
             }),
             Err(e) => {
                 tracing::warn!(
@@ -90,8 +99,14 @@ impl HostBeacon {
     }
 
     pub(crate) fn poll(&mut self, now_us: u64, name: &str, level: &str, players: usize) {
-        self.responder
-            .set_info(host_info(self.port, name, level, players, self.max_players));
+        self.responder.set_info(host_info(
+            self.port,
+            name,
+            level,
+            players,
+            self.max_players,
+            self.locked,
+        ));
         self.responder.poll(now_us);
     }
 }
@@ -149,6 +164,7 @@ impl LanSearch {
                 level: e.info.map.clone(),
                 players: e.info.players,
                 max_players: e.info.max_players,
+                locked: e.info.password,
                 build: build_of(&e.compat),
             })
             .collect();
@@ -172,16 +188,16 @@ mod tests {
     #[test]
     fn what_a_host_answers_is_always_valid() {
         let long = "é".repeat(40);
-        let info = host_info(25600, &long, &"m".repeat(80), 300, 4);
+        let info = host_info(25600, &long, &"m".repeat(80), 300, 4, false);
         assert_eq!(info.validate(), Ok(()));
         assert_eq!((info.players, info.max_players), (4, 4));
-        assert_eq!(host_info(25600, "\n", "", 1, 4).name, "Sam");
+        assert_eq!(host_info(25600, "\n", "", 1, 4, true).name, "Sam");
     }
 
     #[test]
     fn a_host_of_another_build_is_marked_with_the_side_that_is_behind() {
         let ours = coop_net::handshake();
-        let reply = host_info(25600, "Ann", "", 1, 4);
+        let reply = host_info(25600, "Ann", "", 1, 4, true);
         let mark = |minor: u16, hash: u64| {
             let mut theirs = Handshake {
                 version: reply.protocol,

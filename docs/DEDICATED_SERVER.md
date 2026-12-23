@@ -19,7 +19,8 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
 - It writes no saves: a restart begins at `--level` again.
 - On standard input: `status`, `kick NUMBER`, `quit`. `quit` tells the players. With standard input closed (a service) it keeps running;
   a killed process tells nobody, and the players wait for the time-out.
-- **There is no password and no encryption** (T08-027): whoever knows the address can join. Limit who reaches the port with a firewall.
+- `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
+  password too; limit who reaches the port with a firewall where that matters.
 - Tried by unit tests only, among them a client joining over a local socket. **Not yet run with the game's levels or on Linux.**
 
 The rest of this page is about `ss2-server`, an older program of its own that does not serve a game.
