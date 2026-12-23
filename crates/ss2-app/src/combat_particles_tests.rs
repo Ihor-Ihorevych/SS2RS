@@ -216,7 +216,7 @@ fn bench() -> Bench {
                 rotation: ss2_core::math::Quat::IDENTITY,
                 spread: ss2_format_mdl::Spread::Point,
             }],
-            height: 2.0,
+            top: 2.0,
         },
     );
     Bench {
@@ -463,7 +463,7 @@ fn a_death_burst_with_a_spread_plays_once_at_every_place() {
                     count: 4,
                 },
             }],
-            height: 2.0,
+            top: 2.0,
         },
     );
     let death = CombatFx::Death(DeathBurst {
