@@ -98,7 +98,7 @@ The coop layout's defaults (script): difficulty `NORMAL`, lives on and 3, friend
 ## Open questions
 
 1. Which list the item, powerup and weapon switches write (the disabled-item names), the format of the OptiMatch filter and the lobby protocol: T01-201.
-2. The profile's six saved options (their storage and the file): T01-199.
+2. The profile's six saved options are its `pp_poOptions` record (`save-game.md`).
 3. The units and effect of `sgp_ctTimeLimit`, `net_bClientsMayPause` and the private slots in a running session: T01-201 (`replication.md`).
 4. The empty system link classes and `CCreateMatchMenuScreen`: T01-205.
 5. The vote functions' effect on the server (admin rights, timers): T01-201.

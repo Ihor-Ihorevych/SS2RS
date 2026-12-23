@@ -12,7 +12,7 @@ The options group is the **settings screens**: the hub, video (with an advanced 
 
 ## Evidence
 
-The export names, the layouts of the base game and of the Sam2Renovation tree (`tools/re/menu_classes_verify.py`, sections 4, 5 and 8); the profiles of all 142 named methods; the decompiled bodies of `CMSVideoOptions` (quality sync, store, resolution, network), `CMSNetworkOptions` (both sync functions), `CMSCooperativeSettings`-style tables; the preset table of the video screen was **dumped** (28 variables x 5 levels, below). **Not checked:** which variable each of the other gadgets writes (video resolution and display mode paths, the advanced screen's six groups, audio, game options, controller): the variable names a function uses are not strings in the code; T01-196. Nothing was applied.
+The export names, the layouts of the base game and of the Sam2Renovation tree (`tools/re/menu_classes_verify.py`, sections 4, 5 and 8); the profiles of all 142 named methods; the decompiled bodies of `CMSVideoOptions` (quality sync, store, resolution, network), `CMSNetworkOptions` (both sync functions), `CMSCooperativeSettings`-style tables; the preset table of the video screen was **dumped** (28 variables x 5 levels, below). The gadget-to-variable mapping of section 10 was read from the machine code of the sync functions. Nothing was applied.
 
 ## Layout / rules
 
@@ -51,7 +51,7 @@ Links `lnkVideoOptions` (to `CMSVideoOptions`), `lnkAudioOptions`, `lnkNetworkOp
 | `btnAdvancedVideoOptions_OnClick` / `_OnYes` / `_OnNo` | if there are pending changes asks to apply them first; opens `CMSAdvancedVideoOptions` | read |
 | `ExecuteFunc`, `GetAvailableResolutions`, `GetResolutionIndex`, `GetResolutionFromGadget`, `SetResolutionToGadget`, `RestoreInitDisplayModeValues`, `ResetVideoOptions`, `Step` | helpers (`ExecuteFunc`: run a console function by name; `GetResolutionIndex(w, h)`: the index in the list of modes or -1) | read / name |
 
-**`CMSAdvancedVideoOptions`** (40 functions, 33 named) is the same machinery with **six variable groups**, one `Sync<Group>ToGadgets` and `Sync<Group>FromGadgets` pair each (the prefixes are the variable families of the quality table): `Crm` (crumbs: `opslCrumbs`), `Efx` (effects: `opslBloom`, `opslLensFlareQuality`), `Gfx` (`opslHDRRendering`, `opslWaitVSyncs`, sliders `sldBrightness`, `sldContrast`, `sldGamma`), `Ren` (`opslDynamicShadows`), `Sha` (`opslReflectionQuality`, `opslRefractions`), `Tex` (`opslAnisotropy`, `opslFiltering`, `opslLODBias`, `opslLightmapQuality`, `opslLightmapSize`, `opslTextureQuality`, `opslTextureSize`). Further boxes in the layout without a group function in the name list: `opslParticleAmount`, `opslParallaxMapping`, `opslOnly11Shaders`, `opslGeometryLOD`. `OnCommandPressed` (620 bytes) asks to apply on leaving (large yes/no popup `CPopupMenuYesNoLarge`, message `msgExitScreen`) and scrolls the arranger; `OnSetCurrent` focuses the arranger and greys out `opslHDRRendering` and `opslOnly11Shaders` according to hardware (profiled, low). Only 3 `_OnChange` handlers (`opslBloom`, `opslCrumbs`, `opslDynamicShadows`) and three slider handlers exist: the rest is read at Apply. The layout is a **mixed** list of presets: `opslDynamicShadows` has `NONE`, `MINIMUM`, `LOW`, `MEDIUM`, `HIGH`, `CUSTOM`; `opslCrumbs` `NONE`, `LOW`, `OPTIMAL`, `HIGH`, `MAXIMUM`, `CUSTOM`; `opslBloom` `NONE`, `DARKER`, `OPTIMAL`, `BRIGHTER`, `GLARING`, `CUSTOM`; `opslLensFlareQuality` `NONE`, `CORONA`, `REFLECTIONS`, `GLARING`; `opslLODBias` `-3`, `-2`, `-1`, `0`, `1`, `CUSTOM`. How each option maps to variable values: T01-196.
+**`CMSAdvancedVideoOptions`** (40 functions, 33 named) is the same machinery with **six variable groups**, one `Sync<Group>ToGadgets` and `Sync<Group>FromGadgets` pair each (the prefixes are the variable families of the quality table): `Crm` (crumbs: `opslCrumbs`), `Efx` (effects: `opslBloom`, `opslLensFlareQuality`), `Gfx` (`opslHDRRendering`, `opslWaitVSyncs`, sliders `sldBrightness`, `sldContrast`, `sldGamma`), `Ren` (`opslDynamicShadows`), `Sha` (`opslReflectionQuality`, `opslRefractions`), `Tex` (`opslAnisotropy`, `opslFiltering`, `opslLODBias`, `opslLightmapQuality`, `opslLightmapSize`, `opslTextureQuality`, `opslTextureSize`). Further boxes in the layout without a group function in the name list: `opslParticleAmount`, `opslParallaxMapping`, `opslOnly11Shaders`, `opslGeometryLOD`. `OnCommandPressed` (620 bytes) asks to apply on leaving (large yes/no popup `CPopupMenuYesNoLarge`, message `msgExitScreen`) and scrolls the arranger; `OnSetCurrent` focuses the arranger and greys out `opslHDRRendering` and `opslOnly11Shaders` according to hardware (profiled, low). Only 3 `_OnChange` handlers (`opslBloom`, `opslCrumbs`, `opslDynamicShadows`) and three slider handlers exist: the rest is read at Apply. The layout is a **mixed** list of presets: `opslDynamicShadows` has `NONE`, `MINIMUM`, `LOW`, `MEDIUM`, `HIGH`, `CUSTOM`; `opslCrumbs` `NONE`, `LOW`, `OPTIMAL`, `HIGH`, `MAXIMUM`, `CUSTOM`; `opslBloom` `NONE`, `DARKER`, `OPTIMAL`, `BRIGHTER`, `GLARING`, `CUSTOM`; `opslLensFlareQuality` `NONE`, `CORONA`, `REFLECTIONS`, `GLARING`; `opslLODBias` `-3`, `-2`, `-1`, `0`, `1`, `CUSTOM`. How each option maps to variable values: section 10.
 
 #### 3.1 The quality preset table (28 variables x 5 levels)
 
@@ -120,6 +120,74 @@ The class has a layout **only in `Content/Sam2Renovation/Menus/CMSRenovationOpti
 
 No method, **no layout in any tree** (script section 8). The data has a layout `coptionsmenuscreen` (class `SOptionsMenuScreen`: music and effects volume, picture gamma, blood colour `RED`/`GREEN`/`HIPPIE`/`NO BLOOD`, gore, language `ENGLISH`/`GERMAN`/`ITALIAN`/`KOREAN`) that no exported class names by stem: probably the older options screen this class belonged to (name evidence, low: T01-205).
 
+### 10. What each gadget writes
+
+Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectProfileOptions`, the audio screen's command handler). Index = position of the selected option in the layout list, from 0. Slider `v` = the slider's integer value. Confidence **medium** (one reading of the machine code, nothing run); the variable names come from the code, the six `sam_` names from their match with the gadget names (**medium**).
+
+**Advanced video**
+
+| Gadget | Variable | Value by index |
+|---|---|---|
+| `opslFiltering` | `tex_iFiltering` | index + 21 |
+| `opslAnisotropy` | `tex_iAnisotropy` | 1, 2, 4, 8, 16 (any other index: 4) |
+| `opslLODBias` | `tex_fLODBias` | -3, -2, -1, 0, +1; index 5 (`CUSTOM`) leaves it |
+| `opslTextureQuality`, `opslLightmapQuality` | `tex_iQuality`, `lmp_iQuality` | 0, 3, 2 |
+| `opslTextureSize` | `tex_iMaxSize` | index + 10 |
+| `opslLightmapSize` | `lmp_iMaxSize` | index + 7, clamped (bounds not read) |
+| `sldBrightness` | `gfx_fBrightness` | v x 0.01 - 0.5, clamped |
+| `sldContrast` | `gfx_fContrast` | v x 0.02, clamped |
+| `sldGamma` | `gfx_fGamma` | v x 0.01 + 0.5, clamped |
+| `opslHDRRendering` | `gfx_bHDRRendering` | 1 for index 0, else 0 |
+| `opslWaitVSyncs` | `gfx_iWaitVSyncs` | 0 for index 1, else 1 |
+| `opslGeometryLOD` | `ren_fLODBias` | 1.5, 1.0, 0.75, 0.5, 0.25 |
+| `opslLensFlareQuality` | `efx_iLensFlareQuality` | index, clamped |
+| `opslParticleAmount` | `efx_fParticleBias` | 0.75, 1, 1.25, 1.5, 2 |
+| `opslBloom` | `efx_fBloomBias` | 0 (`NONE`), 0.8, 1.0, 1.1, 1.2 |
+| `opslRefractions` | `sha_bAllowRefractions` | 1 for index 0, else 0 |
+| `opslParallaxMapping` | `sha_bNoOffsetMapping` | 0 for index 0, else 1 |
+
+`opslDynamicShadows` sets five `ren_` variables, `opslCrumbs` three `crm_`, `opslReflectionQuality` two `sha_`:
+
+| Index | `ren_iDynamicShadowQuality` | `ren_fDynamicShadowSlanting` | `ren_fDynamicShadowCullSize` | `ren_fDynamicShadowFadeSize` | `ren_pixDynamicShadowSize` |
+|---|---|---|---|---|---|
+| 0 | 0 | 0.1 | 0.1 | 0.2 | 128 |
+| 1 | 1 | 0.25 | 0.05 | 0.1 | 256 |
+| 2 | 2 | 0.5 | 0.03 | 0.05 | 256 |
+| 3 | 3 | 0.75 | 0.02 | 0.03 | 512 |
+| 4 | 3 | 1.0 | 0.01 | 0.01 | 1024 |
+
+| Index | `crm_bAllowRendering` | `crm_fDistanceBias` | `crm_fDensityBias` |
+|---|---|---|---|
+| 0 | 0 | 0.5 | 0.5 |
+| 1 | 1 | 0.75 | 0.666 |
+| 2 | 1 | 1 | 1 |
+| 3 | 1 | 2 | 1.1 |
+| 4 | 1 | 3 | 1.25 |
+
+`opslReflectionQuality` writes (`sha_bFastFlatCubeReflections`, `sha_bForceFlatCubeReflections`): index 0 gives (1, 1), index 1 gives (1, 0), any other (0, 0). No writer of `opslOnly11Shaders` was seen: the screen only greys it out.
+
+**Video.** `opslTextureSize` sets `tex_iMaxSize` = `lmp_iMaxSize` = index + 10. `opslAntiAliasing`: `gfx_iAntiAliasing` = index (0 to 3). `sldGamma` as above. `opslDisplayMode`: index 0 sets `gfx_bFullScreen`, 2 `gfx_bSimulatedFullScreen`, 3 `gfx_bMaximized` (1 = a plain window). `opslMaxFPS`: `gfx_iMaxFPSActive` = 1000, 30, 60, 90, 120, 144, 240. `opslResolution`: `gfx_pixResWidth` / `gfx_pixResHeight` in full screen, else `gfx_pixWinWidth` / `gfx_pixWinHeight`. `opslQuality` is applied last, through the preset table of section 3.1, so a preset overrides the single boxes it covers. `ApplyChanges` runs `gfxRestart`, `shaReloadShaders` and `texReloadTextures` as the change needs.
+
+**Audio** (applied on leaving, on the default button and on a change of the EAX box).
+
+| Gadget | Variable | Value |
+|---|---|---|
+| `sldMasterVolume` | `sfx_fMasterVolume` | v x 0.01 |
+| `sldEffectsVolume`, `sldMusicVolume`, `sldMovieVolume` | `snd_fEffectsVolume`, `snd_fMusicVolume`, `snd_fMovieVolume` | v x 0.01 |
+| `opslVoice` | `sfx_fAttenuationByVoice` | 0.6 for index 0, else 0.9 |
+| `opslEAX` | `sfx_bAllowEAX` | 1 for index 0, else 0 |
+| `opslMaxSounds` | `sfx_iMaxActiveSounds` | (index + 2) x 5 |
+| `opslSoftwareEmulation` | `dsd_iSoftwareProcessing` | index |
+| `opslMenuMusic` | a game number whose name was not found | 1.0 for index 0, else 0 |
+
+**Game.** `opslNetricsaSubtitles`, `opslNetricsaVoice`, `opslSamSubtitles`, `opslSamVoice`, `opslNpcSubtitles`, `opslNpcVoice`: `sam_bNetricsaSubtitles`, `sam_bNetricsaVoice`, `sam_bSamSubtitles`, `sam_bSamVoice`, `sam_bNpcSubtitles`, `sam_bNpcVoice`, each 1 for index 0 (yes), else 0. `opslShowPuppetRadar`, `opslUseComboWeapons` and `opslEnableSprinting` are not console variables: they are written to the player's profile and, when a game is running, to its game information entity.
+
+**Player options** (`CMSAdvancedOptions`): everything goes to the **profile's options** (`save-game.md`), not to console variables: invert look, view bobbing, auto centre, auto aim, auto jump, flipped fire buttons, third person, weapon change, weapon list layout, radar, crosshair colour, texture and size (v x 0.01), sensitivity (v x 0.01). Two also set input variables: `opslMouseSmoothing` sets `inp_bMouseSmoothing`, and `sldDeadZone` stores v x 0.01 and sets `inp_iControllerDeadzone` = (v x 0.01) x 20,000 + 5,000, clamped. `opslMouseLook` is absent from the layout: the code asks for it and nothing on screen corresponds.
+
+**Controller.** `opslButtonsControls` presets are named in the code `default`, `standard`, `standard A`, `standard B`, `alternative`, `alternative B`, `lefty`, `custom`; `opslAxesControls` `standard`, `lefty`, `beginner`, `lefty beginner`, `custom`. Choosing one replaces the input bindings of the profile; `opslAutoAim` writes the profile.
+
+**Connection list.** The sync code produces and reads indices 0 to 3 only; the fifth entry (a second `CUSTOM`) is never selected by code.
+
 ## Invariants
 
 1. Every `_OnChange` of this page names an option, slider or integer select box of its own layout (script: 105 of 105 over the family; on this page `CMSAudioOptions.sldVoice` is the one exception).
@@ -130,12 +198,10 @@ No method, **no layout in any tree** (script section 8). The data has a layout `
 
 ## Open questions
 
-1. The variable behind each gadget of the video, advanced video, audio, game and controller screens (only the 36 above and the two bandwidth variables are named): T01-196.
-2. The option-to-value mapping of the six advanced preset groups (for example the five `opslDynamicShadows` presets and which of the 28 variables each sets): T01-196.
-3. The units of `tex_iMaxSize` and `lmp_iMaxSize` presets (10 to 14 against the default 8): T01-196.
-4. Which popup raises `msgKeepSettings` and its time limit: T01-203.
-5. The meaning of the fifth connection entry and of `opslMouseLook`: T01-196.
-6. `CGameOptionsMenuScreen` and `coptionsmenuscreen`: T01-205.
+1. The unit of `tex_iMaxSize` and `lmp_iMaxSize` (values 7 to 14; probably the base-2 logarithm of the largest side, **low**): it is read by the engine, not by these screens. The clamp bounds of the sliders and of the lightmap size were not read either.
+2. The name of the game number behind `opslMenuMusic`.
+3. Which popup raises `msgKeepSettings` and its time limit: T01-203.
+4. `CGameOptionsMenuScreen` and `coptionsmenuscreen`: T01-205.
 
 ## Test vectors
 
