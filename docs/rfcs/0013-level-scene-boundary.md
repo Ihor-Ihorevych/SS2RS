@@ -1219,6 +1219,16 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - A bump-mapped static pass with a lightmap turns its map by screen-space derivatives, not by the mesh's tangents
   (amendment 44): the vertex inputs are all taken.
 
+### Amendment 49: FXAA and the anti-aliasing row (T04-029b)
+
+- `Renderer::set_fxaa(bool)` and `fxaa()` are new: with it on, the world (with the view model and the bloom, not the interface) is drawn into an
+  intermediate texture at the window's size and one full-screen pass writes the smoothed picture to the frame before the interface is drawn. It
+  needs no multisampling and works with it and with the render scale (the world is upscaled first, then smoothed). Off, nothing is built or drawn.
+- `Renderer::msaa_counts()` lists the sample counts above 1 the device can draw the world with; 16 samples are now possible where the device has them.
+- `ss2_game::settings::offer_anti_aliasing(counts)` tells the options screen's anti-aliasing row which counts to list, and `AA_FXAA_LEVEL` (5) is the
+  level of its new FXAA word, saved as `msaa = "FXAA"`.
+- Not done: TAA (not in the original; it needs motion vectors and a history buffer).
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

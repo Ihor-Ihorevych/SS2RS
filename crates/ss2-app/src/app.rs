@@ -1149,9 +1149,10 @@ impl App {
         if let Some(line) = stats.summary_line_if_due() {
             match self.renderer.as_ref() {
                 Some(r) => tracing::info!(
-                    "{line}; render scale {:.2}, {}x MSAA",
+                    "{line}; render scale {:.2}, {}x MSAA{}",
                     r.render_scale(),
-                    r.msaa()
+                    r.msaa(),
+                    if r.fxaa() { ", FXAA" } else { "" }
                 ),
                 None => tracing::info!("{line}"),
             }
@@ -1876,6 +1877,10 @@ impl App {
             .as_ref()
             .map(PlatformWindow::monitors)
             .unwrap_or_default();
+        // The anti-aliasing row lists the multisampling this device has (T04-029b).
+        if let Some(r) = &self.renderer {
+            ss2_game::settings::offer_anti_aliasing(&r.msaa_counts());
+        }
         // The crosshair rows show the profile's values until the player picks something.
         let shown = self.shown_settings();
         if let Some(panel) = options::panel(

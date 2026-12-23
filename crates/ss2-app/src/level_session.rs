@@ -830,8 +830,15 @@ const ANDROID_DEFAULT_LEVEL: i64 = 0;
 
 /// Make the renderer draw with the anti-aliasing level: the player's choice on the options screen when they have made
 /// one (`chosen`), else the original's option (see [`anti_aliasing_level`]). A level `n` means `1 << n` samples, which
-/// the renderer lowers to what the device supports. Call before the level is uploaded (a change drops the world).
+/// the renderer lowers to what the device supports; the FXAA level draws without multisampling and smooths the picture. Call before the level is uploaded (a change drops the world).
 pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs, chosen: Option<u8>) {
+    // The options screen's FXAA word: no multisampling, a smoothing pass over the finished world instead (T04-029b).
+    if chosen == Some(ss2_game::settings::AA_FXAA_LEVEL) {
+        renderer.set_msaa(1);
+        renderer.set_fxaa(true);
+        return;
+    }
+    renderer.set_fxaa(false);
     let level = chosen.map_or_else(|| anti_aliasing_level(vfs), u32::from);
     let wanted = 1u32 << level;
     let used = renderer.set_msaa(wanted);

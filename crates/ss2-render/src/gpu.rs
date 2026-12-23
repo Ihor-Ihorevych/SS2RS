@@ -601,7 +601,7 @@ impl DeviceReport {
         .map(|format| {
             let flags = adapter.get_texture_format_features(format).flags;
             // Only 4 (and 1) are guaranteed; the others need the adapter-specific format features on the device.
-            let counts = [2u32, 4, 8]
+            let counts = [2u32, 4, 8, 16]
                 .into_iter()
                 .filter(|&n| n == 4 || adapter_specific)
                 .filter(|&n| flags.sample_count_supported(n))

@@ -131,10 +131,61 @@ fn max_fps_of(text: &str) -> Option<u32> {
     Some(word.parse().unwrap_or(0))
 }
 
-/// The words of the anti-aliasing row, by level: level `n` is `1 << n` samples, the original's own levels (the device may still lower them).
-pub const AA_LEVEL_WORDS: [&str; 5] = ["off", "2x", "4x", "8x", "16x"];
+/// The words of the anti-aliasing row, by level: level `n` up to 4 is `1 << n` samples, the original's own levels, then [`AA_FXAA_LEVEL`], the post-process
+/// smoothing (T04-029b). The row lists only the multisampling levels the device has (see [`offer_anti_aliasing`]).
+pub const AA_LEVEL_WORDS: [&str; 6] = ["off", "2x", "4x", "8x", "16x", "FXAA"];
+/// The level of the FXAA word: no multisampling, a pass over the finished picture instead.
+pub const AA_FXAA_LEVEL: u8 = 5;
 /// The level the row shows before the player has chosen one: the one the install's `Sam2.ini` ships with (`4x`).
 pub const DEFAULT_AA_LEVEL: u8 = 2;
+
+/// Which multisampling levels (bit `n` for `1 << n` samples) the anti-aliasing row offers: all of them until the host says what the device has.
+static OFFERED_AA_LEVELS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b1_1111);
+
+/// The bits of the multisampling levels a device with these sample `counts` offers: "off" always, and level `n` when `1 << n` is in `counts`.
+fn aa_level_bits(counts: &[u32]) -> u8 {
+    (1..=4u8)
+        .filter(|n| counts.contains(&(1u32 << n)))
+        .fold(1, |bits, n| bits | (1 << n))
+}
+
+/// Tell the anti-aliasing row which sample counts the device can multisample the world with (`Renderer::msaa_counts`): the row then lists "off", those levels
+/// and FXAA, so that each word does what it says (T04-029b). Call before the options screen is built. A level the player saved that the device lacks shows
+/// as the nearest lower one, as the renderer lowers it.
+pub fn offer_anti_aliasing(counts: &[u32]) {
+    OFFERED_AA_LEVELS.store(aa_level_bits(counts), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The word of the row for `level` among the levels with `bits` offered: the level itself when offered (FXAA always is), else the nearest lower one.
+fn aa_word(level: u8, bits: u8) -> &'static str {
+    let level = usize::from(level).min(AA_LEVEL_WORDS.len() - 1);
+    if level == usize::from(AA_FXAA_LEVEL) {
+        return AA_LEVEL_WORDS[level];
+    }
+    let level = (0..=level)
+        .rev()
+        .find(|n| bits & (1 << n) != 0)
+        .unwrap_or(0);
+    AA_LEVEL_WORDS[level]
+}
+
+/// [`aa_word`] with the levels the host offered.
+fn shown_aa_word(level: u8) -> &'static str {
+    aa_word(
+        level,
+        OFFERED_AA_LEVELS.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// The words the row lists for the levels with `bits` offered, FXAA last.
+fn aa_words(bits: u8) -> Vec<String> {
+    AA_LEVEL_WORDS
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| *n == usize::from(AA_FXAA_LEVEL) || bits & (1 << n) != 0)
+        .map(|(_, w)| (*w).to_owned())
+        .collect()
+}
 
 impl VideoSettings {
     /// What to ask the window layer for (`ss2_platform_api::plan_display` turns it into a plan): the mode and the resolution, on the primary monitor.
@@ -1011,10 +1062,13 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         .risky(),
         RowSpec::new(
             "msaa",
-            "Anti-aliasing (MSAA)",
-            RowKind::Choice(AA_LEVEL_WORDS.iter().map(|w| (*w).to_owned()).collect()),
-            AA_LEVEL_WORDS[usize::from(DEFAULT_AA_LEVEL)],
-        ),
+            "Anti-aliasing",
+            RowKind::Choice(aa_words(
+                OFFERED_AA_LEVELS.load(std::sync::atomic::Ordering::Relaxed),
+            )),
+            shown_aa_word(DEFAULT_AA_LEVEL),
+        )
+        .hint("Multisampling (2x to 16x) or FXAA; takes effect when the next level loads."),
         // The original's texture size and quality boxes (its Video page lists them after the anti-aliasing box); the texture row is the same setting the
         // advanced page used to list (T10-103).
         QualitySettings::options()
@@ -1104,10 +1158,7 @@ fn quality_link() -> PresetSpec {
                     .iter()
                     .map(|o| (o.name.to_owned(), preset.get(o.name).unwrap_or_default()))
                     .collect();
-                values.push((
-                    "msaa".to_owned(),
-                    AA_LEVEL_WORDS[usize::from(aa)].to_owned(),
-                ));
+                values.push(("msaa".to_owned(), shown_aa_word(aa).to_owned()));
                 (tier.name().to_owned(), values)
             })
             .collect(),
@@ -1490,7 +1541,7 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         ("max_fps".to_owned(), max_fps_text(v.max_fps).to_owned()),
         (
             "msaa".to_owned(),
-            AA_LEVEL_WORDS[usize::from(v.anti_aliasing.unwrap_or(DEFAULT_AA_LEVEL))].to_owned(),
+            shown_aa_word(v.anti_aliasing.unwrap_or(DEFAULT_AA_LEVEL)).to_owned(),
         ),
         ("fov".to_owned(), v.fov.to_string()),
         (
@@ -1894,7 +1945,7 @@ fn read_back(
         .and_then(|level| u8::try_from(level).ok())
         .ok_or_else(|| format!("msaa {msaa:?} is not an anti-aliasing level"))?;
     // The level the row shows before any choice is no choice: it stays unchosen (the install's own level applies).
-    let shown_default = AA_LEVEL_WORDS[usize::from(DEFAULT_AA_LEVEL)];
+    let shown_default = shown_aa_word(DEFAULT_AA_LEVEL);
     s.video.anti_aliasing = if msaa == shown_default && base.video.anti_aliasing.is_none() {
         None
     } else {
