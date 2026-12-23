@@ -36,6 +36,8 @@ mod particles_gpu_tests;
 mod plan;
 mod scissor;
 #[cfg(test)]
+mod shader_validation_tests;
+#[cfg(test)]
 mod skinned_gpu_tests;
 mod text;
 mod ui_frame;
