@@ -44,7 +44,7 @@ malformed input, borrowed/zero-copy where possible, every loader has a synthetic
 - [x] **T02-025** · `.fnt` font loader (+ glyph atlas data) · `S` · `P1` · Deps: T01-018 — new crate `ss2-format-fnt` (`Font`, `Glyph`, `FntLoader`; the atlas is an `ss2_format_tex::Texture`; glyph lookup, `layout`, `text_width`, `uv`): all 21 `.fnt` files of the retail install load with the counts of `fnt.md` (code tables 127 x 5, 8,231 x 3, 8,483 x 13; atlases DXT5 10, 32-bit 7, DXT3 4) and the GameConsoleFont test vector
 - [x] **T02-026** · Sound loaders: `.wav` (PCM/ADPCM?), `.ogg` (Vorbis, streaming) · `M` · `P1` · 🟢 · *Closed 2026-12-22: delivered as T06-002 (`ss2-audio/src/decode.rs`, `stream.rs`), used by `ss2-app`; MS ADPCM and A-law are T06-028.*
 - [ ] **T02-027** · Text/localization loaders (`.srt`?, `.dsc`, `.nfo`, string tables) · `S` · `P2`
-- [ ] **T02-028** · `.preload` lists → prefetch plan · `S` · `P2` · 🟢
+- [~] **T02-028** [INPRG @Alrighter · branch `T02-028-preload-lists-prefetch-plan` · 2026-12-23] · `.preload` lists → prefetch plan · `S` · `P2` · 🟢
 - [ ] **T02-029** · Config/script-ish text types (`.cfg .mac .scp …` per T01-019) · `M` · `P2`
 
 ## Quality

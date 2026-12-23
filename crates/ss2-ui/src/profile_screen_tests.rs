@@ -212,3 +212,101 @@ fn a_finger_dragging_the_list_moves_the_rows_with_it() {
     screen.pan(-1.0e6);
     assert!(!screen.view().more_below, "stops at the end");
 }
+
+#[test]
+fn a_list_for_the_settings_opens_the_page_of_links_over_itself() {
+    let mut screen = ProfileScreen::for_settings(names(&["Sam", "Mia"]), 1);
+    assert!(screen.is_for_settings() && !screen.in_settings());
+    // Choosing a profile is the host's to answer: it puts the profile in force and then opens the page.
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Choose(1))
+    );
+    screen.open_settings();
+    let view = screen.view();
+    assert!(view.rows.is_empty() && !view.more_below);
+    let hub = view.hub.expect("the page of links");
+    let labels: Vec<_> = hub.iter().map(|r| r.label).collect();
+    assert_eq!(
+        labels,
+        [
+            "CHANGE NAME",
+            "KEYBOARD & MOUSE CONTROLS",
+            "CONTROLLER CONTROLS",
+            "ADVANCED OPTIONS",
+            "MULTIPLAYER CHARACTERS"
+        ]
+    );
+    assert!(hub[0].focused);
+}
+
+#[test]
+fn the_links_walk_wrap_and_open_their_pages_and_back_returns_to_the_list() {
+    let mut screen = ProfileScreen::new(names(&["Sam"]), 0);
+    screen.open_settings();
+    nav(&mut screen, NavInput::Up);
+    assert_eq!(screen.focus(), 4, "up from the first wraps to the last");
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Open(HubLink::Characters))
+    );
+    for _ in 0..3 {
+        nav(&mut screen, NavInput::Down);
+    }
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Open(HubLink::Controller))
+    );
+    nav(&mut screen, NavInput::Down);
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Open(HubLink::Advanced))
+    );
+    // Back leaves the page for the list, and from the list it leaves the screen.
+    assert_eq!(nav(&mut screen, NavInput::Back), None);
+    assert!(!screen.in_settings() && screen.view().hub.is_none());
+    assert_eq!(nav(&mut screen, NavInput::Back), Some(ProfileCommand::Back));
+}
+
+#[test]
+fn change_name_asks_for_the_name_of_the_profile_in_use_and_renames_it() {
+    let mut screen = ProfileScreen::new(names(&["Sam", "Mia"]), 1);
+    screen.open_settings();
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    let popup = screen.view().naming.expect("the name popup");
+    assert_eq!((popup.title, popup.text.as_str()), (RENAME_TITLE, "Mia"));
+    clear(&mut screen);
+    typed(&mut screen, "Maya");
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Rename(1, "Maya".to_string()))
+    );
+    // The page is still up under the popup, and the host's new names keep it.
+    assert!(screen.in_settings());
+    screen.set_profiles(names(&["Sam", "Maya"]), 1, 1);
+    assert!(screen.in_settings() && !screen.popup_open());
+}
+
+#[test]
+fn the_pointer_hits_the_links_and_the_back_entry() {
+    let mut screen = ProfileScreen::new(names(&["Sam"]), 0);
+    screen.open_settings();
+    let click = |screen: &mut ProfileScreen, at: Vec2| {
+        screen.handle(UiInput::PointerPressed(at));
+        screen.handle(UiInput::PointerReleased(at))
+    };
+    let at = centre(profile_hub::link_rect(1));
+    assert_eq!(
+        click(&mut screen, at),
+        Some(ProfileCommand::Open(HubLink::Controls))
+    );
+    assert_eq!(screen.focus(), 1);
+    // A press that moves off its link before the release does nothing.
+    screen.handle(UiInput::PointerPressed(at));
+    assert_eq!(
+        screen.handle(UiInput::PointerReleased(centre(profile_hub::link_rect(3)))),
+        None
+    );
+    assert_eq!(click(&mut screen, centre(back_rect())), None);
+    assert!(!screen.in_settings());
+}

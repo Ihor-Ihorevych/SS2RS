@@ -339,6 +339,8 @@ pub struct CoopMenu {
     /// The names of the characters to choose from, and the chosen one.
     characters: Vec<String>,
     character: u8,
+    /// Opened on the page of characters alone (T10-095): choosing one, or Back, leaves the screen.
+    alone: bool,
 }
 
 impl CoopMenu {
@@ -372,7 +374,20 @@ impl CoopMenu {
             rules: Vec::new(),
             characters: Vec::new(),
             character: 0,
+            alone: false,
         }
+    }
+
+    /// Show the page of characters and nothing else (T10-095, the profile settings' "multiplayer characters"): choosing one, or Back, gives
+    /// [`CoopMenuCommand::Back`], and [`CoopMenu::chosen_character`] says which one is chosen.
+    pub fn pick_character_only(&mut self) {
+        self.alone = true;
+        self.open(Page::Characters);
+    }
+
+    /// The character chosen so far (an index into the names given to [`CoopMenu::set_characters`]).
+    pub fn chosen_character(&self) -> usize {
+        usize::from(self.character)
     }
 
     /// The characters a player can look like and the one chosen (at most 256; no row with fewer than two).
@@ -866,6 +881,7 @@ impl CoopMenu {
                     self.focus = 1;
                 }
             }
+            Page::Characters if self.alone => return Some(CoopMenuCommand::Back),
             Page::Characters => {
                 self.open(Page::Hub);
                 let row = self.entries().iter().position(|e| *e == Entry::Character);

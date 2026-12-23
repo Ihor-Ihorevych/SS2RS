@@ -2131,6 +2131,74 @@ fn choosing_a_profile_puts_its_saves_and_settings_in_force() {
     assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
 }
 
+/// T10-095: "Profile Settings" asks for the profile, then shows the page of links; the name changes there, the controls page opens
+/// straight and Back from it shows the page of links again, and a game with no characters to choose says so.
+#[test]
+fn the_profile_settings_page_renames_and_opens_the_pages_it_links_to() {
+    use ss2_ui::data_wizard::WizardInput;
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, saves) = (tmp.path().join("config"), tmp.path().join("saves"));
+    let mut a = app();
+    a.menu.set_original(true);
+    a.settings_path = Some(config.join("settings.toml"));
+    a.options_path = Some(config.join("options.toml"));
+    a.save_dir = Some(saves.clone());
+    a.profiles = Some(crate::profiles::ProfileStore::open(&config, &saves));
+    let activate = UiInput::Nav(NavInput::Activate);
+    let down = UiInput::Nav(NavInput::Down);
+
+    // The fourth row of the main menu.
+    for _ in 0..3 {
+        a.dispatch(down);
+    }
+    a.dispatch(activate);
+    let list = a.profile_screen.as_ref().expect("the profile list");
+    assert!(list.is_for_settings() && !list.in_settings());
+    a.dispatch(activate);
+    assert!(a.profile_screen.as_ref().unwrap().in_settings());
+    assert_eq!(a.menu.screen(), ScreenId::Title);
+
+    // CHANGE NAME asks for the name of the profile in use and the new name is kept.
+    a.dispatch(activate);
+    assert!(a.profile_naming());
+    let screen = a.profile_screen.as_mut().unwrap();
+    for _ in 0..40 {
+        screen.handle_typing(WizardInput::Backspace);
+    }
+    screen.handle_typing(WizardInput::Text("Pete".to_string()));
+    a.dispatch(activate);
+    assert_eq!(a.profiles.as_ref().unwrap().names(), ["Pete".to_string()]);
+    assert!(a.profile_screen.as_ref().unwrap().in_settings());
+
+    // KEYBOARD & MOUSE CONTROLS opens that page of the options straight; Back shows the page of links again.
+    a.dispatch(down);
+    a.dispatch(activate);
+    assert!(a.profile_screen.is_none());
+    assert_eq!(a.menu.screen(), ScreenId::Options);
+    let panel = a.menu.options_panel().expect("the options panel");
+    assert_eq!(panel.view().caption, "CONTROLS");
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    a.profile_trip_return();
+    assert_eq!(a.menu.screen(), ScreenId::Title);
+    assert!(a.profile_screen.as_ref().unwrap().in_settings());
+
+    // The controller's link goes to the same page with the dead zone row in focus.
+    a.dispatch(down);
+    a.dispatch(activate);
+    let panel = a.menu.options_panel().expect("the options panel");
+    assert_eq!(panel.screen().focused(), "controller_dead_zone");
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    a.profile_trip_return();
+
+    // Without the install there is one character: the button says so and stays on the page.
+    a.dispatch(down);
+    a.dispatch(down);
+    a.dispatch(activate);
+    assert!(a.coop_screen.is_none());
+    let screen = a.profile_screen.as_ref().unwrap();
+    assert!(screen.in_settings() && screen.popup_open());
+}
+
 /// An app playing the test room, saving into a folder of its own.
 fn playing_with_saves(name: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("ss2rs-test-{name}-{}", std::process::id()));
