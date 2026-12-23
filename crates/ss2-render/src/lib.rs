@@ -3,6 +3,7 @@
 
 mod batch;
 mod bc;
+mod blend_order;
 mod bloom;
 mod context;
 mod debug_lines;
