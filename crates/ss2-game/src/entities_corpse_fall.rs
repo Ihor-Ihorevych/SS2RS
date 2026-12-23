@@ -146,11 +146,23 @@ impl DeathMotion {
         self.shove = Vec3::ZERO;
     }
 
+    /// The living puppet has been put at `at`: it has no speed of its own.
+    pub(super) fn carried_to(&mut self, at: Vec3) {
+        (self.last, self.velocity) = (Some(at), Vec3::ZERO);
+    }
+
     /// The living puppet was moved by hand by `shift`: that is not speed of its own.
     pub(super) fn shoved(&mut self, shift: Vec3) {
         if let Some(last) = &mut self.last {
             *last += shift;
         }
+    }
+
+    /// Take the running burst of hits: the change of speed it gives a body of `mass` kilograms.
+    pub(super) fn take_burst(&mut self, mass: Option<f32>) -> Vec3 {
+        let speed = self.launch(mass) - self.velocity;
+        self.burst = Vec3::ZERO;
+        speed
     }
 
     /// The speed a body of `mass` kilograms starts with: what it had, and the burst's impulse.
@@ -282,6 +294,67 @@ impl CorpseFall {
         Some((now, foot, rests))
     }
 
+    /// Carry the body whose model stands at `model` and whose foot is at `position` on by `dt` seconds; `limp` is
+    /// the way it goes limp in the clip it falls with. Gives whether it has to be carried further.
+    pub(super) fn carry<S: SpatialQuery + ?Sized>(
+        &mut self,
+        env: &GroundEnv<'_, S>,
+        limp: Option<(&LimpBody, &LimpFall)>,
+        model: &mut Mat4,
+        position: &mut Vec3,
+        stretch: f32,
+        dt: f32,
+    ) -> bool {
+        let dt = dt.min(0.05);
+        if let Some((body, way)) = limp {
+            let (_, rotation, at) = model.to_scale_rotation_translation();
+            let placed = Placed {
+                position: at,
+                rotation,
+                stretch,
+            };
+            if let Some((now, foot, rests)) = self.step_limp(env, body, way, &placed, dt) {
+                *model = Mat4::from_rotation_translation(now.rotation, now.position);
+                *position = foot;
+                return !rests;
+            }
+        }
+        let strides = (self.velocity.length() * dt / STRIDE)
+            .ceil()
+            .clamp(1.0, 8.0);
+        let (mut at, mut rests) = (*position, false);
+        for _ in 0..strides as u32 {
+            (at, rests) = self.step(env, at, dt / strides);
+            if rests {
+                break;
+            }
+        }
+        let shift = at - *position;
+        if shift != Vec3::ZERO {
+            *model = Mat4::from_translation(shift) * *model;
+            *position = at;
+        }
+        // A body that lies still already goes limp all the same when its clip says so.
+        !rests || (limp.is_some() && self.age < LONGEST)
+    }
+
+    /// The hits that killed a puppet as it lay knocked out give its body `speed` more.
+    pub(super) fn push(&mut self, speed: Vec3) {
+        if speed == Vec3::ZERO {
+            return;
+        }
+        self.age = self.age.min(LONGEST * 0.5);
+        match &mut self.limp {
+            Some(body) => {
+                body.velocity = (body.velocity + speed).clamp_length_max(MAX_SPEED);
+                body.still = 0.0;
+            }
+            None => {
+                self.velocity += Vec3::new(speed.x, 0.0, speed.z);
+            }
+        }
+    }
+
     /// One step from `from`: where the body is after it, and whether it has come to rest.
     fn step<S: SpatialQuery + ?Sized>(
         &mut self,
@@ -387,49 +460,23 @@ impl GameplayWorld {
             let Some(mut fall) = corpse.fall.take() else {
                 continue;
             };
-            let dt = dt.min(0.05);
-            let clips = corpse
+            let limp = corpse
                 .params_path
                 .as_deref()
-                .and_then(|p| self.anims.puppet_clips.get(p));
-            let limp = clips
+                .and_then(|p| self.anims.puppet_clips.get(p))
                 .and_then(|(clips, _)| clips.limp_body())
                 .and_then(|body| Some((body, body.fall(corpse.clip.as_deref()?)?)));
-            if let Some((body, way)) = limp {
-                let (_, rotation, position) =
-                    corpse.model_transform.to_scale_rotation_translation();
-                let placed = Placed {
-                    position,
-                    rotation,
-                    stretch: corpse.stretch,
-                };
-                if let Some((now, foot, rests)) = fall.step_limp(&env, body, way, &placed, dt) {
-                    corpse.model_transform =
-                        Mat4::from_rotation_translation(now.rotation, now.position);
-                    corpse.moved(foot - corpse.position);
-                    if !rests {
-                        corpse.fall = Some(fall);
-                    }
-                    continue;
-                }
-            }
-            let strides = (fall.velocity.length() * dt / STRIDE)
-                .ceil()
-                .clamp(1.0, 8.0);
-            let (mut at, mut rests) = (corpse.position, false);
-            for _ in 0..strides as u32 {
-                (at, rests) = fall.step(&env, at, dt / strides);
-                if rests {
-                    break;
-                }
-            }
-            let shift = at - corpse.position;
-            if shift != Vec3::ZERO {
-                corpse.model_transform = Mat4::from_translation(shift) * corpse.model_transform;
-                corpse.moved(shift);
-            }
-            // A body that lies still already goes limp all the same when its clip says so.
-            if !rests || (limp.is_some() && fall.age < LONGEST) {
+            let mut at = corpse.position;
+            let goes_on = fall.carry(
+                &env,
+                limp,
+                &mut corpse.model_transform,
+                &mut at,
+                corpse.stretch,
+                dt,
+            );
+            corpse.moved(at - corpse.position);
+            if goes_on {
                 corpse.fall = Some(fall);
             }
         }

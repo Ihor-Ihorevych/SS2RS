@@ -123,6 +123,8 @@ mod music_glue;
 mod corpse_body;
 #[path = "entities_corpse_fall.rs"]
 mod corpse_fall;
+#[path = "entities_knock_out.rs"]
+mod knock_out;
 
 #[path = "entities_fx.rs"]
 mod fx_glue;
@@ -468,9 +470,8 @@ pub fn apply_damage_to_player(
 }
 
 /// `CLeggedPuppetEntity::en_lpsState`'s knock-out half (roadmap T09-058,
-/// `docs/re/puppet-legged-sequences.md` section 1): this engine's puppets have no ragdoll/get-up
-/// animation to time the real `LPS_KNOCK_OUT` state machine against, so the whole sequence (steps
-/// 1-5 of the spec) is folded into one countdown (module docs on [`PuppetRuntime::ko`]).
+/// `docs/re/puppet-legged-sequences.md` section 1). How the body falls, lies and gets up meanwhile is
+/// in `entities_knock_out.rs` (T09-066).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum KnockOutState {
     /// Not knocked out (the common case, and `LPS_NONE` after `OnKOFinished`/`SetState`).
@@ -490,12 +491,9 @@ pub enum KnockOutState {
 /// ticks in the original's fixed-point clock, read here simply as seconds.
 pub const KO_RESTART_GATE_SECONDS: f32 = 0.25;
 
-/// The get-up wait this engine uses for every knock-out (`docs/re/puppet-legged-sequences.md`
-/// section 1 step 5: "think `OnKOFinished` after `max(1.0, length of that animation - 0.2)`
-/// seconds (**1.0 s without an animation**)") — **provisional**: this engine plays no get-up
-/// animation yet at the `ss2-game` layer (`crate::enemy_attacks` module docs' own pattern for an
-/// unmodelled animation length), so the spec's own "without an animation" number is used outright
-/// rather than guessed.
+/// The shortest time a puppet takes to get up after a knock-out, and the whole of it without a clip for it
+/// (`docs/re/puppet-legged-sequences.md` section 1 step 5: `max(1.0, length of that animation - 0.2)`
+/// seconds, 1.0 s without an animation).
 pub const KNOCK_OUT_GET_UP_SECONDS: f32 = 1.0;
 
 /// How long a dead puppet's corpse stays after its fall before its draw is removed (roadmap
@@ -750,6 +748,9 @@ pub struct PuppetRuntime {
     /// itself.
     #[serde(default)]
     pub ko_restart_gate: f32,
+    /// Its body while it is knocked out (T09-066, `entities_knock_out.rs`).
+    #[serde(default)]
+    ko_body: Option<knock_out::KnockedOut>,
     /// This puppet's own live animation intent (roadmap T09-004, `crate::puppet_anim` module
     /// docs): recomputed every [`GameplayWorld::think_ai`] tick by [`puppet_anim::resolve_intent`]
     /// — `ss2-app` (`puppet_render.rs`) is the one that turns it into an actual clip and plays it.
@@ -1779,6 +1780,7 @@ impl DamageTarget for PuppetRuntime {
             // impulses of the burst, added up, may knock it out, and then push it.
             let impulse = self.death_motion.burst();
             if self.try_start_knock_out(impulse.length()) {
+                self.death_push = hit.direction;
                 self.death_motion.push(impulse, self.mass);
             }
         }
@@ -3284,6 +3286,7 @@ impl GameplayWorld {
             kill_score: 0,
             ko: KnockOutState::None,
             ko_restart_gate: 0.0,
+            ko_body: None,
             anim: AnimIntent::default(),
             locomotion: moving_anim::Locomotion::default(),
             moved_parts: Vec::new(),
@@ -4058,7 +4061,12 @@ impl GameplayWorld {
             if let Some(p) = self.puppets.get(id)
                 && !p.explodes()
             {
-                let clip = death_clip_of(p, &self.anims.puppet_clips);
+                // T09-066: one that dies as it lies knocked out goes on lying.
+                let down = p.lying();
+                let clip = down.map_or_else(
+                    || death_clip_of(p, &self.anims.puppet_clips),
+                    |d| Some(d.clip()),
+                );
                 body_clip = Some(clip.as_ref().map(|(name, _)| name.clone()));
                 let config = p.corpse;
                 let steady = config.steady.unwrap_or(CORPSE_STEADY_SECONDS);
@@ -4089,9 +4097,12 @@ impl GameplayWorld {
                     // one names none.
                     effect: !config.own_config,
                     lifetime,
-                    remaining: lifetime,
+                    remaining: lifetime - down.map_or(0.0, knock_out::KnockedOut::age),
                     drift: Vec3::ZERO,
-                    fall: corpse_fall::CorpseFall::of(p),
+                    fall: match down {
+                        Some(down) => down.killed(p),
+                        None => corpse_fall::CorpseFall::of(p),
+                    },
                     body: p.death.map(|death| corpse_body::CorpseBody {
                         entity: *id,
                         target_id: p.target_id,
@@ -5877,17 +5888,18 @@ impl GameplayWorld {
             // (`docs/re/puppet-legged-sequences.md` section 1: "it doesn't move or attack") —
             // `OnKOFinished` (`remaining` reaching 0) falls straight through to resume AI the
             // same tick it gets up, rather than waiting one more tick idle.
-            if let KnockOutState::Down { remaining } = &mut puppet.ko {
-                *remaining -= dt;
-                if *remaining > 0.0 {
-                    // T09-004: outranks every other intent (`puppet_anim::resolve_intent`).
-                    puppet.anim = AnimIntent::KnockedOut;
-                    puppet.moments.discard_hits();
-                    puppet.actions.interrupt();
-                    settle_in_place(&mut self.model, puppet, &ground_env, dt);
-                    continue;
-                }
-                puppet.ko = KnockOutState::None;
+            if knock_out::lie(
+                &mut self.model,
+                puppet,
+                &self.anims.puppet_clips,
+                &ground_env,
+                dt,
+            ) {
+                // T09-004: outranks every other intent (`puppet_anim::resolve_intent`).
+                puppet.anim = AnimIntent::KnockedOut;
+                puppet.moments.discard_hits();
+                puppet.actions.interrupt();
+                continue;
             }
             if ridden.contains(&puppet.entity) {
                 // T09-220: a ride a player sits in is his to drive (`brain-rides.md`: the ride's

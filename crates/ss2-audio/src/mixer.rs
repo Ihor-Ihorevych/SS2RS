@@ -2,9 +2,12 @@
 //! no audio device and no decoder. The mixer thread of the audio engine (T06-001) or an offline renderer ([`render_offline`]) calls
 //! [`Mixer::render`] for each block; decoded samples come from [`SampleBuffer`]s registered under a [`SoundId`].
 //!
-//! * **Voices** play a buffer with a volume, a pitch (resampled by linear interpolation), a bus, a priority, optional looping and an optional
+//! * **Voices** play a buffer with a volume, a pitch, a bus, a priority, optional looping and an optional
 //!   position. A spatial voice is attenuated by distance (linearly from `min_distance` to `max_distance`, silent beyond) and panned with an
 //!   equal-power law from where it is relative to the listener; a 2D voice is centred.
+//! * **Resampling.** A decoded buffer whose rate is **below the mixer's** is read with the band-limited kernel of `crate::resample`
+//!   (images above the source's Nyquist frequency suppressed, but for content right at it), whatever the pitch; a buffer at the mixer's rate or above, and every stream,
+//!   by linear interpolation. The voice's position is in source frames either way, so loops and ends do not depend on it.
 //! * **Buses** (`Master`, `Music`, `Sfx`, `Voice`, `Ui`) have user volumes (0 to 1); `Master` scales the rest. **Ducking** lowers `Music` while any
 //!   `Voice` voice is audible, with an attack and a release.
 //! * **Voice management** (T06-022, the original's policy). At most `max_voices` voices are mixed, by priority, then loudness, then age. A voice
@@ -36,6 +39,7 @@ use ss2_audio_api::{Bus, Listener, PlayParams, Priority, SoundId, VoiceId, Voice
 use ss2_core::math::Vec3;
 use ss2_core::{Error, Result};
 
+use crate::resample::SourceKernel;
 use crate::reverb::{Reverb, ReverbParams, reverb_for_environment};
 use crate::stream::StreamReader;
 
@@ -250,6 +254,8 @@ pub struct Mixer {
     reverb_params: Option<ReverbParams>,
     /// The effects and speech of the block, summed apart for the reverb.
     send: Vec<f32>,
+    /// Reads the buffers that are below the mixer's rate.
+    kernel: SourceKernel,
 }
 
 /// How long the reverb's send level takes to follow a change of environment, in milliseconds.
@@ -302,6 +308,7 @@ impl Mixer {
             reverb_level: 0.0,
             reverb_params: None,
             send: Vec::new(),
+            kernel: SourceKernel::new(),
         })
     }
 
@@ -737,6 +744,7 @@ impl Mixer {
         let mut finished: Vec<VoiceId> = Vec::new();
         let (mut audible_count, mut virtual_count) = (0usize, 0usize);
         let mixer_rate = f64::from(self.cfg.sample_rate);
+        let kernel = &self.kernel;
         for (id, v) in &mut self.voices {
             if v.paused {
                 // Held: nothing is mixed and nothing moves; a stop still runs its course.
@@ -784,9 +792,15 @@ impl Mixer {
                 &mut *out
             };
             let done = match &mut v.source {
-                Source::Buffer(buffer) => {
-                    mix_buffer(buffer, &v.params, &mut v.cursor, &mut v.stop, &ctx, sink)
-                }
+                Source::Buffer(buffer) => mix_buffer(
+                    buffer,
+                    kernel,
+                    &v.params,
+                    &mut v.cursor,
+                    &mut v.stop,
+                    &ctx,
+                    sink,
+                ),
                 Source::Stream(stream) => {
                     let block =
                         mix_stream(stream, &v.params, &mut v.cursor, &mut v.stop, &ctx, sink);
@@ -876,6 +890,7 @@ impl BlockCtx {
 /// One block of a voice that plays a decoded buffer. Returns whether the voice has ended.
 fn mix_buffer(
     buffer: &SampleBuffer,
+    kernel: &SourceKernel,
     params: &PlayParams,
     cursor: &mut f64,
     stop: &mut Option<(u64, u64)>,
@@ -885,6 +900,8 @@ fn mix_buffer(
     let src_frames = buffer.frames();
     let step = f64::from(params.pitch) * f64::from(buffer.rate) / ctx.mixer_rate;
     let channels = usize::from(buffer.channels);
+    // By the rates, not by the step: a change of pitch never switches the filter.
+    let band_limited = f64::from(buffer.rate) < ctx.mixer_rate;
     for f in 0..ctx.frames {
         if *cursor >= src_frames as f64 {
             if params.looped && src_frames > 0 {
@@ -897,17 +914,25 @@ fn mix_buffer(
             let [gl, gr] = ctx.gains(f, stop);
             let i = *cursor as usize;
             let frac = (*cursor - i as f64) as f32;
-            let next = if i + 1 < src_frames {
-                i + 1
-            } else if params.looped {
-                0
+            let [l, r] = if band_limited {
+                let frac = *cursor - i as f64;
+                kernel.read(&buffer.samples, channels, params.looped, i, frac)
             } else {
-                i
+                let next = if i + 1 < src_frames {
+                    i + 1
+                } else if params.looped {
+                    0
+                } else {
+                    i
+                };
+                let sample = |frame: usize, ch: usize| {
+                    buffer.samples[frame * channels + ch.min(channels - 1)]
+                };
+                [
+                    sample(i, 0) * (1.0 - frac) + sample(next, 0) * frac,
+                    sample(i, 1) * (1.0 - frac) + sample(next, 1) * frac,
+                ]
             };
-            let sample =
-                |frame: usize, ch: usize| buffer.samples[frame * channels + ch.min(channels - 1)];
-            let l = sample(i, 0) * (1.0 - frac) + sample(next, 0) * frac;
-            let r = sample(i, 1) * (1.0 - frac) + sample(next, 1) * frac;
             out[2 * f] += l * gl;
             out[2 * f + 1] += r * gr;
         } else if let Some((left, _)) = stop.as_mut() {

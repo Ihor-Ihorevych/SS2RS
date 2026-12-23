@@ -39,7 +39,13 @@ fn item_record(id: u32, class: &str, position: [f32; 3]) -> Record {
     .member("CEntity", "1", RecordValue::Int(id.into()))
 }
 
-fn puppet_record(id: u32, health: i64, health_max: i64, armor: i64, armor_max: i64) -> Record {
+pub(super) fn puppet_record(
+    id: u32,
+    health: i64,
+    health_max: i64,
+    armor: i64,
+    armor_max: i64,
+) -> Record {
     Record {
         placement: Some(Transform::from_translation([1.0, 2.0, 3.0])),
         ..Record::new(id, "SLeggedCharacterEntity")

@@ -125,6 +125,15 @@ impl Stage {
                 f64::from(self.time),
             )
             .unwrap();
+        puppet_render::pose(
+            &mut self.renderer,
+            &mut self.draws,
+            &self.cache,
+            self.session.gameplay(),
+            &mut self.anims.anims,
+            self.time,
+        )
+        .unwrap();
         // The puppets' held models and the projectiles' bodies, with the world, as the app sends them.
         let mut held = puppet_render::attachment_batches(&self.draws, &self.cache, self.time);
         held.extend(
@@ -159,15 +168,6 @@ impl Stage {
             self.session.scene(),
             &self.uploaded,
             &held,
-            self.time,
-        )
-        .unwrap();
-        puppet_render::pose(
-            &mut self.renderer,
-            &mut self.draws,
-            &self.cache,
-            self.session.gameplay(),
-            &mut self.anims.anims,
             self.time,
         )
         .unwrap();
