@@ -314,6 +314,51 @@ fn distance_attenuates_linearly_and_silence_beyond_the_range_virtualizes_the_voi
     );
 }
 
+/// T06-003: the original's channel update gives a voice the volume `(fall-off - distance) / (fall-off - hot spot)` between the
+/// two radii (1 up to the hot spot, 0 from the fall-off), as a plain factor on the voice's volume. Checked with the radii of the
+/// game's own global parameters (a puppet's voice 10 and 150, a weapon 2 and 60, a door 1 and 50), not with the test's own.
+#[test]
+fn the_distance_curve_is_the_originals_linear_fall_off_for_the_games_own_ranges() {
+    let level = |hot: f32, fall: f32, distance: f32| {
+        let mut m = mixer_with(8);
+        m.add_sound(id(1), constant(1.0, 48_000));
+        let mut params = at(Vec3::new(0.0, 0.0, -distance)).looped();
+        let spatial = params.spatial.as_mut().unwrap();
+        spatial.min_distance = hot;
+        spatial.max_distance = fall;
+        m.play(id(1), &params).unwrap();
+        render(&mut m, 480);
+        render(&mut m, 480)[0] / CENTRE
+    };
+    // (hot spot, fall-off, distance, expected volume factor)
+    let cases = [
+        (10.0, 150.0, 5.0, 1.0),
+        (10.0, 150.0, 10.0, 1.0),
+        (10.0, 150.0, 80.0, 0.5),
+        (10.0, 150.0, 115.0, 0.25),
+        (10.0, 150.0, 150.0, 0.0),
+        (2.0, 60.0, 31.0, 0.5),
+        (2.0, 60.0, 59.0, 1.0 / 58.0),
+        (1.0, 50.0, 25.5, 0.5),
+        (1.0, 50.0, 49.0, 1.0 / 49.0),
+        (1.0, 50.0, 80.0, 0.0),
+    ];
+    for (hot, fall, distance, expected) in cases {
+        let got = level(hot, fall, distance);
+        assert!(
+            near(got, expected, 1e-4),
+            "hot {hot}, fall-off {fall}, at {distance}: {got}, expected {expected}"
+        );
+    }
+    // Never louder nearer to the voice and never quieter than the fall-off says: the curve falls without a step.
+    let mut last = 1.0f32;
+    for step in 0..=60 {
+        let got = level(2.0, 60.0, 2.0 + step as f32);
+        assert!(got <= last + 1e-4, "no rise at {step}: {last} to {got}");
+        last = got;
+    }
+}
+
 #[test]
 fn update_voice_moves_and_changes_a_playing_voice_and_refuses_bad_values() {
     let mut m = mixer_with(8);
