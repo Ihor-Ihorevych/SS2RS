@@ -848,7 +848,7 @@ fn an_embedded_static_models_clips_come_with_the_level() {
             RecordValue::Ref(Some(object)),
         )
     };
-    let records = [embedded(1, 40), embedded(2, 41)];
+    let records = [embedded(1, 40), embedded(2, 41), embedded(3, 42)];
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&records);
     let ids: Vec<_> = report.entities.iter().filter_map(|&(_, id)| id).collect();
@@ -856,7 +856,8 @@ fn an_embedded_static_models_clips_come_with_the_level() {
         let push = ss2_format_ans::Animation {
             name: "Push".into(),
             first_frame: 0,
-            last_frame: 99,
+            // `dm_cockaleekie`'s own `Push` is 16 such frames; 100 make a wait to measure.
+            last_frame: if object == 42 { 15 } else { 99 },
             seconds_per_frame: 0.01,
             fps: 100.0,
             translations: Vec::new(),
@@ -865,7 +866,7 @@ fn an_embedded_static_models_clips_come_with_the_level() {
             events: Vec::new(),
         };
         // Object 41's set is outside the world: nothing is known about its clips.
-        Some(vec![if object == 40 {
+        Some(vec![if object != 41 {
             ss2_format_mdl::AnimSetSource::Embedded(ss2_format_ans::AnimSet {
                 name: "Animations".into(),
                 animations: vec![push],
@@ -891,4 +892,9 @@ fn an_embedded_static_models_clips_come_with_the_level() {
 
     act(&mut world, ids[1], "PlayAnim", &[s("Push")]);
     assert_eq!(world.animation_report().unresolved, 1);
+
+    // A clip shorter than the trim: nothing to wait for, the script goes straight on.
+    let outcome = world.action_for_test(MacroValue::Entity(ids[2]), "PlayAnimWait", &[s("Push")]);
+    assert_eq!(outcome, ActionOutcome::Done);
+    assert_eq!(world.animation_report().instant_waits, 1);
 }

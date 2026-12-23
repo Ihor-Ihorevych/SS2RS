@@ -163,6 +163,7 @@ fn an_embedded_models_clips_are_read_from_the_world() {
         .filter(|u| u.clip.as_deref() == Some("Push"))
         .collect();
     assert!(!push.is_empty());
+    eprintln!("Push: {push:?}");
     // 16 frames of 0.01 s.
     assert!(
         push.iter()
