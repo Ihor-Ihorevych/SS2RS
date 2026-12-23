@@ -40,7 +40,7 @@ CMSExtras           -> CMSAchievements, CMSSelectEpisodeMovies (CMSExtras.rsc); 
 ```
 
 - **Settings screens are data too:** the option select boxes hold the **list of options** (a `CStaticStackArray` of 2 to 20 entries) and an index; the PC video screens carry at least 19 named quality settings (anisotropy, bloom, crumbs, dynamic shadows, filtering, geometry LOD, HDR rendering, LOD bias, lens flare quality, lightmap quality and size, 1.1 shaders only, parallax mapping, particle amount, reflection quality, refractions, …) that correspond to engine settings (T01-033); the audio screen has 4 sliders and 5 option boxes; the game options 9 option boxes.
-- **The key bindings screen** (`CMSCustomizeKeys`) contains a **custom keys gadget** (`CMenuGadgetCustomKeysLayout`, 2 in the data); the **default key assignments are not in the layouts** (they are in code or the profile: T01-033).
+- **The key bindings screen** (`CMSCustomizeKeys`) contains a **custom keys gadget** (`CMenuGadgetCustomKeysLayout`, 2 in the data); the **default key assignments are not in the layouts**, they are in the code (`console-config.md`, Key bindings).
 
 ## Reader invariants
 
@@ -54,8 +54,18 @@ CMSExtras           -> CMSAchievements, CMSSelectEpisodeMovies (CMSExtras.rsc); 
 
 `Menus/CMainMenu.rsc`: screen class `CMainMenu`, underlay `CMSMainMenuUnderlay`, overlay `CMSOverlay`, 14 gadgets, six links as in the graph above. `Menus/CMSExtras.rsc`: class `CMSExtras`, underlay `CMSUnderlay`, overlay `CMSOverlay`, 8 gadgets (`imgSam2Logo` image, `bbrButtonBar`, `lblCaption`, `lnkAchievements` → `CMSAchievements`, `btnSpecialThanks`, `btnCredits`, `lnkMovies` → `CMSSelectEpisodeMovies`, `arrArranger`), all with platform mask 3. `Menus/CMSAdvancedVideoOptions.rsc`: 30 gadgets (19 option boxes), most with mask 1.
 
+## Run time: what the binaries give (T01-078)
+
+Read from the enumerations and strings of `Sam2Game.dll`; confidence **medium**.
+
+- **Menu commands** (`MenuCommand`): `NONE` 0, `OK` 11, `BACK` 12, `LEFT` 13, `RIGHT` 14, `UP` 15, `DOWN` 16, `F1` to `F4` 21 to 24, `MOUSE1` 31, `MOUSE2` 32, wheel down 33, wheel up 34. So the "command 21" that opens the cheat screen is `F1`, and 31 is a left click.
+- **Button bar types** (`EMenuButtonTypes`, shown names): 0 None, 1 Ok, 2 Back, 3 Left, 4 Right, 5 Up, 6 Down, 7 Menu, 8 to 11 F1 to F4, 12 Custom.
+- **Menu sounds**: three files under `Content/SeriousSam2/Sounds/Menu/`, loaded together: `Move1.wav`, `Select2.wav`, `Back2.wav` (by name: moving the focus, choosing, going back; which event plays which was not traced). The menu music is a member of the layout database (`mld_pbsMenuMusic`).
+- **Which layout a screen uses** when its class has several: the name the code opens (the layout's file stem) selects the layout.
+- **Popups are modal**: `BACK` is swallowed by the yes/no, ok, cancel and please-wait popups, and a please-wait or loading screen takes no input (`menu-classes-popups.md`).
+
 ## Open questions
 
-- **Runtime behaviour** (task T01-078): the layout of gadgets (anchors, the arranger), focus order and navigation by keyboard, mouse and gamepad, repeat and acceleration of sliders, animation and transitions, sounds of the menu, the skin (colours and images of focused and pressed states), the meaning of `EMenuButtonType` values, the modal behaviour of popups, and the default key bindings: oracle capture (T01-038) or a study of `EngineGui.dll` and the game module.
+- **Runtime behaviour** still open: the anchors and the arranger's placing, the focus order and the focus a screen starts with, slider repeat, transitions, the skin's focused and pressed states, which event plays which menu sound. The gadget code was not located: oracle capture (T01-038) or T01-197.
 - The unnamed members of `CMenuGadgetLayout` (`.2`, `.3` positions and sizes, `.5` colour, `.6` a boolean) are treated as position, size, colour and visibility by their types.
 - The in-game HUD elements (`SHudElementParams`, `rsc-ctl.md`) are a separate system from these menus.

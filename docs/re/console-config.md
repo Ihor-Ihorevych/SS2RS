@@ -142,15 +142,45 @@ For a reimplementation: a **console with history and tab completion** is needed 
 
 ## Key bindings
 
-- **The default key assignments are not in the install.** The custom-keys gadget (`CMenuGadgetCustomKeysLayout`, in `CMSCustomizeKeys` and `CMSCustomizeButtons`) only has an up/down scroll and a caption: the **action list and the default devices and keys come from code**, and the chosen bindings are written to the profile. The console prints `"%1 rebound to %2 for profile %3"` after a rebinding (action, control, profile).
+- **The default key assignments are not in the data: they are in the code** of `Sam2Game.dll` (table below). The custom-keys gadget (`CMenuGadgetCustomKeysLayout`, in `CMSCustomizeKeys` and `CMSCustomizeButtons`) only has an up/down scroll and a caption; the chosen bindings are written to the profile. The console prints `"%1 rebound to %2 for profile %3"` after a rebinding (action, control, profile).
 - **Bindings are per profile and per device.** The input layer names every control of every device (keyboard, mouse, gamepads; `inpGetControlName`, `inpGetControlText`), and the name of `men_bShowHiddenKeys` suggests a switch that shows controls the menu normally hides.
 - **Gamepad**: the controller screen shows a picture of a pad with labels on **Start, Back, Black, White, Red, Green, Blue, Yellow, D-pad (4), left and right thumb and trigger, and left and right trigger arrows** (the Xbox pad: the *colour* buttons are the A, B, X, Y buttons, Black and White are the extra buttons). Presets are chosen by name (lists above); `Custom` means "use the custom table".
 - **Vibration** is a separate effect set (`fx.md`: `.vfx`).
-- A reimplementation therefore has to define its **own default bindings** (T03-005 input state; T10 menus). For authenticity the *action vocabulary* can be taken from the game's player controls (`weapons.md`, `player-rules.md`: move, strafe, jump, crouch/duck, fire, alt-fire, weapon select, use, look, zoom) and the preset *names* above; **the exact default keys of Serious Sam 2 remain unspecified** (T01-078, oracle capture T01-038 can record them from a running original).
+
+### Default bindings (T01-078)
+
+Read from the binding lists in the code (command, control, device). Confidence **medium**: the lists are read whole, but which of them a new profile takes was not traced.
+
+| Action (command) | Keyboard and mouse |
+|---|---|
+| Move forward / back, strafe left / right | `W` / `S`, `A` / `D` |
+| Look (`plcmdH`, `plcmdP`) | mouse axes and the arrow keys |
+| Jump, duck | `Space`, `Left Control` |
+| Fire, secondary fire, grenade | mouse buttons 1, 2, 3 |
+| Next / previous weapon | wheel up / down, also `B` / `V` |
+| Weapon slots 1 to 9 | `1` to `9` |
+| Use / show way points | `F` and `Enter` |
+| Reload, choose left weapon, combo weapons | `R`, `Left Alt`, `Z` |
+| Sprint, toggle sprint | `Left Shift`, `X` |
+| Third person, talk, Netricsa | `H`, `T`, `Tab` |
+| Quick save, quick load | `F6`, `F9` |
+| Start / stop demo recording | `F7` / `F8` |
+| Vote yes / no | `F3` / `F4` |
+| Start next level, weapon adjusting | `F2`, `N` |
+| Reset world: current chapter, first, previous, next | `Backspace`, `\`, `Page Up`, `Page Down` |
+| Store / restore favourite chapter | `Home` / `End` |
+| Time slower / faster | `[` or `Num -`, `]` or `Num +` |
+| Cheats: turbo, give all, god, add life, ghost, fly, auto aim, invisible, kill all | `J`, `O`, `G`, `Insert`, `Y`, `L`, `U`, `I`, `K` |
+| Cheats: slow motion, screen size | `Num *`, `Num /` |
+| Menu; menu or leave a test; screenshot | `F10`; `Escape`; `F11` |
+| Debug settings (with a running game or cheats) | `.` |
+
+**Gamepad, default set:** A jump, B Netricsa, X toggle sprint, Y use, shoulders previous / next weapon, left / right trigger secondary / primary fire, left stick click duck, D-pad up grenade, down third person, left combo weapons, Start the menu. A second set in the code differs in: B grenade, X use, Y Netricsa, D-pad unbound.
+
 
 ## What is not in the data
 
-1. The default key and button bindings (code), the layout of `Profile.dat`, and the value of `plp_iMaxPlayerProfiles` on PC.
+1. Which default list a new profile takes and what the named controller presets change, the layout of `Profile.dat`, and the value of `plp_iMaxPlayerProfiles` on PC.
 2. The order and precedence of `boot.cfg`, `autoexec.cfg`, `user.cfg` and the `.ini` files, and whether the `.ini` files exist at all in a normal install.
 3. Default values of most of the 450 variables (code); only the 112 safe-mode values are known.
 4. Which exported functions are callable from the console, their arguments, and the cheat command names.
