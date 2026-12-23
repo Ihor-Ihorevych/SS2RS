@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::level_records::LevelRecords;
 use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
@@ -25,6 +26,7 @@ use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
+use ss2_game::save_game::SaveTotals;
 use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache};
@@ -438,8 +440,11 @@ fn hud_state_of(
             .as_ref()
             .filter(|_| playing.session.riding().is_none())
             .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
-        lives: playing.session.game_mode().lives_left(),
-        score: Some(playing.session.game_mode().score()),
+        // T09-802: frozen statistics hide the lives and the score.
+        lives: (playing.session.game_mode().lives_left())
+            .filter(|_| playing.session.game_mode().frozen_at().is_none()),
+        score: (playing.session.game_mode().frozen_at().is_none())
+            .then(|| playing.session.game_mode().score()),
         crosshair: (crosshair.show && alive && !zoomed && playing.session.riding().is_none())
             .then_some(CrosshairShown {
                 index: crosshair.index,
@@ -1620,6 +1625,45 @@ impl App {
         }
     }
 
+    /// The level is left for `next` (`None`: the campaign's end): its record is kept (T10-155) and then, with a
+    /// level to come, what is carried there is taken and the next level autosaved (T09-578). The record comes
+    /// first: the autosave's totals count it.
+    fn leave_level(&mut self, next: Option<&str>) {
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return;
+        };
+        if let Some(dir) = &self.save_dir {
+            let level = playing
+                .session
+                .level_statistics(self.levels.par_seconds(&playing.level_id));
+            let bonuses = level.bonuses();
+            let finished = SaveTotals {
+                seconds: level.playing_seconds,
+                score: level.score.saturating_add(i64::from(
+                    bonuses.difficulty
+                        + bonuses.kills
+                        + bonuses.secrets
+                        + bonuses.lives
+                        + bonuses.time,
+                )),
+            };
+            if let Err(e) = LevelRecords::finish(dir, &playing.level_id, finished) {
+                tracing::warn!("cannot keep the level's record: {e}");
+            }
+        }
+        let Some(id) = next else {
+            return;
+        };
+        let carry = carry_from_playing(playing);
+        self.pending_carry = Some(carry.clone());
+        // T08-022c: the others keep what they hold too.
+        self.pending_team = playing.seat_weapons.team();
+        // T10-077: a client's own campaign is not where the host's game is.
+        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
+            self.autosave_next_level(id, carry);
+        }
+    }
+
     /// T10-020b: put the statistics of the level being played on screen.
     fn show_statistics(&mut self, next: Option<String>) {
         let Some(Phase::Playing(playing)) = &self.phase else {
@@ -2153,8 +2197,8 @@ impl App {
     }
 
     /// "Continue Playing" from the game-over screen (T09-054, boot type 4,
-    /// `docs/re/chapter-restore-players.md` §2.2): reset lives and respawn at the level's start
-    /// values (`PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
+    /// `docs/re/chapter-restore-players.md` section 5a): respawn with the statistics frozen
+    /// (`PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
     /// already back to `Playing` by the time this runs (`AppState::apply`).
     fn continue_after_game_over(&mut self) {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
@@ -3090,16 +3134,7 @@ impl App {
                 }
                 playing.the_end = (playing.the_end - dt).max(0.0);
                 if let Some(next_id) = statistics {
-                    if let Some(id) = &next_id {
-                        let carry = carry_from_playing(playing);
-                        self.pending_carry = Some(carry.clone());
-                        // T08-022c: the others keep what they hold too.
-                        self.pending_team = playing.seat_weapons.team();
-                        // T10-077: a client's own campaign is not where the host's game is.
-                        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
-                            self.autosave_next_level(id, carry);
-                        }
-                    }
+                    self.leave_level(next_id.as_deref());
                     // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
                     self.level_over(next_id, end_movie);
                     return;
@@ -3265,6 +3300,10 @@ impl App {
                             let mut barrel = None;
                             if let Some(vm) = vm {
                                 vm.note_fired(time, recoil);
+                                if let Some(weapons) = playing.weapons.as_ref() {
+                                    let rounds = weapons.ammo().count(AmmoKind::Plasma);
+                                    vm.note_rounds_fired(count, rounds);
+                                }
                                 // T04-050: what the shot shows at the muzzle.
                                 let view = playing.session.view();
                                 let posed = Posed { model: vm, view };
@@ -3625,6 +3664,7 @@ impl App {
             self.start_loading(&level);
         }
         if let Some(movie) = client_end {
+            self.leave_level(None);
             self.level_over(None, Some(movie));
         }
     }
@@ -4258,6 +4298,10 @@ impl App {
                         let cache = &mut playing.weapon_cache;
                         let spin = weapons.spin_ratio(cache, vfs);
                         vm.set_state(state, spin, playing.animation_time as f32);
+                        // T09-803: the plasma rifle's ampules.
+                        let held = weapons.machine().is_some_and(|m| m.trigger_held());
+                        let rounds = weapons.ammo().count(AmmoKind::Plasma);
+                        vm.set_ammo(rounds, held, playing.animation_time as f32);
                         vm.set_charge(weapons.charge_clock(cache, vfs));
                     }
                     if let Some(vm) = playing.left_viewmodel.as_mut()

@@ -140,6 +140,10 @@ mod author.
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
 - The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
+- The plasma rifle's ampules now show how much plasma you have and drain and refill as you fire.
+- The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
+- "Continue playing" after running out of lives no longer fills your lives up: as in the original you go on without them, and your score and playing time stop counting until the level ends.
+- Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - Ambient sounds behave as in the original: near ones no longer swing from ear to ear, the ones without a place are heard everywhere, music-like ones follow the music volume, the few with a direction are quieter off it, and the fire or smoke (and its sound) on something you destroy stops.
 - The game stands still while the developer console is open in single player, as in the original.
 - Enemies that circle you or weave towards you go to the side the original sends them to; ours went to the other one.

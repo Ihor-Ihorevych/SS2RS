@@ -18,6 +18,7 @@ use crate::enemy_attacks::Blow;
 use crate::enemy_bullets::PlayerBody;
 use crate::entities::ScriptBlow;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
+use crate::solid_bodies::PLAYER_MASS;
 
 impl PlaySession {
     /// The player takes the blow `blow` of `owner`, pushed along `direction`.
@@ -28,8 +29,14 @@ impl PlaySession {
         blow: &Blow,
         direction: Vec3,
     ) {
-        self.walker.velocity +=
-            direction * blow.kick_impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
+        // T09-801: the kick pushes the player's body as it pushes a puppet's, impulse over mass, also
+        // when the damage that comes with it is refused.
+        let push = direction * blow.kick_impulse / PLAYER_MASS;
+        self.walker.velocity += push;
+        // A kick's throw lifts him off the ground, or its friction would eat it (T09-287).
+        if push.y > 0.0 {
+            self.walker.grounded = false;
+        }
         self.apply_damage_to_player(Damage {
             amount: damage.trunc(),
             damage_type: blow.damage_type,

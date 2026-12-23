@@ -91,6 +91,7 @@ mod tests {
                 difficulty: None,
                 progress: None,
                 mods: Vec::new(),
+                totals: None,
             },
             weapons: None,
             state: vec![state; 1000],

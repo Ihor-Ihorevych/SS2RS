@@ -9,6 +9,7 @@ pub mod aim;
 pub mod air_flight;
 pub mod air_lean;
 pub mod air_pass;
+pub mod ampules;
 pub mod attack_run;
 pub mod auto_aim;
 mod ball_drive;

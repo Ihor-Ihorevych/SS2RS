@@ -607,10 +607,10 @@ fn game_over_shows_its_screen_on_esc_instead_of_auto_continuing() {
     assert!(session(&a).game_over());
 }
 
-/// T09-054: "Continue Playing" (the game-over screen's first item) resets lives and respawns the
-/// very same session (`PlaySession::continue_after_game_over`, boot type 4).
+/// T09-054: "Continue Playing" (the game-over screen's first item) respawns the very same session
+/// (`PlaySession::continue_after_game_over`), with no life back and the statistics frozen (T09-802).
 #[test]
-fn continue_playing_resets_lives_and_resumes_the_same_session() {
+fn continue_playing_freezes_the_statistics_and_resumes_the_same_session() {
     let mut a = app();
     a.start_level = Some(TEST_ROOM_ID.to_string());
     until_playing(&mut a);
@@ -623,7 +623,9 @@ fn continue_playing_resets_lives_and_resumes_the_same_session() {
     assert!(a.is_playing());
     assert_eq!(a.state.scene, Scene::Playing);
     assert!(!session(&a).game_over());
-    assert_eq!(session(&a).game_mode().lives_left(), Some(max_lives));
+    assert!(max_lives > 0);
+    assert_eq!(session(&a).game_mode().lives_left(), Some(0));
+    assert!(session(&a).game_mode().frozen_at().is_some());
     assert_eq!(session(&a).health(), 100.0, "respawned at the start values");
 }
 
@@ -2197,6 +2199,33 @@ fn the_profile_settings_page_renames_and_opens_the_pages_it_links_to() {
     assert!(a.coop_screen.is_none());
     let screen = a.profile_screen.as_ref().unwrap();
     assert!(screen.in_settings() && screen.popup_open());
+}
+
+/// T10-155: the autosave written as a level is left already counts that level's record.
+#[test]
+fn the_next_level_s_autosave_counts_the_level_just_left() {
+    let (mut a, dir) = playing_with_saves("totals-autosave");
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing");
+    };
+    playing.session.game_mode_mut().add_score(1234);
+    let level = playing.session.level_statistics(0);
+    let bonuses = level.bonuses();
+    let total = level.score
+        + i64::from(
+            bonuses.difficulty + bonuses.kills + bonuses.secrets + bonuses.lives + bonuses.time,
+        );
+    a.leave_level(Some(TEST_ROOM_ID));
+    crate::save_writer::flush();
+    let info = ss2_game::save_game::SaveInfo::read(&dir.join(saves::AUTO_SAVE)).expect("autosaved");
+    let totals = info.totals.expect("totals");
+    assert_eq!(
+        (totals.score, totals.seconds),
+        (total, level.playing_seconds)
+    );
+    assert!(total > 1234);
+    let _ = std::fs::remove_file(dir.join("level_records.toml"));
+    drop_saves(&dir);
 }
 
 /// An app playing the test room, saving into a folder of its own.

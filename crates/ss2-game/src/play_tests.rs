@@ -899,8 +899,8 @@ fn death_from_an_enemy_attack_respawns_with_the_chapters_start_values() {
 /// T09-002: with only one life, a fatal hit is a game over, not a respawn — the player stays dead
 /// and put where they died (`crate::rules::SinglePlayerCampaign::on_player_death`,
 /// `docs/re/chapter-restore-players.md` §2.2's "no lives left" reading) until
-/// [`PlaySession::continue_after_game_over`] (boot type 4) gives a fresh set of lives and respawns
-/// at the chapter's start values.
+/// [`PlaySession::continue_after_game_over`] respawns at the chapter's start values with no life
+/// given back and the statistics frozen (T09-802).
 #[test]
 fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     let mut s = session();
@@ -945,20 +945,47 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     assert_eq!(s.feet(), died_at);
 
     assert_eq!(s.take_boot(), None, "no boot while the game is over");
+    let before = s.level_statistics(0);
     s.continue_after_game_over();
     assert_eq!(
         s.take_boot(),
-        Some(crate::chapter_start::PlayerBoot::Continue)
+        Some(crate::chapter_start::PlayerBoot::Respawn)
     );
     assert!(!s.game_over());
-    assert_eq!(
-        s.game_mode().lives_left(),
-        Some(1),
-        "boot type 4: back to the cap"
-    );
+    assert_eq!(s.game_mode().lives_left(), Some(0), "no life is given back");
     assert!(s.vitals().is_alive());
     assert_eq!((s.health(), s.armor()), (60.0, 20.0));
     assert_eq!(s.feet(), start);
+
+    // T09-802: the score, the lives and the playing time stand still from here.
+    s.game_mode_mut().add_score(crate::rules::EXTRA_LIFE_SCORE);
+    s.game_mode_mut().grant_life(1);
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let after = s.level_statistics(0);
+    assert_eq!(after.score, before.score);
+    assert_eq!(after.lives, Some(0));
+    assert_eq!(after.playing_seconds, before.playing_seconds);
+    // And a death respawns although no life is left.
+    use crate::rules::GameMode as _;
+    let mut mode = *s.game_mode();
+    assert_eq!(mode.on_player_death(), crate::rules::DeathOutcome::Respawn);
+    assert!(!mode.is_game_over());
+    // A saved game stays frozen.
+    let state = s.save_state().unwrap();
+    let mut loaded = session();
+    loaded.load_state(&state).unwrap();
+    assert_eq!(loaded.game_mode().frozen_at(), s.game_mode().frozen_at());
+    assert!(loaded.game_mode().frozen_at().is_some());
+}
+
+/// T09-802: without a game over there is nothing to go on from: the statistics keep counting.
+#[test]
+fn continuing_without_a_game_over_freezes_nothing() {
+    let mut s = session();
+    s.continue_after_game_over();
+    assert_eq!(s.game_mode().frozen_at(), None);
 }
 
 /// Two identical sessions run through the same lethal, lives-exhausting sequence must end in the
@@ -2266,7 +2293,7 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
     // The puppet faces +Z (towards the player): heading 0, pitch 0 pushes along its front.
     let push = s.walker.velocity - before;
     assert!(
-        push.z > 3.0 && push.x.abs() < 1e-3 && push.y.abs() < 1e-3,
+        (push.z - 20.0).abs() < 1e-3 && push.x.abs() < 1e-3 && push.y.abs() < 1e-3,
         "{push:?}"
     );
     // A positive pitch lifts it.
@@ -4246,4 +4273,34 @@ fn the_damage_of_a_blast_does_not_push_the_player() {
     });
     assert!(s.health() < crate::player::NOMINAL_HEALTH);
     assert_eq!(s.walker.velocity, before);
+}
+
+/// T09-801: the data's commonest blow (1,000 at 15 degrees up) throws the player at 10 m/s, and the
+/// ground and the fall bring him to rest a few metres on.
+#[test]
+fn a_usual_blow_throws_the_player_a_few_metres() {
+    use crate::enemy_attacks::Blow;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 106);
+    run(&mut s, &PlayInput::default(), 0.5);
+    let blow = Blow {
+        radius: 3.0,
+        origin: None,
+        damage_type: DamageType::Punch,
+        kick_impulse: 1000.0,
+        launch_heading: 0.0,
+        launch_pitch: 15.0,
+        environment_damage: None,
+    };
+    let (start, before) = (s.walker.position, s.walker.velocity);
+    s.land_enemy_blow(who, 1.0, AttackGeometry::Blow(blow));
+    let push = s.walker.velocity - before;
+    assert!((push.length() - 10.0).abs() < 1e-3, "{push:?}");
+    assert!(push.y > 2.0 && !s.walker.grounded, "lifted: {push:?}");
+    s.gameplay.puppet_mut(who).unwrap().alive = false;
+    run(&mut s, &PlayInput::default(), 3.0);
+    let way = s.walker.position - start;
+    let along = Vec3::new(way.x, 0.0, way.z).length();
+    println!("thrown {along} m");
+    assert!(along > 0.8 && along < 6.0, "{along}");
 }
