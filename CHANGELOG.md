@@ -49,6 +49,7 @@ mod author.
 
 ### Fixed
 
+- Enemies find their way round corners, posts and walls better: they walk along what they bumped into, as in the original, and no longer stop at each turn of their route.
 - A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.
 - Auto-aim now measures from the whole body of an enemy, turned the way it faces, and it can choose an enemy's solid projectile (a rocket, a fireball) under the crosshair (T09-240).
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).

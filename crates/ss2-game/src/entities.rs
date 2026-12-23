@@ -6388,6 +6388,10 @@ impl GameplayWorld {
                             .ground_limits(puppet.motion.as_ref())
                             .fall,
                         key,
+                        period: puppet
+                            .brain
+                            .as_ref()
+                            .and_then(|b| b.def.think_period.as_ref()),
                     });
                     puppet.blackboard.set_navigation(out.mode);
                     if out.wants_plan {
@@ -6990,31 +6994,23 @@ impl GameplayWorld {
                 let steered = if free || leaping {
                     wanted
                 } else {
-                    let crowd = &crowd;
-                    let mut clear = |direction: Vec3, reach: f32| {
-                        let swept = crate::hull::slide(
-                            physics,
-                            &hull,
-                            limits.climb(ground_env.gravity),
-                            from,
-                            direction * reach,
-                            statics,
-                        );
-                        if swept.delta.length() + 0.05 < reach {
-                            return false;
-                        }
-                        let goes = from + direction * reach;
-                        let kept = crowd.constrain(key, &me, from, goes);
-                        (kept - goes).length() < 0.05
-                    };
-                    puppet.steer.adjust(
-                        puppet.steer_switches,
-                        from,
+                    let walk = crate::steer::Walk {
+                        at: from,
                         wanted,
                         dt,
-                        puppet.ground.last_block(),
-                        &mut clear,
-                    )
+                        acceleration: puppet
+                            .motion
+                            .as_ref()
+                            .and_then(|m| m.environment(puppet.medium()))
+                            .map_or(0.0, |env| env.acceleration),
+                        touch: puppet.ground.last_touch(),
+                        turns_aside: !puppet.circles(),
+                    };
+                    puppet
+                        .steer
+                        .adjust(puppet.steer_switches, &walk, &mut |probe| {
+                            crate::hull::feel(physics, from, probe)
+                        })
                 };
                 // T09-099: it gets up to its speed and skids to a stop (`crate::inertia`); a boss that nothing
                 // stops and an action's own move go as they are told.
@@ -7093,15 +7089,11 @@ impl GameplayWorld {
                     landed.y = landed.y.max(top);
                 }
                 crowd.moved(key, landed);
-                // Held: a wall, a body or a field cut the move to under half of what was wanted.
                 let want = Vec3::new(wanted.x, 0.0, wanted.z).length() * share.min(1.0);
                 let moved = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z);
-                let got = moved.length();
                 // Its own walk only: not what a crowd or a wall pushed it on top of that.
                 let own = moved.clamp_length_max(Vec3::new(steered.x, 0.0, steered.z).length());
                 puppet.vigour.set_walk(own / dt, now);
-                let held = want > 1e-4 && got < 0.5 * want;
-                puppet.steer.note_move(held);
                 puppet.steer.note_progress(landed, want, dt);
                 // T09-064: a circling puppet that a wall stopped turns round (`OnWallHit`;
                 // stand-in: the wall the ground step met, `Ground::last_block`).

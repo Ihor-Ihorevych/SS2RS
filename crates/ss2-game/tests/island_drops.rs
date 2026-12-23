@@ -107,6 +107,7 @@ fn the_small_islands_of_the_city_suburbs_mesh_give_a_drop() {
                 plan_granted: true,
                 fall: 8.0,
                 key: 1,
+                period: None,
             });
             command = out.command;
         }
