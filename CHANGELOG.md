@@ -119,6 +119,7 @@ mod author.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
 - Patrolling enemies follow their routes as in the original: on six levels some patrol points were read in the wrong place, and an enemy now stands still before it sets off on its patrol.
+- Levels load faster: the level's world file is read and decoded once instead of several times (T02-045).
 - The HUD's bars look as the original's do, the "picked up" line ripples and grows letter by letter, and the box behind spoken lines has the original's size.
 - Hits on the dead skeleton, the mutilated Gnaar and a rope follow the original's hulls (the skeleton is still drawn in its rest pose), and a prop set to be active falls at level start if nothing holds it. The props whose models are stored in the level itself (`dm_metropolis`) are now drawn and can be hit (T09-154).
 - Whether a crate, a barrel or a broken piece floats now depends on what it is made of, as in the original, and it bobs in the water before it lies still.

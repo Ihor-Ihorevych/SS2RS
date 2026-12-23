@@ -28,7 +28,9 @@ use ss2_physics::geometry::Ray;
 use ss2_physics::query::{DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
+use ss2_sim::wld_records::ParsedWld;
 use ss2_vfs::Vfs;
+use ss2_world::nav::{NavGraph, NavMesh};
 use ss2_world::scene::{Instance, LevelScene};
 
 use crate::action_select::ActionRng;
@@ -452,6 +454,23 @@ impl SpawnedLevel {
         let report = gameplay.spawn_level(wld_bytes)?;
         read_nav_graph(&mut gameplay, wld_bytes);
         Ok(Self { gameplay, report })
+    }
+
+    /// [`Self::from_wld_bytes`] of a world already decoded (T02-045), without the navigation mesh: that
+    /// is part of the decoded world (`ss2-format-wld`) the caller reads from the same file, for
+    /// [`Self::set_nav_mesh`].
+    ///
+    /// # Errors
+    /// The world could not be read into records.
+    pub fn from_parsed(parsed: &ParsedWld<'_>) -> Result<Self, GameplayError> {
+        let mut gameplay = GameplayWorld::new();
+        let report = gameplay.spawn_level_in(parsed)?;
+        Ok(Self { gameplay, report })
+    }
+
+    /// The level's navigation mesh (`World::nav_mesh`), `None` when it has none.
+    pub fn set_nav_mesh(&mut self, mesh: Option<NavMesh>) {
+        self.gameplay.set_nav_graph(mesh.map(NavGraph::new));
     }
 }
 

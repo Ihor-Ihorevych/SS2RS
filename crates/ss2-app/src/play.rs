@@ -19,7 +19,7 @@ use ss2_world::scene::{LevelScene, LoadProgress, LoadStage};
 
 use crate::particles_view::LevelParticles;
 
-use crate::level_session::GameData;
+use crate::level_session::{GameData, LoadedWorld};
 
 /// The id of the procedural room that is always listed (useful without game data and for tests).
 pub(crate) const TEST_ROOM_ID: &str = "test_room";
@@ -148,11 +148,27 @@ impl Levels {
     ///
     /// # Errors
     /// An unknown id, a world file that cannot be read, or broken collision data.
+    #[cfg(test)]
     pub(crate) fn load(&self, id: &str, progress: &mut dyn FnMut(LoadProgress)) -> LoadResult {
-        // T09-001: the level's own raw `.wld` bytes, re-read alongside the already-parsed scene,
+        self.load_spawning(id, false, progress)
+            .map(|(level, _)| level)
+    }
+
+    /// [`Self::load`], with `spawn` also giving the level's gameplay entities, made while its scene is read.
+    fn load_spawning(
+        &self,
+        id: &str,
+        spawn: bool,
+        progress: &mut dyn FnMut(LoadProgress),
+    ) -> Result<(LoadedLevel, Option<Result<SpawnedLevel, GameplayError>>), String> {
+        // T09-001: the level's own raw `.wld` bytes, the ones the scene was read from (T02-045),
         // so the caller can spawn the level's gameplay entities (`PlaySession::spawn_gameplay_entities`)
         // on top of it. The procedural test room has no `.wld` file, hence no bytes.
-        let (mut scene, wld_bytes) = self.scene(id, progress)?;
+        let LoadedWorld {
+            mut scene,
+            wld_bytes,
+            spawned,
+        } = self.scene(id, spawn, progress)?;
         // T02-021: the texels leave the scene, to be dropped once they are on the GPU.
         let textures = scene.take_textures();
         let scene = Arc::new(scene);
@@ -167,39 +183,25 @@ impl Levels {
             done: 1,
             total: 1,
         });
-        Ok(LoadedLevel {
+        let level = LoadedLevel {
             scene,
             textures,
             physics,
             wld_bytes,
             prepared: None,
-        })
+        };
+        Ok((level, spawned))
     }
 
     /// [`Self::load`] with the level's session and particle effects made too (T07-091): the entities are spawned on
-    /// a second thread while the scene is read, the rest follows the scene on this one.
+    /// a second thread while the scene is read ([`GameData::load_world`]), the rest follows the scene on this one.
     fn load_to_play(
         &self,
         id: &str,
         difficulty: Difficulty,
         progress: &mut dyn FnMut(LoadProgress),
     ) -> LoadResult {
-        let bytes = self.game.as_ref().and_then(|game| {
-            let level = game.find(id).filter(|_| id != TEST_ROOM_ID)?;
-            game.vfs().read(&level.wld).ok()
-        });
-        let (level, spawned) = std::thread::scope(|scope| {
-            let spawner = bytes.as_deref().and_then(|bytes| {
-                std::thread::Builder::new()
-                    .name(format!("spawn {id}"))
-                    .spawn_scoped(scope, move || SpawnedLevel::from_wld_bytes(bytes))
-                    .ok()
-            });
-            let level = self.load(id, progress);
-            // A spawner that panicked leaves the spawn to `build_session`.
-            (level, spawner.and_then(|s| s.join().ok()))
-        });
-        let mut level = level?;
+        let (mut level, spawned) = self.load_spawning(id, true, progress)?;
         let physics = std::mem::replace(
             &mut level.physics,
             build_static(&LevelScene::test_room()).map_err(|e| e.to_string())?,
@@ -230,14 +232,20 @@ impl Levels {
         }
     }
 
-    /// The scene of the level `id` and, for an install's level, its raw `.wld` bytes.
+    /// The scene of the level `id` and, for an install's level, its raw `.wld` bytes
+    /// ([`GameData::load_world`]).
     fn scene(
         &self,
         id: &str,
+        spawn: bool,
         progress: &mut dyn FnMut(LoadProgress),
-    ) -> Result<(LevelScene, Vec<u8>), String> {
+    ) -> Result<LoadedWorld, String> {
         if id == TEST_ROOM_ID {
-            return Ok((LevelScene::test_room(), Vec::new()));
+            return Ok(LoadedWorld {
+                scene: LevelScene::test_room(),
+                wld_bytes: Vec::new(),
+                spawned: None,
+            });
         }
         let game = self
             .game
@@ -246,7 +254,7 @@ impl Levels {
         let level = game
             .find(id)
             .ok_or_else(|| format!("no level named '{id}'"))?;
-        game.load_scene(level, progress)
+        game.load_world(level, spawn, progress)
     }
 
     /// The textures of the level `id` read again from the install (T02-021), in the order of its scene's: for the
@@ -254,8 +262,8 @@ impl Levels {
     /// level is loaded again for them (the load is deterministic, so the order is the same); empty when it fails.
     pub(crate) fn reload_textures(&self, id: &str) -> Vec<TextureData> {
         let started = std::time::Instant::now();
-        match self.scene(id, &mut |_| {}) {
-            Ok((mut scene, _)) => {
+        match self.scene(id, false, &mut |_| {}) {
+            Ok(LoadedWorld { mut scene, .. }) => {
                 let textures = scene.take_textures();
                 tracing::info!(
                     level = id,
@@ -518,6 +526,7 @@ pub(crate) fn draw_hud(out: &mut DrawList, level: &str, flying: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     fn wait(loading: &mut Loading) -> LoadResult {
@@ -561,6 +570,76 @@ mod tests {
             in_place.gameplay().puppet_kinds()
         );
         assert!(loaded.save_state().unwrap() == in_place.save_state().unwrap());
+    }
+
+    /// Counts the reads of world files.
+    struct WorldReads {
+        files: ss2_vfs::MemoryVfs,
+        worlds: AtomicUsize,
+    }
+
+    impl Vfs for WorldReads {
+        fn stat(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+            self.files.stat(path)
+        }
+
+        fn open(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+            if path.as_str().ends_with(".wld") {
+                self.worlds.fetch_add(1, Ordering::Relaxed);
+            }
+            self.files.open(path)
+        }
+
+        fn list(&self, dir: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+            self.files.list(dir)
+        }
+    }
+
+    #[test]
+    fn a_level_load_reads_its_world_once_and_gives_the_same_session() {
+        // The synthetic world of the fuzz seeds: static models, a spawn marker and a chapter.
+        let seeds = ss2_fuzzkit::TARGETS
+            .iter()
+            .find(|t| t.name == "format_wld")
+            .map(|t| (t.seeds)())
+            .unwrap();
+        let world = seeds[0].bytes.clone();
+        let folder = "content/serioussam2/levels/a/box";
+        let mut files = ss2_vfs::MemoryVfs::new();
+        files.insert(&format!("{folder}/box.wld"), world).unwrap();
+        files
+            .insert(
+                &format!("{folder}/box.nfo"),
+                b"LEVEL\nNAME = \"Box\"\n".to_vec(),
+            )
+            .unwrap();
+        let vfs = Arc::new(WorldReads {
+            files,
+            worlds: AtomicUsize::new(0),
+        });
+        let levels = Levels::new(Some(GameData::from_vfs(vfs.clone()).unwrap()));
+        let hard = Difficulty::Hard;
+
+        let prepared = levels.load_to_play("box", hard, &mut |_| {}).unwrap();
+        assert_eq!(vfs.worlds.load(Ordering::Relaxed), 1);
+
+        // The old way: the entities spawned from the bytes, by the session itself.
+        let level = levels.load("box", &mut |_| {}).unwrap();
+        assert_eq!(*prepared.scene, *level.scene);
+        let mut in_place = build_session(
+            level.scene,
+            level.physics,
+            &level.wld_bytes,
+            None,
+            levels.vfs(),
+            "box",
+            hard,
+        );
+        let mut shared = prepared.prepared.unwrap().session;
+        shared.respawn();
+        in_place.respawn();
+        assert!(!shared.gameplay().player_starts().is_empty());
+        assert!(shared.save_state().unwrap() == in_place.save_state().unwrap());
     }
 
     #[test]

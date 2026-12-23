@@ -26,6 +26,8 @@ use std::collections::BTreeMap;
 
 use ss2_meta::{Container, Decoded, Object, Struct, Value};
 
+use crate::wld_records::ParsedWld;
+
 /// Deepest statement/expression nesting read before giving up (each nested block counts about two levels; the retail data stays well under it, checked by the data-gated count).
 pub const MAX_DEPTH: usize = 64;
 /// Most tree objects read for one program before giving up (the largest retail program has a few
@@ -929,7 +931,17 @@ fn open(bytes: &[u8]) -> Result<(Container<'_>, Decoded), MacroReadError> {
 /// parse is reported in [`MacroWorld::programs`] instead.
 pub fn macro_world(bytes: &[u8]) -> Result<MacroWorld, MacroReadError> {
     let (container, decoded) = open(bytes)?;
-    let g = Graph::new(&container, &decoded);
+    Ok(macro_world_of(&container, &decoded))
+}
+
+/// [`macro_world`] of a world already decoded.
+#[must_use]
+pub fn macro_world_in(parsed: &ParsedWld<'_>) -> MacroWorld {
+    macro_world_of(&parsed.container, &parsed.decoded)
+}
+
+fn macro_world_of(container: &Container<'_>, decoded: &Decoded) -> MacroWorld {
+    let g = Graph::new(container, decoded);
     let order: Vec<u32> = decoded
         .objects
         .iter()
@@ -961,7 +973,7 @@ pub fn macro_world(bytes: &[u8]) -> Result<MacroWorld, MacroReadError> {
         }
         out.entities.push(desc);
     }
-    Ok(out)
+    out
 }
 
 /// The program of a `.mac` file (its one `CMacroProgram` object).

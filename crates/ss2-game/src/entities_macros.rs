@@ -30,8 +30,9 @@ use std::sync::Arc;
 use ss2_core::math::Vec3;
 use ss2_sim::wld_macro::{
     Binding, BoolExpr, MacroBlock, MacroProgram, MacroStatement, MacroVariant, ObjExpr, ProgramRef,
-    macro_program_file, macro_world,
+    macro_program_file, macro_world_in,
 };
+use ss2_sim::wld_records::ParsedWld;
 use ss2_sim::{EntityId, SpawnReport};
 use ss2_vfs::{Vfs, VfsPath};
 
@@ -660,20 +661,13 @@ impl GameplayWorld {
     /// them for the chapter boot (module docs). `report` is the spawn of the same bytes: it maps
     /// each record (object id) to its entity, for `This` and the variable bindings. Called by
     /// [`Self::spawn_level`]; a world whose macro graph cannot be read only loses its scripts.
-    pub fn load_macros(&mut self, wld_bytes: &[u8], report: &SpawnReport) {
+    pub fn load_macros(&mut self, wld: &ParsedWld<'_>, report: &SpawnReport) {
         let entity_of: BTreeMap<u32, EntityId> = report
             .entities
             .iter()
             .filter_map(|&(oid, e)| Some((oid, e?)))
             .collect();
-        let world = match macro_world(wld_bytes) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!(error = %e, "T09-070: the level's macro scripts could not be read");
-                self.macro_load.error = Some(e.to_string());
-                return;
-            }
-        };
+        let world = macro_world_in(wld);
         let mut programs: BTreeMap<u32, Option<Arc<MacroProgram>>> = BTreeMap::new();
         for (&pid, parsed) in &world.programs {
             match parsed {

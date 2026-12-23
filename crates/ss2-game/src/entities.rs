@@ -273,7 +273,10 @@ pub use spawners::is_arena_level;
 #[path = "entities_patrol.rs"]
 mod patrol_glue;
 pub use anim_hulls::{animated_hull_serials, posed_hull_candidates};
-pub use appear::{macro_animated_serials, macro_hidden_serials};
+pub use appear::{
+    macro_animated_serials, macro_animated_serials_in, macro_hidden_serials,
+    macro_hidden_serials_in,
+};
 pub use barriers::{
     BarrierCollision, BarrierSet, Body as BarrierBody, FieldCategory, HullCategory,
     Mover as BarrierMover, PAIRS as BARRIER_PAIRS,
@@ -3916,7 +3919,17 @@ impl GameplayWorld {
         // Decoded once for every pass below that reads the file's objects (T07-091).
         let parsed =
             ss2_sim::wld_records::ParsedWld::parse(wld_bytes).map_err(GameplayError::Record)?;
-        let wld = &parsed;
+        self.spawn_level_in(&parsed)
+    }
+
+    /// [`Self::spawn_level`] of a world already decoded (T02-045).
+    ///
+    /// # Errors
+    /// The world could not be read into records ([`GameplayError::Record`]).
+    pub fn spawn_level_in(
+        &mut self,
+        wld: &ss2_sim::wld_records::ParsedWld<'_>,
+    ) -> Result<SpawnReport, GameplayError> {
         let records = ss2_sim::wld_records::world_records_in(wld).map_err(GameplayError::Record)?;
         // T09-075: the formations, launchers and multi-spawner template lists the spawners point at.
         if let Ok(objects) = ss2_sim::wld_records::spawner_objects_in(wld) {
@@ -3933,7 +3946,7 @@ impl GameplayWorld {
         self.collect_music(&records, &report);
         // T09-046: the level's path markers and tactics (their movers are objects of the file).
         self.collect_patrol_data(Some(wld), &records, &report);
-        self.collect_boss_data(wld_bytes, &records, &report);
+        self.collect_boss_data(wld, &records, &report);
         // T09-080: the cameras' own animation sets, from the same bytes.
         self.collect_camera_anims(wld, &records, &report);
         // T09-108: and the clips of the static models stored in the world itself.
@@ -3957,7 +3970,7 @@ impl GameplayWorld {
         // T09-255: the camera shakers.
         self.collect_shakers(&records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
-        self.load_macros(wld_bytes, &report);
+        self.load_macros(wld, &report);
         // T07-057: every mover's own envelope (module docs, `crate::mechanisms`), resolved from
         // the same bytes. `ss2_sim::wld_records::mover_anim_sets` is keyed by the mover's own
         // entity id (`Record::id`), the same id `records`/`report.entities` share order with —

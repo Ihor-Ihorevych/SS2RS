@@ -339,14 +339,15 @@ impl GameplayWorld {
     /// [`Self::spawn_level`]).
     pub(super) fn collect_boss_data(
         &mut self,
-        wld_bytes: &[u8],
+        wld: &ss2_sim::wld_records::ParsedWld<'_>,
         records: &[Record],
         report: &ss2_sim::SpawnReport,
     ) {
         if !records.iter().any(|r| handler_ref(r).is_some()) {
             return;
         }
-        let Ok(handlers) = ss2_format_cb::world_moment_handlers(wld_bytes) else {
+        let Ok(handlers) = ss2_format_cb::world_moment_handlers_in(&wld.container, &wld.decoded)
+        else {
             return;
         };
         let handlers: BTreeMap<u32, Arc<MomentHandler>> = handlers
