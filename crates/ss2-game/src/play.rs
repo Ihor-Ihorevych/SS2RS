@@ -330,6 +330,9 @@ pub struct PlaySession {
     /// How many times the player has died and respawned (T09-006) — distinct from
     /// [`PlaySession::respawns`], which counts falling out of the level, not a kill.
     deaths: u32,
+    /// Serious Bombs this player has set off (T09-326): the original counts them for an
+    /// achievement, so nothing takes one back.
+    serious_bombs_used: u32,
     /// Seconds left to report [`PlaySession::just_died`] (T09-006): set to
     /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
     /// Cosmetic only (module docs); does not delay the respawn itself.
@@ -543,6 +546,7 @@ impl PlaySession {
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
+            serious_bombs_used: 0,
             death_message: 0.0,
             fell: 0,
             respawn_on_fire: false,
@@ -2450,7 +2454,14 @@ impl PlaySession {
     /// died. The white-out glare (`ggp_fSeriousBombGlarePeriod`, 1 s) is the app's ([`crate::bomb_glare`]) and is not
     /// modelled here.
     pub fn explode_serious_bomb(&mut self) -> usize {
+        self.serious_bombs_used = self.serious_bombs_used.saturating_add(1);
         self.kill_every_enemy(projectile::DamageType::SeriousBomb)
+    }
+
+    /// How many Serious Bombs the player at play has set off.
+    #[must_use]
+    pub fn serious_bombs_used(&self) -> u32 {
+        self.serious_bombs_used
     }
 
     /// Hit every enemy with the kill sentinel of `damage_type`. Returns how many died.
