@@ -206,6 +206,17 @@ impl Vigour {
         self.velocity = Vec3::ZERO;
     }
 
+    /// Fly on by an aircraft's motors: where it is `dt` seconds later.
+    pub(super) fn fly_motors(
+        &mut self,
+        motors: &crate::air_flight::Motors,
+        from: Vec3,
+        drive: &crate::air_flight::Drive,
+        dt: f32,
+    ) -> Vec3 {
+        motors.fly(&mut self.velocity, from, drive, dt)
+    }
+
     /// Lose the speed along the axes something held the flight on: it asked for `wanted` and got
     /// to `kept`. The rest it keeps, so it slides past what it touched.
     pub(super) fn hold_flight(&mut self, wanted: Vec3, kept: Vec3) {

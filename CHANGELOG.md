@@ -122,6 +122,7 @@ mod author.
 - Grenades and cannon balls now lose speed under water; rockets fly on as before.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
+- Enemy aircraft fly by the speeds and accelerations of their own files: fighters no longer slide sideways but fly along their nose and turn, and flying enemies climb and strafe slower than they fly ahead (T09-100).
 - After a death, a door of a chapter already passed stays as you left it instead of going back to how the level began (T09-242).
 - Levels load faster: the level's world file is read and decoded once instead of several times (T02-045).
 - The HUD's bars look as the original's do, the "picked up" line ripples and grows letter by letter, and the box behind spoken lines has the original's size.
