@@ -1160,6 +1160,19 @@ impl App {
         }
         if let Some(report) = stats.report_if_due() {
             tracing::info!("frame stats: {report}");
+            if let Some(times) = self.renderer.as_ref().and_then(|r| r.gpu_pass_times()) {
+                let passes: Vec<String> = times
+                    .iter()
+                    .map(|p| match p.ms {
+                        Some(ms) => format!("{} {ms:.2}", p.name),
+                        None => format!("{} ?", p.name),
+                    })
+                    .collect();
+                tracing::info!(
+                    "frame stats: gpu ms of the last frame: {}",
+                    passes.join(", ")
+                );
+            }
         }
     }
 
@@ -4688,6 +4701,19 @@ impl App {
             );
         }
         let rendering = Instant::now();
+        // T04-019b: with `r_gpu_times` on, the passes are timed on the GPU and the overlay shows the last result.
+        if let Some(renderer) = self.renderer.as_mut() {
+            let on = self.dev.gpu_times_on();
+            // `SS2_FRAME_STATS=1` logs the pass times with each report.
+            let logged = self.stats.as_ref().is_some_and(FrameStats::reports);
+            let supported = renderer.set_gpu_timing(on || logged);
+            let times = renderer.gpu_pass_times();
+            self.dev.set_gpu_lines(match (on, supported, times) {
+                (false, ..) => Vec::new(),
+                (true, true, None) => vec!["gpu: waiting for the first frame".to_owned()],
+                (true, _, times) => ss2_render_api::frame_timing::gpu_lines(times),
+            });
+        }
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
         let dev_overlay = self.with_keyboard(self.dev.overlay());
         let rendered = {

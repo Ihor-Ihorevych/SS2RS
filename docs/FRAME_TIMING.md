@@ -39,9 +39,13 @@ plus `over the 16.7 ms budget` when the average misses the target, `gpu: no time
 
 Sixteen unit tests and two doctests: percentiles on a known series (1 to 100) and on counts that are not a multiple of 100 (where rounding direction shows), a single frame, unsorted input, hitches at exactly twice the median, the ring evicting the oldest and ordering the rest, a cleared ring refilling in order, bad frame times, the tick conversion at two periods, the counter wrapping, unwritten and implausible timestamps, pass pairing, and the overlay text compared as exact strings. **Twenty-one deliberate breakages: sixteen failed a test at once and five survived my first tests**, all five real gaps (the exact 1.5x boundary, percentile rounding, an unwritten end tick when the period is tiny, a cleared ring that kept its write position, and a negative-zero frame time); I added a test for each and they now fail. No equivalent mutants remain.
 
-## Not covered (follow-up T04-019b)
+## On the GPU (T04-019b)
 
-- **Nothing in the renderer takes timestamps**: the wgpu timestamp-query set, resolving and reading them back without stalling, and the device feature check belong to the device and frame graph tasks (T04-001, T04-002). The tick conversion is tested on invented numbers, **not on a real GPU's counter**, and the period source (`Queue::get_timestamp_period`) is not wired.
-- **Nothing draws the overlay** (a `DrawList` of text rows and a graph from `ordered()`) and no key or console variable toggles it; the app does not feed it frame times.
+`ss2_render::gpu_timer` is the other half: each render pass the renderer records asks for a slot pair of one timestamp query set (`RenderPassTimestampWrites`, so only `Features::TIMESTAMP_QUERY` is needed), the frame's slots are resolved into a buffer and copied into one of three read-back buffers, which are mapped after the submit and read a few frames later: `Renderer::set_gpu_timing` and `gpu_pass_times` never wait for the GPU. The period is the queue's, the conversion is `ticks_to_ms`, and passes with one name (the bloom's, the world split by a refraction) are added up. Timing is off until asked for; off, the passes carry no timestamps.
+
+The console variable `r_gpu_times` draws `gpu_lines` in the top left corner, and `SS2_FRAME_STATS=1` logs the passes with each report. Not covered: a graph from `ordered()` (the renderer records its passes directly, there is no frame graph yet: T04-002b), the outline pass and the refraction crops (they are copies and an own encoder), and a device without the feature says so on the overlay.
+
+## Not covered
+
 - **Percentiles sort a copy** of the history each call (fine for a few hundred frames once per frame; not measured).
 - **CPU spans stay in puffin**: there is no engine-side span tree, by design.

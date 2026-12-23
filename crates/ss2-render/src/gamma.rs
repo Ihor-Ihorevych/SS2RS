@@ -269,6 +269,7 @@ impl GammaGpu {
                 },
             ],
         });
+        let stamp = crate::gpu_timer::stamp("gamma");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gamma ramp"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -281,7 +282,7 @@ impl GammaGpu {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
