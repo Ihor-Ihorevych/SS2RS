@@ -158,7 +158,7 @@ pub(crate) fn item_rects(screen: ScreenId) -> Option<Vec<Rect>> {
 pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
     matches!(
         screen,
-        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty
+        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty | ScreenId::About
     )
     .then_some(Rect {
         x: 48.5 * SX,
@@ -362,7 +362,7 @@ impl MenuSkin {
             return true;
         }
         let screen = menu.screen();
-        if spot(screen, 0).is_none() {
+        if spot(screen, 0).is_none() && screen != ScreenId::About {
             return false;
         }
         let zurich = &self.zurich;
@@ -383,13 +383,16 @@ impl MenuSkin {
                 background(out, self.area.get(), UNDERLAY_TINT);
                 let logo = shaped(370.0, 15.0, 225.0, 75.0);
                 image(out, MenuImage::Logo, logo, WHITE);
-                let caption = if screen == ScreenId::Difficulty {
-                    "SELECT DIFFICULTY"
-                } else {
-                    "SINGLEPLAY"
+                let caption = match screen {
+                    ScreenId::Difficulty => "SELECT DIFFICULTY",
+                    ScreenId::About => "ABOUT",
+                    _ => "SINGLEPLAY",
                 };
                 let left = HAlign::Left;
                 Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
+                if screen == ScreenId::About {
+                    self.draw_about_text(out);
+                }
             }
         }
 
@@ -843,6 +846,8 @@ impl MenuSkin {
     }
 }
 
+#[path = "menu_skin_about.rs"]
+mod about;
 #[path = "menu_skin_coop.rs"]
 mod coop;
 #[path = "menu_skin_profiles.rs"]
