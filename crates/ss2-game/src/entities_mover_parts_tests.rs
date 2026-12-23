@@ -668,3 +668,58 @@ fn a_detector_area_that_a_mover_carries_goes_up_with_it() {
     );
     assert!((after.1 - before.1).abs() < 1e-4, "{before:?} {after:?}");
 }
+
+/// Whether a ray going down over `(x, z)` meets the collider `(shape, position)`, and how high.
+fn top_of(shape: Shape, position: Vec3, x: f32, z: f32) -> Option<f32> {
+    let mut world = QueryWorld::default();
+    world.set_dynamic(vec![DynamicCollider {
+        id: ColliderId(1),
+        layers: Layers::PLATFORM,
+        shape,
+        position,
+        material: PhysMaterialId::default(),
+    }]);
+    top_below(&world, x, z).map(|(y, _)| y)
+}
+
+#[test]
+fn a_turned_bridge_collides_where_it_is_drawn_and_not_beside_itself() {
+    // A plank 10 m long, 1 m wide and flat, an eighth of a turn about the vertical.
+    let plank = Aabb::new(Vec3::new(-5.0, 0.0, -0.5), Vec3::new(5.0, 0.0, 0.5));
+    let matrix = Mat4::from_rotation_translation(
+        Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+        Vec3::Y * 2.0,
+    );
+    let (shape, at) = placed_box(&plank, matrix, turn_of(matrix));
+    let end = matrix.transform_point3(Vec3::X * 4.5);
+    let beside = matrix.transform_point3(Vec3::Z * 1.5);
+    // The floor stays at the height the mesh has it.
+    assert!((top_of(shape, at, end.x, end.z).unwrap() - 2.0).abs() < 1e-3);
+    assert_eq!(top_of(shape, at, beside.x, beside.z), None);
+}
+
+#[test]
+fn a_tilted_mirrored_and_scaled_box_keeps_its_size() {
+    let cube = Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5));
+    let matrix = Mat4::from_scale_rotation_translation(
+        Vec3::new(-6.0, 1.0, 2.0),
+        Quat::from_rotation_z(0.5),
+        Vec3::Y * 5.0,
+    );
+    let (shape, at) = placed_box(&cube, matrix, turn_of(matrix));
+    let Shape::TurnedBox { half_extents, .. } = shape else {
+        panic!("{shape:?}");
+    };
+    assert!(half_extents.abs_diff_eq(Vec3::new(3.0, 0.5, 1.0), 1e-4));
+    assert!(at.abs_diff_eq(Vec3::Y * 5.0, 1e-4));
+    // The slope's surface: half a metre along its normal, met by a ray going down.
+    let y = top_of(shape, at, 0.0, 0.0).unwrap();
+    assert!((y - (5.0 + 0.5 / 0.5_f32.cos())).abs() < 1e-3, "{y}");
+}
+
+#[test]
+fn a_part_along_the_axes_or_sheared_keeps_a_plain_box() {
+    assert!(turn_of(Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)).is_none());
+    let sheared = Mat4::from_scale(Vec3::new(4.0, 1.0, 1.0)) * Mat4::from_rotation_y(0.7);
+    assert!(turn_of(sheared).is_none());
+}
