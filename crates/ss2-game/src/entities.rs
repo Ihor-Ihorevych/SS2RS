@@ -429,7 +429,7 @@ const PLAYER_CLASS_NAMES: [&str; 2] = ["CPlayerPuppetEntity", "SPlayerPuppetEnti
 /// The armour-absorption split (`docs/re/puppet-damage.md`, module docs): mutates `health` and
 /// `armor` in place, returns whether the target is now dead (health at or below zero). `amount`
 /// at or below zero does nothing (no healing modelled here) and returns whether the target was
-/// already dead.
+/// already dead. The lethal amount takes the health and leaves the armour (`puppet-damage.md`).
 #[must_use]
 pub fn apply_armor_split(amount: f32, health: &mut f32, armor: &mut f32) -> bool {
     if amount <= 0.0 {
@@ -437,7 +437,6 @@ pub fn apply_armor_split(amount: f32, health: &mut f32, armor: &mut f32) -> bool
     }
     if amount >= KILL_SENTINEL {
         *health = 0.0;
-        *armor = 0.0;
         return true;
     }
     let armor_share = (amount * 2.0 / 3.0).floor().max(0.0);
@@ -7483,10 +7482,11 @@ struct Movement {
     turn_rate: f32,
 }
 
-/// What `puppet`'s moving-animation scheme is asked, going `direction` at the speed class `speed`.
-fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving_anim::Selector {
+/// The pose (`moving_anim::pose`) `puppet`'s body is in: the one a script forces, else what its
+/// medium and movement make it.
+pub(crate) fn body_pose(puppet: &PuppetRuntime) -> i32 {
     let status = &puppet.actions.status;
-    let pose = status.forced_pose.map_or_else(
+    status.forced_pose.map_or_else(
         || match puppet.medium() {
             // T09-131: a land puppet in the air (walked off a ledge, jumped, thrown) is in the
             // fall pose.
@@ -7502,9 +7502,14 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
             Medium::Water => moving_anim::pose::SWIM,
         },
         |p| p as i32,
-    );
+    )
+}
+
+/// What `puppet`'s moving-animation scheme is asked, going `direction` at the speed class `speed`.
+fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving_anim::Selector {
+    let status = &puppet.actions.status;
     moving_anim::Selector {
-        pose,
+        pose: body_pose(puppet),
         direction,
         speed,
         readiness: i32::from(puppet.blackboard.foe.is_some()),

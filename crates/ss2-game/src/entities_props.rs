@@ -123,6 +123,17 @@ const OMF_DISABLE_CENTERING: i64 = 4;
 /// The view on it says what the use key does.
 const OMF_SHOW_MESSAGE: i64 = 8;
 
+/// The object-manipulation flags a prop's record stores.
+fn manipulation_flags(record: &Record) -> i64 {
+    match record.find(&MemberKey::named(
+        "SPropEntity",
+        "en_ulCurrentObjectManipulationFlags",
+    )) {
+        Some(RecordValue::Int(flags)) => *flags,
+        _ => 0,
+    }
+}
+
 /// One placed prop (module docs).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PropRuntime {
@@ -538,7 +549,16 @@ impl GameplayWorld {
             if let Some(prop) = self.build_prop_runtime(id, record) {
                 self.props.insert(id, prop);
                 self.props_revision += 1;
+                self.enable_prop_usage(id, record);
             }
+        }
+    }
+
+    /// Switch usage on for a prop whose record carries the use bit: it is used, and not taken
+    /// while usage is on (T09-807, `puppet-carry-rides.md` 1.9).
+    pub(super) fn enable_prop_usage(&mut self, id: EntityId, record: &Record) {
+        if manipulation_flags(record) & OMF_USE != 0 {
+            self.flow.usage.insert(id);
         }
     }
 
@@ -548,13 +568,7 @@ impl GameplayWorld {
         let [x, y, z, w] = transform.rotation;
         let rotation = Quat::from_xyzw(x, y, z, w);
         let position = Vec3::from_array(transform.translation);
-        let manipulation = match record.find(&MemberKey::named(
-            "SPropEntity",
-            "en_ulCurrentObjectManipulationFlags",
-        )) {
-            Some(RecordValue::Int(flags)) => *flags,
-            _ => 0,
-        };
+        let manipulation = manipulation_flags(record);
         let stretch = float(record, "SPropEntity", "en_fStretch")
             .or_else(|| float(record, "SPropProperties", "60"))
             .filter(|s| s.is_finite() && *s > 0.0)

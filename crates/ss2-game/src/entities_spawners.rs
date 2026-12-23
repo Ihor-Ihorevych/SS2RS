@@ -1318,6 +1318,7 @@ impl GameplayWorld {
             // T09-084: a spawner's prop.
             self.props.insert(id, prop);
             self.props_revision += 1;
+            self.enable_prop_usage(id, template);
             if let Some(spawner) = self.death_spawner_of(template) {
                 self.death_spawners.insert(id, spawner);
             }

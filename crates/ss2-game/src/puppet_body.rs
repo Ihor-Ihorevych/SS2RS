@@ -43,6 +43,7 @@
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
+use crate::moving_anim::pose;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_physics::query::Shape;
@@ -66,6 +67,12 @@ pub struct PuppetBody {
     /// `pbp_vViewOrigin`: the standing eye point above the placement, in model units (x and z are
     /// 0 and y is 1.5 in most files).
     pub view_origin: Vec3,
+    /// `pbp_vViewOriginSitting`: the eye point of a puppet that sits on a ride, model units.
+    #[serde(default)]
+    pub view_sitting: Option<Vec3>,
+    /// The eye heights of a legged puppet's poses; `None` for a body without legs.
+    #[serde(default)]
+    pub pose_heights: Option<PoseHeights>,
     /// `pbp_vShootTarget`: the point others aim at to hit this puppet, in model units.
     pub shoot_target: Vec3,
     /// The health record's `php_slMaxHealth`: the puppet's nominal health, what it boots with
@@ -86,6 +93,18 @@ pub struct PuppetBody {
     /// shot meets them where the clip now shown puts them (T09-440, [`drawn_parts`]).
     #[serde(default)]
     pub bones_move_hulls: bool,
+}
+
+/// `pbp_fViewHeightCrouch`/`Swim`/`Dive` of a legged body record, model units: the eye's height
+/// in that pose, in place of the standing one.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PoseHeights {
+    /// Crouching.
+    pub crouch: f32,
+    /// Swimming.
+    pub swim: f32,
+    /// Diving.
+    pub dive: f32,
 }
 
 fn plain() -> f32 {
@@ -246,7 +265,20 @@ impl PuppetBody {
             .get("SPuppetBodyParams", "pbp_bBonesMoveHulls")
             .and_then(ParamValue::as_i64)
             .is_some_and(|v| v != 0);
+        let legged = params
+            .root
+            .find("lpp_lpbBody")
+            .and_then(ParamValue::as_object);
+        let pose_heights = legged.and_then(|l| {
+            Some(PoseHeights {
+                crouch: number(l, "pbp_fViewHeightCrouch")?,
+                swim: number(l, "pbp_fViewHeightSwim")?,
+                dive: number(l, "pbp_fViewHeightDive")?,
+            })
+        });
         Some(Self {
+            view_sitting: vector(body, "11"),
+            pose_heights,
             bones_move_hulls,
             forces_piercing_to_explode,
             piercing_resilience,
@@ -338,14 +370,32 @@ impl PuppetRuntime {
 
     /// `GetViewOrigin`: where the puppet's eyes are, `pbp_vViewOrigin` times the stretch above its
     /// placement. A puppet whose parameter file is not resolved has them `fallback_height` (a
-    /// stand-in, [`crate::ai::AiProfile::eye_height`]) times the stretch above its placement. The
-    /// sitting and the legged pose variants (crouch, swim, dive) are not modelled.
+    /// stand-in, [`crate::ai::AiProfile::eye_height`]) times the stretch above its placement. A
+    /// puppet that sits on a ride has its sitting point, and a legged one that crouches, swims or
+    /// dives that pose's height (`brain-line-of-sight.md` 3).
     #[must_use]
     pub fn eye_point(&self, fallback_height: f32) -> Vec3 {
         match self.body {
-            Some(b) => self.body_point(b.view_origin),
+            Some(b) => self.body_point(self.view_origin_now(&b)),
             None => self.position + Vec3::Y * (fallback_height * self.puppet_stretch()),
         }
+    }
+
+    /// `GetRelativeViewOrigin` before the stretch.
+    fn view_origin_now(&self, body: &PuppetBody) -> Vec3 {
+        if self.moments.sits() {
+            return body.view_sitting.unwrap_or(body.view_origin);
+        }
+        let mut origin = body.view_origin;
+        if let Some(heights) = body.pose_heights {
+            match super::entities::body_pose(self) {
+                pose::CROUCH => origin.y = heights.crouch,
+                pose::SWIM => origin.y = heights.swim,
+                pose::DIVE => origin.y = heights.dive,
+                _ => {}
+            }
+        }
+        origin
     }
 
     /// `GetViewTarget(LRP_SHOOT)`: the point a shot steers at, the renderable's position plus the

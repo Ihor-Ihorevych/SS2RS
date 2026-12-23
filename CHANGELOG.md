@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- God mode now also saves you from deadly pits and killer zones, and things that can be used (not picked up) are used by the use key.
 - Enemies of the formations that turn them round now face the way they do in the original.
 - Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.

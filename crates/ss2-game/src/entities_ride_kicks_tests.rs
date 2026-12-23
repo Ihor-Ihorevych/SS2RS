@@ -70,6 +70,8 @@ fn ball_and_foe(health: i64) -> (GameplayWorld, EntityId, EntityId) {
     puppet.body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -236,6 +238,8 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
     puppet.body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -283,6 +287,8 @@ fn a_ball_stops_against_the_player_and_goes_on_kicking_him() {
     puppet.body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -539,6 +545,8 @@ fn kicking_body(kick: Kick) -> PuppetBody {
     PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,

@@ -4079,6 +4079,9 @@ fn god_mode_takes_no_hit_until_it_is_off_and_marks_the_level_cheated() {
     let health = s.health();
     s.apply_damage_to_player(bullet(20.0));
     assert_eq!(s.health(), health);
+    // T09-807: the lethal amount too.
+    s.apply_damage_to_player(bullet(crate::entities::INSTAKILL_DAMAGE));
+    assert_eq!(s.health(), health);
     s.set_cheats(false, false);
     s.apply_damage_to_player(bullet(20.0));
     assert!(s.health() < health);

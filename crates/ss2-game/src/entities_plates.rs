@@ -464,6 +464,13 @@ impl GameplayWorld {
         self.carried
     }
 
+    /// The box round the hulls of the prop `id`.
+    #[must_use]
+    pub(crate) fn prop_box(&self, id: EntityId) -> Option<(Vec3, Vec3)> {
+        let b = bounds_of(self.props.get(&id)?.hulls())?;
+        Some((b.min, b.max))
+    }
+
     /// The nearest prop the player can take that the view from `eye` along `forward` meets, and
     /// how far off it is.
     #[must_use]
@@ -473,6 +480,7 @@ impl GameplayWorld {
             .values()
             .filter(|p| {
                 p.take
+                    && !self.usage_enabled(p.entity)
                     && p.present()
                     && !p.carried
                     && p.slider.is_none()

@@ -6856,6 +6856,8 @@ fn a_bigger_puppet_plays_its_run_slower() {
     puppet.body = Some(crate::puppet_body::PuppetBody {
         stretch: 2.0,
         view_origin: Vec3::Y,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::Y,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -7333,4 +7335,49 @@ fn a_patrol_that_ends_in_die_does_not_kill_the_boss() {
             "boss: {boss}"
         );
     }
+}
+
+/// T09-807: a sitting, crouching, swimming or diving puppet has its eyes where that pose puts them.
+#[test]
+fn a_puppet_s_eyes_move_with_its_pose() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
+    let puppet = world.puppet_mut(report.entities[0].1.unwrap()).unwrap();
+    puppet.position = Vec3::ZERO;
+    puppet.model_transform = Mat4::IDENTITY;
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        stretch: 2.0,
+        view_origin: Vec3::Y * 1.5,
+        view_sitting: Some(Vec3::Y * 0.8),
+        pose_heights: Some(crate::puppet_body::PoseHeights {
+            crouch: 0.7,
+            swim: 0.4,
+            dive: 0.0,
+        }),
+        shoot_target: Vec3::Y,
+        max_health: None,
+        healing: None,
+        kick: None,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+    });
+    assert_eq!(puppet.eye_point(1.0).y, 3.0);
+    for (forced, height) in [(1, 1.4), (3, 0.8), (2, 0.0)] {
+        puppet.actions.status.forced_pose = Some(forced);
+        assert!(
+            (puppet.eye_point(1.0).y - height).abs() < 1e-5,
+            "pose {forced}"
+        );
+    }
+    puppet.moments.note_riding(true);
+    assert!((puppet.eye_point(1.0).y - 1.6).abs() < 1e-5, "sitting wins");
+}
+
+/// T09-807: a lethal hit takes the health and leaves the armour.
+#[test]
+fn a_lethal_hit_leaves_the_armour() {
+    let (mut health, mut armor) = (100.0, 50.0);
+    assert!(apply_armor_split(INSTAKILL_DAMAGE, &mut health, &mut armor));
+    assert_eq!((health, armor), (0.0, 50.0));
 }
