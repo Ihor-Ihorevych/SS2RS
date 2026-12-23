@@ -438,8 +438,11 @@ fn hud_state_of(
             .as_ref()
             .filter(|_| playing.session.riding().is_none())
             .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
-        lives: playing.session.game_mode().lives_left(),
-        score: Some(playing.session.game_mode().score()),
+        // T09-802: frozen statistics hide the lives and the score.
+        lives: (playing.session.game_mode().lives_left())
+            .filter(|_| playing.session.game_mode().frozen_at().is_none()),
+        score: (playing.session.game_mode().frozen_at().is_none())
+            .then(|| playing.session.game_mode().score()),
         crosshair: (crosshair.show && alive && !zoomed && playing.session.riding().is_none())
             .then_some(CrosshairShown {
                 index: crosshair.index,
@@ -2153,8 +2156,8 @@ impl App {
     }
 
     /// "Continue Playing" from the game-over screen (T09-054, boot type 4,
-    /// `docs/re/chapter-restore-players.md` §2.2): reset lives and respawn at the level's start
-    /// values (`PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
+    /// `docs/re/chapter-restore-players.md` section 5a): respawn with the statistics frozen
+    /// (`PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
     /// already back to `Playing` by the time this runs (`AppState::apply`).
     fn continue_after_game_over(&mut self) {
         let Some(Phase::Playing(playing)) = &mut self.phase else {

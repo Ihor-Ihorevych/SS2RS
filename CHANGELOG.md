@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- "Continue playing" after running out of lives no longer fills your lives up: as in the original you go on without them, and your score and playing time stop counting until the level ends.
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - The wide bosses (Kwongo, Prince Chan, the Transformer, ZumZum) kick and break only what their own body parts touch, not everything within the radius of their model hull.
