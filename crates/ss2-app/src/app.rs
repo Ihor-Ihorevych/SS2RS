@@ -3530,10 +3530,13 @@ impl App {
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().first_name(controls::USE, "E");
-                let ride = playing
-                    .session
-                    .ride_to_enter()
-                    .map(|_| hud_view::ride_prompt(self.hud.strings(), &use_key));
+                let ride = playing.session.ride_to_enter().map(|_| {
+                    if playing.session.ride_to_fix() {
+                        hud_view::fix_prompt(self.hud.strings(), &use_key)
+                    } else {
+                        hud_view::ride_prompt(self.hud.strings(), &use_key)
+                    }
+                });
                 let locked = || {
                     playing
                         .session
