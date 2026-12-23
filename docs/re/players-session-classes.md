@@ -152,6 +152,12 @@ Flag counts (34 replicated, 7 owned, 0 temporary of 94) agree with `replication.
 
 **The view target the shot is bent towards.** `ProcessViewRayCasting` separately casts the player's own straight-ahead view ray (`ggp_fRayFromViewDistance` of the global parameters, as the summary already notes) and fills `en_henEntityHitWithViewRay`, `en_vHitPointFromView`, `en_fHitDistanceFromView` and `en_hhlHitHullFromView` from it; `en_henUsableEntity` is set from the same ray when the hit is within the usage reach and the entity's own "can be used" question answers yes. **Which of `en_henAutoAimed` or this straight-ahead hit a weapon's own fire function actually bends the shot towards was not traced to a specific weapon in this reading** — the consumer side is deferred to `camera-view.md`/T01-121 as the existing open question already said.
 
+**Which box (T09-240, read in `GetBoundingBoxForAutoAiming`).** A puppet with a current mechanism answers with that mechanism's own bounding box, kept from when the mechanism was set, and the view ray is moved into the mechanism's placement before the test: the box turns with the body and is not the model's mesh bounds. A puppet without a mechanism answers with its model's box. That the candidate loop asks the candidate (and not the brain, as the reading shows the call) is an inference.
+
+**Projectiles (T09-240).** The candidate loop takes puppets only. `IsAimable` is asked only by `ProcessViewRayCasting`, about what the straight view ray hit, so a projectile is chosen only under the ray itself (`projectile-classes.md` section 5.2), and a chosen target suppresses the candidate loop. The shot then goes to the target's view target.
+
+**Rides (T09-240).** `IsAutoAimingSupported` with a rider on a seat without `SF_RIDER_CAN_SHOOT_OWN_WEAPON` returns one member of the ride's parameter file (which member of the data it is has not been identified); otherwise the hands decide. A ridden puppet's `GetExactShootTarget` is the rider's auto-aimed target when there is one (a puppet's view target, else the entity's position): that is how the ride's own shots are bent.
+
 ### 5. The session: `CGameInfoEntity` and `CVotingInfoEntity`
 
 #### 5.1 `CGameInfoEntity` (80 symbols, 72 named; 8 members)

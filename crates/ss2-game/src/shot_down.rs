@@ -12,8 +12,8 @@
 //!
 //! **What reaches one here:** the player's bullets, beam and saw, the ray bullets of what the
 //! player drives, and the blasts of the player's side. **Not here:** the enemies' own shots and
-//! blasts, a projectile that flies into another, and the auto-aim, which in the original may
-//! choose an enemy's projectile. Its body is a ball as wide as the model's collision body.
+//! blasts, and a projectile that flies into another. The player's auto-aim may also choose an
+//! enemy's solid projectile under the view ray ([`crate::auto_aim`], T09-240). Its body is a ball as wide as the model's collision body.
 
 use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
@@ -30,7 +30,8 @@ use crate::projectile::{DamageHit, DamageTarget, ProjectileId, TargetId};
 pub struct ShotDown {
     /// `gpp_slHealth` of a solid projectile; 0 for one that ignores damage.
     pub health: f32,
-    /// The radius of its body, metres.
+    /// The radius of a solid projectile's body, metres; 0 for one that is not solid (magic, or
+    /// made without a parameter file).
     pub radius: f32,
 }
 
