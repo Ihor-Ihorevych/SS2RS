@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::classes::{self, PLAYER_PUPPET};
+use crate::game_info::{GAME_INFO, GameInfo};
 use crate::puppet::PuppetState;
 use crate::{Demo, Message, seconds_between};
 
@@ -142,6 +143,8 @@ pub struct Timeline {
     pub entities: Vec<EntityRecord>,
     /// The string table at the end of the stream.
     pub strings: BTreeMap<u32, String>,
+    /// The game as it was when the recording began: its settings and statistics so far.
+    pub game: Option<GameInfo>,
 }
 
 impl Timeline {
@@ -174,6 +177,11 @@ impl Timeline {
                     body,
                     ..
                 } => {
+                    if *class_code == GAME_INFO && tl.game.is_none() {
+                        let mut game = GameInfo::default();
+                        game.apply(body);
+                        tl.game = Some(game);
+                    }
                     let rec = EntityRecord {
                         handle: *handle,
                         class_code: Some(*class_code),

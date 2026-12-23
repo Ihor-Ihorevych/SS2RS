@@ -14,7 +14,7 @@
 use ss2_physics::controller::AirControlOverride;
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport};
 
-use super::{Alignment, GameplayWorld, MemberKey};
+use super::{Alignment, GameplayWorld, MemberKey, PuppetRuntime};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::music::{ForceSound, MusicLevelData, MusicType, MusicView, WorldMusic};
 
@@ -33,6 +33,11 @@ pub(super) struct MusicState {
     /// not saved, taken again from the freshly spawned level ([`GameplayWorld::adopt_level_data`]).
     #[serde(skip)]
     pub(super) air_control: AirControlOverride,
+}
+
+/// An evil puppet that is there, and is no indestructible thing.
+fn is_living_enemy(p: &PuppetRuntime) -> bool {
+    p.present() && !p.passive && p.alignment == Alignment::Evil && p.health < ENEMY_HEALTH_LIMIT
 }
 
 fn text_of(record: &Record, name: &str) -> Option<String> {
@@ -152,13 +157,9 @@ impl GameplayWorld {
     /// Whether an evil puppet has a foe: what makes the music a fight (module docs).
     #[must_use]
     pub fn puppet_with_foe_exists(&self) -> bool {
-        self.puppets.values().any(|p| {
-            p.present()
-                && !p.passive
-                && p.alignment == Alignment::Evil
-                && p.health < ENEMY_HEALTH_LIMIT
-                && p.blackboard.foe.is_some()
-        })
+        self.puppets
+            .values()
+            .any(|p| is_living_enemy(p) && p.blackboard.foe.is_some())
     }
 
     /// Advance the world's music by `dt` seconds (once per update, after the scripts ran).
@@ -167,6 +168,10 @@ impl GameplayWorld {
         if self.replica_mode {
             self.music.music.step_follow(dt);
             return;
+        }
+        // The same look over the world's puppets starts the spawners' count afresh (T09-791).
+        if !self.puppets.values().any(is_living_enemy) {
+            self.forget_enemy_lag();
         }
         let fight = self.puppet_with_foe_exists();
         self.music.music.step(dt, fight);

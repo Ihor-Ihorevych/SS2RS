@@ -367,7 +367,7 @@ impl PuppetRuntime {
         let mut out = Vec::with_capacity(self.solids.len().max(1));
         for solid in self.solids.iter() {
             let solid = self.posed(solid);
-            shapes_of(&solid, self.position, rotation, stretch, &mut out);
+            shapes_of(&solid, self.model_origin(), rotation, stretch, &mut out);
         }
         if out.is_empty() {
             out.push(self.hull_volume());
@@ -390,7 +390,7 @@ impl PuppetRuntime {
             shapes.clear();
             shapes_of(
                 &self.posed(solid),
-                self.position,
+                self.model_origin(),
                 rotation,
                 stretch,
                 &mut shapes,
