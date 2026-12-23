@@ -67,6 +67,7 @@ mod loading_screen;
 mod log_level;
 mod menu_view;
 mod minigun_sound;
+mod mod_choice;
 mod model_sounds;
 mod mover_render;
 mod movie_screen;
@@ -240,8 +241,16 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             out,
             size,
             data,
+            mods,
             view,
-        } => level_session::take_level_screenshot(&level, &out, size, data.as_deref(), view),
+        } => level_session::take_level_screenshot(
+            &level,
+            &out,
+            size,
+            data.as_deref(),
+            mods.as_deref(),
+            view,
+        ),
         cli::Mode::DemoView(args) => demo_view::run(&args),
         cli::Mode::DemoCompare { demo, out, data } => {
             demo_compare::run(&demo, out.as_deref(), data.as_deref())
@@ -289,9 +298,12 @@ fn launch(
             None => tracing::warn!("--forget-data: there is no configuration folder"),
         }
     }
+    // T13-001b: the command line, then the choice saved in the configuration folder, then the install's own.
+    let mod_store = paths.map(|p| mod_choice::store_path(&p.config_dir));
+    let mod_choice = mod_choice::ModChoiceInput::new(options.mods.clone(), mod_store.as_deref());
     let open = |dir: &std::path::Path| {
         tracing::info!("game data folder {}", dir.display());
-        level_session::GameData::open(dir)
+        level_session::GameData::open_with_mods(dir, &mod_choice)
             .inspect_err(|e| tracing::warn!("no game data: {e}"))
             .ok()
     };
@@ -327,13 +339,20 @@ fn launch(
             None,
         ),
     };
+    // T13-001b: a co-op host and its clients must play with the same mods; the handshake carries a hash of them.
+    if let Some(game) = &game {
+        coop_net::set_mods(&game.mods().ids());
+    }
     // T08-004: a server has neither a sound device nor somebody to show a wizard to.
     let dedicated = coop_runtime::launch_args().is_some_and(|a| a.dedicated);
     // The sound device opens before the window and closes (fading out) after it, with the app (`crate::game_sound`).
     let audio = if dedicated {
         None
     } else {
-        audio_out::start_interactive(game.as_ref().map(level_session::GameData::shared_vfs))
+        audio_out::start_interactive(
+            game.as_ref().map(level_session::GameData::shared_vfs),
+            app::chosen_output_device(paths),
+        )
     };
     app::run(app::RunOptions {
         smoke_frames: None,

@@ -188,7 +188,7 @@ The mods of the install cannot be listed: {error}"
             && !m.is_data_only()
         {
             println!(
-                "Note: {} names the native module {}, which SS2RS cannot load; only its content is used.",
+                "Note: {} names the native module {}, which SS2RS cannot run: the game does not start such a mod.",
                 planned.id,
                 m.native_modules().join(", ")
             );

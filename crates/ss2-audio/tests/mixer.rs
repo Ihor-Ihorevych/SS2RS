@@ -3,7 +3,7 @@
 
 use ss2_audio::wav;
 use ss2_audio::{
-    AudioTolerance, Ducking, Mixer, MixerConfig, SampleBuffer, compare, render_offline,
+    AudioTolerance, Ducking, Mixer, MixerConfig, SampleBuffer, Speakers, compare, render_offline,
 };
 use ss2_audio_api::{Bus, Listener, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
 use ss2_core::math::Vec3;
@@ -1702,4 +1702,87 @@ fn the_sound_count_changes_on_a_running_mixer_and_stays_in_the_librarys_range() 
     m.set_max_voices(1);
     render(&mut m, 480);
     assert_eq!(m.stats().audible, 10);
+}
+
+// ---- surround -------------------------------------------------------------------------------
+
+fn render_around(m: &mut Mixer, frames: usize, pairs: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut front = vec![0.0; frames * 2];
+    let mut around = vec![0.0; frames * 2 * (pairs - 1)];
+    m.render_around(&mut front, &mut around);
+    (front, around)
+}
+
+#[test]
+fn sounds_that_are_not_placed_stay_on_the_front_pair_bit_for_bit_as_in_stereo() {
+    let scene = |speakers| {
+        let mut m = mixer_with(8);
+        m.set_speakers(speakers);
+        m.add_sound(id(1), constant(0.25, 48_000));
+        m.play(id(1), &PlayParams::sfx()).unwrap();
+        m.play(
+            id(1),
+            &PlayParams {
+                bus: Bus::Music,
+                ..PlayParams::sfx()
+            },
+        )
+        .unwrap();
+        m
+    };
+    let mut stereo = scene(Speakers::Stereo);
+    let mut surround = scene(Speakers::Surround71);
+    for _ in 0..3 {
+        let want = render(&mut stereo, 480);
+        let (front, around) = render_around(&mut surround, 480, 3);
+        assert!(
+            want.iter()
+                .zip(&front)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert!(around.iter().all(|s| *s == 0.0));
+    }
+}
+
+#[test]
+fn a_placed_sound_is_panned_to_the_speakers_around_the_listener() {
+    let listener = Listener::default();
+    let right = listener.forward.cross(listener.up).normalize();
+    let play = |speakers, position: Vec3| {
+        let mut m = mixer_with(8);
+        m.set_speakers(speakers);
+        m.add_sound(id(1), constant(0.5, 48_000));
+        m.play(id(1), &at(position)).unwrap();
+        let pairs = if speakers == Speakers::Surround71 {
+            3
+        } else {
+            2
+        };
+        render_around(&mut m, 480, pairs);
+        let (front, around) = render_around(&mut m, 480, pairs);
+        // The last frame: front left and right, rear left and right, side left and right.
+        let mut last = [0.0f32; 6];
+        for (k, block) in front.chunks(960).chain(around.chunks(960)).enumerate() {
+            last[2 * k..2 * k + 2].copy_from_slice(&block[958..]);
+        }
+        last
+    };
+    let behind = play(Speakers::Surround51, listener.position - listener.forward);
+    assert!(near(behind[2], 0.5 * CENTRE, 1e-4) && near(behind[3], 0.5 * CENTRE, 1e-4));
+    assert!(behind[0].abs() < 1e-6 && behind[1].abs() < 1e-6);
+    let side = play(Speakers::Surround71, listener.position + right);
+    assert!(near(side[5], 0.5, 1e-4), "{side:?}");
+    assert!(
+        side.iter()
+            .enumerate()
+            .all(|(k, s)| k == 5 || s.abs() < 1e-4)
+    );
+    // Speakers the caller gives no room for are not there: stereo.
+    let mut m = mixer_with(8);
+    m.set_speakers(Speakers::Surround51);
+    m.add_sound(id(1), constant(0.5, 48_000));
+    m.play(id(1), &at(listener.position + right)).unwrap();
+    render(&mut m, 480);
+    let out = render(&mut m, 480);
+    assert!(near(out[958], 0.0, 1e-4) && near(out[959], 0.5, 1e-4));
 }

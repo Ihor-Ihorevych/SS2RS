@@ -652,7 +652,7 @@ pub const PART_REACH: f32 = 0.1;
 
 /// How far `point` is outside `shape` at `centre` (0 inside); infinite for the turned shapes
 /// [`shapes_of`] never makes.
-fn distance_outside(centre: Vec3, shape: &Shape, point: Vec3) -> f32 {
+pub(crate) fn distance_outside(centre: Vec3, shape: &Shape, point: Vec3) -> f32 {
     let d = point - centre;
     match *shape {
         Shape::Sphere { radius } => (d.length() - radius).max(0.0),

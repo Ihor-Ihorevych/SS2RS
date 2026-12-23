@@ -154,7 +154,7 @@ impl App {
             } => (name, format!("{sample_rate} Hz, {channels} ch, ")),
             DeviceState::Closed { reason } => (format!("no device ({reason})"), String::new()),
         };
-        vec![
+        let mut lines = vec![
             format!("sound: {device}"),
             format!("{format}mix-ahead {:.0} ms", status.latency_ms),
             format!(
@@ -162,7 +162,13 @@ impl App {
                 status.mixer.audible, status.mixer.virtualized
             ),
             format!("underruns {}", status.underruns),
-        ]
+        ];
+        if let Some(delay) = status.output_delay_ms {
+            lines.push(format!(
+                "callback to playback {delay:.0} ms (the audio API's own figure)"
+            ));
+        }
+        lines
     }
 
     /// `sfxInfo`.

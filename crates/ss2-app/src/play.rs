@@ -293,6 +293,11 @@ impl Levels {
         }
     }
 
+    /// The mods this run plays with (T13-001b), none without game data.
+    pub(crate) fn mods(&self) -> Option<&crate::mod_choice::ModsInUse> {
+        self.game.as_ref().map(GameData::mods)
+    }
+
     /// The mounted install to hand to another thread (the sound bank), when there is game data.
     pub(crate) fn shared_vfs(&self) -> Option<std::sync::Arc<dyn Vfs>> {
         self.game.as_ref().map(GameData::shared_vfs)

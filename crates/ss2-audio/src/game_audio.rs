@@ -113,6 +113,16 @@ impl GameAudio {
         self.engine.status()
     }
 
+    /// The output devices that can be chosen ([`AudioEngine::output_devices`]).
+    pub fn output_devices(&self) -> Vec<String> {
+        self.engine.output_devices()
+    }
+
+    /// Play on the device named `device`, `None` the default ([`AudioEngine::set_output_device`]).
+    pub fn set_output_device(&mut self, device: Option<String>) {
+        self.engine.set_output_device(device);
+    }
+
     /// Wait until every sound asked for so far has loaded (or failed); `false` when `timeout` ran out first. A level calls this after
     /// resolving its sounds, so the first sound of the level is not lost to a file still being read.
     pub fn wait_loaded(&self, timeout: Duration) -> bool {

@@ -1493,7 +1493,9 @@ impl ResolveFiles {
 /// The widest hull radius, metres, a boss has and still collides with the scenery as any character does
 /// (T09-262). At the size they are placed: Kleerofski's is 3.0 m (one capsule), ZumZum's 5.3 m, the
 /// Transformer's 8.3 m (a hanging prop of its arena stops it for good), Prince Chan's 13 m and Kwongo's
-/// 129 m.
+/// 129 m. A wider one is not stopped by the scenery and is not in the crowd (the characters walk
+/// through it), but what it kicks and breaks is measured to its own parts' hulls
+/// (`entities_ride_kicks`, T09-262).
 const ORDINARY_BOSS_RADIUS: f32 = 3.5;
 
 /// What a puppet model's default mechanism gives: the hull it collides with, every primitive
@@ -7234,10 +7236,27 @@ impl GameplayWorld {
                         .map_or((0.0, 0.0), |env| {
                             (env.acceleration * drive, env.deceleration * brake)
                         });
-                    let flown = if steered {
+                    let aim = steered.then(|| {
                         let mut aim = crate::air_flight::aim(&flight);
                         // T09-121: a pass is flown through its point, not braked for it.
                         aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
+                        aim
+                    });
+                    // T09-100: an aircraft flies by its three motors, and brakes when it may not
+                    // fly on; a step of its action's own stays one.
+                    let motors = self
+                        .rides
+                        .air_motors(puppet.params_path.as_deref())
+                        .filter(|_| steered || new_position == from);
+                    let flown = if let Some(motors) = motors {
+                        let drive = crate::air_flight::Drive {
+                            to: aim,
+                            yaw: facing::heading_of(puppet_forward(puppet)) + turned,
+                            strafes: puppet.abilities() & crate::motion::MA_CAN_STRAFE_H != 0,
+                            thrust: (drive, brake),
+                        };
+                        puppet.vigour.fly_motors(&motors, from, &drive, dt)
+                    } else if let Some(aim) = aim {
                         air::fly(
                             &mut puppet.vigour,
                             from,

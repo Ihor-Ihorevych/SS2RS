@@ -947,9 +947,9 @@ impl Checker<'_> {
                 Lint::NativeGameModule,
                 Some(mod_path.as_str()),
                 format!(
-                    "the mod loads its own game module `{name}`, native code that this engine cannot load; only its content can be used"
+                    "the mod loads its own game module `{name}`, native code that this engine cannot run; the game does not start such a mod"
                 ),
-                "Its gameplay changes will not run. A data-only mod names `Sam2Game` (docs/MODDING_POLICY.md).",
+                "The game does not start this mod. A data-only mod names `Sam2Game` (docs/MODDING_POLICY.md).",
             );
             let dll = vp(&format!("bin/{name}.dll"));
             let bin = vp("bin");

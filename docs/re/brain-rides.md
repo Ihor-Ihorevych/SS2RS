@@ -100,6 +100,15 @@ From `python -I tools/re/brain_rides_verify.py` (22 parameter files with seats, 
 - **Placed puppets:** 2,328, **none with a stored ride link** (`en_henRide` is empty in every stored puppet: riders are registered at run time). 10 property records carry **instance mounts** (`ep_hcpInstanceMounts`): 4 name the seat `Seat`, 6 have an empty seat name (the mount's character and behavior are carried by pointers that the script does not decode). Placed rides with a brain and seats: 259 of the 2,328 placed puppets have seats (`brain-assignment.md` 6), 219 with a `.cb`.
 - **Global limits** (`rsc-ctl.md`, script of that page): `ggp_fWheeledVehicleFallOutPitch` 80, `ggp_fWheeledVehicleFallOutBanking` 80, `ggp_fAllowedPlayerDistanceFromSeat` 8 (player side), `ggp_fWheeledVehicleCorrectionVelocity` 30 (not used in this page).
 
+### 9. Who makes an AI puppet board in the shipped levels (T01-246; **medium**)
+
+- **Level scripts** (text of the 42 campaign scripts, **high**): no script calls the puppet's `EnterRide` macro. The one `Run ... EnterRide` (`1_4_ApproachingCity`) is a script function of the same name that only waits for `AllRidersSittingInRide`. The one boarding command is `macMountRide` (`7_7_Mental`, the player onto a fighter, immediate). The other ride commands (`GetRide`, `GetRiderOnSeat`, `ExitAllRidersFromRide`) board nobody.
+- **Behaviour files:** the one action meant for it, `CBATryRiding`, does nothing and reports success (`behavior-validity-terms.md` 5).
+- **Code** (`Sam2Game.dll`, **medium-low**): `EnterIntoRide` is called only by the script binding of the macro, and besides it the only caller found for the brain's `PossesRide` (searched by its table position) is the player brain's `OnUse`. Spawners and placed rides seat their riders directly as default riders (`MountRiders`, `puppet-carry-rides.md` 4): nothing walks.
+- **Not determined:** who calls `GetAvailableSeat` (a virtual call whose table position was not identified; no script binding of it was found).
+
+So in the campaign an AI puppet rides because it was placed or spawned on its ride.
+
 ## Invariants
 
 1. Every one of the 22 ride parameter files has exactly one seat, named `Seat`; no seat has `SF_WAY_POINT_SEAT` or `SF_PUPPETS_CANT_SEAT` (script, **high**): the choice of 1 always yields that seat when it is free.
@@ -110,7 +119,7 @@ From `python -I tools/re/brain_rides_verify.py` (22 parameter files with seats, 
 ## Open questions
 
 1. **The animation sequences and the attach** (T01-245): `PlayEnteringIntoRideSequence` and `PlayExitingFromRideSequence` (durations, the attach and detach moments, the rider's placement lerp), the way-point chain (unused by the data). (`AutoFixingRideState` and the rider list are now in [`puppet-carry-rides.md`](puppet-carry-rides.md), T01-144.)
-2. **Who starts an AI boarding in the shipped levels** (T01-246): the macro `EnterRide` calls in the level scripts (the world's macro blocks), whether a `.cb` or a spawner ever makes a puppet board by itself, who calls `GetAvailableSeat`.
+2. **Who calls `GetAvailableSeat`** (section 9 answers the rest; T01-246).
 3. **The ride brain's behaviour with a rider** (T01-247): whether the ride's `.cb` loop runs while a rider sits (the abilities and `OnAllRidersClimbed` suggest it does), and who becomes the foe of whom.
 4. **Run-time check** (T01-130).
 

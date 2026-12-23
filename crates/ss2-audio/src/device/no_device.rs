@@ -18,6 +18,11 @@ impl CpalBackend {
     pub fn default_device_name() -> Option<String> {
         None
     }
+
+    /// There is no output device in this build.
+    pub fn output_device_names() -> Vec<String> {
+        Vec::new()
+    }
 }
 
 impl OutputBackend for CpalBackend {

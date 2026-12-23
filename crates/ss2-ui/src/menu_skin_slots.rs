@@ -22,12 +22,14 @@ impl MenuSkin {
             SlotMode::Save => "SAVE GAME",
             SlotMode::Load => "LOAD GAME",
             SlotMode::Movies => "MOVIES",
+            SlotMode::Mods => "SELECT MOD",
         };
         let left = HAlign::Left;
         let page = match view.mode {
             SlotMode::Save => "SaveGame",
             SlotMode::Load => "LoadGame",
             SlotMode::Movies => "Movies",
+            SlotMode::Mods => "Mods",
         };
         let caption = self.say(page, caption);
         Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
@@ -85,8 +87,10 @@ impl MenuSkin {
             Self::text(out, verdana, small, "v", arrow_x, last, down, PALE_BLUE);
         }
 
-        // The save under the focus: its level's picture, name and date.
-        if let Some(entry) = view.detail {
+        // The mod under the focus: its name and what its files say, in place of a picture (T13-007).
+        if let (SlotMode::Mods, Some(entry)) = (view.mode, view.detail) {
+            self.draw_mod_detail(entry, out);
+        } else if let Some(entry) = view.detail {
             let frame = picture_rect();
             let border = 2.0 * SY;
             let outer = Rect {
@@ -161,6 +165,7 @@ impl MenuSkin {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
             SlotMode::Movies => "play",
+            SlotMode::Mods => "on / off",
         };
         let at = right - key - 4.0;
         Self::text(out, verdana, small, select, at, bar_y + 2.0, end, PALE_BLUE);

@@ -517,6 +517,7 @@ fn slots_shot(
     use ss2_ui::data_wizard::WizardInput;
     use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
     let movies = mode == "movies";
+    let mods = mode == "mods";
     let mode = if mode == "save" {
         SlotMode::Save
     } else {
@@ -574,6 +575,19 @@ fn slots_shot(
         screen.handle(UiInput::Nav(NavInput::Down));
     }
     let levels = Levels::new(game);
+    if mods {
+        // T13-007: the MODS page of this install, as the player sees it (`SS2_SHOT_SLOTS_DOWN=1` moves down one row).
+        let dir = levels.mods().map(|m| m.dir.clone()).unwrap_or_default();
+        let installed = ss2_vfs::scan_installed_mods(&dir).map_err(|e| e.to_string())?;
+        let mut page = SlotScreen::new(
+            SlotMode::Mods,
+            crate::app::mods_flow::entries(&installed, &[], &[]),
+        );
+        if std::env::var("SS2_SHOT_SLOTS_DOWN").is_ok() {
+            page.handle(UiInput::Nav(NavInput::Down));
+        }
+        screen = page;
+    }
     if movies {
         // T10-091: the Extras page of this install, a few rows down.
         let entries = crate::app::movies::extras::movie_list(&levels);

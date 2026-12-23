@@ -111,6 +111,8 @@ mod entry;
 mod keyboard;
 #[path = "app_language.rs"]
 mod language;
+#[path = "app_mods.rs"]
+pub(crate) mod mods_flow;
 #[path = "app_movies.rs"]
 pub(crate) mod movies;
 #[path = "app_net_options.rs"]
@@ -789,6 +791,8 @@ struct App {
     slots_picture: Option<String>,
     /// T10-045: where the saves are; `None` in a run that keeps nothing.
     save_dir: Option<PathBuf>,
+    /// The mod page and where its choice is kept (T13-007).
+    mods_page: mods_flow::ModsPage,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
@@ -867,6 +871,20 @@ pub(crate) struct RunOptions<'a> {
     pub combo_weapons: bool,
 }
 
+/// The sound device the player chose, read from the files of the profile [`run`] will use, so that the engine can open it
+/// at once.
+pub(crate) fn chosen_output_device(paths: Option<&PlatformPaths>) -> Option<String> {
+    let profile = paths.map(|paths| {
+        let store = crate::profiles::ProfileStore::open(&paths.config_dir, &paths.save_dir);
+        store.paths(store.active()).settings
+    });
+    let settings = profile.or_else(Settings::default_path)?;
+    let options = options::options_file(&settings);
+    options::load(&Settings::default(), Some(&options))
+        .game
+        .output_device
+}
+
 /// Run the interactive app.
 pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // T10-094: the player's files are those of the profile that was in use last (the first one's are where they always were).
@@ -901,10 +919,14 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.sound
         .set_voice_attenuation(app.game.audio.voice_attenuation());
     app.sound.set_max_sounds(app.game.audio.max_sounds);
+    app.sound.set_output_device(app.game.output_device.clone());
     app.start_level = options.start_level;
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
     app.save_dir = in_use.map(|p| p.saves);
+    app.mods_page.store = options
+        .paths
+        .map(|p| crate::mod_choice::store_path(&p.config_dir));
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
@@ -1115,6 +1137,7 @@ impl App {
             slots: None,
             slots_picture: None,
             save_dir: None,
+            mods_page: mods_flow::ModsPage::default(),
             dedicated: None,
             debug_shots: false,
             combo_weapons: false,
@@ -1886,6 +1909,7 @@ impl App {
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
                 MenuCommand::OpenExtras => self.open_extras(),
+                MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
@@ -1937,6 +1961,14 @@ impl App {
                 hosting: self.hosting_coop(),
             },
         ) {
+            // Listed when the screen is built: a device plugged in later is there the next time.
+            panel.set_choices(
+                ss2_game::settings::OUTPUT_DEVICE_ROW,
+                ss2_game::settings::output_device_words(
+                    &self.sound.output_devices(),
+                    shown.output_device.as_deref(),
+                ),
+            );
             self.profile_trip.open_page(&mut panel);
             self.menu.set_options_panel(panel);
         }
@@ -2032,6 +2064,8 @@ impl App {
                 .set_extra_volumes(self.game.audio.voice, self.game.audio.ui);
         }
         self.sound.set_max_sounds(self.game.audio.max_sounds);
+        self.sound
+            .set_output_device(self.game.output_device.clone());
         if old.audio.voice_high != self.game.audio.voice_high {
             self.sound
                 .set_voice_attenuation(self.game.audio.voice_attenuation());
@@ -3528,6 +3562,7 @@ impl App {
                     gameplay.boss_params_path(),
                     self.levels.vfs(),
                 );
+                self.hud.set_boss_invulnerable(gameplay.boss_invulnerable());
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().first_name(controls::USE, "E");

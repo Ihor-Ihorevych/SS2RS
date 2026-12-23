@@ -72,6 +72,8 @@ pub(crate) struct GameData {
     levels: Vec<LevelInfo>,
     /// The options screen's crumbs level for the levels loaded from now on ([`GameData::set_crumbs_level`]).
     crumbs_level: AtomicU8,
+    /// The mods this run plays with and what was said about the choice (T13-001b).
+    mods: crate::mod_choice::ModsInUse,
 }
 
 /// No crumbs level chosen: the install's `Sam2.ini` decides.
@@ -86,8 +88,32 @@ impl GameData {
     /// # Errors
     /// When the folder cannot be mounted or its levels cannot be listed.
     pub(crate) fn open(dir: &Path) -> Result<Self, String> {
-        let mut vfs = ss2_vfs::mount_install(dir)
+        let vfs = ss2_vfs::mount_install(dir)
             .map_err(|e| format!("cannot mount the game data in {}: {e}", dir.display()))?;
+        Self::open_mounted(dir, vfs, crate::mod_choice::ModsInUse::none(dir))
+    }
+
+    /// [`GameData::open`] with the mods the player asked for (`--mod`, then the saved choice, then the install's own, T13-001b).
+    /// What cannot be started is told in [`GameData::mods`] and the plain game is opened instead; with no mod chosen this is
+    /// [`GameData::open`].
+    ///
+    /// # Errors
+    /// As [`GameData::open`].
+    pub(crate) fn open_with_mods(
+        dir: &Path,
+        choice: &crate::mod_choice::ModChoiceInput,
+    ) -> Result<Self, String> {
+        let start = ss2_vfs::start_mods(dir, choice.command_line.as_deref(), &choice.saved)
+            .map_err(|e| format!("cannot mount the game data in {}: {e}", dir.display()))?;
+        let mods = crate::mod_choice::ModsInUse::of(dir, &start);
+        Self::open_mounted(dir, start.vfs, mods)
+    }
+
+    fn open_mounted(
+        dir: &Path,
+        mut vfs: ss2_vfs::LayeredVfs,
+        mods: crate::mod_choice::ModsInUse,
+    ) -> Result<Self, String> {
         if let Ok(bytes) = std::fs::read(dir.join(OPTIONS_FILE)) {
             let mut loose = ss2_vfs::MemoryVfs::new();
             loose
@@ -98,7 +124,14 @@ impl GameData {
         if let Some(profiles) = loose_profiles(dir) {
             vfs.mount(PROFILES_DIR, profiles);
         }
-        Self::from_vfs(Arc::new(vfs))
+        let mut game = Self::from_vfs(Arc::new(vfs))?;
+        game.mods = mods;
+        Ok(game)
+    }
+
+    /// The mods this run plays with, and what was said about the choice.
+    pub(crate) fn mods(&self) -> &crate::mod_choice::ModsInUse {
+        &self.mods
     }
 
     /// Use an already mounted file system.
@@ -109,6 +142,7 @@ impl GameData {
             vfs: Arc::new(ss2_vfs::LocalizedVfs::new(vfs)),
             levels,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
+            mods: crate::mod_choice::ModsInUse::default(),
         })
     }
 
@@ -2065,10 +2099,19 @@ pub(crate) fn take_level_screenshot(
     out: &Path,
     size: (u32, u32),
     data: Option<&Path>,
+    mods: Option<&[String]>,
     view: crate::cli::LevelView,
 ) -> Result<(), String> {
     let dir = data_dir(data)?;
-    let game = GameData::open(&dir)?;
+    // T13-001b: only what `--mod` names; the saved choice and the install's own are not read.
+    let choice = crate::mod_choice::ModChoiceInput {
+        command_line: Some(mods.unwrap_or_default().to_vec()),
+        saved: Vec::new(),
+    };
+    let game = GameData::open_with_mods(&dir, &choice)?;
+    for notice in &game.mods().notices {
+        eprintln!("ss2-app: {notice}");
+    }
     let info = game.find(level).ok_or_else(|| {
         let names: Vec<&str> = game.levels().iter().map(|l| l.id.as_str()).collect();
         format!(
@@ -3241,6 +3284,7 @@ mod tests {
             &path,
             (320, 180),
             Some(&dir),
+            None,
             crate::cli::LevelView::default(),
         ) {
             Ok(()) => {}

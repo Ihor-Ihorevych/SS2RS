@@ -11,6 +11,7 @@ use super::{
     DeviceCounters, DeviceError, DeviceHealth, DeviceRequest, OpenedDevice, OutputBackend,
 };
 use crate::ring::RingReader;
+use crate::speakers::read_frames;
 
 /// A device that has not run its callback for this long is considered stalled (a driver that hung, a device that went away
 /// without saying so).
@@ -21,7 +22,7 @@ struct CpalFlags {
     reason: Mutex<String>,
 }
 
-/// The default output device through `cpal` (WASAPI, CoreAudio, ALSA, ...), opened at its own preferred rate and channel layout
+/// An output device through `cpal` (WASAPI, CoreAudio, ALSA, ...), the default one or one asked for by name, opened at its own preferred rate and channel layout
 /// so the system does not convert behind our back.
 #[derive(Default)]
 pub struct CpalBackend {
@@ -33,7 +34,7 @@ pub struct CpalBackend {
 }
 
 impl CpalBackend {
-    /// A backend that opens the default output device when asked.
+    /// A backend that opens the output device a [`DeviceRequest`] names when asked.
     pub fn new() -> Self {
         Self::default()
     }
@@ -43,14 +44,38 @@ impl CpalBackend {
         let device = cpal::default_host().default_output_device()?;
         device_name(&device)
     }
+
+    /// The names of the host's output devices, each once, in the host's order. Asks the system every time.
+    pub fn output_device_names() -> Vec<String> {
+        let Ok(devices) = cpal::default_host().output_devices() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        for name in devices.filter_map(|d| device_name(&d)) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
 }
 
 fn device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_owned())
 }
 
-/// Fill the device's buffer from the ring: the left and right of each frame to the first two channels (one channel gets their
-/// mean), anything else silent, a dry ring padded with silence. No allocation, no lock.
+/// Whether a stream error leaves the stream alive: a glitch, or a host that follows the new default device by itself.
+/// Everything else, a changed default device on WASAPI included (`StreamInvalidated`), is a lost device: the engine closes
+/// it and opens again.
+fn keeps_stream(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied
+    )
+}
+
+/// Fill the device's buffer from the ring ([`read_frames`]: stereo, 5.1 or 7.1 by the channel count), a dry ring padded with
+/// silence. No allocation, no lock.
 fn fill_buffer<T: Sample + FromSample<f32>>(
     data: &mut [T],
     channels: usize,
@@ -58,19 +83,13 @@ fn fill_buffer<T: Sample + FromSample<f32>>(
     counters: &DeviceCounters,
 ) {
     let frames = data.len() / channels;
-    let mut at = 0usize;
-    let got = reader.read_with(frames, |l, r| {
-        let frame = &mut data[at * channels..(at + 1) * channels];
-        if channels == 1 {
-            frame[0] = T::from_sample(0.5 * (l + r));
-        } else {
-            frame[0] = T::from_sample(l);
-            frame[1] = T::from_sample(r);
-            for extra in &mut frame[2..] {
-                *extra = T::EQUILIBRIUM;
+    let mut places = data.chunks_exact_mut(channels);
+    let got = read_frames(reader, channels, frames, |frame| {
+        if let Some(place) = places.next() {
+            for (i, sample) in place.iter_mut().enumerate() {
+                *sample = frame.get(i).map_or(T::EQUILIBRIUM, |v| T::from_sample(*v));
             }
         }
-        at += 1;
     });
     for s in &mut data[got * channels..] {
         *s = T::EQUILIBRIUM;
@@ -97,20 +116,24 @@ where
     let channels = usize::from(config.channels.max(1));
     device.build_output_stream(
         config,
-        move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+            let at = info.timestamp();
+            if let Some(delay) = at.playback.checked_duration_since(at.callback) {
+                counters
+                    .delay_us
+                    .store(delay.as_micros() as u64, Ordering::Relaxed);
+            }
             fill_buffer(data, channels, &mut reader, &counters);
         },
-        move |err: cpal::Error| match err.kind() {
-            // Informational: the stream follows the new default device or glitched once; it is still alive.
-            cpal::ErrorKind::DeviceChanged
-            | cpal::ErrorKind::Xrun
-            | cpal::ErrorKind::RealtimeDenied => tracing::debug!("audio device: {err}"),
-            _ => {
-                if let Ok(mut reason) = flags.reason.lock() {
-                    *reason = err.to_string();
-                }
-                flags.lost.store(true, Ordering::Release);
+        move |err: cpal::Error| {
+            if keeps_stream(err.kind()) {
+                tracing::debug!("audio device: {err}");
+                return;
             }
+            if let Ok(mut reason) = flags.reason.lock() {
+                *reason = err.to_string();
+            }
+            flags.lost.store(true, Ordering::Release);
         },
         None,
     )
@@ -125,9 +148,17 @@ impl OutputBackend for CpalBackend {
         self.close();
         let describe = |what: &str, e: cpal::Error| DeviceError(format!("{what}: {e}"));
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| DeviceError("there is no audio output device".to_owned()))?;
+        // Only a stream on the default device is told by cpal when the default changes.
+        let device = match &request.device {
+            None => host
+                .default_output_device()
+                .ok_or_else(|| DeviceError("there is no audio output device".to_owned()))?,
+            Some(wanted) => host
+                .output_devices()
+                .map_err(|e| describe("cannot list the output devices", e))?
+                .find(|d| device_name(d).as_ref() == Some(wanted))
+                .ok_or_else(|| DeviceError(format!("there is no output device {wanted:?}")))?,
+        };
         let name = device_name(&device).unwrap_or_else(|| "unnamed device".to_owned());
         let supported = device
             .default_output_config()
@@ -149,6 +180,7 @@ impl OutputBackend for CpalBackend {
         // The reader moves into the callback, so a refused buffer size cannot be retried here: the engine opens again with
         // `buffer_frames: 0` (the driver's own size) when this fails.
         let counters = Arc::clone(&request.counters);
+        counters.delay_us.store(0, Ordering::Relaxed);
         let built = match format {
             SampleFormat::F32 => {
                 build_stream::<f32>(&device, config, reader, counters, flags.clone())
@@ -250,9 +282,18 @@ mod tests {
         assert_eq!(mono, [0.125, 0.0], "one channel gets the mean");
 
         w.push(&[0.5, -0.5]);
+        let mut quad = [9.0f32; 4];
+        fill_buffer(&mut quad, 4, &mut r, &c);
+        assert_eq!(quad, [0.5, -0.5, 0.0, 0.0]);
+
+        // 5.1: the ring holds a front and a rear frame for each device frame.
+        w.push(&[0.5, -0.5, 0.25, -0.25]);
         let mut surround = [9.0f32; 6];
         fill_buffer(&mut surround, 6, &mut r, &c);
-        assert_eq!(surround, [0.5, -0.5, 0.0, 0.0, 0.0, 0.0]);
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(surround, [0.5, -0.5, 0.0, 0.0, 0.25, -0.25]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(surround, [0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);
 
         w.push(&[1.0, -1.0, 0.0, 0.5]);
         let mut pcm = [7i16; 6];
@@ -269,5 +310,13 @@ mod tests {
             [32768, 32768],
             "silence is the middle of an unsigned sample"
         );
+    }
+
+    #[test]
+    fn a_changed_default_device_is_a_lost_stream_and_a_glitch_is_not() {
+        assert!(!keeps_stream(cpal::ErrorKind::StreamInvalidated));
+        assert!(!keeps_stream(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(keeps_stream(cpal::ErrorKind::Xrun));
+        assert!(keeps_stream(cpal::ErrorKind::DeviceChanged));
     }
 }

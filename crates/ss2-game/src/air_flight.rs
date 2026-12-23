@@ -23,16 +23,29 @@
 //! whether through it; the body is flown by `entities::air`). The standing breakable things stop
 //! every flier, not the boss alone.
 //!
-//! **Stand-ins, labelled:** no flight model of aircraft (a plane can hover and turn on the spot like
-//! any flier; the straight passes of the flying enemies' shooting processes are
-//! [`crate::air_pass`]'s); the level's solid geometry does not stop a flier (as
-//! before); fliers pass through each other and the walking characters; a flier that comes down on
+//! **An aircraft** (T09-100, `SAircraftPuppetParams`; the original's aircraft step and the
+//! puppet's tempo calculation, read in the decompiled game code) has a motor along its level
+//! front, one along the world's up and one along its right, each with its own top speed,
+//! acceleration and deceleration ([`Motors`]). While its goal is ahead and it does not fly
+//! backwards, the speeds of the three are shared out so that it goes straight at the goal as fast
+//! as the slowest of them lets it, and one that cannot strafe (`MA_CANSTRAFEH`) counts what lies
+//! to its side as ahead: it flies along its nose and comes round by turning. That is what makes a
+//! fighter, whose right motor gives 1 m/s, fly like a plane. With the goal behind, each motor
+//! takes its own part of the way. One that may not fly on (it turns to its way, or its action
+//! stands) brakes; it does not stop dead.
+//!
+//! **Stand-ins, labelled:** the motors are arithmetic on the velocity, not the original's joint,
+//! and the heading turns at its top rate at once (the files' angular accelerations reach it in
+//! 0.02 to 0.24 s); the level's solid geometry does not stop a legged flier (an aircraft it does,
+//! T09-740); fliers pass through each other and the walking characters; a flier that comes down on
 //! a player slides off his head instead of the original's physics pushing it. Flying bosses are
 //! PR #1213's (T09-020b), which moves them with the same altitude rule plus acceleration.
 //!
 //! Sim-safe: no clock, no hash maps.
 
 use ss2_core::math::Vec3;
+
+use crate::ride_flight::{Axis, Flight as RideFlight, front_of, right_of};
 
 /// The move period `T` of a flier's mover, seconds: its goal point is this much travel away.
 /// **Stand-in:** the air-attack movers' period (`behavior-mover-steering.md` 8) for every flier,
@@ -216,6 +229,101 @@ pub fn aim(flight: &Flight) -> Aim {
                 pass: wanted > 1e-3,
                 speed: wanted,
             }
+        }
+    }
+}
+
+/// The three motors of an aircraft (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Motors {
+    front: Axis,
+    up: Axis,
+    right: Axis,
+}
+
+impl From<RideFlight> for Motors {
+    fn from(flight: RideFlight) -> Self {
+        Self {
+            front: flight.front,
+            up: flight.up,
+            right: flight.right,
+        }
+    }
+}
+
+/// What an aircraft wants of its motors in one step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drive {
+    /// Where to; `None` brakes.
+    pub to: Option<Aim>,
+    /// Its heading (0 faces -Z, positive towards -X).
+    pub yaw: f32,
+    /// It can strafe (`MA_CANSTRAFEH`).
+    pub strafes: bool,
+    /// What the accelerations and the decelerations are multiplied by.
+    pub thrust: (f32, f32),
+}
+
+impl Motors {
+    /// The velocity the motors give together on the unit `way`, at their top speeds.
+    fn top_on(&self, way: Vec3, velocity: Vec3, yaw: f32, strafes: bool) -> Vec3 {
+        let (front, right) = (front_of(yaw), right_of(yaw));
+        let part = Vec3::new(way.dot(right), way.y, way.dot(front));
+        let part = if part.z > 0.0 && velocity.dot(front) >= 0.0 {
+            let share = |of: f32, top: f32| if top == 0.0 { of } else { of / top.abs() };
+            let shares = if strafes {
+                Vec3::new(
+                    share(part.x, self.right.top),
+                    0.0,
+                    share(part.z, self.front.top),
+                )
+            } else {
+                Vec3::new(part.x, 0.0, part.z) * share(part.x.hypot(part.z), self.front.top)
+            };
+            (shares + Vec3::Y * share(part.y, self.up.top)).normalize_or_zero()
+        } else {
+            part
+        };
+        right * (part.x * self.right.top)
+            + Vec3::Y * (part.y * self.up.top)
+            + front * (part.z * self.front.top)
+    }
+
+    /// Fly `velocity` on by `dt` seconds from `from`: where the aircraft is then. It stops at a
+    /// point it does not fly through.
+    #[must_use]
+    pub fn fly(&self, velocity: &mut Vec3, from: Vec3, drive: &Drive, dt: f32) -> Vec3 {
+        let (accelerate, brake) = drive.thrust;
+        let goal = drive.to.filter(|aim| aim.speed > 0.0);
+        let way = goal.and_then(|aim| (aim.point - from).try_normalize().map(|way| (aim, way)));
+        let wanted = way.map_or(Vec3::ZERO, |(aim, way)| {
+            let share = aim.speed / self.front.top.abs().max(1e-3);
+            let wanted = self.top_on(way, *velocity, drive.yaw, drive.strafes) * share;
+            let braking = 2.0 * self.front.decel.abs() * brake * aim.point.distance(from);
+            if aim.pass || braking <= 0.0 {
+                wanted
+            } else {
+                wanted.clamp_length_max(braking.sqrt())
+            }
+        });
+        let motor = |axis: Vec3, of: Axis| {
+            let of = Axis {
+                accel: of.accel * accelerate,
+                decel: of.decel * brake,
+                ..of
+            };
+            axis * of.approach(velocity.dot(axis), wanted.dot(axis), dt)
+        };
+        *velocity = motor(front_of(drive.yaw), self.front)
+            + motor(Vec3::Y, self.up)
+            + motor(right_of(drive.yaw), self.right);
+        let step = *velocity * dt;
+        match way {
+            Some((aim, _)) if !aim.pass && step.length() >= aim.point.distance(from) => {
+                *velocity = Vec3::ZERO;
+                aim.point
+            }
+            _ => from + step,
         }
     }
 }

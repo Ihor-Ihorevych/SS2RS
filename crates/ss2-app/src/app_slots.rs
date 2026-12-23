@@ -86,6 +86,8 @@ fn date(written: SystemTime) -> String {
 /// the kills and the secrets. A save that does not know one of them leaves it out.
 fn details(info: &SaveInfo) -> Vec<String> {
     let mut first = Vec::new();
+    // T13-001b: a game played with mods says so, so that it is not taken for one without.
+    let mods = info.mods.join(", ");
     if let Some(difficulty) = info.difficulty {
         first.push(crate::level_end::difficulty_name(difficulty).to_string());
     }
@@ -101,6 +103,9 @@ fn details(info: &SaveInfo) -> Vec<String> {
     }
     if !first.is_empty() {
         lines.insert(0, first.join("   "));
+    }
+    if !mods.is_empty() {
+        lines.push(format!("mods: {mods}"));
     }
     lines
 }
@@ -206,6 +211,14 @@ impl App {
     fn slots_command(&mut self, command: SlotCommand) {
         match command {
             SlotCommand::Back => self.close_slots(),
+            SlotCommand::Load(id)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Mods) =>
+            {
+                self.toggle_mod(&id);
+            }
             SlotCommand::Load(movie)
                 if self
                     .slots
@@ -367,6 +380,15 @@ mod tests {
     }
 
     #[test]
+    fn a_save_made_with_mods_names_them() {
+        let info = SaveInfo {
+            mods: vec!["sam2renovation".to_string(), "other".to_string()],
+            ..SaveInfo::default()
+        };
+        assert_eq!(details(&info), ["mods: sam2renovation, other"]);
+    }
+
+    #[test]
     fn the_list_has_the_saves_newest_first_and_names_the_damaged_ones() {
         let folder = std::env::temp_dir().join(format!("ss2rs-slots-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
@@ -378,6 +400,7 @@ mod tests {
             level_name: "Jungle".to_string(),
             name: String::new(),
             progress: None,
+            mods: Vec::new(),
         };
         let save = ss2_game::save_game::SaveGame {
             info,

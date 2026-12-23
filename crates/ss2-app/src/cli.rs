@@ -89,7 +89,7 @@ fn parse_vec3(name: &str, text: &str) -> Result<[f32; 3], String> {
     <[f32; 3]>::try_from(parts).map_err(|_| bad())
 }
 
-const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|single|difficulty|levels|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>
+const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|single|difficulty|levels|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>] [--mod <name>[,<name>]]\n  ss2-app --smoke-frames <N>
   ss2-app --demo-compare <file.dem> [--out <folder>] [--data <folder>]
   ss2-app --demo-view <file.dem> [--at <s>[,<s>...]] [--screenshot <out.png>] [--size WxH] [--chase <units>] [--data <folder>]";
 
@@ -130,6 +130,9 @@ pub enum Mode {
         out: PathBuf,
         size: (u32, u32),
         data: Option<PathBuf>,
+        /// `--mod NAME[,NAME]...` (T13-001b): shoot the level with these mods (`none` or no option: the plain game; the
+        /// saved choice and the install's own are not read, so that a shot is the same on every machine).
+        mods: Option<Vec<String>>,
         /// Where and when to look (T07-059), default: the level's start, time 0.
         view: LevelView,
     },
@@ -307,6 +310,7 @@ fn parse_demo_view(mut it: impl Iterator<Item = String>) -> Result<Mode, String>
 /// `--level NAME --screenshot OUT [--size WxH] [--data DIR | --data=DIR]`, in any order.
 fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
     let (mut level, mut out, mut size, mut data) = (None, None, (1280, 720), None);
+    let mut mods = None;
     let mut view = LevelView::default();
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
@@ -319,6 +323,7 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
             "--screenshot" => out = Some(PathBuf::from(value("--screenshot")?)),
             "--size" => size = parse_size(&value("--size")?)?,
             "--data" => data = Some(PathBuf::from(value("--data")?)),
+            "--mod" => mods = Some(parse_mods(&value("--mod")?)?),
             "--at" => {
                 let text = value("--at")?;
                 view.at = text
@@ -460,8 +465,18 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
         out: out.ok_or_else(|| format!("--screenshot needs an output path\n{USAGE}"))?,
         size,
         data,
+        mods,
         view,
     })
+}
+
+/// The names of `--mod` (the launch options' rules: a list, or `none` for the plain game).
+fn parse_mods(text: &str) -> Result<Vec<String>, String> {
+    match parse_launch_options(Role::Client, ["--mod".to_owned(), text.to_owned()]) {
+        Ok(Parsed::Run(options)) => Ok(options.mods.unwrap_or_default()),
+        Ok(_) => Err(format!("invalid --mod '{text}'")),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Set one number of the shot's HUD (which turns the HUD on).
@@ -730,6 +745,7 @@ mod tests {
                 out: PathBuf::from("out/d.png"),
                 size: (1280, 720),
                 data: None,
+                mods: None,
                 view: LevelView::default(),
             })
         );
@@ -748,6 +764,7 @@ mod tests {
                 out: PathBuf::from("a.png"),
                 size: (640, 360),
                 data: Some(PathBuf::from("C:/SS2")),
+                mods: None,
                 view: LevelView::default(),
             })
         );
@@ -773,6 +790,7 @@ mod tests {
                 out: PathBuf::from("w.png"),
                 size: (1280, 720),
                 data: None,
+                mods: None,
                 view: LevelView {
                     at: 2.5,
                     script: 4.0,
