@@ -91,11 +91,67 @@ impl CollisionData {
 pub struct ModelData {
     /// Where it came from (a file path for a loaded model), for messages.
     pub name: String,
-    /// What to draw.
+    /// What to draw: the finest level of detail.
     pub parts: Vec<ModelPart>,
+    /// The coarser levels of detail the original draws it with farther away, with the distances it changes at
+    /// (RFC 0013 amendment 51, T04-024b); [`Lods::default`] for a model of one level. Only a placement of the level
+    /// itself is drawn with them; whatever else holds the model (a door, an item, a held tool) draws `parts`.
+    pub lods: Lods<ModelPart>,
     /// What collides; `None` means the model does not collide. The model's own collision mesh
     /// where it has a non-empty one, else its coarsest PC render level of detail (T07-036).
     pub collision: Option<CollisionData>,
+}
+
+/// The coarser levels of detail of a model, after its own parts (RFC 0013 amendment 51, T04-024b).
+///
+/// `limits` has one switch distance per level, the model's own parts being level 0 and `coarser[k]` level `k + 1`:
+/// a level is drawn while the placement's [scaled distance](ss2_render_api::model_lod::lod_distance) is below its
+/// limit, the last one beyond (`ss2_render_api::model_lod`). Empty (the default) or consistent: the loader never
+/// builds one with a different number of limits and levels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lods<P> {
+    /// The switch distances in metres, finest level first, ascending.
+    pub limits: Vec<f32>,
+    /// The parts of the levels after the first.
+    pub coarser: Vec<Vec<P>>,
+}
+
+impl<P> Default for Lods<P> {
+    fn default() -> Self {
+        Self {
+            limits: Vec::new(),
+            coarser: Vec::new(),
+        }
+    }
+}
+
+impl<P> Lods<P> {
+    /// How many levels the model has: 1 without coarser ones.
+    pub fn levels(&self) -> usize {
+        1 + self.coarser.len()
+    }
+
+    /// Whether the model has any coarser level that can be chosen.
+    pub fn is_used(&self) -> bool {
+        !self.coarser.is_empty() && self.limits.len() == self.levels()
+    }
+
+    /// The model's switch distances, `None` for one level (or an inconsistent list).
+    pub fn distances(&self) -> Option<ss2_render_api::model_lod::DistanceLods> {
+        if self.is_used() {
+            ss2_render_api::model_lod::DistanceLods::new(self.limits.clone()).ok()
+        } else {
+            None
+        }
+    }
+
+    /// Every part of every level after the first, with its level.
+    pub fn coarser_parts(&self) -> impl Iterator<Item = (u8, &P)> {
+        self.coarser
+            .iter()
+            .enumerate()
+            .flat_map(|(k, parts)| parts.iter().map(move |p| (k as u8 + 1, p)))
+    }
 }
 
 /// A model placed in the level.
@@ -354,8 +410,11 @@ pub struct SkinnedModelData {
     pub name: String,
     /// The bones; every part's bone list is this skeleton's, in bone order.
     pub skeleton: SkeletonData,
-    /// What to draw.
+    /// What to draw: the finest level of detail.
     pub parts: Vec<SkinnedPart>,
+    /// The coarser levels of detail, drawn farther away (RFC 0013 amendment 51, T04-024b); their parts are skinned to
+    /// the same skeleton as `parts`. Empty for a model of one level.
+    pub lods: Lods<SkinnedPart>,
     /// The animations, at least one.
     pub animations: Vec<SkeletalAnimation>,
     /// The animation a placement plays: an index into `animations` (the loader's module docs say how it is chosen).
@@ -1596,6 +1655,7 @@ impl LevelScene {
             name: "test room".to_string(),
             gravity: Vec3::new(0.0, -30.0, 0.0),
             models: vec![ModelData {
+                lods: Default::default(),
                 name: "unit cube".to_string(),
                 parts: vec![ModelPart {
                     mesh: MeshData {
@@ -1717,6 +1777,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
     let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2).to_array();
     let key = |time: f32, value: [f32; 4]| AnimKey { time, value };
     SkinnedModelData {
+        lods: Default::default(),
         name: "skinned test bar".to_string(),
         parts: vec![SkinnedPart {
             mesh: SkinnedMeshData {
@@ -1768,6 +1829,7 @@ pub fn test_skinned_bar_with_attachment() -> SkinnedModelData {
         offset: BoneTransform::new(Quat::IDENTITY, Vec3::new(0.0, 0.5, 0.0)),
         stretch: Vec3::ONE,
         model: Some(ModelData {
+            lods: Default::default(),
             name: "test attachment cube".to_string(),
             parts: vec![ModelPart {
                 mesh: MeshData {
@@ -2666,5 +2728,42 @@ mod skinned_tests {
         let culling = bar.culling_bounds().unwrap();
         assert!(culling.min.cmple(bind.min).all() && culling.max.cmpge(bind.max).all());
         assert!(culling.min != bind.min || culling.max != bind.max);
+    }
+
+    /// T04-024b: a model's levels of detail say how far each is drawn only when they are consistent.
+    #[test]
+    fn lods_give_distances_only_when_every_level_has_one() {
+        let none = Lods::<u8>::default();
+        assert_eq!(none.levels(), 1);
+        assert!(!none.is_used() && none.distances().is_none());
+        let two = Lods {
+            limits: vec![10.0, 100.0],
+            coarser: vec![vec![1u8, 2]],
+        };
+        assert_eq!(two.levels(), 2);
+        assert_eq!(two.distances().unwrap().limits(), [10.0, 100.0]);
+        assert_eq!(two.coarser_parts().collect::<Vec<_>>(), [(1, &1), (1, &2)]);
+        let three = Lods {
+            limits: vec![10.0, 30.0, 100.0],
+            coarser: vec![vec![1u8], vec![2]],
+        };
+        assert_eq!(
+            three
+                .coarser_parts()
+                .map(|(level, _)| level)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        // Too few limits, or limits that go down, are not used.
+        let short = Lods {
+            limits: vec![10.0],
+            coarser: vec![vec![1u8]],
+        };
+        assert!(!short.is_used() && short.distances().is_none());
+        let down = Lods {
+            limits: vec![100.0, 10.0],
+            coarser: vec![vec![1u8]],
+        };
+        assert!(down.distances().is_none());
     }
 }

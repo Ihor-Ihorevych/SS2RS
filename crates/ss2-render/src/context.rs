@@ -550,6 +550,7 @@ impl Renderer {
         );
         fresh.world.set_refraction_mip(self.world.refraction_mip());
         fresh.world.set_view_distance(self.world.view_distance());
+        fresh.world.set_lod_bias(self.world.lod_bias());
         *self = fresh;
         Ok(())
     }
@@ -715,6 +716,7 @@ impl Renderer {
             self.msaa = samples;
             let refraction_mip = self.world.refraction_mip();
             let view_distance = self.world.view_distance();
+            let lod_bias = self.world.lod_bias();
             self.world = WorldGpu::new(
                 &self.device,
                 &self.queue,
@@ -725,6 +727,7 @@ impl Renderer {
             );
             self.world.set_refraction_mip(refraction_mip);
             self.world.set_view_distance(view_distance);
+            self.world.set_lod_bias(lod_bias);
         }
         samples
     }
@@ -741,6 +744,7 @@ impl Renderer {
             self.sampling = sampling;
             let refraction_mip = self.world.refraction_mip();
             let view_distance = self.world.view_distance();
+            let lod_bias = self.world.lod_bias();
             self.world = WorldGpu::new(
                 &self.device,
                 &self.queue,
@@ -751,6 +755,7 @@ impl Renderer {
             );
             self.world.set_refraction_mip(refraction_mip);
             self.world.set_view_distance(view_distance);
+            self.world.set_lod_bias(lod_bias);
         }
         sampling
     }
@@ -1746,6 +1751,46 @@ impl Renderer {
     /// drawing skinned things beyond a stand-in distance times the scale; it takes effect on the next frame, no reload.
     pub fn set_view_distance(&mut self, scale: f32) {
         self.world.set_view_distance(scale);
+    }
+
+    /// Make `mesh` one level of detail of a model: it is drawn only where the model's level for that distance is its
+    /// own (RFC 0013 amendment 51, T04-024b; `ss2_render_api::model_lod`). Call it before the batches that use the mesh
+    /// are given to [`Renderer::set_world`]; a mesh never given this is drawn everywhere.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_mesh_lod(
+        &mut self,
+        mesh: MeshHandle,
+        lod: ss2_render_api::model_lod::MeshLod,
+    ) -> Result<(), RenderError> {
+        self.world.set_mesh_lod(mesh, lod)
+    }
+
+    /// [`Renderer::set_mesh_lod`] for a skinned mesh: the draws that use it are drawn (and posed on the GPU) only
+    /// where the model's level is the mesh's own.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_skinned_mesh_lod(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        lod: ss2_render_api::model_lod::MeshLod,
+    ) -> Result<(), RenderError> {
+        self.world.set_skinned_mesh_lod(mesh, lod)
+    }
+
+    /// Set the quality's `lod_bias` (-1 to 3; [`ss2_render_api::quality::QualitySettings::lod_bias`]): every model is
+    /// judged at 2 to the power of it times its distance, so a higher bias draws coarser levels sooner and 0 is the
+    /// original's own distances. It takes effect on the next frame. A caller that has the original's multiplier
+    /// (`ren_fLODBias`) passes its base-2 logarithm.
+    pub fn set_lod_bias(&mut self, bias: f32) {
+        self.world.set_lod_bias(bias);
+    }
+
+    /// The bias set by [`Renderer::set_lod_bias`] (0 until changed).
+    pub fn lod_bias(&self) -> f32 {
+        self.world.lod_bias()
     }
 
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.
