@@ -43,6 +43,7 @@ mod author.
 
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
 - Enemies that a level's tactic sends circling around you no longer all start the same way round, some turn back from time to time and at a wall, and a circling enemy held against a wall no longer swings back and forth every second.
+- Your character cries out as in the original: a short drop off a ledge is heard, a swimmer's jump is not, and a wound under water is silent.
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.

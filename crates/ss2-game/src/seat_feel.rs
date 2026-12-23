@@ -25,13 +25,15 @@ use ss2_core::math::Vec3;
 use ss2_physics::stride::Feet;
 
 use crate::fluids::{Breath, PLAYER_BREATH_SECONDS, StepIn, Wading, step_in};
-use crate::world_sounds::PlayerVoice;
+use crate::world_sounds::{Jump, PlayerVoice, VoiceStep};
 
 /// The least time, seconds, between two dive sounds of one body.
 pub const WATER_GAP: f32 = 0.8;
 
 /// The least upward speed, metres per second, with which leaving the ground counts as a jump.
 pub const JUMP_SPEED: f32 = 2.0;
+/// More of a body than this under water is swimming, which has no jump cry and no landing.
+const SWIM_FROM: f32 = 0.5;
 
 /// The longest frame time fed in, seconds (a stall must not make a burst of steps).
 const MAX_DT: f32 = 0.1;
@@ -131,8 +133,14 @@ impl SeatFeel {
             }
         }
         let jumped = !first && self.was_grounded && !body.grounded && body.velocity.y > JUMP_SPEED;
-        // A body first seen in the air is not "landing" later out of nothing: PlayerVoice counts the air time itself.
-        out.voice = self.voice.moved(body.grounded, jumped, dt);
+        // A body first seen is as good as newly born: no landing out of nothing.
+        let swimming = ratio > SWIM_FROM;
+        out.voice = self.voice.moved(VoiceStep {
+            grounded: body.grounded,
+            swimming,
+            crouched: body.crouched,
+            jump: jumped.then_some(if swimming { Jump::Quiet } else { Jump::Loud }),
+        });
         self.was_grounded = body.grounded;
         if body.grounded {
             let surface = body.wading.map(|w| w.surface);
