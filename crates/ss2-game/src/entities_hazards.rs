@@ -373,7 +373,8 @@ impl GameplayWorld {
     /// 2), by the player's rules ([`fluids::Breath`]) with the puppet's own period and nominal
     /// health: it says the dive's scheme sounds, and after its breath is used up the water hurts it
     /// by the ordinary damage rule, from nobody. The caller settles the dead ([`Self::sync_deaths`]).
-    /// Not done: the looped `Diving` sound and the effects (bubbles, `Drown`).
+    /// The bubbles and `Drown` effects are queued for the presentation ([`Self::take_water_fx`]); the looped
+    /// `Diving` sound is the app's, while [`fluids::Breath::is_under`] holds.
     pub fn step_puppet_breath(&mut self, dt: f32) {
         for puppet in self.puppets.values_mut() {
             let Some(period) = puppet.keep_breath else {
@@ -402,6 +403,27 @@ impl GameplayWorld {
                     params_path: puppet.params_path.clone(),
                 });
             }
+            if let Some(params_path) = &puppet.params_path {
+                let eye = puppet.eye_point(crate::ai::AiProfile::default().eye_height);
+                let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+                for drown in [
+                    events.bubbles.then_some(false),
+                    events.warning.then_some(true),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if self.water_fx.len() >= crate::combat_fx::MAX_QUEUED {
+                        self.water_fx.remove(0);
+                    }
+                    self.water_fx.push(crate::combat_fx::PuppetWater {
+                        params_path: params_path.clone(),
+                        drown,
+                        position: eye,
+                        rotation,
+                    });
+                }
+            }
             if let Some(amount) = events.drowning {
                 puppet.receive_damage(DamageHit {
                     impulse: None,
@@ -413,6 +435,11 @@ impl GameplayWorld {
                 });
             }
         }
+    }
+
+    /// The effects of puppets under water since the last call, oldest first (presentation only).
+    pub fn take_water_fx(&mut self) -> Vec<crate::combat_fx::PuppetWater> {
+        std::mem::take(&mut self.water_fx)
     }
 
     /// The level's freezing and healing boxes.

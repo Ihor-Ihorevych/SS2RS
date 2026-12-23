@@ -2759,6 +2759,9 @@ pub struct GameplayWorld {
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
     /// The sinking corpses not yet taken by the presentation ([`Self::take_corpse_sinks`]).
     corpse_sinks: Vec<crate::combat_fx::CorpseSink>,
+    /// Bubbles and `Drown` effects not yet taken ([`Self::take_water_fx`]).
+    #[serde(skip)]
+    water_fx: Vec<crate::combat_fx::PuppetWater>,
     /// The models broken and not yet taken by the presentation ([`Self::take_model_breaks`]).
     model_breaks: Vec<crate::debris::ModelBreak>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
@@ -3121,6 +3124,7 @@ impl GameplayWorld {
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
             corpse_sinks: Vec::new(),
+            water_fx: Vec::new(),
             model_breaks: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             held_script_events: None,

@@ -8,6 +8,8 @@
 //!   as that fraction, and each change of the two draws a sound again (an empty slot of the scheme
 //!   is silence: most charges of a Neanderthal are quiet).
 //!
+//! A puppet that is under water loops the scheme's `Diving` on a third source, until it comes up (T09-410).
+//!
 //! The fraction is the puppet's own (T06-037, `ss2_game::entities::PuppetRuntime::moving_sound_ratio`):
 //! the speed its mover asks of it, and a roller ball's own rule. A loop out of earshot is not
 //! given a voice.
@@ -32,6 +34,7 @@ use crate::world_sound::{Choices, SchemeBook, placed};
 const ALIVE: &str = "Alive";
 const MOVING: &str = "Moving";
 const NOT_MOVING: &str = "NotMoving";
+const DIVING: &str = "Diving";
 /// The fraction of its own speed above which a puppet is moving.
 const MOVING_RATIO: f32 = 0.01;
 /// The most puppet loops with a voice at once. **Chosen.**
@@ -49,6 +52,8 @@ pub(crate) struct Body<'a> {
     pub evil: bool,
     /// The fraction of its own speed it moves at, 0 to 1.
     pub ratio: f32,
+    /// It is under water ([`ss2_game::fluids::Breath::is_under`]).
+    pub diving: bool,
 }
 
 /// What the puppets of one parameter file sound like.
@@ -126,6 +131,8 @@ struct Source {
     alive: Channel,
     motion: Channel,
     moving: bool,
+    dive: Channel,
+    diving: bool,
 }
 
 /// The sources of the puppets of the level being played.
@@ -159,7 +166,8 @@ impl PuppetLoops {
             .and_then(|model| {
                 let mut has = |event| !self.book.choices(audio, vfs, &model, event).is_empty();
                 let (alive, moving, still) = (has(ALIVE), has(MOVING), has(NOT_MOVING));
-                (alive || moving || still).then(|| Kind {
+                let diving = has(DIVING);
+                (alive || moving || still || diving).then(|| Kind {
                     ranges: puppet_sound_overrides(vfs, params),
                     moves: moving || still,
                     model,
@@ -183,6 +191,7 @@ impl PuppetLoops {
                 position: p.position,
                 evil: p.alignment == Alignment::Evil,
                 ratio: p.moving_sound_ratio(SOME_SPEED),
+                diving: p.breath.is_under(),
             })
         });
         self.frame(audio, vfs, ears, bodies);
@@ -233,6 +242,8 @@ impl PuppetLoops {
                         alive,
                         motion,
                         moving: false,
+                        dive: Channel::default(),
+                        diving: false,
                     }
                 }
             };
@@ -251,6 +262,20 @@ impl PuppetLoops {
                     &mut self.rng,
                 );
             }
+            if body.diving != source.diving {
+                source.diving = body.diving;
+                source.dive.stop(audio);
+                if body.diving {
+                    source.dive.sound = draw(
+                        &mut self.book,
+                        audio,
+                        vfs,
+                        &kind.model,
+                        DIVING,
+                        &mut self.rng,
+                    );
+                }
+            }
             let gain = if source.moving { ratio } else { 1.0 };
             source
                 .alive
@@ -258,12 +283,22 @@ impl PuppetLoops {
             source
                 .motion
                 .run(audio, body.position, ears, ranges.moving, gain, &mut loops);
+            source
+                .dive
+                .run(audio, body.position, ears, ranges.puppet, 1.0, &mut loops);
             self.sources.insert(body.id, source);
         }
         for source in gone.values_mut() {
             source.alive.stop(audio);
             source.motion.stop(audio);
+            source.dive.stop(audio);
         }
+    }
+
+    /// The voice of puppet `id`'s dive.
+    #[cfg(test)]
+    pub(crate) fn dive_voice(&self, id: EntityId) -> Option<VoiceId> {
+        self.sources.get(&id).and_then(|s| s.dive.voice)
     }
 
     /// What the voices of puppet `id` are: its alive source and its moving source.
