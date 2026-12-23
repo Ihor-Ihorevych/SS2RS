@@ -777,6 +777,8 @@ struct App {
     profiles: Option<crate::profiles::ProfileStore>,
     /// The profile list, while it is up over the main menu.
     profile_screen: Option<ProfileScreen>,
+    /// T10-095: the page of the player's settings, set aside while a page of another screen it links to is up.
+    profile_trip: profile_flow::ProfileTrip,
     /// T10-033: the save or load list, while it is up over a menu.
     slots: Option<SlotScreen>,
     /// The level whose picture the list shows now.
@@ -1107,6 +1109,7 @@ impl App {
             pending_load: None,
             profiles: None,
             profile_screen: None,
+            profile_trip: Default::default(),
             slots: None,
             slots_picture: None,
             save_dir: None,
@@ -1879,6 +1882,7 @@ impl App {
                 MenuCommand::RestartChapter => self.restart_chapter(),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
+                MenuCommand::OpenProfileSettings => self.open_profile_settings(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OptionsApplied => {
@@ -1912,7 +1916,7 @@ impl App {
         }
         // The crosshair rows show the profile's values until the player picks something.
         let shown = self.shown_settings();
-        if let Some(panel) = options::panel(
+        if let Some(mut panel) = options::panel(
             &shown,
             &options::resolutions(&monitors),
             self.controls.keys(),
@@ -1931,6 +1935,7 @@ impl App {
                 hosting: self.hosting_coop(),
             },
         ) {
+            self.profile_trip.open_page(&mut panel);
             self.menu.set_options_panel(panel);
         }
     }
@@ -5090,6 +5095,7 @@ impl AppHandler for App {
         if !commands.is_empty() {
             self.run_menu_commands(commands);
         }
+        self.profile_trip_return();
         // T04-020b: feed this frame's real wall-clock time (not a fixed-step or simulation time) into the
         // dynamic-resolution controller and apply whatever render scale it (or the quality setting, when
         // dynamic resolution is off) decides on, before `self.redraw()` below draws this frame.

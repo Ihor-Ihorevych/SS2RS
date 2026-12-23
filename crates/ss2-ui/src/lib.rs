@@ -35,6 +35,7 @@ pub mod notice;
 pub mod options_hub;
 pub mod options_panel;
 mod pointer;
+pub mod profile_hub;
 pub mod profile_screen;
 pub mod question;
 pub mod scale;
