@@ -51,7 +51,6 @@ use std::collections::BTreeMap;
 use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mdl::SlotParent;
-use ss2_game::ampules::{AMPULE_CLIPS, AMPULES, Ampules};
 use ss2_game::beam_gun::BEAM_GUN;
 use ss2_game::circular_saw::CIRCULAR_SAW;
 use ss2_game::player_view::{ChargeRecoilParams, PlayerView, charge_recoil_offset};
@@ -314,66 +313,6 @@ pub(crate) struct WeaponViewModel {
     /// Widens or narrows this weapon so that it looks as with its own field of view in a pass drawn with
     /// another's.
     squeeze: f32,
-    /// The plasma rifle's ampules (T09-803), `None` for a model without them.
-    ampules: Option<AmpuleView>,
-}
-
-/// The ampules of a model that has them: their state, the animation of each and how full it is drawn.
-#[derive(Clone, Copy)]
-struct AmpuleView {
-    state: Ampules,
-    clips: [usize; AMPULES],
-    fill: [f32; AMPULES],
-    held: bool,
-}
-
-impl AmpuleView {
-    /// The view of a model that names all eight animations.
-    fn of(animations: &[SkeletalAnimation]) -> Option<Self> {
-        let mut clips = [0; AMPULES];
-        for (clip, name) in clips.iter_mut().zip(AMPULE_CLIPS) {
-            *clip = animations
-                .iter()
-                .position(|a| a.name.eq_ignore_ascii_case(name))?;
-        }
-        Some(Self {
-            state: Ampules::default(),
-            clips,
-            fill: [0.0; AMPULES],
-            held: false,
-        })
-    }
-
-    /// Pose the ampules' bones over `local`, each at its fill between its animation's first and last key.
-    fn overlay(
-        &self,
-        skeleton: &SkeletonData,
-        animations: &[SkeletalAnimation],
-        local: &mut [BoneTransform],
-    ) {
-        for (&clip, &fill) in self.clips.iter().zip(&self.fill) {
-            let Some(clip) = animations.get(clip) else {
-                continue;
-            };
-            let last = clip
-                .tracks
-                .iter()
-                .flat_map(|t| {
-                    t.translations
-                        .iter()
-                        .map(|k| k.time)
-                        .chain(t.rotations.iter().map(|k| k.time))
-                })
-                .fold(0.0, f32::max);
-            let posed = clip.local_pose_once(skeleton, fill * last);
-            for track in &clip.tracks {
-                let bone = track.bone as usize;
-                if let (Some(to), Some(from)) = (local.get_mut(bone), posed.get(bone)) {
-                    *to = *from;
-                }
-            }
-        }
-    }
 }
 
 /// How long a clip that is blended in takes, seconds.
@@ -585,9 +524,6 @@ impl WeaponViewModel {
     fn palette(&self, time: f32) -> Vec<Mat4> {
         let skeleton = &self.skinned.skeleton;
         let mut local = self.local_pose(time);
-        if let Some(ampules) = &self.ampules {
-            ampules.overlay(skeleton, &self.skinned.animations, &mut local);
-        }
         for &(bone, factor) in &self.spin.bones {
             if let Some(part) = local.get_mut(bone) {
                 part.rotation *= Quat::from_rotation_z(self.spin.angle * factor);
@@ -614,13 +550,6 @@ impl WeaponViewModel {
             return;
         }
         let before = self.state.replace(state);
-        if let Some(ampules) = &mut self.ampules {
-            match state {
-                WeaponState::BringingUp => ampules.state.bring_up(time),
-                WeaponState::PuttingDown => ampules.state.put_down(time),
-                _ => {}
-            }
-        }
         let once = match state {
             WeaponState::BringingUp | WeaponState::PuttingDown => self.animation("Activate"),
             WeaponState::Boring => self.animation("Boring"),
@@ -640,34 +569,6 @@ impl WeaponViewModel {
         {
             // The trigger ends the bored clip at once.
             self.motion = Motion::new(self.skinned.default_player());
-        }
-    }
-
-    /// The weapon's ammunition is `rounds` and its trigger is `held` (T09-803; call every frame before posing,
-    /// after [`Self::set_state`]).
-    pub(crate) fn set_ammo(&mut self, rounds: u32, held: bool, time: f32) {
-        if let Some(ampules) = &mut self.ampules {
-            if held && !ampules.held {
-                ampules.state.pull(rounds);
-            } else if !held && ampules.held {
-                ampules.state.release(rounds, time);
-            }
-            ampules.held = held;
-            ampules.fill = ampules.state.step(rounds, time);
-        }
-    }
-
-    /// `count` shots just left, `rounds` rounds after them (T09-803).
-    pub(crate) fn note_rounds_fired(&mut self, count: u32, rounds: u32) {
-        if let Some(ampules) = &mut self.ampules {
-            // A shot in the frame the trigger was pulled comes before that frame's `set_ammo`.
-            if !ampules.held {
-                ampules.state.pull(rounds.saturating_add(count));
-                ampules.held = true;
-            }
-            for left in (0..count.min(64)).rev() {
-                ampules.state.shot(rounds.saturating_add(left));
-            }
         }
     }
 
@@ -875,7 +776,6 @@ pub(crate) fn load_hand_viewmodel(
         speed: view.spin_speed_deg.to_radians(),
         ..Spin::default()
     };
-    let ampules = AmpuleView::of(&skinned.animations);
     Some(WeaponViewModel {
         state: None,
         spin,
@@ -893,7 +793,6 @@ pub(crate) fn load_hand_viewmodel(
         left,
         two: false,
         squeeze: 1.0,
-        ampules,
     })
 }
 
@@ -967,45 +866,6 @@ mod tests {
     use super::*;
     use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
     use ss2_vfs::MemoryVfs;
-
-    /// T09-803: each ampule's animation is posed at its fill, from its first key to its last, over whatever the
-    /// weapon plays.
-    #[test]
-    fn the_ampules_are_posed_at_their_fill() {
-        use ss2_render_api::skinning::SkeletonBone;
-        use ss2_world::scene::{AnimKey, BoneTrack};
-        let skeleton = SkeletonData::new(vec![SkeletonBone {
-            id: 0,
-            inverse_bind: Mat4::IDENTITY,
-            parent: None,
-            rest: BoneTransform::IDENTITY,
-        }])
-        .unwrap();
-        let clips: Vec<SkeletalAnimation> = AMPULE_CLIPS
-            .iter()
-            .map(|name| SkeletalAnimation {
-                name: (*name).into(),
-                duration: 2.0,
-                tracks: vec![BoneTrack {
-                    bone: 0,
-                    translations: [(0.0, 1.0), (1.0, 3.0)]
-                        .iter()
-                        .map(|&(time, x)| AnimKey {
-                            time,
-                            value: [x, 0.0, 0.0],
-                        })
-                        .collect(),
-                    rotations: Vec::new(),
-                }],
-            })
-            .collect();
-        assert!(AmpuleView::of(&clips[1..]).is_none(), "not all eight");
-        let mut ampules = AmpuleView::of(&clips).unwrap();
-        ampules.fill = [0.5; AMPULES];
-        let mut local = skeleton.rest_pose();
-        ampules.overlay(&skeleton, &clips, &mut local);
-        assert!((local[0].translation.x - 2.0).abs() < 1e-5);
-    }
 
     /// T09-480: the zap gun's tap (clip 0.495 s, recoil 0.25 s) plays twice as fast; the auto shotgun's clip
     /// (0.833 s in 1.0 s) plays slower; a clip with no usable length or recoil keeps its own.

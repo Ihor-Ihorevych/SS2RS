@@ -3313,10 +3313,6 @@ impl App {
                             let mut barrel = None;
                             if let Some(vm) = vm {
                                 vm.note_fired(time, recoil);
-                                if let Some(weapons) = playing.weapons.as_ref() {
-                                    let rounds = weapons.ammo().count(AmmoKind::Plasma);
-                                    vm.note_rounds_fired(count, rounds);
-                                }
                                 // T04-050: what the shot shows at the muzzle.
                                 let view = playing.session.view();
                                 let posed = Posed { model: vm, view };
@@ -4317,10 +4313,6 @@ impl App {
                         let cache = &mut playing.weapon_cache;
                         let spin = weapons.spin_ratio(cache, vfs);
                         vm.set_state(state, spin, playing.animation_time as f32);
-                        // T09-803: the plasma rifle's ampules.
-                        let held = weapons.machine().is_some_and(|m| m.trigger_held());
-                        let rounds = weapons.ammo().count(AmmoKind::Plasma);
-                        vm.set_ammo(rounds, held, playing.animation_time as f32);
                         vm.set_charge(weapons.charge_clock(cache, vfs));
                     }
                     if let Some(vm) = playing.left_viewmodel.as_mut()
