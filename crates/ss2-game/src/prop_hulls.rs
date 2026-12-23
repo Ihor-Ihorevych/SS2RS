@@ -585,8 +585,8 @@ impl PropMechanism {
     }
 
     /// The template named `name` of the model configuration `configuration` stored in a world
-    /// file (T09-154), already decoded: the holder of templates it refers to, inside the world or
-    /// a `.mch` file.
+    /// file (T09-154), already decoded: the holder of templates it refers to inside the world (a
+    /// holder in a `.mch` file is not followed; no retail world needs it).
     ///
     /// # Errors
     /// Why the model gives no hull.
