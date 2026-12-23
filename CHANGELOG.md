@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- Kleerofski's arena: the bone hands round the crystals open as you shoot them, so you see how far each one is, and the crystals are glass. In co-op everybody sees the hands and the beams between them, not only the host. Host and players need the same version.
 - Bones, statues, polished wood and other shiny things stand in the light and shadow of their place, instead of glowing at full brightness, and so does the water of the swamps; gaps between far rocks are dark, not light blue.
 - Glass is clean again: jars, bottles and domes no longer show their far side over the near one, and glows, light cones and other see-through surfaces are no longer drawn twice.
 - Glass and water far off in haze or under water fade out softly, instead of standing there as flat sheets in the haze's colour.

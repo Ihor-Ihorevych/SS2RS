@@ -104,3 +104,19 @@ fn disabled_hands_stay_shut() {
         None
     );
 }
+
+#[test]
+fn a_co_op_player_sees_the_hands_and_beams_of_the_host() {
+    let (mut host, first, last) = world();
+    let mut client = host.clone();
+    host.diamond_action(&[first], "SetHealthRatio", &[MacroValue::Int(0)]);
+    host.diamond_action(&[last], "SetHealthRatio", &[MacroValue::Float(0.75)]);
+    run(&mut host, 3.0);
+    assert_eq!(client.diamond_opened(first), Some(0.0));
+    let drawn = client.items_revision();
+    client.replica_apply(&host.replica_capture());
+    assert_eq!(client.diamond_opened(first), Some(1.0));
+    assert_eq!(client.diamond_opened(last), Some(0.25));
+    assert_eq!(client.diamond_hand(first).unwrap().beam(), Some(10.0));
+    assert_ne!(client.items_revision(), drawn, "the beam is drawn anew");
+}

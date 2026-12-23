@@ -148,6 +148,8 @@ pub struct WorldNet {
     pub movers: Vec<(EntityId, MoverRuntime)>,
     /// The co-op portals, by id: whether each is on and how far its animation is (T08-085).
     pub portals: Vec<(EntityId, bool, f32)>,
+    /// The diamond hands of the Kleerofski arena, by id (T09-264).
+    pub hands: super::HandLooks,
     /// The bodies that lie, in the order of the world.
     pub corpses: Vec<Corpse>,
     /// The level's progress.
@@ -241,6 +243,7 @@ impl GameplayWorld {
             doors: self.doors.iter().map(|(&id, d)| (id, *d)).collect(),
             movers: self.movers.iter().map(|(&id, m)| (id, *m)).collect(),
             portals: self.flow.portals.net(),
+            hands: self.diamond_looks(),
             corpses: self.corpses.clone(),
             progress: ProgressNet {
                 chapter: self.chapters.current.unwrap_or(EntityId::NULL),
@@ -322,6 +325,7 @@ impl GameplayWorld {
             }
         }
         self.flow.portals.apply(&net.portals);
+        self.apply_diamond_looks(&net.hands);
         self.corpses.clone_from(&net.corpses);
         self.chapters.current = (!net.progress.chapter.is_null()).then_some(net.progress.chapter);
         self.chapters

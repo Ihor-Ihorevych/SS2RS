@@ -249,7 +249,7 @@ mod force_field_glue;
 #[path = "entities_diamonds.rs"]
 mod diamonds_glue;
 
-pub use diamonds_glue::HandPart;
+pub use diamonds_glue::{HandLooks, HandPart};
 
 // Camera shakers.
 #[path = "entities_shakers.rs"]

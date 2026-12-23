@@ -177,6 +177,12 @@ impl DiamondHand {
         self.beam
     }
 
+    /// Make it look as the host of a co-op game says (T09-264).
+    pub(crate) fn set_look(&mut self, opened: f32, beam: Option<f32>) {
+        self.ratio = opened;
+        self.beam = beam;
+    }
+
     /// Whether `Disable` stopped it.
     #[must_use]
     pub fn disabled(&self) -> bool {
