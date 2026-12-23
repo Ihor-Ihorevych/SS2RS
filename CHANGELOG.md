@@ -57,6 +57,7 @@ mod author.
 ### Fixed
 
 - A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
+- The game no longer waits while the music's thread unpacks a track from the archives, which could stall a frame as the music started or changed (T06-009).
 - Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
 - In a ride (a dinosaur, a turret, a hovercraft), the camera that a wall or door pulled in now glides back out once the way is clear, as the view behind Sam does, instead of jumping.
 - Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.

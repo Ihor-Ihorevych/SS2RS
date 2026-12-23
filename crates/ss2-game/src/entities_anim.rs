@@ -1284,6 +1284,8 @@ impl GameplayWorld {
     pub fn animated_static_models(&self) -> BTreeSet<&str> {
         self.animation_targets()
             .into_iter()
+            // `PlayAnimNet` is among the uses and not among the targets.
+            .chain(self.animation_uses().into_iter().map(|(id, ..)| id))
             .chain(self.anims.static_auto_start.keys().copied())
             .filter_map(|id| self.anims.static_models.get(&id)?.as_deref())
             .collect()
