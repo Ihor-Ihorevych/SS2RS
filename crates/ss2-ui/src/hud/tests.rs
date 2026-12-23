@@ -1902,3 +1902,33 @@ fn the_boss_bar_keeps_a_floor_above_the_health() {
     );
     assert!((share(0.001) - (0.001 / 1.04 + 0.04)).abs() < 1e-3);
 }
+
+/// T10-154: a way point's distance stands with its middle on the marker's point.
+#[test]
+fn a_way_point_s_distance_is_centred_on_its_point() {
+    let numbers = font(HudImage::NumberFont, 10, 20, 12);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: None,
+        image_size: &size_of,
+    };
+    let m = HudMetrics::new(1280, 720).unwrap();
+    let mut out = HudFrame::default();
+    let at = Vec2 { x: 640.0, y: 360.0 };
+    overlays::distance(&m, &res, &mut out, 57, at, Color([1.0; 4]));
+    // The second half of the glyphs is the text itself, the first its shadow.
+    let rects: Vec<Rect> = out
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            HudCmd::Image { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    let text = &rects[rects.len() / 2..];
+    assert!(!text.is_empty());
+    let (top, bottom) = text.iter().fold((f32::MAX, f32::MIN), |(a, b), r| {
+        (a.min(r.y), b.max(r.y + r.h))
+    });
+    assert!(top < at.y && bottom > at.y, "{top} to {bottom}");
+}

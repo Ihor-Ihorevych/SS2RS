@@ -102,7 +102,7 @@ pub(crate) struct TargetMarker {
 pub(crate) struct WayMark {
     /// 0 to 1 from the left and from the top.
     pub(crate) at: (f32, f32),
-    /// The distance from the camera, written below the marker.
+    /// The distance from the camera, written on the marker.
     pub(crate) metres: u32,
     /// Yellow for a beacon, orange for an objective; the alpha is the marker's strength.
     pub(crate) color: Color,
@@ -745,7 +745,7 @@ pub(crate) fn door_locked_prompt(strings: &StringTable) -> String {
         .into_owned()
 }
 
-/// A way point marker: the picture grows and comes in once a second, the distance stays written below the point.
+/// A way point marker: the picture grows and comes in once a second, the distance stays written in its middle (T10-154).
 fn way_mark(
     frame: &mut HudFrame,
     m: &HudMetrics,
@@ -769,11 +769,7 @@ fn way_mark(
     };
     let tint = Color([towards(r), towards(g), towards(b), a * pulse]);
     frame.image(HudImage::WayPoint, rect, tint);
-    let below = Vec2 {
-        x: centre.x,
-        y: centre.y + m.len(6.0),
-    };
-    overlays::distance(m, res, frame, i64::from(mark.metres), below, mark.color);
+    overlays::distance(m, res, frame, i64::from(mark.metres), centre, mark.color);
 }
 
 /// The game's weapon list as the HUD draws it; `vertical` is the profile option "weapons list" set to `VERTICAL`

@@ -293,7 +293,7 @@ pub fn the_end(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text:
     );
 }
 
-/// A way point's distance, centred with its top at `at` (window pixels).
+/// A way point's distance (`%1 m`), its middle at `at` (window pixels).
 pub fn distance(
     m: &HudMetrics,
     res: &HudResources<'_>,
@@ -302,14 +302,19 @@ pub fn distance(
     at: Vec2,
     color: Color,
 ) {
-    let mut buf = [0u8; COUNT_BUF];
-    let text = format_count(metres, &mut buf);
+    let height = res.numbers.map_or(m.len(FALLBACK_PX), |font| {
+        font.line_height() as f32 * m.len(DISTANCE_SCALE)
+    });
+    let top = Vec2 {
+        x: at.x,
+        y: at.y - height / 2.0,
+    };
     line(
         m,
         out,
         res.numbers,
-        text,
-        at,
+        &format!("{metres} m"),
+        top,
         DISTANCE_SCALE,
         HAlign::Center,
         color,
