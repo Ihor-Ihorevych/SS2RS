@@ -39,6 +39,7 @@ pub(crate) mod crumbs;
 mod kept;
 pub(crate) mod layered;
 pub(crate) mod lighting;
+mod model_lod;
 pub(crate) mod outlines;
 pub(crate) mod passes;
 pub(crate) mod refraction;
@@ -516,6 +517,8 @@ struct GpuBatch {
     /// world, what it is sorted back to front by its distance to (RFC 0013 amendment 29; [`crate::blend_order`]);
     /// empty for the others.
     boxes: Vec<PlacedBox>,
+    /// For a batch whose mesh is a level of a model: which instances are drawn at this level, by distance.
+    lod: Option<model_lod::BatchLod>,
 }
 
 /// A surface blended in an order-dependent mode, as it is sorted back to front: one instance of a static batch, or a
@@ -638,6 +641,8 @@ pub(crate) struct WorldGpu {
     srgb: bool,
     /// The view-distance option, a scale (1.0 = today's picture): see [`within_view_distance`].
     view_distance: f32,
+    /// The models' levels of detail by distance (RFC 0013 amendment 51, T04-024b).
+    lod: model_lod::LodState,
     /// The device samples block-compressed textures itself (and `SS2_NO_BC` does not forbid it); when not, they are
     /// decoded to RGBA8 on upload (T04-130).
     bc: bool,
@@ -1203,6 +1208,7 @@ impl WorldGpu {
             generation,
             srgb: format.is_srgb(),
             view_distance: 1.0,
+            lod: model_lod::LodState::default(),
             bc: crate::bc::use_native_bc(
                 device
                     .features()
@@ -1277,6 +1283,7 @@ impl WorldGpu {
         self.instances = None;
         self.sky = None;
         self.skinned_meshes.clear();
+        self.lod.clear();
         self.skinned.clear();
         self.viewmodel_fov_near = None;
         self.viewmodel_draws.clear();
@@ -1636,6 +1643,7 @@ impl WorldGpu {
                 look,
                 instances: first..last,
                 boxes,
+                lod: self.lod.batch_of(mesh, &b.instances),
             });
         }
         self.instances = (!matrices.is_empty()).then(|| {
@@ -1673,6 +1681,10 @@ impl WorldGpu {
             let Ok(mesh) = self.mesh_index(b.mesh) else {
                 continue;
             };
+            // A coarser level of a model is lit by the box of the first (the level the placement is lit for).
+            if self.lod.is_coarser(mesh) {
+                continue;
+            }
             let bounds = self.meshes[mesh as usize].bounds;
             for m in &b.instances {
                 boxes
@@ -2339,7 +2351,8 @@ impl WorldGpu {
         for d in &mut self.skinned {
             let Some(palette) = &d.pending else { continue };
             if d.refraction.is_none()
-                && !skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                && !(skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                    && self.lod.shows_skinned(d.mesh, &d.transform))
             {
                 continue;
             }
@@ -2574,6 +2587,7 @@ impl WorldGpu {
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);
         let view_limit = (camera.position, self.view_distance);
+        self.lod.begin_frame(camera, aspect);
         self.write_pending_palettes(queue, &frustum, view_limit);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
@@ -2682,12 +2696,14 @@ impl WorldGpu {
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                if !b.look.replaced {
-                    pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
-                }
-                if !b.look.passes.is_empty() {
-                    self.draw_batch_passes(&mut pass, b, b.instances.clone());
-                    pass.set_pipeline(&self.pipeline);
+                for run in self.drawn_runs(b) {
+                    if !b.look.replaced {
+                        pass.draw_indexed(0..mesh.index_count, 0, run.clone());
+                    }
+                    if !b.look.passes.is_empty() {
+                        self.draw_batch_passes(&mut pass, b, run);
+                        pass.set_pipeline(&self.pipeline);
+                    }
                 }
             }
         }
@@ -2705,7 +2721,9 @@ impl WorldGpu {
             pass.set_bind_group(0, &self.camera_group, &[]);
             let plain = |d: &&GpuSkinnedDraw| d.blend.is_none() && d.refraction.is_none();
             for d in self.skinned.iter().filter(plain) {
-                if !skinned_draw_drawn(&frustum, view_limit, d.bounds, d.transform) {
+                if !skinned_draw_drawn(&frustum, view_limit, d.bounds, d.transform)
+                    || !self.lod.shows_skinned(d.mesh, &d.transform)
+                {
                     continue;
                 }
                 let mesh = &self.skinned_meshes[d.mesh as usize];
@@ -3074,7 +3092,9 @@ impl WorldGpu {
         let eye = view_limit.0;
         pass.set_bind_group(0, &self.camera_group, &[]);
         let visible = |d: &GpuSkinnedDraw| {
-            d.refraction.is_none() && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+            d.refraction.is_none()
+                && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                && self.lod.shows_skinned(d.mesh, &d.transform)
         };
         if let Some(instances) = &self.instances {
             for b in self
@@ -3082,7 +3102,9 @@ impl WorldGpu {
                 .iter()
                 .filter(|b| !order_dependent(b.look.blend))
             {
-                self.draw_blended_batch(pass, instances, b, b.instances.clone());
+                for run in self.drawn_runs(b) {
+                    self.draw_blended_batch(pass, instances, b, run);
+                }
             }
         }
         for d in self.skinned.iter().filter(|d| !order_dependent(d.blend)) {
@@ -3094,6 +3116,12 @@ impl WorldGpu {
         if self.instances.is_some() {
             for (batch, b) in self.batches.iter().enumerate() {
                 for (instance, placed) in (b.instances.start..).zip(&b.boxes) {
+                    if b.lod
+                        .as_ref()
+                        .is_some_and(|l| !self.lod.shows(l, b.instances.start, instance))
+                    {
+                        continue;
+                    }
                     sorted.push((placed.distance_sq(eye), Sorted::Static { batch, instance }));
                 }
             }

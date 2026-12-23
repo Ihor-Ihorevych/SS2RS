@@ -81,6 +81,8 @@ The original `CMesh::Finalize` filters LODs by intersection with the target plat
 mask. On PC 121 LODs are eligible for distance selection. Four have the PC bit clear.
 Eligibility and the LOD selected for a particular draw are separate.
 
+**Which LOD is drawn (T04-024b, read as behaviour):** the engine takes the distance from the eye to the model instance's origin, divides it by the instance's largest stretch, multiplies it by the view's `tan(horizontal fov / 2)` (inferred, see below) and by `ren_fLODBias` (1 by default), and draws the first eligible LOD whose `.6` is **above** that number, else the last one. There is no impostor, no blending between two LODs and no hysteresis. Separately, a mesh is not drawn at all beyond `rm_fCullDistance` (the smaller of that and the instance's own cull distance), and over its last `rm_fFadeLength` metres (the instance's override of it when set) it fades out. The `tan(...)` factor is not read from a named field: the render command stores the distance times one view number and the cull test multiplies the cull distance by another, so the first is taken to be the reciprocal of the second, which `docs/re` (crumbs) gives as `1 / tan(horizontal fov / 2)`; at a 90 degree view both are 1.
+
 ### `CRenderMeshSurface`
 
 | Member | Meaning |
