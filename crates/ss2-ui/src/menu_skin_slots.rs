@@ -29,6 +29,7 @@ impl MenuSkin {
             SlotMode::Save => "SaveGame",
             SlotMode::Load => "LoadGame",
             SlotMode::Movies => "Movies",
+            SlotMode::Mods => "Mods",
         };
         let caption = self.say(page, caption);
         Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
