@@ -904,3 +904,47 @@ fn only_the_dynamic_shadow_setting_casts_a_shadow() {
     let template = prop(2, [0.0; 3]).member("SPropProperties", "13", RecordValue::Int(1));
     assert!(casts_dynamic_shadow(&template), "a template's own record");
 }
+
+#[test]
+fn a_character_carries_a_crate_and_drops_it_when_it_dies() {
+    use crate::macros::{ActionOutcome, MacroValue};
+    let giver = Record {
+        placement: Some(Transform::from_translation([6.0, 0.0, 0.0])),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let (mut world, ids) = world_with(
+        &[prop(1, [0.0; 3]), giver],
+        &[(CRATE, data(50, 1, Substitute::None))],
+    );
+    let (crate_, giver) = (ids[0], ids[1]);
+    let middle = |w: &GameplayWorld| {
+        crate::prop_hulls::bounds_of(w.props[&crate_].hulls())
+            .unwrap()
+            .center()
+    };
+    let done = world.action_for_test(
+        MacroValue::Entity(giver),
+        "macPickTool",
+        &[MacroValue::Entity(crate_)],
+    );
+    assert_eq!(done, ActionOutcome::Done);
+    assert!(world.is_item_held(crate_));
+    // It goes where the holder goes, in nobody's way.
+    world.puppet_mut(giver).unwrap().position = Vec3::new(9.0, 0.0, 3.0);
+    world.step_picks();
+    let chest = world.puppet(giver).unwrap().shoot_target();
+    assert!((middle(&world) - chest).length() < 1e-3);
+    assert!(
+        !world.take_prop(crate_),
+        "the player cannot take it out of its hands"
+    );
+    // The holder dies: the crate falls.
+    world.puppet_mut(giver).unwrap().alive = false;
+    world.step_picks();
+    assert!(!world.is_item_held(crate_));
+    let body = world.props[&crate_].loose.expect("a body of its own");
+    assert!(body.is_awake() && !world.props[&crate_].carried);
+}

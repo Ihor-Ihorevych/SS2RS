@@ -1263,3 +1263,42 @@ fn a_destroyed_entity_compares_equal_to_null() {
     assert!(run(eid(5), CompareOp::Eq).starts_with("event No"));
     assert!(run(eid(5), CompareOp::Ne).starts_with("event Yes"));
 }
+
+#[test]
+fn a_slip_of_the_script_is_told_from_what_the_engine_lacks() {
+    let act = |object: &str, name: &str| MacroStatement::Action {
+        object: var(object),
+        name: name.into(),
+        args: vec![],
+        is_async: false,
+    };
+    let program = main_fn(
+        vec![
+            act("Nobody", "Unknown"),
+            act("Crew", "Unknown"),
+            MacroStatement::Run {
+                object: var("Nobody"),
+                function: "Main".into(),
+                is_async: true,
+            },
+        ],
+        vec![],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Crew", MacroValue::Entity(eid(4)))]),
+    );
+    rt.boot(&mut Log::default());
+    let counted: Vec<&str> = rt.unsupported().keys().map(String::as_str).collect();
+    assert_eq!(
+        counted,
+        [
+            "Action Unknown",
+            "Action Unknown (empty variable)",
+            "RunAsync Main (empty variable)",
+        ]
+    );
+}

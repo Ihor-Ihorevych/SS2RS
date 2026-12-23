@@ -244,9 +244,13 @@ impl WorldHost<'_> {
 
 impl MacroHost for WorldHost<'_> {
     fn action(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> ActionOutcome {
-        let targets = target.entities();
+        let mut targets = target.entities();
+        // T09-793: the original calls an action on every member of a group by itself, and a member
+        // that is gone is called for nothing: the others still get theirs. Nobody left (or an
+        // empty group) is an action done.
+        targets.retain(|&t| !self.world.is_gone(t));
         if targets.is_empty() {
-            return ActionOutcome::Unsupported;
+            return ActionOutcome::Done;
         }
         // T09-020d: the diamond hands' `Disable` and `SetHealthRatio`.
         if let Some(outcome) = self.world.diamond_action(&targets, name, args) {
