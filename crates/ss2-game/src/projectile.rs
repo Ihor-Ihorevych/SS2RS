@@ -1123,6 +1123,28 @@ impl ProjectileWorld {
         }
     }
 
+    /// What the fluids do to every live projectile that falls under gravity, over `dt` (T07-067,
+    /// [`crate::fluids`]): the lift against `gravity` by the density of its body's material, and
+    /// the damping of its speed and spin. `soak(centre, radius)` says how its ball is in a fluid.
+    /// One that flies by its own engine is not touched. Called before [`Self::step`].
+    pub fn soak_falling(
+        &mut self,
+        soak: impl Fn(Vec3, f32) -> Option<crate::fluids::Soak>,
+        gravity: Vec3,
+        dt: f32,
+    ) {
+        for p in &mut self.live {
+            if p.class.falls_under_gravity
+                && let Some(water) = soak(p.position, p.ball)
+            {
+                let lift = crate::fluids::lift_in(water.density, water.ratio, p.class.body.density);
+                let left = crate::fluids::damping_over(water.damping, dt);
+                p.velocity = (p.velocity - gravity * (lift * dt)) * left;
+                p.spin *= left;
+            }
+        }
+    }
+
     /// The materials of the level's static triangles, for the bounces.
     pub fn set_surfaces(&mut self, surfaces: SurfaceTable) {
         self.surfaces = surfaces;

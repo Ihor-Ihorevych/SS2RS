@@ -315,14 +315,17 @@ fn floor_of_material(slope: f32) -> QueryWorld {
 const ICE: Surface = Surface {
     friction: 0.173,
     bounce: 0.548,
+    density: 1000.0,
 };
 const GRASS: Surface = Surface {
     friction: 0.983,
     bounce: 0.448,
+    density: 1000.0,
 };
 const RUBBER: Surface = Surface {
     friction: 0.847,
     bounce: 0.99,
+    density: 1000.0,
 };
 
 /// [`run`] on a world whose material 1 is `surface`, the item's own being the default.
@@ -435,6 +438,7 @@ fn a_surface_with_no_bounce_does_not_bounce() {
     let dead = Surface {
         friction: 0.7,
         bounce: 0.0,
+        density: 1000.0,
     };
     let mut body = FreeBody::new(start, false);
     let mut at = start;

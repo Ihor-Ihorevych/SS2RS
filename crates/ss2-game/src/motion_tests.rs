@@ -124,6 +124,7 @@ fn a_swimmer_standing_in_the_river_swims_and_one_on_the_bank_does_not() {
             min: Vec3::new(-100.0, -5.0, -100.0),
             max: Vec3::new(100.0, 4.0, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     assert_eq!(
@@ -148,6 +149,7 @@ fn a_swimmer_standing_in_the_river_swims_and_one_on_the_bank_does_not() {
             min: Vec3::new(-100.0, -5.0, -100.0),
             max: Vec3::new(100.0, 4.0, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     w.step_fluid_contacts();

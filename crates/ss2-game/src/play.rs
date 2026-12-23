@@ -974,6 +974,9 @@ impl PlaySession {
             self.last_explosions = if dt > 0.0 {
                 // T09-395: a force field in the level pushes the grenades in the air.
                 self.gameplay.push_projectiles(&mut self.projectiles, dt);
+                // T07-067: the water lifts and slows those that fall.
+                self.gameplay
+                    .soak_projectiles(&mut self.projectiles, self.scene.gravity, dt);
                 // T08-041: the other living players of a team, each with an id of its own.
                 if self.is_coop() {
                     let me = self.active;
