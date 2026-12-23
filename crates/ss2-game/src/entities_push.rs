@@ -36,6 +36,9 @@ impl GameplayWorld {
     /// mass, and every hull of it is on its body, which no joint, hinge, brace or slider holds.
     pub(super) fn prop_is_free(&self, prop: &PropRuntime) -> bool {
         prop.present()
+            // Stand-in (T09-154): a model stored in the world is drawn where the level has it,
+            // so its hulls stay there with it.
+            && prop.in_world.is_none()
             && !prop.carried
             && !prop.held_elsewhere
             && prop.mass > 0.0

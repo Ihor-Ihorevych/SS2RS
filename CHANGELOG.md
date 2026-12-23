@@ -48,6 +48,7 @@ mod author.
 
 ### Fixed
 
+- The dead skeleton, the mutilated Gnaar and a rope are hit and walked against where they are drawn, the props of the models a level stores itself now collide, and props set to be active fall at level start if nothing holds them (T09-154).
 - How heavy a crate or barrel you can shove now depends on what it and the floor are made of, so many heavier ones give way; thrown enemies no longer bounce off walls.
 - An enemy that blows up as it dies hurts you even when another enemy stands between, as in the original, and the auto-aim can choose an enemy behind another character.
 - A character that a charging enemy of the other side runs into turns on it, as in the original.

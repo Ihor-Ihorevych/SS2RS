@@ -133,6 +133,36 @@ fn model_skeleton(vfs: &dyn Vfs, model: &Model) -> Option<SkeletonData> {
     }
 }
 
+/// The clip called `clip` of `model`, from its own animation sets or the files they are in.
+fn model_clip(vfs: &dyn Vfs, model: &Model, clip: &str) -> Option<Animation> {
+    let find = |set: &AnimSet| set.animation(clip).cloned();
+    model.anim_sets.iter().find_map(|source| match source {
+        AnimSetSource::Embedded(set) => find(set),
+        AnimSetSource::External(path) => {
+            let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+            find(&AnimSet::from_bytes(&bytes).ok()?)
+        }
+        AnimSetSource::Unreadable(_) | AnimSetSource::None => None,
+    })
+}
+
+/// The bones of `model` in the first frame of the clip `clip`, at rest without one (an empty name,
+/// or a clip it does not have): each by name, in the model's space. `None` without a skeleton.
+pub(crate) fn bones_at(vfs: &dyn Vfs, model: &Model, clip: &str) -> Option<Vec<(String, Mat4)>> {
+    let skeleton = model_skeleton(vfs, model)?;
+    let local = model_clip(vfs, model, clip).map_or_else(
+        || skeleton.rest_pose(),
+        |a| posed_local(&skeleton, &a, &a.sample_frame(0.0)),
+    );
+    let at = skeleton.model_transforms(&local).ok()?;
+    Some(
+        at.iter()
+            .enumerate()
+            .filter_map(|(i, m)| Some((skeleton.bone_name(i)?.to_string(), *m)))
+            .collect(),
+    )
+}
+
 /// The bone (an index into `skeleton`, `None`: the model's origin) `child` sits on; `None` when it names a bone
 /// that is not there, so the slot does not exist (module docs).
 fn slot_bone(child: &AttachmentChild, skeleton: Option<&SkeletonData>) -> Option<Option<usize>> {
@@ -211,15 +241,7 @@ impl SlotMotion {
     pub fn load(vfs: &dyn Vfs, model: &Model, child: &AttachmentChild, clip: &str) -> Option<Self> {
         let skeleton = model_skeleton(vfs, model)?;
         let bone = slot_bone(child, Some(&skeleton))??;
-        let find = |set: &AnimSet| set.animation(clip).cloned();
-        let animation = model.anim_sets.iter().find_map(|source| match source {
-            AnimSetSource::Embedded(set) => find(set),
-            AnimSetSource::External(path) => {
-                let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-                find(&AnimSet::from_bytes(&bytes).ok()?)
-            }
-            AnimSetSource::Unreadable(_) | AnimSetSource::None => None,
-        })?;
+        let animation = model_clip(vfs, model, clip)?;
         Some(Self::new(skeleton, bone, child.local_matrix(), animation))
     }
 
