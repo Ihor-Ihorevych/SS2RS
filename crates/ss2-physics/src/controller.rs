@@ -111,9 +111,11 @@
 //! per second; the top speed stays the record's 6. That the solver realises the limits one for
 //! one is a **stand-in** (the land record's 75 and 45 were measured as about 47 and 57 on land,
 //! with the ground in contact, so the factor between force and rate there is not 1; none was
-//! measured in the water). Also a stand-in: the fluid's own drag on the body is in the physics
-//! solver, which was not read, so the float is
-//! damped by a drag of [`WATER_DRAG`] per second that is not in the data. A blocked swimmer steps up onto a
+//! measured in the water). Also a stand-in: the float is damped by a drag of [`WATER_DRAG`] per
+//! second that is not in the data. The original's fluid contact takes `exp(-k x step)` of every
+//! body's speed (`ss2_game::fluids::damping_over`, T07-095; 0.85 per second in common water); the
+//! player keeps the stand-in, since how its motion joint and that factor add up over a swimmer's
+//! bobbing was not measured. A blocked swimmer steps up onto a
 //! ledge, so a bank up to [`WalkConfig::swim_step_height`] over the swimmer's feet is climbed
 //! (**stand-in**).
 //!
@@ -178,8 +180,8 @@ const UP_WISH: f32 = 0.01;
 const SWIM_BODY_DENSITY: f32 = 500.0;
 /// The body's density in the diving pose: 1000.
 const DIVE_BODY_DENSITY: f32 = 1000.0;
-/// **Stand-in**: how fast the water damps a floating body's vertical speed, per second of
-/// full submersion (the physics' own fluid drag is not known).
+/// **Stand-in**: how fast the water damps the floating player's vertical speed, per second of
+/// full submersion (not the fluid's own factor, see the module docs).
 pub const WATER_DRAG: f32 = 12.0;
 /// The vertical acceleration (upward positive, metres per second squared) of a body in a water
 /// pose: gravity of magnitude `gravity` against the lift of a fluid of `density` with the fraction

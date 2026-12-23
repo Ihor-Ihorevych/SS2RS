@@ -923,3 +923,34 @@ fn a_prop_says_that_it_can_be_taken_only_when_its_flags_ask_for_it() {
     assert_eq!(read(10), (true, false, true));
     assert_eq!(read(11), (true, false, false));
 }
+
+#[test]
+fn water_takes_the_turning_of_a_thrown_crate_as_well() {
+    let turning = |water: bool| {
+        let (mut world, _, ids) = world(&[prop(1, [0.0, 50.0, 0.0], BOX)]);
+        if water {
+            world.insert_fluid(
+                EntityId::new(9_000, 0),
+                Fluid {
+                    min: Vec3::splat(-100.0),
+                    max: Vec3::splat(100.0),
+                    density: 1000.0,
+                    damping: 0.85,
+                },
+            );
+        }
+        let velocity = Vec3::new(10.0, 0.0, 0.0);
+        let p = world.props.get_mut(&ids[0]).unwrap();
+        let mut body = crate::free_body::FreeBody::new(p.position, false);
+        body.launch(velocity, false);
+        (p.loose, p.tumbling, p.spin) = (Some(body), true, Vec3::X * 4.0);
+        for _ in 0..60 {
+            // In mid-air: only gravity has changed its speed.
+            world.tumble_prop(ids[0], velocity - Vec3::NEG_Y * 30.0 * DT, DT);
+        }
+        world.props[&ids[0]].spin.x
+    };
+    assert_eq!(turning(false), 4.0);
+    let wet = turning(true);
+    assert!((wet - 4.0 * (-0.85_f32).exp()).abs() < 1e-3, "{wet}");
+}

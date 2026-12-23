@@ -110,7 +110,7 @@
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use ss2_core::math::Vec3;
-use ss2_physics::controller::{AIR_CONTROL_FACTOR, SWIM_FLAT_PITCH, WATER_DRAG, buoyancy_lift};
+use ss2_physics::controller::{AIR_CONTROL_FACTOR, SWIM_FLAT_PITCH, buoyancy_lift};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
@@ -346,7 +346,11 @@ pub enum Footing {
 ///
 /// A puppet that is going somewhere drives up or down too ([`water_drive`], [`Ground::drive_in_water`]).
 ///
-/// **Stand-ins:** the damping of a swimmer's bobbing ([`WATER_DRAG`], the player's); a diver with
+/// The fluid also takes its share of the body's vertical speed each step, a swimmer's and a
+/// diver's alike ([`crate::fluids::damping_over`], T07-095). The way over the ground is a motor's
+/// and keeps its speed.
+///
+/// **Stand-ins:** a diver with
 /// nowhere to go swims **straight up** at `rise` until it is in the swim pose (the original's
 /// hangs where it is); the original also re-weighs the 3D direction by the puppet's front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -356,6 +360,8 @@ pub struct Immersion {
     pub ratio: f32,
     /// The fluid's density.
     pub density: f32,
+    /// How fast the fluid takes the body's speed, per second ([`crate::fluids::Fluid::damping`]).
+    pub damping: f32,
     /// The dive pose; else the swim pose.
     pub diving: bool,
     /// The speed a diver with nowhere to go swims up at, metres per second.
@@ -733,6 +739,13 @@ impl Ground {
             && self
                 .carry
                 .is_none_or(|[_, _, seconds]| seconds >= FALL_POSE_FROM)
+    }
+
+    /// Keep the share `kept` of the speed up or down: what a fluid leaves a body (T07-095).
+    pub(crate) fn soak(&mut self, kept: f32) {
+        if let Footing::Falling { speed, .. } | Footing::Floating { speed } = &mut self.footing {
+            *speed *= kept;
+        }
     }
 
     /// Put the puppet in the water (`Some`) or take it out, before its step (T09-411).
@@ -1118,6 +1131,11 @@ impl Ground {
         self.sliding = None;
         self.slid = 0.0;
         if dt.is_finite() && dt > 0.0 {
+            // The fluid slows first and the drive makes up for it, as the original's contact comes
+            // before its solver.
+            if water.ratio > 0.0 {
+                speed *= crate::fluids::damping_over(water.damping, dt);
+            }
             // A diver is driven up or down; a swimmer only when it goes down, and then its drive
             // is in the lift's place, as the player's is.
             let driven = if water.diving {
@@ -1133,7 +1151,6 @@ impl Ground {
                 speed += buoyancy_lift(env.gravity, water.ratio, water.density, true) * dt;
             } else if driven.is_none() {
                 speed += buoyancy_lift(env.gravity, water.ratio, water.density, false) * dt;
-                speed -= speed * (WATER_DRAG * water.ratio * dt).min(1.0);
             }
         }
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };

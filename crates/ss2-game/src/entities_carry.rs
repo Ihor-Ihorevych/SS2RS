@@ -112,6 +112,13 @@ impl GameplayWorld {
     /// the tick's step.
     pub(super) fn tumble_prop(&mut self, id: EntityId, before: Vec3, dt: f32) {
         let gravity = self.gravity;
+        // What the water it is in leaves of its turning (T07-095); its speed the body loses itself.
+        let kept = self
+            .props
+            .get(&id)
+            .and_then(|p| bounds_of(p.hulls()))
+            .and_then(|b| self.soak_at(b.min, b.max.y - b.min.y))
+            .map_or(1.0, |s| crate::fluids::damping_over(s.damping, dt));
         let Some(prop) = self.props.get_mut(&id).filter(|p| p.tumbling) else {
             return;
         };
@@ -119,6 +126,7 @@ impl GameplayWorld {
         let Some(bounds) = bounds_of(prop.hulls()) else {
             return;
         };
+        prop.spin *= kept;
         let rotation = prop.rotation;
         let round = prop.is_round();
         if !body.is_awake() || matches!(body.motion(), Motion::Resting { .. }) {

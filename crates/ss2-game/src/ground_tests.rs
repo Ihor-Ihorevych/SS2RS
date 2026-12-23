@@ -1838,6 +1838,7 @@ fn swim(
         ground.set_water(contact.pose().map(|pose| Immersion {
             ratio,
             density: 1000.0,
+            damping: 0.85,
             diving: pose == crate::motion::WaterPose::Dive,
             rise: 3.0,
             acceleration: 10.0,
@@ -2004,6 +2005,7 @@ fn a_diver_goes_down_to_a_goal_below_and_stops_at_the_bed() {
             ground.set_water(Some(Immersion {
                 ratio: 1.0,
                 density: 1000.0,
+                damping: 0.85,
                 diving,
                 rise: 3.0,
                 acceleration: 20.0,
@@ -2022,6 +2024,7 @@ fn a_diver_goes_down_to_a_goal_below_and_stops_at_the_bed() {
         ground.set_water(Some(Immersion {
             ratio: 1.0,
             density: 1000.0,
+            damping: 0.85,
             diving: true,
             rise: 3.0,
             acceleration: 20.0,
@@ -2158,4 +2161,80 @@ fn a_swimmer_at_the_surface_dives_for_a_foe_steeply_below() {
         p.blackboard.foe,
         p.water_pose()
     );
+}
+
+/// What an undriven diver keeps of 8 metres per second down after one second in ticks of `dt`.
+fn diver_speed_after_a_second(damping: f32, ratio: f32, dt: f32) -> f32 {
+    let physics = flat_level();
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let mut ground = Ground {
+        footing: Footing::Floating { speed: -8.0 },
+        at: Some(Vec3::new(0.0, 100.0, 0.0)),
+        ..Ground::default()
+    };
+    let mut at = Vec3::new(0.0, 100.0, 0.0);
+    for _ in 0..(1.0 / dt).round() as usize {
+        ground.set_water(Some(Immersion {
+            ratio,
+            density: 1000.0,
+            damping,
+            diving: true,
+            rise: 0.0,
+            acceleration: 0.0,
+            drive: None,
+            bed: None,
+        }));
+        at = ground.resolve(&env, &LIMITS, at, at, dt);
+    }
+    match ground.footing() {
+        Footing::Floating { speed } => speed,
+        other => panic!("{other:?}"),
+    }
+}
+
+// T07-095: the fluid's factor on a floating body.
+#[test]
+fn a_fluid_takes_its_own_share_of_a_diver_s_speed_at_any_tick_rate() {
+    for dt in [1.0 / 30.0, 1.0 / 120.0] {
+        let water = diver_speed_after_a_second(0.85, 1.0, dt);
+        assert!((water + 8.0 * (-0.85_f32).exp()).abs() < 1e-3, "{water}");
+        let thick = diver_speed_after_a_second(1.25, 1.0, dt);
+        assert!((thick + 8.0 * (-1.25_f32).exp()).abs() < 1e-3, "{thick}");
+    }
+}
+
+#[test]
+fn a_corpse_thrown_under_water_is_slowed_by_it() {
+    let physics = flat_level();
+    let thrown = |water: (f32, f32)| {
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(1, Vec3::new(3.0, 0.0, 3.0))]);
+        let id = report.entities[0].1.unwrap();
+        pool(&mut world, water);
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.motion = Some(crate::motion::tests::walker());
+        crate::projectile::DamageTarget::receive_damage(
+            puppet,
+            crate::projectile::DamageHit {
+                impulse: Some(Vec3::new(2_000.0, 500.0, 0.0)),
+                amount: 1_000.0,
+                damage_type: crate::projectile::DamageType::Explosion,
+                dealer: crate::play::PLAYER_TARGET,
+                direction: Vec3::X,
+                point: Vec3::ZERO,
+            },
+        );
+        world.sync_deaths();
+        for _ in 0..240 {
+            world.step_corpses(&physics, DT);
+        }
+        world.corpses().next().expect("a body").position.x
+    };
+    let (dry, wet) = (thrown((500.0, 600.0)), thrown((-100.0, 100.0)));
+    assert!(wet < dry - 0.1, "wet {wet}, dry {dry}");
 }
