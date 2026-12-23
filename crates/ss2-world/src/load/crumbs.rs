@@ -65,6 +65,11 @@ impl Default for CrumbSettings {
 }
 
 impl CrumbSettings {
+    /// The player's crumbs level where one is chosen, else what the options file says.
+    pub(super) fn chosen(level: Option<u8>, vfs: &dyn Vfs) -> Self {
+        level.map_or_else(|| Self::read(vfs), Self::for_level)
+    }
+
     /// What the original's video options write for their crumbs level: 0 none, 1 low, 2 optimal, 3 high, 4 and above
     /// maximum.
     pub(super) fn for_level(level: u8) -> Self {
@@ -426,6 +431,15 @@ mod tests {
         let most = CrumbSettings::for_level(4);
         assert_eq!((most.distance_bias, most.density_bias), (3.0, 1.25));
         assert_eq!(CrumbSettings::for_level(9), most);
+        let biases = |s: CrumbSettings| (s.distance_bias, s.density_bias);
+        assert_eq!(biases(CrumbSettings::for_level(1)), (0.75, 0.666));
+        assert_eq!(biases(CrumbSettings::for_level(3)), (2.0, 1.1));
+        // A chosen level beats the install's file; without one the file decides.
+        let mut vfs = ss2_vfs::MemoryVfs::new();
+        vfs.insert(SETTINGS_FILE, b"crm_fDistanceBias = 3;".to_vec())
+            .unwrap();
+        assert_eq!(CrumbSettings::chosen(None, &vfs).distance_bias, 3.0);
+        assert_eq!(CrumbSettings::chosen(Some(2), &vfs).distance_bias, 1.0);
         let out = CrumbSettings::from_ini(
             "crm_fDistanceBias=10;\ncrm_fDensityBias=0.01;\ncrm_bAllowRendering=0;",
         );

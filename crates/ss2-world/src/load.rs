@@ -1061,10 +1061,7 @@ fn scene_of_world(
         })
         .collect();
     let mut crumbs = Vec::with_capacity(world.crumbs.len());
-    let settings = options.crumbs_level.map_or_else(
-        || crumbs::CrumbSettings::read(vfs),
-        crumbs::CrumbSettings::for_level,
-    );
+    let settings = crumbs::CrumbSettings::chosen(options.crumbs_level, vfs);
     let shown = crumb_models
         .iter()
         .take(if settings.rendering { usize::MAX } else { 0 });

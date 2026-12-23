@@ -103,7 +103,7 @@ The original's screens write every caption as a key of its translation tables, `
 
 ## Options read from the install only
 
-`efx_fBloomBias` (every bloom) and `efx_fParticleBias` (T04-091: how many times the authored number of particles the machine emitters make, rate and one-shot count alike; our own "Particle density" row thins that) are read from the install's `Sam2.ini` and have no row. `ren_fLODBias` is not read: it scales the original's distance choice among a model's levels of detail, and this engine always draws the finest one.
+`efx_fBloomBias` (every bloom) and `efx_fParticleBias` (T04-091: how many times the authored number of particles the machine emitters make, rate and one-shot count alike; our own "Particle density" row thins that) are read from the install's `Sam2.ini` and have no row. `ren_fLODBias` is not read: it scales the original's distance choice among a model's levels of detail, and this engine always draws the finest one. The `lod_bias` row of the Graphics page ("Model detail bias") is saved but changes nothing yet: only `ss2_render_api::lod` reads it, and nothing draws through that module.
 
 ## Not covered (follow-up T10-012b)
 
