@@ -253,6 +253,26 @@ fn flower_left(d: &Driver, id: EntityId) -> bool {
     g.static_breakable(id).is_some_and(|s| !s.is_destroyed())
 }
 
+/// A point of the breakable static model that a shot from the player's eye meets. The middle of a
+/// flower's box is empty, and a shot passes its petals from behind (T07-062).
+fn part_in_view(d: &Driver, id: EntityId) -> Option<Vec3> {
+    let model = d.session().gameplay().static_breakable(id)?;
+    let (world, eye) = (d.session().collision_world(), d.session().camera().position);
+    let (low, size) = (model.bounds().min, model.bounds().max - model.bounds().min);
+    let shot = QueryFilter {
+        front_only: true,
+        ..QueryFilter::default()
+    };
+    (0..8 * 8 * 8).find_map(|n: u16| {
+        let along = |m: u16| (f32::from(m % 8) + 0.5) / 8.0;
+        let to = low + size * Vec3::new(along(n), along(n / 64), along(n / 8));
+        let hit = world.raycast(&Ray::new(eye, to - eye)?, 200.0, &shot)?;
+        hit.triangle
+            .is_some_and(|t| model.owns_triangle(t))
+            .then_some(hit.point)
+    })
+}
+
 /// T09-020b: the ZumZum fight as it is: nothing is set but the player's health, weapon and
 /// place. The player shoots the boss while it can be hurt and the flower it recharges from.
 #[test]
@@ -342,7 +362,7 @@ fn zumzum_is_fought_and_won() {
                 {
                     (p.2, p.3) = (phase, d.time());
                 }
-                middle
+                part_in_view(&d, entity).unwrap_or(middle)
             }
             None => {
                 if place.take().is_some() {
