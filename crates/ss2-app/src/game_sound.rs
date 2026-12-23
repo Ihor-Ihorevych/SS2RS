@@ -1246,6 +1246,17 @@ impl AppAudio {
             sounds.enemies.sync(audio, vfs, gameplay);
             sounds.fight.world(audio, vfs, &broke);
             sounds.player.listen_at(session.camera().position);
+            // T09-783: everybody cries with the voice of who they look like.
+            let me = session.local_player();
+            sounds.player.speak_as(
+                audio,
+                vfs,
+                session
+                    .seated()
+                    .into_iter()
+                    .chain([me])
+                    .map(|slot| ((slot != me).then_some(slot), session.player_look(slot))),
+            );
             sounds.player.world(audio, vfs, &broke);
             // T08-063: the other players' steps, jumps and landings, derived alike on every machine.
             other_players_feel(
@@ -1424,6 +1435,7 @@ fn other_players_feel(
                 audio,
                 vfs,
                 &[WorldSound::OtherPlayer {
+                    slot,
                     event,
                     position: info.feet + Vec3::Y * 1.6,
                 }],

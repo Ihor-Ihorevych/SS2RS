@@ -794,7 +794,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                     let event = crate::world_sounds::wound_event(f32::from(amount));
                     session
                         .gameplay
-                        .inject_world_sound(voice_of(mine, event, feet));
+                        .inject_world_sound(voice_of(mine, slot, event, feet));
                 }
             }
             keep_for_app(session, NetEvent::PlayerHurt { slot, amount, from });
@@ -807,7 +807,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
             let feet = replica_feet(session, slot);
             session
                 .gameplay
-                .inject_world_sound(voice_of(mine, "Death", feet));
+                .inject_world_sound(voice_of(mine, slot, "Death", feet));
             keep_for_app(session, NetEvent::PlayerDied { slot, cause });
         }
         other => {
@@ -872,12 +872,18 @@ fn replica_feet(session: &PlaySession, slot: PlayerSlot) -> Vec3 {
         .map_or(Vec3::ZERO, |p| p.feet)
 }
 
-/// A cry of a player: the listener's own when `mine`, else placed at the head over `feet`.
-fn voice_of(mine: bool, event: &'static str, feet: Vec3) -> crate::world_sounds::WorldSound {
+/// A cry of the player in `slot`: the listener's own when `mine`, else placed at the head over `feet`.
+fn voice_of(
+    mine: bool,
+    slot: PlayerSlot,
+    event: &'static str,
+    feet: Vec3,
+) -> crate::world_sounds::WorldSound {
     if mine {
         crate::world_sounds::WorldSound::Player { event }
     } else {
         crate::world_sounds::WorldSound::OtherPlayer {
+            slot,
             event,
             position: feet + Vec3::Y * 1.6,
         }

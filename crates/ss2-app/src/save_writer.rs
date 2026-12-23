@@ -89,6 +89,7 @@ mod tests {
                 carry: None,
                 team: Vec::new(),
                 difficulty: None,
+                progress: None,
             },
             weapons: None,
             state: vec![state; 1000],
