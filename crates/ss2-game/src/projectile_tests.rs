@@ -969,8 +969,8 @@ fn a_bouncing_grenade_is_turned_by_its_touches() {
 #[test]
 fn a_ball_that_grips_the_floor_rolls() {
     let (velocity, spin, bounced) = contact(
-        Vec3::new(4.0, -2.0, 0.0),
-        Vec3::ZERO,
+        (Vec3::new(4.0, -2.0, 0.0), Vec3::ZERO),
+        PROBE_RADIUS,
         Vec3::Y,
         0.7,
         0.5,
@@ -1015,6 +1015,43 @@ fn a_projectile_with_a_life_after_touch_explodes_that_long_after_its_touch() {
         (ended_at - touched - 0.5).abs() < 3.0 * DT,
         "touched at {touched}, exploded at {ended_at}"
     );
+}
+
+/// T09-797: a body is lifted off the floor its marker lies on, and a marker in the air is where it starts.
+#[test]
+fn a_body_starts_clear_of_the_floor_under_its_marker() {
+    let floor = floor_world();
+    let start = |y: f32| clear_of_floor(&floor, Vec3::new(1.0, y, 2.0), 0.5).y;
+    for (marker, expected) in [(0.0, 0.5), (-1e-4, 0.5), (0.2, 0.5), (0.6, 0.6), (9.0, 9.0)] {
+        assert!(
+            (start(marker) - expected).abs() < 1e-3,
+            "from {marker}: {}",
+            start(marker)
+        );
+    }
+}
+
+/// T09-797: a projectile told the size of its body comes to lie on a floor by that size.
+#[test]
+fn a_projectile_with_a_ball_of_its_own_lies_that_high() {
+    let floor = floor_world();
+    for radius in [None, Some(0.5)] {
+        let mut world = ProjectileWorld::new();
+        let id = world.spawn(ProjectileSpawn {
+            max_bounces: u32::MAX,
+            launch_velocity: Some(1.0),
+            ..basic_spawn(grenade_class(60.0), Vec3::new(0.0, 2.0, 0.0), Vec3::X)
+        });
+        if let Some(radius) = radius {
+            world.set_ball(id, radius);
+        }
+        for _ in 0..300 {
+            world.step(DT, &floor, GRAVITY, &[]);
+        }
+        let above = world.position(id).unwrap().y;
+        let expected = radius.unwrap_or(PROBE_RADIUS);
+        assert!((above - expected).abs() < 0.02, "{radius:?}: {above}");
+    }
 }
 
 /// T09-311: a projectile marked as carrying something reports its token and where it ended, once.

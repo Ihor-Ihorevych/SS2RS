@@ -136,3 +136,47 @@ fn spawner_features_are_resolved_over_the_retail_worlds() {
         "every puppet and prop record that names a death spawner is linked to it, live or as a template"
     );
 }
+
+/// T09-114: the models the spawn sources play their animation on keep its release events.
+#[test]
+fn spawn_animations_keep_their_release_events() {
+    use ss2_game::model_clips::{BlastKind, ModelClips};
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    for (model, clip, events) in [
+        ("spidermech/spidermech_mum", "Spawning", 2),
+        ("boss_zumzum/boss_zumzum", "Spawning", 1),
+        ("tank/tank", "Tank_Spawn", 2),
+    ] {
+        let path = format!("content/serioussam2/models/enemies/{model}.mdl");
+        let clips = ModelClips::load(&vfs, &path).unwrap();
+        let (clip, _) = clips
+            .clip_info(clip)
+            .unwrap_or_else(|| panic!("{model}: {clip}"));
+        let release: Vec<_> = clip
+            .blasts
+            .iter()
+            .filter(|e| e.kind == BlastKind::ReleaseSpawnee)
+            .collect();
+        assert_eq!(release.len(), events, "{model}");
+        assert!(
+            release
+                .iter()
+                .all(|e| !e.id.is_empty() && e.seconds < clip.seconds)
+        );
+        println!(
+            "{model}: {} {:.2} s {:?}; Spawn -> {:?}",
+            clip.name,
+            clip.seconds,
+            release
+                .iter()
+                .map(|e| (&e.id, e.seconds, e.place(&e.id).is_some()))
+                .collect::<Vec<_>>(),
+            clips
+                .resolve("Spawn")
+                .alternatives
+                .first()
+                .map(|a| (&a.clip, a.seconds))
+        );
+    }
+}

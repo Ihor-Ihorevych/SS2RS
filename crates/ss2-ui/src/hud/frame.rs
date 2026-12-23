@@ -91,6 +91,16 @@ pub enum HudImage {
     AutoAimTarget,
     /// The marker of a navigation beacon or an objective (`Menu/sniper`, `ggp_ptxNavBeaconCrosshair`).
     WayPoint,
+    /// The radar's dial (`Hud/Scanner`, T09-291).
+    RadarDial,
+    /// The radar's rim (`Hud/ScannerOutline`).
+    RadarOutline,
+    /// A mark on the radar (`Hud/ScannerPoint`).
+    RadarPoint,
+    /// The pointer at the top of the radar (`Hud/ScannerDirection`).
+    RadarPointer,
+    /// An arrow at the radar's rim (`Hud/ScannerArrow`).
+    RadarArrow,
     /// Netricsa's "new message" icon (`Hud/netricsa`).
     NetricsaIcon,
     /// `Hud/Damage` as it is: brightest at its left edge, for the left and right screen edges.

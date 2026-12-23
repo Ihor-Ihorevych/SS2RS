@@ -2424,6 +2424,89 @@ fn patrol_world(
     (world, puppet, ids)
 }
 
+#[test]
+fn a_wall_hit_goes_to_the_mover_that_walks_the_puppet() {
+    let (mut world, puppet, _) = patrol_world(1, &[]);
+    let puppet = world.puppet_mut(puppet).unwrap();
+    puppet.blackboard.mover = crate::movers::MoverKind::CircleAroundFoe { circle_right: true };
+    // A tactic walks the puppet: the band's mover, which does not, takes no notice.
+    puppet.blackboard.set_tactic(1.0);
+    let def = patrol_tactic(crate::tactics::OnLastMarker::StayForever);
+    let circle = crate::tactics::MoverSpec {
+        kind: crate::tactics::TacticMoverKind::Steer(crate::tactics::SteerSpec {
+            mover: crate::movers::MoverKind::CircleAroundFoe { circle_right: true },
+            ranges: Some((8.0, 16.0)),
+            air: None,
+            circle_flip: None,
+            random_direction: false,
+        }),
+        speed_multiplier: 1.0,
+        look_at_foe: true,
+    };
+    let run = crate::tactics::TacticRun::new(&def, circle, 1.0, Vec3::ZERO);
+    puppet.patrol.run = Some(run.clone());
+    puppet.circle_wall_hit(2.0);
+    assert_eq!(
+        puppet.blackboard.mover,
+        crate::movers::MoverKind::CircleAroundFoe { circle_right: true }
+    );
+    assert_ne!(puppet.patrol.run, Some(run), "the tactic's circle turned");
+    puppet.blackboard.release_mover();
+    puppet.circle_wall_hit(3.0);
+    assert_eq!(
+        puppet.blackboard.mover,
+        crate::movers::MoverKind::CircleAroundFoe {
+            circle_right: false
+        }
+    );
+}
+
+#[test]
+fn a_tactic_s_away_mover_backs_off_from_a_foe_no_band_holds() {
+    use crate::tactics::{MoverSpec, SteerSpec, TacticMoverKind};
+    let away = crate::tactics::TacticDef {
+        mover: Some(MoverSpec {
+            kind: TacticMoverKind::Steer(SteerSpec {
+                mover: crate::movers::MoverKind::AwayFromFoe,
+                ranges: None,
+                air: None,
+                circle_flip: None,
+                random_direction: false,
+            }),
+            speed_multiplier: 1.0,
+            look_at_foe: false,
+        }),
+        auto_off_time: -1.0,
+        auto_off_distance: -1.0,
+        stop_when_has_foe: false,
+        next: None,
+        marker: None,
+    };
+    let (mut world, puppet, tactics) = patrol_world(2, &[away]);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let foe = [Vec3::new(0.0, 0.0, -60.0)];
+    for _ in 0..60 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "SetTacticEntity",
+        &[MacroValue::Entity(tactics[0])],
+    );
+    for _ in 0..5 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    let p = world.puppet(puppet).unwrap();
+    assert_eq!(p.blackboard.band, None, "no band holds a foe that far");
+    let at = p.position;
+    for _ in 0..120 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    let now = world.puppet(puppet).unwrap().position;
+    assert!(now.z > at.z + 1.0, "it backs off: {at:?} -> {now:?}");
+}
+
 fn patrol_tactic(on_last: crate::tactics::OnLastMarker) -> crate::tactics::TacticDef {
     use crate::tactics::{InitialDirection, MoverSpec, OrderedParams, TacticMoverKind};
     crate::tactics::TacticDef {
@@ -2511,6 +2594,8 @@ fn a_pending_tactic_replaces_the_band_mover_of_a_puppet_with_a_foe() {
                 mover: crate::movers::MoverKind::DontMove,
                 ranges: None,
                 air: None,
+                circle_flip: None,
+                random_direction: false,
             }),
             speed_multiplier: 1.0,
             look_at_foe: true,

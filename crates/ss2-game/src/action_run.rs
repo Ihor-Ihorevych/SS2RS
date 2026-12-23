@@ -502,6 +502,20 @@ impl ActionRunner {
         self.latent.is_some()
     }
 
+    /// Whether an attack is running: a swing, a series of shots, a leap or a run-over, on its
+    /// own or as a member of a list (what a spawn source finishes first, T09-114).
+    #[must_use]
+    pub fn is_attacking(&self) -> bool {
+        fn attack(l: &Latent) -> bool {
+            match l {
+                Latent::Melee(_) | Latent::Shoot(_) | Latent::Leap(_) | Latent::RunOver(_) => true,
+                Latent::List { child, .. } => child.as_deref().is_some_and(attack),
+                _ => false,
+            }
+        }
+        self.latent.as_ref().is_some_and(attack)
+    }
+
     /// The scheme id of the animation playing now, if one is.
     #[must_use]
     pub fn animation(&self) -> Option<&str> {

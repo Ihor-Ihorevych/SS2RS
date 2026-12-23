@@ -26,6 +26,7 @@ use ss2_core::settings::Settings;
 
 use crate::difficulty::Difficulty;
 use crate::entities::Speaker;
+use crate::radar::RadarPlace;
 use crate::rules::GameRuleToggles;
 use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
@@ -331,6 +332,9 @@ pub struct GameplaySettings {
     /// The profile option "weapons list": `false` is the list across the top of the screen (the original's default), `true` the list at the right edge
     /// (T09-186).
     pub vertical_weapons_list: bool,
+    /// The game option "puppet radar" (`opslShowPuppetRadar`, T09-291): off, the default as in the original, or where
+    /// the radar stands.
+    pub puppet_radar: RadarPlace,
     /// How much a mouse movement turns the view, within [`SENSITIVITY_RANGE`]; `1` is the original's speed at its default profile: 0.003 radian per mouse count (T10-096).
     pub mouse_sensitivity: f32,
     /// Moving the mouse up looks down.
@@ -352,6 +356,7 @@ impl Default for GameplaySettings {
             auto_aiming: true,
             prefers_third_person: false,
             vertical_weapons_list: false,
+            puppet_radar: RadarPlace::Off,
             mouse_sensitivity: 1.0,
             invert_mouse: false,
             mouse_smoothing: true,
@@ -754,7 +759,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 29] = [
+pub const GAMEPLAY_ROWS: [&str; 30] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -762,6 +767,7 @@ pub const GAMEPLAY_ROWS: [&str; 29] = [
     "sam_subtitles",
     "npc_voice",
     "npc_subtitles",
+    "puppet_radar",
     "combo_weapons",
     "sprinting",
     "auto_aim",
@@ -1232,6 +1238,12 @@ fn gameplay_rows() -> Vec<RowSpec> {
         speech_row("npc_voice", "NPC voice"),
         speech_row("npc_subtitles", "NPC subtitles"),
         RowSpec::new(
+            "puppet_radar",
+            "Puppet radar",
+            RowKind::Choice(RadarPlace::WORDS.iter().map(|w| w.0.to_owned()).collect()),
+            defaults.puppet_radar.word(),
+        ),
+        RowSpec::new(
             "combo_weapons",
             "Combo weapons",
             RowKind::Toggle,
@@ -1576,6 +1588,7 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     ] {
         out.push((id.to_owned(), text));
     }
+    out.push(("puppet_radar".to_owned(), g.puppet_radar.word().to_owned()));
     out.push((
         "vertical_weapons_list".to_owned(),
         on_off(g.vertical_weapons_list).to_owned(),
@@ -1923,6 +1936,9 @@ fn read_back(
     s.gameplay.auto_aiming = get("auto_aim")? == "on";
     s.gameplay.prefers_third_person = get("prefers_third_person")? == "on";
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
+    let radar = get("puppet_radar")?;
+    s.gameplay.puppet_radar = RadarPlace::from_word(&radar)
+        .ok_or_else(|| format!("puppet_radar {radar:?} is not a place"))?;
     let whole_i = |id: &str| -> Result<i32, String> {
         get(id)?
             .parse::<i32>()

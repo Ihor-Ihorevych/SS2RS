@@ -35,11 +35,9 @@
 //! A spawner a script gave a **spawn source** (`SetSpawnSource`, T09-159; `spawner-spawn-side.md`
 //! sections 2 and 8: the dropships and the aircraft that drops the crates) does not make its
 //! spawnees at its own place: it waits in state 1 and the spawnee leaves the source puppet at the
-//! attachment the spawn effect configuration names, then falls. Stand-ins: a source that has its
-//! own spawn animation releases at once instead of at the animation's release event, the chance to
-//! stop first is not rolled (0 in every configuration of the levels checked), the attachment is
-//! taken with the model at rest, and a source that died is noticed at the next spawn rather than at
-//! its death.
+//! attachment the spawn effect configuration names, then falls. A source with a spawn animation
+//! of its own releases at that clip's events (T09-114, the `sources` module below); one without
+//! releases at once, with the attachment taken with the model at rest.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,6 +46,9 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, Transform, World};
 
 use super::{GameplayWorld, MAX_SPAWNS_PER_THINK};
+
+#[path = "entities_spawn_sources.rs"]
+mod sources;
 use crate::chapter_maxes::LevelLimit;
 use crate::difficulty::Effective;
 use crate::senses::Sensitivity;
@@ -56,6 +57,7 @@ use crate::spawn_shapes::{
 };
 use crate::spawner_multiplier::{INITIAL_DELAY_SPREAD, Made, Plan, SpawnCurves, Spawnee, Stored};
 use crate::spawner_tweaks::{LevelTweaks, SpawnerTweakEffects, TweakOwner};
+pub(super) use sources::SourceRun;
 
 /// What one `SetState` hop costs, in simulation seconds: the original runs each state function on
 /// a step of its own (module docs), and its demos were recorded at about 51 steps per second.
@@ -174,6 +176,9 @@ pub struct SpawnEffect {
     pub sound: Option<String>,
     /// `sfxc_idNoAnimAttachment`: where on a spawn source a spawnee leaves it.
     pub source_attachment: Option<String>,
+    /// `sfxc_idSpawnSourceAnimation`: the animation a spawn source plays to let a spawnee go.
+    #[serde(default)]
+    pub source_animation: Option<String>,
     /// `sfxc_pgppProjectileParams`: the file of the projectile that carries the spawnee.
     pub carrier: Option<String>,
     /// `sfxc_fProjectileLifeAfterTouch`: seconds the carrying projectile lives after its first touch
@@ -232,14 +237,20 @@ pub struct CarrierLaunch {
     pub token: u64,
     /// The projectile file's class.
     pub class: crate::projectile::ProjectileClass,
-    /// Where it starts.
+    /// Where it starts: at the marker, off its floor ([`crate::projectile::clear_of_floor`]).
     pub position: Vec3,
+    /// How far above a floor its body has to start, metres.
+    #[serde(default = "crate::projectile::probe_radius")]
+    pub rise: f32,
     /// The way it flies (a unit vector).
     pub direction: Vec3,
     /// How fast: the length of the launch velocity.
     pub speed: f32,
     /// `en_fProjectileLifeAfterTouch`.
     pub life_after_touch: f32,
+    /// The radius of the ball that stands for its body (`ball_in`).
+    #[serde(default = "crate::projectile::probe_radius")]
+    pub ball: f32,
     /// The spawn source if there is one, else the spawner.
     pub owner: EntityId,
 }
@@ -1513,6 +1524,7 @@ impl GameplayWorld {
         }
         let end = self.spawner_clock + f64::from(dt);
         self.lose_dead_spawn_sources();
+        self.advance_spawn_sources(end, &mut made);
         // **Chosen**, not a reading: a handful of real "misc" ambient spawners store a design total
         // in the tens or hundreds of thousands at a near-zero delay
         // (`docs/re/mechanism-classes-spawners.md` section 2's own "misc" examples). The original
@@ -1564,8 +1576,12 @@ impl GameplayWorld {
                 let rt = &self.spawners[i];
                 let (spawner, extras) = (rt.entity, Arc::clone(&rt.extras));
                 let source = self.spawn_source_of(spawner);
-                match source.and_then(|s| self.source_placement(s, &extras)) {
-                    Some(at) => self.spawn_one(i, now, made, Some(at)),
+                match source.and_then(|s| Some((s, self.source_placement(s, &extras)?))) {
+                    Some((source, at)) => {
+                        if !self.wait_for_source(i, source, now) {
+                            self.spawn_one(i, now, made, Some(at));
+                        }
+                    }
                     None => self.lose_spawn_source(i, now),
                 }
             }
@@ -1933,6 +1949,13 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
             _ => None,
         },
+        source_animation: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_idSpawnSourceAnimation",
+        )) {
+            Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        },
         carrier: match object.find(&MemberKey::named(
             "CSpawnEffectConfiguration",
             "sfxc_pgppProjectileParams",
@@ -1951,12 +1974,37 @@ fn effect_of(object: &Record) -> SpawnEffect {
     }
 }
 
+/// Whether spawner `record` has an inline spawn effect configuration that names no animation for a
+/// spawn source (an external `.sfc` file is not read here).
+pub(super) fn releases_without_animation(record: &Record, objects: &BTreeMap<u32, Record>) -> bool {
+    reference(record, "SSpawnerEntity", "en_sfcSpawnEffectConfig")
+        .and_then(|id| objects.get(&id))
+        .is_some_and(|config| effect_of(config).source_animation.is_none())
+}
+
 /// `extras` as `SpawnReady` uses them: the spawn source replaced the formation.
 fn without_formation(extras: &SpawnExtras) -> SpawnExtras {
     SpawnExtras {
         formation: None,
         ..extras.clone()
     }
+}
+
+/// The radius of the ball about a carrying projectile's origin that stands for its `body` in flight
+/// (T09-797): what fits in the body, no less than the one every other projectile has.
+fn ball_in(body: &crate::hull::Hull) -> f32 {
+    body.radius
+        .min(-body.bottom)
+        .max(crate::projectile::PROBE_RADIUS)
+}
+
+/// How far a carrying projectile's `body`, a capsule along its own vertical axis, reaches below its
+/// origin when it is turned by `facing`.
+pub(super) fn depth_below(body: &crate::hull::Hull, facing: Quat) -> f32 {
+    let up = (facing * Vec3::Y).y;
+    let middle = 0.5 * (body.top + body.bottom);
+    let straight = (0.5 * (body.top - body.bottom) - body.radius).max(0.0);
+    body.radius + straight * up.abs() - middle * up
 }
 
 /// The rotation of a spawn effect (spec section 6, "Orientation"): its forward axis along the
@@ -2011,6 +2059,13 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
                 .and_then(ss2_meta::Value::as_ref_id)
                 .and_then(file_of),
             source_attachment: match member("sfxc_idNoAnimAttachment") {
+                Some(ss2_meta::Value::Ident(i)) => container
+                    .ident(*i)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string),
+                _ => None,
+            },
+            source_animation: match member("sfxc_idSpawnSourceAnimation") {
                 Some(ss2_meta::Value::Ident(i)) => container
                     .ident(*i)
                     .filter(|n| !n.is_empty())
@@ -2213,6 +2268,7 @@ impl GameplayWorld {
                     effect: None,
                     sound: None,
                     source_attachment: None,
+                    source_animation: None,
                     carrier: None,
                     life_after_touch: no_life_after_touch(),
                 }),
@@ -2228,6 +2284,9 @@ impl GameplayWorld {
                 .and_then(|path| crate::projectile_data::load_projectile_class(vfs, &path));
             match class {
                 Ok(class) => {
+                    if let Some(body) = crate::projectile_data::body_of(vfs, &file) {
+                        self.carrier_bodies.insert(file.clone(), body);
+                    }
                     self.carrier_classes.insert(file, class);
                 }
                 Err(why) => tracing::warn!("a spawn projectile does not load: {why}"),
@@ -2375,6 +2434,15 @@ impl GameplayWorld {
             self.drop_puppet(id);
         }
         self.spawned_by.insert(id, spawner);
+        // T09-794: only an evil spawner's puppet can be removed as lost.
+        if self
+            .spawner_setups
+            .get(&spawner)
+            .is_some_and(|s| s.limit_type == 3)
+            && let Some(puppet) = self.puppets.get_mut(&id)
+        {
+            puppet.purge.spawned_at = Some(self.ai_time);
+        }
         self.last_spawned.insert(spawner, id);
         self.raise_spawner_event("SpawneeAvailable", spawner);
         // T06-030: it is heard as it appears, unless the level keeps the spawner quiet.
@@ -2612,16 +2680,23 @@ impl GameplayWorld {
         self.next_carrier += 1;
         let velocity = d.launch.velocity;
         let owner = self.spawn_source_of(d.spawner).unwrap_or(d.spawner);
-        // T09-790: the projectile is a ball, and a marker lies on the floor: with its middle there it
-        // starts half in the floor, may leave it downwards and brings its spawnee under the level.
-        let on_the_marker = Vec3::Y * crate::projectile::PROBE_RADIUS;
+        // T09-790, T09-797: a marker may lie on the floor, and the original starts the projectile right
+        // there: its physics pushes the body out. Nothing pushes here: a body that starts half in the
+        // floor may leave it downwards and bring its spawnee under the level. So the session lifts it
+        // by what its own shape needs ([`crate::projectile::clear_of_floor`]).
+        let facing = effect_facing(velocity, d.origin.rotation);
+        let body = d.carrier.as_ref().and_then(|f| self.carrier_bodies.get(f));
+        let ball = body.map_or(crate::projectile::PROBE_RADIUS, ball_in);
+        let rise = body.map_or(ball, |b| depth_below(b, facing).max(ball));
         self.carrier_launches.push(CarrierLaunch {
             token,
             class,
-            position: d.origin.position + on_the_marker,
-            direction: effect_facing(velocity, d.origin.rotation) * Vec3::NEG_Z,
+            position: d.origin.position,
+            rise,
+            direction: facing * Vec3::NEG_Z,
             speed: velocity.length(),
             life_after_touch: d.life_after_touch,
+            ball,
             owner,
         });
         // Should the projectile never report its end, the spawnee is made where it started once its

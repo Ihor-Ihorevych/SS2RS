@@ -79,7 +79,7 @@ the shipped `Engine.dll`, **medium**. It settles most of open question 1.
 |---|---|---|---|
 | `.1` | dynamic container of `CTextEffect*` | 0 effects in 3 files, 1 in 3, 2 in 2, 3 in 2 | whole-text effects (see below) |
 | `.2` | dynamic container of `CLetterEffect*` | 0 in 7 files, 1 in 1, 2 in 2 | per-letter effects |
-| `.3`, `.4`, `.5` | float | `(0,2,0)` ×3, `(1.2,1.2,0.5)` ×2, `(0.25,100,0.25)`, `(1.5,0,0)`, `(0.2,2,0.2)`, `(0.5,3,0.5)`, `(0.5,2,1)` | look like **time in, time held, time out** in seconds (0.5 / 3 / 0.5 for the player notifications; 100 = "until removed" for the weapon-change message). Low confidence |
+| `.3`, `.4`, `.5` | float | `(0,2,0)` ×3, `(1.2,1.2,0.5)` ×2, `(0.25,100,0.25)`, `(1.5,0,0)`, `(0.2,2,0.2)`, `(0.5,3,0.5)`, `(0.5,2,1)` | **time in, time held, time out** in seconds (0.5 / 3 / 0.5 for the player notifications; 100 = "until removed" for the weapon-change message). **High** (read in the text queue, T10-058) |
 | `.6` | `Vector2f` | e.g. (320, 358), (32, 128) | position in a **640 × 480 virtual screen** (the centre of that screen is (320, 240)); the HUD uses this size everywhere |
 | `.14` | `Vector2f` | (640, 480) in 7 files, (400, 60) in the 3 conversation files | size of the text box |
 | `.7` | `CFontInstance` | reference to a `.fnt` (`SeriousZurich_HD.fnt` ×7, `SeriousVerdana_HD.fnt` ×3), colour, flags (0 ×8, 1 ×2), size members, shadow colour | the same class as in HUD parameters (`rsc-ctl-schema.md`) |
@@ -134,7 +134,7 @@ Common `CGraph` base (`rsc-ctl.md`), over the 72 graphs of the text effects and 
 
 ## Who uses them
 
-`fx_verify.py --refs` over the install: `.lfx` is referenced only from worlds (62 `RFIL` entries to all 37 files); `.tfx` from `.rsc` HUD databases (8 `RFIL` entries; the member names are in `rsc-ctl-schema.md`: conversation, enemy purged, extra life, fragments counter, item picked, …) and from `.ep` (4 entries, among them the player puppet); `.vfx` by nobody (see above).
+`fx_verify.py --refs` over the install: `.lfx` is referenced only from worlds (62 `RFIL` entries to all 37 files); a level's `CTextEffectEntity` holds its own configuration inside the world file (14 entities in 11 worlds; no retail script writes a text with one, T09-540); `.tfx` from `.rsc` HUD databases (8 `RFIL` entries; the member names are in `rsc-ctl-schema.md`: conversation, enemy purged, extra life, fragments counter, item picked, …) and from `.ep` (4 entries, among them the player puppet); `.vfx` by nobody (see above).
 
 ## Open questions
 

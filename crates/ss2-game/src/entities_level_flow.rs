@@ -70,6 +70,7 @@ use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, ThinkQueue, World, due
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::radar::{RadarKind, RadarPoint};
 use crate::sound_environment::{SoundEnvironmentBox, environment_at};
 use crate::way_markers::{WayMarker, WayMarkerKind};
 
@@ -102,6 +103,8 @@ enum Kind {
     StaticSound,
     Barrier,
     ForceField,
+    /// Takes no command; a script asks its configuration (T09-540).
+    TextEffect,
 }
 
 /// `MissionObjectiveState` (`secrets-objectives-beacons.md` section 1).
@@ -503,6 +506,8 @@ pub(super) struct LevelFlow {
     messages: Vec<ScriptMessage>,
     /// The objectives the level shows on the scanner and marks in the world (`en_bVisibleOnScanner`).
     scanner_objectives: BTreeSet<EntityId>,
+    /// The beacons that only give a direction (`en_bDirectionOnly`, T09-291).
+    direction_only_beacons: BTreeSet<EntityId>,
     /// Whether a player's Netricsa icon is shown (`ShowNetricsaIcon`/`HideNetricsaIcon`).
     icon_shown: BTreeSet<EntityId>,
     /// Script actions no handler took, by `"Name on Class"` (a diagnostic for the data-gated
@@ -563,6 +568,7 @@ impl GameplayWorld {
                 "SStaticSoundEntity" => Kind::StaticSound,
                 "SBarrierFieldEntity" => Kind::Barrier,
                 "CForceFieldEntity" => Kind::ForceField,
+                "CTextEffectEntity" => Kind::TextEffect,
                 "CStaticModelEntity" => {
                     if let Some(serial) = super::mover_parts::serial_of(record) {
                         self.flow.static_serial.insert(serial, id);
@@ -613,6 +619,15 @@ impl GameplayWorld {
                 }
                 Kind::Beacon => {
                     flow.beacons.insert(id, false);
+                    if matches!(
+                        record.find(&MemberKey::named(
+                            "SNavigationalBeaconEntity",
+                            "en_bDirectionOnly"
+                        )),
+                        Some(RecordValue::Int(v)) if *v != 0
+                    ) {
+                        flow.direction_only_beacons.insert(id);
+                    }
                 }
                 Kind::Secret => {
                     flow.secrets.insert(id, false);
@@ -695,7 +710,7 @@ impl GameplayWorld {
                         });
                     }
                 }
-                Kind::Portal | Kind::Barrier | Kind::ForceField => {}
+                Kind::Portal | Kind::Barrier | Kind::ForceField | Kind::TextEffect => {}
             }
         }
     }
@@ -762,6 +777,15 @@ impl GameplayWorld {
         self.flow.thinks.set(id, due, THINK_WAIT_MOVER);
     }
 
+    /// `GetTextConfig` of a text effect entity, which `SetText` asks for (T09-540): the entity
+    /// stands for its configuration. Anything else (a variable bound to nothing too) has none.
+    pub(super) fn flow_text_config(&self, target: &MacroValue) -> MacroValue {
+        target
+            .entity()
+            .filter(|t| self.flow.kinds.get(t) == Some(&Kind::TextEffect))
+            .map_or(MacroValue::Null, MacroValue::Entity)
+    }
+
     /// `CAnimatedMoverEntity::OnTrigger`'s own latent side (called by `mover_on_trigger`): a
     /// mover that was not moving forgets any wait length and enters state 1.
     pub(super) fn flow_mover_triggered(&mut self, id: EntityId, was_moving: bool) {
@@ -805,12 +829,14 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
-        // T09-772 (`SetText(configuration, text, _)` of a player or a camera): a title written
-        // over the screen. Stand-in: it is shown to everybody as a message line for
+        // T09-772 (`SetText(configuration, text, repeat)` of a player or a camera): a title
+        // written over the screen; without a configuration the original writes nothing
+        // (T09-540). Stand-in: it is shown to everybody as a message line for
         // [`SCRIPT_TEXT_SECONDS`], not with the text effect's own looks and length.
         if name == "SetText" {
+            let configured = !matches!(args.first(), None | Some(MacroValue::Null));
             let text = args.get(1).and_then(MacroValue::as_str).unwrap_or("");
-            if !text.is_empty() {
+            if configured && !text.is_empty() {
                 self.flow_push_message(ScriptMessage {
                     player: ScriptMessage::everyone(),
                     speaker: Speaker::Player,
@@ -869,6 +895,7 @@ impl GameplayWorld {
             Kind::Effect => self.flow_effect_action(targets, name),
             Kind::StaticSound => self.flow_sound_action(targets, name, args),
             Kind::Barrier | Kind::ForceField => self.barrier_action(targets, name),
+            Kind::TextEffect => None,
         }
     }
 
@@ -1350,6 +1377,33 @@ impl GameplayWorld {
             .filter_map(|id| at(id, WayMarkerKind::Beacon))
             .chain(objectives.filter_map(|&id| at(id, WayMarkerKind::Objective)))
             .collect()
+    }
+
+    /// What the radar points to (T09-291): the active beacons, and the objectives the level shows on the scanner,
+    /// open or failed.
+    #[must_use]
+    pub fn radar_points(&self) -> Vec<RadarPoint> {
+        let at = |id: EntityId, kind, direction_only| {
+            let position = self.model.world_transform(id).ok()?.translation;
+            Some(RadarPoint {
+                position: Vec3::from(position),
+                kind,
+                direction_only,
+            })
+        };
+        let beacons = self.active_beacons().filter_map(|id| {
+            let direction_only = self.flow.direction_only_beacons.contains(&id);
+            at(id, RadarKind::Beacon, direction_only)
+        });
+        let objectives = self.flow.scanner_objectives.iter().filter_map(|&id| {
+            let kind = match self.flow.objectives.get(&id)?.state {
+                ObjectiveState::Activated => RadarKind::Objective,
+                ObjectiveState::Failed => RadarKind::FailedObjective,
+                _ => return None,
+            };
+            at(id, kind, false)
+        });
+        beacons.chain(objectives).collect()
     }
 
     /// `gs_ctSecrets`: how many secrets scripts marked fulfilled.

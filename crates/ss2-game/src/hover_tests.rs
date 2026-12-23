@@ -226,6 +226,7 @@ fn fighter_joint() -> Joint {
         max_tilt: 60f32.to_radians(),
         front: Vec3::Z,
         inertia: None,
+        centre: None,
     }
 }
 
@@ -409,6 +410,49 @@ fn a_slope_pitches_the_craft_and_the_pitch_is_held_to_the_joints_limit() {
     s.pitch_speed = 3.0;
     float(&mut s, &hover, [Some(0.0), Some(0.0)], 0.05);
     assert!(s.pitch <= 60f32.to_radians() + 1e-4, "{s:?}");
+}
+
+/// T09-796: the point the body turns about stays still while the model pitches and banks.
+#[test]
+fn the_mass_centre_stays_still_as_the_model_pitches_and_banks() {
+    let joint = Joint {
+        centre: Some(Vec3::new(0.0, 0.92, -0.75)),
+        ..fighter_joint()
+    };
+    let yaw = 0.7;
+    let origin = Vec3::new(3.0, 1.0, -2.0);
+    let turned = Quat::from_rotation_y(yaw);
+    let held = origin + turned * joint.pivot();
+    let tilted = Quat::from_rotation_x(0.4) * turned * Quat::from_rotation_z(0.25);
+    let drawn = origin + joint.shift(yaw, tilted);
+    assert!((drawn + tilted * joint.pivot() - held).length() < 1e-5);
+    assert!(joint.shift(yaw, tilted).length() > 0.1);
+    assert!(joint.shift(yaw, turned).length() < 1e-6);
+    // Without shapes it turns about the joint's place.
+    assert_eq!(fighter_joint().pivot(), fighter_joint().at);
+}
+
+/// T09-796: the bank is steered only while a ray touches ground.
+#[test]
+fn a_craft_with_no_ray_on_the_ground_is_loose_and_keeps_its_bank_s_speed() {
+    let hover = on_rays();
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
+    float(&mut s, &hover, [Some(0.0); 2], DT);
+    assert!(!s.loose);
+    float(&mut s, &hover, [None, Some(0.0)], DT);
+    assert!(!s.loose, "one ray still holds it");
+    float(&mut s, &hover, [None, None], DT);
+    assert!(s.loose);
+    let lean = crate::rides::Lean {
+        max: 0.26,
+        speed: 1.0,
+        accel: 17.0,
+    };
+    let (bank, speed) = lean.step((0.1, 0.5), None, 1.0, 0.1);
+    assert!((bank - 0.15).abs() < 1e-6 && speed == 0.5);
+    assert_eq!(lean.step((0.99, 0.5), None, 1.0, 0.1), (1.0, 0.0));
+    // On the ground again the motor takes it back towards level.
+    assert!(lean.step((0.1, 0.0), Some(0.0), 1.0, 0.1).0 < 0.1);
 }
 
 #[test]

@@ -206,6 +206,16 @@ impl GameplayWorld {
         std::mem::take(&mut self.prop_landings)
     }
 
+    /// Something heavy ran into the walker `id`, which would go at `velocity` for it: it is thrown that way, a
+    /// little up, unless that is too slow to move it off its feet.
+    pub(super) fn shove(&mut self, id: EntityId, velocity: Vec3) {
+        let shove = Vec3::new(velocity.x, 0.0, velocity.z).clamp_length_max(SHOVE.1);
+        if shove.length() >= SHOVE.0 {
+            let up = Vec3::Y * (shove.length() * 0.3);
+            self.launch_puppet(id, shove + up, false);
+        }
+    }
+
     /// A prop that flew into the side of another (`flew`: each with where its middle was and how
     /// fast it went before the step) gives it its momentum, as it does a puppet (T09-124: a
     /// crate shoved into a stack of crates moves them). **Stand-in**: the bounce of
@@ -318,10 +328,8 @@ impl GameplayWorld {
                     continue;
                 };
                 let (entity, params) = (puppet.entity, puppet.params_path.clone());
-                let shove = Vec3::new(their.x, 0.0, their.z).clamp_length_max(SHOVE.1);
-                if shove.length() >= SHOVE.0 && !self.is_in_flight(entity) {
-                    let up = Vec3::Y * (shove.length() * 0.3);
-                    self.launch_puppet(entity, shove + up, false);
+                if !self.is_in_flight(entity) {
+                    self.shove(entity, their);
                 }
                 let Some(params) = params else { continue };
                 (Surface::Puppet(params), hit.point, hit.normal)

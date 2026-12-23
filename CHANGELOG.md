@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - People who hand you things now reach for them and swing their arm when they throw them to you.
+- The radar: turn on "Puppet radar" on the Game page of the options and choose where it stands; it shows enemies, friends and your objectives around you. It is off unless chosen.
 - Co-op: CHARACTER on the multiplayer screen opens a page with every character: see them turn and read their story before you choose.
 - The loading screen shows what the original's does: the level's own character, weapon or machine turning in its frame, its name, and what NETRICSA has to say about the level. A long text is moved with the arrows above and below it, the up and down keys or the wheel. In single player a level that is ready waits for "Please press a key to continue"; its movies play after that.
 - In the cold of the snow levels you see your breath and hear yourself shiver, more so the further you are frozen.
@@ -42,9 +43,17 @@ mod author.
 
 ### Fixed
 
+- The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum and the mask turrets now send out their spawn from themselves.
+- Scripts that wait for a model stored inside a level file (`Push` on Cockaleekie) no longer wait three seconds.
+- A spawned enemy that wandered off and lost track of you, or left the level's height range, is removed as in the original, so a fight no longer waits for an enemy nobody can find.
 - Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
+- Enemies that a level's tactic sends circling around you no longer all start the same way round, some turn back from time to time and at a wall, and a circling enemy held against a wall no longer swings back and forth every second.
+- Your character cries out as in the original: a short drop off a ledge is heard, a swimmer's jump is not, and a wound under water is silent.
+- The hover fighter and the saucer lean and tip about their body's middle instead of swinging about the point under them. In the air they go on rolling as they were, and they no longer lean when you only look around while standing.
+- The capsules, balls and comets that bring enemies are as big as they look: they no longer lie half sunk in the floor (T09-797).
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
+- The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
