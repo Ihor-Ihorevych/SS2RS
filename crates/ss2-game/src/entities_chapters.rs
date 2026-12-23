@@ -29,8 +29,9 @@
 //!   enemies, pickups and detector areas: [`GameplayWorld::set_start_chapter`] and the boot of a
 //!   first chapter go through the same rule, and for the first chapter nothing is before it.
 //!   Modelled for what a player meets: placed puppets (removed), item pickups (removed) and
-//!   detector areas (dead until a script recharges them). Doors, portals and the other classes
-//!   that carry a link keep their state.
+//!   detector areas (dead until a script recharges them). A door does nothing when it is shut
+//!   down, so after a reset one of an earlier chapter is as it was left, not as the level file
+//!   placed it (T09-242); a portal goes back into the ground whatever its chapter.
 //!
 //! * **A death** (T09-209, T09-210, [`GameplayWorld::reset_to_chapter`]): the player goes back
 //!   to the current chapter's placement ([`GameplayWorld::current_chapter_placement`],
@@ -48,9 +49,7 @@
 //!   chapter began.
 //!
 //! Not modelled: the chapter save's profile bookkeeping of `MarkStarted`, the boot types beyond a
-//! death and a continue, the entity classes whose own shutdown keeps a state while their chapter
-//! is over (an earlier chapter's door or portal is as the level file placed it, not as it was
-//! left).
+//! death and a continue.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -430,6 +429,7 @@ impl GameplayWorld {
             tracing::warn!(chapter = ?save.chapter, "the chapter to reset to is not on the level's chain");
         }
         self.carry_into_reset(&mut next);
+        self.leave_doors_before(save.chapter, &mut next);
         next.restore_objectives(&save.objectives);
         if kind == ResetKind::Restart {
             // The restart is a fresh start of the chapter: what was taken before stays forgotten.
@@ -499,6 +499,19 @@ impl GameplayWorld {
         next.keep_secrets_of(self);
         next.keep_music_channels(self);
         next.enemy_heights = self.enemy_heights;
+    }
+
+    /// A door does nothing when it is shut down, and the boot rule does not boot it when its chapter
+    /// is before `target`: it stays as it was left, where every other door is as the level file
+    /// placed it (T09-242).
+    fn leave_doors_before(&self, target: EntityId, next: &mut Self) {
+        for entity in self.linked_before(target) {
+            if let (Some(left), Some(door)) = (self.doors.get(&entity), next.doors.get_mut(&entity))
+            {
+                *door = *left;
+                door.leave_shut_down();
+            }
+        }
     }
 
     /// Empties what the new world would otherwise play of the old one, and shuts down the static
@@ -582,27 +595,27 @@ impl GameplayWorld {
         true
     }
 
-    /// The boot rule (module docs): shut down every placed entity whose chapter link points at a
-    /// chapter before `target` on the chain. A chapter that is not on the chain is not before
-    /// anything (`IsChapterBefore` gives no for it), so its entities boot as usual.
-    fn shut_down_before(&mut self, target: EntityId) {
+    /// The placed entities, chapters aside, whose chapter link points at a chapter before `target`.
+    fn linked_before(&self, target: EntityId) -> Vec<EntityId> {
         let chain = self.chapter_chain();
         let Some(cut) = chain.iter().position(|&c| c == target) else {
-            return;
+            return Vec::new();
         };
         let earlier: BTreeSet<EntityId> = chain[..cut].iter().copied().collect();
-        if earlier.is_empty() {
-            return;
-        }
-        let shut: Vec<EntityId> = self
-            .chapters
+        self.chapters
             .linked
             .iter()
             .filter(|&(entity, chapter)| earlier.contains(chapter) && !earlier.contains(entity))
             .map(|(&entity, _)| entity)
-            .collect();
+            .collect()
+    }
+
+    /// The boot rule (module docs): shut down every placed entity whose chapter link points at a
+    /// chapter before `target` on the chain. A chapter that is not on the chain is not before
+    /// anything (`IsChapterBefore` gives no for it), so its entities boot as usual.
+    fn shut_down_before(&mut self, target: EntityId) {
         let mut puppets_gone = false;
-        for entity in shut {
+        for entity in self.linked_before(target) {
             if self.puppets.remove(&entity).is_some() {
                 let _ = self.model.destroy(entity);
                 puppets_gone = true;
