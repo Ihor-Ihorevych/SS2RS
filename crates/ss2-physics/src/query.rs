@@ -174,7 +174,8 @@ impl Shape {
     }
 
     /// The box around the shape placed at `at`.
-    fn bounds_at(&self, at: Vec3) -> Aabb {
+    #[must_use]
+    pub fn bounds_at(&self, at: Vec3) -> Aabb {
         match *self {
             Self::Sphere { radius } => Aabb::from_center_half(at, Vec3::splat(radius)),
             Self::Capsule {

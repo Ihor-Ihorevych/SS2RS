@@ -411,6 +411,9 @@ pub struct RideGun {
     /// `sp_idReloadAnimation`: the clip the ride plays once when the player stops shooting
     /// (empty: none). The machine gun turret's `Unprepare` sounds the gun's rattle dying away.
     pub reload: String,
+    /// `sp_fWaitAfterShooting`: how long after a series of shots ends before the next may start.
+    #[serde(default)]
+    pub wait_after: f32,
 }
 
 /// One shot of a ride's gun: a pass of a shooting clip (`SShootAnimation`).
@@ -495,6 +498,8 @@ pub struct GunClock {
     shots: usize,
     /// A series of shots is under way: the button was held since the last end of one.
     series: bool,
+    /// The button was let go during the series: no further shot belongs to it.
+    let_go: bool,
 }
 
 impl GunClock {
@@ -505,7 +510,9 @@ impl GunClock {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.cooldown = (self.cooldown - dt).max(-dt);
         let mut started = None;
+        self.let_go |= self.series && !fire;
         if fire
+            && !self.let_go
             && self.cooldown <= 0.0
             && let Some(pass) = gun.pass(self.shots)
         {
@@ -525,11 +532,14 @@ impl GunClock {
 
     /// Whether the shooting ended at this step, with the button `fire` let go and the last shot's
     /// period over (T09-233: the ride's looping shooting clip ends and its clip for the end of the
-    /// shooting plays, `UnprepareCGS`). Once a series.
-    pub fn ended(&mut self, fire: bool) -> bool {
-        let ended = self.series && !fire && self.cooldown <= 0.0;
+    /// shooting plays, `UnprepareCGS`). Once a series; no new one starts for `wait_after` seconds
+    /// ([`RideGun::wait_after`]).
+    pub fn ended(&mut self, fire: bool, wait_after: f32) -> bool {
+        let ended = self.series && (self.let_go || !fire) && self.cooldown <= 0.0;
         if ended {
             self.series = false;
+            self.let_go = false;
+            self.cooldown += wait_after.max(0.0);
         }
         ended
     }
@@ -840,7 +850,12 @@ fn gun(
             events: Vec::new(),
         });
     }
+    let wait_after = process
+        .find("sp_fWaitAfterShooting")
+        .and_then(ParamValue::as_f64)
+        .map_or(0.0, |w| w as f32);
     Some(RideGun {
+        wait_after,
         blasts: series.blasts,
         barrels,
         passes,

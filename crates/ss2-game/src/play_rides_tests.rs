@@ -353,6 +353,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
                 events: Vec::new(),
             }],
             reload: "Unprepare".into(),
+            wait_after: 0.0,
         }),
         secondary: None,
         icon: None,
@@ -1059,6 +1060,7 @@ fn a_ride_gun_stops_when_its_shots_run_out() {
             events: Vec::new(),
         }],
         reload: String::new(),
+        wait_after: 0.0,
     };
     let (mut s, ride) = session_of(aircraft(Some(gun)), "SAircraftCharacterEntity");
     press_use(&mut s);
@@ -1498,4 +1500,57 @@ fn a_co_op_client_knows_that_his_hands_are_full() {
     host.as_seat(seat, |s| s.fire_taken = false);
     tell(&mut host, &mut client, 3);
     assert!(!client.hands_busy());
+}
+
+/// T09-247: an aircraft that kicks, flown into an enemy, hurts it.
+#[test]
+fn a_flown_kicker_kicks_what_it_flies_into() {
+    use crate::puppet_body::{Kick, PuppetBody};
+    let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
+    s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        max_health: None,
+        healing: None,
+        kick: Some(Kick {
+            damage: 100.0,
+            min_damage: 100.0,
+            env_multiplier: 1.0,
+            period: 1.0,
+            period_non_puppets: 1.0,
+            impulse: 0.0,
+            launch_pitch: 0.0,
+            launch_heading: 0.0,
+            trampling: false,
+            kick_all: true,
+            explodes: false,
+            kicked_multiplier: 1.0,
+            min_speed_ratio: 0.01,
+            max_speed_ratio: 1.0,
+        }),
+    });
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let at = s.gameplay.puppet(ride).unwrap().position + Vec3::new(0.0, 0.0, -3.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(5000))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(5000));
+    let victim = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.puppet_mut(victim).unwrap().alignment = crate::entities::Alignment::Evil;
+    let ahead = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&ahead, DT);
+    }
+    assert!(s.gameplay.puppet(victim).unwrap().health < 5000.0);
 }

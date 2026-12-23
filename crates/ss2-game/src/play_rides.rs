@@ -63,9 +63,6 @@ const AIM_DISTANCE: f32 = 300.0;
 /// How far above its start a hovercraft's ray is cast, so ground that comes up past the start
 /// still counts as squeezing the spring fully, metres (T09-436).
 const RAY_LEAD: f32 = 0.5;
-/// The smallest and the largest radius of a flown ride's ball, metres (T09-168: a stand-in for
-/// its mechanism's shapes).
-const FLIGHT_BALL: (f32, f32) = (0.5, 4.0);
 /// The damage that kills the rider of a seat that dies with its ride, more than any health.
 const RIDER_DEATH: f32 = 1.0e6;
 
@@ -751,7 +748,7 @@ impl PlaySession {
             }
             let fire = held && !busy && loaded;
             let (started, due) = drive.guns[slot].step(gun, fire, dt);
-            let ended = drive.guns[slot].ended(fire);
+            let ended = drive.guns[slot].ended(fire, gun.wait_after);
             if started.is_some() {
                 self.gameplay.spend_ride_ammo(ride, slot);
             }
@@ -820,14 +817,18 @@ impl PlaySession {
 
     /// One step of the aircraft the player flies (T09-168, [`crate::ride_flight`]): it turns to
     /// his look, its motors take it towards what his keys want (`None` while he gets on or off:
-    /// it slows to a hover), it leans, and its ball is swept through the level. Above the height
-    /// a script gave it (`macSetMaxAltitude`) the up key does nothing.
+    /// it slows to a hover), it leans, and its hulls are swept through the level; what it flies
+    /// into takes its kick. Above the height a script gave it (`macSetMaxAltitude`) the up key
+    /// does nothing.
     fn fly(&mut self, drive: &mut RideDrive, flight: &Flight, input: Option<&PlayInput>, dt: f32) {
-        let Some((at, hull)) = self
-            .gameplay
-            .puppet(drive.ride)
-            .map(|p| (p.position, p.hull))
-        else {
+        let Some((at, parts)) = self.gameplay.puppet(drive.ride).map(|p| {
+            let parts: Vec<_> = p
+                .hit_volumes()
+                .into_iter()
+                .map(|(centre, shape)| (centre - p.position, shape))
+                .collect();
+            (p.position, parts)
+        }) else {
             return;
         };
         let mut keys = input.map_or(Vec3::ZERO, |i| i.movement);
@@ -841,25 +842,28 @@ impl PlaySession {
         } else {
             drive.flight.yaw
         };
+        let before = drive.flight.velocity;
         flight.step(&mut drive.flight, keys, look, self.scene.gravity, dt);
-        // Its ball: the hull's middle and radius. The ride is no collider while he sits in it.
-        let middle = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
-        let radius = hull.radius.clamp(FLIGHT_BALL.0, FLIGHT_BALL.1);
-        let center = ride_flight::fly_through(
+        // The ride is no collider while he sits in it.
+        let to = ride_flight::fly_through(
             &self.physics,
-            at + middle,
-            radius,
+            at,
+            &parts,
             &mut drive.flight.velocity,
             dt,
             &QueryFilter::default(),
         );
-        let to = center - middle;
         self.gameplay
             .place_turned(drive.ride, to, drive.flight.rotation());
         drive.yaw = drive.flight.yaw;
         drive.body = Walker::new(to - Vec3::Y * self.gameplay.ride_lift(drive.ride));
         self.gameplay
             .set_ride_motion(drive.ride, drive.flight.velocity);
+        self.ride_kicks(
+            drive.ride,
+            [before, drive.flight.velocity],
+            flight.front.top,
+        );
     }
 
     fn drive_ground(

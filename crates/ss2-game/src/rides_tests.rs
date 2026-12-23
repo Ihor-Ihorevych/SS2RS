@@ -178,6 +178,7 @@ fn turret_gun(events: Vec<RideShot>) -> RideGun {
             events,
         }],
         reload: "Unprepare".into(),
+        wait_after: 0.0,
     }
 }
 
@@ -206,6 +207,36 @@ fn a_held_fire_button_fires_every_blast_of_each_pass() {
     assert_eq!(clock.step(&gun, true, dt).1.len(), 1);
     let rest: usize = (0..30).map(|_| clock.step(&gun, false, dt).1.len()).sum();
     assert_eq!(rest, 1);
+}
+
+/// T09-247: a series that ends is followed by the attack's wait: the helicopter's rockets start
+/// again half a second after the button was let go and the shot under way had its period.
+#[test]
+fn the_next_series_waits_after_the_last_one() {
+    let gun = turret_gun(Vec::new());
+    let mut clock = GunClock::default();
+    let dt = 1.0 / 60.0;
+    assert!(clock.step(&gun, true, dt).0.is_some());
+    assert!(!clock.ended(true, 0.5));
+    // Let go and press again at once: the series still ends first.
+    assert!(clock.step(&gun, false, dt).0.is_none());
+    assert!(
+        !clock.ended(false, 0.5),
+        "the shot under way has its period"
+    );
+    let mut ticks = 2;
+    let mut ended = 0;
+    loop {
+        if clock.step(&gun, true, dt).0.is_some() {
+            break;
+        }
+        ended += u32::from(clock.ended(true, 0.5));
+        ticks += 1;
+        assert!(ticks < 200);
+    }
+    assert_eq!(ended, 1);
+    let seconds = ticks as f32 * dt;
+    assert!((seconds - 0.7).abs() < 0.05, "{seconds}");
 }
 
 /// Without the clip's events a shot fires one blast at its start, the blasts in turn.
