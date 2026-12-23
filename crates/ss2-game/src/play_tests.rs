@@ -1052,7 +1052,7 @@ use crate::projectile::{Pair, ProjectileClass};
 /// A straight-flying, non-homing projectile class with only a direct-hit amount (module docs on
 /// `crate::projectile`: not loaded from any real file here — a small, deliberately simple test
 /// fixture).
-fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
+pub(in crate::play) fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
     ProjectileClass {
         push: None,
         shot_down: Default::default(),
@@ -1060,6 +1060,7 @@ fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
+        mass: 0.0,
         homing: false,
         add_shooter_velocity: false,
         horizontal_launch: false,
@@ -3152,6 +3153,7 @@ fn flooded(surface: f32) -> PlaySession {
             min: Vec3::new(-100.0, -5.0, -100.0),
             max: Vec3::new(100.0, surface, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     s

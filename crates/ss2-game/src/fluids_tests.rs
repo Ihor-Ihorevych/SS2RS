@@ -96,6 +96,7 @@ fn a_box_gives_its_top_and_bottom_over_a_point_inside_its_sides() {
         min: Vec3::new(-10.0, -1.0, -5.0),
         max: Vec3::new(10.0, 1.0, 5.0),
         density: 1000.0,
+        damping: 0.85,
     };
     let placement = Mat4::from_translation(Vec3::new(100.0, 20.0, 0.0));
     let c = fluid
@@ -196,4 +197,38 @@ fn water_lifts_what_is_lighter_than_it() {
     // Dry, or of no known density: nothing.
     assert_eq!(lift_in(1000.0, 0.0, 500.0), 0.0);
     assert_eq!(lift_in(1000.0, 1.0, 0.0), 0.0);
+}
+
+fn pool(surface: f32, damping: f32) -> Fluid {
+    Fluid {
+        min: Vec3::new(-10.0, -10.0, -10.0),
+        max: Vec3::new(10.0, surface, 10.0),
+        density: 1000.0,
+        damping,
+    }
+}
+
+#[test]
+fn a_ball_is_in_the_water_by_the_share_of_its_volume() {
+    let water = pool(0.0, 1.25);
+    let at = |y: f32| ball_in([(&water, Mat4::IDENTITY)], Vec3::new(0.0, y, 0.0), 0.5);
+    assert_eq!(at(0.6), None);
+    assert!((at(0.0).unwrap().ratio - 0.5).abs() < 1e-6);
+    // Its lowest quarter of a diameter: 5/32 of the volume.
+    assert!((at(0.25).unwrap().ratio - 0.15625).abs() < 1e-6);
+    let under = at(-2.0).unwrap();
+    assert_eq!(
+        (under.ratio, under.density, under.damping),
+        (1.0, 1000.0, 1.25)
+    );
+}
+
+#[test]
+fn a_fluid_takes_speed_exponentially() {
+    assert!((damping_over(0.85, 1.0) - (-0.85_f32).exp()).abs() < 1e-6);
+    assert!(
+        (damping_over(1.25, 0.5) * damping_over(1.25, 0.5) - damping_over(1.25, 1.0)).abs() < 1e-6
+    );
+    assert_eq!(damping_over(0.0, 1.0), 1.0);
+    assert_eq!(damping_over(-1.0, 1.0), 1.0);
 }

@@ -30,17 +30,24 @@
 //!   restitution the product of their bounce numbers (`.3`, times the body's bounce multiplier);
 //!   a surface with no material counts as the engine's default one ([`Surface::DEFAULT`]). The
 //!   static world's triangles carry their material ([`SurfaceTable`], loaded from the level's
-//!   `.mat` files); a body's own surface is the default mechanism template's material of its
-//!   model. The impulse's friction is that coefficient times the normal impulse, so a body rests
+//!   `.mat` files); a prop, a door or a mover's part met counts as its model's (T09-252,
+//!   [`Surfaces::meets`]). A body's own surface is the material the original gives the hull it
+//!   makes from the model's default mechanism template: the shape's, else the part's, else the
+//!   template's ([`crate::prop_hulls::body_material`]). A walking puppet's body has friction and
+//!   bounce multipliers of 0 ([`Surface::LEGGED_BODY`]), so a thrown one neither bounces nor
+//!   drags on what it meets; a rolling ball's multipliers are 1.
+//!   The impulse's friction is that coefficient times the normal impulse, so a body rests
 //!   where the slope's tangent is no more than the coefficient. A body bounces off a contact it
 //!   closes on faster than [`BOUNCE_STEP_SPEED`] times the substep (the original's threshold,
 //!   just above a gravity of 30 m/s2, so a body at rest does not jitter; raised a little here
 //!   for the coarser substeps). The solver's softness
 //!   (an iterative, spring-like contact) is not reproduced: the contact here is exact.
-//! - Not read: a hull's own material (`CPrimitiveHull.2`) where it differs from its template's,
-//!   the body's friction and bounce multipliers (1 in every dynamic body of the worlds, so it
-//!   changes nothing), and the "random friction" bodies; a hit on a moving collider (a prop, a
-//!   door) counts as the default surface.
+//! - One ball stands for a body's hulls, so it takes the material of the first hull on a body. A
+//!   hit collider with several hulls counts as its model's one material, and a corpse's or a piece
+//!   of debris' as the default surface.
+//! - "Random friction" bodies (with `phy_bFrictionRandomized` on) have their two friction
+//!   directions turned by a random angle in the original; the coefficient does not change. The
+//!   friction here is the same in every direction, so there is nothing to turn.
 //! - An item with gravity that has nothing at all under it stays where it is: the original would
 //!   let it fall out of the world, and here such a place is more likely a gap in the collision.
 //!   One that is thrown and falls [`FALL_GIVE_UP`] below where it started is put back there.
@@ -53,8 +60,9 @@
 //!   in a hull, and for props and puppets, the body still stays until that thing is gone.
 //! - A body that cannot be moved out of what it is in rests where it was before the step.
 //! - In water (T07-064, [`Wet`]) a body is lifted by the fluid and slowed by a drag of its own: the
-//!   solver's fluid force was not read, so the lift is Archimedes' (the fluid's density over the body's, times the
-//!   fraction under) and the drag a stand-in.
+//!   lift is Archimedes' (the fluid's density over the body's, times the fraction under) and the drag a
+//!   stand-in. Both differ from the solver's force, read later for projectiles (T07-067,
+//!   [`crate::fluids`]).
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -98,14 +106,27 @@ pub struct Surface {
     pub friction: f32,
     /// `CMaterialAttributes.3`: 0.448 to 0.772 in the shipped materials.
     pub bounce: f32,
+    /// `CMaterialAttributes.1`, kilograms per cubic metre: what a body of this material is lifted
+    /// against in a fluid (T07-067, [`crate::fluids`]).
+    pub density: f32,
 }
 
 impl Surface {
+    /// The body of a walking puppet: the original sets its friction and bounce multipliers to 0
+    /// (its motion joint drives it), so every contact of it is frictionless and dead.
+    pub const LEGGED_BODY: Self = Self {
+        friction: 0.0,
+        bounce: 0.0,
+        ..Self::DEFAULT
+    };
+
     /// What a contact with no material on a side counts as (the engine's own defaults, the numbers
     /// of `default.mat` too).
     pub const DEFAULT: Self = Self {
         friction: std::f32::consts::FRAC_1_SQRT_2,
         bounce: 0.547_72,
+        // What the original's hull without any material counts as.
+        density: 10_000.0,
     };
 
     /// The surface of the physical material `material` (a number that is not finite or is
@@ -122,6 +143,7 @@ impl Surface {
         Self {
             friction: number(material.friction, Self::DEFAULT.friction),
             bounce: number(material.attribute3, Self::DEFAULT.bounce),
+            density: number(material.density, Self::DEFAULT.density),
         }
     }
 
@@ -161,6 +183,12 @@ pub struct SurfaceTable {
     /// What standing on each material costs (`sm_slApplyDamageAmount` and friends), by the same
     /// ids; empty for a table made from surfaces alone (T09-056).
     damages: Vec<MaterialDamage>,
+    /// The surfaces of the props and doors by collider (T09-252). Made from the level's models as
+    /// it runs, never saved.
+    #[serde(skip)]
+    colliders: std::collections::BTreeMap<ColliderId, Surface>,
+    /// The surfaces of the movers' parts, by part (each part has several colliders).
+    parts: Vec<Surface>,
 }
 
 /// The damage a physical material deals to what stands on it (`ApplyMaterialDamage`,
@@ -197,8 +225,38 @@ impl SurfaceTable {
     pub fn new(surfaces: Vec<Surface>) -> Self {
         Self {
             surfaces,
-            damages: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// Say that the moving collider `id` is made of `surface`, unless it is known already.
+    pub fn note_collider(&mut self, id: ColliderId, surface: impl FnOnce() -> Option<Surface>) {
+        if let std::collections::btree_map::Entry::Vacant(free) = self.colliders.entry(id)
+            && let Some(surface) = surface()
+        {
+            free.insert(surface);
+        }
+    }
+
+    /// Say what the movers' parts are made of, in their order.
+    pub fn set_parts(&mut self, parts: Vec<Surface>) {
+        self.parts = parts;
+    }
+
+    /// The surface met on `collider` (`None`: the static level, whose triangle has the material
+    /// `material`).
+    #[must_use]
+    pub fn met(&self, collider: Option<ColliderId>, material: PhysMaterialId) -> Surface {
+        let Some(collider) = collider else {
+            return self.get(material);
+        };
+        mover_part_of_collider(collider)
+            .map_or_else(
+                || self.colliders.get(&collider),
+                |part| self.parts.get(part),
+            )
+            .copied()
+            .unwrap_or_else(|| self.get(material))
     }
 
     /// The same table with the touch damage of its materials, `damages[i]` for material id
@@ -295,7 +353,17 @@ impl Surfaces<'_> {
     /// the two surfaces' numbers.
     #[must_use]
     pub fn between(&self, id: PhysMaterialId) -> (f32, f32) {
-        let other = self.table.get(id);
+        self.with(self.table.get(id))
+    }
+
+    /// [`Self::between`] for what a query hit: a moving collider counts as its own surface
+    /// ([`SurfaceTable::met`]).
+    #[must_use]
+    pub fn meets(&self, collider: Option<ColliderId>, material: PhysMaterialId) -> (f32, f32) {
+        self.with(self.table.met(collider, material))
+    }
+
+    fn with(&self, other: Surface) -> (f32, f32) {
         (
             self.own.friction * other.friction,
             self.own.bounce * other.bounce,
@@ -320,9 +388,9 @@ fn holds(normal: Vec3, mu: f32) -> bool {
     up > 0.0 && (mu + HOLD_SLACK) * up >= (1.0 - up * up).sqrt()
 }
 
-/// The friction coefficient a prop's resistance to the player's push is reckoned with (a prop
-/// that the player's drive does not beat does not move, [`crate::prop_push::push_kick`]); the
-/// contact of a moving body uses the surfaces' own numbers ([`Surface`]).
+/// The friction coefficient a sleeping prop's resistance to a force field is reckoned with
+/// ([`crate::force_fields`]); the player's push and the contact of a moving body use the
+/// surfaces' own numbers ([`Surface`]).
 pub const FRICTION: f32 = 1.0;
 /// A surface whose normal is at least this upright is a floor: a thrown body that meets one has
 /// landed ([`FreeBody::has_touched_floor`]), the steepest slope a walking character stands on.
@@ -672,7 +740,7 @@ impl FreeBody {
                     && !hit.started_overlapping
                     && hit.distance <= SKIN * 4.0
                 {
-                    let mu = surfaces.between(hit.material).0;
+                    let mu = surfaces.meets(hit.collider, hit.material).0;
                     if holds(hit.normal, mu) {
                         self.grip = mu;
                         return origin;
@@ -751,7 +819,7 @@ impl FreeBody {
                 break;
             };
             let normal = hit.normal;
-            let (mu, bounce) = surfaces.between(hit.material);
+            let (mu, bounce) = surfaces.meets(hit.collider, hit.material);
             // A hull that starts inside what it meets (it is being moved out) does not bounce.
             let bounce = if hit.started_overlapping { 0.0 } else { bounce };
             self.contact(normal, mu, bounce, bounce_over(pull, bounce) * h);

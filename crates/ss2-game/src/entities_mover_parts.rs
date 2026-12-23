@@ -427,6 +427,11 @@ impl GameplayWorld {
         ))
     }
 
+    /// The models of the movers' parts, in the parts' order.
+    pub(super) fn mover_part_models(&self) -> impl Iterator<Item = &str> {
+        self.mover_parts.parts.iter().map(|p| p.model.as_str())
+    }
+
     /// The model file of the mover part whose box `collider` is.
     pub(super) fn mover_part_model(&self, collider: ColliderId) -> Option<&str> {
         let part = mover_part_of_collider(collider)?;

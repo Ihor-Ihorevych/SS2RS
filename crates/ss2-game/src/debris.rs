@@ -172,6 +172,9 @@ pub(crate) const BOUNCE: f32 = 0.35;
 const REST_SPEED: f32 = 1.5;
 /// A piece in water takes this many steps of a tick.
 const WET_STEPS: u32 = 4;
+/// `DebrisCollision` of a piece that collides with everything (the category `debris_with_all`):
+/// the only pieces a force field meets. Solids only (1) and nothing (0) are not met.
+pub const COLLIDES_WITH_ALL: u32 = 3;
 /// How far off a surface a piece stays, metres.
 const SKIN: f32 = 0.05;
 /// The touch speed a normally tough piece breaks above, metres a second
@@ -285,6 +288,8 @@ pub struct Piece {
     toughness: u32,
     /// It breaks when its time is up (`en_bExplodeOnTimer`) instead of just going.
     explode_on_timer: bool,
+    /// `DebrisCollision` ([`COLLIDES_WITH_ALL`]).
+    collision: u32,
     resting: bool,
     /// How long a box has been still on the ground, seconds.
     still: f32,
@@ -438,6 +443,7 @@ impl Debris {
                 left,
                 toughness: what.toughness,
                 explode_on_timer: what.explode_on_timer,
+                collision: what.collision,
                 resting: false,
                 still: 0.0,
                 body: own.at_size(stretch),
@@ -524,10 +530,37 @@ impl Debris {
             left: life,
             toughness: 4,
             explode_on_timer: true,
+            // Stand-in: the collision mode of a tool's debris creator was not read.
+            collision: 0,
             resting: false,
             still: 0.0,
             body: body.at_size(stretch),
         });
+    }
+
+    /// Let `push(middle, velocity, mass)` move the pieces that collide with everything
+    /// ([`COLLIDES_WITH_ALL`]) and have a mass (T09-415: a force field): it answers the new
+    /// velocity and the newtons on a body at that speed. A lying piece stays unless the push
+    /// beats the friction of its weight under `gravity`. A piece it moves keeps
+    /// [`crate::force_fields::SPIN_KEPT`] of its spin. Called before [`Self::step`].
+    pub fn push(&mut self, gravity: f32, push: impl Fn(Vec3, Vec3, f32) -> Option<(Vec3, f32)>) {
+        for p in &mut self.pieces {
+            if p.collision != COLLIDES_WITH_ALL || p.body.mass.is_nan() || p.body.mass <= 0.0 {
+                continue;
+            }
+            let Some((velocity, newtons)) = push(p.middle(), p.velocity, p.body.mass) else {
+                continue;
+            };
+            if p.resting {
+                if newtons <= boxes::FRICTION * p.body.mass * gravity {
+                    continue;
+                }
+                p.resting = false;
+                p.still = 0.0;
+            }
+            p.velocity = velocity;
+            p.spin *= crate::force_fields::SPIN_KEPT;
+        }
     }
 
     /// Move every piece `dt` seconds under `gravity` against the static level of `world`.
