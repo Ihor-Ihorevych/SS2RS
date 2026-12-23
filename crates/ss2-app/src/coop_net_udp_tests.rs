@@ -242,7 +242,7 @@ fn impaired_rig(seed: u64) -> Rig<Impaired<UdpTransport>> {
 
 fn join_impaired(rig: &mut Rig<Impaired<UdpTransport>>, name: &str, seed: u64) -> usize {
     let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
-    let mut t = UdpTransport::bind_for(remote).unwrap();
+    let mut t = client_socket(remote).unwrap();
     let server = t.connect_to(remote);
     let rt = client_over(Impaired::new(t, lossy(), seed), server, name, rig.now);
     rig.push_client(rt)
@@ -581,7 +581,7 @@ fn a_game_with_a_password_seats_only_who_knows_it() {
     assert!(rig.hg.seated.is_empty());
 
     let remote = addr.parse().unwrap();
-    let mut t = UdpTransport::bind_for(remote).unwrap();
+    let mut t = client_socket(remote).unwrap();
     let server = t.connect_to(remote);
     let mut rt = super::client_with(t, server, "Bob", "pw", 0);
     let mut now = rig.now;
@@ -758,7 +758,7 @@ fn a_network_that_drops_for_a_while_comes_back_by_itself() {
         };
         let down = std::rc::Rc::new(std::cell::Cell::new(false));
         let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
-        let mut t = UdpTransport::bind_for(remote).unwrap();
+        let mut t = client_socket(remote).unwrap();
         let server = t.connect_to(remote);
         let rt = client_over(
             Blackout {
@@ -894,7 +894,7 @@ fn join_with(
     seed: u64,
 ) -> usize {
     let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
-    let mut t = UdpTransport::bind_for(remote).unwrap();
+    let mut t = client_socket(remote).unwrap();
     let server = t.connect_to(remote);
     let rt = client_over(Impaired::new(t, cfg, seed), server, name, rig.now);
     rig.push_client(rt)
