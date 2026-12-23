@@ -1038,6 +1038,7 @@ impl Hud {
                 center: SAVING_CENTER,
                 width: 160.0,
                 scale: SAVING_SCALE,
+                stretch: [1.0, 1.0],
                 color: [1.0, 1.0, 1.0, 1.0],
                 shadow: Color([0.0, 0.0, 0.0, 1.0]),
                 background: None,
@@ -1059,6 +1060,7 @@ impl Hud {
                 center: PICKUP_CENTER,
                 width: 400.0,
                 scale: PICKUP_SCALE,
+                stretch: [1.0, 1.0],
                 color: [1.0, 1.0, 1.0, messages::fade(*age, messages::PICKUP_STAY)],
                 shadow: Color([0.0, 0.0, 0.0, 1.0]),
                 background: None,
@@ -1089,6 +1091,7 @@ impl Hud {
                     center: MESSAGE_CENTER,
                     width: MESSAGE_BOX.0,
                     scale: MESSAGE_SCALE,
+                    stretch: [1.0, 1.0],
                     color: [1.0, 1.0, 1.0, shown.opacity()],
                     shadow,
                     background: None,
@@ -1112,6 +1115,7 @@ impl Hud {
                         center: PICKUP_CENTER,
                         width: 400.0,
                         scale: PICKUP_SCALE,
+                        stretch: [1.0, 1.0],
                         color: [1.0, 1.0, 1.0, a],
                         shadow: Color([0.0, 0.0, 0.0, 1.0]),
                         background: None,
@@ -1132,6 +1136,8 @@ struct Look<'a> {
     center: (f32, f32),
     width: f32,
     scale: f32,
+    /// The factors the drawn line is stretched by, across and down.
+    stretch: [f32; 2],
     /// Colour with its alpha.
     color: [f32; 4],
     shadow: Color,
@@ -1152,6 +1158,7 @@ impl<'a> Look<'a> {
             center: s.position,
             width: fx.box_width,
             scale: s.scale,
+            stretch: s.stretch,
             color: s.color,
             shadow: Color([fx.shadow[0], fx.shadow[1], fx.shadow[2], 1.0]),
             background: (fx.background[3] > 0.0).then_some(fx.background),
@@ -1303,7 +1310,8 @@ const MESSAGE_FALLBACK_PX: f32 = 18.0;
 /// centred vertically at `look.center.1`, in the look's colour with a one-pixel shadow.
 fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     let a = look.color[3].clamp(0.0, 1.0);
-    if a <= 0.0 || look.scale <= 0.0 {
+    let [sx, sy] = look.stretch;
+    if a <= 0.0 || look.scale <= 0.0 || sx <= 0.0 || sy <= 0.0 {
         return;
     }
     let mid = m.point(look.center.0, look.center.1);
@@ -1330,7 +1338,12 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     };
     let px = m.len(look.scale);
     let max_texels = (m.len(look.width) / px).max(1.0) as i32;
-    let line_px = font.line_height() as f32 * px;
+    // The lines are broken at the configuration's own scale; the effects then stretch the block about its place.
+    let glyph = Vec2 {
+        x: px * sx,
+        y: px * sy,
+    };
+    let line_px = font.line_height() as f32 * glyph.y;
     let mut lines = 0usize;
     let mut widest = 0i32;
     font.wrap(text, max_texels, |line| {
@@ -1342,7 +1355,7 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
         // The box behind the text, `CTextInQueue::Render`'s: the text's rectangle, wider by the margin on each side
         // and taller by it at the bottom only, in the file's own colour.
         let side = m.len(BACKGROUND_SIDE);
-        let w = widest as f32 * px + 2.0 * side;
+        let w = widest as f32 * glyph.x + 2.0 * side;
         out.quad(
             Rect {
                 x: mid.x - w / 2.0,
@@ -1372,12 +1385,12 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
             }
             None => LetterState::PLAIN,
         };
-        font.draw_letters(out, line, shadow_at, px, HAlign::Center, shade, letter);
+        font.draw_letters(out, line, shadow_at, glyph, HAlign::Center, shade, letter);
         font.draw_letters(
             out,
             line,
             Vec2 { x: mid.x, y },
-            px,
+            glyph,
             HAlign::Center,
             tint,
             letter,

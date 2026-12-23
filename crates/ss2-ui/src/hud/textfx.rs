@@ -262,8 +262,10 @@ pub struct TextFx {
 pub struct FxState {
     /// Where it is centred, canvas units.
     pub position: (f32, f32),
-    /// The font scale to draw with.
+    /// The font scale the line is wrapped at: the configuration's own.
     pub scale: f32,
+    /// The factors the effects stretch it by about its place, across and down.
+    pub stretch: [f32; 2],
     /// The text colour with its alpha.
     pub color: [f32; 4],
 }
@@ -288,6 +290,7 @@ impl TextFx {
         let mut out = FxState {
             position: self.position,
             scale: self.scale,
+            stretch: [1.0, 1.0],
             color: self.color,
         };
         for part in &self.parts {
@@ -298,10 +301,9 @@ impl TextFx {
                         *o = f + (t - f) * p;
                     }
                 }
-                PartKind::Stretch([x0, x1, _, _]) => {
-                    // The font scale is one number: the line is drawn square, so the width's factors stand for both
-                    // (the retail files give both alike).
-                    out.scale *= x0 + (x1 - x0) * p;
+                PartKind::Stretch([x0, x1, y0, y1]) => {
+                    out.stretch[0] *= x0 + (x1 - x0) * p;
+                    out.stretch[1] *= y0 + (y1 - y0) * p;
                 }
                 PartKind::Move(target) => {
                     out.position.0 += (target[0] - out.position.0) * p;
@@ -476,12 +478,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stretch_multiplies_the_scale_by_the_blend_of_its_factors() {
+    fn a_stretch_has_its_own_factors_across_and_down() {
         let mut part = fade();
-        part.kind = PartKind::Stretch([0.0, 0.8, 0.0, 0.8]);
+        part.kind = PartKind::Stretch([0.0, 0.8, 0.5, 2.0]);
         let f = fx(vec![part]);
-        assert_eq!(f.at(0.0, false).unwrap().scale, 0.0);
-        assert!((f.at(2.0, false).unwrap().scale - 0.4).abs() < 1e-5);
+        assert_eq!(f.at(0.0, false).unwrap().stretch, [0.0, 0.5]);
+        let held = f.at(2.0, false).unwrap();
+        assert_eq!(held.stretch, [0.8, 2.0]);
+        assert_eq!(held.scale, 0.5, "the text is wrapped at its own scale");
     }
 
     fn size(delay: f32) -> LetterPart {

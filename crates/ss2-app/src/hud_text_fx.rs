@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(pickup.position, (320.0, 300.0));
         assert_eq!(pickup.font, FxFont::Numbers);
         // It grows from nothing, is fully there while held, and fades out at the end.
-        assert_eq!(pickup.at(0.0, false).unwrap().scale, 0.0);
+        assert_eq!(pickup.at(0.0, false).unwrap().stretch, [0.0, 0.0]);
         let held = pickup.at(1.8, false).unwrap();
         assert_eq!(held.color[3], 1.0);
         assert_eq!(held.position, (320.0, 300.0));

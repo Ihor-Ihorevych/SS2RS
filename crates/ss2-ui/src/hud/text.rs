@@ -101,25 +101,28 @@ impl BitmapFont {
         align: HAlign,
         tint: Color,
     ) {
-        self.draw_letters(out, text, at, px_per_texel, align, tint, |_| {
-            LetterState::PLAIN
-        });
+        let px = Vec2 {
+            x: px_per_texel,
+            y: px_per_texel,
+        };
+        self.draw_letters(out, text, at, px, align, tint, |_| LetterState::PLAIN);
     }
 
-    /// [`draw_line`](Self::draw_line) with each character changed by what `letter` says of its place in `text`: its
-    /// size about its own centre, and its offset in window pixels. The pen is not changed.
+    /// [`draw_line`](Self::draw_line) with its own pixels per texel across and down (`px`), and each character changed
+    /// by what `letter` says of its place in `text`: its size about its own centre, and its offset in window pixels.
+    /// The pen is not changed.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_letters(
         &self,
         out: &mut HudFrame,
         text: &str,
         at: Vec2,
-        px_per_texel: f32,
+        px: Vec2,
         align: HAlign,
         tint: Color,
         letter: impl Fn(usize) -> LetterState,
     ) {
-        let width = self.width(text) as f32 * px_per_texel;
+        let width = self.width(text) as f32 * px.x;
         let left = match align {
             HAlign::Left => at.x,
             HAlign::Center => at.x - width / 2.0,
@@ -133,13 +136,13 @@ impl BitmapFont {
             let g = self.glyph(ch);
             if g.w > 0 && g.h > 0 {
                 let l = letter(i);
-                let (w, h) = (g.w as f32 * px_per_texel, g.h as f32 * px_per_texel);
+                let (w, h) = (g.w as f32 * px.x, g.h as f32 * px.y);
                 let (aw, ah) = (self.atlas.0 as f32, self.atlas.1 as f32);
                 out.cmds.push(HudCmd::Image {
                     image: self.image,
                     rect: Rect {
                         x: left
-                            + (pen + g.x_offset) as f32 * px_per_texel
+                            + (pen + g.x_offset) as f32 * px.x
                             + w * (1.0 - l.scale[0]) / 2.0
                             + l.offset[0],
                         y: at.y + h * (1.0 - l.scale[1]) / 2.0 + l.offset[1],
