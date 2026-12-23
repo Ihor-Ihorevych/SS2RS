@@ -5,7 +5,8 @@
 //! above 0 deals its amount (`DMT_KILLER`) once a period, the first time one period after the
 //! first touch ([`Killer::periodic_damage`]); every other one deals lethal damage to puppets
 //! ([`Killer::lethal_type`]). The volume is a primitive that stands where the killer's entity does
-//! ([`Killer::touches`]), and a killer a mover carries moves with it.
+//! ([`Killer::touches`]), and a killer a mover carries moves with it. It meets characters and the
+//! player only: props, items, scenery and corpses pass through it unhurt (T09-318).
 //!
 //! **Freezing zones** (`CEnvironmentDamagerEntity`, 23 in two worlds) are boxes read only by the
 //! player: its centre inside a damaging box, and inside no healing one, freezes it over

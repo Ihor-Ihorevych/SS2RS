@@ -51,12 +51,14 @@ The binary's enumeration table (value, name): **-1 `DMT_NONE`**, 1 `DMT_PIERCING
 
 `CKillerEntity::OnHullTouched(hull, ..., hit point, normal)`, for the owner entity of the touching hull (a `CBaseEntity`; none: nothing):
 
-**A. Periodic damage** (only when `ep_bKillInstantly` is **0** and `ep_fDamagingPeriod` is **above 0**; any kind of entity):
+**A. Periodic damage** (only when `ep_bKillInstantly` is **0** and `ep_fDamagingPeriod` is **above 0**; the code takes any kind of entity, but only characters and the player ever touch a killer: see the correction below):
 
 1. Find the entry of the owner in the killer's list of (entity, time of last damage); if there is none, **append one with the time := now**.
 2. If `now - time < ep_fDamagingPeriod`: return (**the first damage comes one period after the first touch**, as long as touches keep arriving).
 3. Otherwise build a damage record: amount **`ep_slDamageAmount`**, type **24 (`DMT_KILLER`)**, inflictor = this killer, the hit point and normal of the touch, the hull; call the owner's **`InflictDamage`** (the standard damage entry of every entity); the entry's time := now.
 4. Remove the list entries whose entity no longer exists.
+
+**Correction (T09-318, medium: the category table of `wld-physics.md`, read in the start-up routine).** The category `killer` starts as a copy of `detector`: by default it is tested against nothing, and its only contact pairs are the three character categories and `player` (a touch without a response). So a prop, an item, a static model, debris or a corpse never touches a killer, in either branch.
 
 **B. Lethal damage** (every other case: `ep_bKillInstantly` 1, or a period of 0 or less): only when the owner is a **puppet**: `ApplyLethalDamage(direction zero, type, no weapon)` with type **25 (`DMT_ABYSS`) if `ep_bAbyss`, else 24**. `ApplyLethalDamage` builds a damage record with the amount **2,147,483,647**, that type, the puppet itself as inflictor (when no source is given), the puppet's position as the hit point, no hull, and calls **`InflictDamage`** (the same entry as A: **invulnerability, shields and the like are applied by that entry**, not by the killer; what they do with types 24 and 25 is open). **No time list is kept**: the call is repeated at every touch event. Non-puppet entities are not affected by a kill-instantly killer.
 

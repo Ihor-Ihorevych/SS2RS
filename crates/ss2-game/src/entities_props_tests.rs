@@ -444,9 +444,9 @@ fn a_prop_that_reports_damage_tells_its_first_hit_once() {
     );
 }
 
+/// T09-318: the original's killers meet characters and the player only, whichever way they hurt.
 #[test]
-fn a_killer_breaks_the_prop_that_stands_in_it() {
-    // T09-144: `DMT_KILLER` goes to any entity.
+fn a_killer_leaves_the_prop_that_stands_in_it_alone() {
     let models = [(CRATE, data(500, 0, Substitute::None))];
     let carrier = Record {
         placement: Some(Transform::from_translation([0.0; 3])),
@@ -455,23 +455,17 @@ fn a_killer_breaks_the_prop_that_stands_in_it() {
     .member("CEntity", "1", RecordValue::Int(9));
     let (mut world, ids) = world_with(&[prop(1, [0.0; 3]), carrier], &models);
     let mut killer = crate::hazards::Killer::new(0, [40.0, 0.0, 0.0]);
-    killer.instant = true;
-    world.insert_killer(ids[1], killer.clone());
-    assert_eq!(world.prop_count(), 1);
-    // A killer that kills works on puppets only (`trigger-area-rules.md` section 3 B).
-    world.step_killers(None, 0.02);
-    world.sync_deaths();
-    assert_eq!(world.prop_count(), 1);
-    // A periodic one deals its amount to any entity, a prop too.
-    killer.instant = false;
-    killer.period = 0.1;
-    killer.amount = 100_000.0;
-    world.insert_killer(ids[1], killer);
-    for _ in 0..8 {
-        world.step_killers(None, 0.02);
+    for instant in [true, false] {
+        killer.instant = instant;
+        killer.period = 0.1;
+        killer.amount = 100_000.0;
+        world.insert_killer(ids[1], killer.clone());
+        for _ in 0..8 {
+            world.step_killers(None, 0.02);
+        }
+        world.sync_deaths();
+        assert_eq!(world.prop_count(), 1, "instant: {instant}");
     }
-    world.sync_deaths();
-    assert_eq!(world.prop_count(), 0);
 }
 
 const PLATFORM: &str = "Models/Platform.mdl";
