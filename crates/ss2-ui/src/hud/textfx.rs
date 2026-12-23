@@ -14,10 +14,15 @@
 //! A line whose `t` is negative or past the total is not drawn. A configuration without effects changes nothing: the
 //! conversation lines of the original neither fade nor move.
 //!
-//! **Not done**: the per-letter effects with a delay between letters (the ripple and the letters sliding in from the
-//! side). A per-letter size effect without a delay (all letters alike) is applied to the whole line, about the line's
-//! own centre instead of each letter's. This crate does not read files: `ss2-app` turns the decoded `.tfx` into these
-//! types.
+//! **Per-letter effects** (`CTextInQueue::Render`): each letter is evaluated as the line is, but with its own time
+//! `t - i * delay`, where `i` is the letter's place in the whole text (spaces and newlines count). A letter whose time
+//! has not come is at the start of the appearing state. The whole-line graph is read at the line's progress less
+//! `i * delay / total`. A size effect scales the letter about its own centre; a screen offset effect draws it away
+//! from its place by what the power lacks to 1. The pickup line's ripple is such a size effect.
+//!
+//! **Stand-ins**: the random place a letter flies in from is our own (the original seeds it anew each run), and a line
+//! is not kept for the letters' delays past its own end (its blend has made it transparent by then). This crate does
+//! not read files: `ss2-app` turns the decoded `.tfx` into these types.
 
 /// How a graph is read (the engine's rules, as in `ss2-particles`' `curve`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +145,84 @@ pub struct Part {
     pub curves: [Curve; 4],
 }
 
+/// The edge of the canvas a letter flies in from (`TextSide`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// From a canvas height above.
+    Top,
+    /// From a canvas height below.
+    Bottom,
+    /// From a canvas width to the left.
+    Left,
+    /// From a canvas width to the right.
+    Right,
+    /// From a point of its own for each letter, a canvas away along one axis.
+    Random,
+}
+
+/// What a per-letter effect does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LetterKind {
+    /// The letter's size multiplied by `x0` to `x1` across and `y0` to `y1` down, by the power.
+    Size([f32; 4]),
+    /// The letter drawn away from its place, towards the side, by what the power lacks to 1.
+    Appear(Side),
+}
+
+/// One per-letter effect of a configuration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LetterPart {
+    /// Seconds each letter is behind the one before it.
+    pub delay: f32,
+    /// What it does.
+    pub kind: LetterKind,
+    /// The graphs of the appearing, held and disappearing states, and of the whole line's progress.
+    pub curves: [Curve; 4],
+}
+
+/// What the per-letter effects do to one letter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LetterState {
+    /// Its width and height, as factors, about its own centre.
+    pub scale: [f32; 2],
+    /// How far from its place it is drawn, in the units of whoever draws it (canvas units from
+    /// [`TextFx::letter`]).
+    pub offset: [f32; 2],
+}
+
+impl LetterState {
+    /// A letter no effect changes.
+    pub const PLAIN: Self = Self {
+        scale: [1.0, 1.0],
+        offset: [0.0, 0.0],
+    };
+}
+
+/// Where a letter that flies in from `side` starts, canvas units from its place.
+fn start_of(side: Side, letter: usize) -> [f32; 2] {
+    use super::metrics::{HUD_H, HUD_W};
+    match side {
+        Side::Top => [0.0, -HUD_H],
+        Side::Bottom => [0.0, HUD_H],
+        Side::Left => [-HUD_W, 0.0],
+        Side::Right => [HUD_W, 0.0],
+        Side::Random => {
+            let mut h = (letter as u32).wrapping_add(1).wrapping_mul(0x9E37_79B9);
+            h ^= h >> 16;
+            h = h.wrapping_mul(0x85EB_CA6B);
+            h ^= h >> 13;
+            let sx = if h & 1 == 0 { -1.0 } else { 1.0 };
+            let sy = if h & 2 == 0 { -1.0 } else { 1.0 };
+            let along = ((h >> 8) & 0xFFFF) as f32 / 65535.0;
+            if h & 4 == 0 {
+                [sx * HUD_W, sy * HUD_H * along]
+            } else {
+                [sx * HUD_W * along, sy * HUD_H]
+            }
+        }
+    }
+}
+
 /// Which font a configuration names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FxFont {
@@ -170,6 +253,8 @@ pub struct TextFx {
     pub background: [f32; 4],
     /// The effects, in order.
     pub parts: Vec<Part>,
+    /// The per-letter effects, in order.
+    pub letters: Vec<LetterPart>,
 }
 
 /// A line's place, size and colour at some moment.
@@ -193,32 +278,13 @@ impl TextFx {
     /// `repeat` holds a line whose time is past the end as at the start of its held state (a conversation line stays
     /// for as long as its script says).
     pub fn at(&self, t: f32, repeat: bool) -> Option<FxState> {
-        let [fade_in, hold, fade_out] = self.timing;
-        let held_end = fade_in + hold;
-        let total = held_end + fade_out;
-        let mut t = t;
-        if repeat && t > held_end && hold > 0.0 {
-            t = fade_in + (t - fade_in) % hold;
-        } else if repeat && hold <= 0.0 && t > held_end {
-            t = held_end;
-        }
+        let total = self.duration();
+        let t = self.time(t, repeat);
         if !t.is_finite() || t < 0.0 || t > total {
             return None;
         }
-        let whole = if total > 0.0 && t < total {
-            t / total
-        } else {
-            1.0
-        };
-        let (state, progress) = if t < fade_in {
-            (0, t / fade_in)
-        } else if t < held_end {
-            (1, (t - fade_in) / (held_end - fade_in))
-        } else if t >= total || fade_out <= 0.0 {
-            (2, 1.0)
-        } else {
-            (2, (t - held_end) / fade_out)
-        };
+        let whole = self.whole(t);
+        let (state, progress) = self.state(t);
         let mut out = FxState {
             position: self.position,
             scale: self.scale,
@@ -244,6 +310,69 @@ impl TextFx {
             }
         }
         Some(out)
+    }
+
+    /// The line's time `t` after its start, a repeating line folded back into its held state.
+    fn time(&self, t: f32, repeat: bool) -> f32 {
+        let [fade_in, hold, _] = self.timing;
+        let held_end = fade_in + hold;
+        if repeat && t > held_end {
+            if hold > 0.0 {
+                return fade_in + (t - fade_in) % hold;
+            }
+            return held_end;
+        }
+        t
+    }
+
+    /// The progress of the whole line at `t`.
+    fn whole(&self, t: f32) -> f32 {
+        let total = self.duration();
+        if total > 0.0 && t < total {
+            t / total
+        } else {
+            1.0
+        }
+    }
+
+    /// The state at `t` (0 appearing, 1 held, 2 disappearing) and the progress in it.
+    fn state(&self, t: f32) -> (usize, f32) {
+        let [fade_in, hold, fade_out] = self.timing;
+        let held_end = fade_in + hold;
+        if t < fade_in {
+            (0, (t / fade_in).max(0.0))
+        } else if t < held_end {
+            (1, (t - fade_in) / (held_end - fade_in))
+        } else if t >= self.duration() || fade_out <= 0.0 {
+            (2, 1.0)
+        } else {
+            (2, (t - held_end) / fade_out)
+        }
+    }
+
+    /// What the per-letter effects do to letter `i` of the text `t` seconds after the line started.
+    pub fn letter(&self, i: usize, t: f32, repeat: bool) -> LetterState {
+        let mut out = LetterState::PLAIN;
+        let total = self.duration();
+        let t = self.time(t, repeat);
+        for part in &self.letters {
+            let behind = i as f32 * part.delay;
+            let (state, progress) = self.state(t - behind);
+            let whole = self.whole(t) - if total > 0.0 { behind / total } else { 0.0 };
+            let p = part.curves[state].sample(progress) * part.curves[3].sample(whole);
+            match part.kind {
+                LetterKind::Size([x0, x1, y0, y1]) => {
+                    out.scale[0] *= x0 + (x1 - x0) * p;
+                    out.scale[1] *= y0 + (y1 - y0) * p;
+                }
+                LetterKind::Appear(side) => {
+                    let start = start_of(side, i);
+                    out.offset[0] += start[0] * (1.0 - p);
+                    out.offset[1] += start[1] * (1.0 - p);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -286,6 +415,7 @@ mod tests {
             shadow: [0.0, 0.0, 0.0, 1.0],
             background: [0.0; 4],
             parts,
+            letters: Vec::new(),
         }
     }
 
@@ -352,6 +482,67 @@ mod tests {
         let f = fx(vec![part]);
         assert_eq!(f.at(0.0, false).unwrap().scale, 0.0);
         assert!((f.at(2.0, false).unwrap().scale - 0.4).abs() < 1e-5);
+    }
+
+    fn size(delay: f32) -> LetterPart {
+        LetterPart {
+            delay,
+            kind: LetterKind::Size([0.0, 1.0, 0.0, 2.0]),
+            curves: [
+                step(0.0, 1.0, 1.0),
+                Curve::constant(1.0),
+                step(1.0, 0.0, 1.0),
+                Curve::constant(1.0),
+            ],
+        }
+    }
+
+    #[test]
+    fn each_letter_is_behind_the_one_before_by_the_delay() {
+        let mut f = fx(Vec::new());
+        f.letters = vec![size(0.25)];
+        // At half a second the first letter is half grown, the third has not started, each with its own factors.
+        assert_eq!(f.letter(0, 0.5, false).scale, [0.5, 1.0]);
+        assert_eq!(f.letter(1, 0.5, false).scale, [0.25, 0.5]);
+        assert_eq!(f.letter(2, 0.5, false).scale, [0.0, 0.0]);
+        assert_eq!(f.letter(8, 0.5, false).scale, [0.0, 0.0]);
+        // Held, all are whole.
+        assert_eq!(f.letter(2, 2.0, false).scale, [1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_letter_reads_the_whole_line_graph_behind_by_its_delay() {
+        let mut f = fx(Vec::new());
+        let mut part = size(1.0);
+        part.curves = std::array::from_fn(|_| Curve::constant(1.0));
+        part.curves[3] = Curve {
+            kind: CurveKind::Linear,
+            points: vec![(0.0, 0.0), (1.0, 1.0)],
+            x_stretch: 1.0,
+            y_stretch: 1.0,
+        };
+        f.letters = vec![part];
+        assert_eq!(f.letter(0, 2.0, false).scale[0], 0.5);
+        assert_eq!(f.letter(1, 2.0, false).scale[0], 0.25);
+    }
+
+    #[test]
+    fn a_letter_flies_in_from_its_side_by_what_the_power_lacks() {
+        let mut f = fx(Vec::new());
+        let mut part = size(0.0);
+        part.kind = LetterKind::Appear(Side::Left);
+        f.letters = vec![part.clone()];
+        assert_eq!(f.letter(0, 0.0, false).offset, [-640.0, 0.0]);
+        assert_eq!(f.letter(0, 0.5, false).offset, [-320.0, 0.0]);
+        assert_eq!(f.letter(0, 2.0, false).offset, [0.0, 0.0]);
+        part.kind = LetterKind::Appear(Side::Random);
+        f.letters = vec![part];
+        for i in 0..32 {
+            let [x, y] = f.letter(i, 0.0, false).offset;
+            assert!(x.abs() <= 640.0 && y.abs() <= 480.0);
+            assert!(x.abs() == 640.0 || y.abs() == 480.0, "a canvas away");
+        }
+        assert_ne!(f.letter(0, 0.0, false), f.letter(1, 0.0, false));
     }
 
     #[test]

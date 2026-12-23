@@ -10,6 +10,7 @@ use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
 
 use super::frame::{HudCmd, HudFrame, HudImage};
+use super::textfx::LetterState;
 
 /// One glyph: its rectangle in the atlas and how it is placed (`ss2_format_fnt::Glyph`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +101,24 @@ impl BitmapFont {
         align: HAlign,
         tint: Color,
     ) {
+        self.draw_letters(out, text, at, px_per_texel, align, tint, |_| {
+            LetterState::PLAIN
+        });
+    }
+
+    /// [`draw_line`](Self::draw_line) with each character changed by what `letter` says of its place in `text`: its
+    /// size about its own centre, and its offset in window pixels. The pen is not changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_letters(
+        &self,
+        out: &mut HudFrame,
+        text: &str,
+        at: Vec2,
+        px_per_texel: f32,
+        align: HAlign,
+        tint: Color,
+        letter: impl Fn(usize) -> LetterState,
+    ) {
         let width = self.width(text) as f32 * px_per_texel;
         let left = match align {
             HAlign::Left => at.x,
@@ -107,20 +126,25 @@ impl BitmapFont {
             HAlign::Right => at.x - width,
         };
         let mut pen = 0i32;
-        for ch in text.chars() {
+        for (i, ch) in text.chars().enumerate() {
             if ch == '\n' || ch == '\r' {
                 continue;
             }
             let g = self.glyph(ch);
             if g.w > 0 && g.h > 0 {
+                let l = letter(i);
+                let (w, h) = (g.w as f32 * px_per_texel, g.h as f32 * px_per_texel);
                 let (aw, ah) = (self.atlas.0 as f32, self.atlas.1 as f32);
                 out.cmds.push(HudCmd::Image {
                     image: self.image,
                     rect: Rect {
-                        x: left + (pen + g.x_offset) as f32 * px_per_texel,
-                        y: at.y,
-                        w: g.w as f32 * px_per_texel,
-                        h: g.h as f32 * px_per_texel,
+                        x: left
+                            + (pen + g.x_offset) as f32 * px_per_texel
+                            + w * (1.0 - l.scale[0]) / 2.0
+                            + l.offset[0],
+                        y: at.y + h * (1.0 - l.scale[1]) / 2.0 + l.offset[1],
+                        w: w * l.scale[0],
+                        h: h * l.scale[1],
                     },
                     uv: [
                         g.x as f32 / aw,

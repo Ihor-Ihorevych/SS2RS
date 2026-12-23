@@ -1413,6 +1413,7 @@ fn fade_out_effect() -> TextFx {
         color: [1.0; 4],
         shadow: [0.0, 0.0, 0.0, 1.0],
         background: [0.0; 4],
+        letters: Vec::new(),
         parts: vec![Part {
             kind: PartKind::Blend {
                 from: [1.0, 1.0, 1.0, 0.0],
@@ -1543,6 +1544,7 @@ fn the_extra_life_message_is_drawn_by_its_own_effect_until_it_ends() {
             shadow: [0.0, 0.0, 0.0, 1.0],
             background: [0.0; 4],
             parts: Vec::new(),
+            letters: Vec::new(),
         }),
         ..Default::default()
     });

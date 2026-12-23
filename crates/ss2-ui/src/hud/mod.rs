@@ -38,6 +38,7 @@ pub use scope::ScopeShown;
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
 };
+use textfx::LetterState;
 pub use textfx::{FxState, TextEffects, TextFx};
 pub use weapons::{ListedWeapon, VERTICAL_ROWS, WEAPON_COLUMNS, WeaponListShown};
 
@@ -1036,6 +1037,7 @@ impl Hud {
                 color: [1.0, 1.0, 1.0, 1.0],
                 shadow: Color([0.0, 0.0, 0.0, 1.0]),
                 background: None,
+                letters: None,
             },
         );
     }
@@ -1045,7 +1047,9 @@ impl Hud {
             return;
         };
         let look = match &self.effects.extra_life {
-            Some(fx) => fx.at(*age, false).map(|s| Look::of(fx, s, res)),
+            Some(fx) => fx
+                .at(*age, false)
+                .map(|s| Look::of(fx, s, *age, false, res)),
             None => Some(Look {
                 font: res.messages,
                 center: PICKUP_CENTER,
@@ -1054,6 +1058,7 @@ impl Hud {
                 color: [1.0, 1.0, 1.0, messages::fade(*age, messages::PICKUP_STAY)],
                 shadow: Color([0.0, 0.0, 0.0, 1.0]),
                 background: None,
+                letters: None,
             }),
         };
         if let Some(look) = look {
@@ -1072,7 +1077,9 @@ impl Hud {
             // A conversation line stays for the seconds its script gave (the file's own time is only a repeat of
             // its held state).
             let look = match fx {
-                Some(fx) => fx.at(shown.age, true).map(|s| Look::of(fx, s, res)),
+                Some(fx) => fx
+                    .at(shown.age, true)
+                    .map(|s| Look::of(fx, s, shown.age, true, res)),
                 None => Some(Look {
                     font: res.messages,
                     center: MESSAGE_CENTER,
@@ -1081,6 +1088,7 @@ impl Hud {
                     color: [1.0, 1.0, 1.0, shown.opacity()],
                     shadow,
                     background: None,
+                    letters: None,
                 }),
             };
             if let Some(look) = look {
@@ -1092,7 +1100,7 @@ impl Hud {
     fn pickup_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
         if let Some((text, age)) = self.pickup.shown_age() {
             let look = match &self.effects.pickup {
-                Some(fx) => fx.at(age, false).map(|s| Look::of(fx, s, res)),
+                Some(fx) => fx.at(age, false).map(|s| Look::of(fx, s, age, false, res)),
                 None => {
                     let (_, a) = self.pickup.shown().unwrap_or(("", 0.0));
                     Some(Look {
@@ -1103,6 +1111,7 @@ impl Hud {
                         color: [1.0, 1.0, 1.0, a],
                         shadow: Color([0.0, 0.0, 0.0, 1.0]),
                         background: None,
+                        letters: None,
                     })
                 }
             };
@@ -1124,11 +1133,13 @@ struct Look<'a> {
     shadow: Color,
     /// The colour of the box behind the text, if any.
     background: Option<[f32; 4]>,
+    /// A configuration with per-letter effects, the line's age and whether it repeats.
+    letters: Option<(&'a TextFx, f32, bool)>,
 }
 
 impl<'a> Look<'a> {
     /// A configuration's line in the state `s`.
-    fn of(fx: &TextFx, s: FxState, res: &HudResources<'a>) -> Self {
+    fn of(fx: &'a TextFx, s: FxState, age: f32, repeat: bool, res: &HudResources<'a>) -> Self {
         Self {
             font: match fx.font {
                 textfx::FxFont::Numbers => res.numbers,
@@ -1140,6 +1151,7 @@ impl<'a> Look<'a> {
             color: s.color,
             shadow: Color([fx.shadow[0], fx.shadow[1], fx.shadow[2], 1.0]),
             background: (fx.background[3] > 0.0).then_some(fx.background),
+            letters: (!fx.letters.is_empty()).then_some((fx, age, repeat)),
         }
     }
 }
@@ -1327,8 +1339,29 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
             x: mid.x + 1.0,
             y: y + 1.0,
         };
-        font.draw_line(out, line, shadow_at, px, HAlign::Center, shade);
-        font.draw_line(out, line, Vec2 { x: mid.x, y }, px, HAlign::Center, tint);
+        // A letter's place is counted in the whole text, not in the wrapped line, which is a slice of it.
+        let skipped = (line.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+        let first = text.get(..skipped).map_or(0, |s| s.chars().count());
+        let letter = |i: usize| match look.letters {
+            Some((fx, age, repeat)) => {
+                let l = fx.letter(first + i, age, repeat);
+                LetterState {
+                    scale: l.scale,
+                    offset: [m.len(l.offset[0]), m.len(l.offset[1])],
+                }
+            }
+            None => LetterState::PLAIN,
+        };
+        font.draw_letters(out, line, shadow_at, px, HAlign::Center, shade, letter);
+        font.draw_letters(
+            out,
+            line,
+            Vec2 { x: mid.x, y },
+            px,
+            HAlign::Center,
+            tint,
+            letter,
+        );
         y += line_px;
     });
 }
