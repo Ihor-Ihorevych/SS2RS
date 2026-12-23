@@ -313,3 +313,18 @@ fn a_reload_that_cannot_read_a_weapon_keeps_what_it_had() {
     assert_eq!(cache.get(&empty, 1).map(|d| d.ammo_cap), Some(50));
     assert!(!cache.is_loaded(2), "a weapon nobody asked for is not read");
 }
+
+/// Data-gated (T02-011b): a reload reads a cached weapon from the files again.
+#[test]
+fn a_reload_reads_a_cached_weapon_again() {
+    let Some(vfs) = mounted_install() else {
+        return;
+    };
+    let mut cache = WeaponDataCache::new(false);
+    let mut stale = load_weapon(vfs.as_ref(), 1, false).expect("the weapon loads");
+    let cap = stale.ammo_cap;
+    stale.ammo_cap = cap + 12_345;
+    cache.insert(1, stale);
+    cache.reload(vfs.as_ref());
+    assert_eq!(cache.get(vfs.as_ref(), 1).map(|d| d.ammo_cap), Some(cap));
+}

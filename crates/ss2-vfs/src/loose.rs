@@ -95,7 +95,7 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<(String, FileStamp
             continue;
         };
         // Not following links: what `DirectoryVfs` does not serve is not watched.
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+        let Ok(meta) = entry.metadata() else {
             continue;
         };
         let path = format!("{prefix}/{name}");

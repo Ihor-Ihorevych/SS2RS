@@ -26,9 +26,9 @@ A hot reload of the settings file is then: poll the watcher; on a `Changed` for 
 Read again while the game runs:
 
 - **Sounds** the level has already asked for. The sound keeps its id; voices already playing finish with the old one; a file that does not decode leaves the old sound.
-- **Weapon numbers** (a changed `.ep` or `.mdl` reads every weapon used so far again), not in a co-op game.
+- **Weapon timings**: a changed `.ep`, `.mdl` or `.ans` reads every weapon used so far again (recoil, reload, charge and spin times, animation lengths, the beam gun's periods). Damage and ammunition are not: the weapon code does not take them from these files. Not in a co-op game.
 
-Not read again: textures, models, levels and enemy numbers (loading the level again reads them from the loose files), music and other streamed sounds, a sound served through a mod's `ReplaceHistory.txt` redirect (the sound bank knows the old path, the watcher the new one), and a `.mod` choice. Without the flag, loose files of `Content/` are not read at all, as before.
+Not read again: textures, models as drawn, levels, weapon damage and ammunition, enemy numbers (loading the level again reads them from the loose files), music and other streamed sounds, a sound served through a mod's `ReplaceHistory.txt` redirect (the sound bank knows the old path, the watcher the new one), and a `.mod` choice. Without the flag the layer is not mounted: only the few loose files the mod start already reads (`CurrentMod.txt`, `ReplaceHistory.txt`) are read, as before. With it, loose files of mods that are not switched on are served too.
 
 ## How it was tested
 

@@ -169,14 +169,14 @@ fn trace(world: &QueryWorld, start: Vec3, frames: &[Frame]) -> Vec<State> {
         .collect()
 }
 
-/// Why the body at `p` is not in the room, if it is not.
-fn outside(p: Vec3) -> Option<&'static str> {
+/// Why the body at `p`, `height` tall, is not in the room, if it is not.
+fn outside(p: Vec3, height: f32) -> Option<&'static str> {
     let wall = HALF - CFG.radius + SLACK;
     if p.x.abs() > wall || p.z.abs() > wall {
         Some("in or past a wall")
     } else if p.y < -SLACK {
         Some("under the floor")
-    } else if p.y + CFG.crouch_height > ROOF + SLACK {
+    } else if p.y + height > ROOF + SLACK {
         Some("in or past the ceiling")
     } else {
         None
@@ -217,7 +217,12 @@ proptest! {
         let mut walker = Walker::new(Vec3::new(x, 0.01, z));
         for (i, f) in frames.iter().enumerate() {
             play(&world, &mut walker, f);
-            let why = outside(walker.position);
+            let height = if walker.crouched() {
+                CFG.crouch_height
+            } else {
+                CFG.height
+            };
+            let why = outside(walker.position, height);
             prop_assert!(why.is_none(), "frame {i}: {why:?} at {}", walker.position);
         }
     }
@@ -279,11 +284,16 @@ fn a_launch_at_a_wall_would_tunnel_without_the_sweeps() {
     let world = world(&room());
     let start = Vec3::new(0.0, 2.0, 0.0);
     let velocity = Vec3::new(LAUNCH, 0.0, 0.0);
-    assert!(outside(start + velocity * MAX_FRAME).is_some());
+    assert!(outside(start + velocity * MAX_FRAME, CFG.height).is_some());
     let mut walker = Walker::new(start);
     walker.launch(velocity, PAD);
     for _ in 0..20 {
         walker.step(&world, &CFG, GRAVITY, &WalkInput::default(), MAX_FRAME);
-        assert_eq!(outside(walker.position), None, "{}", walker.position);
+        assert_eq!(
+            outside(walker.position, CFG.height),
+            None,
+            "{}",
+            walker.position
+        );
     }
 }

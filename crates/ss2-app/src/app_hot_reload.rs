@@ -1,8 +1,9 @@
 //! T02-011b: the developer mode (`--hot-reload`, off by default) in which loose files of the install's `Content`
 //! folder, a mod's included, are served over the archives and read again when they change.
 //!
-//! Read again while the game runs: sounds the level has asked for, and the numbers of the weapons already used
-//! (`.ep`, `.mdl`; not in a co-op game, where each side would get its own). Anything else (textures, models,
+//! Read again while the game runs: sounds the level has asked for, and the timings of the weapons already used
+//! (from their `.ep`, `.mdl` and `.ans` files: recoil, reload, charge, spin and animation lengths; not damage or
+//! ammunition, which are not read from the files; not in a co-op game). Anything else (textures, models as drawn,
 //! levels, enemies) is as it was loaded; loading a level again reads it from the loose files.
 
 use std::path::Path;
@@ -60,9 +61,11 @@ pub(crate) fn mount(dir: &Path, vfs: &mut LayeredVfs, on: bool) -> Option<LooseC
     }
 }
 
-/// Whether a changed file is one the weapons' numbers are read from.
+/// Whether a changed file is one the weapons' timings are read from.
 fn is_weapon_data(path: &VfsPath) -> bool {
-    [".ep", ".mdl"].iter().any(|e| path.as_str().ends_with(e))
+    [".ep", ".mdl", ".ans"]
+        .iter()
+        .any(|e| path.as_str().ends_with(e))
 }
 
 /// The developer mode's clock: looks at the files once a second.
