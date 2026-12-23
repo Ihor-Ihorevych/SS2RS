@@ -11,6 +11,7 @@ pub(crate) fn retail() -> HandGrenade {
     };
     HandGrenade {
         class: ProjectileClass {
+            push: None,
             shot_down: Default::default(),
             piercing: Default::default(),
             source: ProjectileSource::NONE,

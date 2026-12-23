@@ -86,6 +86,7 @@ fn the_big_spider_that_loses_health_brings_the_small_ones() {
             if target.target_id() == id {
                 let point = target.position();
                 target.receive_damage(DamageHit {
+                    impulse: None,
                     amount,
                     damage_type: DamageType::Piercing,
                     dealer: TargetId(0),

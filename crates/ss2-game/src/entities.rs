@@ -1056,24 +1056,26 @@ impl PuppetRuntime {
     }
 
     /// `CheckImpulseForKnockOut`/`StartKO` (`docs/re/puppet-legged-sequences.md` section 1): a
-    /// knock-out starts when `impulse` (`crate::damage::knockback_impulse_magnitude`'s own units)
-    /// is strictly greater than this puppet's own `kop_fKOKickImpulse`, the puppet is not already
+    /// knock-out starts (and `true` is returned) when `impulse`, the length of the added-up impulses of
+    /// the burst of hits, is strictly greater than this puppet's own `kop_fKOKickImpulse`, the puppet is not already
     /// down, and the 0.25 s restart gate has elapsed. A no-op for a puppet with no resolved
     /// [`EnemyAttackProfile::knockout`] (never attempted `resolve_enemy_attacks`, or its own file
     /// has `kop_bCanBeInKO` unset — 72 of 82 legged files, module docs).
-    fn try_start_knock_out(&mut self, impulse: f32) {
+    fn try_start_knock_out(&mut self, impulse: f32) -> bool {
         if matches!(self.ko, KnockOutState::Down { .. }) || self.ko_restart_gate > 0.0 {
-            return;
+            return false;
         }
         let Some(ko) = self.attack.as_ref().and_then(|a| a.knockout) else {
-            return;
+            return false;
         };
-        if impulse > ko.kick_impulse {
+        let starts = impulse > ko.kick_impulse;
+        if starts {
             self.ko = KnockOutState::Down {
                 remaining: ko.sleep + KNOCK_OUT_GET_UP_SECONDS,
             };
             self.ko_restart_gate = KO_RESTART_GATE_SECONDS;
         }
+        starts
     }
 }
 
@@ -1592,6 +1594,7 @@ impl PuppetRuntime {
     #[must_use]
     pub fn takes_damage_from(&self, dealer: TargetId) -> bool {
         self.receives_damage_from(&DamageHit {
+            impulse: None,
             amount: 1.0,
             damage_type: crate::projectile::DamageType::Heat,
             dealer,
@@ -1672,8 +1675,10 @@ impl DamageTarget for PuppetRuntime {
     /// exists.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if !self.alive {
-            // T09-586: the rest of the volley that killed it still pushes its body.
+            // T09-586: the rest of the volley that killed it still pushes its body, and counts
+            // towards tearing it apart: a shotgun's pellets are one shot.
             self.death_motion.hit(&hit);
+            self.note_damage(hit.amount, hit.damage_type);
             return false;
         }
         // T09-076: `BeInvulnerable` ignores everything but an instant kill.
@@ -1769,17 +1774,13 @@ impl DamageTarget for PuppetRuntime {
             let impulse = knockback / damage::KNOCKBACK_METRES_PER_IMPULSE;
             let mass = self.mass.unwrap_or(crate::solid_bodies::PLAYER_MASS);
             self.vigour.push(impulse, self.accumulated_damage, mass);
-        } else if let Some(knockback) = outcome.knockback
-            && !self.script.boss
-        {
-            // A short push of speed (impulse over mass) that fades, not a jump of place.
-            self.death_motion
-                .push(knockback / damage::KNOCKBACK_METRES_PER_IMPULSE, self.mass);
-            // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
-            // ever hands back a knockback vector for a hit that just landed on a still-alive
-            // puppet (`crate::damage` module docs' own step ordering), so `outcome.died` need not
-            // be checked again here.
-            self.try_start_knock_out(damage::knockback_impulse_magnitude(knockback));
+        } else if !outcome.died && !self.script.boss {
+            // A shot does not move a living puppet (the knock-back by damage is deathmatch's); the
+            // impulses of the burst, added up, may knock it out, and then push it.
+            let impulse = self.death_motion.burst();
+            if self.try_start_knock_out(impulse.length()) {
+                self.death_motion.push(impulse, self.mass);
+            }
         }
         outcome.died
     }

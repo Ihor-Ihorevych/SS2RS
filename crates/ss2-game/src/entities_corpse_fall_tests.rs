@@ -44,6 +44,7 @@ fn run(fall: &mut CorpseFall, mut at: Vec3, seconds: f32) -> (Vec3, bool) {
 
 fn hit(amount: f32, damage_type: DamageType, direction: Vec3) -> DamageHit {
     DamageHit {
+        impulse: None,
         amount,
         damage_type,
         dealer: PLAYER_TARGET,
@@ -85,28 +86,42 @@ fn a_body_with_no_speed_stays_where_it_died() {
 }
 
 #[test]
-fn the_volley_that_kills_pushes_by_the_square_root_of_its_damage() {
+fn every_pellet_of_the_volley_that_kills_pushes_the_body() {
     let mut motion = DeathMotion::default();
     for _ in 0..4 {
-        motion.hit(&hit(25.0, DamageType::Bullet, Vec3::X));
+        motion.hit(&hit(12.0, DamageType::Slug, Vec3::X));
     }
+    // 4 x 250 over 100 kg, tilted up by half.
     let speed = motion.launch(Some(100.0));
-    assert!((speed - Vec3::X * 20.0).length() < 0.01, "{speed}");
-    let heavy = motion.launch(Some(850.0));
-    assert!(heavy.x > 2.0 && heavy.x < 2.5, "{heavy}");
+    assert!((speed.length() - 10.0).abs() < 0.01, "{speed}");
+    assert!((speed.y / speed.x - 0.5).abs() < 0.01, "{speed}");
+    let heavy = motion.launch(Some(1000.0));
+    assert!((heavy.length() - 1.0).abs() < 0.01, "{heavy}");
 }
 
 #[test]
-fn an_explosion_pushes_harder_and_a_fall_not_at_all() {
-    let speed_of = |kind| {
+fn a_fall_and_a_flame_do_not_push() {
+    for kind in [DamageType::Falling, DamageType::Heat, DamageType::Cutting] {
         let mut motion = DeathMotion::default();
         motion.hit(&hit(24.0, kind, Vec3::X));
-        motion.launch(Some(400.0)).x
-    };
-    assert!((speed_of(DamageType::Explosion) - 3.0).abs() < 0.01);
-    assert!(speed_of(DamageType::Bullet) < 2.5);
-    assert!(speed_of(DamageType::Cutting) < 1.0);
-    assert_eq!(speed_of(DamageType::Falling), 0.0);
+        assert_eq!(motion.launch(Some(100.0)), Vec3::ZERO, "{kind:?}");
+    }
+    let mut motion = DeathMotion::default();
+    motion.hit(&hit(24.0, DamageType::Kicking, Vec3::X));
+    assert!(motion.launch(Some(100.0)).x > 1.0);
+}
+
+/// Eight pellets into a man of 100 kg: off his feet and a good way back.
+#[test]
+fn a_shotgun_throws_a_body_far() {
+    let mut motion = DeathMotion::default();
+    for _ in 0..8 {
+        motion.hit(&hit(12.0, DamageType::Slug, Vec3::X));
+    }
+    let mut fall = CorpseFall::new(motion.launch(Some(100.0)), Hull::STAND_IN);
+    let (at, rests) = run(&mut fall, Vec3::ZERO, 5.0);
+    assert!(rests);
+    assert!(at.x > 9.0 && at.x < 18.0, "thrown to {at}");
 }
 
 #[test]
@@ -117,7 +132,7 @@ fn an_old_burst_is_forgotten() {
     motion.hit(&hit(1.0, DamageType::Bullet, Vec3::Z));
     let speed = motion.launch(Some(100.0));
     assert!(
-        speed.x.abs() < 0.01 && (speed.z - 2.0).abs() < 0.01,
+        speed.x.abs() < 0.01 && (speed.length() - 2.5).abs() < 0.01,
         "{speed}"
     );
 }

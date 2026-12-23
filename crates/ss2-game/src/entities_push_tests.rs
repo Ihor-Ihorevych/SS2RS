@@ -84,6 +84,7 @@ fn at(world: &GameplayWorld, id: EntityId) -> Vec3 {
 
 fn shot(direction: Vec3) -> DamageHit {
     DamageHit {
+        impulse: None,
         amount: 10.0,
         damage_type: DamageType::Bullet,
         dealer: TargetId(1),

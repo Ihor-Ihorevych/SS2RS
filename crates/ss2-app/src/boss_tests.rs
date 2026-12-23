@@ -738,6 +738,7 @@ fn open_hand(d: &mut Driver, hand: EntityId) {
         .find(|t| t.target_id() == wanted)
         .expect("the hand is a damage target");
     target.receive_damage(DamageHit {
+        impulse: None,
         amount: 500.0,
         damage_type: DamageType::Piercing,
         dealer: ss2_game::play::PLAYER_TARGET,

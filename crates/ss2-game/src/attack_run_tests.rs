@@ -14,6 +14,7 @@ const DT: f32 = 1.0 / 60.0;
 
 fn projectile(speed: f32) -> ProjectileClass {
     ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,

@@ -43,6 +43,7 @@ fn hit(d: &mut Driver, id: EntityId, point: Vec3, amount: f32) -> f32 {
         .find(|t| t.target_id() == wanted)
         .expect("the Pyramid is a damage target");
     target.receive_damage(DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::Piercing,
         dealer: ss2_game::play::PLAYER_TARGET,

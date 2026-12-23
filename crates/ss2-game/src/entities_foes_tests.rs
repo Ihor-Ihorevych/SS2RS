@@ -141,6 +141,7 @@ fn damage_turns_a_puppet_on_whoever_did_it() {
     let hit_by = |world: &mut GameplayWorld, dealer| {
         let victim = world.puppet_mut(evil).unwrap();
         victim.receive_damage(DamageHit {
+            impulse: None,
             amount: 5.0,
             damage_type: DamageType::Unset,
             dealer,

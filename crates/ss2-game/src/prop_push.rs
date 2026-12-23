@@ -18,10 +18,9 @@
 //! [`push_kick`]; [`limit`] keeps the walker from walking into the side of a prop he pushes (so he
 //! does not climb it: he pushes it, or jumps onto it).
 //!
-//! **Stand-ins, labelled.** The impulse acts at the centre (no turning); an explosion's impulse is
-//! [`BLAST_IMPULSE_PER_DAMAGE`] times the damage it does to the prop (the projectile's own range
-//! impulse is not read; the damage already falls off with the distance the way the original's
-//! range damage does); melee blows, the saw (whose impulse is 1), flames, cold and the beam do not
+//! **Stand-ins, labelled.** The impulse acts at the centre (no turning); the blast of a
+//! projectile whose file is not known any more (one that was in the air when the game was saved) pushes
+//! with [`BLAST_IMPULSE_PER_DAMAGE`] times the damage it does; melee blows, the saw (whose impulse is 1), flames, cold and the beam do not
 //! push; the player's push acts on the box round the prop's hulls, from the side only, and only on
 //! props taller than [`PUSH_OVER`] over his feet (lower ones he steps onto, as before).
 //!
@@ -60,6 +59,9 @@ pub const NEAR: f32 = 6.0;
 pub fn hit_impulse(hit: &DamageHit) -> Vec3 {
     if hit.amount.is_nan() || hit.amount <= 0.0 {
         return Vec3::ZERO;
+    }
+    if let Some(impulse) = hit.impulse {
+        return impulse;
     }
     let (magnitude, up) = match hit.damage_type {
         DamageType::Bullet | DamageType::SniperBullet | DamageType::Slug | DamageType::Piercing => {

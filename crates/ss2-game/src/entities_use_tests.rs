@@ -61,6 +61,7 @@ fn a_killed_puppet_says_it_died_once() {
     let (mut world, ids) = world(&[puppet(1)]);
     for target in world.damage_targets_mut() {
         target.receive_damage(DamageHit {
+            impulse: None,
             amount: 1.0e6,
             damage_type: DamageType::Piercing,
             dealer: TargetId(0),

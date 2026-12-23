@@ -1074,6 +1074,7 @@ impl GameplayWorld {
                         args.first().and_then(MacroValue::number).unwrap_or(0.0) as f32
                     };
                     let hit = DamageHit {
+                        impulse: None,
                         amount,
                         damage_type: DamageType::Unset,
                         dealer: crate::projectile::NO_DEALER,

@@ -358,6 +358,30 @@ pub struct ProjectileClass {
     /// on ([`Self::piercing_power`]). Neither saved nor sent, like [`Self::shot_down`].
     #[serde(skip)]
     pub piercing: Pair,
+    /// How it pushes what it hits. Neither saved nor sent, like [`Self::shot_down`]: without it
+    /// a blast pushes by its damage ([`crate::prop_push::hit_impulse`]).
+    #[serde(skip)]
+    pub push: Option<Push>,
+}
+
+/// How a projectile pushes, kilogram metres per second (0 or less: not at all), and the share of
+/// up added to the way of each push before its length is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Push {
+    /// `bp_fImpactForceImpulse`: what it touches.
+    pub impact: f32,
+    /// `bp_fImpactForceImpulseUpRatio`.
+    pub impact_up: f32,
+    /// `bp_fRangeForceImpulse`: what its blast reaches, falling off as the damage does.
+    pub range: f32,
+    /// `bp_fRangeForceImpulseUpRatio`.
+    pub range_up: f32,
+}
+
+/// The impulse of `size` along `way` (a unit vector), tilted up by the share `up`.
+#[must_use]
+pub fn tilted_impulse(way: Vec3, up: f32, size: f32) -> Vec3 {
+    (way + Vec3::Y * up).normalize_or_zero() * size.max(0.0)
 }
 
 /// The members of a homing projectile's file that choose a target (`docs/re/projectile-classes.md`
@@ -451,6 +475,8 @@ pub struct Explosion {
     pub damage_hotspot: f32,
     /// The resolved fall-off distance.
     pub damage_falloff: f32,
+    /// [`ProjectileClass::push`].
+    pub push: Option<Push>,
     /// Shared by the direct hit and the area damage (`docs/re/weapon-runtime-behaviour.md` section
     /// 3).
     pub damage_type: DamageType,
@@ -479,8 +505,11 @@ pub struct DamageHit {
     pub damage_type: DamageType,
     /// Who dealt it (the shooter's own [`TargetId`]; for kill credit).
     pub dealer: TargetId,
-    /// The force direction for the knockback impulse.
+    /// The way it came.
     pub direction: Vec3,
+    /// The impulse it gives the body it hits, kilogram metres per second; `None` leaves it to the
+    /// kind of damage ([`crate::prop_push::hit_impulse`]).
+    pub impulse: Option<Vec3>,
     /// Where the hit happened.
     pub point: Vec3,
 }
@@ -651,6 +680,7 @@ pub fn apply_explosion(
         // What the projectile touched takes two hits (the original's `OnExplode`): its direct
         // damage, and the **whole** range damage with no fall-off or ray, each with its own
         // owner multiplier. It is then left out of the area damage everyone else gets.
+        let mut share = 1.0;
         let amount = if touched {
             let own = |multiplier: f32| if is_owner { multiplier } else { 1.0 };
             explosion.direct_damage * own(explosion.direct_damage_owner_multiplier)
@@ -676,6 +706,7 @@ pub fn apply_explosion(
                     explosion.area_damage,
                 )
             });
+            share = area / explosion.area_damage.max(f32::MIN_POSITIVE);
             area * if is_owner {
                 explosion.range_damage_owner_multiplier
             } else {
@@ -691,6 +722,14 @@ pub fn apply_explosion(
                 damage_type: explosion.damage_type,
                 dealer: explosion.owner,
                 direction,
+                impulse: explosion.push.map(|push| {
+                    let range = tilted_impulse(direction, push.range_up, push.range);
+                    if touched {
+                        range + tilted_impulse(direction, push.impact_up, push.impact)
+                    } else {
+                        range * share
+                    }
+                }),
                 point: explosion.position,
             };
             let target_id = t.target_id();
@@ -1810,6 +1849,7 @@ impl ProjectileWorld {
                     let p = &self.live[i];
                     // The direct damage alone: it goes on, and bursts only at its end.
                     self.touches.push(Explosion {
+                        push: p.class.push.map(|push| Push { range: 0.0, ..push }),
                         position: at,
                         owner: p.owner,
                         direct_hit: Some(DirectHit { target }),
@@ -1830,6 +1870,7 @@ impl ProjectileWorld {
                     let p = self.live.swap_remove(i);
                     self.note_burst(&p, p.position, contact);
                     explosions.push(Explosion {
+                        push: p.class.push,
                         position: p.position,
                         owner: p.owner,
                         direct_hit: direct_hit.map(|target| DirectHit { target }),
@@ -1906,6 +1947,7 @@ impl ProjectileWorld {
         let p = self.live.swap_remove(index);
         self.note_burst(&p, at, None);
         Some(Explosion {
+            push: p.class.push,
             position: at,
             owner: p.owner,
             direct_hit: None,
@@ -1937,6 +1979,7 @@ impl ProjectileWorld {
         let p = self.live.swap_remove(index);
         self.note_burst(&p, at, None);
         Some(Explosion {
+            push: p.class.push,
             position: at,
             owner: p.owner,
             direct_hit: None,

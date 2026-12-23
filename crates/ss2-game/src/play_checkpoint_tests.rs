@@ -85,6 +85,7 @@ fn kill(s: &mut PlaySession, enemy: EntityId) {
         .puppet_mut(enemy)
         .expect("alive")
         .receive_damage(DamageHit {
+            impulse: None,
             amount: 1.0e9,
             damage_type: DamageType::Piercing,
             dealer: PLAYER_TARGET,
