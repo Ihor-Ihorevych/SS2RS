@@ -238,7 +238,36 @@ fn background(out: &mut HudFrame, area: Rect, tint: Color) {
     image(out, MenuImage::UpperBar, upper, WHITE);
     let lower = across(stretched(0.0, 352.0, 640.0, 128.0), area);
     image(out, MenuImage::LowerBar, lower, WHITE);
+    // Above and below the reference area (a 4:3 window, a smaller menu size: T10-057) the bars go on with their outermost line.
+    let strip = |y: f32, h: f32| Rect {
+        x: area.x,
+        y,
+        w: area.w,
+        h,
+    };
+    if area.y < 0.0 {
+        let edge = [0.0, EDGE_V, 1.0, EDGE_V];
+        out.image_uv(
+            HudImage::Menu(MenuImage::UpperBar),
+            strip(area.y, -area.y),
+            edge,
+            WHITE,
+        );
+    }
+    let below = area.y + area.h - CANVAS_H;
+    if below > 0.0 {
+        let edge = [0.0, 1.0 - EDGE_V, 1.0, 1.0 - EDGE_V];
+        out.image_uv(
+            HudImage::Menu(MenuImage::LowerBar),
+            strip(CANVAS_H, below),
+            edge,
+            WHITE,
+        );
+    }
 }
+
+/// How far into a bar's picture its outermost line is read, as a share of its height.
+const EDGE_V: f32 = 0.01;
 
 /// The box of the in-game menu and of the popups (`CMGInGameMenuBackground`): `width` by 256 units around the middle of the screen, two rounded sides (a
 /// quarter as wide as high) and the tile between.
@@ -359,10 +388,12 @@ impl MenuSkin {
     /// Tell the skin what the window shows (`ScreenMetrics::visible_area`), so the backgrounds fill it. A window
     /// that shows less than the reference area is read as showing the reference area.
     pub fn set_visible_area(&self, area: Rect) {
-        let ok = area.x <= 0.0
-            && area.y <= 0.0
-            && area.x + area.w >= CANVAS_W
-            && area.y + area.h >= CANVAS_H;
+        // A hair short is rounding (1024x768 comes out a fraction under 1920 wide), not a smaller window.
+        const SLACK: f32 = 0.5;
+        let ok = area.x <= SLACK
+            && area.y <= SLACK
+            && area.x + area.w >= CANVAS_W - SLACK
+            && area.y + area.h >= CANVAS_H - SLACK;
         self.area.set(if ok {
             area
         } else {

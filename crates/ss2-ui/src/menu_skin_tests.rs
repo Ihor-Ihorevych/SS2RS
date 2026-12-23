@@ -438,6 +438,25 @@ fn on_a_wide_window_the_backgrounds_run_out_to_its_edges_and_the_logo_keeps_its_
 }
 
 #[test]
+fn a_4_3_window_is_covered_to_its_top_and_bottom_though_its_width_rounds_a_hair_short() {
+    let skin = skin();
+    let area = Rect {
+        x: 0.0,
+        y: -180.0,
+        w: CANVAS_W - 0.001,
+        h: 1440.0,
+    };
+    skin.set_visible_area(area);
+    let mut out = HudFrame::default();
+    skin.draw(&original(), 0.0, &mut out);
+    let black = out.cmds.iter().find_map(|c| match c {
+        HudCmd::Quad { rect, .. } => Some(*rect),
+        _ => None,
+    });
+    assert_eq!(black, Some(area));
+}
+
+#[test]
 fn the_statistics_have_their_logo_medal_and_button_bar() {
     use crate::statistics_screen::{Medal, Statistics, StatisticsScreen};
     let stats = |medal| Statistics {

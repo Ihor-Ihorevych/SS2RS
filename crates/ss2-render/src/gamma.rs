@@ -109,6 +109,9 @@ impl GammaRamp {
     }
 }
 
+/// The pass's uniform: the ramp's eight numbers and the three rows of the colour correction.
+const UNIFORM_FLOATS: usize = 20;
+
 struct Scene {
     framed: wgpu::TextureView,
     stored: wgpu::TextureView,
@@ -187,7 +190,7 @@ impl GammaGpu {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gamma ramp params"),
-            size: 32,
+            size: 4 * UNIFORM_FLOATS as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -246,15 +249,20 @@ impl GammaGpu {
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::TextureView,
         ramp: &GammaRamp,
+        correction: Option<&[[f32; 3]; 3]>,
     ) {
         let Some(scene) = &self.scene else {
             return;
         };
-        queue.write_buffer(
-            &self.uniform,
-            0,
-            bytemuck::cast_slice(&ramp.floats(self.format.is_srgb())),
-        );
+        let mut floats = [0.0; UNIFORM_FLOATS];
+        floats[..8].copy_from_slice(&ramp.floats(self.format.is_srgb()));
+        if let Some(rows) = correction {
+            for (to, row) in floats[8..].as_chunks_mut::<4>().0.iter_mut().zip(rows) {
+                to[..3].copy_from_slice(row);
+            }
+            floats[11] = 1.0;
+        }
+        queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&floats));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gamma ramp pass"),
             layout: &self.layout,

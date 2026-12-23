@@ -150,10 +150,20 @@ impl ScreenMetrics {
     }
 
     /// The metrics of a window with the default settings ([`AspectMode::Expand`], the UI at its design size)
-    /// and an operating-system scale of 100 %: what the app uses until the settings screen (T10-012b) offers the
-    /// choices.
+    /// and an operating-system scale of 100 %.
     pub fn for_window(width_px: u32, height_px: u32) -> Option<Self> {
-        Self::new(width_px, height_px, 1.0, &ScaleSettings::default())
+        Self::scaled(width_px, height_px, 1.0)
+    }
+
+    /// The metrics of a window with the player's UI size `user_scale` (0.5 to 1.0) and the whole window as the
+    /// canvas. The app lays its screens out with these and the renderer draws with the same (T10-057), so what is
+    /// drawn is where the pointer finds it.
+    pub fn scaled(width_px: u32, height_px: u32, user_scale: f32) -> Option<Self> {
+        let settings = ScaleSettings {
+            aspect: AspectMode::Expand,
+            user_scale,
+        };
+        Self::new(width_px, height_px, 1.0, &settings)
     }
 
     /// The 1920 by 1080 area that is always fully visible, centred in the canvas.
@@ -171,12 +181,14 @@ impl ScreenMetrics {
     /// centred whatever the window's shape. In [`AspectMode::Letterbox`] this is exactly [`Canvas::fit`].
     /// The part of the window beyond the reference area is [`ScreenMetrics::visible_area`].
     pub fn screen_canvas(&self) -> Canvas {
-        let r = self.reference_area();
+        // Straight from the window's size, as `Canvas::fit` does: by way of the canvas units a 4:3 window's offset came out
+        // a hair under a whole pixel, and every edge on it moved.
+        let scale = self.canvas.scale;
         Canvas {
-            scale: self.canvas.scale,
+            scale,
             offset: Vec2 {
-                x: self.canvas.offset.x + r.x * self.canvas.scale,
-                y: self.canvas.offset.y + r.y * self.canvas.scale,
+                x: (self.window_px.0 as f32 - CANVAS_W * scale) / 2.0,
+                y: (self.window_px.1 as f32 - CANVAS_H * scale) / 2.0,
             },
         }
     }
@@ -707,6 +719,10 @@ mod tests {
             ] {
                 let c = metrics(w, h, mode).screen_canvas();
                 let fit = Canvas::fit(w, h).unwrap();
+                assert_eq!(
+                    c, fit,
+                    "{mode:?} {w}x{h}: to the last bit, or edges move a pixel"
+                );
                 assert!(approx(c.scale, fit.scale), "{mode:?} {w}x{h} scale");
                 assert!(approx(c.offset.x, fit.offset.x), "{mode:?} {w}x{h} x");
                 assert!(approx(c.offset.y, fit.offset.y), "{mode:?} {w}x{h} y");

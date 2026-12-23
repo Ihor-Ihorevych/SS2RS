@@ -12,7 +12,6 @@ use ss2_ui::hud::{HAlign, HudFrame, HudImage};
 use ss2_ui::l10n::StringTable;
 use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
 use ss2_ui::profile_screen::ProfileView;
-use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::SlotView;
 use ss2_ui::statistics_screen::{Medal, StatisticsScreen};
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
@@ -139,7 +138,7 @@ impl MenuView {
 
     /// Tell the menus how big the window is: their backgrounds fill what it shows (T10-017b).
     pub(crate) fn set_window(&self, window: (u32, u32)) {
-        let (Some(assets), Some(m)) = (&self.assets, ScreenMetrics::for_window(window.0, window.1))
+        let (Some(assets), Some(m)) = (&self.assets, crate::window_metrics(window.0, window.1))
         else {
             return;
         };

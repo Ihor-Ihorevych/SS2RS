@@ -52,12 +52,12 @@ three of my mutation scripts matched nothing the first time because rustfmt had 
 - The menu screens (`MenuSkin`, told by `set_visible_area`) and the loading screen draw their black, picture and bands out to the window's edges, so a 21:9 or 4:3 window shows no bars;
   what is placed on the screen (logo, items, text) keeps its place in the reference area. The screens' pictures are stretched, as on the original's 4:3 screen.
 - The HUD already laid itself out in window pixels over the 21:9-capped, centred region (`HudMetrics`), the same region as `safe_area`, so it needed no change.
-- The renderer still builds its canvas with `Canvas::fit`, which is the same map (a test pins `screen_canvas` to it for five window shapes in both modes).
+- The renderer builds its canvas from `ScreenMetrics::scaled` with the player's menu size (`Renderer::set_ui_scale`), the app from the same (`window_metrics`; T10-057). The app always uses `Expand`: the settings' `aspect` only says how far the HUD spreads (`HudMetrics::within`).
 
 ## Not covered (follow-up on the roadmap)
 
-- Golden screenshots at 21:9, 4:3 and portrait, and the aspect and UI-scale rows of the settings screen (T10-012b); **the user's UI scale and the operating-system scale factor are not yet passed to the app's metrics.**
-- Elements that draw straight into 0..1920 (the developer console, the co-op overlays, the data wizard) keep their layout in the reference area; the wizard's and the console's backgrounds are not widened.
+- Golden screenshots of a portrait window and of the loading screen, and the operating-system scale factor (T10-057b).
+- Elements that draw straight into 0..1920 (the developer console, the co-op overlays, the data wizard) keep their layout in the reference area; full-screen shades use `geometry::COVER`, the wizard's background is not widened.
 - **Integer scale snapping** for the placeholder skin's pixel-exact art (an open design question for the original-data skin, T10-004), **safe areas for consoles and TVs**, and **a "bigger UI"** (needs reflowing layouts, see above).
 - **Android** insets and notches (Phase 2, T03-021).
 - The text size of accessibility (T10-010).

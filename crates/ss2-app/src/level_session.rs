@@ -2449,6 +2449,12 @@ pub(crate) fn take_level_screenshot(
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
     renderer.set_bloom_bias(bloom_bias(game.vfs()));
     // T04-107: the install's display gamma ramp (`SS2_GAMMA`, `SS2_BRIGHTNESS` and `SS2_CONTRAST` replace one value for a comparison).
+    // A diagnostic: `SS2_SHOT_COLORBLIND=deuteranopia` corrects the picture as the option does (T10-010b).
+    let mut vision = ss2_ui::accessibility::AccessibilitySettings::default();
+    if let Ok(mode) = std::env::var("SS2_SHOT_COLORBLIND") {
+        vision.set("colorblind", &mode).map_err(|e| e.to_string())?;
+    }
+    renderer.set_color_correction(ss2_ui::accessibility::correction(vision.colorblind));
     renderer.set_gamma_ramp(crate::display_ramp::with_env_override(
         crate::display_ramp::from_install(game.vfs()),
     ));

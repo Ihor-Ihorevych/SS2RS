@@ -7,6 +7,8 @@ struct Params {
     // rgb: the colour biases; w: 1 when the frame is written through an sRGB view (the pass then writes the linear
     // value of what it means to store).
     bias: vec4<f32>,
+    // The colour correction of the linear picture, a row each (T10-010b); w of the first: 1 when there is one.
+    correction: array<vec4<f32>, 3>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -24,10 +26,25 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(high, low, c <= vec3<f32>(0.04045));
 }
 
+fn to_stored(c: vec3<f32>) -> vec3<f32> {
+    let low = c * 12.92;
+    let high = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(high, low, c <= vec3<f32>(0.0031308));
+}
+
 @fragment
 fn fs_ramp(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = textureLoad(src, vec2<i32>(at.xy), 0);
     var x = clamp(texel.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (p.correction[0].w > 0.5) {
+        let l = to_linear(x);
+        let moved = vec3<f32>(
+            dot(p.correction[0].rgb, l),
+            dot(p.correction[1].rgb, l),
+            dot(p.correction[2].rgb, l),
+        );
+        x = to_stored(clamp(moved, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
     if (p.ramp.x != 1.0) {
         x = pow(x, vec3<f32>(p.ramp.x));
     }

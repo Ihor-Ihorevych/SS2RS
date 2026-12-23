@@ -710,6 +710,11 @@ impl Menu {
         self.shows_options_panel() && self.options.as_ref().is_some_and(|p| p.editing().is_some())
     }
 
+    /// Whether the player is dragging a slider of the options page.
+    pub fn options_dragging(&self) -> bool {
+        self.shows_options_panel() && self.options.as_ref().is_some_and(|p| p.is_dragging())
+    }
+
     /// Typed text, Backspace, Enter (`keep`) or Esc while [`Menu::options_typing`].
     pub fn options_edit(&mut self, edit: TextEdit<'_>) -> Vec<MenuCommand> {
         let Some(panel) = self.options.as_mut() else {
