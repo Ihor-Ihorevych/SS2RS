@@ -600,20 +600,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             transform: p.transform,
         })
         .collect();
-    let destroyed: Vec<u64> = decoded
-        .world
-        .destroyed
-        .iter()
-        .map(|id| id.to_u64())
-        .collect();
-    session.remote_push(
-        tick,
-        &decoded.players,
-        &puppets,
-        &decoded.world.props,
-        decoded.world.partial,
-        &destroyed,
-    );
+    session.remote_push(tick, &decoded.players, &puppets, &decoded.world);
     for p in &decoded.players {
         // A slot past the seats the game has is a lie (or a newer host): not seated, not touched.
         if p.slot.index() >= crate::coop::MAX_PLAYERS {

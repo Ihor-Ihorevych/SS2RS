@@ -507,6 +507,8 @@ pub(crate) struct PuppetModelCache {
     tools: BTreeMap<String, Option<ToolLook>>,
     /// T09-162: puppets whose model has no animated build (the rolling balls), by `.ep` path.
     statics: BTreeMap<String, Vec<HeldPart>>,
+    /// What the players' bodies are made from (`puppet_player.rs`).
+    players: player::PlayerParts,
 }
 
 impl PuppetModelCache {
@@ -1653,7 +1655,7 @@ mod ghost;
 pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
 #[path = "puppet_player.rs"]
 mod player;
-pub(crate) use player::PlayerBody;
+pub(crate) use player::{PlayerBody, keep_seats, preload_body, preload_held};
 #[path = "puppet_rider.rs"]
 mod rider;
 

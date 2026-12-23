@@ -295,6 +295,21 @@ impl PassesGpu {
         })
     }
 
+    /// Build the pipelines of one more kind of pass before anything shows it; `false` when all are built.
+    pub(crate) fn build_next(&self, device: &wgpu::Device) -> bool {
+        let kinds = [
+            (PassShader::World, &self.world),
+            (PassShader::Program, &self.program),
+        ];
+        for (shader, slots) in kinds {
+            if let Some(mode) = slots.iter().position(|s| s.get().is_none()) {
+                self.pipelines(device, shader, mode);
+                return true;
+            }
+        }
+        false
+    }
+
     /// The pipelines of a pass already built by [`PassesGpu::pipelines`].
     pub(crate) fn built(
         &self,
