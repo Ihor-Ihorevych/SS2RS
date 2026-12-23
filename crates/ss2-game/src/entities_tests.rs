@@ -1427,18 +1427,6 @@ fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
 }
 
 #[test]
-fn an_unrecognised_item_class_is_never_tracked_as_a_pickup() {
-    let mut world = GameplayWorld::new();
-    let report = world.spawn_records(&[item_record(1, "CRepairItemEntity", [0.0, 0.0, 0.0])]);
-    assert_eq!(
-        report.unknown.len(),
-        0,
-        "the class is still registered, just not a pickup yet"
-    );
-    assert_eq!(world.item_count(), 0);
-}
-
-#[test]
 fn an_item_out_of_touch_range_is_left_alone() {
     let mut world = GameplayWorld::new();
     world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
@@ -1577,6 +1565,7 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
     let mut key = 0u32;
     let mut ammo = 0u32;
     let mut weapon = 0u32;
+    let mut repair = 0u32;
     for effect in world.item_effects() {
         match effect {
             crate::items::ItemEffect::Health { .. } => health += 1,
@@ -1585,6 +1574,7 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
             crate::items::ItemEffect::Life => life += 1,
             crate::items::ItemEffect::PowerUp(_) => powerup += 1,
             crate::items::ItemEffect::Key => key += 1,
+            crate::items::ItemEffect::Repair { .. } => repair += 1,
             crate::items::ItemEffect::Ammo { .. } | crate::items::ItemEffect::AmmoPack { .. } => {
                 ammo += 1
             }
@@ -1593,7 +1583,7 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
     }
     eprintln!(
         "2_3_branchester items: health={health} armor={armor} treasure={treasure} life={life} \
-         powerup={powerup} key={key} ammo={ammo} weapon={weapon} total={}",
+         powerup={powerup} key={key} ammo={ammo} weapon={weapon} repair={repair} total={}",
         world.item_count()
     );
     assert!(

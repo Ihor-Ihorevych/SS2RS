@@ -1857,6 +1857,21 @@ fn pack_amounts(record: &Record) -> [u32; items::AMMO_INDICES] {
     amounts
 }
 
+/// What a repair item's record says it mends (T09-321): the entity's own copy, else its property record's.
+fn repair_amount(record: &Record) -> Option<f32> {
+    [
+        ("CRepairItemEntity", "en_slRepairAmount"),
+        ("CRepairItemProperties", "ep_slRepairAmount"),
+    ]
+    .into_iter()
+    .find_map(
+        |(owner, name)| match record.find(&MemberKey::named(owner, name)) {
+            Some(RecordValue::Int(amount)) => Some(*amount as f32),
+            _ => None,
+        },
+    )
+}
+
 fn is_dormant_template(record: &Record, owner: &str) -> bool {
     let (link, multi) = if owner == "SPropEntity" {
         ("50", "52")
@@ -3452,6 +3467,9 @@ impl GameplayWorld {
         let mut effect = items::effect_for_class(name)?;
         if let ItemEffect::AmmoPack { amounts } = &mut effect {
             *amounts = pack_amounts(record);
+        }
+        if let ItemEffect::Repair { amount } = &mut effect {
+            *amount = repair_amount(record).unwrap_or(items::REPAIR_AMOUNT);
         }
         let transform = self
             .model
@@ -5430,6 +5448,9 @@ impl GameplayWorld {
         }
         let mut granted = Vec::new();
         let mut refused = Vec::new();
+        // T09-321: a repair item mends what the player rides.
+        let ride = self.ride_of(player_entity_id(self.acting_slot));
+        let mut ride = ride.and_then(|(id, _)| self.puppets.get_mut(&id));
         for (&id, item) in &self.items {
             // T09-175: what a character holds is out of the player's reach.
             if self.picks.is_held(id)
@@ -5446,7 +5467,17 @@ impl GameplayWorld {
                         | ItemEffect::Weapon { .. }
                         | ItemEffect::AmmoPack { .. }
                 );
-            match items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut()) {
+            let picked = if let ItemEffect::Repair { amount } = item.effect {
+                ride.as_deref_mut().filter(|r| r.present()).and_then(|r| {
+                    let (health, picked) = items::repairs(amount, r.health, r.max_health)?;
+                    r.health = health;
+                    pickups.add_score(picked.score);
+                    Some(picked)
+                })
+            } else {
+                items::try_apply(item.effect, vitals, pickups, weapons.as_deref_mut())
+            };
+            match picked {
                 Some(picked) => {
                     granted.push(id);
                     out.push(picked);

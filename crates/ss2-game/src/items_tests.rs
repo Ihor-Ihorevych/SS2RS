@@ -395,11 +395,10 @@ fn a_serious_bomb_is_not_needed_at_the_cap_even_by_a_player_without_the_weapon()
     assert!(!weapons.owned().contains(11));
 }
 
-// ---- unrecognised / not-modelled-yet classes --------------------------------------------------
+// ---- unrecognised classes ---------------------------------------------------------------------
 
 #[test]
-fn classes_not_modelled_yet_resolve_to_no_effect() {
-    assert_eq!(effect_for_class("CRepairItemEntity"), None);
+fn a_class_that_is_no_item_has_no_effect() {
     assert_eq!(effect_for_class("NotAClassAtAll"), None);
 }
 
@@ -553,4 +552,14 @@ fn more_enemies_mean_more_ammunition() {
     inventory.set_session_rules(-1, false);
     inventory.set_cap(AmmoKind::Rockets, 50);
     assert_eq!(inventory.count(AmmoKind::Rockets), 50);
+}
+
+#[test]
+fn a_repair_mends_a_hurt_ride_up_to_its_most_and_nothing_else() {
+    let (health, picked) = repairs(250.0, 100.0, 500.0).expect("hurt");
+    assert_eq!((health, picked.score, picked.full), (350.0, 250, false));
+    let (health, picked) = repairs(250.0, 400.0, 500.0).expect("hurt");
+    assert_eq!((health, picked.full), (500.0, true));
+    assert_eq!(repairs(250.0, 500.0, 500.0), None, "whole");
+    assert_eq!(repairs(250.0, 0.0, 500.0), None, "destroyed");
 }
