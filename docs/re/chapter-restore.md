@@ -127,7 +127,7 @@ The arguments are the chapter, the boot type and the resetting type. Order of ef
 20. `en_bResetChapterInProgress` := 0 and `en_ewrtWorldResetingType` := 0. **`en_cbtChapterBootType` stays** at the boot type of this reset.
 21. If the current chapter is a chapter info: the macro event **`Booted`** is sent to it (`level-logic.md` lists the event).
 
-Consequences worth keeping (all **medium**): (a) the **`Finished` events of the chapters before the target are raised on every restore**, even a plain respawn; scripts that count `Finished` see it again; (b) `Started` is raised **after** the macro step of step 18, so the target chapter's `Started` handler runs on the **next** interpreter step; (c) a macro that was disabled in step 8 only runs again from step 18 on; (d) the boot type member keeps its value, so a **later** `ActivateChapter` (a scripted chapter start) computes the finished flag f from the **old** boot type: after a "Continue playing" (1) every later chapter start of that session passes f = 1 and **suppresses the `SpreadChapterFinishedEvent`** of that start (low: derived from the code, not observed).
+Consequences worth keeping (all **medium**): (a) the **`Finished` events of the chapters before the target are raised on every restore**, even a plain respawn; scripts that count `Finished` see it again; (b) `Started` and `Finished` are raised after the macro step of step 18 and are **delivered at once** (section 3.4), so a handler that had reached its wait during that step runs inside step 19, not on a later step; (c) a restore does not resume any script: every macro entity gets a new interpreter (section 3.4); (d) the boot type member keeps its value, so a **later** `ActivateChapter` (a scripted chapter start) computes the finished flag f from the **old** boot type: after a "Continue playing" (1) every later chapter start of that session passes f = 1 and **suppresses the `SpreadChapterFinishedEvent`** of that start (low: derived from the code, not observed).
 
 #### 3.1 The sorted order
 
@@ -150,6 +150,25 @@ So: entities of the **booting chapter and of later chapters**, and every entity 
 
 **`scs_ceidUnableToResurrect`** is filled by `CBaseItemEntity::OnPicked` through `CGameInfoEntity::DisableChapterResurrection(item)`: **when an item that has no spawner and a valid entity id is picked and `IsChapterResurrectionEnabled()` is false**, its id is appended (once) to the list of the **current-chapter record**. The two item classes with a false answer in the retail data are **treasure and extra life** (`item-classes-vitals.md`). The list is **emptied whenever the chapter save is generated and the resetting type is not 2** (`GenerateChapterSaveGame`; companion page section 3), so it only lives from a chapter start until the next chapter start or restart. Result: after **dying**, picked health, armour, ammunition and weapon items **reappear** (their entities are booted), but **picked treasure and extra lives do not**; after a chapter restart (3, resetting type 2 but a table lives column of 1) everything is booted, including treasure.
 
+#### 3.4 The macros across a reset (T01-341; medium unless said)
+
+**The macro entity** (the class that holds a level script's program; its member names are not exported):
+
+- `OnShutDown` (step 9): stops its per-step update and **destroys its interpreter**.
+- `OnBoot` (step 14): destroys any old interpreter, **makes a new one**, writes the variable values **stored in the entity** into it, enables the per-step update and, when the entity's auto-start setting is on, starts the program function the entity names, with itself as the argument.
+
+So after a restore **no thread, wait or script variable value from before survives**: every script starts from its beginning with its stored values. A macro entity that the boot rule of 3.3 leaves shut down has no interpreter.
+
+**Disable (step 8).** Each thread has an "active" flag, set when the thread is made, and a run of the interpreter passes over threads without it. `DisableExecution` walks all threads; the body of the walk is **lost** in the reading, so that it clears this flag is an **inference** (low). The game never calls `EnableExecution`. Since the interpreters are destroyed in step 9, the disable can only matter for events raised while the other entities are being shut down.
+
+**One step** (step 18, and then once per simulation step): each thread runs once, in the order of the thread list, statement after statement until a statement is not ready or the thread ends; ended threads are removed. A thread that waits for an event is passed over. On a client nothing runs. An interpreter entered more than 100 times deep logs "Inifinite recursion occured in macro program interpreter." and does not run.
+
+**Events** (`Started`, `Finished`, `Booted` and every other one): sent **on the host only** and delivered **at the moment of sending**, before the sender continues, to the threads that are **already waiting** for that object and event, each of them once. A thread that has not reached its wait does not get the event later.
+
+**Latent commands.** Ending a thread, and `DeleteAllThreads`, end the thread's latent command; the game code never calls `DeleteAllThreads`. On the way that destroys an interpreter **no such call was found** (**low**: the thread's clean-up was read only in part). The things the commands act on are all shut down and booted again by steps 9 and 14.
+
+**A reset asked for by a script.** An interpreter that is running when its entity destroys it is only marked and is destroyed after the run returns (**medium**). Whether the calling thread still executes the statements after the reset call was not read.
+
 ### 4. What each class does when it is booted or shut down
 
 Read from the `OnBoot` and `OnShutDown` of about 40 classes (**medium**; "see" = already specified elsewhere). Classes with no `OnBoot` of their own (the base entity, the generic `S` layer) do nothing.
@@ -160,6 +179,7 @@ Read from the `OnBoot` and `OnShutDown` of about 40 classes (**medium**; "see" =
 | player puppet | the puppet base, stops the player's sounds, clears the chat text queue | the puppet base, then clears two effect holders (see the companion page for the brain) |
 | player brain | none | **`AssureThatIsBooted(puppet)`**, then `BootPlayerOnChapter(en_cbtChapterBootType)` (or the deathmatch boot), then the brain base (companion page) |
 | brain (`CBrainEntity`) | state 0, stops, resets the foe | resets the foe and counters; unless it is in the "ride" state starts the default state |
+| macro entity (a level script) | stops its per-step update and destroys its interpreter | a new interpreter with the stored variable values, per-step update on, the named program function started when auto-start is on (section 3.4) |
 | game info | none | clears its per-boot state, tells every one of the 17 player puppets `OnGameBooted`, and **restores secrets, objectives and beacons from the chapter save** when the level name and chapter id match (companion page section 3.3) |
 | chapter info | none | `en_bFinished` := 0; re-attaches to its parent |
 | door, animated mover, platform | see `door-mover-rules.md`: lock flag from `en_bInitiallyLocked`, closed state; a mover returns to its default placement and idles; a platform returns to its creation placement and starts moving | |
@@ -214,7 +234,7 @@ So the chapter save is made **on every chapter start, including a restore**, and
 
 1. **Who calls `PrepareForTemplates` and what boot type 11 is for** (a boot without the macro step; the name says "templates"). No caller was found by name in any decompiled binary; it is virtual, so a call through its table slot cannot be excluded. The chapter it passes is the one `PrepareChapterToStart` picks (section 2.1). **T01-340.**
 2. **Resolved (T01-340):** only the player brain's `OnBoot` was found to call `AssureThatIsBooted` (section 3.3).
-3. **The macro interpreter's step** (what one `OnStep` does after a disable) and the exact delivery time of the `Started`/`Finished`/`Booted` events relative to it. **T01-341** (with `level-logic.md`).
+3. **Resolved (T01-341):** section 3.4. Left unread: what exactly `DisableExecution` changes on a thread, and whether a thread that asks for a reset runs on after the call.
 4. **Resolved (T01-340, medium):** the global flag read by `Chapter.Start` is never set by anything found in the decompiled binaries (section 5).
 5. The sort order on a real world (which entities depend on which; the unnamed overrides). **T01-209** (the on-boot iterator's exact condition is now read; what remains is the order).
 6. Run-time confirmation of all rules: **T01-174**.
