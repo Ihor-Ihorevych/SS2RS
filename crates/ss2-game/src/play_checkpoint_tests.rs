@@ -298,3 +298,50 @@ fn a_script_can_reset_the_world_to_the_current_chapter() {
     assert_eq!(s.gameplay.current_chapter(), Some(second));
     assert_eq!(s.deaths(), 0);
 }
+
+#[test]
+fn the_scripts_of_a_chapter_find_the_player_again_after_a_death() {
+    use crate::macros::MacroValue;
+    use ss2_sim::wld_macro::{
+        BoolExpr, MacroBlock, MacroFunction, MacroProgram, MacroStatement, ObjExpr,
+    };
+    let (mut s, _, _) = level();
+    let world_info = s.gameplay.entities_of_class("CWorldInfoEntity")[0];
+    // `Players = WorldInfo.GetAllPlayersInRange()` as the first thing the script does.
+    let program = Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: MacroBlock {
+                id: 0,
+                statements: vec![
+                    MacroStatement::Assign {
+                        var: "Players".into(),
+                        value: ObjExpr::Call {
+                            object: Some(Box::new(ObjExpr::Var("WorldInfo".into()))),
+                            name: "GetAllPlayersInRange".into(),
+                            args: vec![],
+                        },
+                    },
+                    MacroStatement::Wait(BoolExpr::False),
+                ],
+            },
+            handlers: vec![],
+        }],
+    });
+    s.gameplay.add_macro_instance(
+        world_info,
+        program,
+        "Main",
+        [("WorldInfo".to_string(), MacroValue::Entity(world_info))].into(),
+    );
+    let found = |s: &PlaySession| match s.gameplay.macros().variable(0, "Players") {
+        Some(MacroValue::Entities(v)) => v.len(),
+        _ => 0,
+    };
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(found(&s), 1, "at the start of the level");
+
+    s.return_to_chapter(crate::entities::ResetKind::Death);
+    assert_eq!(found(&s), 1, "and after a death");
+}

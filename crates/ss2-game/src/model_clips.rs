@@ -228,6 +228,9 @@ pub struct ModelClips {
     /// for a model without hulls or a skeleton; not saved (read again with the model).
     #[serde(skip)]
     rig: Option<Arc<crate::bone_pose::BoneRig>>,
+    /// T09-066: the stiff body it turns into part of the way through its fall; not saved either.
+    #[serde(skip)]
+    limp: Option<Arc<crate::limp_body::LimpBody>>,
 }
 
 /// T09-020g: a mechanism part an upper-body override clip moves ([`ModelClips::moved_parts`]).
@@ -482,6 +485,10 @@ impl ModelClips {
             .filter(|&p| p != 0)
             .collect();
         let opened = moved_parts(&rig, &moving, &sets, &hulled);
+        let limp = rig
+            .skeleton()
+            .and_then(|skeleton| crate::limp_body::LimpBody::read(&bytes, &read, skeleton, &shared))
+            .map(Arc::new);
         let bones = rig
             .skeleton()
             .cloned()
@@ -494,7 +501,21 @@ impl ModelClips {
             rest,
             opened,
             rig: bones,
+            limp,
         })
+    }
+
+    /// The stiff body a puppet of this model turns into while it falls dead, if it does (T09-066).
+    #[must_use]
+    pub fn limp_body(&self) -> Option<&crate::limp_body::LimpBody> {
+        self.limp.as_deref()
+    }
+
+    /// The same clips with that body.
+    #[cfg(test)]
+    pub(crate) fn with_limp_body(mut self, limp: crate::limp_body::LimpBody) -> Self {
+        self.limp = Some(Arc::new(limp));
+        self
     }
 
     /// The mechanism parts the upper-body override clip `clip` moves, and how (T09-020g: the
@@ -559,6 +580,7 @@ impl ModelClips {
             rest: Vec::new(),
             opened: Vec::new(),
             rig: None,
+            limp: None,
         }
     }
 
@@ -572,6 +594,7 @@ impl ModelClips {
             rest: Vec::new(),
             opened: Vec::new(),
             rig: None,
+            limp: None,
         }
     }
 
@@ -914,6 +937,7 @@ mod tests {
             rest: Vec::new(),
             opened: Vec::new(),
             rig: None,
+            limp: None,
         }
     }
 

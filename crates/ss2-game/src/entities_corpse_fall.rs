@@ -4,17 +4,24 @@
 //! way and half as much up (`docs/re/hitscan-shot.md` section 5.2), over the body's mass. A living
 //! puppet is not moved by a shot; the same sum decides whether it is knocked out.
 //!
-//! **Stand-ins**, there being no rigid-body solver here: the body is stepped with the walkers'
-//! own [`Ground`] (floor, walls, fall), keeps the hull it stood in, does not tumble, and slides on
-//! the floor against a fixed friction.
+//! Part of the way through the clip most puppets fall with, the body goes limp (T09-066,
+//! [`crate::limp_body`]): from there it is one stiff box that keeps its speed, trips and rolls over
+//! its corners and comes to lie as the ground does, and the clip moves the skeleton about it.
+//!
+//! **Stand-ins**, there being no rigid-body solver here: until it goes limp (and for good when its
+//! model has no such body) it is stepped with the walkers' own [`Ground`] (floor, walls, fall), keeps
+//! the hull it stood in and slides on the floor against a fixed friction; the limp box meets the
+//! level as a piece of debris does ([`crate::debris`]).
 
-use ss2_core::math::{Mat4, Vec3};
-use ss2_physics::query::SpatialQuery;
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::query::{QueryFilter, SpatialQuery};
 
 use super::{GameplayWorld, PuppetRuntime};
 use crate::damage::is_impact_exempt;
-use crate::ground::{Footing, Ground, GroundEnv, Limits, Walls};
+use crate::debris::boxes::{self, Build, Tumbler};
+use crate::ground::{Footing, Ground, GroundEnv, Limits, Walls, platforms_only};
 use crate::hull::Hull;
+use crate::limp_body::{LimpBody, LimpFall};
 use crate::projectile::{DamageHit, DamageType};
 use crate::prop_push::hit_impulse;
 use ss2_format_cb::Medium;
@@ -39,6 +46,11 @@ const SHOVE_DRAG: f32 = 6.0;
 const STILL: f32 = 0.3;
 /// The longest a body is stepped, seconds: one that has found no floor by then is left be.
 const LONGEST: f32 = 6.0;
+/// How fast a body that goes limp partly in the floor comes out of it, metres per second
+/// (**stand-in**).
+const RISE: f32 = 2.0;
+/// A body that goes limp has its middle at least this far above its feet, metres (**stand-in**).
+const LOWEST: f32 = 0.1;
 
 /// The impulse a hit gives the body it kills, kilogram metres per second: a pellet's own, or a
 /// blast's ([`hit_impulse`]). **Stand-in:** a blow whose own impulse is not known pushes by its
@@ -160,6 +172,9 @@ pub(super) struct CorpseFall {
     hull: Hull,
     started: bool,
     age: f32,
+    /// The stiff body it has gone limp into (T09-066).
+    #[serde(default)]
+    limp: Option<Tumbler>,
 }
 
 impl CorpseFall {
@@ -185,12 +200,86 @@ impl CorpseFall {
             hull,
             started: false,
             age: 0.0,
+            limp: None,
         }
     }
 
     /// Whether it is still in the air.
     pub(super) fn airborne(&self) -> bool {
-        self.ground.is_falling()
+        match &self.limp {
+            Some(body) => body.still <= 0.0 && self.age < LONGEST,
+            None => self.ground.is_falling(),
+        }
+    }
+
+    /// One step of a body that has gone limp, or does now: where its model and the foot of
+    /// its body are after it, and whether it has come to rest. `None` before that.
+    fn step_limp<S: SpatialQuery + ?Sized>(
+        &mut self,
+        env: &GroundEnv<'_, S>,
+        body: &LimpBody,
+        fall: &LimpFall,
+        placed: &Placed,
+        dt: f32,
+    ) -> Option<(Placed, Vec3, bool)> {
+        if self.age < fall.after {
+            return None;
+        }
+        let half = fall.half * placed.stretch;
+        let (mut middle, rotation) = placed.body(fall, fall.moved_at(self.age));
+        let mut limp = self.limp.take().unwrap_or_else(|| {
+            middle.y = middle.y.max(placed.position.y + LOWEST);
+            let vertical = match self.ground.footing() {
+                Footing::Falling { speed, .. } => speed,
+                Footing::Standing(_) | Footing::Unknown => 0.0,
+            };
+            Tumbler {
+                velocity: Vec3::new(self.velocity.x, vertical, self.velocity.z),
+                ..Tumbler::default()
+            }
+        });
+        (limp.middle, limp.rotation) = (middle, rotation);
+        let balls: Vec<(Vec3, f32)> = fall
+            .balls
+            .iter()
+            .map(|&(at, r)| (at * placed.stretch, r * placed.stretch))
+            .collect();
+        let build = Build {
+            half,
+            balls: &balls,
+            friction: boxes::FRICTION * body.friction,
+            bounce: crate::debris::BOUNCE * body.bounce,
+            rise: RISE,
+        };
+        let level = QueryFilter {
+            statics: true,
+            dynamics: env.platforms,
+            ..platforms_only()
+        };
+        let steps = ((dt / boxes::LONGEST_STEP).ceil() as u32).clamp(1, boxes::MOST_STEPS);
+        let h = dt / steps as f32;
+        for _ in 0..steps {
+            if limp.rests() {
+                break;
+            }
+            limp.velocity.y -= env.gravity * h;
+            let kept = (1.0 - AIR_DAMPING * h).max(0.0);
+            limp.velocity = (limp.velocity * kept).clamp_length_max(MAX_SPEED);
+            limp.spin *= kept;
+            limp.step(&build, env.physics, &level, h);
+        }
+        self.age += dt;
+        let rests = (limp.rests() && self.age >= fall.ends()) || self.age >= LONGEST;
+        let now = Placed::holding(
+            fall,
+            fall.moved_at(self.age),
+            limp.middle,
+            limp.rotation,
+            placed.stretch,
+        );
+        let foot = limp.middle - Vec3::Y * boxes::depth(&balls, limp.rotation);
+        self.limp = Some(limp);
+        Some((now, foot, rests))
     }
 
     /// One step from `from`: where the body is after it, and whether it has come to rest.
@@ -243,6 +332,43 @@ impl CorpseFall {
     }
 }
 
+/// Where a corpse's model stands.
+#[derive(Clone, Copy, Debug)]
+struct Placed {
+    position: Vec3,
+    rotation: Quat,
+    stretch: f32,
+}
+
+impl Placed {
+    /// The middle and the turn of the box of `body`, which the clip has `moved` in the model.
+    fn body(&self, body: &LimpFall, moved: (Vec3, Quat)) -> (Vec3, Quat) {
+        let (shift, turn) = moved;
+        let middle = turn * body.centre + shift;
+        (
+            self.position + self.rotation * (middle * self.stretch),
+            (self.rotation * turn).normalize(),
+        )
+    }
+
+    /// Where the model stands for that box to be at `middle`, turned by `rotation`.
+    fn holding(
+        body: &LimpFall,
+        moved: (Vec3, Quat),
+        middle: Vec3,
+        rotation: Quat,
+        stretch: f32,
+    ) -> Self {
+        let (shift, turn) = moved;
+        let model = (rotation * turn.inverse()).normalize();
+        Self {
+            position: middle - model * ((turn * body.centre + shift) * stretch),
+            rotation: model,
+            stretch,
+        }
+    }
+}
+
 impl GameplayWorld {
     /// Move the bodies that have not come to rest for `dt` seconds against `physics` (module
     /// docs). The session calls it every frame, before [`Self::tick_corpses`].
@@ -262,6 +388,31 @@ impl GameplayWorld {
                 continue;
             };
             let dt = dt.min(0.05);
+            let clips = corpse
+                .params_path
+                .as_deref()
+                .and_then(|p| self.anims.puppet_clips.get(p));
+            let limp = clips
+                .and_then(|(clips, _)| clips.limp_body())
+                .and_then(|body| Some((body, body.fall(corpse.clip.as_deref()?)?)));
+            if let Some((body, way)) = limp {
+                let (_, rotation, position) =
+                    corpse.model_transform.to_scale_rotation_translation();
+                let placed = Placed {
+                    position,
+                    rotation,
+                    stretch: corpse.stretch,
+                };
+                if let Some((now, foot, rests)) = fall.step_limp(&env, body, way, &placed, dt) {
+                    corpse.model_transform =
+                        Mat4::from_rotation_translation(now.rotation, now.position);
+                    corpse.moved(foot - corpse.position);
+                    if !rests {
+                        corpse.fall = Some(fall);
+                    }
+                    continue;
+                }
+            }
             let strides = (fall.velocity.length() * dt / STRIDE)
                 .ceil()
                 .clamp(1.0, 8.0);
@@ -274,16 +425,24 @@ impl GameplayWorld {
             }
             let shift = at - corpse.position;
             if shift != Vec3::ZERO {
-                corpse.position = at;
                 corpse.model_transform = Mat4::from_translation(shift) * corpse.model_transform;
-                if let Some(body) = corpse.body.as_mut() {
-                    for (volume, _) in &mut body.volumes {
-                        *volume += shift;
-                    }
-                }
+                corpse.moved(shift);
             }
-            if !rests {
+            // A body that lies still already goes limp all the same when its clip says so.
+            if !rests || (limp.is_some() && fall.age < LONGEST) {
                 corpse.fall = Some(fall);
+            }
+        }
+    }
+}
+
+impl super::Corpse {
+    /// Its body has gone `shift` further: so do where it lies and what a hit on it meets.
+    fn moved(&mut self, shift: Vec3) {
+        self.position += shift;
+        if let Some(body) = self.body.as_mut() {
+            for (volume, _) in &mut body.volumes {
+                *volume += shift;
             }
         }
     }
@@ -291,4 +450,4 @@ impl GameplayWorld {
 
 #[cfg(test)]
 #[path = "entities_corpse_fall_tests.rs"]
-mod tests;
+pub(super) mod tests;

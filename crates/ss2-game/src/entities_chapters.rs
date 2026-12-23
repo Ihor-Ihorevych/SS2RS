@@ -463,6 +463,17 @@ impl GameplayWorld {
         }
         save.picked_before.clone_from(&next.picked_items);
         self.quiet_reset(&mut next);
+        // T09-793: the players are at the chapter's start before its scripts boot, so a script
+        // that asks for them at once (`GetAllPlayersInRange` before the first Netricsa message
+        // of `5_2` and `5_3`) finds them.
+        next.players = self.players.clone();
+        let position = next.chapter_position(save.chapter);
+        let health = next.current_chapter_start().map(|c| c.health as f32);
+        for player in next.players.values_mut() {
+            player.alive = true;
+            player.position = position.unwrap_or(player.position);
+            player.health = health.unwrap_or(player.health);
+        }
         *self = next;
         self.boot_macros();
     }

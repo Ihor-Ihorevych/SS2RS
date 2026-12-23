@@ -42,6 +42,10 @@ mod author.
 ### Fixed
 
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
+- NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
+- A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
+- The zixie of 2_3 who brings a crate carries it.
+- Dead enemies fall as in the original: part of the way through the fall the body goes limp, keeps its speed, trips, rolls over and comes to lie the way the ground does, also on a slope.
 - The double-barrelled shotgun tears enemies to pieces up close, as in the original: every pellet of the shot counts, also those that land after the one that kills.
 - A killed enemy is thrown as in the original: each pellet adds its own push, so a full shot at close range sends a light enemy flying and hardly moves a heavy one; rockets, grenades, cannonballs and exploding enemies push as hard as their own files say. A shot no longer shoves an enemy that is still alive.
 - Shots no longer go through the visible side of mirrored walls, such as two houses in the first part of the city (7_1).

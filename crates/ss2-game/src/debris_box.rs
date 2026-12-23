@@ -14,11 +14,11 @@ use ss2_physics::query::{QueryFilter, SpatialQuery};
 use super::{BOUNCE, Piece};
 
 /// The longest step a box is moved in one go, seconds.
-pub(super) const LONGEST_STEP: f32 = 1.0 / 60.0;
+pub(crate) const LONGEST_STEP: f32 = 1.0 / 60.0;
 /// The most such steps in one frame; a slower frame takes longer ones.
-pub(super) const MOST_STEPS: u32 = 4;
+pub(crate) const MOST_STEPS: u32 = 4;
 /// The friction of a piece on the level.
-const FRICTION: f32 = 0.6;
+pub(crate) const FRICTION: f32 = 0.6;
 /// A corner that arrives slower than this does not bounce, metres a second.
 const DEAD_SPEED: f32 = 1.0;
 /// The fastest a piece turns, radians a second.
@@ -36,6 +36,39 @@ const SLOP: f32 = 0.005;
 struct Plane {
     point: Vec3,
     normal: Vec3,
+}
+
+/// A box that turns over its corners: a piece of debris, or a dead puppet's body (T09-066).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Tumbler {
+    /// Its middle in the world.
+    #[serde(skip)]
+    pub middle: Vec3,
+    /// How it is turned.
+    #[serde(skip)]
+    pub rotation: Quat,
+    /// Metres a second.
+    pub velocity: Vec3,
+    /// Radians a second about each axis.
+    pub spin: Vec3,
+    /// How long it has been still on the ground, seconds.
+    pub still: f32,
+}
+
+/// What a [`Tumbler`] is like.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Build<'a> {
+    /// Half the box round it, metres: its inertia is that box's.
+    pub half: Vec3,
+    /// What it touches the level with: balls about its middle, each its place and its radius.
+    pub balls: &'a [(Vec3, f32)],
+    /// Its friction on the level.
+    pub friction: f32,
+    /// The share of its speed it bounces with.
+    pub bounce: f32,
+    /// How fast it is pushed out of what it is in, metres a second.
+    pub rise: f32,
 }
 
 impl Piece {
@@ -56,9 +89,68 @@ impl Piece {
         statics: &QueryFilter,
         h: f32,
     ) -> Option<f32> {
-        let half = self.body.half.max(Vec3::splat(0.01));
-        let reach = half.length();
-        let mut middle = self.middle();
+        let mut body = Tumbler {
+            middle: self.middle(),
+            rotation: self.rotation,
+            velocity: self.velocity,
+            spin: self.spin,
+            still: self.still,
+        };
+        let build = Build {
+            half: self.body.half,
+            balls: &corners(self.body.half.max(Vec3::splat(0.01))),
+            friction: FRICTION,
+            bounce: BOUNCE,
+            rise: f32::INFINITY,
+        };
+        let touched = body.step(&build, world, statics, h);
+        self.position = body.middle - body.rotation * self.body.centre;
+        self.rotation = body.rotation;
+        self.velocity = body.velocity;
+        self.spin = body.spin;
+        self.still = body.still;
+        self.resting = body.rests();
+        touched
+    }
+}
+
+/// The corners of a box of the half size `half`.
+pub(crate) fn corners(half: Vec3) -> [(Vec3, f32); 8] {
+    std::array::from_fn(|i| {
+        let side = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+        (half * Vec3::new(side(1), side(2), side(4)), 0.0)
+    })
+}
+
+/// How far a body that touches with `balls`, turned by `rotation`, reaches below its middle.
+pub(crate) fn depth(balls: &[(Vec3, f32)], rotation: Quat) -> f32 {
+    balls
+        .iter()
+        .map(|&(at, r)| r - (rotation * at).y)
+        .fold(0.0, f32::max)
+}
+
+impl Tumbler {
+    /// Whether it has come to lie still.
+    pub(crate) fn rests(&self) -> bool {
+        self.still >= STILL_SECONDS
+    }
+
+    /// Move the box `h` seconds at its speed. Gives the speed at which it touched the level, if it did.
+    pub(crate) fn step<S: SpatialQuery + ?Sized>(
+        &mut self,
+        build: &Build<'_>,
+        world: &S,
+        statics: &QueryFilter,
+        h: f32,
+    ) -> Option<f32> {
+        let half = build.half.max(Vec3::splat(0.01));
+        let reach = build
+            .balls
+            .iter()
+            .map(|(at, r)| at.length() + r)
+            .fold(0.0_f32, f32::max);
+        let mut middle = self.middle;
         let find = |way: Vec3, far: f32| {
             let hit = world.raycast(&Ray::new(middle, way)?, far, statics)?;
             Some(Plane {
@@ -88,15 +180,16 @@ impl Piece {
             squares.x + squares.y,
         ) / 3.0;
         let turned_by = |push: Vec3| axes * ((axes.inverse() * push) / inertia);
-        let arms: [Vec3; 8] = std::array::from_fn(|i| {
-            let side = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
-            axes * (half * Vec3::new(side(1), side(2), side(4)))
-        });
-
         let speed = self.velocity.length();
         let (mut touched, mut grounded) = (false, false);
         for plane in &planes {
             let n = plane.normal;
+            // The lowest point of each ball over the plane.
+            let arms: Vec<Vec3> = build
+                .balls
+                .iter()
+                .map(|&(at, r)| axes * at - n * r)
+                .collect();
             let height = |arm: Vec3, middle: Vec3| (middle + arm - plane.point).dot(n);
             let deepest = arms
                 .iter()
@@ -115,7 +208,7 @@ impl Piece {
                         continue;
                     }
                     let bounce = if pass == 0 && into < -DEAD_SPEED {
-                        BOUNCE
+                        build.bounce
                     } else {
                         0.0
                     };
@@ -124,17 +217,17 @@ impl Piece {
                     let mut impulse = n * push;
                     let along = at - n * into;
                     if let Some(way) = along.try_normalize() {
-                        impulse -= way * (along.length() / ease(way)).min(FRICTION * push);
+                        impulse -= way * (along.length() / ease(way)).min(build.friction * push);
                     }
                     self.velocity += impulse;
                     self.spin += turned_by(arm.cross(impulse));
                 }
             }
             if deepest < 0.0 {
-                middle -= n * deepest;
+                middle -= n * deepest.max(-build.rise * h);
             }
         }
-        self.position = middle - self.rotation * self.body.centre;
+        self.middle = middle;
 
         let slow = self.velocity.length() < STILL_SPEED && self.spin.length() < STILL_SPEED;
         self.still = if grounded && slow {
@@ -142,7 +235,6 @@ impl Piece {
         } else {
             0.0
         };
-        self.resting = self.still >= STILL_SECONDS;
         touched.then_some(speed)
     }
 }

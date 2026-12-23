@@ -255,6 +255,34 @@ pub(crate) fn with_default_template<T>(
         &dyn Fn(u32) -> Option<String>,
     ) -> Option<T>,
 ) -> Option<T> {
+    pick_template(bytes, "Default", true, with)
+}
+
+/// Give `with` the mechanism template named `name` of the file `bytes`.
+pub(crate) fn with_template<T>(
+    bytes: &[u8],
+    name: &str,
+    with: impl FnOnce(
+        &ss2_meta::Decoded,
+        &ss2_meta::Struct,
+        &dyn Fn(u32) -> Option<String>,
+    ) -> Option<T>,
+) -> Option<T> {
+    pick_template(bytes, name, false, with)
+}
+
+/// Give `with` the mechanism template named `wanted` of the file `bytes`; without one the first,
+/// if `or_first`.
+fn pick_template<T>(
+    bytes: &[u8],
+    wanted: &str,
+    or_first: bool,
+    with: impl FnOnce(
+        &ss2_meta::Decoded,
+        &ss2_meta::Struct,
+        &dyn Fn(u32) -> Option<String>,
+    ) -> Option<T>,
+) -> Option<T> {
     let container = Container::parse(bytes).ok()?;
     let decoded = container.decode_objects().ok()?;
     let named = |id: u32| container.ident(id);
@@ -281,10 +309,10 @@ pub(crate) fn with_default_template<T>(
             Some(Value::Ident(id)) => named(*id),
             _ => None,
         };
-        if chosen.is_none() || name == Some("Default") {
+        if (or_first && chosen.is_none()) || name == Some(wanted) {
             chosen = Some(s);
         }
-        if name == Some("Default") {
+        if name == Some(wanted) {
             break;
         }
     }

@@ -1486,3 +1486,26 @@ fn set_text_writes_a_line_for_everybody() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].text, "Round one");
 }
+
+#[test]
+fn an_action_on_a_group_reaches_those_who_are_left() {
+    let mut world = GameplayWorld::new();
+    let ids = spawn(
+        &mut world,
+        &[
+            puppet_at(1, [1.0, 0.0, 2.0], 100),
+            puppet_at(2, [5.0, 0.0, 2.0], 100),
+        ],
+    );
+    world.puppet_mut(ids[0]).unwrap().alive = false;
+    world.sync_deaths();
+    let health = [MacroValue::Int(40)];
+    let done = world.action_for_test(MacroValue::Entities(ids.clone()), "macSetHealth", &health);
+    assert_eq!(done, ActionOutcome::Done);
+    assert_eq!(world.script_health(ids[1]), Some(40));
+    // Nobody left, or nobody in the first place: done as well.
+    for nobody in [vec![ids[0]], vec![]] {
+        let done = world.action_for_test(MacroValue::Entities(nobody), "macSetHealth", &health);
+        assert_eq!(done, ActionOutcome::Done);
+    }
+}
