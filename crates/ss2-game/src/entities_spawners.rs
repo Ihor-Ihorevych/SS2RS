@@ -1135,6 +1135,22 @@ impl GameplayWorld {
         })
     }
 
+    /// Every spawner at work whose spawn source has died is told now, not at its next spawn
+    /// (T09-114): what waits for the last of its enemies goes on at once.
+    fn lose_dead_spawn_sources(&mut self) {
+        let lost: Vec<usize> = (self.spawn_sources.iter())
+            .filter(|(_, source)| self.puppets.get(source).is_some_and(|p| !p.alive))
+            .filter_map(|(&spawner, _)| self.runtime_index(spawner))
+            .filter(|&i| {
+                self.spawners[i].state != State::Idle
+                    && self.spawn_source_of(self.spawners[i].entity).is_some()
+            })
+            .collect();
+        for i in lost {
+            self.lose_spawn_source(i, self.spawner_clock);
+        }
+    }
+
     /// `OnSpawnSourceDied`: everything the spawner still had to make counts as made and killed,
     /// and its run is over.
     fn lose_spawn_source(&mut self, i: usize, now: f64) {
@@ -1143,6 +1159,8 @@ impl GameplayWorld {
         let owed = rt.total.saturating_sub(rt.spawned);
         rt.spawned = rt.total;
         rt.set_state(State::Idle, now);
+        // Its next spawn may already be due at a later time.
+        rt.think = None;
         self.spawn_sources.remove(&spawner);
         for _ in 0..owed {
             self.count_one_gone(spawner, ["OneKilled", "GroupKilled", "AllKilled"]);
@@ -1459,6 +1477,7 @@ impl GameplayWorld {
             return made;
         }
         let end = self.spawner_clock + f64::from(dt);
+        self.lose_dead_spawn_sources();
         // **Chosen**, not a reading: a handful of real "misc" ambient spawners store a design total
         // in the tens or hundreds of thousands at a near-zero delay
         // (`docs/re/mechanism-classes-spawners.md` section 2's own "misc" examples). The original
