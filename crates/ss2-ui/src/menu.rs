@@ -73,7 +73,7 @@ pub enum MenuCommand {
     Quit,
     /// Show the first-run wizard again to choose another game folder (T10-035).
     ChooseGameFolder,
-    /// "Continue Playing" on the game-over screen: boot type 4, reset lives and respawn
+    /// "Continue Playing" on the game-over screen: respawn, a single player without lives (T09-802)
     /// (`PlaySession::continue_after_game_over`).
     ContinuePlaying,
     /// "Restart Level" on the game-over screen: boot type 5, a fresh session of the same level.

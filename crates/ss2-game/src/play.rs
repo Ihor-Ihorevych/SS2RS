@@ -3543,7 +3543,7 @@ impl PlaySession {
 
     /// "Continue Playing" from the game-over screen (`docs/re/chapter-restore-players.md`
     /// section 5a, T09-802). Alone, it gives no life back: the statistics stop counting
-    /// ([`crate::rules::SinglePlayerCampaign::go_on_frozen`]) and the player respawns as after a
+    /// ([`crate::rules::SinglePlayerCampaign::continue_without_lives`]) and the player respawns as after a
     /// death. In a team it fills the lives and puts the level back to the current chapter, with
     /// the treasure taken since (T09-209, T09-210, module `checkpoint`). Calling it without a game
     /// over in progress is harmless (an extra respawn, nothing frozen). A caller that wants a full "new game"
@@ -3552,10 +3552,7 @@ impl PlaySession {
     pub fn continue_after_game_over(&mut self) {
         // T09-802: alone, the menu only freezes the statistics and the respawn is a death's.
         if !self.is_coop() {
-            // Only a player out of lives is asked whether to go on.
-            if self.game_mode.is_game_over() {
-                self.game_mode.go_on_frozen(self.play_time);
-            }
+            self.game_mode.continue_without_lives(self.play_time);
             self.return_to_chapter(ResetKind::Death);
             self.boot = Some(PlayerBoot::Respawn);
             return;
@@ -3626,6 +3623,12 @@ impl PlaySession {
         &self.last_kills
     }
 
+    /// The playing time the statistics tell: the session's clock, standing still while they are frozen
+    /// (T09-802).
+    fn playing_time(&self) -> f32 {
+        self.game_mode.frozen_at().unwrap_or(self.play_time)
+    }
+
     /// A snapshot of this session's own running stats (T09-050, `docs/re/players-session-
     /// classes.md`'s `CGameStats`): kills, play time and the score [`Self::game_mode`] already
     /// tracks. Secrets are not modelled anywhere in this codebase yet (no secret entity or
@@ -3637,7 +3640,7 @@ impl PlaySession {
         Stats {
             kills: self.kills,
             secrets: None,
-            time: self.game_mode.frozen_at().unwrap_or(self.play_time),
+            time: self.playing_time(),
             score: self.game_mode.score(),
         }
     }
@@ -3654,11 +3657,7 @@ impl PlaySession {
             secrets: self.gameplay.secrets_found(),
             secrets_total: u32::try_from(self.gameplay.secrets_total()).unwrap_or(u32::MAX),
             lives: self.game_mode.lives_left(),
-            playing_seconds: self
-                .game_mode
-                .frozen_at()
-                .unwrap_or(self.play_time)
-                .max(0.0) as u32,
+            playing_seconds: self.playing_time().max(0.0) as u32,
             par_seconds,
             cheated: self.cheated,
         }

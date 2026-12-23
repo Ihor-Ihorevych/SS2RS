@@ -63,6 +63,7 @@ mod author.
 
 ### Fixed
 
+- "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
 - On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
@@ -150,7 +151,6 @@ mod author.
 - Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
 - The plasma rifle's ampules now show how much plasma you have and drain and refill as you fire.
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
-- "Continue playing" after running out of lives no longer fills your lives up: as in the original you go on without them, and your score and playing time stop counting until the level ends.
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - Ambient sounds behave as in the original: near ones no longer swing from ear to ear, the ones without a place are heard everywhere, music-like ones follow the music volume, the few with a direction are quieter off it, and the fire or smoke (and its sound) on something you destroy stops.
 - The game stands still while the developer console is open in single player, as in the original.

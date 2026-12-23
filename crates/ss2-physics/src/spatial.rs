@@ -63,6 +63,75 @@ const BOX_PADDING: f32 = 1e-4;
 /// How much larger the nodes of a tree may get before [`Bvh::refit`] asks for a new one. Our own choice.
 const REFIT_LIMIT: f32 = 1.5;
 
+/// More nodes than a walk ever has waiting: the build halves the items at every level, so a tree of
+/// `u32::MAX` of them is 31 levels deep, and a walk leaves at most one node behind per level.
+const STACK: usize = 40;
+
+/// The nodes a walk has still to visit, without a heap allocation per query.
+struct Stack<N> {
+    nodes: [N; STACK],
+    len: usize,
+}
+
+impl<N: Copy + Default> Stack<N> {
+    fn new() -> Self {
+        Self {
+            nodes: [N::default(); STACK],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, node: N) {
+        self.nodes[self.len] = node;
+        self.len += 1;
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<N> {
+        self.len = self.len.checked_sub(1)?;
+        Some(self.nodes[self.len])
+    }
+}
+
+/// A ray made ready to be tested against many boxes, each grown by `pad`.
+struct BoxRay<'a> {
+    ray: &'a Ray,
+    /// One over the direction; `None` when the ray runs along an axis plane (the general test then).
+    inverse: Option<Vec3>,
+    pad: Vec3,
+}
+
+impl<'a> BoxRay<'a> {
+    fn new(ray: &'a Ray, pad: f32) -> Self {
+        let inverse = ray.dir.recip();
+        Self {
+            ray,
+            inverse: inverse.is_finite().then_some(inverse),
+            pad: Vec3::splat(pad),
+        }
+    }
+
+    /// Where the ray enters the grown box, if before `limit` (0 from inside): the distance of
+    /// [`Aabb::raycast`], without the point and the normal nobody asks for here.
+    #[inline]
+    fn entry(&self, b: &Aabb, limit: f32) -> Option<f32> {
+        let (lo, hi) = (b.min - self.pad, b.max + self.pad);
+        let Some(inverse) = self.inverse else {
+            return Aabb::new(lo, hi).raycast(self.ray, limit).map(|h| h.t);
+        };
+        let one = (lo - self.ray.origin) * inverse;
+        let other = (hi - self.ray.origin) * inverse;
+        let near = one.min(other).max_element();
+        let far = one.max(other).min_element();
+        if near < 0.0 {
+            (far > 0.0).then_some(0.0)
+        } else {
+            (near < far.min(limit)).then_some(near)
+        }
+    }
+}
+
 struct Item<T> {
     bounds: Aabb,
     layers: Layers,
@@ -127,7 +196,9 @@ impl<T> Bvh<T> {
             .iter()
             .map(|s| s.as_ref().expect("filled").layers)
             .collect();
-        tree.build_node(&mut order, 0, &bounds, &layers);
+        let centers: Vec<Vec3> = bounds.iter().map(Aabb::center).collect();
+        tree.nodes.reserve(order.len());
+        tree.build_node(&mut order, 0, &bounds, &centers, &layers);
         for index in order {
             tree.items
                 .push(slots[index].take().expect("each item once"));
@@ -143,6 +214,7 @@ impl<T> Bvh<T> {
         order: &mut [usize],
         offset: usize,
         bounds: &[Aabb],
+        centers: &[Vec3],
         layers: &[Layers],
     ) -> u32 {
         let node_bounds = order
@@ -168,9 +240,9 @@ impl<T> Bvh<T> {
             kind: Kind::Leaf { first: 0, count: 0 },
         });
         // The longest axis of the centres.
-        let (mut lo, mut hi) = (bounds[order[0]].center(), bounds[order[0]].center());
+        let (mut lo, mut hi) = (centers[order[0]], centers[order[0]]);
         for i in order.iter() {
-            let c = bounds[*i].center();
+            let c = centers[*i];
             lo = lo.min(c);
             hi = hi.max(c);
         }
@@ -182,15 +254,23 @@ impl<T> Bvh<T> {
         } else {
             2
         };
-        order.sort_by(|a, b| {
-            bounds[*a].center()[axis]
-                .total_cmp(&bounds[*b].center()[axis])
+        // No two items compare equal, so the halves are those of a full sort whatever the order inside
+        // them; only a leaf keeps the order it is given, so only a leaf's items are sorted.
+        let along = |a: &usize, b: &usize| {
+            centers[*a][axis]
+                .total_cmp(&centers[*b][axis])
                 .then(a.cmp(b))
-        });
+        };
         let mid = order.len() / 2;
+        order.select_nth_unstable_by(mid, along);
         let (left_order, right_order) = order.split_at_mut(mid);
-        let left = self.build_node(left_order, offset, bounds, layers);
-        let right = self.build_node(right_order, offset + mid, bounds, layers);
+        for half in [&mut *left_order, &mut *right_order] {
+            if half.len() <= LEAF_SIZE {
+                half.sort_unstable_by(along);
+            }
+        }
+        let left = self.build_node(left_order, offset, bounds, centers, layers);
+        let right = self.build_node(right_order, offset + mid, bounds, centers, layers);
         self.nodes[index as usize].kind = Kind::Inner { left, right };
         index
     }
@@ -358,11 +438,10 @@ impl<T> Bvh<T> {
     /// Call `visit` with the value of every item whose box overlaps `region` and whose layers
     /// share a bit with `mask`, in tree order.
     pub fn query_aabb(&self, region: &Aabb, mask: Layers, visit: &mut impl FnMut(&T)) {
-        let mut stack = if self.nodes.is_empty() {
-            Vec::new()
-        } else {
-            vec![0_u32]
-        };
+        let mut stack = Stack::<u32>::new();
+        if !self.nodes.is_empty() {
+            stack.push(0);
+        }
         while let Some(i) = stack.pop() {
             let node = &self.nodes[i as usize];
             if !node.layers.intersects(mask) || !node.bounds.overlaps(region) {
@@ -415,12 +494,12 @@ impl<T> Bvh<T> {
         // A box with no thickness (a floor or a wall triangle that is axis aligned) would be
         // missed by the slab test, since the ray enters and leaves it at the same instant: pad
         // every box a little. The caller's exact test makes the final decision.
-        let pad = inflate.max(BOX_PADDING);
-        let entry = |b: &Aabb, limit: f32| b.expanded(pad).raycast(ray, limit).map(|h| h.t);
+        let boxes = BoxRay::new(ray, inflate.max(BOX_PADDING));
         let mut best_t = max_t;
         let mut best: Option<(f32, &T)> = None;
-        let root_t = entry(&self.nodes[0].bounds, best_t)?;
-        let mut stack: Vec<(u32, f32)> = vec![(0, root_t)];
+        let root_t = boxes.entry(&self.nodes[0].bounds, best_t)?;
+        let mut stack = Stack::<(u32, f32)>::new();
+        stack.push((0, root_t));
         while let Some((i, t_enter)) = stack.pop() {
             if t_enter > best_t {
                 continue;
@@ -435,7 +514,7 @@ impl<T> Bvh<T> {
                         if !item.layers.intersects(mask) {
                             continue;
                         }
-                        let Some(t_item) = entry(&item.bounds, best_t) else {
+                        let Some(t_item) = boxes.entry(&item.bounds, best_t) else {
                             continue;
                         };
                         if t_item > best_t {
@@ -451,8 +530,8 @@ impl<T> Bvh<T> {
                     }
                 }
                 Kind::Inner { left, right } => {
-                    let l = entry(&self.nodes[left as usize].bounds, best_t);
-                    let r = entry(&self.nodes[right as usize].bounds, best_t);
+                    let l = boxes.entry(&self.nodes[left as usize].bounds, best_t);
+                    let r = boxes.entry(&self.nodes[right as usize].bounds, best_t);
                     match (l, r) {
                         (Some(lt), Some(rt)) => {
                             // Push the farther child first so the nearer pops first.
@@ -1659,6 +1738,84 @@ mod tests {
             }
         }
         assert!(hits > 100 && misses > 50, "hits {hits}, misses {misses}");
+    }
+
+    /// T07-017b: the quick box test of the tree is the general one's distance, to the bit.
+    #[test]
+    fn the_quick_box_test_answers_as_the_general_one() {
+        let mut rng = Lcg(31);
+        let (mut hits, mut inside) = (0, 0);
+        for k in 0..20_000 {
+            let origin = rng.vec(12.0);
+            let b = Aabb::from_center_half(rng.vec(8.0), rng.vec(3.0).abs());
+            let mut dir = b.center() + rng.vec(2.0) - origin;
+            // Every fourth ray runs along a plane of two axes, some along one axis.
+            if k % 4 == 0 {
+                dir[k / 4 % 3] = 0.0;
+            }
+            if k % 12 == 0 {
+                dir[(k / 4 + 1) % 3] = 0.0;
+            }
+            let Some(ray) = Ray::new(origin, dir) else {
+                continue;
+            };
+            let (pad, limit) = (rng.range(0.0, 0.5), rng.range(0.0, 30.0));
+            let want = b.expanded(pad).raycast(&ray, limit).map(|h| h.t);
+            assert_eq!(
+                BoxRay::new(&ray, pad).entry(&b, limit),
+                want,
+                "{ray:?} {b:?}"
+            );
+            hits += usize::from(want.is_some());
+            inside += usize::from(want == Some(0.0));
+        }
+        assert!(hits > 1000 && inside > 50, "hits {hits}, inside {inside}");
+    }
+
+    /// T07-017b: the selection makes the tree a full sort at every level would.
+    #[test]
+    fn the_build_keeps_the_order_of_a_sorted_one() {
+        fn sorted(order: &mut [usize], centers: &[Vec3]) {
+            if order.len() <= LEAF_SIZE {
+                return;
+            }
+            let (lo, hi) = order
+                .iter()
+                .fold((centers[order[0]], centers[order[0]]), |(lo, hi), i| {
+                    (lo.min(centers[*i]), hi.max(centers[*i]))
+                });
+            let e = hi - lo;
+            let axis = if e.x >= e.y && e.x >= e.z {
+                0
+            } else if e.y >= e.z {
+                1
+            } else {
+                2
+            };
+            order.sort_by(|a, b| {
+                centers[*a][axis]
+                    .total_cmp(&centers[*b][axis])
+                    .then(a.cmp(b))
+            });
+            let (left, right) = order.split_at_mut(order.len() / 2);
+            sorted(left, centers);
+            sorted(right, centers);
+        }
+        let mut rng = Lcg(32);
+        for count in [1, 4, 5, 9, 63, 700] {
+            let mut items = random_boxes(&mut rng, count);
+            // Several at one place, so the ties are met too.
+            for k in (0..count).step_by(3) {
+                items[k].0 = items[0].0;
+            }
+            let centers: Vec<Vec3> = items.iter().map(|i| i.0.center()).collect();
+            let mut want: Vec<usize> = (0..count).collect();
+            sorted(&mut want, &centers);
+            let want: Vec<u32> = want.iter().map(|i| items[*i].2).collect();
+            let tree = Bvh::build(items);
+            let got: Vec<u32> = tree.items.iter().map(|i| i.value).collect();
+            assert_eq!(got, want, "{count} items");
+        }
     }
 
     #[test]

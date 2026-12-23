@@ -260,6 +260,8 @@ impl PlaySession {
         if let Some(score) = score {
             self.game_mode.set_score(score);
         }
+        // T09-802: the chapter's statistics are those of a player who still had lives to lose.
+        self.game_mode.unfreeze();
         self.boot = Some(PlayerBoot::Restart);
     }
 

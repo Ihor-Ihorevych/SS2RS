@@ -607,14 +607,14 @@ fn game_over_shows_its_screen_on_esc_instead_of_auto_continuing() {
     assert!(session(&a).game_over());
 }
 
-/// T09-054: "Continue Playing" (the game-over screen's first item) respawns the very same session
-/// (`PlaySession::continue_after_game_over`), with no life back and the statistics frozen (T09-802).
+/// T09-054: "Continue Playing" (the game-over screen's first item) respawns the very same session,
+/// without lives and with the statistics frozen (T09-802, `PlaySession::continue_after_game_over`).
 #[test]
-fn continue_playing_freezes_the_statistics_and_resumes_the_same_session() {
+fn continue_playing_resumes_the_same_session_without_lives() {
     let mut a = app();
     a.start_level = Some(TEST_ROOM_ID.to_string());
     until_playing(&mut a);
-    let max_lives = force_game_over(&mut a);
+    force_game_over(&mut a);
     run_script(&mut a, [ScriptStep::Frame]);
     run_script(&mut a, tap(KeyCode::Escape));
     assert_eq!(a.menu.screen(), ScreenId::GameOver);
@@ -623,7 +623,6 @@ fn continue_playing_freezes_the_statistics_and_resumes_the_same_session() {
     assert!(a.is_playing());
     assert_eq!(a.state.scene, Scene::Playing);
     assert!(!session(&a).game_over());
-    assert!(max_lives > 0);
     assert_eq!(session(&a).game_mode().lives_left(), Some(0));
     assert!(session(&a).game_mode().frozen_at().is_some());
     assert_eq!(session(&a).health(), 100.0, "respawned at the start values");
