@@ -137,7 +137,6 @@ pub(crate) fn read_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ring::frame_ring;
 
     fn gains(speakers: Speakers, degrees: f32) -> [f32; MAX_GAINS] {
         speakers.around(degrees.to_radians(), 1.0).unwrap()
@@ -180,7 +179,7 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn device_frames_take_the_pairs_into_their_places_and_leave_centre_and_bass_silent() {
-        let (mut w, mut r) = frame_ring(16);
+        let (mut w, mut r) = crate::ring::frame_ring(16);
         // One 7.1 frame: front, rear, side; and half of the next, which is not read.
         w.push(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
         let mut seen = Vec::new();
