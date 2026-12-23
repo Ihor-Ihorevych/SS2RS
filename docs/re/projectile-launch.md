@@ -142,7 +142,7 @@ Not a weapon: the player puppet itself throws `ppp_pgppHandGrenade` (`HandGrenad
 
 - **Klodovik gun:** after the launch it calls the player puppet's `OnKlodovicSentFlying`, which increments a counter of the achievement manager; the **100th** shot unlocks achievement number 14 (**low** that it is "sent flying" and not "shots": the function increments on every call).
 - **Flamer:** launches **one** `Flamer.ep` projectile per shot (period 0.1 s, life 1.0 s, speed 30 m/s plus the owner's velocity, direct damage 6); the projectile class and its burning rules are `projectile-classes.md` section 5.2 and 5.4. Its inflictor is 19 (the flamer), not a `WeaponIndex`.
-- **Script launches.** One function of the script virtual machine reads a parameter file, a placement, a fire power, a launch velocity and a hit entity from the script stack and calls `SpawnProjectile` of the object it is given; level scripts can therefore launch any projectile at any power (which scripts do so is not examined; follow-up T01-223).
+- **Script launches.** One function of the script virtual machine reads a parameter file, a placement, a fire power, a launch velocity and a hit entity from the script stack and calls `SpawnProjectile` of the object it is given; a level script could therefore launch any projectile at any power, but **none of the 42 campaign scripts does** (T01-223, **medium-high**): among all the methods they call there is no launch. Their shooting commands are `AttackShoot` (12 places; the puppet's own shooting, so the enemy path with fire power 0) and the tool throws, which take neither a fire power nor a parameter file. So the file maxima that no player weapon passes are not used by a campaign script either. The other worlds' scripts and the `.mac` files were not searched.
 - **Enemies** launch through the shooter (`CShooterEntity::FireProjectile`, fire power 0, `projectile-classes.md`) or through the puppet functions above; T01-143.
 
 ## Invariants
@@ -160,7 +160,7 @@ Ranked by what blocks an implementer. New task IDs are appended to `docs/roadmap
 
 1. **The weapon state machine around the shot**: **answered in `weapon-timing.md` (T01-117)** (`DoFiringsFromLastFireTime` and `OnStep` read in full: the exact shot-count arithmetic after a long frame, states and their durations, the firing cadence). Left open there: whether a pending charge survives a weapon switch (`PutDown` deletes the charging weapon's entity outright, so in the retail code it plainly does not — not cross-checked against the live oracle).
 2. **Whether a projectile that was given an "immediately hit" entity explodes at once** and what its `OnCreate` does with it (`projectile-classes.md` 5.1 open question 1). **T01-222.**
-3. **Which scripts launch projectiles and with which fire power** (the script native function; the 36+ files whose maxima no player weapon uses may be used there). **T01-223.**
+3. **Which scripts launch projectiles**: **answered (T01-223)**, section 8: none in the campaign.
 4. **Run-time checks on the original** of the numbers of this page (charge times, speeds, recoil periods, the zap gun's two powers): **T01-124.**
 5. The sign of the engine's Euler pitch and the identity of achievements 14 and 17: part of **T01-114** (the player puppet).
 6. **The grenade launcher's fire power 0**: it is certain that the code passes 0 (read in the call), but it is unusual next to the cannon; the data's maxima (direct 35 against 0) agree with a power that never exceeds 0 (the same for the rocket), so a defect of the original is possible. Left to T01-124.
