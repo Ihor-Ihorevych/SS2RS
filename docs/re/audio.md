@@ -31,7 +31,7 @@ A **sound** in a world is a pair: a `CSoundSource` (a placed aspect) and its `CS
 
 | `CSoundChannel` member | Observed | Meaning |
 |---|---|---|
-| `.1` `SndFlags` | 0 (1,477), 3 (40), 1, 7 | flag bits; 3 and 7 are looping or 3D variants (unconfirmed), `mat.md` lists more values |
+| `.1` `SndFlags` | 0 (1,477), 3 (40), 1, 7 | flag bits, see "`SndFlags`" below |
 | `.2` feeder | null for 1,477, set for 42 | a `CSoundFeeder` for streamed sounds |
 | `.3` sound pointer | | the `CBaseSound` (a `.wav` or `.ogg`) |
 | `.4` sync list | | the world's `CSoundSyncList` |
@@ -39,7 +39,7 @@ A **sound** in a world is a pair: a `CSoundSource` (a placed aspect) and its `CS
 | `.11` | 0.99 to 1.007 | **pitch** (a random offset around 1) |
 | `.20` | 10 (727), 5 (655), 1 (62), 0 (60), 30 (6) | **hot spot** (full volume up to this distance) |
 | `.21` | 50 (621), 75 (594), 150 (114), 5 (35), 0 (60) | **fall-off** (the distance where it stops) |
-| `.22` | 1 (1,516), 0 (3) | a flag (3D on/off or "loop"), unconfirmed |
+| `.22` | 1 (1,516), 0 (3) | volume outside the cone, 0 to 1 (T01-067, **medium**) |
 | `.33`, `.34` | 360 (1,518), 120 (1) | **cone angles**, degrees: 360 is omnidirectional (inner and outer cone) |
 | `.25`, `.26` | placement, velocity | position and orientation of the channel, velocity vector (0) |
 
@@ -66,6 +66,21 @@ A **static sound entity** (`SStaticSoundEntity`, properties `SStaticSoundPropert
 | Navigation beacon and objective fade-out | 20 | 40 |
 
 (The two puppet sets are `gpp_psr` and `gpp_psrOther`, the second for other characters.) These numbers are the starting point for a **distance attenuation** that is full volume inside the hot spot and silent beyond the fall-off; **the curve in between is not in the data** (linear in distance and inverse-distance are the natural candidates; to be measured, see open questions).
+
+## `SndFlags` (T01-067)
+
+Read from the engine's `CSoundChannel::Update`, `CSoundSyncList::UpdateList`, `CSoundChannel::Play`, `CSoundSource::Initialize` and `sfxCreateSoundBuffer`. **High** for 1, 2, 8 and 0x40; **medium** for 4 and 0x20. The enumeration's own names were not found.
+
+| Value | What the engine does with it |
+|---|---|
+| 1 | Looping. A channel loaded from a world with this bit and a sound is started again by the sync list; one without it is not. |
+| 2 | Positional (3D). Without it the channel plays at its volume times the slider, with no distance rule, cone or direction. |
+| 4 | With bit 2 only: inside the hot spot the voice comes from straight ahead of the listener with no relative velocity, and the direction turns towards the real one with distance. It is fully real a third of the way from the hot spot to the fall-off (the factor is from T06-049). |
+| 8 | The volume follows the music slider instead of the effects slider. |
+| 0x20 | A speaking voice. While a playing channel with this bit has a volume above a small threshold (value not read), every channel without it is multiplied by the console variable `sfx_fAttenuationByVoice` (held to 0.1..1; default not read). |
+| 0x40 | The volume follows the movie slider. |
+
+Bit 0x10 is not tested in any function read. A stereo file cannot be positional: the library drops bit 2 for a buffer with more than one channel.
 
 ## Environments (reverb zones)
 
@@ -118,7 +133,7 @@ For a reimplementation: model positional sources with `{volume, pitch, hot spot,
 
 ## Open questions
 
-The "What is not in the data" list, plus: the bits of `SndFlags`, member `.22`, and the values of `SfxEnvironment`.
+The "What is not in the data" list. The distance curve is settled below (T06-003), `SndFlags` and member `.22` above, and the `SfxEnvironment` values in [`worldcontent-sound-media.md`](worldcontent-sound-media.md) section 2.
 
 ## Test vectors
 

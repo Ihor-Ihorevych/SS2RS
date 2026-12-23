@@ -155,7 +155,7 @@ Section 1 of each companion page. The editor-side strings are the DLL's own: the
 Ranked by what blocks an implementer. IDs are **new** (appended to `docs/roadmap/T01-reverse-engineering.md`).
 
 1. **The animation, destruction and macro behaviour of static models and props in full** (`OnCreate`, `PostReceiveUpdate`, `SetupCollision`, `DestroyOnePhaseLoop`, `ExecuteDestruction`, the death spawner, the anim-event handler, the model destruction data): **T01-175** (statics), **T01-176** (props: physics mechanism, collision and splash effects, tool handling).
-2. **Effects**: the effect-life types, the sound flags, the three effect creation functions and the material effect tables, the text effect entity: **T01-177**, **T01-178**.
+2. **Effects**: the text effect entity (the rest is in `worldcontent-effects.md`: T01-177, T01-178).
 3. **Sound, vibration, environment and movies**: the static sound state machine in detail, the 20 `SfxEnvironment` values and what the sound environment does, who creates the movie player and the static vibration: **T01-179**, **T01-180**, **T01-181**.
 4. **Markers and debug**: the consumers of the path marker, the nav-mesh marker's call on the world info entity, the hard-coded marker move, the debug function family `samDbg*` and the dump configuration: **T01-182**, **T01-183**.
 5. **Run-time checks on the original** (net behaviour of the family, destruction cascade, effect lifetimes, sound fades; numbers only): **T01-184**.

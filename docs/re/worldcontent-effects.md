@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-110 (overview [`worldcontent-classes.md`](worldcontent-classes.md); this page covers 13 exported classes plus the data's `CTextEffectEntity`)
 - **Author:** @Ihor-Ihorevych/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the identity of `CParticleEffectEntity` with the data's `CEffectEntity`, the member tables and their order, the counts, the copies from record to entity and the state values (`tools/re/worldcontent_classes_verify.py`), and, as of T01-178, for `CShakingParams`' member names (the existing generated schema, no new reading needed) and for `samCreateSchemeSound`'s mechanism, read in full; **medium** for the state machine, the net rules and the creation functions (one reading each, **nothing was run**), and for `samSpawnEffectForMaterial`'s two-tier dispatch (read in full, but three of its five or so named-event comparisons could not be matched to their literal text); **low** for the methods marked `P` or `N`, for the effect-life values, for `CTextEffectEntity` (confirmed to have no exported function at all, not merely unread) and for the remaining open questions.
+- **Confidence:** **high** for the identity of `CParticleEffectEntity` with the data's `CEffectEntity`, the member tables and their order, the counts, the copies from record to entity and the state values (`tools/re/worldcontent_classes_verify.py`), and, as of T01-178, for `CShakingParams`' member names (the existing generated schema, no new reading needed) and for `samCreateSchemeSound`'s mechanism, read in full; **medium** for the state machine, the net rules and the creation functions (one reading each, **nothing was run**), and for `samSpawnEffectForMaterial`'s two-tier dispatch (read in full, but three of its five or so named-event comparisons could not be matched to their literal text); **medium** for the effect-life values, `OnCreate`, `ExecuteDestruction` and the placement provider (T01-177); **low** for the methods marked `P` or `N`, for `CTextEffectEntity` (confirmed to have no exported function at all, not merely unread) and for the remaining open questions.
 
 Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md) (marks, order rule), `pfx.md`, `pfx-schema.md` and `effects-pipeline.md` (the particle effect resources, `CEffect`), `fx.md`, `wld-sound-effects.md` and `audio.md` (sounds), `replication.md`.
 
@@ -29,7 +29,8 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md) (marks, orde
 - **Identity of `CParticleEffectEntity` and `CEffectEntity`** (two readings): the member table registered as `CEffectEntity` has 18 members with the **same layout** as the constructor and the net functions of `CParticleEffectEntity` (the constructor stores 1 into auto start, emitting and net emitting, and 0 into the state, the lifetime type, the pitch members and the handles; `PreSendUpdate` copies the state and the emitting flag into the two flagged members), and the data's entities carry those values.
 - **Methods.** Read: the constructors; the particle effect's `OnBoot`, `OnShutDown`, `SetState`, `Start`, `Stop`, `Terminate`, `StateStarted`, `StateTerminating`, `StateStopped`, `EnableEmitting`, `DisableEmitting`, `PostReceiveUpdate`, `PreSendUpdate`, `GetNetBehavior`, `PerformParenting`, `OnDelete`; the simple effect's `GetNetBehavior`, `OnBoot`, `OnDelete`, `GetRelevantDistance`; the shaker's `OnCreate`. Profiled: `OnCreate` of the particle, simple and sound effects, `OnUpdate`, the properties' `CreateEffectEntity` and `GetBoundingBox`.
 - **Creators** were found as callers of the properties classes' constructors (names as exported or as named in the DLL).
-- **Not checked:** nothing was run; the values of `EffectLifeType`, the sound flags (`SndFlags`) and the particle effect resources were not read; `CTextEffectEntity` has no exported function, so its behaviour was not read.
+- **T01-177** read `CEffect`'s render and existence time, the machine emitter's count limit, `CEffectInstance`, the placement part of `CEffectRenderable`, and the particle effect entity's `OnCreate`, `StateStarted` and `ExecuteDestruction`.
+- **Not checked:** nothing was run; `CTextEffectEntity` has no exported function, so its behaviour was not read.
 - **T01-178** additionally read, in full, `Sam2Game.dll`'s `samSpawnEffectForMaterial` and `samCreateSchemeSound`; `CShakingParams`' member names were taken from the existing `wld-entity-schema.md` (generated from the data's own type table, no new binary reading). `samCreateShakerEffect` and the material's own per-event lookup helpers were not read.
 
 ## Layout / rules
@@ -42,7 +43,7 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md) (marks, orde
 |---|---|---|---|
 | 5 `@` | `en_hedr` | editor-only renderable (a small primitive) | set |
 | 4 `@` | `en_hre` | the effect renderable (`CEffectRenderable`) | set |
-| 6 | `en_fxltLifeType` | `EffectLifeType` of the effect (taken from the effect resource at creation) | 0 in 123, 1 in 2,192, 2 in 37 |
+| 6 | `en_fxltLifeType` | `EffectLifeType` of the effect (taken from the effect resource at creation; values below) | 0 in 123, 1 in 2,192, 2 in 37 |
 | 7 | `en_bSpawnedEffect` | made by code (deleted at shut-down, not hidden) | 1 in **5**, 0 in 2,347 (the 5 are the entities without a record, `wld-entities.md`) |
 | named | `en_bAutoStart` | start at boot | 1 in 2,028; equals the record in all 2,347 |
 | named | `en_idParentPart`, `en_idParentPartAttachment` | the parent's part and attachment | equal the record in all |
@@ -55,7 +56,23 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md) (marks, orde
 | named | `en_bEmitting` | the effect emits particles | 1 in all |
 | named **R** | `en_bNetEmitting` | the net copy | 1 in all |
 
-**Record** (`CEffectProperties`, 8; labels from the DLL): `ep_pefEffect` "Effect" (a `CEffect`, set in all 2,347), `ep_pesSound` "Sound" (a `CParticleEffectSound`: "Sound", "Volume" 0.35..1, "Pitch" 0.5..1.25, "Random pitch" 0.01..0.2, "Hot spot" 1..100, "Fall off" 5..300, "Flags" 2, 3 or 7; constructor defaults 1, 1, 0.01, 5, 10, 2), `ep_fStretch` "Stretch" (default 1; −1.7..20 in the data), `ep_idParentPart` "Parent part", `ep_idParentPartAttachment` "Parent part attachment", `ep_bSpawnedEffect` (0 in all records), `ep_bAutoStart` "Auto start" (default 1), `ep_hepRelevantEntity` "Relevant entity" (2 set): the entity whose visibility the effect follows. `OnStretch` sets the stretch; `OnGetStretch` returns it on all three axes (R).
+**Record** (`CEffectProperties`, 8; labels from the DLL): `ep_pefEffect` "Effect" (a `CEffect`, set in all 2,347), `ep_pesSound` "Sound" (a `CParticleEffectSound`: "Sound", "Volume" 0.35..1, "Pitch" 0.5..1.25, "Random pitch" 0.01..0.2, "Hot spot" 1..100, "Fall off" 5..300, "Flags" 2, 3 or 7; constructor defaults 1, 1, 0.01, 5, 10, 2), `ep_fStretch` "Stretch" (default 1; −1.7..20 in the data), `ep_idParentPart` "Parent part", `ep_idParentPartAttachment` "Parent part attachment", `ep_bSpawnedEffect` (0 in all records), `ep_bAutoStart` "Auto start" (default 1), `ep_hepRelevantEntity` "Relevant entity" (2 set): see below. `OnStretch` sets the stretch; `OnGetStretch` returns it on all three axes (R).
+
+**`EffectLifeType` (`CEffect.12`; T01-177, medium).** The effect's duration is `CEffect.1` in seconds (default 10). Each particle effect has its own start delay. The names of the values were not found.
+
+| Value | Files | Rule |
+|---|---|---|
+| 0, one shot | 410 | A particle effect starts after its delay and runs over one duration; outside that window it emits nothing. Its particle count is a limit. |
+| 1, looping | 178 | The effect's clock restarts at the end of each duration, start delays are not applied and the particle count is not a limit. |
+| 2, endless | 16 | As 0 (delays, count limit), but the emitters are not switched off at the end of the duration. |
+
+The existence time is the duration plus the longest time any of its particle effects reports; the dying time is what is left of it.
+
+**`OnCreate` (T01-177, medium).** Copies the record to the entity; creates the editor primitive and the effect renderable (with the record's `.pfx` and stretch, at power 1); takes the life type from the `.pfx`; gives the instance the relevant entity when the record names one; creates the sound source with the volume held to 0..1, the record's hot spot and fall-off, no cone; and, **when auto start is on, sets state 1 and starts at once**. The sound's flags are `SndFlags` ([`audio.md`](audio.md)); bit 1 makes it loop.
+
+**Relevant entity.** It is only stored, on the effect instance. No reader of it was found in the renderer module, so what it changes is open (the earlier reading "the effect follows its visibility" is from the label alone).
+
+**Placement provider.** Each frame the renderable asks, in this order: its provider, if it has one, for the placement at its attachment name (a false answer draws nothing); else the owning model's attachment. The provider's base class answers nothing, no class in the decompiled modules overrides it under an exported name, and all 3,590 stored handles are null, so who provides one is open.
 
 **State machine (R).** `SetState(s)` stores the state and runs `StateStarted` (1), `StateTerminating` (2) or `StateStopped` (3).
 - `OnBoot`: place the effect at its stored placement; if there is a parent entity, attach to the parent's part and attachment (`PerformParenting`); if auto start is set, state 1.
@@ -65,9 +82,9 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md) (marks, orde
 - Macro functions `Start`, `Terminate`, `Stop` set the state; **`Start`, `Terminate`, `Stop`, `EnableEmitting` and `DisableEmitting` print an error and do nothing when `en_bAutoStart` is on** (`Can't execute macro function "Start()" on effect entity which has enabled auto start flag.`). `ClearEmittedParticles` removes the live particles. `EnableEmitting` and `DisableEmitting` set `en_bEmitting` and start or stop the sound.
 - `OnShutDown`: a spawned effect is deleted; otherwise state 3 and the renderable is hidden. `OnDelete` deletes the three owned objects (renderable, editor renderable, sound source).
 - `PostReceiveUpdate` (client): when the net state differs from the state, apply it (the same three functions); when the net emitting flag differs, enable or disable emitting.
-- `SetEffectPlacementProvider(p)` hands the renderable an object that gives the effect its placement each frame (used by weapons and the body; P). `GetRelevantDistance` is the effect's own range member, else the large constant.
+- `SetEffectPlacementProvider(p)` hands the renderable the object described above. `GetRelevantDistance` is the effect's own range member, else the large constant.
 
-**Net.** Overview section 4: static when the parent is destructible or when not auto-started; else none; 2 of 18 members replicated. `CParticleEffectProperties::CreateEffectEntity(effect, factor)` (R) is the code path: it sets the record's effect, **marks it a spawned effect, sets the stretch to `factor` times the effect's own stretch** and spawns the entity; `samCreatePFX` is its caller. **Hooks overridden:** `OnCreate`, `OnUpdate`, `OnDelete`, `OnBoot`, `OnShutDown`, `SetAbsPlacement`, `GetAbsPlacement`, `GetBoundingBox`, `CollectForSortedIteration`, `GetNetBehavior`, `GetRelevantDistance`, `PreSendUpdate`, `PostReceiveUpdate`, `ExecuteDestruction` (sets the renderable's hidden flag; profiled only, T01-177); new: `PerformParenting`, `SetEffectPlacementProvider`.
+**Net.** Overview section 4: static when the parent is destructible or when not auto-started; else none; 2 of 18 members replicated. `CParticleEffectProperties::CreateEffectEntity(effect, factor)` (R) is the code path: it sets the record's effect, **marks it a spawned effect, sets the stretch to `factor` times the effect's own stretch** and spawns the entity; `samCreatePFX` is its caller. **Hooks overridden:** `OnCreate`, `OnUpdate`, `OnDelete`, `OnBoot`, `OnShutDown`, `SetAbsPlacement`, `GetAbsPlacement`, `GetBoundingBox`, `CollectForSortedIteration`, `GetNetBehavior`, `GetRelevantDistance`, `PreSendUpdate`, `PostReceiveUpdate`, `ExecuteDestruction` (**sets state 2, terminating**, when the parent is destroyed; T01-177); new: `PerformParenting`, `SetEffectPlacementProvider`.
 
 ### 2. `CParticleEffectSound` (value structure, 7 members)
 
@@ -116,7 +133,7 @@ Members (`SSoundEffectEntity`, 3): `en_hss` (sound source), `en_pbs` (sound), `e
 
 ## Open questions
 
-1. The remaining particle-effect behaviour: the `EffectLifeType` values (0, 1, 2) and which effect resources give which, `OnCreate`, the effect placement provider, the relevant entity, `ExecuteDestruction`: **T01-177**.
+1. ~~The remaining particle-effect behaviour.~~ **Answered (T01-177)** in section 1, except two points: what reads the relevant entity, and which object is ever given to `SetEffectPlacementProvider`.
 2. ~~The creation functions of the simple and sound effects.~~ **Answered (T01-178)**, see section 3 above: `samSpawnEffectForMaterial`'s dispatch is two-tier (the material's own per-event table, plus a short hardcoded list of named events — `Thrust`, `ChainSaw`, `BeamHit` confirmed, two more not pinned down — that override the hot spot/fall-off from global parameters); `samCreateSchemeSound` picks a weighted sound from the model's own sound scheme. **The text effect entity stays open**: confirmed (not merely unread) to have no exported function in this build at all; its behaviour is the engine's own text-rendering system.
 3. ~~Shaking parameters (`CShakingParams` 10 words).~~ **Answered (T01-178)**, from the existing generated schema, no new reading needed: `sp_fHotSpot`, `sp_fFallOff`, `sp_fDamping`, `sp_fYIntensity`, `sp_fZIntensity`, `sp_fBIntensity`, `sp_fYFreq`, `sp_fZFreq`, `sp_fBFreq`, `sp_fConstIntensityPeriod`. The shaker's range display (`RenderRanges`) and `samCreateShakerEffect` itself stay open, not read this task.
 
