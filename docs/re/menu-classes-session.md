@@ -78,7 +78,7 @@ All verified against the layouts (script section 5) and, where marked, against `
 | `opslGameType` (session) | 0 to `GT_COOPERATIVE` 2, 1 to `GT_DEATHMATCH` 4 | `sgp_gtGameType` | read, `players-session-classes.md` |
 | `islMaxPlayersPC` (1 to 16, default 2), `islPrivateSlots` (0 to 4) | the number | `sgp_ctMaxPlayers`, `sgp_ctPrivateSlots` | read |
 
-The coop layout's defaults (script): difficulty `NORMAL`, lives on and 3, friendly fire `NO`, respawn in place `YES`, rocket jumping `YES`, combo weapons `NO`, sprinting `NO`, max multiplier 100%. `CMSItemSettings` (11 boxes: health `XS`, `S`, `M`, `L`, `XL` and armor `XS`, `S`, `M`, `L`, `XL`, `XXL`), `CMSPowerupSettings` (4: serious speed, serious damage, invisibility, invulnerability) and `CMSWeaponSettings` (14 weapons) are **per-item allow lists**: each `_OnChange` (110 bytes) **adds or removes the item's name from the session's disabled-item list** (the strings are the item names `HealthXS` ... `ArmorXXL`, `InvisibilityPowerUp`, `InvulnerabilityPowerUp`, `SeriousDamage`, `SpeedPowerUp`, and for weapons `AutoShotgun`, `BeamGun`, `Cannon`, `CircularSaw`, `DoubleShotgun`, `GrenadeLauncher`, `Klodovik`, `MiniGun`, `PlasmaRifle`, `RocketLauncher`, `Sniper`, `ZapGun`; for `opslDoubleColts` and `opslDoubleUzis` the handlers carry no name string: shared code, low). All boxes default to `NO` in the layout (index 1). Which list holds the names (the session's item filters) is **not read**: T01-201.
+The coop layout's defaults (script): difficulty `NORMAL`, lives on and 3, friendly fire `NO`, respawn in place `YES`, rocket jumping `YES`, combo weapons `NO`, sprinting `NO`, max multiplier 100%. `CMSItemSettings` (11 boxes: health `XS`, `S`, `M`, `L`, `XL` and armor `XS`, `S`, `M`, `L`, `XL`, `XXL`), `CMSPowerupSettings` (4: serious speed, serious damage, invisibility, invulnerability) and `CMSWeaponSettings` (14 weapons) are **per-item allow lists**: each `_OnChange` (110 bytes) **adds or removes the item's name from the session's disabled-item list** (the strings are the item names `HealthXS` ... `ArmorXXL`, `InvisibilityPowerUp`, `InvulnerabilityPowerUp`, `SeriousDamage`, `SpeedPowerUp`, and for weapons `AutoShotgun`, `BeamGun`, `Cannon`, `CircularSaw`, `DoubleShotgun`, `GrenadeLauncher`, `Klodovik`, `MiniGun`, `PlasmaRifle`, `RocketLauncher`, `Sniper`, `ZapGun`; for `opslDoubleColts` and `opslDoubleUzis` the handlers carry no name string: shared code, low). All boxes default to `NO` in the layout (index 1). The list is the console variable `sam_strDisabledItems` (6).
 
 ### 5. Votes, level choice and player list
 
@@ -86,6 +86,16 @@ The coop layout's defaults (script): difficulty `NORMAL`, lives on and 3, friend
 - **`CMSCallAVote`** (layout `cmscallavote`, class `SInGameMenu`, 6 gadgets: four buttons, popup underlay; 13 functions, 6 named): `btnNextMap_OnClick` and `btnRestartMap_OnClick` (10 bytes each) **call the vote** and close the menu; `btnKickPlayer_OnClick` and `btnTimeBanPlayer_OnClick` open `CMSPlayerList` and put it in **selection mode**; `PlayerList_PlayerSelected(player)` (98 bytes) calls the kick vote or the time-ban vote for the chosen player (depending on which button was pressed) and closes. `PostCreate` (54 bytes) disables `btnRestartMap` in some state (profiled). Opened by the in-game link `lnkCallAVote` (PC only).
 - **`CMSPlayerList`** (layout `cmsplayerlist`, 4 gadgets: `lstPlayerList`; 11 functions, 4 named): the **player list**. In selection mode `PlayerList_OnSelect` (210 bytes) closes the screen and raises the event `PlayerSelected` with the player index on the screen below (this is how `CMSCallAVote` gets it); otherwise `OnSetCurrent` puts the entry **"kick player"** into the button bar and `KickPlayer_OnYes` kicks the highlighted player (`KickPlayer_OnNo` empty). Opened from the in-game menu (`lnkPlayerListPC`; the Xbox build uses `CMSOnlinePlayerList`, `menu-classes-online.md`).
 - **`CMSSelectSessionLevel`** (layout `cmsselectsessionlevel`, class `SMSSelectSessionLevel`, 6 gadgets; 12 functions, 5 named): the multiplayer **level list** (the same pattern as `CMSSelectLevel`, `menu-classes-play.md`). **`SelectLevelItem_OnSelect` (279 bytes, read):** if the **network cable is not connected** it sends the message `Message.Network.CableDisconnected` to the player and stays; otherwise it closes the screen, **copies the profile's six game options** (enemy multiplier, maximum multiplier, use lives, rocket jumping, combo weapons, sprinting) **into the session parameters**, and **starts the session on the chosen level**. `OnSetCurrent` hides the connection logos as above and focuses the list.
+
+### 6. What the screens drive in the session (T01-201)
+
+Read in `Sam2Game.dll` (the item-switch handlers and their list helpers, `CGameInfoEntity::IsItemAllowed`, `CMSCallAVote`, `CMSPlayerList`, `CVotingInfoEntity`, `CMSOptiMatch`) and `Engine.dll` (`CNetworkSession` slots, the connect handler, the Steam online interface).
+
+- **Disabled items** (**medium**): the item, powerup and weapon switches edit `sam_strDisabledItems`, names joined by `;`. The game info entity copies it when it boots. The filter acts **only in deathmatch and only on the host**: an item is refused when its class name, without `Entity`, `Item` and the leading `C`, matches an entry. In cooperative every item is allowed.
+- **Call a vote** (**medium**): next map and restart start at once; kick and time-ban first pick a player by name from the player list. **The caller votes yes automatically**; the host's voter index is 16, a client's its client index. No admin right is needed; the type must be enabled and the other rules are in `replication.md` 3.8 and 3.14 (60 s window, more than half). The direct **"kick player"** button of the player list appears **only on the host**.
+- **Limits** (**medium**): the time limit is in **minutes**, the frag limit in frags (`replication.md` 3.14). `net_bClientsMayPause`: `replication.md` 3.7.
+- **Private slots** (**medium**): when the session starts, public slots = maximum players minus private slots (not below 0). The host takes one public slot (a private one if there is no public one). A joining request that asks for a private slot gets one if any is free, else a public one; a request that does not ask can use only public slots; with none left the answer is "No free slots available". The request to be private is not authenticated.
+- **Match filter** (**medium**): five values: difficulty (1 to 5, or -1 for any), game type as its description text (empty for any), one of the two yes/no/any boxes as 1, 0 or -1 (which box was not read), the player count (or -1), and a last value always -1. The sort order is kept separately as the setting `ServerSortOrder`. The Steam backend stores the five values, but **no read of them was found** in it: the search it starts filters only on the game directory (**low**). A lobby publishes `hostname`, `levelname`, `maxplayers`, `numplayers`, `gamever`, `gametype`, `difficulty`, `friendlyfire` and `valid`.
 
 ## Invariants
 
@@ -97,11 +107,11 @@ The coop layout's defaults (script): difficulty `NORMAL`, lives on and 3, friend
 
 ## Open questions
 
-1. Which list the item, powerup and weapon switches write (the disabled-item names), the format of the OptiMatch filter and the lobby protocol: T01-201.
+1. The lobby protocol behind the search, and which yes/no box the match filter carries (6).
 2. The profile's six saved options (their storage and the file): T01-199.
-3. The units and effect of `sgp_ctTimeLimit`, `net_bClientsMayPause` and the private slots in a running session: T01-201 (`replication.md`).
+3. Answered in 6 (T01-201).
 4. The empty system link classes and `CCreateMatchMenuScreen`: T01-205.
-5. The vote functions' effect on the server (admin rights, timers): T01-201.
+5. Answered in 6 and `replication.md` 3.14 (T01-201).
 
 ## Test vectors
 
