@@ -18,13 +18,21 @@
 //! [`CharacterTool::referenced_files`] list them and the loaders record them as dependencies.
 //! A root class the spec does not know fails loudly instead of being guessed.
 //!
-//! ```ignore
-//! let db = ss2_format_rsc::ResourceDatabase::from_bytes(&bytes)?;
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/rsc.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of an `.rsc` file and of a `.ctl` file, from the VFS or `std::fs::read`.
+//! # let bytes = (fixture::menu_screen_file("CMenuScreenLayout"), fixture::tool_file("CCharacterTool", true, None));
+//! let db = ss2_format_rsc::ResourceDatabase::from_bytes(&bytes.0)?;
+//! # assert!(db.menu_screen().is_some());
 //! if let Some(screen) = db.menu_screen() {
 //!     println!("{} gadgets for {}", screen.gadgets.len(), screen.screen_class);
 //! }
-//! let tool = ss2_format_rsc::CharacterTool::from_bytes(&ctl_bytes)?;
+//! let tool = ss2_format_rsc::CharacterTool::from_bytes(&bytes.1)?;
 //! println!("throw animation: {}", tool.throw.name);
+//! # Ok(())
+//! # }
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};

@@ -19,18 +19,28 @@
 //! their own, the particle effects of the destruction configurations and the physical material of the default
 //! mechanism.
 //!
-//! ```ignore
-//! let model = ss2_format_mdl::Model::from_bytes(&bytes)?;
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/mdl.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of an `.mdl` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::model_file(&fixture::Spec::new(&[fixture::Inst::Embedded]));
+//! use ss2_format_mdl::{MeshSource, Model};
+//! let model = Model::from_bytes(&bytes)?;
+//! # assert!(matches!(model.mesh(), MeshSource::Embedded(_)));
 //! match model.mesh() {
 //!     MeshSource::Embedded(mesh) => {
 //!         for surface in &mesh.lods[0].surfaces {
-//!             // surface.indices, surface.positions, surface.normals, surface.uv_sets ...
 //!             let texture = model.material_of(surface).and_then(|m| m.base_color_texture());
+//!             println!("{} vertices, texture {texture:?}", surface.positions.len());
 //!         }
 //!     }
-//!     MeshSource::External(bmf_path) => { /* load the .bmf; its materials are in that file */ }
+//!     // Load the `.bmf`: its materials are in that file or in the model's mesh modifiers.
+//!     MeshSource::External(bmf_path) => println!("{bmf_path}"),
 //!     MeshSource::None => {}
 //! }
+//! # Ok(())
+//! # }
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};

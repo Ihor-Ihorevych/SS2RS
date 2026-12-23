@@ -13,13 +13,21 @@
 //! What is **not** done here: materials are only identified ([`MaterialRef`]; the material loader
 //! is T02-018), morph maps are not read, and the editor-side records after `EDOB` are skipped.
 //!
-//! ```ignore
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/bmf.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.bmf` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::quad_with_collision();
 //! let mesh = ss2_format_bmf::Mesh::from_bytes(&bytes)?;
+//! # assert!(mesh.lods.iter().any(|l| l.is_for_pc()) && mesh.collision.is_some());
 //! for lod in mesh.lods.iter().filter(|l| l.is_for_pc()) {
 //!     for surface in &lod.surfaces {
-//!         // surface.indices, surface.positions, surface.uv_sets[0], ...
+//!         println!("{} indices, {} vertices", surface.indices.len(), surface.positions.len());
 //!     }
 //! }
+//! # Ok(())
+//! # }
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};

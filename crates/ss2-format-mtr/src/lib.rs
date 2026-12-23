@@ -7,19 +7,28 @@
 //! parameters ([`Param`]) with texture references resolved to file paths, and the class names of
 //! the animating modifiers.
 //!
-//! What is deliberately **not** here: what a shader class computes (`T01-020`/`T01-059`), the
-//! meaning of the blend codes and unnamed floats (kept as numbers), and the graphs behind
-//! modifiers. The same conversion works for the presets embedded in `.bmf` and `.mdl` files
-//! ([`Material::from_preset`]).
+//! What is deliberately **not** here: what a shader class computes (`T01-020`/`T01-059`) and the
+//! meaning of unnamed floats (kept as numbers). The same conversion works for the presets embedded
+//! in `.bmf` and `.mdl` files ([`Material::from_preset`]).
 //!
-//! ```ignore
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/mtr.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.mtr` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::material_file(true, 1000);
 //! let file = ss2_format_mtr::MaterialFile::from_bytes(&bytes)?;
+//! # assert!(!file.presets.is_empty());
 //! for material in &file.presets {
 //!     for config in &material.configs {
 //!         println!("{:?} for platforms {:#x}", config.shader, config.platform_mask);
-//!         for (member, texture) in config.textures() { /* member number and .tex path */ }
+//!         for (member, texture) in config.textures() {
+//!             println!("  .{member}: {texture}");
+//!         }
 //!     }
 //! }
+//! # Ok(())
+//! # }
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};
