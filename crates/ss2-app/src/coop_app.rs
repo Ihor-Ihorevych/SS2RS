@@ -260,7 +260,7 @@ impl CoopApp {
         let (Some(beacon), Live::Host { rt, .. }) = (&mut self.beacon, &self.live) else {
             return;
         };
-        let players = rt.clients().count() + usize::from(!self.dedicated);
+        let players = crate::coop_discovery::players_listed(rt.clients().count(), self.dedicated);
         beacon.poll(now_us, &self.name, &self.level, players);
     }
 
