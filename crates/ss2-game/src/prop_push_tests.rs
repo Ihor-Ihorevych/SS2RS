@@ -6,6 +6,7 @@ use crate::projectile::{DamageHit, DamageType, TargetId};
 
 fn hit(damage_type: DamageType, amount: f32, direction: Vec3) -> DamageHit {
     DamageHit {
+        impulse: None,
         amount,
         damage_type,
         dealer: TargetId(0),

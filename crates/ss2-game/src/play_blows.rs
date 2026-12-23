@@ -71,6 +71,7 @@ impl PlaySession {
             }
         }
         let hit = DamageHit {
+            impulse: None,
             amount: swing.damage.trunc(),
             damage_type: swing.blow.damage_type,
             dealer: owner,

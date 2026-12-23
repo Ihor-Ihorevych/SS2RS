@@ -809,6 +809,7 @@ impl GameplayWorld {
                 && let Some(puppet) = self.puppets.get_mut(&rider)
             {
                 let hit = crate::projectile::DamageHit {
+                    impulse: None,
                     amount: super::queries::INSTAKILL_DAMAGE,
                     damage_type: crate::projectile::DamageType::Unset,
                     dealer: crate::projectile::NO_DEALER,

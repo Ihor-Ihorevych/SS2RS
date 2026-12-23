@@ -198,6 +198,7 @@ fn run_level(id: &str, budget_s: f64) {
                 for t in hg.0.gameplay_mut().damage_targets_mut() {
                     if t.is_puppet() && (t.position() - at).length() < 25.0 {
                         let hit = DamageHit {
+                            impulse: None,
                             amount: 45.0,
                             damage_type: DamageType::Piercing,
                             dealer: NO_DEALER,
@@ -216,6 +217,7 @@ fn run_level(id: &str, budget_s: f64) {
                 for t in hg.0.gameplay_mut().damage_targets_mut() {
                     if t.is_puppet() && (t.position() - at).length() < 25.0 {
                         let hit = DamageHit {
+                            impulse: None,
                             amount: 45.0,
                             damage_type: DamageType::Piercing,
                             dealer: NO_DEALER,
@@ -350,6 +352,7 @@ fn run_level(id: &str, budget_s: f64) {
         for t in hg.0.gameplay_mut().damage_targets_mut() {
             if t.is_puppet() {
                 let hit = DamageHit {
+                    impulse: None,
                     amount: 1.0e6,
                     damage_type: DamageType::Piercing,
                     dealer: NO_DEALER,

@@ -1034,6 +1034,7 @@ fn shots_to_kill(vfs: &dyn Vfs, weapon: u16, target: &PuppetRuntime) -> u32 {
         if let Some(class) = &hitscan {
             for _ in 0..class.pellets {
                 puppet.receive_damage(DamageHit {
+                    impulse: None,
                     amount: class.damage,
                     damage_type: class.damage_type,
                     dealer: PLAYER_TARGET,
@@ -1043,6 +1044,7 @@ fn shots_to_kill(vfs: &dyn Vfs, weapon: u16, target: &PuppetRuntime) -> u32 {
             }
         } else if let Some(class) = &projectile {
             let explosion = Explosion {
+                push: None,
                 position: puppet.position + Vec3::new(0.0, 1.0, 0.0),
                 owner: PLAYER_TARGET,
                 direct_hit: Some(DirectHit {

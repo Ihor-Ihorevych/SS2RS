@@ -66,6 +66,7 @@ impl GameplayWorld {
             }
             self.material_last.insert(puppet.entity, now);
             let hit = DamageHit {
+                impulse: None,
                 amount: damage.amount,
                 damage_type: DamageType::Unset,
                 dealer: puppet.target_id(),

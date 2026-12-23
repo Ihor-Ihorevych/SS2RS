@@ -203,6 +203,7 @@ impl GameplayWorld {
             let mass = crate::damage::KNOCKBACK_METRES_PER_IMPULSE.recip();
             let push = kick.push(way, forward, mass);
             let died = puppet.receive_damage(DamageHit {
+                impulse: None,
                 amount,
                 damage_type: DamageType::Kicking,
                 dealer,
@@ -257,6 +258,7 @@ impl GameplayWorld {
                 continue;
             }
             target.receive_damage(DamageHit {
+                impulse: None,
                 amount,
                 damage_type: DamageType::Kicking,
                 dealer,

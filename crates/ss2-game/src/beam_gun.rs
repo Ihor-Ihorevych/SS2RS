@@ -329,6 +329,7 @@ pub fn tick(
             met.target = Some(target.target_id());
             if amount != 0.0 {
                 met.killed = target.receive_damage(DamageHit {
+                    impulse: None,
                     amount,
                     damage_type: DamageType::Plasma,
                     dealer: owner,

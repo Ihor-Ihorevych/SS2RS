@@ -84,6 +84,7 @@ fn hit(world: &mut GameplayWorld, id: EntityId, amount: f32, t: DamageType, deal
     for target in world.damage_targets_mut() {
         if target.target_id() == TargetId(id.to_u64() + 1) {
             target.receive_damage(DamageHit {
+                impulse: None,
                 amount,
                 damage_type: t,
                 dealer,
@@ -597,6 +598,7 @@ fn shot_at(world: &mut GameplayWorld, id: EntityId, amount: f32, point: Vec3) {
     for target in world.damage_targets_mut() {
         if target.target_id() == TargetId(id.to_u64() + 1) {
             target.receive_damage(DamageHit {
+                impulse: None,
                 amount,
                 damage_type: DamageType::Piercing,
                 dealer: PLAYER_TARGET,

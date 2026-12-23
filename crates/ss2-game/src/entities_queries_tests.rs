@@ -97,6 +97,7 @@ fn spawn(world: &mut GameplayWorld, records: &[Record]) -> Vec<EntityId> {
 
 fn hit(amount: f32) -> DamageHit {
     DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::from_raw(19),
         dealer: TargetId(0),
@@ -725,6 +726,7 @@ fn an_invulnerable_puppet_shrugs_off_a_serious_bomb() {
     world.action_for_test(e(p), "BeInvulnerable", &[]);
     for damage_type in [DamageType::SeriousBomb, DamageType::KillAllCheat] {
         let hit = DamageHit {
+            impulse: None,
             amount: INSTAKILL_DAMAGE,
             damage_type,
             dealer: TargetId(0),
@@ -1449,6 +1451,7 @@ fn a_dead_turret_is_also_destroyed() {
             .puppet_mut(id)
             .expect("alive")
             .receive_damage(DamageHit {
+                impulse: None,
                 amount: 1.0e9,
                 damage_type: DamageType::Piercing,
                 dealer: crate::play::PLAYER_TARGET,

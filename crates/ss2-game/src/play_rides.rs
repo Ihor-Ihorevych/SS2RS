@@ -1125,6 +1125,7 @@ impl PlaySession {
         let destroyed = self.gameplay.damage_ride(
             ride,
             DamageHit {
+                impulse: None,
                 amount: damage.amount,
                 damage_type: damage.damage_type,
                 dealer,

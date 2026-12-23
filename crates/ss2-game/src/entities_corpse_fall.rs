@@ -43,7 +43,9 @@ const LONGEST: f32 = 6.0;
 /// The impulse a hit gives the body it kills, kilogram metres per second: a pellet's own, or a
 /// blast's ([`hit_impulse`]). **Stand-in:** a blow or a kick pushes by its damage, as a blast does.
 fn impulse_of(hit: &DamageHit) -> Vec3 {
-    if hit.direction.try_normalize().is_none() || is_impact_exempt(hit.damage_type) {
+    if (hit.impulse.is_none() && hit.direction.try_normalize().is_none())
+        || is_impact_exempt(hit.damage_type)
+    {
         return Vec3::ZERO;
     }
     let damage_type = match hit.damage_type {

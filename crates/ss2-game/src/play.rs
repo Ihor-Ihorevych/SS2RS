@@ -1695,6 +1695,7 @@ impl PlaySession {
                 let amount = (e.damage * e.scale_at(distance)).trunc();
                 if amount >= 1.0 {
                     target.receive_damage(projectile::DamageHit {
+                        impulse: None,
                         amount,
                         damage_type: DamageType::Explosion,
                         dealer: blast.dealer,
@@ -1747,6 +1748,7 @@ impl PlaySession {
                     _ => (DamageType::Unset, position - puppet.position),
                 };
                 let hit = DamageHit {
+                    impulse: None,
                     amount: damage.trunc(),
                     damage_type,
                     dealer: owner,
@@ -2400,6 +2402,7 @@ impl PlaySession {
             let id = target.target_id();
             let point = target.position();
             let hit = projectile::DamageHit {
+                impulse: None,
                 amount: crate::entities::KILL_SENTINEL,
                 damage_type: projectile::DamageType::SeriousBomb,
                 dealer: PLAYER_TARGET,

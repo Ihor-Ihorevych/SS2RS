@@ -42,6 +42,7 @@ fn kill(s: &mut PlaySession) {
 
 fn blast_at(s: &PlaySession, shooter: u8) -> Explosion {
     Explosion {
+        push: None,
         position: s.feet() + Vec3::new(0.5, 0.5, 0.0),
         owner: PLAYER_TARGET,
         direct_hit: None,

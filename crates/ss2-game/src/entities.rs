@@ -1594,6 +1594,7 @@ impl PuppetRuntime {
     #[must_use]
     pub fn takes_damage_from(&self, dealer: TargetId) -> bool {
         self.receives_damage_from(&DamageHit {
+            impulse: None,
             amount: 1.0,
             damage_type: crate::projectile::DamageType::Heat,
             dealer,

@@ -15,6 +15,7 @@ use crate::projectile::{DamageType, Pair};
 
 fn projectile() -> ProjectileClass {
     ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,

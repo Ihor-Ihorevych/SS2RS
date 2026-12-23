@@ -321,6 +321,7 @@ impl GameplayWorld {
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             if puppet.position.y < floor || !puppet.position.is_finite() {
                 let hit = DamageHit {
+                    impulse: None,
                     amount: KILL_SENTINEL,
                     damage_type: DamageType::Abyss,
                     dealer: puppet.target_id(),
@@ -409,6 +410,7 @@ impl GameplayWorld {
                     }
                 } else if let Some(prop) = self.props.get_mut(&toucher.entity) {
                     let hit = DamageHit {
+                        impulse: None,
                         amount,
                         damage_type,
                         dealer: prop.target_id(),
@@ -422,6 +424,7 @@ impl GameplayWorld {
                     .filter(|p| p.present())
                 {
                     let hit = DamageHit {
+                        impulse: None,
                         amount,
                         damage_type,
                         dealer: puppet.target_id(),

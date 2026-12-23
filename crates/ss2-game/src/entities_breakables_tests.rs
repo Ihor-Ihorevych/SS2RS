@@ -52,6 +52,7 @@ fn world(records: &[Record], setups: Vec<StaticSetup>) -> (GameplayWorld, Vec<En
 fn hit(world: &mut GameplayWorld, amount: f32, damage_type: DamageType) {
     for target in world.damage_targets_mut() {
         target.receive_damage(DamageHit {
+            impulse: None,
             amount,
             damage_type,
             dealer: PLAYER_TARGET,
@@ -288,6 +289,7 @@ fn a_blast_breaks_only_what_the_data_and_the_record_let_break() {
         vec![wall(1), house(2), palm(3)],
     );
     let blast = Explosion {
+        push: None,
         position: Vec3::ZERO,
         owner: PLAYER_TARGET,
         direct_hit: None,
@@ -337,6 +339,7 @@ fn made_of(serial: u32, model: &str) -> StaticSetup {
 fn blast_by(world: &mut GameplayWorld, owner: TargetId) {
     use crate::projectile::{Explosion, apply_explosion};
     let blast = Explosion {
+        push: None,
         position: Vec3::ZERO,
         owner,
         direct_hit: None,

@@ -308,6 +308,7 @@ pub fn fire_hitscan(
                 && let Some(t) = targets.iter_mut().find(|t| t.target_id() == id)
             {
                 let hit = DamageHit {
+                    impulse: None,
                     amount,
                     damage_type: class.damage_type,
                     dealer: owner,

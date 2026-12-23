@@ -44,6 +44,7 @@ fn run(fall: &mut CorpseFall, mut at: Vec3, seconds: f32) -> (Vec3, bool) {
 
 fn hit(amount: f32, damage_type: DamageType, direction: Vec3) -> DamageHit {
     DamageHit {
+        impulse: None,
         amount,
         damage_type,
         dealer: PLAYER_TARGET,

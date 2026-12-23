@@ -777,6 +777,7 @@ fn world_with_carrier() -> (GameplayWorld, EntityId) {
     world.carrier_classes.insert(
         "Capsule.ep".into(),
         ProjectileClass {
+            push: None,
             shot_down: Default::default(),
             piercing: Default::default(),
             body: crate::free_body::Surface::DEFAULT,

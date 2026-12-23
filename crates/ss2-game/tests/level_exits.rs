@@ -186,6 +186,7 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>, plan: Plan) -> O
                     1.0e7
                 };
                 target.receive_damage(DamageHit {
+                    impulse: None,
                     amount,
                     damage_type: DamageType::Piercing,
                     dealer: TargetId(0),

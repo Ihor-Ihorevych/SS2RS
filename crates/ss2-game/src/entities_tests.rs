@@ -866,6 +866,7 @@ fn death_destroys_the_entity_once_synced_not_before() {
         let mut targets = world.damage_targets_mut();
         assert_eq!(targets.len(), 1);
         targets[0].receive_damage(crate::projectile::DamageHit {
+            impulse: None,
             amount: 10.0,
             damage_type: DamageType::from_raw(19),
             dealer: TargetId(0),
@@ -903,6 +904,7 @@ fn a_puppet_killed_this_tick_still_reports_its_kill_score_until_synced() {
         let mut targets = world.damage_targets_mut();
         let target = targets[0].target_id();
         targets[0].receive_damage(crate::projectile::DamageHit {
+            impulse: None,
             amount: 10.0,
             damage_type: DamageType::from_raw(19),
             dealer: TargetId(0),
@@ -1632,6 +1634,7 @@ use ss2_physics::query::QueryWorld;
 
 fn no_gravity_projectile(direct_damage: f32) -> ProjectileClass {
     ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
@@ -2761,6 +2764,7 @@ fn knockout_profile(kick_impulse: f32, sleep: f32) -> EnemyAttackProfile {
 /// A punch that pushes with `impulse` kilogram metres per second (15 for a point of damage).
 fn punch_hit(impulse: f32) -> crate::projectile::DamageHit {
     crate::projectile::DamageHit {
+        impulse: None,
         amount: impulse / crate::prop_push::BLAST_IMPULSE_PER_DAMAGE,
         damage_type: DamageType::Punch,
         dealer: TargetId(0),
@@ -3378,6 +3382,7 @@ fn a_registered_boss_shrugs_off_an_instant_kill() {
     let report = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
     let id = report.entities[0].1.unwrap();
     let hit = |amount| DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::Unset,
         dealer: crate::play::PLAYER_TARGET,
@@ -5516,6 +5521,7 @@ fn a_reset_to_a_chapter_boots_the_level_again_without_the_chapters_before() {
         .puppet_mut(enemy)
         .unwrap()
         .receive_damage(crate::projectile::DamageHit {
+            impulse: None,
             amount: 1.0e9,
             damage_type: DamageType::Piercing,
             dealer: TargetId(0),
@@ -6242,6 +6248,7 @@ fn puppet_with_death(threshold: i32, ignore_bullets: bool) -> (GameplayWorld, En
 fn hit_of(world: &mut GameplayWorld, id: EntityId, amount: f32, damage_type: DamageType) {
     use crate::projectile::{DamageHit, DamageTarget, TargetId};
     world.puppet_mut(id).unwrap().receive_damage(DamageHit {
+        impulse: None,
         amount,
         damage_type,
         dealer: TargetId(0),
@@ -6586,6 +6593,7 @@ fn a_hit_on_a_corpse_bursts_it_when_the_damage_reaches_the_threshold() {
     assert!(world.take_death_explosions().is_empty());
     assert_eq!(world.colliders().len(), 1, "shots can hit it");
     let hit = |amount: f32, damage_type: DamageType| crate::projectile::DamageHit {
+        impulse: None,
         amount,
         damage_type,
         dealer: crate::projectile::TargetId(0),
@@ -6625,6 +6633,7 @@ fn a_corpse_that_can_burst_still_bursts_after_a_load() {
     assert_eq!(loaded.corpses().count(), 1);
     assert_eq!(loaded.colliders().len(), 1, "shots can still hit it");
     let hit = |amount: f32| crate::projectile::DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::Impact,
         dealer: crate::projectile::TargetId(0),
@@ -6835,6 +6844,7 @@ fn macstopmoving_of_a_character_ends_its_patrol() {
 fn health_lost_by_one_hit(world: &mut GameplayWorld, id: EntityId, amount: f32) -> f32 {
     let before = world.puppet(id).unwrap().health;
     world.damage_targets_mut()[0].receive_damage(crate::projectile::DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::Punch,
         dealer: TargetId(0),

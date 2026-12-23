@@ -113,6 +113,7 @@ const FOE: Vec3 = Vec3::new(30.0, 0.0, 0.0);
 fn hit(world: &mut GameplayWorld, amount: f32) {
     let mut targets = world.damage_targets_mut();
     targets[0].receive_damage(DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::from_raw(19),
         dealer: TargetId(0),
