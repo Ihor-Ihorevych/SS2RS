@@ -99,11 +99,16 @@ The properties class of each row has the same stem, the matching parent chain an
 
 The maximum is the puppet's own `en_slHealthMax` / `en_slArmorMax` (the player's nominal health is 100, `players-session-classes.md`); the same two functions serve every puppet, so enemies obey the same clamp (not used by items). The flag's name, `en_bFillsAboveHalf`, is the binary's own; the reading above is what the functions do with it (**medium**).
 
+**Start values and the recharge** (T01-162; **high**).
+
+- **Every puppet at boot:** maximum health := `GetInitialMaxHealth`, health := `GetNominalHealth`. For puppets the two are the same (the parameter file's `php_slMaxHealth`, 100 without a file); an **evil** puppet's value is that number times the difficulty's enemy-health multiplier, truncated. The **player** differs: maximum **200**, health **100**. Armour starts at 0 and its maximum is the puppet default **200** (nothing in the game code changes it). So half of the maximum, the deathmatch limit of an unflagged pickup, is 100 health and 100 armour for a player; the flagged ones (XS and XL health, XS and XXL armour) fill to 200.
+- **Tourist recharge** (`CPlayerPuppetEntity::GetHealingInfo`): when the difficulty's "health recharges" flag is set the player heals **1 health per second**, starting when health is **below 100** and stopping at **100** (the general rule of [`puppet-record-members.md`](puppet-record-members.md) 3.2, with these numbers instead of the parameter file's); without the flag, never.
+
 ### 4. Treasure, extra life and repair (medium)
 
 - **Treasure** (`CTreasureItemEntity`): no `IsNeeded`/`OnPicked` override: always needed, the base pickup, **score = money** (100, 1,000 or 5,000), `en_bOnlyFirstPlayerPicks` 1 (constructor default of its properties and all 277 items). `IsChapterResurrectionEnabled` is false: a taken treasure stays taken after a chapter restore. 
 - **Extra life** (`CLifeItemEntity`): base pickup, **score 1,000** (which itself counts towards the extra-life score), and on the host `CGameInfoEntity::OnAddLife(0)`, which calls the player's `OnAddLife` for **every one of the 17 player slots**: all players get a life (the player's `OnAddLife` increments its life count, plays the extra-life sound for a local player, only when lives are in use: game type single or co-op and `sgp_bUseLives`, and never in a deathmatch). Chapter resurrection is off. The score route is the same function: every `ggp_slExtraLifeScore` (10,000) points of the session score call `OnAddLife(1)` once per threshold crossed, for all players (`CGameInfoEntity::ReceiveScore`: skipped in a deathmatch and while a flag of the game statistics, probably the frozen-statistics flag, is set).
-- **Repair** (`CRepairItemEntity`): `OnCreate` copies the amount from the record. `IsNeeded`: the player has a **ride** (the puppet the player rides; its handle is a member of the puppet, name not resolved) and that puppet's health is below its maximum. `OnPicked`: the base pickup, then the ride's `ReceiveHealth(amount, 1)` (so no deathmatch half rule). Data: **5 items in 1 world, amount 250** (record and entity). Score = amount. (The repair item's class is saved under its `C` name.)
+- **Repair** (`CRepairItemEntity`): `OnCreate` copies the amount from the record. `IsNeeded`: the player has a **ride** (the puppet the player rides; `en_henRide`) and that puppet's health is below its maximum. `OnPicked`: the base pickup, then the ride's `ReceiveHealth(amount, 1)` (so no deathmatch half rule). Data: **5 items in 1 world, amount 250** (record and entity). Score = amount. (The repair item's class is saved under its `C` name.)
 
 ### 5. Power-ups
 
@@ -139,10 +144,9 @@ The maximum is the puppet's own `en_slHealthMax` / `en_slArmorMax` (the player's
 ## Open questions
 
 1. The remaining flow details of the base pickup (events `Picked`/`OnePicked`, scheduling, chapter resurrection) and the creation function: **T01-160**, **T01-161** (see [`item-classes.md`](item-classes.md)).
-2. **Health and armor for non-player puppets and the half rule:** `en_bFillsAboveHalf` as the designers meant it, the player's maximum health and armor at start (the player's `GetInitialMaxHealth` is 200, nominal 100, `players-session-classes.md`), the "Tourist" health recharge; the **ride** handle of the repair item. **T01-162.**
-3. **The power-up effects** (strength, speed multiplier 2 in `ppp_fSpeedPowerUpMultiplier`, damage 4 and 2.5, score multiplier 5, invulnerability, invisibility) and the HUD (`CPowerUpHudElement`) belong to the player rules: `players-session-classes.md`, **T01-114**, **T01-111**.
-4. **Run-time checks** of amounts, the deathmatch half rule, respawn delays, power-up durations and the dropped remaining time: **T01-163**.
-5. Whether the strength power-up can be placed or created by anything but a drop: **T01-164**.
+2. **The power-up effects** (strength, speed multiplier 2 in `ppp_fSpeedPowerUpMultiplier`, damage 4 and 2.5, score multiplier 5, invulnerability, invisibility) and the HUD (`CPowerUpHudElement`) belong to the player rules: `players-session-classes.md`, **T01-114**, **T01-111**.
+3. **Run-time checks** of amounts, the deathmatch half rule, respawn delays, power-up durations and the dropped remaining time: **T01-163**.
+4. Whether the strength power-up can be placed or created by anything but a drop: **T01-164**.
 
 ## Test vectors
 
