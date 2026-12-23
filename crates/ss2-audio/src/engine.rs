@@ -162,8 +162,9 @@ pub struct EngineStatus {
 enum Command {
     AddSound(SoundId, SampleBuffer),
     RemoveSound(SoundId),
-    Play(VoiceId, SoundId, PlayParams),
-    PlayStream(VoiceId, Box<StreamReader>, PlayParams),
+    /// The last number is the length of a fade-in in milliseconds, 0 for none.
+    Play(VoiceId, SoundId, PlayParams, f32),
+    PlayStream(VoiceId, Box<StreamReader>, PlayParams, f32),
     Pause(VoiceId, bool),
     Stop(VoiceId, f32),
     StopAll(f32),
@@ -325,6 +326,11 @@ impl AudioEngine {
     /// Start a voice; it sounds from the next block. `Err` for invalid parameters, a sound that was never added, or when the engine
     /// has stopped. The voice may still be culled by the mixer's voice limit; it then simply is not playing.
     pub fn play(&self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
+        self.play_faded(sound, params, 0.0)
+    }
+
+    /// [`Self::play`], coming up from silence over `fade_ms` milliseconds.
+    pub fn play_faded(&self, sound: SoundId, params: &PlayParams, fade_ms: f32) -> Result<VoiceId> {
         params.validate()?;
         if !lock(&self.shared.sounds).contains(&sound) {
             return Err(Error::invalid(
@@ -336,7 +342,7 @@ impl AudioEngine {
         let params = *params;
         let sent = self.send(|live| {
             live.voices.insert(voice, live.sent);
-            Command::Play(voice, sound, params)
+            Command::Play(voice, sound, params, fade_ms)
         });
         if sent {
             Ok(voice)
@@ -353,6 +359,16 @@ impl AudioEngine {
     /// opened the file, and ends when a non-looping stream is over or the file could not be read. `Err` for invalid parameters, or when
     /// the engine has stopped.
     pub fn play_stream(&self, stream: StreamReader, params: &PlayParams) -> Result<VoiceId> {
+        self.play_stream_faded(stream, params, 0.0)
+    }
+
+    /// [`Self::play_stream`], coming up from silence over `fade_ms` milliseconds from when the file is open.
+    pub fn play_stream_faded(
+        &self,
+        stream: StreamReader,
+        params: &PlayParams,
+        fade_ms: f32,
+    ) -> Result<VoiceId> {
         params.validate()?;
         let voice = VoiceId(self.shared.next_voice.fetch_add(1, Ordering::Relaxed));
         let params = *params;
@@ -363,6 +379,7 @@ impl AudioEngine {
                 voice,
                 Box::new(stream.take().expect("the closure runs once")),
                 params,
+                fade_ms,
             )
         });
         if sent {
@@ -590,14 +607,18 @@ impl Engine {
         match command {
             Command::AddSound(sound, buffer) => self.mixer.add_sound(sound, buffer),
             Command::RemoveSound(sound) => self.mixer.remove_sound(sound),
-            Command::Play(voice, sound, params) => {
+            Command::Play(voice, sound, params, fade) => {
                 if let Err(e) = self.mixer.play_as(voice, sound, &params) {
                     tracing::debug!("audio: play refused: {e}");
+                } else {
+                    self.mixer.fade_in(voice, fade);
                 }
             }
-            Command::PlayStream(voice, stream, params) => {
+            Command::PlayStream(voice, stream, params, fade) => {
                 if let Err(e) = self.mixer.play_stream_as(voice, *stream, &params) {
                     tracing::debug!("audio: stream play refused: {e}");
+                } else {
+                    self.mixer.fade_in(voice, fade);
                 }
             }
             Command::Pause(voice, paused) => self.mixer.set_paused(voice, paused),

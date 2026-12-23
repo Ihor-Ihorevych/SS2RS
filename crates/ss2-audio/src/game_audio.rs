@@ -5,9 +5,10 @@
 //! * **Playing a sound that is not (yet) loaded, or never will be, is silent and not an error**: [`Audio::play`] returns a voice that is
 //!   not [`playing`](Audio::is_playing) (its id is from a range the engine never hands out, so it cannot be mistaken for a real voice).
 //!   Only invalid [`PlayParams`] are an error.
-//! * **Music**, two ways. [`Audio::play_music`] is the generic contract: one looping voice on [`Bus::Music`], a new track stops the old one with the
-//!   crossfade as its fade-out and starts at once at full volume; a track the bank streams ([`SoundStatus::Streamed`]) is remembered as the current music
-//!   but is silent. **The game's music is [`GameAudio::update_music`]** (T06-005, `docs/MUSIC.md`): the slots of the game's music state machine, played
+//! * **Music**, two ways. [`Audio::play_music`] is the generic contract: one looping voice on [`Bus::Music`]; a new track comes up over the
+//!   crossfade while the old one goes down over it (the first starts at once, at its full volume). A track the bank holds decoded plays from
+//!   there, one it streams ([`SoundStatus::Streamed`]) or has not finished reading as a stream of its own (`crate::music`).
+//!   **The game's music is [`GameAudio::update_music`]** (T06-005, `docs/MUSIC.md`): the slots of the game's music state machine, played
 //!   by `crate::music` as streamed voices on the music bus, with the fades the game computes.
 //! * Everything else forwards to the engine: voices, the listener, the bus volumes, suspending on a lost focus.
 //!
@@ -222,16 +223,27 @@ impl Audio for GameAudio {
         if self.music.as_ref().is_some_and(|m| m.track == track) {
             return;
         }
+        let mut rise = 0.0;
         if let Some(old) = self.music.take().and_then(|m| m.voice) {
-            self.engine.stop(old, ms(crossfade));
+            rise = ms(crossfade);
+            self.engine.stop(old, rise);
         }
-        let params = PlayParams::sfx()
-            .on_bus(Bus::Music)
-            .with_priority(Priority::CRITICAL)
-            .looped();
         let voice = match self.bank.status(track) {
-            Some(SoundStatus::Ready { .. }) => self.engine.play(track, &params).ok(),
-            _ => None,
+            Some(SoundStatus::Ready { .. }) => {
+                let params = PlayParams::sfx()
+                    .on_bus(Bus::Music)
+                    .with_priority(Priority::CRITICAL)
+                    .looped();
+                self.engine.play_faded(track, &params, rise).ok()
+            }
+            Some(SoundStatus::Streamed { .. } | SoundStatus::Pending) => {
+                let path = self.bank.path_of(track);
+                let player = self.player.as_ref();
+                player
+                    .zip(path)
+                    .and_then(|(p, path)| p.start_track(&self.engine, &path, rise))
+            }
+            Some(SoundStatus::Failed(_)) | None => None,
         };
         self.music = Some(Music { track, voice });
     }

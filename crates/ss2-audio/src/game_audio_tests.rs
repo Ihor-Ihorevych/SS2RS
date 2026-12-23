@@ -236,25 +236,73 @@ fn music_is_one_looping_track_on_the_music_bus() {
     assert_eq!(r.audio.current_music(), None);
 }
 
+/// T06-032: a track the bank does not hold decoded is music too, streamed and looping.
 #[test]
-fn a_streamed_track_is_remembered_and_silent() {
+fn a_streamed_track_plays_as_music_and_loops() {
+    let ogg = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/audio/vorbis_stereo.ogg"),
+    )
+    .unwrap();
     let config = BankConfig {
         policy: crate::decode::DeliveryPolicy {
             stream_above_decoded_bytes: 100,
             ..Default::default()
         },
     };
-    let mut r = rig(&[("long.wav", tone(RATE, 4_800, 0.5))], config);
-    let long = r.audio.resources().sound("long.wav");
+    let mut r = rig(&[("long.ogg", ogg)], config);
+    let long = r.audio.resources().sound("long.ogg");
     assert!(r.audio.wait_loaded(WAIT));
-    assert!(matches!(
-        r.audio.bank().status(long),
-        Some(SoundStatus::Streamed { .. })
-    ));
+    let Some(SoundStatus::Streamed { frames }) = r.audio.bank().status(long) else {
+        panic!("held decoded");
+    };
     r.audio.play_music(long, Duration::ZERO);
     assert_eq!(r.audio.current_music(), Some(long));
+    let deadline = std::time::Instant::now() + WAIT;
+    while peak(&r.device.captured()) < 0.05 && std::time::Instant::now() < deadline {
+        r.run(1_024);
+    }
+    // Past its own end twice over (the file has no more than the device's rate) it is still heard.
+    r.run(3 * frames.unwrap() as usize);
+    let before = r.device.captured_frames();
+    r.run(20_000);
+    assert!(peak(&r.device.captured()[2 * before..]) > 0.05);
+    r.audio.stop_music(Duration::ZERO);
+    r.run(20_000);
+    let before = r.device.captured_frames();
     r.run(5_000);
-    assert_eq!(peak(&r.device.captured()), 0.0);
+    assert_eq!(peak(&r.device.captured()[2 * before..]), 0.0);
+}
+
+/// T06-032: the crossfade is one: the new track comes up while the old one goes down.
+#[test]
+fn a_new_track_comes_up_over_the_crossfade() {
+    let level = |v: f32| wav::encode_pcm16(RATE, 1, &vec![v; 4_800]).unwrap();
+    let mut r = rig(
+        &[("up.wav", level(0.5)), ("down.wav", level(-0.5))],
+        BankConfig::default(),
+    );
+    let first = r.audio.resources().sound("up.wav");
+    let second = r.audio.resources().sound("down.wav");
+    assert!(r.audio.wait_loaded(WAIT));
+    r.audio.play_music(first, Duration::from_secs(1));
+    r.run(20_000);
+    let (left, _) = r.captured();
+    let full = 0.5;
+    let heard = left.iter().position(|s| *s > 0.0).unwrap();
+    assert!(
+        left[heard + 4_800] > 0.98 * full,
+        "the first track starts at its level"
+    );
+    r.audio.play_music(second, Duration::from_secs(1));
+    r.run(RATE as usize * 2);
+    let (left, _) = r.captured();
+    let end = left.iter().rposition(|s| *s > 0.98 * full).unwrap();
+    let at = |ms: usize| left[end + ms * RATE as usize / 1_000];
+    // Equal and opposite levels: half way through they cancel out, at the end only the new one is left.
+    assert!((0.3 * full..0.7 * full).contains(&at(250)), "{}", at(250));
+    assert!(at(500).abs() < 0.1 * full, "{}", at(500));
+    assert!(at(1_200) < -0.98 * full, "{}", at(1_200));
 }
 
 #[test]

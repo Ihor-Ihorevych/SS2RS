@@ -599,7 +599,11 @@ fn a_walker_that_runs_into_a_character_of_the_other_side_kicks_him() {
     let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
     walk(&mut world, walker, 1.0);
     assert_eq!(world.puppet(victim).unwrap().health, 500.0, "too slow");
+    assert_eq!(world.puppets[&victim].touched_by, None);
     walk(&mut world, walker, 6.0);
+    // T09-750: his foe manager learns who ran into him.
+    let kicker = world.puppets[&walker].target_id();
+    assert_eq!(world.puppets[&victim].touched_by, Some(kicker));
     // 50 to 50, below 51 at 0.6 of the nominal speed.
     assert_eq!(world.puppet(victim).unwrap().health, 450.0);
     assert!(world.flights.contains_key(&victim), "thrown off");

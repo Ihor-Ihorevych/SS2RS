@@ -159,6 +159,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
 ) -> Option<(Foe, Vec3, bool)> {
     let awake = puppet.blackboard.heard_foe.is_some()
         || puppet.damaged_by.is_some()
+        || puppet.touched_by.is_some()
         || puppet.just_spawned
         || puppet.foes.pending().is_some()
         || puppet.foes.retarget
@@ -226,6 +227,7 @@ fn look<S: SpatialQuery>(
         return None;
     }
     let damaged_by = puppet.damaged_by.take();
+    let touched_by = puppet.touched_by.take();
     if puppet.script.ai_disabled
         || puppet.script.deaf
         || now < puppet.actions.foe.search_blocked_until
@@ -261,6 +263,12 @@ fn look<S: SpatialQuery>(
         && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, by, true)
     {
         assign(puppet, by, Rank::Damaged, now, 0.0);
+    }
+    // `OnTouchedByBrain` (T09-750): only the alignment rule is asked.
+    if let Some(by) = touched_by.and_then(|t| roster.get(foe_of(t)))
+        && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, by, false)
+    {
+        assign(puppet, by, Rank::Touched, now, 0.0);
     }
     // The reaction delay of a first foe is over: it is the foe now, whether it is still in sight
     // or not (`AssignFoeNow`; the brain's `FoeAssigned` follows from the foe changing).
