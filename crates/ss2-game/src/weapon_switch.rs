@@ -859,6 +859,12 @@ impl PlayerWeapons {
             .ok_or(SwitchDenied::Empty)
     }
 
+    /// Whether the left hand's weapon is being chosen (the key is held in a dual wield).
+    #[must_use]
+    pub fn choosing_left(&self) -> bool {
+        self.choosing_left
+    }
+
     /// Whether the weapon list is on screen.
     fn list_up(&self) -> bool {
         self.choosing_left

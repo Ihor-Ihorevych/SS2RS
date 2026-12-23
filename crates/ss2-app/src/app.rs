@@ -3165,6 +3165,7 @@ impl App {
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
                     weapons.hold_choose_left(self.controls.choose_left_held());
+                    self.hud.set_choosing_left(weapons.choosing_left());
                     weapons.set_alt_trigger(
                         self.controls.alt_fire_held()
                             && playing.cutscene_lock.fire_allowed()

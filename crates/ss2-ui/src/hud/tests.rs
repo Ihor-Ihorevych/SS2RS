@@ -1932,3 +1932,45 @@ fn a_way_point_s_distance_is_centred_on_its_point() {
     });
     assert!(top < at.y && bottom > at.y, "{top} to {bottom}");
 }
+
+#[test]
+fn choosing_the_left_weapon_is_written_by_its_effect_while_it_lasts() {
+    use super::textfx::{FxFont, TextFx};
+    let mut hud = Hud::new();
+    hud.set_effects(super::TextEffects {
+        choose_left: Some(TextFx {
+            timing: [0.0, 60.0, 0.0],
+            position: (320.0, 200.0),
+            box_width: 400.0,
+            font: FxFont::Numbers,
+            scale: 0.5,
+            color: [1.0; 4],
+            shadow: [0.0, 0.0, 0.0, 1.0],
+            background: [0.0; 4],
+            parts: Vec::new(),
+            letters: Vec::new(),
+        }),
+        ..Default::default()
+    });
+    let state = HudState::default();
+    let size_of = |_| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let says = |hud: &Hud| {
+        let mut frame = HudFrame::default();
+        hud.draw((640, 480), &state, &res, &mut frame);
+        frame
+            .cmds
+            .iter()
+            .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("Choose")))
+    };
+    assert!(!says(&hud));
+    hud.set_choosing_left(true);
+    hud.update(0.5, &state);
+    assert!(says(&hud));
+    hud.set_choosing_left(false);
+    assert!(!says(&hud));
+}
