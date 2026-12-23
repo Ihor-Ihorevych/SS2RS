@@ -32,6 +32,7 @@
 //! occlusion, the original game's attenuation curves (T06-003: the default is linear) and `impl Audio` for the mixer (it needs sound resolution by path).
 //! The music's rules are the game's (`ss2_game::music`); `crate::music` plays them.
 
+use crate::speakers::{MAX_GAINS, Speakers};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -180,6 +181,10 @@ pub struct VoiceState {
     pub stopping: bool,
 }
 
+/// A voice's gains: left and right of the front pair, then of the rear and the side one ([`Speakers`]).
+type Gains = [f32; MAX_GAINS];
+const SILENT: Gains = [0.0; MAX_GAINS];
+
 /// Where a voice's samples come from.
 enum Source {
     /// Decoded audio held whole.
@@ -199,7 +204,7 @@ struct Voice {
     stop: Option<(u64, u64)>,
     /// Frames done of a fade-in, and its length; `None` once it is at its own level.
     rise: Option<(u64, u64)>,
-    gain: [f32; 2],
+    gain: Gains,
     fresh: bool,
     /// A pause was asked for: the voice fades out over its next block and then holds its place.
     pause_asked: bool,
@@ -219,7 +224,7 @@ impl Voice {
             virtualized: false,
             stop: None,
             rise: None,
-            gain: [0.0; 2],
+            gain: SILENT,
             fresh: true,
             pause_asked: false,
             paused: false,
@@ -264,6 +269,10 @@ pub struct Mixer {
     send: Vec<f32>,
     /// Reads the buffers that are below the mixer's rate.
     kernel: SourceKernel,
+    /// The speakers [`render_around`](Self::render_around) pans over.
+    speakers: Speakers,
+    /// What `send` is for the front pair, for the rear and side ones.
+    send_around: Vec<f32>,
 }
 
 /// How long the reverb's send level takes to follow a change of environment, in milliseconds.
@@ -317,6 +326,8 @@ impl Mixer {
             reverb_params: None,
             send: Vec::new(),
             kernel: SourceKernel::new(),
+            speakers: Speakers::Stereo,
+            send_around: Vec::new(),
         })
     }
 
@@ -596,9 +607,51 @@ impl Mixer {
         (gain, pan)
     }
 
+    /// The speakers positional voices are panned over by [`render_around`](Self::render_around) (stereo at first).
+    pub fn set_speakers(&mut self, speakers: Speakers) {
+        self.speakers = speakers;
+    }
+
+    /// The direction of a placed voice from the listener: radians from straight ahead (positive to the right), and how much of
+    /// the direction is horizontal (0 overhead, 1 level with the listener).
+    fn direction(&self, params: &PlayParams) -> (f32, f32) {
+        let Some(s) = params.spatial else {
+            return (0.0, 0.0);
+        };
+        let to = s.position - self.listener.position;
+        let distance = to.length();
+        let forward = self.listener.forward.normalize_or_zero();
+        let right = forward.cross(self.listener.up).normalize_or_zero();
+        let up = right.cross(forward);
+        let ahead = up.cross(right);
+        if distance <= 1e-6 {
+            return (0.0, 1.0);
+        }
+        let dir = to / distance;
+        let (x, z) = (dir.dot(right), dir.dot(ahead));
+        let mut azimuth = x.atan2(z);
+        if s.front_blend {
+            azimuth *= front_blend_amount(distance, s.min_distance, s.max_distance);
+        }
+        (azimuth, x.hypot(z).min(1.0))
+    }
+
     /// Render the next block of interleaved stereo frames into `out` (its length should be even; an odd last sample is left silent).
     pub fn render(&mut self, out: &mut [f32]) {
+        self.render_around(out, &mut []);
+    }
+
+    /// [`render`](Self::render) over the speakers of [`set_speakers`](Self::set_speakers): `out` takes the front pair and
+    /// `around` the others, one block the size of `out` for each (rear, then side). Stereo, or an `around` too short for the
+    /// speakers, renders stereo and leaves `around` silent.
+    pub fn render_around(&mut self, out: &mut [f32], around: &mut [f32]) {
         out.fill(0.0);
+        around.fill(0.0);
+        let fed = (self.speakers.pairs() - 1) * out.len();
+        let (speakers, around) = match around.get_mut(..fed) {
+            Some(around) => (self.speakers, around),
+            None => (Speakers::Stereo, <&mut [f32]>::default()),
+        };
         let frames = out.len() / 2;
         if frames == 0 {
             return;
@@ -626,7 +679,7 @@ impl Mixer {
             /// volumes are left out, so a quiet setting does not change which sounds play.
             loudness: f32,
             audibility: f32,
-            gains: [f32; 2],
+            gains: Gains,
             /// A one-shot of a decoded buffer: the policy stops it; any other is virtualized.
             stoppable: bool,
             sound: Option<SoundId>,
@@ -647,7 +700,7 @@ impl Mixer {
             1.0
         };
         let mut candidates: Vec<Candidate> = Vec::with_capacity(self.voices.len());
-        let mut doomed: BTreeMap<VoiceId, [f32; 2]> = BTreeMap::new();
+        let mut doomed: BTreeMap<VoiceId, Gains> = BTreeMap::new();
         for (id, v) in &self.voices {
             if v.paused {
                 continue;
@@ -676,12 +729,27 @@ impl Mixer {
             };
             // A voice that is being paused ramps to silence over this block, and is held after it.
             let held = if v.pause_asked { 0.0 } else { 1.0 };
+            let around_the_listener = (speakers != Speakers::Stereo && v.params.spatial.is_some())
+                .then(|| self.direction(&v.params))
+                .and_then(|(azimuth, horizontal)| speakers.around(azimuth, horizontal));
+            let mut gains = SILENT;
+            match around_the_listener {
+                Some(shares) => {
+                    for (gain, share) in gains.iter_mut().zip(shares) {
+                        *gain = level * share * held;
+                    }
+                }
+                None => {
+                    gains[0] = level * sides[0] * held;
+                    gains[1] = level * sides[1] * held;
+                }
+            }
             candidates.push(Candidate {
                 id: *id,
                 priority: v.params.priority,
                 loudness,
                 audibility: level,
-                gains: [level * sides[0] * held, level * sides[1] * held],
+                gains,
                 stoppable: !v.params.looped && matches!(v.source, Source::Buffer(_)),
                 sound: v.sound,
             });
@@ -689,7 +757,7 @@ impl Mixer {
         // Pass 2: who is mixed. Critical voices always. The others, in order of priority, loudness and age: a voice is mixed while there is
         // room (the limit), it is audible (above a threshold) and the same sound does not add up to too much. The rest are stopped, as the
         // original does, when they are one-shots; a looped or streamed voice is virtualized so it is in sync when it can be heard again.
-        let mut audible: BTreeMap<VoiceId, [f32; 2]> = doomed;
+        let mut audible: BTreeMap<VoiceId, Gains> = doomed;
         let mut contenders: Vec<&Candidate> = Vec::new();
         for c in &candidates {
             if c.priority == Priority::CRITICAL {
@@ -737,7 +805,7 @@ impl Mixer {
                 .voices
                 .get(id)
                 .is_some_and(|v| v.params.bus == Bus::Voice && !v.cut)
-                && gains[0].max(gains[1]) > 0.0
+                && gains.iter().any(|g| *g > 0.0)
             {
                 any_voice_bus_audible = true;
             }
@@ -762,9 +830,12 @@ impl Mixer {
         let use_send = self.reverb_params.is_some()
             && (reverb_target > 0.0 || self.reverb_level > 0.0 || self.reverb.ringing());
         let mut send = std::mem::take(&mut self.send);
+        let mut send_around = std::mem::take(&mut self.send_around);
         if use_send {
             send.clear();
             send.resize(out.len(), 0.0);
+            send_around.clear();
+            send_around.resize(around.len(), 0.0);
         }
 
         // Pass 3: mix the audible voices, advance the others.
@@ -791,7 +862,7 @@ impl Mixer {
             } else {
                 virtual_count += 1;
             }
-            let mut target = target.unwrap_or([0.0; 2]);
+            let mut target = target.unwrap_or(SILENT);
             // A fade-in: this block climbs to the share of the level it is due by the block's end.
             let rise = v
                 .rise
@@ -801,7 +872,7 @@ impl Mixer {
             }
             if v.fresh {
                 // A new voice starts at its gain (with the declick fade-in below) rather than ramping from zero over the block.
-                v.gain = [0.0; 2];
+                v.gain = SILENT;
                 v.fresh = false;
             }
             // The interface bus is heard while the rest is suspended (the pause menu's clicks).
@@ -820,11 +891,12 @@ impl Mixer {
                 suspend_to,
             };
             let mut waiting = false;
-            let sink: &mut [f32] = if use_send && matches!(v.params.bus, Bus::Sfx | Bus::Voice) {
-                &mut send
-            } else {
-                &mut *out
-            };
+            let (sink, sink_around): (&mut [f32], &mut [f32]) =
+                if use_send && matches!(v.params.bus, Bus::Sfx | Bus::Voice) {
+                    (&mut send, &mut send_around)
+                } else {
+                    (&mut *out, &mut *around)
+                };
             let done = match &mut v.source {
                 Source::Buffer(buffer) => mix_buffer(
                     buffer,
@@ -833,11 +905,17 @@ impl Mixer {
                     &mut v.cursor,
                     &mut v.stop,
                     &ctx,
-                    sink,
+                    (sink, sink_around),
                 ),
                 Source::Stream(stream) => {
-                    let block =
-                        mix_stream(stream, &v.params, &mut v.cursor, &mut v.stop, &ctx, sink);
+                    let block = mix_stream(
+                        stream,
+                        &v.params,
+                        &mut v.cursor,
+                        &mut v.stop,
+                        &ctx,
+                        (sink, sink_around),
+                    );
                     waiting = block.waiting;
                     self.stats.stream_underruns += u64::from(block.starved);
                     block.ended
@@ -864,6 +942,15 @@ impl Mixer {
             for (o, s) in out.iter_mut().zip(&send) {
                 *o += *s;
             }
+            for (o, s) in around.iter_mut().zip(&send_around) {
+                *o += *s;
+            }
+            // The reverb is fed by every speaker's share and sounds on the front pair.
+            for pair in send_around.chunks_exact(out.len()) {
+                for (s, a) in send.iter_mut().zip(pair) {
+                    *s += *a;
+                }
+            }
             let from = self.reverb_level;
             let alpha = (dt_ms / REVERB_FADE_MS).min(1.0);
             self.reverb_level += (reverb_target - from) * alpha;
@@ -882,7 +969,8 @@ impl Mixer {
             }
         }
         self.send = send;
-        for s in out.iter_mut() {
+        self.send_around = send_around;
+        for s in out.iter_mut().chain(around.iter_mut()) {
             if s.abs() > 1.0 {
                 *s = s.clamp(-1.0, 1.0);
                 self.stats.clipped_samples += 1;
@@ -899,15 +987,15 @@ struct BlockCtx {
     frames: usize,
     mixer_rate: f64,
     mixing: bool,
-    from: [f32; 2],
-    target: [f32; 2],
+    from: Gains,
+    target: Gains,
     suspend_from: f32,
     suspend_to: f32,
 }
 
 impl BlockCtx {
     /// The gains of output frame `f`: the ramp across the block, the stop's fade and the suspend ramp. Advances the stop fade.
-    fn gains(&self, f: usize, stop: &mut Option<(u64, u64)>) -> [f32; 2] {
+    fn gains(&self, f: usize, stop: &mut Option<(u64, u64)>) -> Gains {
         let t = (f + 1) as f32 / self.frames as f32;
         let mut fade = 1.0;
         if let Some((left, total)) = stop.as_mut() {
@@ -915,10 +1003,9 @@ impl BlockCtx {
             *left = left.saturating_sub(1);
         }
         let suspend = self.suspend_from + (self.suspend_to - self.suspend_from) * t;
-        [
-            (self.from[0] + (self.target[0] - self.from[0]) * t) * fade * suspend,
-            (self.from[1] + (self.target[1] - self.from[1]) * t) * fade * suspend,
-        ]
+        std::array::from_fn(|k| {
+            (self.from[k] + (self.target[k] - self.from[k]) * t) * fade * suspend
+        })
     }
 }
 
@@ -930,7 +1017,7 @@ fn mix_buffer(
     cursor: &mut f64,
     stop: &mut Option<(u64, u64)>,
     ctx: &BlockCtx,
-    out: &mut [f32],
+    (out, around): (&mut [f32], &mut [f32]),
 ) -> bool {
     let src_frames = buffer.frames();
     let step = f64::from(params.pitch) * f64::from(buffer.rate) / ctx.mixer_rate;
@@ -946,7 +1033,7 @@ fn mix_buffer(
             }
         }
         if ctx.mixing {
-            let [gl, gr] = ctx.gains(f, stop);
+            let gains = ctx.gains(f, stop);
             let i = *cursor as usize;
             let frac = (*cursor - i as f64) as f32;
             let [l, r] = if band_limited {
@@ -968,14 +1055,26 @@ fn mix_buffer(
                     sample(i, 1) * (1.0 - frac) + sample(next, 1) * frac,
                 ]
             };
-            out[2 * f] += l * gl;
-            out[2 * f + 1] += r * gr;
+            add_frame(out, around, f, [l, r], &gains);
         } else if let Some((left, _)) = stop.as_mut() {
             *left = left.saturating_sub(1);
         }
         *cursor += step;
     }
     false
+}
+
+/// Put frame `f` of a voice into the front pair and, for surround speakers, the others: left to each left one.
+fn add_frame(out: &mut [f32], around: &mut [f32], f: usize, [l, r]: [f32; 2], gains: &Gains) {
+    out[2 * f] += l * gains[0];
+    out[2 * f + 1] += r * gains[1];
+    if around.is_empty() {
+        return;
+    }
+    for (pair, block) in around.chunks_exact_mut(out.len()).enumerate() {
+        block[2 * f] += l * gains[2 * pair + 2];
+        block[2 * f + 1] += r * gains[2 * pair + 3];
+    }
 }
 
 /// What a block of a streamed voice came to.
@@ -997,7 +1096,7 @@ fn mix_stream(
     cursor: &mut f64,
     stop: &mut Option<(u64, u64)>,
     ctx: &BlockCtx,
-    out: &mut [f32],
+    (out, around): (&mut [f32], &mut [f32]),
 ) -> StreamBlock {
     let Some((rate, channels)) = stream.format() else {
         // Not open yet: wait, unless it never will be.
@@ -1033,15 +1132,14 @@ fn mix_stream(
             break;
         }
         if ctx.mixing {
-            let [gl, gr] = ctx.gains(f, stop);
+            let gains = ctx.gains(f, stop);
             let frac = (*cursor - i as f64) as f32;
             let next = if i + 1 < have_end { i + 1 } else { i };
             let l = stream.sample(i, 0, channels) * (1.0 - frac)
                 + stream.sample(next, 0, channels) * frac;
             let r = stream.sample(i, 1, channels) * (1.0 - frac)
                 + stream.sample(next, 1, channels) * frac;
-            out[2 * f] += l * gl;
-            out[2 * f + 1] += r * gr;
+            add_frame(out, around, f, [l, r], &gains);
         } else if let Some((left, _)) = stop.as_mut() {
             *left = left.saturating_sub(1);
         }

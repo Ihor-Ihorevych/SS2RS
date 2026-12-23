@@ -42,6 +42,7 @@ use crate::device::{
 use crate::mixer::{Mixer, MixerConfig, MixerStats, SampleBuffer};
 use crate::resample::Resampler;
 use crate::ring::{RingWriter, frame_ring};
+use crate::speakers::{MAX_PAIRS, Speakers};
 use crate::stream::StreamReader;
 
 /// The mixing rate of the original's sound library at start-up.
@@ -155,6 +156,9 @@ pub struct EngineStatus {
     pub device_opens: u64,
     /// Frames the mixer has rendered (at the mixing rate), to the device or to nothing.
     pub rendered_frames: u64,
+    /// The time from the open device's data callback to the moment that audio plays, in milliseconds: the audio API's own
+    /// prediction, not a measurement, and without the mix-ahead. `None` when it says nothing.
+    pub output_delay_ms: Option<f32>,
     /// What the mixer reports for its last block.
     pub mixer: MixerStats,
 }
@@ -290,6 +294,7 @@ impl AudioEngine {
                 device_losses: 0,
                 device_opens: 0,
                 rendered_frames: 0,
+                output_delay_ms: None,
                 mixer: MixerStats::default(),
             }),
             counters,
@@ -513,6 +518,9 @@ impl AudioEngine {
     pub fn status(&self) -> EngineStatus {
         let mut status = lock(&self.shared.status).clone();
         status.underruns = self.shared.counters.underruns.load(Ordering::Relaxed);
+        let delay = self.shared.counters.delay_us.load(Ordering::Relaxed);
+        status.output_delay_ms = (delay > 0 && matches!(status.device, DeviceState::Open { .. }))
+            .then(|| delay as f32 / 1000.0);
         status
     }
 
@@ -538,8 +546,11 @@ impl Drop for AudioEngine {
 }
 
 struct OpenSink {
+    /// Holds one stereo frame for each pair of `speakers` for each device frame.
     writer: RingWriter,
-    resampler: Resampler,
+    /// One per pair of speakers: fed the same number of frames, they give the same number.
+    resamplers: Vec<Resampler>,
+    speakers: Speakers,
     info: OpenedDevice,
     opened_at: Instant,
     /// Frames of the fade-in left, and its length.
@@ -581,7 +592,11 @@ struct Engine {
     /// Commands applied so far (compared with the sequence numbers of the voices).
     applied: u64,
     block: Vec<f32>,
+    /// The mixer's rear and side blocks.
+    around: Vec<f32>,
     out: Vec<f32>,
+    /// One pair's resampled block, before it is put between the others.
+    pair: Vec<f32>,
     rendered: u64,
     losses: u64,
     opens: u64,
@@ -614,7 +629,9 @@ impl Engine {
             missing_logged: false,
             applied: 0,
             block: vec![0.0; cfg.block_frames * 2],
+            around: vec![0.0; cfg.block_frames * 2 * (MAX_PAIRS - 1)],
             out: Vec::new(),
+            pair: Vec::new(),
             rendered: 0,
             losses: 0,
             opens: 0,
@@ -778,31 +795,59 @@ impl Engine {
             return;
         };
         let rate = f64::from(sink.info.sample_rate);
-        let one_block = sink.resampler.max_output_frames(self.cfg.block_frames);
+        let pairs = sink.speakers.pairs();
+        let one_block = sink.resamplers[0].max_output_frames(self.cfg.block_frames);
+        // In device frames; the ring counts one frame a pair.
         let target = ((f64::from(self.latency_ms) * rate / 1000.0).round() as usize)
             .max(2 * one_block)
-            .min(sink.writer.capacity().saturating_sub(one_block));
+            .min((sink.writer.capacity() / pairs).saturating_sub(one_block));
         for _ in 0..MAX_BLOCKS_PER_TICK {
-            if sink.writer.queued() >= target || sink.writer.free() < one_block {
+            let Sink::Open(sink) = &self.sink else {
+                return;
+            };
+            if sink.writer.queued() / pairs >= target || sink.writer.free() < one_block * pairs {
                 break;
             }
-            self.mixer.render(&mut self.block);
-            self.rendered += self.cfg.block_frames as u64;
-            self.out.clear();
-            sink.resampler.process(&self.block, &mut self.out);
-            if sink.fade_left > 0 {
-                for frame in self.out.as_chunks_mut::<2>().0 {
-                    if sink.fade_left == 0 {
-                        break;
-                    }
-                    let gain = (sink.fade_total - sink.fade_left) as f32 / sink.fade_total as f32;
-                    frame[0] *= gain;
-                    frame[1] *= gain;
-                    sink.fade_left -= 1;
+            self.push_block();
+        }
+    }
+
+    /// Render one block for the open device's speakers, convert it to its rate and put it into the ring.
+    fn push_block(&mut self) {
+        let Sink::Open(sink) = &mut self.sink else {
+            return;
+        };
+        let pairs = sink.speakers.pairs();
+        let around = &mut self.around[..(pairs - 1) * self.block.len()];
+        self.mixer.render_around(&mut self.block, around);
+        self.rendered += self.cfg.block_frames as u64;
+        self.out.clear();
+        if let [front] = sink.resamplers.as_mut_slice() {
+            front.process(&self.block, &mut self.out);
+        } else {
+            let blocks =
+                std::iter::once(&self.block[..]).chain(around.chunks_exact(self.block.len()));
+            for (k, (resampler, block)) in sink.resamplers.iter_mut().zip(blocks).enumerate() {
+                self.pair.clear();
+                resampler.process(block, &mut self.pair);
+                let frames = self.pair.as_chunks::<2>().0;
+                self.out.resize(frames.len() * 2 * pairs, 0.0);
+                for (group, frame) in self.out.chunks_exact_mut(2 * pairs).zip(frames) {
+                    group[2 * k..2 * k + 2].copy_from_slice(frame);
                 }
             }
-            sink.writer.push(&self.out);
         }
+        if sink.fade_left > 0 {
+            for group in self.out.chunks_exact_mut(2 * pairs) {
+                if sink.fade_left == 0 {
+                    break;
+                }
+                let gain = (sink.fade_total - sink.fade_left) as f32 / sink.fade_total as f32;
+                group.iter_mut().for_each(|s| *s *= gain);
+                sink.fade_left -= 1;
+            }
+        }
+        sink.writer.push(&self.out);
     }
 
     /// With no device: keep the mixer's voices moving by the wall clock, rendering to nothing.
@@ -858,7 +903,7 @@ impl Engine {
         let fallback = self.wanted.is_some().then_some(None);
         'devices: for device in std::iter::once(self.wanted.clone()).chain(fallback) {
             for &buffer_frames in sizes {
-                let (writer, reader) = frame_ring(RING_FRAMES);
+                let (writer, reader) = frame_ring(RING_FRAMES * MAX_PAIRS);
                 let request = DeviceRequest {
                     buffer_frames,
                     device: device.clone(),
@@ -886,8 +931,12 @@ impl Engine {
             }
         }
         let opened = result.and_then(|(writer, info)| {
-            match Resampler::new(self.cfg.mixer.sample_rate, info.sample_rate) {
-                Some(resampler) => Some((writer, info, resampler)),
+            let speakers = Speakers::of_channels(info.channels);
+            let resamplers: Option<Vec<_>> = (0..speakers.pairs())
+                .map(|_| Resampler::new(self.cfg.mixer.sample_rate, info.sample_rate))
+                .collect();
+            match resamplers {
+                Some(resamplers) => Some((writer, info, speakers, resamplers)),
                 None => {
                     self.backend.close();
                     last_error = "the device reports a rate of 0".to_owned();
@@ -895,7 +944,7 @@ impl Engine {
                 }
             }
         });
-        if let Some((writer, info, resampler)) = opened {
+        if let Some((writer, info, speakers, resamplers)) = opened {
             tracing::info!(
                 "audio device: {} at {} Hz, {} channels, buffer {} (mixing at {} Hz{})",
                 info.name,
@@ -917,7 +966,8 @@ impl Engine {
             let now = Instant::now();
             self.sink = Sink::Open(Box::new(OpenSink {
                 writer,
-                resampler,
+                resamplers,
+                speakers,
                 info,
                 opened_at: now,
                 fade_left: fade_total,
@@ -927,6 +977,7 @@ impl Engine {
                 last_report: now,
                 reported: (0, 0),
             }));
+            self.mixer.set_speakers(speakers);
             // Fill the ring, then let the device start: its first callbacks find audio.
             self.fill();
             match self.backend.start() {
@@ -1012,17 +1063,15 @@ impl Engine {
                 / self.cfg.block_frames as f64)
                 .ceil() as usize
                 + 1;
-            if let Sink::Open(sink) = &mut self.sink {
-                let one_block = sink.resampler.max_output_frames(self.cfg.block_frames);
-                for _ in 0..blocks {
-                    if sink.writer.free() < one_block {
-                        break;
-                    }
-                    self.mixer.render(&mut self.block);
-                    self.out.clear();
-                    sink.resampler.process(&self.block, &mut self.out);
-                    sink.writer.push(&self.out);
+            for _ in 0..blocks {
+                let Sink::Open(sink) = &self.sink else {
+                    break;
+                };
+                let one_block = sink.resamplers[0].max_output_frames(self.cfg.block_frames);
+                if sink.writer.free() < one_block * sink.speakers.pairs() {
+                    break;
                 }
+                self.push_block();
             }
             if self.backend.drains_by_itself() {
                 let deadline = Instant::now() + Duration::from_millis(400);

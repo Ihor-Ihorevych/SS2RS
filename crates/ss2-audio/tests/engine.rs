@@ -10,7 +10,8 @@ use ss2_audio::{
     AudioEngine, DeviceCounters, DeviceError, DeviceHealth, DeviceRequest, DeviceState,
     EngineConfig, NullDevice, OpenedDevice, OutputBackend, SampleBuffer, StreamConfig, StreamHub,
 };
-use ss2_audio_api::{Bus, PlayParams, SoundId, VoiceId};
+use ss2_audio_api::{Bus, Listener, PlayParams, SoundId, Spatial, VoiceId};
+use ss2_core::math::Vec3;
 
 /// Equal-power centre: cos(45 degrees) on each side.
 const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -600,4 +601,54 @@ fn a_streamed_voice_goes_on_from_its_place_across_a_change_of_device() {
         consumed() > without + 4_000
     });
     assert!(engine.is_playing(voice));
+}
+
+#[test]
+fn a_surround_device_gets_a_sound_from_behind_on_its_rear_speakers() {
+    let dev = NullDevice::manual(48_000);
+    dev.set_channels(6);
+    dev.set_capture(true);
+    dev.set_delay(Duration::from_millis(12));
+    let engine = started(&dev);
+    assert_eq!(engine.status().output_delay_ms, Some(12.0));
+    let listener = Listener::default();
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 2.0));
+    let behind = PlayParams {
+        spatial: Some(Spatial {
+            position: listener.position - listener.forward * 3.0,
+            velocity: Vec3::ZERO,
+            min_distance: 5.0,
+            max_distance: 10.0,
+            front_blend: false,
+        }),
+        ..PlayParams::sfx()
+    };
+    engine.play(id(1), &behind).unwrap();
+    wait_for(120.0, "the device to capture enough frames", || {
+        dev.consume(256);
+        dev.captured_frames() >= 24_000
+    });
+    let out = dev.captured();
+    let peaks: Vec<f32> = (0..6)
+        .map(|c| {
+            out.as_chunks::<6>()
+                .0
+                .iter()
+                .fold(0.0f32, |m, f| m.max(f[c].abs()))
+        })
+        .collect();
+    // The two rear channels of the device (ALSA has them before the centre).
+    let rear = if cfg!(target_os = "linux") {
+        [2, 3]
+    } else {
+        [4, 5]
+    };
+    for (channel, peak) in peaks.iter().enumerate() {
+        if rear.contains(&channel) {
+            assert!(*peak > 0.3, "channel {channel}: {peak}");
+        } else {
+            assert_eq!(*peak, 0.0, "channel {channel}");
+        }
+    }
+    engine.shutdown();
 }
