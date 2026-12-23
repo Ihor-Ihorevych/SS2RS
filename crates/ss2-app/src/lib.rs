@@ -154,6 +154,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         cli::Mode::Window { options, .. } => diagnostics::start(options),
         cli::Mode::Help | cli::Mode::Version => None,
         cli::Mode::Smoke { .. }
+        | cli::Mode::GpuReport
         | cli::Mode::Screenshot { .. }
         | cli::Mode::LevelScreenshot { .. }
         | cli::Mode::PlaySound(_)
@@ -195,6 +196,13 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             chapter,
             paths.as_ref(),
         ),
+        cli::Mode::GpuReport => ss2_render::gpu::gpu_report()
+            .map(|lines| {
+                for line in lines {
+                    println!("{line}");
+                }
+            })
+            .map_err(|e| e.to_string()),
         cli::Mode::Smoke { frames } => {
             // The engine runs on the headless device, so the smoke run covers the mixer thread too.
             let audio = audio_out::start_headless(None);

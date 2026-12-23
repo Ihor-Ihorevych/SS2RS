@@ -20,6 +20,9 @@ mod gamma;
 mod gamma_gpu_tests;
 pub mod golden;
 pub mod gpu;
+mod gpu_errors;
+#[cfg(test)]
+mod gpu_errors_gpu_tests;
 mod gpu_timer;
 #[cfg(test)]
 mod gpu_timer_gpu_tests;

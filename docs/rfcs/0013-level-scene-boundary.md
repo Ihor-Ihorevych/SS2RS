@@ -1236,6 +1236,12 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - `ss2_render_api::frame_timing::gpu_lines` is the GPU rows of `overlay_lines` on their own.
 - The device is asked for `TIMESTAMP_QUERY` where it offers it.
 
+### Amendment 51: error scopes and the GPU report (T04-001b)
+
+- `Renderer::checked(what, work)` and `Renderer::gpu_problems()` are new: `work` runs with out-of-memory and validation errors caught and logged
+  (one clear line each) instead of reaching wgpu's panicking handler. The renderer's own start-up is inside such a scope.
+- `ss2_render::gpu::gpu_report()` returns the lines of `ss2-app --gpu-report`: the adapters, the features each offers, the renderer's device and what it falls short of.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

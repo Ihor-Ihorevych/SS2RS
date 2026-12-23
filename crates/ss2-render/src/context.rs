@@ -140,6 +140,8 @@ pub struct Renderer {
         wgpu::BindGroup,
         (u32, u32),
     )>,
+    /// The out-of-memory and validation errors caught so far by [`Renderer::checked`] and the start-up.
+    gpu_problems: u32,
     /// The timestamp queries of the passes, when the device has them, and whether they run ([`Renderer::set_gpu_timing`]).
     timer: Option<GpuTimer>,
     timing: bool,
@@ -231,6 +233,8 @@ impl Renderer {
     }
 
     fn build(gpu: Gpu, target: Target, size: (u32, u32)) -> Renderer {
+        // T04-001b: what the start-up asks of the device is checked, and a failure is said in the log.
+        let scopes = crate::gpu_errors::begin(&gpu.device);
         let Gpu {
             instance,
             device,
@@ -398,7 +402,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Renderer {
+        let mut renderer = Renderer {
             device,
             queue,
             target,
@@ -437,7 +441,10 @@ impl Renderer {
             tracker: RecoveryTracker::default(),
             stats: RenderStats::default(),
             started: Instant::now(),
-        }
+            gpu_problems: 0,
+        };
+        renderer.gpu_problems += scopes.end("starting the renderer").len() as u32;
+        renderer
     }
 
     /// A renderer on an offscreen `texture` of any format (tests of the other formats).
@@ -448,6 +455,12 @@ impl Renderer {
         size: (u32, u32),
     ) -> Renderer {
         Self::build(gpu, Target::Offscreen { texture }, size)
+    }
+
+    /// The device, to make it fail on purpose (tests of the error scopes).
+    #[cfg(test)]
+    pub(crate) fn device_for_tests(&self) -> &wgpu::Device {
+        &self.device
     }
 
     /// Destroy the GPU device, as a driver reset would (tests of recovery).
@@ -534,6 +547,7 @@ impl Renderer {
         fresh.restore_images()?;
         fresh.tracker = self.tracker.clone();
         fresh.stats = self.stats;
+        fresh.gpu_problems += self.gpu_problems;
         fresh.stats.device_rebuilds += 1;
         fresh.started = self.started;
         // The world is not kept on the CPU: it is dropped, and its owner uploads it again.
@@ -773,6 +787,21 @@ impl Renderer {
         if on && self.fxaa_gpu.is_none() {
             self.fxaa_gpu = Some(FxaaGpu::new(&self.device, self.format));
         }
+    }
+
+    /// Run `work` with the device's out-of-memory and validation errors caught, and log what it caused, one clear line
+    /// each, saying `what` was going on (a phrase like "loading the level"): without this wgpu hands such an error to a
+    /// handler that panics. The game goes on; what failed is not drawn. For the start-up and the level load (T04-001b).
+    pub fn checked<T>(&mut self, what: &str, work: impl FnOnce(&mut Renderer) -> T) -> T {
+        let scopes = crate::gpu_errors::begin(&self.device);
+        let out = work(self);
+        self.gpu_problems += scopes.end(what).len() as u32;
+        out
+    }
+
+    /// How many errors [`Renderer::checked`] and the start-up have caught (and logged) so far.
+    pub fn gpu_problems(&self) -> u32 {
+        self.gpu_problems
     }
 
     /// Time the passes of every frame drawn to the window on the GPU from the next frame, or stop. Returns whether
