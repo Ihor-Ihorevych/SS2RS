@@ -3,13 +3,14 @@
 //!
 //! Stand-in: the original has a page of pictures and a page for each character; here they are one.
 
+use std::cell::Cell;
 use std::time::Instant;
 
 use ss2_render::{Filter, ImageHandle, Renderer, UiFrame, UvRect};
 use ss2_ui::{Color, Rect};
 
 use crate::loading_model::{ModelInfo, ModelShow};
-use crate::loading_screen::{SX, SY, WRITING, first_line};
+use crate::loading_screen::{SX, SY, WRITING};
 use crate::menu_view::MenuView;
 use crate::play::Levels;
 
@@ -20,6 +21,9 @@ const PANEL: [f32; 4] = [220.0, 114.0, 370.0, 272.0];
 const PANEL_COLOR: Color = Color([0.0, 6.0 / 255.0, 60.0 / 255.0, 0.55]);
 /// The height of a line of the story, canvas units.
 const LINE: f32 = 25.0;
+/// A story that is too long stands still this long, then moves a line in this time.
+const READ_FIRST: f32 = 12.0;
+const LINE_SECONDS: f32 = 2.5;
 /// The size of the picture, pixels.
 const SIZE: (u32, u32) = (414, 480);
 /// How near the camera is ([`ModelInfo::distance`]).
@@ -34,6 +38,8 @@ pub(crate) struct CharacterPage {
     picture: Option<ImageHandle>,
     story: String,
     since: Option<Instant>,
+    /// The height of the whole story, once it was written.
+    height: Cell<f32>,
 }
 
 fn rect([x, y, w, h]: [f32; 4]) -> Rect {
@@ -93,7 +99,10 @@ impl CharacterPage {
             let white = Color([1.0; 4]);
             out.image_ex(picture, rect(FIGURE), UvRect::FULL, white, Filter::Linear);
         }
-        let first = first_line(self.since);
-        fonts.paragraph(out, &self.story, rect(STORY), LINE, first, WRITING);
+        let shown = self.since.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        let over = (self.height.get() - rect(STORY).h).max(0.0);
+        let up = ((shown - READ_FIRST).max(0.0) * LINE / LINE_SECONDS).min(over);
+        let height = fonts.paragraph(out, &self.story, rect(STORY), LINE, up, WRITING);
+        self.height.set(height);
     }
 }

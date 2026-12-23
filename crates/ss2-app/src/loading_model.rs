@@ -7,8 +7,8 @@
 //!
 //! The view is the original's: the camera looks at the middle of the model's box from 15 degrees to the side and 20
 //! above, with a field of view of 60 degrees across, from as far as the box fills six tenths of the picture, times
-//! the `.nfo`'s `MODEL_DISTANCE`; a turning model turns half a radian a second. **Stand-ins:** one light and an even
-//! brightness for the menu's own lights, the base texture and colour of a material without its shine and
+//! the `.nfo`'s `MODEL_DISTANCE`; a turning model turns half a radian a second. The light is the one the original
+//! gives a model outside a level. **Stand-ins:** the base texture and colour of a material without its shine and
 //! reflections, and models attached to a model attached stand still.
 
 use std::sync::Arc;
@@ -40,10 +40,17 @@ const PERIOD: Duration = Duration::from_millis(33);
 const SAMPLES: usize = if cfg!(target_os = "android") { 1 } else { 2 };
 /// The longest side of a texture it is drawn with.
 const TEXTURE_SIDE: u32 = 512;
-/// The even part of the light, and what the lamp adds to a side that faces it.
-const LIGHT: (f32, f32) = (0.6, 0.55);
-/// Where the lamp is, seen from the camera (x right, y up, z towards it).
-const LAMP: Vec3 = Vec3::new(-0.45, 0.6, 0.66);
+/// What the original lights a model with that stands in no level: an even grey, and a grey lamp.
+const LIGHT: (f32, f32) = (31.0 / 255.0, 159.0 / 255.0);
+/// Where that lamp is, in the space the model turns in.
+const LAMP: Vec3 = Vec3::ONE;
+
+/// The light on a side of the model whose normal has the cosine `facing` towards the lamp. The original folds the lamp
+/// into the light around the model, so it reaches round to the far side; a half is the texture as it is.
+fn light_on(facing: f32) -> f32 {
+    let lamp = 0.0882 + 0.4706 * facing + 0.4412 * facing * facing;
+    2.0 * (LIGHT.0 + LIGHT.1 * lamp).max(0.0)
+}
 
 /// What a level's `.nfo` says about its loading model.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -348,6 +355,7 @@ impl Figure {
         let away = focal / scale * self.distance;
         let camera = Quat::from_rotation_y(CAMERA.0) * Quat::from_rotation_x(CAMERA.1);
         let turned = std::f32::consts::PI + if self.turns { time * TURN } else { 0.0 };
+        let lamp = camera.inverse() * LAMP.normalize();
         // Where the middle of the box is stays in the middle while the model turns.
         let view = Mat4::from_translation(Vec3::new(0.0, 0.0, -away))
             * Mat4::from_quat(camera.inverse() * Quat::from_rotation_y(turned))
@@ -370,7 +378,7 @@ impl Figure {
                 };
                 if matches!(paint.lay, Lay::Solid(_)) == solid {
                     let texture = paint.texture.and_then(|t| piece.textures.get(t)?.as_ref());
-                    canvas.part(part, paint, texture, view);
+                    canvas.part(part, paint, texture, view, lamp);
                 }
             }
         }
@@ -390,8 +398,14 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn part(&mut self, part: &Part, paint: &Paint, texture: Option<&Texels>, view: Mat4) {
-        let lamp = LAMP.normalize();
+    fn part(
+        &mut self,
+        part: &Part,
+        paint: &Paint,
+        texture: Option<&Texels>,
+        view: Mat4,
+        lamp: Vec3,
+    ) {
         let middle = Vec2::new(self.w as f32, self.h as f32) * 0.5;
         // On the picture: x, y (down), one over the distance; the light.
         let seen: Vec<(Vec3, f32)> = (part.corners.iter())
@@ -401,13 +415,8 @@ impl Canvas {
                 let facing = view
                     .transform_vector3(c.normal)
                     .normalize_or_zero()
-                    .dot(lamp)
-                    .max(0.0);
-                let light = if paint.lit {
-                    LIGHT.0 + LIGHT.1 * facing
-                } else {
-                    1.0
-                };
+                    .dot(lamp);
+                let light = if paint.lit { light_on(facing) } else { 1.0 };
                 let x = middle.x + at.x * near * self.focal;
                 let y = middle.y - at.y * near * self.focal;
                 (Vec3::new(x, y, near), light)

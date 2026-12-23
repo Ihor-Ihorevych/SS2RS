@@ -13,7 +13,7 @@ mod author.
 ### Added
 
 - Co-op: CHARACTER on the multiplayer screen opens a page with every character: see them turn and read their story before you choose.
-- The loading screen shows what the original's does: the level's own character, weapon or machine turning in its frame, its name, and what NETRICSA has to say about the level. In single player a level that is ready waits for "Please press a key to continue"; its movies play after that.
+- The loading screen shows what the original's does: the level's own character, weapon or machine turning in its frame, its name, and what NETRICSA has to say about the level. A long text is moved with the arrows above and below it, the up and down keys or the wheel. In single player a level that is ready waits for "Please press a key to continue"; its movies play after that.
 - In the cold of the snow levels you see your breath and hear yourself shiver, more so the further you are frozen.
 - The save and load lists show the difficulty, the time played, the score, the kills and the secrets of the highlighted save (saves made from now on).
 - The dedicated server stops cleanly on Ctrl+C and when a service manager stops it: the players are told at once instead of waiting for a time-out.

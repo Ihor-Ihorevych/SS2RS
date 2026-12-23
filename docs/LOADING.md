@@ -37,7 +37,11 @@ Fifteen unit tests and two doctests: the weighted mean in three configurations, 
 
 ## The model, the description and the key (T10-046)
 
-The level's `.nfo` also names a model (`LOADING_MODEL`), its clip, whether it turns, how far away it is and what it is called. `loading_model.rs` draws it on the processor, on a thread of its own, into a picture the screen shows in the original's frame: the renderer's one world is being filled with the level at that time. The camera is the original's (15 degrees to the side, 20 above, 60 across, the box six tenths of the picture at a distance of 1, half a radian a second); the light is a stand-in. The level's `.dsc` text stands in the box on the left; one that is too long scrolls by itself.
+The level's `.nfo` also names a model (`LOADING_MODEL`), its clip, whether it turns, how far away it is and what it is called. `loading_model.rs` draws it on the processor, on a thread of its own, into a picture the screen shows in the original's frame: the renderer's one world is being filled with the level at that time. The camera is the original's (15 degrees to the side, 20 above, 60 across, the box six tenths of the picture at a distance of 1, half a radian a second), and so is the light: the even grey and the one grey lamp a model gets that stands in no level. Its shine and reflections are missing (stand-in).
+
+The level's `.dsc` text stands in the box on the left. One that is too long has an arrow above and below it and never moves by itself: a press on an arrow, the up or down key or a gamepad's cross moves it 10 units (of 480 down the screen) at 180 a second, and holding it goes on. As in the original it can go a step past its end. The original listens only once the level is ready; here the text can be moved while it loads too, the wheel works, and the arrows are left out when everything fits. The mouse is free until the level starts.
+
+The texts have the sizes of the layout's fonts (`MenuLayout.rsc`): "Loading..." small at the right end of the bar, the key prompt in the middle under it, the level's name at the right.
 
 When everything is ready, a single-player level started from the menu waits for a key, a click, a button or a finger, and only then plays its episode and intro movies. A loaded game, a co-op game, a level named on the command line and a run with a frame limit start by themselves.
 

@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::Rect;
-use ss2_ui::hud::{HudFrame, HudImage};
-use ss2_ui::menu_skin::{MenuImage, MenuSkin};
+use ss2_ui::hud::{HAlign, HudFrame, HudImage};
+use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
 use ss2_ui::profile_screen::ProfileView;
 use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::SlotView;
@@ -224,23 +224,32 @@ impl MenuView {
         true
     }
 
-    /// Append a centred line of the menus' large font to another screen's frame (`at` its top middle, `height`
-    /// the line's height, in canvas units). `false`, and nothing appended, without assets.
-    pub(crate) fn centered_line(
+    /// Draw a label of the original's layout in `room` ([`MenuSkin::label`]). `false` without the menus' assets.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn label(
         &self,
         out: &mut UiFrame,
         text: &str,
-        at: Vec2,
-        height: f32,
+        font: LayoutFont,
+        room: Rect,
+        align: HAlign,
+        middle: bool,
         color: Color,
     ) -> bool {
         let Some(assets) = &self.assets else {
             return false;
         };
         let mut hud = HudFrame::default();
-        assets.skin.centered_line(text, at, height, color, &mut hud);
+        (assets.skin).label(text, font, room, align, middle, color, &mut hud);
         push_canvas_frame(&hud, assets, out);
         true
+    }
+
+    /// The height of a line of `font`, canvas units; 0 without the menus' assets.
+    pub(crate) fn layout_line(&self, font: LayoutFont) -> f32 {
+        self.assets
+            .as_ref()
+            .map_or(0.0, |a| a.skin.layout_line(font))
     }
 
     /// Draw more over the frame last built.
@@ -250,51 +259,35 @@ impl MenuView {
         self.frame = frame;
     }
 
-    /// `text` in the menus' small font inside `room`, in lines of `height`, from its line `first` on; how many
-    /// lines did not fit (0 without the menus' assets, where nothing is drawn).
+    /// Write `text` in the menus' small font into `room`, a line `height` high, moved up by `up` canvas units and cut
+    /// off at the room's edges. Returns the height of the whole text.
     pub(crate) fn paragraph(
         &self,
         out: &mut UiFrame,
         text: &str,
         room: Rect,
         height: f32,
-        first: usize,
+        up: f32,
         color: Color,
-    ) -> usize {
+    ) -> f32 {
         let Some(assets) = &self.assets else {
-            return 0;
+            return 0.0;
         };
         let lines = assets.skin.small_lines(text, room.w, height);
-        let fit = ((room.h / height) as usize).max(1);
-        let over = lines.len().saturating_sub(fit);
         let mut hud = HudFrame::default();
-        let mut at = Vec2 {
-            x: room.x,
-            y: room.y,
-        };
-        for line in lines.iter().skip(first.min(over)).take(fit) {
-            (assets.skin).small_line(line, at, height, false, color, room.w, &mut hud);
-            at.y += height;
+        for (i, line) in lines.iter().enumerate() {
+            let at = Vec2 {
+                x: room.x,
+                y: room.y - up + height * i as f32,
+            };
+            if at.y + height > room.y && at.y < room.y + room.h {
+                (assets.skin).small_line(line, at, height, color, room.w, &mut hud);
+            }
         }
+        out.push_clip(room);
         push_canvas_frame(&hud, assets, out);
-        over
-    }
-
-    /// One centred line of the menus' small font, no wider than `room`; `at` is its top middle.
-    pub(crate) fn small_centered(
-        &self,
-        out: &mut UiFrame,
-        text: &str,
-        at: Vec2,
-        height: f32,
-        color: Color,
-        room: f32,
-    ) {
-        if let Some(assets) = &self.assets {
-            let mut hud = HudFrame::default();
-            (assets.skin).small_line(text, at, height, true, color, room, &mut hud);
-            push_canvas_frame(&hud, assets, out);
-        }
+        out.pop_clip();
+        height * lines.len() as f32
     }
 
     /// The frame last built.

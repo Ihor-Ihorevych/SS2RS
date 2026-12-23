@@ -10,10 +10,10 @@ use ss2_game::combat_fx::ProjectileSource;
 use ss2_platform_api::{InputEvent, KeyCode, PlatformEvent, TouchPhase};
 use ss2_render::Renderer;
 use ss2_render_api::scene_data::TextureData;
-use ss2_ui::Rect;
+use ss2_ui::{Rect, Vec2};
 use ss2_vfs::Vfs;
 
-use super::{Playing, combo_option};
+use super::{Playing, Scene, combo_option};
 use crate::door_render::{DoorDraws, DoorModelCache};
 use crate::game_sound::AppAudio;
 use crate::item_render::{ItemDraws, ItemModelCache};
@@ -314,15 +314,29 @@ impl super::App {
         matches!(&self.phase, Some(super::Phase::Playing(p)) if p.entry.is_some())
     }
 
-    /// The input while the loaded level waits for a key. `true` when it was taken.
+    /// The input of the loading screen: moving its text, and the key a loaded level waits for. `true` when it was
+    /// taken.
     pub(super) fn start_event(&mut self, event: &PlatformEvent) -> bool {
         let PlatformEvent::Input(input) = event else {
             return false;
         };
+        let loading = self.state.scene == Scene::Playing
+            && matches!(self.phase, Some(super::Phase::Loading(_)));
+        if loading || self.entering() {
+            let at = match *input {
+                InputEvent::Touch { x, y, .. } => Vec2 { x, y },
+                _ => self.cursor,
+            };
+            let at = self.canvas().map(|canvas| canvas.to_canvas(at));
+            if self.loading_screen.scroll_event(input, at) {
+                return true;
+            }
+        }
         if self.start_key != StartKey::Asked || !self.entering() || !is_press(input) {
             return false;
         }
         self.start_key = StartKey::Off;
+        self.capture_cursor(true);
         // What is held was pressed for the screen, not for the game.
         self.controls.release_all();
         self.play_entry_movies();
