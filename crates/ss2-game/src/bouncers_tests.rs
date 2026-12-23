@@ -126,3 +126,14 @@ fn a_saved_pad_without_its_air_window_loads_with_the_ordinary_one() {
     assert_eq!(loaded, pad(Vec3::Y, 10.0));
     assert_eq!(loaded.air_control, AirControl::default());
 }
+
+#[test]
+fn a_turned_pad_meets_a_box_only_within_its_own_edges() {
+    // T09-253: a square 2 m pad turned by 45 degrees: its corner points along x, its side does
+    // not reach the diagonal that the box of the world's axes round it would.
+    let pad = Bouncer::new(1, [2.0, 0.5, 2.0], Mat4::IDENTITY, Vec3::Y, 10.0);
+    let turned = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4);
+    let touches = |at: Vec3| pad.touches_box(turned, at - Vec3::splat(0.1), at + Vec3::splat(0.1));
+    assert!(touches(Vec3::new(1.3, 0.0, 0.0)));
+    assert!(!touches(Vec3::new(1.0, 0.0, 1.0)));
+}
