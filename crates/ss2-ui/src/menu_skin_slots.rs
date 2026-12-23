@@ -21,6 +21,7 @@ impl MenuSkin {
         let caption = match view.mode {
             SlotMode::Save => "SAVE GAME",
             SlotMode::Load => "LOAD GAME",
+            SlotMode::Movies => "MOVIES",
         };
         let left = HAlign::Left;
         Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
@@ -61,7 +62,7 @@ impl MenuSkin {
                 out,
                 verdana,
                 DESCRIPTION_SCALE,
-                "No saved games.",
+                view.mode.nothing(),
                 62.0,
                 y,
                 middle,
@@ -150,6 +151,7 @@ impl MenuSkin {
         let select = match view.mode {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
+            SlotMode::Movies => "play",
         };
         let at = right - key - 4.0;
         Self::text(out, verdana, small, select, at, bar_y + 2.0, end, PALE_BLUE);
