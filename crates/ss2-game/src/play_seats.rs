@@ -60,6 +60,7 @@ pub(super) struct PlayerState {
     pub(super) vitals: PlayerVitals,
     pub(super) deaths: u32,
     pub(super) death_message: f32,
+    pub(super) fell: i32,
     pub(super) dying: Option<f32>,
     pub(super) abyss_fall: Option<Vec3>,
     pub(super) player_hits: Vec<super::PlayerHit>,
@@ -102,6 +103,7 @@ impl PlayerState {
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             deaths: 0,
             death_message: 0.0,
+            fell: 0,
             dying: None,
             abyss_fall: None,
             player_hits: Vec::new(),
@@ -158,7 +160,7 @@ impl PlaySession {
             walker, rider, door_rider, grip, camera, mode, respawns, view, last_fall_damage,
             zoom_fov_multiplier, zoom_damage_scale, fire_before, throw_wound, fire_taken, boot,
             grenade, saw_shake, weapon_contacts, body_terms, drive, third_person, freezing,
-            vitals, deaths, death_message, dying, abyss_fall, player_hits, voice, breath, pickups,
+            vitals, deaths, death_message, fell, dying, abyss_fall, player_hits, voice, breath, pickups,
             power_ups, since_use, recharge, respawn_due, spawn_protection,
         );
     }

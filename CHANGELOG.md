@@ -42,6 +42,8 @@ mod author.
 
 ### Fixed
 
+- Enemies fall away from the shot that kills them. One shot from the front used to drop on its face, towards you.
+- In co-op a dead teammate falls with the character's own death animation instead of tipping over like a board.
 - The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum and the mask turrets now send out their spawn from themselves.
 - Scripts that wait for a model stored inside a level file (`Push` on Cockaleekie) no longer wait three seconds.
 - A spawned enemy that wandered off and lost track of you, or left the level's height range, is removed as in the original, so a fight no longer waits for an enemy nobody can find.

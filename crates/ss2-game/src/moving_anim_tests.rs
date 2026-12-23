@@ -173,14 +173,14 @@ fn a_retail_biped_strafes_and_backpedals() {
 }
 
 #[test]
-fn the_killing_push_says_which_way_the_body_falls() {
-    // The body faces -Z.
+fn the_fall_is_named_after_the_side_the_blow_came_from() {
+    // The body faces -Z: a push along +Z comes from the front and throws it on its back.
     assert_eq!(fall_direction(Vec3::ZERO, 0.0), direction::FORWARD);
-    assert_eq!(fall_direction(Vec3::NEG_Z, 0.0), direction::FORWARD);
-    assert_eq!(fall_direction(Vec3::Z, 0.0), direction::BACKWARD);
-    assert_eq!(fall_direction(Vec3::NEG_X, 0.0), direction::LEFT);
-    assert_eq!(fall_direction(Vec3::X, 0.0), direction::RIGHT);
-    assert_eq!(fall_direction(Vec3::Y, 0.0), direction::UP);
+    assert_eq!(fall_direction(Vec3::Z, 0.0), direction::FORWARD);
+    assert_eq!(fall_direction(Vec3::NEG_Z, 0.0), direction::BACKWARD);
+    assert_eq!(fall_direction(Vec3::X, 0.0), direction::LEFT);
+    assert_eq!(fall_direction(Vec3::NEG_X, 0.0), direction::RIGHT);
+    assert_eq!(fall_direction(Vec3::NEG_Y, 0.0), direction::UP);
 }
 
 fn fall(id: &str, towards: i32) -> PoseTransition {
