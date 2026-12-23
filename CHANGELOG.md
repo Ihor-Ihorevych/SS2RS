@@ -104,6 +104,7 @@ mod author.
 - Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.
 - Co-op: the third-person view key works, and shots go where its crosshair points. Auto aim follows each player's own gun and option instead of the host's, and works on a dedicated server.
 - Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
+- Secrets that wait for a shot at a piece of scenery work: the rabbit targets, the talking doll, the mushrooms, the arena's switch and others.
 - Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - The weapon in your hands moves smoothly from one animation to the next instead of jumping after a shot, a reload or a draw.
 - Rolling balls that are thrown into the level (Land of Giants, Chan's palace, Sky Islands) fly out of their launcher and roll on where they land, instead of dropping where they appear.
