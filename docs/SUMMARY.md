@@ -213,6 +213,7 @@
   - [The puppet base class](re/puppet-entity-classes.md)
   - [The puppet base class: methods](re/puppet-entity-methods.md)
   - [Legged puppets](re/puppet-legged-classes.md)
+  - [The movement step of legged puppets](re/puppet-legged-movement.md)
   - [The moving-animation chooser](re/puppet-moving-anim.md)
   - [Knock-out, leap and ride sequences](re/puppet-legged-sequences.md)
   - [Diving, breath and drowning](re/puppet-legged-diving.md)
