@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Vec2, Vec3};
 use ss2_sim::{Record, RecordValue, Transform};
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
@@ -776,32 +776,56 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
         s.update(&PlayInput::default(), DT);
     }
     assert!(bank_of(&s, ride).abs() < 1e-2, "upright again");
-    // Off and on again, leaning: it does not creep sideways.
-    let place = |s: &PlaySession| s.gameplay.puppet(ride).unwrap().position;
-    s.dismount();
-    let parked = place(&s);
-    for _ in 0..3 {
-        assert!(s.enter_ride(ride, 0));
-        for _ in 0..10 {
-            s.update(&left, DT);
+    // Standing, the look alone does not lean it; with a key held it leans into the turn.
+    let look = ss2_core::math::Vec2::new(-400.0, 0.0);
+    let turn = |s: &mut PlaySession, movement: Vec3| {
+        let input = PlayInput {
+            look,
+            movement,
+            ..PlayInput::default()
+        };
+        let mut most = 0.0f32;
+        for _ in 0..8 {
+            s.update(&input, DT);
+            most = most.max(bank_of(s, ride));
         }
-        for _ in 0..180 {
+        for _ in 0..120 {
             s.update(&PlayInput::default(), DT);
         }
-        s.dismount();
+        most
+    };
+    assert!(turn(&mut s, Vec3::ZERO) < 1e-3);
+    // Forward is -z.
+    let leaned = turn(&mut s, Vec3::new(0.0, 0.0, -1.0));
+    assert!(leaned > 0.01, "{leaned}");
+    // The hit shape stays over the body that carries it while the model leans.
+    for _ in 0..30 {
+        s.update(&left, DT);
     }
-    let after = place(&s);
-    assert!((after.y - parked.y).abs() < 0.05, "{parked} {after}");
-    let before = after;
-    for _ in 0..3 {
-        assert!(s.enter_ride(ride, 0));
-        s.dismount();
+    let body = s.drive.as_ref().unwrap().body.position;
+    let off = s.hit_hull().feet - body;
+    assert!(Vec2::new(off.x, off.z).length() < 1e-4, "{off}");
+    for _ in 0..180 {
+        s.update(&PlayInput::default(), DT);
     }
-    assert!(
-        (place(&s) - before).length() < 1e-3,
-        "{before} {}",
-        place(&s)
-    );
+    // Left pitched and got back into: it has not crept along.
+    let drive = s.drive.as_mut().unwrap();
+    drive.hover.pitch = 0.3;
+    drive.hover.follow_pitch(&joint, drive.yaw);
+    drive.body.grounded = true;
+    let was = drive.body.position;
+    s.dismount();
+    let (_, parked, _) = s
+        .gameplay
+        .puppet(ride)
+        .unwrap()
+        .model_transform
+        .to_scale_rotation_translation();
+    assert!((parked * Vec3::Y).y < 0.99, "parked pitched: {parked}");
+    assert!(s.enter_ride(ride, 0));
+    let now = s.drive.as_ref().unwrap().body.position;
+    let off = now - was;
+    assert!(Vec2::new(off.x, off.z).length() < 1e-3, "{was} {now}");
 }
 
 /// T09-225: a turret's gun tilts to the way the player looks, speeding up at its record's

@@ -397,6 +397,19 @@ impl PlaySession {
         }
     }
 
+    /// Where the origin of the driven ride's model stands upright: a craft with a hover joint is
+    /// drawn off it while it pitches or banks, to turn about its mass centre (T09-796).
+    fn upright_origin(&self, drive: &RideDrive) -> Option<Vec3> {
+        let at = self.gameplay.puppet(drive.ride)?.position;
+        Some(match self.ride_joint(drive.ride) {
+            Some(_) => {
+                drive.body.position
+                    + Vec3::Y * (self.gameplay.ride_lift(drive.ride) + drive.hover.offset)
+            }
+            None => at,
+        })
+    }
+
     /// Get out of the ride: the player stands at the seat's enter point.
     pub(super) fn dismount(&mut self) {
         let drive = self.drive.take();
@@ -404,18 +417,7 @@ impl PlaySession {
         if drive.is_some() {
             self.spawn_protection = self.spawn_protection.max(AFTER_RIDE_PROTECTION);
         }
-        // Where the craft's origin stands upright: a pitched or banked one was drawn off it, to
-        // turn about its mass centre (T09-796).
-        let upright = drive.as_ref().and_then(|drive| {
-            let at = self.gameplay.puppet(drive.ride)?.position;
-            Some(match self.ride_joint(drive.ride) {
-                Some(_) => {
-                    drive.body.position
-                        + Vec3::Y * (self.gameplay.ride_lift(drive.ride) + drive.hover.offset)
-                }
-                None => at,
-            })
-        });
+        let upright = drive.as_ref().and_then(|drive| self.upright_origin(drive));
         // T09-225: a banked hovercraft rights itself.
         if let Some(drive) = &drive
             && drive.bank != 0.0
@@ -637,9 +639,17 @@ impl PlaySession {
                     };
                     let side = if side > 0.0 { step } else { 0.0 };
                     if let Some(lean) = lean {
-                        let wanted = lean.wanted(if busy { 0.0 } else { turning }, side);
-                        // T09-796: in the air the joint holds nothing.
                         let joint = hover.and_then(|h| h.joint);
+                        // T09-796: a hovercraft does not turn in place, so one that is asked
+                        // nowhere does not lean to its look.
+                        let asked = input.movement.x != 0.0 || input.movement.z != 0.0;
+                        let turn = if busy || (joint.is_some() && !asked) {
+                            0.0
+                        } else {
+                            turning
+                        };
+                        let wanted = lean.wanted(turn, side);
+                        // T09-796: in the air the joint holds nothing.
                         let loose = joint.is_some() && drive.hover.loose;
                         (drive.bank, drive.bank_speed) = lean.step(
                             (drive.bank, drive.bank_speed),
@@ -1118,13 +1128,12 @@ impl PlaySession {
         let ride = self
             .drive
             .as_ref()
-            .map(|d| d.ride)
-            .and_then(|r| self.gameplay.puppet(r));
+            .and_then(|d| Some((self.gameplay.puppet(d.ride)?, self.upright_origin(d)?)));
         match ride {
-            Some(ride) => {
+            Some((ride, at)) => {
                 let (low, high) = ride.hit_extent();
                 crate::player_hull::PlayerHull {
-                    feet: ride.position + Vec3::Y * low,
+                    feet: at + Vec3::Y * low,
                     height: (high - low).max(crate::player_hull::PLAYER_HULL_HEIGHT),
                 }
             }
