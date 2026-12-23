@@ -62,7 +62,7 @@ pub(super) fn seat_transform(
     let placed = posed.or_else(|| {
         let puppet = world.puppet(ride)?;
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-        let at = world.ride_point(ride, data.at)?;
+        let at = world.seat_point(ride, seat)?;
         Some(Mat4::from_rotation_translation(rotation, at))
     })?;
     let (_, rotation, translation) = placed.to_scale_rotation_translation();
