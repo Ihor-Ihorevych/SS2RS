@@ -577,7 +577,9 @@ fn a_portal_leads_to_its_chapters_start_by_seat_while_it_is_active() {
         plain(2, "CPortalEntity").member("SBaseProperties", "1", RecordValue::Ref(Some(1)));
     let (mut world, ids) = spawn(&[chapter, portal]);
     let at = |world: &GameplayWorld, feet, slot| {
-        world.portal_destination(feet, slot).map(|p| p.position)
+        world
+            .portal_destination(&crate::player_hull::PlayerHull::standing(feet), slot)
+            .map(|p| p.position)
     };
     assert_eq!(at(&world, Vec3::ZERO, 0), None, "not switched on");
     act(&mut world, ids[1], "Activate", &[]);
@@ -1211,4 +1213,44 @@ fn a_co_op_player_sees_the_effects_the_host_s_scripts_switch() {
     let before = client.effects_net();
     client.effects_follow(&[1]);
     assert_eq!(client.effects_net(), before, "another level's list");
+}
+
+/// T08-085: the model's own detector is a doorway: only who walks into it is taken, and not while
+/// the portal is still in the ground.
+#[test]
+fn a_portal_takes_who_walks_into_its_doorway_and_not_who_passes_it() {
+    use crate::player_hull::PlayerHull;
+    use crate::prop_hulls::{HullKind, TemplateHull};
+    let mut chapter = plain(10, "CChapterInfoEntity");
+    chapter.placement = Some(Transform::from_translation([50.0, 0.0, 0.0]));
+    let portal =
+        plain(11, "CPortalEntity").member("SBaseProperties", "1", RecordValue::Ref(Some(10)));
+    let (mut world, ids) = spawn(&[chapter, portal]);
+    let id = ids[1];
+    world.set_portal_detector(
+        id,
+        vec![TemplateHull {
+            kind: HullKind::Box {
+                half: Vec3::new(1.1, 1.5, 0.5),
+            },
+            position: Vec3::Y * 1.5,
+            rotation: ss2_core::math::Quat::IDENTITY,
+            part: "Portal".to_string(),
+            body: true,
+            hinged: false,
+        }],
+    );
+    world.set_portal_anim_len(id, 1.0);
+    world.action_for_test(MacroValue::Entity(id), "Activate", &[]);
+    let taken = |world: &GameplayWorld, x: f32, z: f32| {
+        let player = PlayerHull::standing(Vec3::new(x, 0.0, z));
+        world.portal_destination(&player, 0).is_some()
+    };
+    world.step_portal_looks(0.0);
+    assert!(!taken(&world, 0.0, 0.0), "in the ground");
+    world.step_portal_looks(2.0);
+    assert!(taken(&world, 0.0, 0.0));
+    assert!(taken(&world, 1.2, 0.3), "his shoulder touches it");
+    assert!(!taken(&world, 0.0, 1.4), "in front of it");
+    assert!(!taken(&world, 0.0, -1.4), "and behind");
 }

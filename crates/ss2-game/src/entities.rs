@@ -5399,6 +5399,7 @@ impl GameplayWorld {
         // T09-084: what the models of the props (and of their substitutes) say about breaking.
         self.resolve_props(vfs);
         self.resolve_doors(vfs);
+        self.resolve_portals(vfs);
         self.resolve_barrier_models(vfs);
         self.resolve_item_hulls(vfs);
         self.resolve_diamond_hulls(vfs);
