@@ -21,7 +21,7 @@
 //! u8 version | u8 viewer | u8 partial | u8 players | players * PLAYER
 //! PROGRESS (fixed) | u16 n | bitmap | n * PUPPET (64) | u16 n | bitmap | n * BODY (55) items |
 //! u16 n | bitmap | n * BODY props
-//! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet slot), doors, movers, portals, diamond hands,
+//! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet slot), doors, movers, portals, diamond hands, effects, tools of the dead,
 //! projectiles, corpses, level exit | (partial) destroyed ids
 //! ```
 //!
@@ -61,7 +61,7 @@ use crate::puppet_anim::AnimIntent;
 ///
 /// **Bump it with every change of the snapshot layout.** It is part of the number the connect handshake and the LAN
 /// reply carry (`ss2-app`'s `coop_net::handshake`), so builds that differ are refused (T08-080). Only ever raise it.
-pub const VERSION: u8 = 12;
+pub const VERSION: u8 = 13;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -461,6 +461,8 @@ fn write_snapshot(
     w.blob(&rmp_serde::to_vec(&net.movers).unwrap_or_default());
     w.blob(&rmp_serde::to_vec(&net.portals).unwrap_or_default());
     w.blob(&rmp_serde::to_vec(&net.hands).unwrap_or_default());
+    w.blob(&net.effects);
+    w.blob(&rmp_serde::to_vec(&net.body_tools).unwrap_or_default());
     match sel.and_then(|s| s.reach_m) {
         Some(reach) => {
             let centres: Vec<Vec3> = players.iter().map(|p| p.feet).collect();
@@ -958,8 +960,11 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     for &on in &flags[0] {
         let blob = r.blob()?;
         if on {
-            let (intent, locomotion): (AnimIntent, _) = read_blob(blob)?;
+            let (intent, locomotion, tools, gun): (AnimIntent, _, _, i16) =
+                read_blob(blob).or_else(|| read_blob(blob).map(|(i, l)| (i, l, Vec::new(), 0)))?;
             let p = world.puppets.get_mut(next)?;
+            p.tools = tools;
+            p.gun = gun;
             p.intent = intent;
             p.locomotion = locomotion;
             next += 1;
@@ -969,6 +974,8 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     world.movers = read_blob::<Vec<(EntityId, MoverRuntime)>>(r.blob()?)?;
     world.portals = read_blob::<Vec<(EntityId, bool, f32)>>(r.blob()?)?;
     world.hands = read_blob::<crate::entities::HandLooks>(r.blob()?)?;
+    world.effects = r.blob()?.to_vec();
+    world.body_tools = read_blob::<Vec<(EntityId, Vec<u32>)>>(r.blob()?)?;
     let projectiles = r.blob()?.to_vec();
     world.corpses = read_blob::<Vec<crate::entities::Corpse>>(r.blob()?)?;
     world
@@ -1911,6 +1918,8 @@ impl<'a> Reader<'a> {
             locomotion: crate::moving_anim::Locomotion::default(),
             burning: (flags >> 2) & 7,
             looks_at: flags >> 5,
+            tools: Vec::new(),
+            gun: 0,
             urgent: false,
         })
     }

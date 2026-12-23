@@ -1191,3 +1191,24 @@ fn the_retail_levels_place_their_sound_environments() {
         }
     }
 }
+
+#[test]
+fn a_co_op_player_sees_the_effects_the_host_s_scripts_switch() {
+    let effect = |n, auto| {
+        plain(n, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(auto))
+    };
+    let (mut host, ids) = spawn(&[effect(1, 0), effect(2, 1), effect(3, 0)]);
+    let mut client = host.clone();
+    act(&mut host, ids[0], "Start", &[]);
+    act(&mut host, ids[2], "Start", &[]);
+    act(&mut host, ids[2], "Terminate", &[]);
+    client.replica_apply(&host.replica_capture());
+    for id in ids {
+        assert_eq!(client.effect_state(id), host.effect_state(id));
+        assert_eq!(client.effect_emitting(id), host.effect_emitting(id));
+    }
+    // One who comes in late is told the same.
+    let before = client.effects_net();
+    client.effects_follow(&[1]);
+    assert_eq!(client.effects_net(), before, "another level's list");
+}

@@ -44,7 +44,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 7;
+pub const LAYOUT: u16 = 8;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -333,6 +333,15 @@ pub enum NetEvent {
         /// How hard, 0 to 1.
         strength: f32,
     },
+    /// T08-089: a character's tool flew off as a piece of debris (its club as it dies, its broken shield).
+    ToolFlew(crate::puppet_tools::FlungTool),
+    /// T08-089: a prop fell into water.
+    PropSplash {
+        /// Where, at the surface.
+        point: Vec3,
+        /// The size of the effect.
+        stretch: f32,
+    },
 }
 
 /// The most loops of one [`NetEvent::StaticLoops`] (they must fit [`MAX_EVENT_BYTES`]).
@@ -381,6 +390,15 @@ pub(super) fn pack_clips(
 
 /// The longest thing a player can say, characters (T10-014b; four bytes each at most, within [`MAX_EVENT_BYTES`]).
 pub const MAX_CHAT_CHARS: usize = 200;
+
+/// `q` as a rotation; none at all when it is not one.
+fn unit_turn(q: Quat) -> Quat {
+    if q.length_squared() > 1e-6 && q.is_finite() {
+        q.normalize()
+    } else {
+        Quat::IDENTITY
+    }
+}
 
 /// The longest music track path of a [`NetEvent::Music`], bytes (six of them must fit [`MAX_EVENT_BYTES`]).
 const MAX_MUSIC_PATH: usize = 110;
@@ -480,6 +498,8 @@ impl NetEvent {
                 | Self::PuppetHit { .. }
                 | Self::WeaponFired { .. }
                 | Self::PropLand { .. }
+                | Self::ToolFlew { .. }
+                | Self::PropSplash { .. }
         )
     }
 
@@ -804,6 +824,24 @@ impl NetEvent {
                     }
                 }
             }
+            Self::ToolFlew(t) => {
+                w.u8(42);
+                w.string(clip(&t.model));
+                w.pos(t.position);
+                for v in t.rotation.to_array() {
+                    w.f32(v);
+                }
+                w.f32(t.stretch);
+                for v in t.velocity.to_array().into_iter().chain(t.spin.to_array()) {
+                    w.f32(v);
+                }
+                w.f32(t.life);
+            }
+            Self::PropSplash { point, stretch } => {
+                w.u8(43);
+                w.pos(*point);
+                w.f32(*stretch);
+            }
             Self::PropLand {
                 surface,
                 point,
@@ -1107,6 +1145,24 @@ impl NetEvent {
                 }
                 Self::Roster(names)
             }
+            42 => {
+                let model = r.string()?;
+                let position = r.pos()?;
+                let q = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+                Self::ToolFlew(crate::puppet_tools::FlungTool {
+                    model,
+                    position,
+                    rotation: unit_turn(Quat::from_array(q)),
+                    stretch: r.size()?.clamp(0.0, 100.0),
+                    velocity: Vec3::new(r.size()?, r.size()?, r.size()?).clamp_length_max(500.0),
+                    spin: Vec3::new(r.size()?, r.size()?, r.size()?).clamp_length_max(500.0),
+                    life: r.size()?.clamp(0.0, 60.0),
+                })
+            }
+            43 => Self::PropSplash {
+                point: r.pos()?,
+                stretch: r.size()?,
+            },
             41 => {
                 let n = r.u8()?;
                 let mut looks = Vec::new();
@@ -1242,6 +1298,11 @@ impl NetEvent {
                 size: s.size,
             },
             CombatFx::ModelFlame { point } => Self::ModelFlame { point: *point },
+            CombatFx::ToolFlew(t) => Self::ToolFlew(t.clone()),
+            CombatFx::PropSplash { point, stretch } => Self::PropSplash {
+                point: *point,
+                stretch: *stretch,
+            },
             _ => return None,
         })
     }
@@ -1329,6 +1390,11 @@ impl NetEvent {
                 size: *size,
             }),
             Self::ModelFlame { point } => CombatFx::ModelFlame { point: *point },
+            Self::ToolFlew(t) => CombatFx::ToolFlew(t.clone()),
+            Self::PropSplash { point, stretch } => CombatFx::PropSplash {
+                point: *point,
+                stretch: *stretch,
+            },
             _ => return None,
         })
     }

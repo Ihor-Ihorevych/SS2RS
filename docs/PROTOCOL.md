@@ -100,6 +100,7 @@ wire format) and belongs there.
 | 0.0 (event) | T09-009: new event tag 41 `Looks` (`u8` n at most 32, then per seat: slot, character), sent with the roster; a seat that is not in it is Sam. The character is the name of its `.nfo` file, lower case, at most 48 letters, digits, spaces and `_-+'`; anything else reads as Sam. A client asks for its own with a `Say` whose text starts with the byte 1, once a second until `Looks` agrees; the host does not show that as chat. `coop_events::LAYOUT` 6. |
 | 0.0 (event) | T09-258: event tag 5 `Voice` starts with the host's entity of the character (`u64`), so the voice moves with it on every machine. `coop_events::LAYOUT` 7. |
 | 0.0 (snapshot 12) | T09-264: a blob after the portals: every diamond hand of the Kleerofski arena as (`u64` id, how far it is open, the length of its beam or none). `coop_replication::VERSION` 12. |
+| 0.0 (snapshot 13, event) | T08-089: two blobs after the diamond hands: the state of every effect entity in the order of the level (a byte each: bits 0-1 idle, started, stopped, terminating; bit 2 emitting), and the tools the dead still hold as (`u64` id, list of `u32` hashes of the tool file). The animation blob of a puppet has two more fields when it holds a tool or tilts a gun: its tools' hashes and the tilt in thousandths of a radian. `coop_replication::VERSION` 13. New event tags 42 `ToolFlew` (model, position, rotation, size, velocity, spin, seconds) and 43 `PropSplash` (position, size), neither a key event. `coop_events::LAYOUT` 8. |
 
 ## LAN discovery packets (T08-019b)
 
