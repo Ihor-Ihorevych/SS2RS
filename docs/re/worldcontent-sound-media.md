@@ -19,7 +19,7 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md), `wld-sound-
 1. **A static sound is replicated only when a macro drives it** (static unless auto-play), and then through one member, `en_sssNetState` (overview, section 4).
 2. **Environment sound effects have no code except boot-time parenting**: the entity creates the sound environment object from its record and the audio engine does the rest.
 3. **The flare record is clamped on creation**: hot spot at least 0, fall-off at least the hot spot, coverage at least 0.01, glare between 0 and 1 (**all 2,501 records already satisfy it**, script).
-4. **The movie player and the static vibration are in no world**: nothing in the DLL creates them except the editor's class registration (section 4, 5; T01-181).
+4. **The movie player and the static vibration are in no world**: nothing in the DLL creates them except the editor's class registration (section 4, 5).
 
 ## Evidence
 
@@ -76,11 +76,15 @@ Members (4): `en_hre` (the `CFlareRenderable`, owned), `en_henParent` (set 2,288
 
 ### 4. `CMoviePlayerEntity` (binary-only)
 
-`SMoviePlayerentity` (the DLL's spelling): `en_hre` (editor renderable, owned), `en_hmcMovieChannel` (the `CMovieChannel`), `en_pbmSource` (the movie), `en_ptxTarget` (target texture), `en_pmsTarget` (target sound), `en_bAutoPlay`. Record: "Source movie", "Target texture", "Target sound", "Autoplay" (default 1). `OnCreate` (P) gets the world's movie sync list, builds the channel and, if auto play, plays; `OnBoot` (P) initialises the channel (movie, texture, sound) and plays when auto play is on; macro functions `PlayOnce` (plays from 0), `Pause`, `Stop` (R); `OnDelete` deletes the channel. **No world places it and no code of the DLL creates it** (T01-181).
+`SMoviePlayerentity` (the DLL's spelling): `en_hre` (editor renderable, owned), `en_hmcMovieChannel` (the `CMovieChannel`), `en_pbmSource` (the movie), `en_ptxTarget` (target texture), `en_pmsTarget` (target sound), `en_bAutoPlay`. Record: "Source movie", "Target texture", "Target sound", "Autoplay" (default 1). `OnCreate` (P) gets the world's movie sync list, builds the channel and, if auto play, plays; `OnBoot` (P) initialises the channel (movie, texture, sound) and plays when auto play is on; macro functions `PlayOnce` (plays from 0), `Pause`, `Stop` (R); `OnDelete` deletes the channel. **No world places it and no code of the DLL creates it.**
+
+**Who creates them, and the channel (T01-181, medium; sections 4 and 5).** In all the decompiled modules these two classes appear only in their own code and in compiler-made clean-up; nothing constructs them, the extracted level scripts do not name them and the macro vocabulary of the shipped worlds (`wld-macro-vocab.md`) calls none of their functions. So the only maker is the editor, through the class registration. A movie channel is a module of the movie sync list's virtual machine: `PlayOnce` adds it there, marks it playing and updates it from time 0; each update stops it when the movie has nothing more to give. Its set-up takes the movie, the target texture, the target sound and one on/off option (most likely looping; unconfirmed).
 
 ### 5. `CStaticVibrationEntity` (binary-only, no member table)
 
 From the constructor and functions (P): handles to a `CVibroSource` and an editor renderable, a parent handle, the effect id, a start time, the parent part and an auto-play flag. `OnBoot` attaches to the parent and, **when auto play is on and an effect id is set, plays it looping**; `PlayOnce` plays the effect once, `PlayLooping` looping, `Stop` stops it; `OnShutDown` is `Stop`. The class has 19 virtual slots of its own beyond the base (14 shared stubs, P) and **no table member is registered**, so it cannot be saved or edited. No world has it.
+
+**At run time (T01-181, medium).** A vibration source holds a position, a hot spot, a fall-off and a volume (0 to 1), like a sound, and plays a named effect once or looping (an invalid name is refused). Each update of the vibration list, for every registered feeler (a controller with a position) and channel, the strength is the volume times a factor: 1 up to the hot spot, falling in a straight line to 0 at the fall-off. A channel not yet started on that device is started with it, a looping one is kept at it.
 
 ## Invariants
 
@@ -94,7 +98,7 @@ From the constructor and functions (P): handles to a `CVibroSource` and an edito
 
 1. ~~Static sound flags, fades, `RenderRanges`, editor cone.~~ **Answered (T01-179)**: section 1 and [`audio.md`](audio.md).
 2. ~~The `SfxEnvironment` presets and `CSoundEnvironment` at run time.~~ **Answered (T01-180)**, section 2; the reverb parameters of each preset are inside the sound driver library and stay unknown.
-3. Who creates the movie player and the static vibration (editor catalogue, macro vocabulary) and their run-time use: **T01-181**.
+3. ~~Who creates the movie player and the static vibration.~~ **Answered (T01-181)**, sections 4 and 5. Which effect names exist for a vibration was not read.
 
 ## Test vectors
 
