@@ -11,6 +11,10 @@
 //!
 //! 1. The player's straight view ray ([`crate::play::PlaySession::aimed_puppet`]) is cast first.
 //!    When it rests on a puppet the original may aim at (see below), that puppet is the target.
+//!    When it rests on a projectile that may be aimed at (`IsAimable`: a solid one, not magic,
+//!    from a parameter file, fired by an evil puppet that is still there; hit points do not
+//!    matter), that projectile is the target and the shot bends to where it is. A projectile is
+//!    chosen this way only, never by the margin below.
 //! 2. Otherwise every such puppet is a candidate. For a candidate `P` is its *shoot target* (the
 //!    point others aim at to hit it, [`crate::entities::PuppetRuntime::shoot_target`]) and `d` its
 //!    distance from the eye. The parameter file's angle graph (`ggp_ghAutoAimingAngle`: degrees,
@@ -34,9 +38,15 @@
 //! (no roll). That is every shot of every weapon, hitscan or projectile, saw and beam included; the
 //! sniper rifle zoomed uses the plain eye.
 //!
-//! **Stand-ins.** The candidate's box is its movement hull's box (the original's is the model's
-//! own auto-aim box); the view ray of a ride's mounted weapon is not tried (the original takes the
-//! mount's own flag); the option is not read from a profile.
+//! **The box** is the one round every hull of the puppet's mechanism at rest, turned with the body
+//! (`GetBoundingBoxForAutoAiming`; [`crate::entities::PuppetRuntime::auto_aim_box`]), not the
+//! narrower movement hull. A puppet whose model gave no hulls has the movement hull's box.
+//!
+//! **Stand-ins.** Only the default mechanism's box is read; a projectile's body is a ball as wide
+//! as its collision body; a rider has no auto-aim at all. The original gives a rider one (on a
+//! seat that lets him fire his own weapon by what is in his hands, on any other by a switch of
+//! the ride's parameter file) and the ride's own shots go to the target; which member of the file
+//! that switch is has not been read. The option is not read from a profile.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{ParamObject, ParamValue};
@@ -144,7 +154,11 @@ pub struct Candidate<K> {
     pub key: K,
     /// Its shoot target.
     pub point: Vec3,
-    /// The corners of its box.
+    /// Where its box stands, in the world.
+    pub origin: Vec3,
+    /// How its box is turned (the box is the body's own and turns with it).
+    pub rotation: Quat,
+    /// The corners of its box, from `origin` along the axes of `rotation`.
     pub min: Vec3,
     /// The corners of its box.
     pub max: Vec3,
@@ -187,7 +201,14 @@ pub fn in_reach<K: Copy>(
         .filter_map(|c| {
             let distance = (c.point - from).length();
             let margin = Vec3::splat(angle.margin(distance, factor));
-            ray_span(from, along, c.min - margin, c.max + margin)?;
+            // The ray in the box's own axes.
+            let back = c.rotation.inverse();
+            ray_span(
+                back * (from - c.origin),
+                back * along,
+                c.min - margin,
+                c.max + margin,
+            )?;
             Some((distance, *c))
         })
         .collect();

@@ -6,8 +6,10 @@ fn candidate(key: u32, point: Vec3, half: f32) -> Candidate<u32> {
     Candidate {
         key,
         point,
-        min: point - Vec3::splat(half),
-        max: point + Vec3::splat(half),
+        origin: point,
+        rotation: Quat::IDENTITY,
+        min: Vec3::splat(-half),
+        max: Vec3::splat(half),
     }
 }
 

@@ -423,6 +423,12 @@ pub struct FreeBody {
     /// The spot it has stayed near ([`WEDGED_ROOM`]) and for how long.
     near: Vec3,
     wedged: f32,
+    /// The friction coefficient of the contact it lies by, and the level velocity it has over the
+    /// ground while what it lies on carries it ([`Self::carry`], T09-248).
+    #[serde(default)]
+    grip: f32,
+    #[serde(default)]
+    carried: Vec3,
 }
 
 impl FreeBody {
@@ -443,7 +449,34 @@ impl FreeBody {
             settles: false,
             near: at,
             wedged: 0.0,
+            grip: 0.0,
+            carried: Vec3::ZERO,
         }
+    }
+
+    /// How far the body lying on a support that moved by `by` in `dt` seconds goes with it, under
+    /// a pull of `gravity` (T09-248). The support has a velocity in the original (a mover sets its
+    /// kinematic bodies' each step, `door-mover-rules.md`) and the contact's friction brings the
+    /// body to it by at most the friction coefficient times the pull a second: a platform that
+    /// starts, stops or turns more sharply than that slides from under it. Up and down it follows.
+    pub(crate) fn carry(&mut self, by: Vec3, gravity: f32, dt: f32) -> Vec3 {
+        if !(dt > 0.0 && by.is_finite()) {
+            return Vec3::ZERO;
+        }
+        let support = Vec3::new(by.x, 0.0, by.z) / dt;
+        let missing = support - self.carried;
+        let most = self.grip * gravity.max(0.0) * dt;
+        self.carried = if missing.length() <= most {
+            support
+        } else {
+            self.carried + missing.normalize_or_zero() * most
+        };
+        self.carried * dt + Vec3::Y * by.y
+    }
+
+    /// Nothing carries the body: what [`Self::carry`] kept is forgotten.
+    pub(crate) fn uncarried(&mut self) {
+        self.carried = Vec3::ZERO;
     }
 
     /// The body of something that has a collider of its own among the moving ones.
@@ -635,12 +668,18 @@ impl FreeBody {
                     Vec3::NEG_Y * (SKIN * 8.0),
                     &self.filter(),
                 );
-                if matches!(under, Ok(Some(hit)) if !hit.started_overlapping
-                    && holds(hit.normal, surfaces.between(hit.material).0)
-                    && hit.distance <= SKIN * 4.0)
+                if let Ok(Some(hit)) = under
+                    && !hit.started_overlapping
+                    && hit.distance <= SKIN * 4.0
                 {
-                    return origin;
+                    let mu = surfaces.between(hit.material).0;
+                    if holds(hit.normal, mu) {
+                        self.grip = mu;
+                        return origin;
+                    }
                 }
+                // It goes on as fast as it was carried (T09-248).
+                self.velocity += std::mem::replace(&mut self.carried, Vec3::ZERO);
                 self.motion = Motion::Moving;
             }
             Motion::Moving => {}

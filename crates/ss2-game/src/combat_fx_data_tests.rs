@@ -47,6 +47,15 @@ fn a_flame_s_size_grows_with_the_puppet_between_the_graph_s_points() {
     assert!((flat.size(4.0, 0.5) - 1.0).abs() < 1e-6);
 }
 
+/// T09-350: a flame is as big as its puppet's box is high over the feet; how far the box goes down
+/// has no part in it, and a box all under the feet or a broken one gives the smallest flame.
+#[test]
+fn a_flame_is_sized_by_the_top_of_the_box() {
+    assert_eq!(box_top(Vec3::new(1.0, 2.5, 1.0)), 2.5);
+    assert_eq!(box_top(Vec3::new(1.0, -0.5, 1.0)), 0.0);
+    assert_eq!(box_top(Vec3::new(1.0, f32::NAN, 1.0)), 0.0);
+}
+
 /// T09-328: a step-up graph is a ramp from its first point to its second, and no more.
 #[test]
 fn a_flame_size_graph_is_read_between_its_first_two_points_only() {
