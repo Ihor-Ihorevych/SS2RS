@@ -45,7 +45,7 @@ Member names follow `puppet-legged-classes.md` section 2; the members of the lea
 
 **The sequence:**
 
-1. `OnBeginKnockOutState`: **execution abilities := none** (0) and two calls on the puppet's body objects with 0.0 and 1.0 (not resolved).
+1. `OnBeginKnockOutState`: **execution abilities := none** (0); the motion joint's acceleration and braking forces := **0**; the body's friction multiplier and bounce multiplier := **1.0** (the last two calls, T01-267).
 2. `PrepareForKOForceImpulse` -> think `AddKOForceImpulse` -> **applies the stored impulse vector to the body** (`CBody::AddImpulse` at the body's own position) **when `en_bAddKOForceImpulse` is set** and a virtual question (always yes here) allows; then think `KnockOut` after 1e-5 s.
 3. `KnockOut()`: a living puppet plays the model's scheme sound **`KnockOut`**; the impulse direction becomes `en_mdMoveDirection` (via `GetMoveDirectionFromRelDir`); **`PlayPoseChangedAnim(from = the old pose, to = PP_KO)`** is called (the chooser of `puppet-moving-anim.md` section 4: the pose-transition record "any to knock-out" of the model's scheme: 34 records in the data) and the pose becomes `PP_KO` (8). **Without such a transition the console prints "Character ... doesn't have "Any-To-Knock Out" pose transition animation in moving animation scheme. It should play it during knock out sequence and set ragdoll mechanism trough animation event." and `OnSetKOPose` runs at once.** Otherwise **the wait is `d = length of the transition animation`, and for a living puppet with legged parameters `d = max(d, kop_fKOSleep)`** (a dead puppet waits only the animation); think `OnSetKOPose` after `d`.
 4. **The ragdoll** starts from the animation event `Ragdoll` of that animation (`OnAnimEventRagdoll`): the mechanism named by `GetRagDollMechanism` (`Ragdoll`, else `RagdollSimple`) becomes the current mechanism with the collision category kept for a living puppet and **`corpse` for a dead one**, and **the old mechanism velocity is carried over**. Without the event there is no ragdoll and step 5 finishes at once.
@@ -120,9 +120,9 @@ Member names follow `puppet-legged-classes.md` section 2; the members of the lea
 
 ## Open questions
 
-1. **The movement step's part in the leap and the knock-out** (the jump itself, the puppet flag set during the leap, the touch value below 0.8, the two unresolved calls on the body objects): T01-141.
+1. **The leap and knock-out in the movement step** (partly answered, `puppet-legged-movement.md`): the leap's "puppet flag" closes the look cones when a second, unidentified member is also set; the "touch value" is the downward part of the floor contact normal, so the leap's ground test is a slope test (**medium-low**: the sign convention makes the stored threshold negative).
 2. **The seat choice, the seat flags and the ride's own functions** (`FindBestSeat`, `AutoFixingRideState`, `ProcessRideRiderRelations`): specified in [`puppet-carry-rides.md`](puppet-carry-rides.md) (T01-144).
-3. **The delay of `RiderLerpingFinished`, the `.sca` terms and the second half of the get-up** (the direction rule and the unresolved bits): **T01-267**.
+3. **The delay of `RiderLerpingFinished`** (the argument is lost in the decompilation) and the `.sca` term names: **T01-267**. The get-up direction rule stands as section 2 step 5 gives it (**medium-low**).
 4. **Run-time check** of the knock-out timings (the 0.25 s gate, the sleep, the get-up wait) and of one leap's phases: **T01-268** (with T01-146).
 5. **The damage path of the leap and the kick** (`OnReceiveDamage`, double impulse): T01-140, T01-261.
 
