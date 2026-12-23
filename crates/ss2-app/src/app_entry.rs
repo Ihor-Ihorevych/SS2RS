@@ -268,7 +268,7 @@ impl Entry {
                 "item"
             }
             Step::Pipeline => {
-                if renderer.prepare_pipelines() {
+                if renderer.checked("building the pipelines", |r| r.prepare_pipelines()) {
                     self.steps.push_front(Step::Pipeline);
                 }
                 "pipeline"
@@ -384,7 +384,11 @@ impl super::App {
                         self.game.video.anti_aliasing,
                     );
                 }
-                Entry::start(renderer, playing, textures)
+                // T04-001b: a GPU out-of-memory or validation error of the upload is caught and said in the log.
+                renderer
+                    .checked("loading the level", |renderer| {
+                        Entry::start(renderer, playing, textures)
+                    })
                     .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
             }
             _ => return Ok(false),

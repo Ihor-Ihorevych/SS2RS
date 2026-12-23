@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - Developer console: change the sound volumes and "Max sounds" with the original's variable names, `play <path>` hears a sound of the game, and `sfxInfo` (or `snd_show_info 1`) shows the sound device, voices and underruns.
+- `ss2-app --gpu-report` prints your graphics cards, what each offers and what the game asks of them, then exits; if the card runs out of memory or the driver refuses something while a level loads, the log now says so plainly.
 - Developer console: `r_gpu_times 1` shows how long your graphics card spends on each part of the picture (world, bloom, interface and so on); `SS2_FRAME_STATS=1` logs the same.
 - Options, Video: the anti-aliasing box now lists only the multisampling your graphics card really has (up to 16x) and a new FXAA choice that smooths edges without multisampling; each choice takes effect when the next level loads.
 - The options screen has the original's "Max sounds" (audio) and "Crumbs" (video) boxes, and particle effects follow the particle amount set in the install's `Sam2.ini` (T06-041, T04-091).
