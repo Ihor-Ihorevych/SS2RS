@@ -2158,3 +2158,12 @@ fn the_enemy_heights_are_taken_from_the_fresh_level() {
     loaded.adopt_level_data(&fresh);
     assert_eq!(loaded.enemy_heights, fresh.enemy_heights);
 }
+
+#[test]
+fn a_markers_launcher_has_the_power_its_data_gives() {
+    let object = Record::new(1, "SMarkersLauncher")
+        .member("SMarkersLauncher", "1", RecordValue::Struct(Vec::new()))
+        .member("SMarkersLauncher", "2", RecordValue::Float(0.5));
+    let launcher = launcher_of(&object, &[], &BTreeMap::new(), &|_| None);
+    assert!(matches!(launcher, Some(Launcher::Markers { power, .. }) if power == 0.5));
+}

@@ -1904,7 +1904,7 @@ fn launcher_of(
             max_velocity: float(object, "SRelativeRandomConeLauncher", "5"),
         }),
         "SMarkersLauncher" => {
-            let power = match object.find(&MemberKey::named("SMarkersLauncher", "1")) {
+            let power = match object.find(&MemberKey::named("SMarkersLauncher", "2")) {
                 Some(RecordValue::Float(p)) => *p as f32,
                 _ => 1.0,
             };
