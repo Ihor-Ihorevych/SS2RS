@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: a password for your game. Set PASSWORD on the session settings (or `--password` on the command line); whoever joins is asked for it, and the list of games shows which ones have one.
 - Co-op: a server nobody has to play on. `ss2-app --dedicated` hosts a game without a window, for a machine that stays on; type `quit` to stop it.
 - Press any other key during a cutscene and the game says which one skips it.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.

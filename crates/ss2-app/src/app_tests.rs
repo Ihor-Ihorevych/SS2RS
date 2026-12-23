@@ -1928,6 +1928,7 @@ fn a_co_op_client_waits_on_the_statistics_for_the_host() {
         },
         name: "Ann".into(),
         dedicated: false,
+        password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
     a.autosave();

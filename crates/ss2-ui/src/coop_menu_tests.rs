@@ -48,6 +48,7 @@ fn game(address: &str, build: Build) -> FoundGame {
         level: "1_1_jungle".into(),
         players: 1,
         max_players: 4,
+        locked: false,
         build,
     }
 }
@@ -66,7 +67,7 @@ fn a_new_match_goes_through_the_settings_and_the_level_list() {
     enter_at(&mut m, 1); // the port
     assert!(m.typing());
     typed(&mut m, "x26000");
-    enter_at(&mut m, 4);
+    enter_at(&mut m, 5);
     assert_eq!(m.view().caption, "SELECT LEVEL");
     assert_eq!(m.view().list[1].right, "1_2");
     assert_eq!(level_number("dm_metropolis"), "");
@@ -98,7 +99,7 @@ fn a_host_sets_the_rules_on_two_pages_of_their_own() {
         },
     ]);
     enter_at(&mut m, 1);
-    enter_at(&mut m, 4);
+    enter_at(&mut m, 5);
     assert_eq!(m.view().caption, "COOPERATIVE SETTINGS");
     let rows = |m: &CoopMenu| -> Vec<_> {
         let v = m.view();
@@ -141,7 +142,7 @@ fn back_goes_up_a_screen_at_a_time() {
     enter_at(&mut m, 0);
     assert!(m.joining());
     assert!(m.create_from_list());
-    enter_at(&mut m, 6);
+    enter_at(&mut m, 7);
     for caption in ["SELECT LEVEL", "SESSION SETTINGS", "GAME HOSTS"] {
         assert_eq!(m.view().caption, caption);
         assert_eq!(nav(&mut m, NavInput::Back), None);
@@ -295,4 +296,55 @@ fn a_character_is_chosen_on_the_hub() {
         panic!()
     };
     assert_eq!(r.character, 1);
+}
+
+/// T08-090: the host's password is asked for on the session page and goes with the request; a locked game asks for it.
+#[test]
+fn a_password_is_set_by_the_host_and_asked_of_who_joins() {
+    let mut m = menu();
+    m.open(Page::Session);
+    let at = m.entries().iter().position(|e| *e == Entry::Password);
+    m.set_focus(at.unwrap());
+    m.activate();
+    m.handle(WizardInput::Text("abc".into()));
+    m.handle(WizardInput::Ui(UiInput::Nav(NavInput::Activate)));
+    assert!(m.view().rows.iter().any(|r| r.value == "abc"));
+    let CoopMenuCommand::Start(host) = m.start(true, "x") else {
+        panic!("no start")
+    };
+    assert_eq!(host.password, "abc");
+    let last = m.rect_of(m.count() - 1).unwrap();
+    assert!(last.y + last.h <= m.view().hints_y * SY, "over the hints");
+
+    m.open(Page::Hosts);
+    let mut locked = game("10.0.0.2:25600", Build::Same);
+    locked.locked = true;
+    m.set_found_games(vec![locked]);
+    assert_eq!(m.activate(), None, "it asks first");
+    m.handle(WizardInput::Text("pw".into()));
+    let joined = m.handle(WizardInput::Ui(UiInput::Nav(NavInput::Activate)));
+    let Some(CoopMenuCommand::Start(join)) = joined else {
+        panic!("{joined:?}")
+    };
+    assert_eq!((join.host, join.password.as_str()), (false, "pw"));
+    assert_eq!(join.address, "10.0.0.2:25600");
+}
+
+/// T08-090: a game named by its address turns out to need a password: the same address is tried with it.
+#[test]
+fn a_refused_join_asks_for_the_password_and_goes_to_the_same_address() {
+    let mut m = menu();
+    m.set_remembered_address("10.0.0.9");
+    m.ask_join_password("");
+    m.handle(WizardInput::Text("pw".into()));
+    let joined = m.handle(WizardInput::Ui(UiInput::Nav(NavInput::Activate)));
+    let Some(CoopMenuCommand::Start(join)) = joined else {
+        panic!("{joined:?}")
+    };
+    assert_eq!(
+        (join.address.as_str(), join.password.as_str()),
+        ("10.0.0.9", "pw")
+    );
+    m.ask_join_password("pw");
+    assert!(m.view().notice.is_some(), "it was wrong");
 }

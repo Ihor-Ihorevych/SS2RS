@@ -120,6 +120,7 @@ fn host_app(level: &str) -> CoopApp {
         role: CoopRole::Host { port: 0 },
         name: "Host".into(),
         dedicated: false,
+        password: String::new(),
     };
     CoopApp::start(&args, level).unwrap()
 }
@@ -141,6 +142,7 @@ fn client_app(port: u16) -> CoopApp {
         },
         name: "Ann".into(),
         dedicated: false,
+        password: String::new(),
     };
     CoopApp::start(&args, "").unwrap()
 }
@@ -158,6 +160,7 @@ fn a_client_joins_through_a_tcp_tunnel_address() {
         },
         name: "Phone".into(),
         dedicated: false,
+        password: String::new(),
     };
     client.app = Some(CoopApp::start(&args, "").unwrap());
     let mut host = Some((app, game));
@@ -176,6 +179,7 @@ fn a_client_joins_a_server_nobody_plays_on() {
         role: CoopRole::Host { port: 0 },
         name: "Server".into(),
         dedicated: true,
+        password: String::new(),
     };
     let mut app = CoopApp::start(&args, "room").unwrap();
     let mut game = session();

@@ -31,6 +31,8 @@ pub const DEFAULT_PORT: u16 = 25600;
 pub const MAX_NAME_CHARS: usize = 16;
 /// The longest address, in characters.
 pub const MAX_ADDRESS_CHARS: usize = 64;
+/// The longest password, in characters (the session's limit is 128 bytes).
+pub const MAX_PASSWORD_CHARS: usize = 24;
 
 /// Canvas units per unit of the original's 640 by 480 screen, across and down.
 const SX: f32 = CANVAS_W / 640.0;
@@ -78,6 +80,8 @@ pub struct CoopRequest {
     pub difficulty: u8,
     /// The host to join, as typed (join); the app adds the default port.
     pub address: String,
+    /// The password of the game (T08-090), to set (host) or to join with; empty for none.
+    pub password: String,
     /// The player's name.
     pub name: String,
     /// Which of the characters ([`CoopMenu::set_characters`]) the player looks like.
@@ -99,6 +103,8 @@ pub struct FoundGame {
     pub players: u8,
     /// Player slots.
     pub max_players: u8,
+    /// Whether it asks for a password.
+    pub locked: bool,
     /// Whether this build can talk to it.
     pub build: Build,
 }
@@ -154,6 +160,8 @@ enum Entry {
     Difficulty,
     MaxPlayers,
     Port,
+    /// The password of the game to host (T08-090).
+    Password,
     CoopSettings,
     ItemSettings,
     /// One of the rules, by its number.
@@ -167,6 +175,10 @@ enum Field {
     Address,
     Name,
     Port,
+    /// The password of the game to host.
+    Password,
+    /// The password of the game to join.
+    JoinPassword,
 }
 
 /// The popup over the page, if one is up.
@@ -300,6 +312,9 @@ pub struct CoopMenu {
     /// An index into [`DIFFICULTIES`].
     difficulty: u8,
     address: String,
+    /// The password of a game hosted here, and the one typed for a game to join.
+    password: String,
+    join_password: String,
     name: String,
     page: Page,
     /// Where Back of the session settings goes.
@@ -339,6 +354,8 @@ impl CoopMenu {
             player_limits: (2, 16),
             difficulty: 2,
             address: String::new(),
+            password: String::new(),
+            join_password: String::new(),
             name: name.chars().take(MAX_NAME_CHARS).collect(),
             page: Page::Hub,
             session_from: Page::Hub,
@@ -423,6 +440,24 @@ impl CoopMenu {
         self.address = address.to_owned();
     }
 
+    /// The password offered to a host: the one of the game hosted before.
+    pub fn set_password(&mut self, password: &str) {
+        self.password = password.to_owned();
+    }
+
+    /// Opens on the hub and asks for the password of the game at the remembered address (T08-090); `tried` is what was
+    /// typed for it before.
+    pub fn ask_join_password(&mut self, tried: &str) {
+        self.open(Page::Hub);
+        self.set_focus(2);
+        if tried.is_empty() {
+            self.ask(Field::JoinPassword, "");
+        } else {
+            let retry = Some((Field::JoinPassword, tried.to_owned()));
+            self.tell("Wrong password.", retry);
+        }
+    }
+
     /// Shows a paste entry on the hub (T08-086, for a machine without a keyboard).
     pub fn set_paste_button(&mut self, on: bool) {
         self.paste_button = on;
@@ -477,6 +512,7 @@ impl CoopMenu {
                 Entry::Difficulty,
                 Entry::MaxPlayers,
                 Entry::Port,
+                Entry::Password,
                 Entry::Name,
                 Entry::CoopSettings,
                 Entry::ItemSettings,
@@ -528,9 +564,9 @@ impl CoopMenu {
             }
             Page::Hub => stretched(95.0, 143.0 + 30.0 * y, 450.0, 30.0),
             Page::Hosts => stretched(50.0, 132.0 + 20.0 * y, 523.0, 19.0),
-            Page::Session | Page::Rules | Page::ItemRules => {
-                stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0)
-            }
+            // One row more than the original's page: closer together.
+            Page::Session => stretched(54.5, 148.0 + 27.0 * y, 531.0, 25.0),
+            Page::Rules | Page::ItemRules => stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0),
             Page::Levels => stretched(51.0, 122.0 + 25.0 * y, 539.0, 24.0),
         })
     }
@@ -608,6 +644,8 @@ impl CoopMenu {
             Field::Address => ("Specify server address", MAX_ADDRESS_CHARS),
             Field::Name => ("Enter name", MAX_NAME_CHARS),
             Field::Port => ("Port (UDP)", 5),
+            Field::Password => ("Password (empty: none)", MAX_PASSWORD_CHARS),
+            Field::JoinPassword => ("Enter the password", MAX_PASSWORD_CHARS),
         };
         self.pressed = None;
         self.popup = Some(Popup::Typing(NameEntry::limited(title, text, limit), field));
@@ -630,6 +668,11 @@ impl CoopMenu {
             } else {
                 self.address.clone()
             },
+            password: if host {
+                self.password.clone()
+            } else {
+                self.join_password.clone()
+            },
             name: self.name.clone(),
             character: usize::from(self.character),
             rules: if host {
@@ -646,6 +689,7 @@ impl CoopMenu {
             Field::Address => match coop_addr::parse_address(&text, DEFAULT_PORT) {
                 Ok(_) => {
                     self.address = text;
+                    self.join_password.clear();
                     return Some(self.start(false, ""));
                 }
                 Err(e) => e.text(),
@@ -656,6 +700,14 @@ impl CoopMenu {
             Field::Name => {
                 self.name = text;
                 return None;
+            }
+            Field::Password => {
+                self.password = text;
+                return None;
+            }
+            Field::JoinPassword => {
+                self.join_password = text;
+                return Some(self.start(false, ""));
             }
             Field::Port => match parse_port(&text) {
                 Ok(port) => {
@@ -724,6 +776,7 @@ impl CoopMenu {
             Entry::Paste => return Some(CoopMenuCommand::Paste),
             Entry::Name => self.ask(Field::Name, &self.name.clone()),
             Entry::Port => self.ask(Field::Port, &self.port.to_string()),
+            Entry::Password => self.ask(Field::Password, &self.password.clone()),
             Entry::CoopSettings => self.open(Page::Rules),
             Entry::ItemSettings => self.open(Page::ItemRules),
             entry @ (Entry::Difficulty | Entry::MaxPlayers | Entry::Character | Entry::Rule(_)) => {
@@ -777,6 +830,11 @@ impl CoopMenu {
             return None;
         }
         self.address = game.address.clone();
+        self.join_password.clear();
+        if game.locked {
+            self.ask(Field::JoinPassword, "");
+            return None;
+        }
         Some(self.start(false, ""))
     }
 
@@ -954,6 +1012,8 @@ impl CoopMenu {
                     ("CHARACTER", name.cloned().unwrap_or_default())
                 }
                 Entry::Port => ("PORT (UDP)", self.port.to_string()),
+                Entry::Password if self.password.is_empty() => ("PASSWORD", "NONE".to_owned()),
+                Entry::Password => ("PASSWORD", self.password.clone()),
                 Entry::MaxPlayers => ("MAX PLAYERS", self.max_players.to_string()),
                 Entry::Difficulty => {
                     let name = DIFFICULTIES[usize::from(self.difficulty)];
@@ -1029,6 +1089,7 @@ impl CoopMenu {
     /// The small text of one found game: its level, players and what is wrong with its build.
     fn game_line(&self, game: &FoundGame) -> String {
         let mark = match game.build {
+            Build::Same if game.locked => "   PASSWORD",
             Build::Same => "",
             Build::Older => "   OLDER VERSION",
             Build::Newer => "   NEWER VERSION",

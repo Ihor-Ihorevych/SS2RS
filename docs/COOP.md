@@ -50,6 +50,9 @@ ss2-app --connect 192.168.1.20:27000 --name Bo
 
 `ss2-app --dedicated --level 1_1_jungle` hosts without playing and without a window (docs/DEDICATED_SERVER.md).
 
+`--password WORD` sets the password of a hosted game, or gives it when joining. In the menu it is PASSWORD on SESSION SETTINGS;
+who joins a game that has one is asked for it. It travels unencrypted (section 7): do not use one that matters elsewhere.
+
 `--name` defaults to `Sam`. `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
 `--level` on the command line is covered by T08-058 (a test task); not verified here, use the menu if it does not work.
 
