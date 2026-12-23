@@ -841,6 +841,16 @@ impl AppAudio {
         }
     }
 
+    /// The sound system, for the developer console's `play` and `sfxInfo` (T06-025).
+    pub(crate) fn game_audio(&mut self) -> Option<&mut GameAudio> {
+        self.audio.as_mut()
+    }
+
+    /// Whether the output (all but the interface's sounds) is held: no focus, a pause or a loading screen.
+    pub(crate) fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
     /// The voice and interface volumes (0 to 1) the options screen chose; given to the mixer by the next [`Self::sync`].
     pub(crate) fn set_extra_volumes(&mut self, voice: f32, ui: f32) {
         if self.extra != [voice, ui] {
