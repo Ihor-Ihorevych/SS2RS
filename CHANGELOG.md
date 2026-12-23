@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.
 - In co-op the other players see what only the host saw: fires, smoke and steam that a level turns on or off, the clubs and shields enemies hold, throw and drop, turrets tilting their guns, the rolling ball rolling, and splashes. Host and players need the same version.
 - Kleerofski's arena: the bone hands round the crystals open as you shoot them, so you see how far each one is, and the crystals are glass. In co-op everybody sees the hands and the beams between them, not only the host. Host and players need the same version.
 - With the enemy multiplier at 2 or more, enemies come at the original's pace: weak ones quickly and in numbers, strong ones slowly and fewer at a time, thrown apart so they do not stand in one another. Friends are no longer multiplied.
