@@ -320,8 +320,7 @@ pub fn plan(
 }
 
 /// The handlers that apply to the `Action` moment now: the matched band's, the state's and the
-/// behaviour-wide one (`behavior-action-choice.md` section 3; the world-stored instance handler is
-/// T09-095). The event moments of [`crate::ai_moments`] use the same levels.
+/// behaviour-wide one, before them all the puppet's own (`behavior-action-choice.md` section 3). The event moments of [`crate::ai_moments`] use the same levels.
 #[must_use]
 pub fn handlers<'a>(
     brain: &'a PuppetBrain,
@@ -330,7 +329,7 @@ pub fn handlers<'a>(
 ) -> Handlers<'a, AttackAction> {
     let state = brain.def.states.get(usize::from(state));
     Handlers {
-        instance: None,
+        instance: brain.def.instance(),
         band: plan
             .matched
             .and_then(|m| state.and_then(|s| s.band(plan.medium, m.id)))

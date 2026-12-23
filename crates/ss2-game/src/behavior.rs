@@ -198,6 +198,10 @@ pub struct CompiledBehavior {
     /// The named moments of a placed puppet's own handler ([`Self::with_instance`]), each as a
     /// handler of one `Action` list.
     named: BTreeMap<String, MomentHandler<AttackAction>>,
+    /// The other lists of that handler, for the moments the engine raises: they come before the
+    /// behaviour's own (T09-095).
+    #[serde(default)]
+    instance: Option<MomentHandler<AttackAction>>,
 }
 
 impl CompiledBehavior {
@@ -272,12 +276,13 @@ impl CompiledBehavior {
             actions: c.actions,
             lists: c.lists,
             named: BTreeMap::new(),
+            instance: None,
         })
     }
 
-    /// This behaviour with a placed puppet's own handler beside it: the lists of `instance`
-    /// whose moment no engine code raises (`LeftHand`, `Threat01` ...), which a script raises
-    /// by name (`ExecuteAIMoment`). A list for a standard moment is left out (T09-095).
+    /// This behaviour with a puppet's own handler beside it: its lists for the moments the engine
+    /// raises ([`Self::instance`]), and those whose moment no engine code raises (`LeftHand`,
+    /// `Threat01` ...), which a script raises by name (`ExecuteAIMoment`).
     ///
     /// # Errors
     /// As [`Self::compile`].
@@ -297,13 +302,22 @@ impl CompiledBehavior {
             let handler = c.handler(&CbHandler { lists: vec![one] })?;
             named.insert(name.clone(), handler);
         }
+        let own = c.handler(instance)?;
         Ok(Self {
             area_names: c.area_names,
             actions: c.actions,
             lists: c.lists,
             named,
+            instance: (!own.lists.is_empty()).then_some(own),
             ..self.clone()
         })
+    }
+
+    /// The puppet's own handler, tried before the band's, the state's and the behaviour's
+    /// ([`Self::with_instance`], T09-095).
+    #[must_use]
+    pub fn instance(&self) -> Option<&MomentHandler<AttackAction>> {
+        self.instance.as_ref()
     }
 
     /// The handler of the named moment `name` ([`Self::with_instance`]).

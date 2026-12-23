@@ -472,3 +472,76 @@ fn an_ai_enabled_notice_waits_for_the_ai() {
     world.boss_advance(2);
     assert!(!world.puppet(id).unwrap().script.notify_ai_enabled);
 }
+
+// ---- the moment handlers of the spawners' templates (T09-095) -----------------------------------
+
+/// "Fire one to three shots on the move", as the grunts of `2_1_swamp` have it.
+fn shoot_on_the_move() -> ss2_format_cb::MomentHandler {
+    use ss2_format_cb::{Action, ActionKind, ActionList, Graph, Moment, ShootAction};
+    ss2_format_cb::MomentHandler {
+        lists: vec![ActionList {
+            moment: Moment::Action,
+            actions: vec![Action {
+                weight: 1.0,
+                term: None,
+                weight_over_health: None,
+                weight_over_distance: None,
+                weight_over_area: None,
+                kind: ActionKind::Shoot(Box::new(ShootAction {
+                    id: "Shoot".into(),
+                    min_shoots: 1,
+                    max_shoots: 3,
+                    while_moving_over_distance: Some(Graph::Constant(1.0)),
+                    while_moving_over_area: None,
+                    count_over_distance: None,
+                    count_over_area: None,
+                })),
+            }],
+        }],
+    }
+}
+
+#[test]
+fn a_spawners_copy_has_the_moment_handler_of_its_template() {
+    use crate::action_select::Moment;
+    use crate::brain::{PuppetBrain, handlers, plan};
+    use ss2_format_cb::Medium;
+
+    let template = puppet_at(200, [0.0; 3]).member(
+        "SLeggedCharacterEntity",
+        "en_hmhMomentHandler",
+        RecordValue::Ref(Some(300)),
+    );
+    let mut world = GameplayWorld::new();
+    let handler = shoot_on_the_move();
+    let plain =
+        crate::behavior::CompiledBehavior::compile(&crate::behavior::tests::sample_behavior())
+            .unwrap();
+    let own = PuppetBrain {
+        def: std::sync::Arc::new(plain.with_instance(&handler).unwrap()),
+        attacks: crate::enemy_attacks::AttackTables::default(),
+    };
+    world
+        .boss
+        .handlers
+        .insert(300, std::sync::Arc::new(handler));
+    world.set_orders(300, own, None);
+
+    let mut copy = |record: &Record| {
+        let id = world.spawn_copy(record, Vec3::ZERO, [0.0, 0.0, 0.0, 1.0]);
+        world.puppet(id.unwrap()).unwrap().clone()
+    };
+    let told = copy(&template);
+    assert!(told.script.instance.is_some());
+    let brain = told.brain.expect("the template's brain");
+    // It is tried first, whether or not a band matches; the behaviour's own stay behind it.
+    for distance in [Some(2.0), None] {
+        let p = plan(&brain, 0, distance, 8.0, 1.0, 0.0, Medium::Land);
+        let own = handlers(&brain, 0, &p).instance.expect("its own handler");
+        assert_eq!(own.lists.len(), 1);
+        assert_eq!(own.lists[0].moment, Moment::Action);
+        assert!(handlers(&brain, 0, &p).behaviour.is_some());
+    }
+    // A template without one makes ordinary enemies.
+    assert!(copy(&puppet_at(201, [0.0; 3])).script.instance.is_none());
+}

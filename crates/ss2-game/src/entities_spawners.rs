@@ -1250,6 +1250,7 @@ impl GameplayWorld {
             let mut puppet = self.build_puppet_runtime(id);
             puppet.passive = super::has_no_behavior(template);
             self.attach_behavior(&mut puppet, template);
+            self.give_orders(&mut puppet, template);
             puppet.just_spawned = true;
             super::foes_glue::insert_puppet(&mut self.friends, &mut self.puppets, id, puppet);
             self.copy_barrier_mode(id, template);
