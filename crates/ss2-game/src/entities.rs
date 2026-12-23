@@ -470,9 +470,8 @@ pub fn apply_damage_to_player(
 }
 
 /// `CLeggedPuppetEntity::en_lpsState`'s knock-out half (roadmap T09-058,
-/// `docs/re/puppet-legged-sequences.md` section 1): this engine's puppets have no ragdoll/get-up
-/// animation to time the real `LPS_KNOCK_OUT` state machine against, so the whole sequence (steps
-/// 1-5 of the spec) is folded into one countdown (module docs on [`PuppetRuntime::ko`]).
+/// `docs/re/puppet-legged-sequences.md` section 1). How the body falls, lies and gets up meanwhile is
+/// in `entities_knock_out.rs` (T09-066).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum KnockOutState {
     /// Not knocked out (the common case, and `LPS_NONE` after `OnKOFinished`/`SetState`).
@@ -492,12 +491,9 @@ pub enum KnockOutState {
 /// ticks in the original's fixed-point clock, read here simply as seconds.
 pub const KO_RESTART_GATE_SECONDS: f32 = 0.25;
 
-/// The get-up wait this engine uses for every knock-out (`docs/re/puppet-legged-sequences.md`
-/// section 1 step 5: "think `OnKOFinished` after `max(1.0, length of that animation - 0.2)`
-/// seconds (**1.0 s without an animation**)") — **provisional**: this engine plays no get-up
-/// animation yet at the `ss2-game` layer (`crate::enemy_attacks` module docs' own pattern for an
-/// unmodelled animation length), so the spec's own "without an animation" number is used outright
-/// rather than guessed.
+/// The shortest time a puppet takes to get up after a knock-out, and the whole of it without a clip for it
+/// (`docs/re/puppet-legged-sequences.md` section 1 step 5: `max(1.0, length of that animation - 0.2)`
+/// seconds, 1.0 s without an animation).
 pub const KNOCK_OUT_GET_UP_SECONDS: f32 = 1.0;
 
 /// How long a dead puppet's corpse stays after its fall before its draw is removed (roadmap
