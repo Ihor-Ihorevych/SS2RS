@@ -266,7 +266,12 @@ fn menu_box(out: &mut HudFrame, width: f32) {
 /// How high a slider's and a key's box is, in the original's units.
 const BOX_H: f32 = 14.0;
 
-/// A box of the `textbox_*` pictures from `left` over `width`, around the height `middle`: two rounded ends, each
+/// The ticks along a slider's box: `mg_ctMarkers` of every slider of the original's menu layouts.
+const SLIDER_TICKS: u8 = 9;
+/// How high a key's box is, in the original's units: room for the line in it.
+const KEY_BOX_H: f32 = 18.0;
+
+/// A box of the `textbox_*` pictures from `left` over `width`, `high` units around the height `middle`: two rounded ends, each
 /// half as wide as the box is high, and the tile between; `corner` and `tile` are the plain or the filled pair.
 fn text_box(
     out: &mut HudFrame,
@@ -274,8 +279,9 @@ fn text_box(
     left: f32,
     width: f32,
     middle: f32,
+    high: f32,
 ) {
-    let height = BOX_H * SY;
+    let height = high * SY;
     let end = (height / 2.0).min(width / 2.0);
     let part = |x: f32, w: f32| Rect {
         x,
@@ -293,8 +299,8 @@ fn text_box(
     );
 }
 
-/// A slider along `track`: its box, the box filled as far as `fraction` and the mark there. The mark's middle is
-/// where a press on the track sets that value.
+/// A slider along `track`: its box, the box filled as far as `fraction` and the ticks, evenly spaced. The end of
+/// the filled part is where a press on the track sets that value.
 fn slider(out: &mut HudFrame, track: Rect, fraction: f32) {
     let middle = track.y + track.h / 2.0;
     text_box(
@@ -303,20 +309,24 @@ fn slider(out: &mut HudFrame, track: Rect, fraction: f32) {
         track.x,
         track.w,
         middle,
+        BOX_H,
     );
     let filled = track.w * fraction;
     if filled > 0.0 {
         let fill = [MenuImage::TextBoxCornerFill, MenuImage::TextBoxTileFill];
-        text_box(out, fill, track.x, filled, middle);
+        text_box(out, fill, track.x, filled, middle, BOX_H);
     }
     let (w, h) = (4.0 * SX, BOX_H * SY);
-    let mark = Rect {
-        x: track.x + filled - w / 2.0,
-        y: middle - h / 2.0,
-        w,
-        h,
-    };
-    image(out, MenuImage::BarMarker, mark, WHITE);
+    for n in 1..=SLIDER_TICKS {
+        let at = track.x + track.w * f32::from(n) / f32::from(SLIDER_TICKS + 1);
+        let tick = Rect {
+            x: at - w / 2.0,
+            y: middle - h / 2.0,
+            w,
+            h,
+        };
+        image(out, MenuImage::BarMarker, tick, WHITE);
+    }
 }
 
 /// The menus' fonts.
@@ -680,6 +690,7 @@ impl MenuSkin {
                     r.x + r.w * 0.68,
                     r.w * 0.24,
                     r.y + r.h / 2.0,
+                    KEY_BOX_H,
                 );
             }
             let value_color = if row.waiting {

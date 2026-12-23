@@ -610,7 +610,7 @@ fn the_about_page_has_the_frame_of_the_other_pages_and_its_back_entry() {
 }
 
 #[test]
-fn a_slider_and_a_key_row_stand_in_boxes_and_a_press_on_the_mark_keeps_the_value() {
+fn a_slider_and_a_key_row_stand_in_boxes_and_a_press_at_the_fill_s_end_keeps_the_value() {
     use crate::settings_model::{RowKind, RowSpec, SettingsScreen, TabSpec};
     let range = RowKind::Range {
         min: 0.0,
@@ -641,11 +641,17 @@ fn a_slider_and_a_key_row_stand_in_boxes_and_a_press_on_the_mark_keeps_the_value
     // The slider's box, its filled part and the key's box.
     assert_eq!(rects(MenuImage::TextBoxTile).len(), 2);
     assert_eq!(rects(MenuImage::TextBoxTileFill).len(), 1);
-    let mark = rects(MenuImage::BarMarker);
-    assert_eq!(mark.len(), 1);
+    // Nine ticks, and the filled part ends where the value is.
+    assert_eq!(rects(MenuImage::BarMarker).len(), 9);
+    let fill = rects(MenuImage::TextBoxTileFill)[0];
+    let ends = rects(MenuImage::TextBoxCornerFill);
+    let right = ends
+        .iter()
+        .map(|r| r.x + r.w)
+        .fold(fill.x + fill.w, f32::max);
     let at = Vec2 {
-        x: mark[0].x + mark[0].w / 2.0,
-        y: mark[0].y + mark[0].h / 2.0,
+        x: right,
+        y: fill.y + fill.h / 2.0,
     };
     let mut panel = menu.options_panel().unwrap().clone();
     panel.handle(UiInput::PointerPressed(at));
