@@ -97,9 +97,77 @@ pub struct ModelData {
     /// (RFC 0013 amendment 51, T04-024b); [`Lods::default`] for a model of one level. Only a placement of the level
     /// itself is drawn with them; whatever else holds the model (a door, an item, a held tool) draws `parts`.
     pub lods: Lods<ModelPart>,
+    /// How far it is drawn and how it fades out (RFC 0013 amendment 53, T04-024c); `None` for a model that is drawn at
+    /// every distance. Only a placement of the level itself is culled by it, like the levels of detail.
+    pub cull: Option<ModelCull>,
     /// What collides; `None` means the model does not collide. The model's own collision mesh
     /// where it has a non-empty one, else its coarsest PC render level of detail (T07-036).
     pub collision: Option<CollisionData>,
+}
+
+/// How far a model is drawn and how it fades out (RFC 0013 amendment 53, T04-024c), as its files say: the distances are
+/// in the model's own space (a model stretched to twice its size is drawn twice as far). The box the distance is
+/// measured to is the model's own, which the app takes from its parts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelCull {
+    /// The mesh's cull distance (`CRenderMesh.9`); the model fades out over [`ModelCull::fade_length`] before it.
+    pub cull: f32,
+    /// The mesh's fade length (`CRenderMesh.11`).
+    pub fade_length: f32,
+    /// The model's own cull distance (`CModelConfiguration.12`), which cuts it off without a fade.
+    pub object_cull: f32,
+}
+
+impl ModelCull {
+    /// What the files say, `None` when neither distance limits anything (a value that is not a positive finite number,
+    /// or the files' "no limit" sentinel, counts as none).
+    pub fn from_files(mesh_cull: f32, object_cull: f32) -> Option<Self> {
+        use ss2_render_api::model_cull::{DEFAULT_FADE_LENGTH, NO_LIMIT};
+        let sane = |v: f32| {
+            if v.is_finite() && v > 0.0 {
+                v
+            } else {
+                f32::INFINITY
+            }
+        };
+        let (cull, object_cull) = (sane(mesh_cull), sane(object_cull));
+        (cull < NO_LIMIT || object_cull < NO_LIMIT).then_some(Self {
+            cull,
+            fade_length: DEFAULT_FADE_LENGTH,
+            object_cull,
+        })
+    }
+}
+
+impl ModelCull {
+    /// What the renderer is given for a model whose box is `bounds` (`None`: no limit, or no box to measure to).
+    pub fn with_box(
+        cull: Option<ModelCull>,
+        bounds: Option<Aabb>,
+    ) -> Option<ss2_render_api::model_cull::MeshCull> {
+        let (c, bounds) = (cull?, bounds?);
+        Some(ss2_render_api::model_cull::MeshCull {
+            cull: c.cull,
+            fade_length: c.fade_length,
+            object_cull: c.object_cull,
+            bounds,
+        })
+    }
+}
+
+impl ModelData {
+    /// The box around every vertex of the finest level, in the model's own space; `None` without vertices.
+    pub fn bounds(&self) -> Option<Aabb> {
+        self.parts
+            .iter()
+            .filter_map(|p| p.mesh.bounds())
+            .reduce(|a, b| Aabb::new(a.min.min(b.min), a.max.max(b.max)))
+    }
+
+    /// What the renderer needs to cull a placement of this model (T04-024c); `None` for a model drawn at every distance.
+    pub fn mesh_cull(&self) -> Option<ss2_render_api::model_cull::MeshCull> {
+        ModelCull::with_box(self.cull, self.bounds())
+    }
 }
 
 /// The coarser levels of detail of a model, after its own parts (RFC 0013 amendment 51, T04-024b).
@@ -179,6 +247,9 @@ pub struct Instance {
     /// blob shadow under it. Placements that are not static models of the world (procedural geometry, stand-ins for
     /// broken pieces) have none.
     pub casts_shadow: bool,
+    /// The cull distance and fade length this placement carries of its own, which shorten its model's (RFC 0013
+    /// amendment 53, T04-024c); none for most placements.
+    pub cull: ss2_render_api::model_cull::PlacementCull,
 }
 
 /// One drawable piece of an animated model: a skinned mesh with one material (RFC 0013 amendment 8).
@@ -415,6 +486,8 @@ pub struct SkinnedModelData {
     /// The coarser levels of detail, drawn farther away (RFC 0013 amendment 51, T04-024b); their parts are skinned to
     /// the same skeleton as `parts`. Empty for a model of one level.
     pub lods: Lods<SkinnedPart>,
+    /// How far it is drawn and how it fades out, with the rules of [`ModelData::cull`] (T04-024c).
+    pub cull: Option<ModelCull>,
     /// The animations, at least one.
     pub animations: Vec<SkeletalAnimation>,
     /// The animation a placement plays: an index into `animations` (the loader's module docs say how it is chosen).
@@ -440,6 +513,11 @@ impl SkinnedModelData {
     /// [`SkinnedModelData::palette`] of the default animation.
     pub fn default_palette(&self, time: f32) -> Vec<Mat4> {
         self.palette(self.default_animation as usize, time)
+    }
+
+    /// What the renderer needs to cull a placement of this model (T04-024c); `None` for a model drawn at every distance.
+    pub fn mesh_cull(&self) -> Option<ss2_render_api::model_cull::MeshCull> {
+        ModelCull::with_box(self.cull, self.bounds())
     }
 
     /// The box around every part in the bind pose, in model space; `None` without vertices.
@@ -1615,6 +1693,7 @@ impl LevelScene {
             entity: None,
             materials: None,
             casts_shadow: false,
+            cull: Default::default(),
         };
         let id = Quat::IDENTITY;
         let ramp = 20f32.to_radians();
@@ -1656,6 +1735,7 @@ impl LevelScene {
             gravity: Vec3::new(0.0, -30.0, 0.0),
             models: vec![ModelData {
                 lods: Default::default(),
+                cull: None,
                 name: "unit cube".to_string(),
                 parts: vec![ModelPart {
                     mesh: MeshData {
@@ -1778,6 +1858,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
     let key = |time: f32, value: [f32; 4]| AnimKey { time, value };
     SkinnedModelData {
         lods: Default::default(),
+        cull: None,
         name: "skinned test bar".to_string(),
         parts: vec![SkinnedPart {
             mesh: SkinnedMeshData {
@@ -1830,6 +1911,7 @@ pub fn test_skinned_bar_with_attachment() -> SkinnedModelData {
         stretch: Vec3::ONE,
         model: Some(ModelData {
             lods: Default::default(),
+            cull: None,
             name: "test attachment cube".to_string(),
             parts: vec![ModelPart {
                 mesh: MeshData {
@@ -2256,6 +2338,7 @@ mod tests {
             entity: None,
             materials: None,
             casts_shadow: false,
+            cull: Default::default(),
         });
         let after = room.bounds().unwrap();
         assert!(after.max.x >= 100.5 && after.min == before.min);
@@ -2728,6 +2811,33 @@ mod skinned_tests {
         let culling = bar.culling_bounds().unwrap();
         assert!(culling.min.cmple(bind.min).all() && culling.max.cmpge(bind.max).all());
         assert!(culling.min != bind.min || culling.max != bind.max);
+    }
+
+    /// T04-024c: the files' distances are used when they are numbers, and "no limit" is no cull.
+    #[test]
+    fn a_model_cull_is_made_from_the_files_distances() {
+        let kleer = ModelCull::from_files(150.0, 1000.0).unwrap();
+        assert_eq!(
+            (kleer.cull, kleer.object_cull, kleer.fade_length),
+            (150.0, 1000.0, 10.0)
+        );
+        assert!(ModelCull::from_files(3.0e38, 3.0e38).is_none());
+        assert!(ModelCull::from_files(0.0, f32::NAN).is_none());
+        assert!(ModelCull::from_files(-5.0, f32::INFINITY).is_none());
+        let only_object = ModelCull::from_files(3.0e38, 200.0).unwrap();
+        assert!(only_object.cull.is_infinite() || only_object.cull > 1.0e30);
+        assert_eq!(only_object.object_cull, 200.0);
+        // The renderer's value needs a box.
+        assert!(ModelCull::with_box(Some(kleer), None).is_none());
+        assert!(ModelCull::with_box(None, Some(Aabb::new(Vec3::ZERO, Vec3::ONE))).is_none());
+        let both =
+            ModelCull::with_box(Some(kleer), Some(Aabb::new(Vec3::ZERO, Vec3::ONE))).unwrap();
+        assert_eq!(both.cull, 150.0);
+        let room = LevelScene::test_room();
+        assert!(
+            room.models[0].mesh_cull().is_none(),
+            "a procedural model has no cull"
+        );
     }
 
     /// T04-024b: a model's levels of detail say how far each is drawn only when they are consistent.

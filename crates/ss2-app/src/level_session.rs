@@ -1020,6 +1020,14 @@ pub(crate) fn upload_world(
         }
     }
     report.lightmapped = lit.iter().map(Vec::len).sum();
+    // T04-024c: the placements that carry a cull distance of their own, before any batch is set.
+    let own_culls: Vec<(Mat4, ss2_render_api::model_cull::PlacementCull)> = scene
+        .instances
+        .iter()
+        .map(|i| (i.transform.matrix(), i.cull))
+        .filter(|(_, c)| c.is_set())
+        .collect();
+    renderer.set_placement_culls(&own_culls);
     for (b, breakable) in scene.breakables.iter().enumerate() {
         let Some((transform, _, _)) = scene.placement(breakable.placement) else {
             continue;
@@ -1062,6 +1070,7 @@ pub(crate) fn upload_world(
                 .map(|(k, parts)| (k + 1, parts.as_slice())),
         );
         let distances = model.lods.distances();
+        let cull = model.mesh_cull();
         for (level, p, part) in levels.flat_map(|(level, parts)| {
             parts
                 .iter()
@@ -1223,13 +1232,19 @@ pub(crate) fn upload_world(
                 });
                 batch_tags.push(placed.iter().map(|s| s.1).collect());
             }
-            // The level's meshes are drawn only at the distances of their level.
-            if let Some(distances) = &distances {
-                for mesh in [plain, shaded].into_iter().flatten() {
+            // The level's meshes are drawn only at the distances of their level, and only within the model's cull
+            // distance (T04-024c).
+            for mesh in [plain, shaded].into_iter().flatten() {
+                if let Some(distances) = &distances {
                     let lod =
                         MeshLod::new(distances.clone(), level as u8).map_err(|e| e.to_string())?;
                     renderer
                         .set_mesh_lod(mesh, lod)
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Some(cull) = &cull {
+                    renderer
+                        .set_mesh_cull(mesh, cull.clone())
                         .map_err(|e| e.to_string())?;
                 }
             }
