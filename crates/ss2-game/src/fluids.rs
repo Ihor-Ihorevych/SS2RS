@@ -13,7 +13,8 @@
 //! less is; under water, bubbles every 3 s of the dive, a warning every 2 s once two thirds of the
 //! breath are used, and once the breath period is over, drowning damage of a tenth of the nominal
 //! health every second. Surfacing plays one of three inhale sounds by how much of the breath was
-//! used. The player's breath period is 60 s (`PlayerPuppet.ep`).
+//! used. The player's breath period is 60 s (`PlayerPuppet.ep`); a puppet's is its own file's
+//! (T09-410, `GameplayWorld::step_puppet_breath`).
 //!
 //! **What touches water** (T07-063, from the data and the decompiled original, medium). The visible
 //! water surfaces of `1_1_jungle` and `1_2_approachingvillage` are models **without a collision hull**, and the original's

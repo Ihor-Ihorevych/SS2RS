@@ -626,3 +626,120 @@ fn every_placed_puppet_s_medium_has_bands_and_its_speeds_resolve() {
     assert!(harpy.same_velocity_all_difficulties);
     assert!(!kleer.same_velocity_all_difficulties);
 }
+
+// ---- breath and drowning (T09-410) ------------------------------------------------------------
+
+/// An evil walker (no `MA_SWIM`) of 100 health with a 5 s breath, under water.
+fn drowning_walker(keep_breath: Option<f32>) -> (GameplayWorld, EntityId) {
+    let (mut w, id) = world_with(vec![], vec![], 1, Some(walker()));
+    w.insert_fluid(
+        ss2_sim::EntityId::new(9_000, 0),
+        crate::fluids::Fluid {
+            min: Vec3::new(-100.0, -5.0, -100.0),
+            max: Vec3::new(100.0, 4.0, 100.0),
+            density: 1000.0,
+        },
+    );
+    let p = w.puppet_mut(id).unwrap();
+    p.alignment = crate::entities::Alignment::Evil;
+    p.health = 100.0;
+    p.max_health = 100.0;
+    p.keep_breath = keep_breath;
+    (w, id)
+}
+
+/// `seconds` of contact and breath in quarter-second steps; the scheme sounds said meanwhile.
+fn breathe(w: &mut GameplayWorld, seconds: f32) -> Vec<String> {
+    let mut said = Vec::new();
+    for _ in 0..(seconds * 4.0) as u32 {
+        w.step_fluid_contacts();
+        w.step_puppet_breath(0.25);
+        said.extend(w.drain_sound_requests().into_iter().map(|r| r.scheme_id));
+    }
+    said
+}
+
+#[test]
+fn a_puppet_with_a_breath_limit_drowns_a_tenth_of_its_health_a_second() {
+    let (mut w, id) = drowning_walker(Some(5.0));
+    // The first step starts the dive; 5.75 s of it later nothing is lost yet.
+    let said = breathe(&mut w, 6.0);
+    assert_eq!(w.puppet(id).unwrap().health, 100.0);
+    assert_eq!(said, ["DiveIn", "UnderWaterBubbles", "Drown"]);
+    // The step that crosses 6 s of the dive hurts by 10: no more for coming from nobody.
+    breathe(&mut w, 0.25);
+    assert_eq!(w.puppet(id).unwrap().health, 90.0);
+    breathe(&mut w, 1.0);
+    assert_eq!(w.puppet(id).unwrap().health, 80.0);
+    // It drowns, and the death is settled like any other.
+    breathe(&mut w, 8.0);
+    assert!(w.puppet(id).is_none(), "dead");
+    assert_eq!(w.sync_deaths(), 1);
+}
+
+#[test]
+fn surfacing_inhales_and_starts_the_breath_again() {
+    let (mut w, id) = drowning_walker(Some(5.0));
+    breathe(&mut w, 4.0);
+    w.puppet_mut(id).unwrap().position.y = 20.0;
+    assert_eq!(breathe(&mut w, 0.25), ["DiveOut", "InhaleMedium"]);
+    w.puppet_mut(id).unwrap().position.y = 0.0;
+    breathe(&mut w, 6.0);
+    assert_eq!(w.puppet(id).unwrap().health, 100.0);
+}
+
+#[test]
+fn a_puppet_without_a_breath_limit_never_drowns() {
+    let (mut w, id) = drowning_walker(None);
+    assert!(breathe(&mut w, 30.0).is_empty());
+    assert_eq!(w.puppet(id).unwrap().health, 100.0);
+}
+
+#[test]
+fn the_ai_tick_runs_the_breath() {
+    let (mut w, id) = drowning_walker(Some(5.0));
+    let physics = QueryWorld::new();
+    for _ in 0..40 {
+        w.think_ai(&physics, &[], &AiProfile::default(), 0.25);
+    }
+    assert!(w.puppet(id).unwrap().health < 100.0);
+}
+
+#[test]
+fn the_breath_period_is_the_body_record_s() {
+    let file = |seconds: Option<f64>| {
+        let breath = seconds.map(|s| {
+            member(
+                "SLeggedPuppetBodyParams",
+                "pbp_fKeepBreathPeriod",
+                ParamValue::Float(s),
+            )
+        });
+        let body = ParamValue::Object(Box::new(ParamObject {
+            class: "SLeggedPuppetBodyParams".into(),
+            members: breath.into_iter().collect(),
+        }));
+        params(
+            "SLeggedPuppetParams",
+            vec![member("SLeggedPuppetParams", "lpp_lpbBody", body)],
+        )
+    };
+    let period = crate::puppet_body::keep_breath_period;
+    assert_eq!(period(&file(Some(5.0))), Some(5.0));
+    assert_eq!(period(&file(Some(-1.0))), None, "no dive logic");
+    assert_eq!(period(&file(None)), None, "no such member");
+}
+
+#[test]
+fn data_gated_the_kleer_holds_its_breath_five_seconds_and_the_player_sixty() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let read = |file: &str| {
+        crate::puppet_body::read_keep_breath_period(
+            &vfs,
+            &format!("Content/SeriousSam2/Databases/{file}"),
+        )
+    };
+    assert_eq!(read("Puppets/Enemies/Kleer.ep"), Some(5.0));
+    assert_eq!(read("EntityParams/PlayerPuppet.ep"), Some(60.0));
+}

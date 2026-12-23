@@ -861,10 +861,18 @@ pub struct PuppetRuntime {
     /// [`EnemyAttackProfile::chase_speed`] in the land medium, as before.
     #[serde(default)]
     pub motion: Option<Motion>,
-    /// How the body touches the level's water (T09-098): only kept for a puppet that may swim
-    /// ([`GameplayWorld::step_fluid_contacts`]); the swim and dive poses come from it.
+    /// How the body touches the level's water (T09-098): only kept for a puppet that may swim or
+    /// that has a breath limit ([`GameplayWorld::step_fluid_contacts`]); the swim and dive poses
+    /// and the drowning come from it.
     #[serde(default)]
     pub fluid: FluidContact,
+    /// `pbp_fKeepBreathPeriod` of its parameter file (T09-410), seconds; `None` without a breath
+    /// limit: such a puppet never drowns.
+    #[serde(default)]
+    pub keep_breath: Option<f32>,
+    /// Its dive clock (T09-410, [`GameplayWorld::step_puppet_breath`]).
+    #[serde(default)]
+    pub breath: crate::fluids::Breath,
     /// What the body's turning remembers between ticks (T09-097, [`crate::facing`]).
     #[serde(default)]
     pub turning: facing::Turning,
@@ -1173,6 +1181,9 @@ struct ResolvedPuppet {
     /// Its parameter file's sniper multiplier ([`kill_score::resolve_sniper_multiplier`]).
     #[serde(default = "whole")]
     sniper_multiplier: f32,
+    /// Its parameter file's breath period ([`PuppetRuntime::keep_breath`]).
+    #[serde(default)]
+    keep_breath: Option<f32>,
     /// How fast a turret turns ([`PuppetRuntime::turn_rate`]); `None` for a file of anything else.
     #[serde(default)]
     turn_rate: Option<f32>,
@@ -1211,6 +1222,7 @@ impl ResolvedPuppet {
             attack.chase_speed = enemy_attacks::nominal_speed(min, max, puppet.entity);
         }
         puppet.motion = self.motion;
+        puppet.keep_breath = self.keep_breath;
         puppet.death = self.death;
         puppet.corpse = self.corpse;
         puppet.kill_score = self.kill_score;
@@ -1426,6 +1438,8 @@ impl ResolveFiles {
                 )
             })
         });
+        let keep_breath =
+            params.and_then(|path| crate::puppet_body::read_keep_breath_period(vfs, path));
         let turret = params.and_then(|path| {
             *self.turrets.entry(path.to_string()).or_insert_with(|| {
                 let rate = crate::turret::read_turn_rate(vfs, path)?;
@@ -1435,6 +1449,7 @@ impl ResolveFiles {
         ResolvedPuppet {
             attack,
             speed_range,
+            keep_breath,
             turn_rate: turret.map(|(rate, _)| rate),
             gun_accel: turret.and_then(|(_, accel)| accel),
             kill_score,
@@ -3334,6 +3349,8 @@ impl GameplayWorld {
             vanish_at: None,
             motion: None,
             fluid: FluidContact::default(),
+            keep_breath: None,
+            breath: crate::fluids::Breath::default(),
             turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
@@ -5725,6 +5742,8 @@ impl GameplayWorld {
         self.step_vigour(dt);
         // T09-098: which puppets that may swim stand in water now, before they look up bands.
         self.step_fluid_contacts();
+        // T09-410: and which of them hold their breath or drown.
+        self.step_puppet_breath(dt);
         // T09-079: the world-info entity counts the puppets that have a foe once per second
         // (`UpdateHostilityGraph`; players never count, a puppet without a behaviour has no foe
         // manager).

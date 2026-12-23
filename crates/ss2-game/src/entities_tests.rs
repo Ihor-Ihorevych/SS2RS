@@ -6073,6 +6073,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
                 shoot: None,
                 knockout: None,
             },
+            keep_breath: None,
             speed_range: Some((2.0, 4.0)),
             brain: Some(brain),
             behavior_failed: false,

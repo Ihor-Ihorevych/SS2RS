@@ -42,6 +42,10 @@ Applies **only when the puppet has legged parameters and its body and mechanism 
 
 **`OnStartedDiving`** (read): plays the scheme sound **`Diving`** on the puppet's dedicated diving sound source (a looping sound; the handle member the creation also uses: `en_hss*`) and sets `en_fMovingSoundVolume` to that sound's volume (to 1.0 when the sound could not be played); then plays **`DiveIn`** on a free sound source (the mouth). **`OnStoppedDiving(r)`** (read): stops the sound of the diving source; plays **`DiveOut`** on a free sound source, then **one inhale sound on the puppet's "alive" sound source: `InhaleEasy` when `r < 0.2`, `InhaleMedium` when `0.2 <= r < 0.8`, `InhaleHard` when `r >= 0.8`** (the constants 0.2 and 0.8; the comparisons are "less than"). The scheme sound names are resolved through the puppet model's sound scheme (`GetPuppetModel`, `samPlaySchemeSound`).
 
+## What the engine does
+
+The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (T09-410): the same clock in `GameplayWorld::step_puppet_breath`, for every living puppet whose legged body record has a breath period, whatever its moving abilities (the dive test of section 2 asks for no pose). The damage goes through the ordinary damage rule with no attacker. Not done for puppets: the looped `Diving` sound and the two effects.
+
 ## Invariants
 
 1. `pbp_fKeepBreathPeriod` is 5.0 in 84 files and 60.0 in 2; none is 0 or less (script).
