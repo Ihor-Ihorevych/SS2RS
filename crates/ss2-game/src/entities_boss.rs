@@ -200,6 +200,13 @@ pub(crate) struct ScriptBlow {
     pub(crate) blow: crate::enemy_attacks::Blow,
 }
 
+/// The brain and the clips of a puppet that carries its own moment handler (T09-095).
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Orders {
+    brain: crate::brain::PuppetBrain,
+    clips: Option<crate::model_clips::SharedClips>,
+}
+
 /// The world's side of the boss scripts.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -228,6 +235,10 @@ pub(super) struct BossWorld {
     /// `macResetWorldToCurrentChapter` ran and the session has not restarted the chapter yet.
     chapter_reset: bool,
     killed: usize,
+    /// The moment handlers the level stores, by object id (T09-095).
+    handlers: BTreeMap<u32, Arc<MomentHandler>>,
+    /// What [`GameplayWorld::resolve_enemy_attacks`] made of those the spawners' templates name.
+    orders: BTreeMap<u32, Orders>,
 }
 
 /// The bit of the `MoveAbilities` flag a script names, by the name the game shows or its own.
@@ -243,7 +254,6 @@ fn moving_ability(name: &str) -> Option<u32> {
     })
 }
 
-/// The `CAIMomentHandler` a placed puppet's record refers to.
 /// Put `puppet` at `at` turned as `rotation`, in its own record and in the entity model.
 fn set_puppet_placement(
     model: &mut ss2_sim::EntityModel<ss2_sim::SimpleWorld>,
@@ -269,6 +279,7 @@ pub(crate) fn emotion_of(name: Option<&str>) -> u32 {
     }
 }
 
+/// The `CAIMomentHandler` a puppet's record refers to.
 fn handler_ref(record: &Record) -> Option<u32> {
     record
         .members
@@ -324,7 +335,8 @@ impl GameplayWorld {
         crate::spine_look::direction_to(eye, point)
     }
 
-    /// Give the placed puppets their own moment handlers (part of [`Self::spawn_level`]).
+    /// Read the level's moment handlers and give the placed puppets theirs (part of
+    /// [`Self::spawn_level`]).
     pub(super) fn collect_boss_data(
         &mut self,
         wld_bytes: &[u8],
@@ -356,6 +368,36 @@ impl GameplayWorld {
             if let Some(puppet) = self.puppets.get_mut(&id) {
                 puppet.script.instance = Some(handler.clone());
             }
+        }
+        self.boss.handlers = handlers;
+    }
+
+    /// The moment handler `template` carries, when the level has it (T09-095).
+    pub(super) fn own_handler(&self, template: &Record) -> Option<(u32, &Arc<MomentHandler>)> {
+        let id = handler_ref(template)?;
+        Some((id, self.boss.handlers.get(&id)?))
+    }
+
+    /// Keep the brain and the clips every copy of a template with the handler `id` gets.
+    pub(super) fn set_orders(
+        &mut self,
+        id: u32,
+        brain: crate::brain::PuppetBrain,
+        clips: Option<crate::model_clips::SharedClips>,
+    ) {
+        self.boss.orders.insert(id, Orders { brain, clips });
+    }
+
+    /// Give a spawner's copy of `template` the template's own moment handler (T09-095: 264 of the
+    /// 267 handlers the levels store are on templates, "fire one to three shots on the move").
+    pub(super) fn give_orders(&self, puppet: &mut super::PuppetRuntime, template: &Record) {
+        let Some((id, handler)) = self.own_handler(template) else {
+            return;
+        };
+        puppet.script.instance = Some(handler.clone());
+        if let Some(orders) = self.boss.orders.get(&id) {
+            puppet.brain = Some(orders.brain.clone());
+            puppet.actions.set_clips(orders.clips.clone());
         }
     }
 

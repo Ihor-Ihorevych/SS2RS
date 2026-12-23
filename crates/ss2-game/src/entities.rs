@@ -1248,6 +1248,14 @@ impl ResolvedPuppet {
     }
 }
 
+/// The file the member `name` of a puppet's record names.
+fn puppet_file(record: &Record, name: &str) -> Option<String> {
+    match record.find(&MemberKey::named("SPuppetEntity", name)) {
+        Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => Some(p.clone()),
+        _ => None,
+    }
+}
+
 /// A parameter file's attack profile and the land speed range its nominal speed comes from.
 type RangedProfile = (EnemyAttackProfile, (f32, f32));
 
@@ -5418,6 +5426,19 @@ impl GameplayWorld {
                 .entry((params, behavior))
                 .or_insert(resolved);
         }
+        // T09-095: the templates with a moment handler of their own.
+        for (id, handler, params, behavior) in self.spawner_template_orders() {
+            let resolved = files.resolve(vfs, Some(&params), Some(&behavior), fallback);
+            if let Some(mut brain) = resolved.brain
+                && let Ok(def) = brain.def.with_instance(&handler)
+            {
+                let key = format!("{behavior}#handler{id}");
+                let clips = files.clip_table(vfs, &params, &key, &def, &brain.attacks);
+                brain.def = Arc::new(def);
+                self.set_orders(id, brain, clips.or(resolved.clips));
+                counts.orders += 1;
+            }
+        }
         let now = self.ai_time;
         let enemy_health = self.enemy_health_multiplier();
         for puppet in self.puppets.values_mut() {
@@ -5454,7 +5475,7 @@ impl GameplayWorld {
             if let (Some(instance), Some(params), Some(brain)) = (
                 puppet.script.instance.clone(),
                 puppet.params_path.clone(),
-                puppet.brain.as_ref(),
+                puppet.brain.as_mut(),
             ) && let Ok(def) = brain.def.with_instance(&instance)
             {
                 let key = format!(
@@ -5463,6 +5484,7 @@ impl GameplayWorld {
                     puppet.entity.to_u64()
                 );
                 let clips = files.clip_table(vfs, &params, &key, &def, &brain.attacks);
+                brain.def = Arc::new(def);
                 if clips.is_some() {
                     puppet.actions.set_clips(clips);
                 }
@@ -5488,23 +5510,39 @@ impl GameplayWorld {
     /// are made from them later): its own template and, for a multi-spawner, every one of its
     /// template list.
     fn spawner_template_kinds(&self) -> Vec<(String, Option<String>)> {
-        let mut templates = Vec::new();
-        for setup in self.spawner_setups.values() {
+        self.spawner_templates()
+            .filter_map(|template| {
+                Some((
+                    puppet_file(template, "en_pppPuppetParams")?,
+                    puppet_file(template, "en_pcbCharacterBehavior"),
+                ))
+            })
+            .collect()
+    }
+
+    /// Every record a spawner copies its spawnees from.
+    fn spawner_templates(&self) -> impl Iterator<Item = &Record> {
+        self.spawner_setups.values().flat_map(|setup| {
             let listed = setup.extras.multi.iter().flat_map(|m| &m.templates);
-            for template in std::iter::once(&setup.template).chain(listed.map(|(t, _)| t)) {
-                let text =
-                    |name: &str| match template.find(&MemberKey::named("SPuppetEntity", name)) {
-                        Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => {
-                            Some(p.clone())
-                        }
-                        _ => None,
-                    };
-                if let Some(params) = text("en_pppPuppetParams") {
-                    templates.push((params, text("en_pcbCharacterBehavior")));
-                }
-            }
-        }
-        templates
+            std::iter::once(&*setup.template).chain(listed.map(|(t, _)| &**t))
+        })
+    }
+
+    /// The moment handlers those templates carry (T09-095), each once: its id, itself, and the
+    /// template's parameter and behaviour files.
+    fn spawner_template_orders(
+        &self,
+    ) -> Vec<(u32, Arc<ss2_format_cb::MomentHandler>, String, String)> {
+        let mut seen = std::collections::BTreeSet::new();
+        self.spawner_templates()
+            .filter_map(|template| {
+                let (id, handler) = self.own_handler(template)?;
+                let params = puppet_file(template, "en_pppPuppetParams")?;
+                let behavior = puppet_file(template, "en_pcbCharacterBehavior")?;
+                seen.insert(id)
+                    .then(|| (id, handler.clone(), params, behavior))
+            })
+            .collect()
     }
 
     /// Every distinct (parameter file, behaviour file) pair of the level's puppets and of its
