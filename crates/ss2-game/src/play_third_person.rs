@@ -83,6 +83,26 @@ impl PlaySession {
             .place(eye.position, eye.forward(), self.camera.pitch())
     }
 
+    /// The fraction of the way from `target` to `wanted` at which a camera stops short of the
+    /// geometry in its way (a sphere of [`PROBE_RADIUS`] swept along, [`WALL_GAP`] short of what it
+    /// meets); `None` for a clear way. The rule of both the view behind the player and a ride's.
+    pub(super) fn camera_hit(&self, target: Vec3, wanted: Vec3) -> Option<f32> {
+        let length = (wanted - target).length();
+        if length <= f32::EPSILON {
+            return None;
+        }
+        ballistics::sweep_hit(
+            &self.physics,
+            PROBE_RADIUS,
+            target,
+            wanted,
+            &stops_the_camera(),
+        )
+        .ok()
+        .flatten()
+        .map(|h| ((h.distance - WALL_GAP).max(0.0) / length).min(1.0))
+    }
+
     /// One step of the view behind the player (`dt` seconds): the wall probe moves the camera in
     /// or out, and the aim ray finds the point aimed at.
     pub(super) fn step_third_person(&mut self, dt: f32) {
@@ -91,27 +111,17 @@ impl PlaySession {
         } else {
             self.third_person.air_time + dt.max(0.0)
         };
+        if self.riding().is_some() {
+            // The ride's camera eases by the same rule (T09-224).
+            self.step_ride_camera(dt);
+            return;
+        }
         if !self.renders_in_third_person() {
             self.third_person.ratio = 1.0;
             return;
         }
         let (target, wanted) = self.third_person_rig();
-        let to = wanted - target;
-        let length = to.length();
-        let hit = if length > f32::EPSILON {
-            ballistics::sweep_hit(
-                &self.physics,
-                PROBE_RADIUS,
-                target,
-                wanted,
-                &stops_the_camera(),
-            )
-            .ok()
-            .flatten()
-            .map(|h| ((h.distance - WALL_GAP).max(0.0) / length).min(1.0))
-        } else {
-            None
-        };
+        let hit = self.camera_hit(target, wanted);
         self.third_person.ratio = third_person::pulled_in(self.third_person.ratio, hit, dt);
         // The aim ray, from the camera this step draws: it stops at whatever a shot would hit (T09-224), or
         // the shots at an enemy with the wall far behind him would pass under the crosshair.
