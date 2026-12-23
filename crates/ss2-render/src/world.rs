@@ -2630,9 +2630,8 @@ impl WorldGpu {
         uniform[31] = if self.lights.is_some() { 1.0 } else { 0.0 };
         queue.write_buffer(&self.camera, 0, bytemuck::cast_slice(&uniform));
         self.last_camera = Some(*camera);
-        let lod = &self.lod;
         Self::relight(
-            |d| lod.shows_skinned(d.mesh, &d.transform),
+            |d| d.opacity > 0.0,
             self.lights.as_ref(),
             self.lights_generation,
             queue,
