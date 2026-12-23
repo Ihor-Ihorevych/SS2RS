@@ -35,7 +35,7 @@ mod author.
 
 ### Fixed
 
-- Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing.
+- Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
 - Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
 - Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.

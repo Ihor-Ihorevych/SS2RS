@@ -81,6 +81,21 @@ impl PlaySession {
         ))
     }
 
+    /// Whether the hands of the player in `slot` are not free for a weapon ([`Self::hands_busy`]).
+    pub(in super::super) fn seat_hands_busy(&self, slot: PlayerSlot) -> bool {
+        let taken = if slot == self.active {
+            self.fire_taken
+        } else {
+            self.parked
+                .get(slot.index())
+                .and_then(|p| p.as_ref())
+                .is_some_and(|p| p.fire_taken)
+        };
+        let carries = self.gameplay.carried_prop().is_some()
+            && self.gameplay.carrier_slot() == u32::from(slot.0);
+        taken || carries
+    }
+
     /// Seat the active player of a replica as the host says in `host`, or take him out of the ride he sits in.
     pub(in super::super) fn follow_ride(&mut self, host: &PlayerNet) {
         let me = self.me();

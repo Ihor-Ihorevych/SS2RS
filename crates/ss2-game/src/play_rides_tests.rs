@@ -1297,3 +1297,23 @@ fn a_co_op_client_sees_the_host_s_player_in_his_ride() {
     assert_eq!(pose.map(|p| (p.ride, p.seat)), Some((own, 0)));
     assert_eq!(client.ride_to_enter(), None, "the seat is taken");
 }
+
+/// T08-091: a second player with a prop in his hands holds no weapon on his own screen either.
+#[test]
+fn a_co_op_client_knows_that_his_hands_are_full() {
+    use crate::coop::{CoopReplica, PlayerSlot};
+    let seat = PlayerSlot(1);
+    let ((mut host, _), (mut client, _)) = (session(), session());
+    client.become_replica(seat);
+    host.seat_player(seat, "Second");
+    tell(&mut host, &mut client, 1);
+    assert!(!client.hands_busy());
+    host.as_seat(seat, |s| s.fire_taken = true);
+    tell(&mut host, &mut client, 2);
+    assert!(client.hands_busy());
+    let other = client.as_seat(PlayerSlot(0), |s| s.hands_busy());
+    assert_eq!(other, Some(false), "only his");
+    host.as_seat(seat, |s| s.fire_taken = false);
+    tell(&mut host, &mut client, 3);
+    assert!(!client.hands_busy());
+}

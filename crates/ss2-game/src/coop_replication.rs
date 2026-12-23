@@ -241,6 +241,9 @@ pub struct PlayerNet {
     pub lives: u32,
     /// Whether it has spent them all: dead, it does not come back.
     pub out_of_lives: bool,
+    /// Whether his hands are not free for the weapon: a prop is in them, or the fire key that threw it is still
+    /// held (T08-091).
+    pub hands_busy: bool,
     /// The ride the player sits in (T08-091).
     pub ride: Option<RideNet>,
 }
@@ -640,6 +643,8 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             }
             // T08-091: who sits in a ride, before anything is said about where he stands.
             s.follow_ride(p);
+            // A client carries nothing itself: this is all `hands_busy` reads there.
+            s.fire_taken = p.hands_busy;
             // The local player is predicted: reconciled with what the host did with the input
             // it acknowledges (T08-042). The others are placed from the interpolators below.
             if !slot_is_remote(p.slot, local) {
@@ -1122,6 +1127,7 @@ impl PlaySession {
             left_weapon: i.held_left_weapon,
             lives: self.seat_lives(slot).0,
             out_of_lives: self.seat_lives(slot).1,
+            hands_busy: self.seat_hands_busy(slot),
             ride: ride.map(|(r, _)| r),
         })
     }
@@ -1690,7 +1696,7 @@ impl Writer {
         self.f32(p.velocity.x);
         self.f32(p.velocity.y);
         self.f32(p.velocity.z);
-        self.u8(u8::from(p.grounded) | (u8::from(p.crouched) << 1));
+        self.u8(u8::from(p.grounded) | (u8::from(p.crouched) << 1) | (u8::from(p.hands_busy) << 2));
         self.u32(p.inventory.owned);
         for a in p.inventory.ammo {
             self.u16(a);
@@ -1907,6 +1913,7 @@ impl<'a> Reader<'a> {
             velocity,
             grounded: flags & 1 != 0,
             crouched: flags & 2 != 0,
+            hands_busy: flags & 4 != 0,
             inventory,
             kills,
             score,
