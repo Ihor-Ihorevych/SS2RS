@@ -38,6 +38,8 @@ fn the_water_of_the_retail_worlds_is_read() {
                 fluid.density > 0.0 && fluid.max.cmpgt(fluid.min).all(),
                 "{fluid:?}"
             );
+            // T07-067: `CFluidHull.2`.
+            assert!([0.85, 1.25].contains(&fluid.damping), "{fluid:?}");
             // Over the middle of the box, the column is the box.
             let middle = placement.transform_point3((fluid.min + fluid.max) / 2.0);
             let column = fluid.column_at(*placement, middle).unwrap();

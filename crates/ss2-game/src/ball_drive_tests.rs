@@ -107,6 +107,7 @@ fn a_wall_turns_it_back() {
     let springy = SurfaceTable::new(vec![Surface {
         friction: 0.5,
         bounce: 1.0,
+        density: 1000.0,
     }]);
     world
         .set_static(
@@ -129,6 +130,7 @@ fn a_wall_turns_it_back() {
     let rubber = Surface {
         friction: 0.5,
         bounce: 0.75,
+        density: 1000.0,
     };
     let (_, bounced, _) = roll(
         &world,

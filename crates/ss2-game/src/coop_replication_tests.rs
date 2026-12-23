@@ -468,6 +468,39 @@ fn a_one_seat_session_makes_no_events() {
 }
 
 #[test]
+fn a_client_takes_the_hosts_difficulty() {
+    use crate::difficulty::Difficulty;
+    use crate::rules::GameMode;
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    host.set_difficulty(Difficulty::Serious);
+    assert_ne!(
+        replica.game_mode().rules().difficulty(),
+        Difficulty::Serious
+    );
+    host.step_seats(&[], DT);
+    // It comes with the roster, which a host sends at once and then every couple of seconds.
+    let events = take_events(&mut host);
+    for e in &events {
+        replica.apply_event(e);
+    }
+    assert_eq!(
+        replica.game_mode().rules().difficulty(),
+        Difficulty::Serious
+    );
+    // A host that is not in the list of levels (a newer one) leaves the client as it is.
+    replica.apply_event(&NetEvent::Difficulty(200).encode());
+    assert_eq!(
+        replica.game_mode().rules().difficulty(),
+        Difficulty::Serious
+    );
+    // And a host does not take the message of anybody.
+    host.apply_event(&NetEvent::Difficulty(0).encode());
+    assert_eq!(host.game_mode().rules().difficulty(), Difficulty::Serious);
+}
+
+#[test]
 fn a_host_with_a_remote_seat_tells_sounds_and_players() {
     let (mut host, mut replica) = pair();
     run(&mut host, 2);
@@ -1392,8 +1425,8 @@ fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
     assert!(take_events(&mut host).is_empty());
     host.set_player_name(PlayerSlot::HOST, "Boss");
     let again = take_events(&mut host);
-    // The roster, and the looks, the music and the camera with it (state events repeated with the names).
-    assert!(again.len() <= 4);
+    // The roster, and the looks, the difficulty, the music and the camera with it (state events repeated with the names).
+    assert!(again.len() <= 5);
     for e in &again {
         replica.apply_event(e);
     }

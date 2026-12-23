@@ -181,6 +181,21 @@ const DIVE_BODY_DENSITY: f32 = 1000.0;
 /// **Stand-in**: how fast the water damps a floating body's vertical speed, per second of
 /// full submersion (the physics' own fluid drag is not known).
 pub const WATER_DRAG: f32 = 12.0;
+/// The vertical acceleration (upward positive, metres per second squared) of a body in a water
+/// pose: gravity of magnitude `gravity` against the lift of a fluid of `density` with the fraction
+/// `ratio` of the body under it. The body's own density is the pose's (500 swimming, 1000 diving),
+/// so a swimmer floats half under in water and a diver wholly under it neither sinks nor rises.
+/// The player and a swimming puppet share it (the original sets the same buoyancy multiplier).
+#[must_use]
+pub fn buoyancy_lift(gravity: f32, ratio: f32, density: f32, diving: bool) -> f32 {
+    let body = if diving {
+        DIVE_BODY_DENSITY
+    } else {
+        SWIM_BODY_DENSITY
+    };
+    gravity * (ratio * density / body - 1.0)
+}
+
 /// How long the eye takes to move to the height of a new pose, seconds.
 pub const EYE_BLEND: f32 = 0.1;
 
@@ -1317,13 +1332,7 @@ impl Walker {
         let target = dir * cfg.swim_speed * power_up_speed;
         let (accel, decel) = (cfg.swim_accel * h, cfg.swim_decel * h);
         // Buoyancy against gravity, by the pose's body density.
-        let g = gravity.length();
-        let body = if dive {
-            DIVE_BODY_DENSITY
-        } else {
-            SWIM_BODY_DENSITY
-        };
-        let lift = g * (self.fluid_ratio * self.fluid_density / body - 1.0);
+        let lift = buoyancy_lift(gravity.length(), self.fluid_ratio, self.fluid_density, dive);
         if dive {
             self.velocity = motor_towards(self.velocity, target, accel, decel);
             self.velocity.y += lift * h;

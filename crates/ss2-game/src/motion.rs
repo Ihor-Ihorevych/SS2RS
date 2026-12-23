@@ -17,9 +17,9 @@
 //! include `MA_SWIM` and that is more than half under a fluid of density 1000 or more swims, and
 //! more than 0.99 under dives ([`FluidContact`]; the numbers are the original's, the fluid
 //! contact is the engine's own measure of the hull in the level's water, T07-065). The water
-//! medium looks its bands up in the water list and moves by the water record. **Stand-in:** it
-//! still walks the ground of the water (no buoyancy, no 3D swimming), so a dive is a swim
-//! pose that stays on the river bed; none of the 381 shipped bands is a water band, so a
+//! medium looks its bands up in the water list and moves by the water record. The water's lift
+//! holds it in those poses (T09-411, [`crate::ground::Immersion`]). **Stand-in:** no 3D chase
+//! under water (a diver swims straight up); none of the 381 shipped bands is a water band, so a
 //! swimmer in water has no band to engage by (as the data says it has in the original). Every
 //! other pose is land. An aircraft is always air. Everything else is land. The abilities are the
 //! `.ep`'s own, changed by whatever `CBAChangeMovingAbilities` did ([`crate::action_run::AbilityMask`]).
@@ -43,9 +43,10 @@
 //!
 //! The other four members of the band's velocity adjuster: acceleration and deceleration scale
 //! the motion joint's force (`GetCurrentAcceleration`/`Deceleration` = `en_ava` x the puppet's own
-//! multiplier x the record's number); this engine moves puppets kinematically at the wanted speed
-//! and has no joint, so they have no consumer (all 381 bands carry 1 for both, and for the two
-//! rotation multipliers). The rotation multipliers scale the turn rates ([`crate::facing`]).
+//! multiplier x the record's number). The walk's inertia (`crate::inertia`), the flights and the
+//! rolling ball use them; the puppet's own multiplier is the patrol's
+//! ([`Motion::patrol_thrust`], else 1). All 381 bands carry 1 for both, and for the two rotation
+//! multipliers. The rotation multipliers scale the turn rates ([`crate::facing`]).
 
 use ss2_format_cb::{Medium, VelocityAdjuster};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
@@ -162,6 +163,9 @@ pub struct Motion {
     /// `lpbp_fMaxValidSlopeForJump`, degrees: the steepest surface a jump starts from or lands on
     /// (60 or 70 in the retail files).
     pub jump_slope: f32,
+    /// `ma_fPatrolingAccelMultiplier` and `ma_fPatrolingDeccelMultiplier`: what the brain's own
+    /// patrol multiplies the acceleration and deceleration by (`None`: 1 and 1).
+    pub patrol_thrust: Option<(f32, f32)>,
 }
 
 /// `lpbp_fJumpUpVelocity` of a puppet without a legged body record (the human enemies' value:
@@ -205,19 +209,25 @@ pub struct FluidContact {
     pub ratio: f32,
     /// The fluid's density; 0 with no fluid.
     pub density: f32,
+    /// The puppet floats: the water holds it off the floor ([`crate::ground::Footing::Floating`]).
+    pub afloat: bool,
 }
 
 impl FluidContact {
     /// The pose this contact puts a puppet that **may swim** (`MA_SWIM`) in, if any: more than
     /// [`DIVE_FROM`] under dives, more than [`SWIM_FROM`] swims, and the fluid must be at least
     /// [`SWIM_MIN_DENSITY`] thick (`CLeggedPuppetEntity`'s movement step).
+    ///
+    /// A floating one keeps swimming as long as it touches the water: it floats at
+    /// [`SWIM_FROM`] under, the very threshold. **Stand-in** for the original, which keeps the
+    /// pose for a moment after the water last held the body.
     #[must_use]
     pub fn pose(self) -> Option<WaterPose> {
         if self.density < SWIM_MIN_DENSITY {
             None
         } else if self.ratio > DIVE_FROM {
             Some(WaterPose::Dive)
-        } else if self.ratio > SWIM_FROM {
+        } else if self.ratio > SWIM_FROM || (self.afloat && self.ratio > 0.0) {
             Some(WaterPose::Swim)
         } else {
             None
@@ -348,6 +358,13 @@ impl Motion {
         let look_cone = legged_body("lpbp_fMaxLookAroundAngleH").unwrap_or(0.0);
         let jump_speed = legged_body("lpbp_fJumpUpVelocity").unwrap_or(DEFAULT_JUMP_SPEED);
         let jump_slope = legged_body("lpbp_fMaxValidSlopeForJump").unwrap_or(DEFAULT_JUMP_SLOPE);
+        let patrol_thrust = moving.map(|m| {
+            let get = |name| float(m, "SMovingAbilities", name).unwrap_or(1.0);
+            (
+                get("ma_fPatrolingAccelMultiplier"),
+                get("ma_fPatrolingDeccelMultiplier"),
+            )
+        });
         Some(Self {
             model,
             environments,
@@ -360,6 +377,7 @@ impl Motion {
             fall_height,
             jump_speed,
             jump_slope,
+            patrol_thrust,
         })
     }
 

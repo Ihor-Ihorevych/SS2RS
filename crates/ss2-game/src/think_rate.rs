@@ -55,6 +55,8 @@ pub fn is_quiet(puppet: &PuppetRuntime) -> bool {
         && !puppet.nav.is_navigating()
         && !puppet.nav.is_failed()
         && puppet.patrol.brain.is_none()
+        // An auto patrol waiting for the body to stand still looks again every 0.1 s.
+        && puppet.patrol.recheck_at.is_none()
         && puppet.patrol.current_tactic.is_none()
         && puppet.patrol.desired_tactic.is_none()
         && puppet.patrol.run.is_none()

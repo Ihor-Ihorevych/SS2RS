@@ -956,6 +956,7 @@ fn aircraft_motion() -> Motion {
         fall_height: 10_000.0,
         jump_speed: crate::motion::DEFAULT_JUMP_SPEED,
         jump_slope: crate::motion::DEFAULT_JUMP_SLOPE,
+        patrol_thrust: None,
     }
 }
 
@@ -1675,4 +1676,203 @@ fn it_steers_in_the_window_of_the_air_control() {
 fn a_leap_has_its_own_move_in_the_air() {
     let z = z_after_leaving_the_edge(10, true);
     assert!(z > 0.5, "a leap is steered by its move: {z}");
+}
+
+// T09-411: the water's lift on a swimmer.
+
+const SURFACE: f32 = 4.0;
+
+/// Water from under the floor up to [`SURFACE`] over `x0..x1`.
+fn pool(world: &mut GameplayWorld, x: (f32, f32)) {
+    world.insert_fluid(
+        ss2_sim::EntityId::new(9_000, 0),
+        crate::fluids::Fluid {
+            min: Vec3::new(x.0, -5.0, -100.0),
+            max: Vec3::new(x.1, SURFACE, 100.0),
+            density: 1000.0,
+            damping: 0.85,
+        },
+    );
+}
+
+/// A puppet of 100 health and a 5 s breath with the moving `abilities`, on the bed of a pool.
+fn in_the_pool(abilities: u32) -> (GameplayWorld, ss2_sim::EntityId) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, Vec3::new(3.0, 0.0, 3.0))]);
+    let id = report.entities[0].1.unwrap();
+    pool(&mut world, (-100.0, 100.0));
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.motion = Some(Motion {
+        abilities,
+        ..crate::motion::tests::walker()
+    });
+    puppet.keep_breath = Some(5.0);
+    (world, id)
+}
+
+/// The fraction of the puppet's hull under [`SURFACE`].
+fn under(world: &GameplayWorld, id: ss2_sim::EntityId) -> f32 {
+    let p = world.puppet(id).unwrap();
+    let height = p.hull.top - p.hull.bottom;
+    ((SURFACE - (p.position.y + p.hull.bottom)) / height).clamp(0.0, 1.0)
+}
+
+const FAR: Vec3 = Vec3::new(500.0, 0.0, 500.0);
+
+#[test]
+fn a_swimmer_on_a_deep_bed_floats_up_half_under_and_does_not_drown() {
+    let physics = flat_level();
+    let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
+    think(&mut world, &physics, FAR, 20.0);
+    let p = world.puppet(id).unwrap();
+    assert_eq!(p.health, 100.0);
+    assert!(
+        (under(&world, id) - 0.5).abs() < 0.1,
+        "{}",
+        under(&world, id)
+    );
+    assert!(!p.ground.is_falling());
+    assert!(p.ground.bed().unwrap().abs() < 1e-3, "{:?}", p.ground.bed());
+    // It stays a swimmer while it bobs about the threshold, and it is at rest.
+    let y = p.position.y;
+    for _ in 0..180 {
+        think(&mut world, &physics, FAR, DT);
+        let p = world.puppet(id).unwrap();
+        assert_eq!(p.water_pose(), Some(crate::motion::WaterPose::Swim));
+        assert!((p.position.y - y).abs() < 0.05, "{}", p.position.y);
+    }
+}
+
+#[test]
+fn a_puppet_that_may_not_swim_stays_on_the_bed_and_drowns() {
+    let physics = flat_level();
+    let (mut world, id) = in_the_pool(crate::motion::MA_WALK);
+    think(&mut world, &physics, FAR, 8.0);
+    let p = world.puppet(id).unwrap();
+    assert!(p.position.y.abs() < 1e-3, "{}", p.position.y);
+    assert!(p.health < 100.0);
+}
+
+#[test]
+fn the_body_of_a_diver_killed_on_its_way_up_is_not_lifted() {
+    let physics = flat_level();
+    let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
+    think(&mut world, &physics, FAR, 0.5);
+    let died_at = world.puppet(id).unwrap().position.y;
+    assert!(died_at > 0.1 && under(&world, id) > 0.99, "{died_at}");
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.health = 0.0;
+    puppet.alive = false;
+    assert_eq!(world.sync_deaths(), 1);
+    for _ in 0..45 {
+        world.think_ai(&physics, &[FAR], &AiProfile::default(), DT);
+        world.tick_corpses(DT);
+    }
+    let body = world.corpses().next().expect("still lying").position.y;
+    // A swimmer's body stays where it died (`CorpseFall::of`).
+    assert!((body - died_at).abs() < 1e-3, "{body} {died_at}");
+}
+
+/// Walk a swimmer along +x for `seconds`, telling its ground about the water as the world does.
+fn swim(
+    world: &QueryWorld,
+    ground: &mut Ground,
+    mut at: Vec3,
+    speed: f32,
+    seconds: f32,
+    water_to: f32,
+) -> (Vec3, Vec<(Vec3, Footing)>) {
+    let env = GroundEnv {
+        physics: world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let mut trace = Vec::new();
+    for _ in 0..(seconds / DT).round() as usize {
+        let ratio = if at.x < water_to {
+            ((SURFACE - at.y) / 1.8).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let contact = crate::motion::FluidContact {
+            ratio,
+            density: 1000.0,
+            afloat: matches!(ground.footing(), Footing::Floating { .. }),
+        };
+        ground.set_water(contact.pose().map(|pose| Immersion {
+            ratio,
+            density: 1000.0,
+            diving: pose == crate::motion::WaterPose::Dive,
+            rise: 3.0,
+            acceleration: 10.0,
+            bed: None,
+        }));
+        at = ground.resolve(&env, &LIMITS, at, at + Vec3::X * speed * DT, DT);
+        trace.push((at, ground.footing()));
+    }
+    (at, trace)
+}
+
+#[test]
+fn a_swimmer_walks_in_from_the_shore_floats_across_and_walks_out() {
+    // A dry bank at 4 down to a bed at 0 and up again.
+    let mut level = Level::default();
+    let p = Vec3::new;
+    level.floor(4.0, (-10.0, 0.0), (-5.0, 5.0));
+    level.quad(
+        p(0.0, 4.0, -5.0),
+        p(0.0, 4.0, 5.0),
+        p(8.0, 0.0, 5.0),
+        p(8.0, 0.0, -5.0),
+    );
+    level.floor(0.0, (8.0, 16.0), (-5.0, 5.0));
+    level.quad(
+        p(16.0, 0.0, -5.0),
+        p(16.0, 0.0, 5.0),
+        p(24.0, 4.0, 5.0),
+        p(24.0, 4.0, -5.0),
+    );
+    level.floor(4.0, (24.0, 40.0), (-5.0, 5.0));
+    let physics = level.world();
+    let mut ground = Ground::default();
+    let (at, trace) = swim(&physics, &mut ground, p(-4.0, 4.0, 0.0), 3.0, 11.0, 100.0);
+    let middle = trace
+        .iter()
+        .find(|(at, _)| at.x > 12.0)
+        .expect("it crosses");
+    assert!(matches!(middle.1, Footing::Floating { .. }), "{middle:?}");
+    assert!((middle.0.y - (SURFACE - 0.9)).abs() < 0.25, "{middle:?}");
+    assert!(at.x > 27.0 && (at.y - 4.0).abs() < 1e-3, "{at:?}");
+    assert!(matches!(ground.footing(), Footing::Standing(_)));
+    assert!(
+        trace
+            .iter()
+            .all(|(_, f)| !matches!(f, Footing::Falling { .. }))
+    );
+}
+
+#[test]
+fn a_rising_swimmer_stops_under_a_ceiling() {
+    let mut level = Level::default();
+    level.floor(0.0, (-10.0, 10.0), (-10.0, 10.0));
+    level.floor(2.5, (-10.0, 10.0), (-10.0, 10.0));
+    let physics = level.world();
+    let mut ground = Ground::default();
+    let (at, _) = swim(&physics, &mut ground, Vec3::ZERO, 0.0, 5.0, 100.0);
+    assert!(
+        at.y > 0.2 && at.y + Hull::STAND_IN.top <= 2.5 + 1e-3,
+        "{at:?}"
+    );
+}
+
+#[test]
+fn a_swimmer_past_the_water_s_end_falls_again() {
+    let mut level = Level::default();
+    level.floor(0.0, (-10.0, 40.0), (-5.0, 5.0));
+    let physics = level.world();
+    let mut ground = Ground::default();
+    let (at, _) = swim(&physics, &mut ground, Vec3::ZERO, 3.0, 8.0, 12.0);
+    assert!(at.x > 20.0 && at.y.abs() < 1e-3, "{at:?}");
+    assert!(matches!(ground.footing(), Footing::Standing(_)));
 }

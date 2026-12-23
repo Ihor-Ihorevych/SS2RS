@@ -138,6 +138,8 @@ fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
         ScreenId::SingleNew => (320.0, 240.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::Difficulty => (180.0, 200.0 + 25.0 * i, 256.0, HAlign::Right),
         ScreenId::PauseOriginal => (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center),
+        // The original has no layout of its own for the game-over menu (T10-053): three rows in the in-game menu's box, centred on the box.
+        ScreenId::GameOver => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         _ => return None,
     };
     Some(Spot { x, y, w, align })
@@ -171,7 +173,7 @@ pub(crate) fn item_rects(screen: ScreenId) -> Option<Vec<Rect>> {
 pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
     matches!(
         screen,
-        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty
+        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty | ScreenId::About
     )
     .then_some(Rect {
         x: 48.5 * SX,
@@ -226,6 +228,29 @@ fn background(out: &mut HudFrame, area: Rect, tint: Color) {
     image(out, MenuImage::UpperBar, upper, WHITE);
     let lower = across(stretched(0.0, 352.0, 640.0, 128.0), area);
     image(out, MenuImage::LowerBar, lower, WHITE);
+}
+
+/// The box of the in-game menu and of the popups (`CMGInGameMenuBackground`): `width` by 256 units around the middle of the screen, two rounded sides (a
+/// quarter as wide as high) and the tile between.
+fn menu_box(out: &mut HudFrame, width: f32) {
+    let (top, height) = (112.0 * SY, 256.0 * SY);
+    let (left, width) = ((320.0 - width / 2.0) * SX, width * SX);
+    let side = height / 4.0;
+    let part = |x: f32, w: f32| Rect {
+        x,
+        y: top,
+        w,
+        h: height,
+    };
+    image(out, MenuImage::BoxCorner, part(left, side), BOX_TINT);
+    let middle = part(left + side, width - 2.0 * side);
+    image(out, MenuImage::BoxTile, middle, BOX_TINT);
+    out.image_uv(
+        HudImage::Menu(MenuImage::BoxCorner),
+        part(left + width - side, side),
+        [1.0, 0.0, 0.0, 1.0],
+        BOX_TINT,
+    );
 }
 
 /// The menus' fonts.
@@ -365,7 +390,7 @@ impl MenuSkin {
             return true;
         }
         let screen = menu.screen();
-        if spot(screen, 0).is_none() {
+        if spot(screen, 0).is_none() && screen != ScreenId::About {
             return false;
         }
         let zurich = &self.zurich;
@@ -378,42 +403,26 @@ impl MenuSkin {
                 let sam = shaped(50.0, 70.0, 250.0, 332.0);
                 image(out, MenuImage::Sam, sam, WHITE);
             }
-            ScreenId::PauseOriginal => {
+            ScreenId::PauseOriginal | ScreenId::GameOver => {
                 background(out, self.area.get(), UNDERLAY_TINT);
-                // The box, 338 by 256 around the middle: two rounded sides (a quarter as wide as high) and
-                // the tile between.
-                let (top, height) = (112.0 * SY, 256.0 * SY);
-                let (left, width) = (151.0 * SX, 338.0 * SX);
-                let side = height / 4.0;
-                let part = |x: f32, w: f32| Rect {
-                    x,
-                    y: top,
-                    w,
-                    h: height,
-                };
-                image(out, MenuImage::BoxCorner, part(left, side), BOX_TINT);
-                let middle = part(left + side, width - 2.0 * side);
-                image(out, MenuImage::BoxTile, middle, BOX_TINT);
-                out.image_uv(
-                    HudImage::Menu(MenuImage::BoxCorner),
-                    part(left + width - side, side),
-                    [1.0, 0.0, 0.0, 1.0],
-                    BOX_TINT,
-                );
+                menu_box(out, 338.0);
             }
             _ => {
                 background(out, self.area.get(), UNDERLAY_TINT);
                 let logo = shaped(370.0, 15.0, 225.0, 75.0);
                 image(out, MenuImage::Logo, logo, WHITE);
-                let caption = if screen == ScreenId::Difficulty {
-                    "SELECT DIFFICULTY"
-                } else {
-                    "SINGLEPLAY"
+                let caption = match screen {
+                    ScreenId::Difficulty => "SELECT DIFFICULTY",
+                    ScreenId::About => "ABOUT",
+                    _ => "SINGLEPLAY",
                 };
                 let left = HAlign::Left;
                 let page = page_of(screen);
                 let caption = self.say(page, caption);
                 Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
+                if screen == ScreenId::About {
+                    self.draw_about_text(out);
+                }
             }
         }
 
@@ -455,11 +464,8 @@ impl MenuSkin {
         // The button bar: what Enter and Escape do.
         let (bar_y, key) = (414.0, 20.0);
         let small = DESCRIPTION_SCALE * 0.8;
-        let right = if screen == ScreenId::PauseOriginal {
-            465.0
-        } else {
-            591.5
-        };
+        let boxed = matches!(screen, ScreenId::PauseOriginal | ScreenId::GameOver);
+        let right = if boxed { 465.0 } else { 591.5 };
         let enter = shaped(right - key, bar_y, key, key);
         image(out, MenuImage::Enter, enter, WHITE);
         let at = right - key - 4.0;
@@ -474,12 +480,9 @@ impl MenuSkin {
             end,
             PALE_BLUE,
         );
-        if screen != ScreenId::Title {
-            let left = if screen == ScreenId::PauseOriginal {
-                175.0
-            } else {
-                54.5
-            };
+        // The game-over menu is the bottom of its stack: Escape has nowhere to go back to.
+        if !matches!(screen, ScreenId::Title | ScreenId::GameOver) {
+            let left = if boxed { 175.0 } else { 54.5 };
             image(out, MenuImage::Esc, shaped(left, bar_y, key, key), WHITE);
             let at = left + key + 4.0;
             Self::text(
@@ -874,6 +877,8 @@ impl MenuSkin {
     }
 }
 
+#[path = "menu_skin_about.rs"]
+mod about;
 #[path = "menu_skin_coop.rs"]
 mod coop;
 #[path = "menu_skin_profiles.rs"]
