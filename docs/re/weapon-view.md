@@ -75,6 +75,8 @@ Read in full (790 bytes). It mutates a `QuatVect` (a rotation plus position) in 
 
 The three stages combine as **rotation(wobble) × rotation(roll), then + height** — confirming the page's three named effects (swim wobble, banking roll, added height) and pinning down their exact order and formulas; the numeric constants behind the gate thresholds, the roll coefficients and the two height members were not resolved to concrete values in this reading (they are unlabelled `_DAT_*`/member-offset constants), and whether the wobble's gate is literally "in water" (as opposed to some other float state) was not confirmed independently of the member's use here.
 
+**The members named (T01-363, medium).** The wobble's gate is the weight that `UpdateSwimWobbling` raises and lowers, and its amplitude is that weight times 0.025 rad. The roll is gated by a player-profile setting (set in `SetProfileData`, on by default); its coefficients are `ppp_fMaxSideStepBanking` (on the strafe lean) and `ppp_fMaxMoveBanking` (on the signed square of the walk-bob phase). The two heights are the view-damping spring (`UpdateDampingValues`) and the view-origin interpolator (`UpdateViewOriginInterpolator`).
+
 ### 4. Drawing the weapon (`CBaseWeaponEntity::Render`, **medium**)
 
 1. Only for a player owner; the weapon is drawn in a **second pass after the world**.

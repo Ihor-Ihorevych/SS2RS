@@ -71,12 +71,16 @@ For every kind the same steps run, in this order:
 
 The service has **no range of its own and no limit on the number of requests**: the callers apply their own limits before asking (the see distance and the field of view in `LookForFoe`, `brain-senses.md` 3 and 4; the radius of the sound in `samEmanateThreatSound`, `brain-senses.md` 5.1).
 
-### 3. The eye point and the view target of a puppet (**medium-low**; the parameter members are identified by their table positions)
+### 3. The eye point and the view target of a puppet (**high** since T01-363: the parameter members are matched by their offsets in the DLL's member table)
 
 - **Stretch.** `GetPuppetStretch` = the parameter `pbp_fStretch` times the puppet's own replicated stretch member (`en_fStretch`), and 1.0 without a parameter file.
 - **Relative eye point** (`GetRelativeViewOrigin(purpose)`, the vector part): `pbp_vViewOrigin` times the stretch; when the riding state `en_rsRidingState` is 3 (sitting in a ride) the sitting variant `pbp_vViewOriginSitting` instead. **Legged puppets** (`GetRelativeViewOriginForPose`, the puppet's current pose): when not sitting, the **y component** is replaced by `pbp_fViewHeightCrouch` for `PP_CROUCH` (2), by `pbp_fViewHeightDive` for `PP_DIVE` (3) and by `pbp_fViewHeightSwim` for `PP_SWIM` (4); the x and z components are those of `pbp_vViewOrigin`; everything is multiplied by the stretch. Other poses (`PP_STAND` 1 and the rest) keep `pbp_vViewOrigin`. Without a parameter file the vector is a constant default.
-- **Eye point** (`GetViewOrigin(purpose)`): the puppet's placement position plus the **relative eye point rotated by the placement's orientation**. For `LRP_SHOOT` the puppet's shooting-origin attachment (a point on the model, `GetShootingOriginAttachment`) or `pbp_qvShootOrigin` replaces the eye point; that is the shooters' origin (`hitscan-shot.md`) and not used by the brain. The returned orientation (the look direction) is not used by the request.
-- **View target** (`GetViewTarget(purpose)`): `LRP_LOOK`: the model renderable's position plus **the stretch times a parameter vector rotated by the puppet's look direction**; `LRP_SHOOT`: the renderable's position plus the stretch times the shoot-target vector, **not rotated**. For puppets that are *looked at* the look vector is the body parameter I call `pbp_vViewTarget`; the shoot vector is `pbp_vShootTarget`.
+- **Eye point** (`GetViewOrigin(purpose)`): the puppet's placement position plus the **relative eye point rotated by the placement's orientation**. The orientation returned with it is the puppet's look direction; the brain does not use it.
+- **Shooting origin** (`GetViewOrigin(LRP_SHOOT)`; the shooters' origin, `hitscan-shot.md`, not used by the brain). While a shooting or melee process runs a blast, `GetShootingOriginAttachment` names the attachment point that the blast's record in the parameters points at (current process, current blast): the origin is then that **attachment's placement on the model**, without the model's stretch in its orientation. Otherwise: the eye point **plus** `pbp_qvShootOrigin`'s position times the stretch, rotated by the look direction; the orientation is the look direction combined with `pbp_qvShootOrigin`'s rotation. The sitting variant `pbp_qvShootOriginSitting` is not read by this method.
+- **View target** (`GetViewTarget(purpose)`): `LRP_LOOK`: the model renderable's position plus **the stretch times `pbp_vViewTarget` rotated by the puppet's look direction**; `LRP_SHOOT`: the renderable's position plus the stretch times `pbp_vShootTarget`, **not rotated**. Without a parameter file: the renderable's position.
+- **Unit.** All these vectors are world units (metres) at stretch 1; they are body parameters, not vectors of the model file.
+- **Which puppets differ.** Vehicles, aircraft, air bikes, hovercraft, turrets and the rolling ball have **no own rule**: every puppet class uses these two methods (legged puppets change only the relative eye point, above). Only the player overrides `GetViewOrigin`.
+- **The player** (`CPlayerPuppetEntity::GetViewOrigin`). Alive: for `LRP_SHOOT` with a weapon in the hand, the weapon's `GetShootingPlacement`. Otherwise the puppet rule, then the view animation `AnimateViewOrigin` (swim wobble, banking roll, added height: [`weapon-view.md`](weapon-view.md) 3b), then the weapon's chance to alter it (`AlterViewOrigin`; only the circular saw does). So the player's sight requests and shots start from the **animated** eye. Dead: over **1 s** the view moves linearly from the standing eye point to **0.5 m above the model's position**, turning to the look heading with pitch -10 and roll -10 degrees.
 - **Threat-sound origin** (`GetThreatSoundOrigin`): a **puppet's** is the position of its `GetViewOrigin(LRP_LOOK)` (the eye point); every **other entity's** is its placement position (`CBaseEntity::GetThreatSoundOrigin`). So the distance of a sound to a hearer (`brain-senses.md` 5.2 step 4) is measured from the hearer's **placement** to the emitter's **eye point** (correcting `brain-senses.md` 5.1, "the position of a puppet is its position"); the emitter list of `samEmanateThreatSound` measures from the emitter's **placement**.
 
 Data (section 7): in the 124 puppet files the stretch ranges from 0.5 to 30 (1.0 in 45 files), the standing eye height `y` of the first vector member of the body record is **1.5 in 102 files**, the sitting variant 0.8 in 118, and the three pose heights of the 84 legged puppets are **the same constants everywhere: crouch 0.7, swim 0.4, dive 0.0** (the player: stretch 0.9, standing eye 1.95). The values are in the model's own units; the multiplication by the stretch gives metres of the world (**medium-low**: the unit of the model is not stated here).
@@ -108,7 +112,7 @@ From the 124 puppet `.ep` files:
 - `pbp_fStretch`: 0.5 to 30 in 30 distinct values (1.0 in 45, 0.75 in 14, 2.0 in 8).
 - First vector member of the body record (`pbp_vViewOrigin`, identified by position): x and z are **0 in all 124**; y is **1.5 in 102**, 0 in 4, 3.5 in 4, 3.0 in 3, and 1 to 2 files each for 0.3, 1.75, 1.95, 2.0, 3.8, 4.0, 5.0, 6.0, 10.0.
 - Sitting variant: 0.8 in 118, 1.2 in 2, 0 in 2, 0.2 and 4.0 in 1 each.
-- The other two vector members (the view target and the shoot target; which is which is not decided by the data): the view-target candidate equals the eye point in **102** files; the two take the values 1.5 in 98 and 96 files; the extremes are -2 and 80.
+- The other two vector members (the view target and the shoot target; which is which was decided by the code, section 3): the view-target candidate equals the eye point in **102** files; the two take the values 1.5 in 98 and 96 files; the extremes are -2 and 80.
 - Legged puppets with the three pose heights: **84**, all crouch 0.7, swim 0.4, dive 0.0.
 
 ## Invariants
@@ -121,9 +125,8 @@ From the 124 puppet `.ep` files:
 ## Open questions
 
 1. **What the category `character_sees_character` collides with** **(answered for the hulls by `wld-physics.md`, T09-135: `solid` and `prop` only, not characters, corpses, items, barrier fields or water)** (which entities and surfaces block it; whether glass and the sky box do; the table that assigns the categories) and what the avatar does: the engine's collision (`Engine.dll`, T01-220 for the ray cast; **T01-362** for the category table of the game).
-2. **The exact `GetViewTarget` and `GetViewOrigin` rules** (which parameter member is the view target and which the shoot target; the model unit; the player's view animation; what the origin does for vehicles and aircraft): **T01-363**.
-3. **`CacheBestMarker`** and the other users of the service (marker movers): T01-155, T01-242.
-4. **Run-time check** that a puppet with a clear line sees a puppet 1 m behind a thin wall (the ray-length test): T01-130, T01-038.
+2. **`CacheBestMarker`** and the other users of the service (marker movers): T01-155, T01-242.
+3. **Run-time check** that a puppet with a clear line sees a puppet 1 m behind a thin wall (the ray-length test): T01-130, T01-038.
 
 ## Test vectors
 
