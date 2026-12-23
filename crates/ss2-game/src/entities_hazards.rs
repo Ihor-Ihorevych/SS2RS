@@ -371,17 +371,8 @@ impl GameplayWorld {
                 .filter(|p| p.present())
                 .map(|p| Toucher::puppet(p.entity, &p.hull, p.position)),
         );
-        // T09-144: a periodic killer's `DMT_KILLER` goes to any entity, not only the characters:
-        // the props that stand in it are touched at the middle of their bounds. T09-316: a
-        // killer that kills (instantly, or with a period of 0) works on puppets only
-        // (`trigger-area-rules.md` section 3 B), so a prop is left alone by it. Items are left
-        // out: they have no health to take it from.
-        touchers.extend(
-            self.props
-                .values()
-                .filter(|p| p.present() && !p.carried)
-                .map(|p| Toucher::point(p.entity, p.position(), false)),
-        );
+        // T09-318: nobody else. The original's category of a killer's hull meets the characters
+        // and the player only (`wld-physics.md`): props, items, the scenery and the dead pass.
         for (&id, killer) in &mut self.killers {
             if self.flow.hidden.contains(&id) {
                 continue;
@@ -400,25 +391,12 @@ impl GameplayWorld {
                     };
                     (amount, DamageType::Killer)
                 } else {
-                    if !toucher.is_player && !self.puppets.contains_key(&toucher.entity) {
-                        continue;
-                    }
                     (KILL_SENTINEL, killer.lethal_type())
                 };
                 if toucher.is_player {
                     if let Some(slot) = player_slot_of(toucher.entity) {
                         hurt.push((slot, amount, damage_type));
                     }
-                } else if let Some(prop) = self.props.get_mut(&toucher.entity) {
-                    let hit = DamageHit {
-                        impulse: None,
-                        amount,
-                        damage_type,
-                        dealer: prop.target_id(),
-                        direction: Vec3::ZERO,
-                        point: prop.position(),
-                    };
-                    prop.receive_damage(hit);
                 } else if let Some(puppet) = self
                     .puppets
                     .get_mut(&toucher.entity)
@@ -436,11 +414,9 @@ impl GameplayWorld {
                 }
             }
         }
-        let (puppets, props) = (&self.puppets, &self.props);
+        let puppets = &self.puppets;
         for killer in self.killers.values_mut() {
-            killer.forget(|id| {
-                player_slot_of(id).is_some() || puppets.contains_key(&id) || props.contains_key(&id)
-            });
+            killer.forget(|id| player_slot_of(id).is_some() || puppets.contains_key(&id));
         }
         (hurt, hits.puppets_killed)
     }

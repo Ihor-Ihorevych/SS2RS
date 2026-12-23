@@ -44,6 +44,7 @@ pub fn is_quiet(puppet: &PuppetRuntime) -> bool {
         && puppet.foes.pending().is_none()
         && puppet.examine.is_none()
         && puppet.damaged_by.is_none()
+        && puppet.touched_by.is_none()
         && !puppet.just_spawned
         && !puppet.damaged_pending
         && puppet.accumulated_damage == 0

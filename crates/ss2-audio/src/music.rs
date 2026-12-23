@@ -153,6 +153,23 @@ impl MusicPlayer {
         ended
     }
 
+    /// Start `path` as a looping voice on the music bus outside the slots ([`ss2_audio_api::Audio::play_music`]), coming up
+    /// from silence over `fade_ms`. `None` when the path is not one of the game's or the engine has stopped; a file that cannot
+    /// be read is silent.
+    pub fn start_track(&self, engine: &AudioEngine, path: &str, fade_ms: f32) -> Option<VoiceId> {
+        let vfs_path = VfsPath::new(path)
+            .map_err(|e| tracing::warn!("music: {path} is not a game-data path: {e}"))
+            .ok()?;
+        let (reader, _) = self.hub.open(Arc::clone(&self.vfs), &vfs_path, true);
+        let params = PlayParams::sfx()
+            .on_bus(Bus::Music)
+            .with_priority(Priority::CRITICAL);
+        engine
+            .play_stream_faded(reader, &params, fade_ms)
+            .map_err(|e| tracing::warn!("music: {path} not played: {e}"))
+            .ok()
+    }
+
     fn start(
         hub: &StreamHub,
         vfs: &Arc<dyn Vfs>,
