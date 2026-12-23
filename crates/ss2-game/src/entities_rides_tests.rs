@@ -267,3 +267,46 @@ fn a_walk_that_ends_without_a_seat_lets_the_character_go_again() {
     }
     assert_eq!(world.ride_of(ids[1]), None);
 }
+
+/// T09-321 (`CRepairItemEntity`): the item asks for the player's ride, mends that and not the player, and stays where
+/// it is for a walker and for a whole ride.
+#[test]
+fn a_repair_item_mends_what_the_player_rides() {
+    use crate::items::PlayerPickups;
+    use crate::player_hull::PlayerHull;
+
+    let (mut world, ride) = world_with(0, ride_record(1));
+    let item = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(2, "CRepairItemEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member(
+        "CRepairItemEntity",
+        "en_slRepairAmount",
+        RecordValue::Int(250),
+    );
+    world.spawn_records(&[item]);
+    assert_eq!(world.item_count(), 1);
+    let player = player_entity_id(0);
+    let mut vitals = crate::player::PlayerVitals::spawn(50.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut take = |world: &mut GameplayWorld| {
+        world
+            .collect_pickups(
+                &PlayerHull::standing(Vec3::ZERO),
+                &mut vitals,
+                &mut pickups,
+                None,
+            )
+            .len()
+    };
+    assert_eq!(take(&mut world), 0, "on foot");
+    assert!(world.board(player, ride, 0));
+    assert_eq!(take(&mut world), 0, "the ride is whole");
+    world.puppets.get_mut(&ride).expect("a ride").health = 100.0;
+    assert_eq!(take(&mut world), 1);
+    assert_eq!(world.puppets[&ride].health, 350.0);
+    assert_eq!(world.item_count(), 0);
+    assert_eq!((vitals.health(), pickups.score()), (50.0, 250));
+}

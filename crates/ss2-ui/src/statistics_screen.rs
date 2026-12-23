@@ -158,7 +158,8 @@ pub struct Statistics {
     pub par_seconds: u32,
     /// The difficulty, kills, secrets, lives and time bonuses, in the order they count.
     pub bonuses: [u32; 5],
-    /// The medal earned. Its rule is the profile's (`T01-342`) and is not read, so the game gives `None`.
+    /// The medal earned. The original never computes one (`chapter-restore-players.md` section 5), so the
+    /// game gives `None`.
     pub medal: Option<Medal>,
     /// Whether a cheat was used: "YOU CHEATED!" stands in place of the medal.
     pub cheated: bool,

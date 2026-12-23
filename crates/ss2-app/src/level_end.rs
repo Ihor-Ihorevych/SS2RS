@@ -83,7 +83,7 @@ impl LevelEnd {
                     bonuses.lives,
                     bonuses.time,
                 ],
-                // The medal's rule is the profile's (T01-342).
+                // The original never earns one (T10-075).
                 medal: None,
                 cheated: level.cheated,
             })
