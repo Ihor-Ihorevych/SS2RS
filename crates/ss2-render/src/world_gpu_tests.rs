@@ -2250,7 +2250,7 @@ fn checker_with_mips(size: u32) -> TextureData {
     let mut level: Vec<u8> = (0..size * size)
         .flat_map(|i| {
             let (x, y) = (i % size, i / size);
-            let v = if ((x * 8 / size) + (y * 8 / size)) % 2 == 0 {
+            let v = if ((x * 8 / size) + (y * 8 / size)).is_multiple_of(2) {
                 230
             } else {
                 25
