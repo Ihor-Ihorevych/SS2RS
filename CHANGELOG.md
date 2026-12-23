@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Subtitles follow your choices: the story movies' lines are left out for a speaker (Netricsa, Sam, other characters) whose subtitle box you turned off in the Game options, long lines are wrapped instead of running off the screen, and the lines spoken in a level and over cutscene shots use your subtitle size and background (Options, Accessibility).
 - "Profile Settings" on the main menu, as in the original: choose your player, then change its name, open the keyboard and mouse controls, the controller control, the game's advanced options or the page of multiplayer characters from one page. The name is no longer changed with F2 on the player list.
 - Far things now disappear where the original makes them disappear: every model is gone past its own distance (a Kleer at 150 m, the swamp's trees at 30 to 250 m) after fading out over its last metres, and the quality settings move that distance.
 - Developer console: change the sound volumes and "Max sounds" with the original's variable names, `play <path>` hears a sound of the game, and `sfxInfo` (or `snd_show_info 1`) shows the sound device, voices and underruns.
