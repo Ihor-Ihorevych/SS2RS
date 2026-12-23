@@ -39,13 +39,10 @@
 //!
 //! # What blocks a line
 //!
-//! The level's solid geometry and its closed doors. **A puppet's body does not** (stand-in,
-//! labelled): in `Demo_0002` the spawner's pile of kamikazes stood within a unit of each other and
-//! every one's ray hit a neighbour (779 failed looks of the old code with the player 10 to 30
-//! units away, all blocked by another puppet's body), so a pile of enemies never saw the player it
-//! was standing next to. What the original's ray category `character_sees_character` lets through
-//! is the open question of T01-362 (`brain-line-of-sight.md`); a crowd that blinds itself is
-//! not how the original plays, so bodies are skipped until that spec says otherwise.
+//! The level's solid geometry, its doors and movers, and props: the original's ray category
+//! `character_sees_character` meets `solid` and `prop` only (T09-119; the category table,
+//! `docs/re/wld-physics.md`). A puppet's body, a corpse, an item, a barrier field and water do not
+//! stop it, so a pile of spawnees does not hide the player from its own members.
 //!
 //! # The group scream ([`threat_sound_reaction`])
 //!
