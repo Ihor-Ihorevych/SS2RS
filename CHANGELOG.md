@@ -53,6 +53,7 @@ mod author.
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
 - The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
+- Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 
 ### Fixed
 
