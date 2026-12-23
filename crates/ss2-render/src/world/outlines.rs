@@ -241,7 +241,11 @@ impl WorldGpu {
                 pass.set_scissor_rect(x + 1, y + 1, side - 2, side - 2);
                 pass.set_bind_group(0, &self.outlines.matrices_group, &[i * STRIDE]);
                 for d in &self.skinned[o.instances.clone()] {
-                    if d.blend.is_some() || d.refraction.is_some() {
+                    // A level of detail the camera does not see casts no shadow either.
+                    if d.blend.is_some()
+                        || d.refraction.is_some()
+                        || !self.lod.shows_skinned(d.mesh, &d.transform)
+                    {
                         continue;
                     }
                     let mesh = &self.skinned_meshes[d.mesh as usize];

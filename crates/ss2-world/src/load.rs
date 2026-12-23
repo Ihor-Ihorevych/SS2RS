@@ -25,7 +25,9 @@
 //! ## What is drawn
 //!
 //! - **Meshes** (`bmf.md`): the first level of detail whose platform mask includes the PC
-//!   ([`ss2_format_bmf::Lod::is_for_pc`]) is drawn. Models that some placement gives a hull
+//!   ([`ss2_format_bmf::Lod::is_for_pc`]) is the model's parts; the later PC levels are its [`ModelData::lods`] (and
+//!   [`SkinnedModelData::lods`]) with their switch distances, which the renderer draws farther away (T04-024b; a model
+//!   with a material drawn by a pass of its own, or a second mesh instance, keeps one level). Models that some placement gives a hull
 //!   collide with their own **collision mesh** ([`ss2_format_bmf::CollisionMesh`], `bmf.md`;
 //!   `wld-geometry.md`: a `CModelHull` uses the model's collision mesh), in model space like the
 //!   render meshes; a model without one (or with an empty one) collides with its last PC level of
@@ -372,8 +374,8 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::scene::{
     Attachment, BloomVolume, CollisionData, CollisionSurfaces, HazeVolume, Instance, LevelScene,
-    LoadProgress, LoadStage, ModelData, ModelPart, SkinnedInstance, SkinnedModelData, SkyData,
-    SpawnPoint,
+    LoadProgress, LoadStage, Lods, ModelData, ModelPart, SkinnedInstance, SkinnedModelData,
+    SkyData, SpawnPoint,
 };
 use frame::Frame;
 
@@ -750,6 +752,7 @@ pub fn load_model_parted_by_bone(
         .collect();
     let model = StandaloneModel {
         model: ModelData {
+            lods: Default::default(),
             name: path.as_str().to_string(),
             parts: rest,
             collision: None,
@@ -1135,6 +1138,7 @@ fn scene_of_world(
                             let base = instance.model as usize;
                             instance.model = *index.get_or_insert_with(|| {
                                 models.push(ModelData {
+                                    lods: Default::default(),
                                     name: models[base].name.clone(),
                                     parts: std::mem::take(parts),
                                     collision: models[base].collision.clone(),
@@ -1883,6 +1887,8 @@ impl Loader<'_> {
         if kept.is_empty() {
             return Err("nothing to draw".to_string());
         }
+        // Only a level's own placements are drawn with the coarser levels (a model with a second mesh instance is not).
+        let collide_lods = model.meshes.len() == 1;
         let mut several = None;
         if let Some(choice) = &lightmap_choice {
             self.count_lightmap_choice(name, choice, lit);
@@ -1921,8 +1927,14 @@ impl Loader<'_> {
         } else {
             None
         };
+        let lods = if collide_lods {
+            self.coarser_levels(name, model, mesh, &kept, lit, embedded)
+        } else {
+            Lods::default()
+        };
         Ok(Built {
             model: ModelData {
+                lods,
                 name: name.to_string(),
                 parts: kept,
                 collision,
@@ -1931,6 +1943,117 @@ impl Loader<'_> {
             skinned: None,
             lightmap_stream,
         })
+    }
+
+    /// The coarser PC levels of detail of `mesh` after its first, built as `build` builds the first (T04-024b): their
+    /// parts and the distances the levels change at. Nothing (one level) when the mesh has one PC level, or when a
+    /// material of any level is drawn by a pass of its own (a layered ground, water, glass): those are drawn at every
+    /// distance whichever level is chosen. A level that comes out empty ends the list there.
+    fn coarser_levels<'m>(
+        &mut self,
+        name: &str,
+        model: &Model,
+        mesh: &Mesh,
+        first: &[ModelPart],
+        lit: usize,
+        embedded: &dyn Fn(u32) -> Option<&'m Material>,
+    ) -> Lods<ModelPart> {
+        let levels: Vec<&Lod> = mesh.lods.iter().filter(|l| l.is_for_pc()).collect();
+        if levels.len() < 2 {
+            return Lods::default();
+        }
+        let mut limits = vec![levels[0].switch_distance];
+        let mut coarser = Vec::new();
+        for lod in &levels[1..] {
+            let materials = self.surface_materials(name, model, 0, lod, embedded);
+            // Each level's own lightmap stream (the unwrap's position among its UV streams).
+            let stream = (lit > 0)
+                .then(|| {
+                    let uv_ids: Vec<Vec<u32>> = materials
+                        .iter()
+                        .map(|m| m.as_ref().map(material_uv_ids).unwrap_or_default())
+                        .collect();
+                    lightmap::choose(&lod.surfaces, &uv_ids)
+                })
+                .and_then(|choice| choice.stream());
+            let (kept, left_out) = self.parts(&lod.surfaces, &materials, stream);
+            for e in left_out {
+                self.skip(format!(
+                    "model `{name}`: a part of a coarser level is left out: {e}"
+                ));
+            }
+            if kept.is_empty() {
+                break;
+            }
+            limits.push(lod.switch_distance);
+            coarser.push(kept);
+        }
+        let plain = |parts: &[ModelPart]| {
+            parts.iter().all(|p| {
+                let m = &self.materials[p.material as usize];
+                m.layered.is_none() && m.water.is_none() && m.refraction.is_none()
+            })
+        };
+        let lods = Lods { limits, coarser };
+        if !lods.is_used()
+            || lods.distances().is_none()
+            || !plain(first)
+            || !lods.coarser.iter().all(|parts| plain(parts))
+        {
+            return Lods::default();
+        }
+        lods
+    }
+
+    /// The coarser PC levels of detail of an animated model's `mesh` (T04-024b), skinned to `skeleton` as the first is;
+    /// nothing for a model of one PC level or one with further mesh instances (a weapon's view model).
+    #[allow(clippy::too_many_arguments)]
+    fn coarser_skinned<'m>(
+        &mut self,
+        name: &str,
+        model: &Model,
+        mesh: &Mesh,
+        skeleton: &SkeletonData,
+        first: &[crate::scene::SkinnedPart],
+        idents: &[String],
+        lightmap_stream: Option<usize>,
+        embedded: &dyn Fn(u32) -> Option<&'m Material>,
+    ) -> Lods<crate::scene::SkinnedPart> {
+        let levels: Vec<&Lod> = mesh.lods.iter().filter(|l| l.is_for_pc()).collect();
+        if levels.len() < 2 || model.meshes.len() != 1 {
+            return Lods::default();
+        }
+        let mut limits = vec![levels[0].switch_distance];
+        let mut coarser = Vec::new();
+        for lod in &levels[1..] {
+            let materials = self.surface_materials(name, model, 0, lod, embedded);
+            let (parts, left_out, _) =
+                skin::skinned_parts(&lod.surfaces, skeleton, idents, lightmap_stream, |i| {
+                    self.skinned_material(materials[i].as_ref())
+                });
+            for e in left_out {
+                self.skip(format!(
+                    "model `{name}`: an animated part of a coarser level is left out: {e}"
+                ));
+            }
+            if parts.is_empty() {
+                break;
+            }
+            limits.push(lod.switch_distance);
+            coarser.push(parts);
+        }
+        let lods = Lods { limits, coarser };
+        // A refracting part is drawn by the refraction pass whichever level is chosen.
+        let refracts = |parts: &[crate::scene::SkinnedPart]| {
+            parts
+                .iter()
+                .any(|p| self.materials[p.material as usize].refraction.is_some())
+        };
+        if lods.distances().is_none() || refracts(first) || lods.coarser.iter().any(|p| refracts(p))
+        {
+            return Lods::default();
+        }
+        lods
     }
 
     /// `model` built animated (module docs, "Animated models"), or `None` to draw it static: it
@@ -2033,7 +2156,18 @@ impl Loader<'_> {
             return None;
         }
         let attachments = self.attachments(name, &model.children, &skeleton);
+        let lods = self.coarser_skinned(
+            name,
+            model,
+            mesh,
+            &skeleton,
+            &parts,
+            idents,
+            lightmap_stream,
+            embedded,
+        );
         Some(SkinnedModelData {
+            lods,
             name: name.to_string(),
             skeleton,
             parts,
