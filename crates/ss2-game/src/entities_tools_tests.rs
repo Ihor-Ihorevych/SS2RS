@@ -579,3 +579,29 @@ fn a_body_with_armour_of_its_own_is_not_hurt_by_its_own_shots() {
     assert_eq!(blast(own), health, "its own shot");
     assert!(blast(NO_DEALER) < health, "a script's damage");
 }
+
+#[test]
+fn a_co_op_player_sees_what_the_host_s_characters_hold() {
+    let (mut host, id, _) = world();
+    let mut client = host.clone();
+    neanderthal(&mut host, id);
+    advance(&mut host, 0.0);
+    let known = host.puppet(id).unwrap().tools.tools.clone();
+    client.add_tool_specs(known.into_iter().map(|t| t.spec));
+    let held = |w: &GameplayWorld| w.held_tools(id);
+    assert_eq!(held(&host).len(), 2);
+    assert!(held(&client).is_empty());
+    client.replica_apply(&host.replica_capture());
+    assert_eq!(held(&client), held(&host));
+    // The dead go on holding it, until it falls.
+    host.puppet_mut(id).unwrap().alive = false;
+    host.sync_deaths();
+    client.replica_apply(&host.replica_capture());
+    assert_eq!(held(&client), held(&host));
+    assert_eq!(held(&client).len(), 2);
+    // A thrown one is gone from the hand.
+    let mut net = host.replica_capture();
+    net.body_tools.clear();
+    client.replica_apply(&net);
+    assert!(held(&client).is_empty());
+}

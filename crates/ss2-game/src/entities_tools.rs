@@ -14,6 +14,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
+use super::replica::kind_hash;
 use super::{GameplayWorld, TRIGGER_TICK_HZ, ThrowDescription, ToolThrow};
 use crate::debris::Rolls;
 use crate::model_attach::Placement;
@@ -124,6 +125,79 @@ impl GameplayWorld {
         self.tools.bodies.get(&id).map_or_else(Vec::new, |b| {
             b.tools.iter().map(|t| (t.spec.path.clone(), 1.0)).collect()
         })
+    }
+
+    /// The tools that show in the hands of character `p`, for the co-op players (T08-089): the [`kind_hash`] of
+    /// each file.
+    pub(super) fn tools_net(&self, p: &super::PuppetRuntime) -> Vec<u32> {
+        let now = self.anims.clock;
+        p.tools
+            .tools
+            .iter()
+            .filter(|t| p.alive && t.size(now, TRIGGER_TICK_HZ) > 0.0)
+            .map(|t| kind_hash(&t.spec.path))
+            .collect()
+    }
+
+    /// The same for the bodies of the dead that still hold something, by the dead character.
+    pub(super) fn body_tools_net(&self) -> Vec<(EntityId, Vec<u32>)> {
+        let hashes = |b: &BodyTools| b.tools.iter().map(|t| kind_hash(&t.spec.path)).collect();
+        self.tools
+            .bodies
+            .iter()
+            .map(|(&id, b)| (id, hashes(b)))
+            .collect()
+    }
+
+    /// The tools `net` names, in the hand; one this world has no file of is left out.
+    fn tools_of_net(&self, net: &[u32]) -> Vec<HeldTool> {
+        net.iter()
+            .filter_map(|hash| {
+                let spec = self
+                    .tools
+                    .specs
+                    .values()
+                    .find(|s| kind_hash(&s.path) == *hash)?;
+                Some(HeldTool::new(spec.clone(), ToolState::Drawn))
+            })
+            .collect()
+    }
+
+    /// Character `id` of a co-op client holds what the host says, `net` ([`Self::tools_net`]).
+    ///
+    /// **Stand-in:** a tool being drawn is there at once at its full size, where the host's grows.
+    pub(super) fn tools_follow(&mut self, id: EntityId, net: &[u32]) {
+        let same = self
+            .puppets
+            .get(&id)
+            .is_none_or(|p| self.tools_net(p) == net && p.tools.tools.len() == net.len());
+        if same {
+            return;
+        }
+        let tools = self.tools_of_net(net);
+        if let Some(p) = self.puppets.get_mut(&id) {
+            p.tools.tools = tools;
+            // What it holds is the host's from now on.
+            p.tools.mounted = true;
+        }
+    }
+
+    /// The bodies of a co-op client hold what the host's do, `net` ([`Self::body_tools_net`]).
+    pub(super) fn body_tools_follow(&mut self, net: &[(EntityId, Vec<u32>)]) {
+        if self.body_tools_net() == net {
+            return;
+        }
+        self.tools.bodies = net
+            .iter()
+            .map(|(id, tools)| {
+                let body = BodyTools {
+                    tools: self.tools_of_net(tools),
+                    falls_at: None,
+                    places: Vec::new(),
+                };
+                (*id, body)
+            })
+            .collect();
     }
 
     /// The tools that flew off as debris since the last call.

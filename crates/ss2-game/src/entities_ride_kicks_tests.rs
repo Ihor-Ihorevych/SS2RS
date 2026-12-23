@@ -649,3 +649,14 @@ fn a_kicked_crate_that_holds_is_pushed_away_from_the_kicker() {
     assert!(push.z < -100.0, "away from the walker, along -Z: {push:?}");
     assert!(push.y > 0.0, "and raised by the launch angle: {push:?}");
 }
+
+#[test]
+fn a_co_op_player_sees_the_ball_roll() {
+    let (mut world, ball, _) = ball_and_foe(100);
+    world.replica_roll_balls();
+    let at = world.puppet(ball).unwrap().position;
+    world.replica_set_puppet_position(ball, at + Vec3::Z * 1.44);
+    world.replica_roll_balls();
+    let top = world.ball_turn(ball).unwrap() * Vec3::Y;
+    assert!((top - Vec3::new(0.0, 1f32.cos(), 1f32.sin())).length() < 1e-4);
+}

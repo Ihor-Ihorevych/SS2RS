@@ -793,6 +793,7 @@ impl PlaySession {
                 pose.transform(),
             );
         }
+        self.gameplay_mut().replica_roll_balls();
         for (slot, pose) in players {
             let slot = PlayerSlot(slot);
             if slot == local {

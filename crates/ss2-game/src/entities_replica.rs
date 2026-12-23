@@ -93,6 +93,10 @@ pub struct PuppetNet {
     /// T09-103: 0 when it looks at no player, else that player's slot plus one; a slot past [`MAX_LOOK_SLOT`] is sent
     /// as none.
     pub looks_at: u8,
+    /// T08-089: the tools that show in its hands, by [`kind_hash`].
+    pub tools: Vec<u32>,
+    /// T08-089: how far the gun of a turret is tilted, thousandths of a radian, positive up.
+    pub gun: i16,
     /// Host only (not sent): a boss, or one that attacks or plays a script; the relevancy filter
     /// (T08-051) never sends such a puppet at a reduced rate.
     pub urgent: bool,
@@ -150,6 +154,10 @@ pub struct WorldNet {
     pub portals: Vec<(EntityId, bool, f32)>,
     /// The diamond hands of the Kleerofski arena, by id (T09-264).
     pub hands: super::HandLooks,
+    /// The state of every effect entity, in the order of the level (T08-089).
+    pub effects: Vec<u8>,
+    /// What the bodies of the dead still hold, by the dead character (T08-089).
+    pub body_tools: Vec<(EntityId, Vec<u32>)>,
     /// The bodies that lie, in the order of the world.
     pub corpses: Vec<Corpse>,
     /// The level's progress.
@@ -189,6 +197,8 @@ impl GameplayWorld {
                     .and_then(|slot| u8::try_from(slot).ok())
                     .filter(|slot| *slot <= MAX_LOOK_SLOT)
                     .map_or(0, |slot| slot + 1),
+                tools: self.tools_net(p),
+                gun: (p.gun.pitch * 1000.0).round() as i16,
                 urgent: p.script.boss
                     || p.ai.phase == crate::ai::AiPhase::Attack
                     || matches!(
@@ -244,6 +254,8 @@ impl GameplayWorld {
             movers: self.movers.iter().map(|(&id, m)| (id, *m)).collect(),
             portals: self.flow.portals.net(),
             hands: self.diamond_looks(),
+            effects: self.effects_net(),
+            body_tools: self.body_tools_net(),
             corpses: self.corpses.clone(),
             progress: ProgressNet {
                 chapter: self.chapters.current.unwrap_or(EntityId::NULL),
@@ -326,6 +338,8 @@ impl GameplayWorld {
         }
         self.flow.portals.apply(&net.portals);
         self.apply_diamond_looks(&net.hands);
+        self.effects_follow(&net.effects);
+        self.body_tools_follow(&net.body_tools);
         self.corpses.clone_from(&net.corpses);
         self.chapters.current = (!net.progress.chapter.is_null()).then_some(net.progress.chapter);
         self.chapters
@@ -451,6 +465,7 @@ impl GameplayWorld {
             };
             seen.insert(local);
             apply_puppet(p, n);
+            self.tools_follow(local, &n.tools);
             match n.burning {
                 0 => self.replica_burning.remove(&local),
                 b => self.replica_burning.insert(local, b - 1),
@@ -619,6 +634,7 @@ fn apply_puppet(p: &mut PuppetRuntime, n: &PuppetNet) {
     p.hidden = n.hidden;
     p.anim = n.intent;
     p.locomotion.clone_from(&n.locomotion);
+    p.gun.pitch = f32::from(n.gun) / 1000.0;
 }
 
 impl GameplayWorld {

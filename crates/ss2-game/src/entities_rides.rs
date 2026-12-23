@@ -149,6 +149,18 @@ pub(crate) fn rolled(turn: Quat, moved: Vec3, radius: f32) -> Quat {
     (Quat::from_axis_angle(axis, distance / radius) * turn).normalize()
 }
 
+/// The ball `p`: which, where its middle is, its radius and how it is turned as it is placed.
+fn ball_of(p: &super::PuppetRuntime) -> (EntityId, Vec3, f32, Quat) {
+    let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
+    // Its origin is its middle: its underside (the hull is at its stretch) is its radius below.
+    let radius = if p.hull.bottom < -0.1 {
+        -p.hull.bottom
+    } else {
+        p.hull.radius
+    };
+    (p.entity, p.position, radius, rotation)
+}
+
 impl RideState {
     /// The top speed and acceleration of the rolling ball whose parameter file is at
     /// `params_path`; `None` for anything else.
@@ -880,6 +892,26 @@ impl GameplayWorld {
         }
     }
 
+    /// Turn the shells of a co-op client's rolling balls by how far they were moved since the last look (T08-089):
+    /// only the picture, the host moves them.
+    pub(crate) fn replica_roll_balls(&mut self) {
+        let balls: Vec<(EntityId, Vec3, f32, Quat)> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && self.has_class(p.entity, ROLLING_BALL_CLASS))
+            .map(ball_of)
+            .collect();
+        for (id, at, radius, placed) in balls {
+            let roll = self.rides.rolls.entry(id).or_insert(Roll {
+                last: at,
+                turn: placed,
+                fall: 0.0,
+            });
+            roll.turn = rolled(roll.turn, at - roll.last, radius);
+            roll.last = at;
+        }
+    }
+
     /// Roll every rolling ball's shell by how far it went since the last look, `dt` seconds ago.
     /// A ball nobody drives runs into the player with that speed (its kick,
     /// `crate::entities::air`'s contact kick; its nominal speed is its top speed). The speed is
@@ -890,17 +922,7 @@ impl GameplayWorld {
             .puppets
             .values()
             .filter(|p| p.present() && self.has_class(p.entity, ROLLING_BALL_CLASS))
-            .map(|p| {
-                let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
-                // Its origin is its middle: its underside (the hull is at its stretch) is its
-                // radius below.
-                let radius = if p.hull.bottom < -0.1 {
-                    -p.hull.bottom
-                } else {
-                    p.hull.radius
-                };
-                (p.entity, p.position, radius, rotation)
-            })
+            .map(ball_of)
             .collect();
         for (id, at, radius, placed) in balls {
             let last = self.rides.rolls.get(&id).map_or(at, |r| r.last);

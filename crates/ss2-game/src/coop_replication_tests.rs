@@ -104,6 +104,20 @@ fn a_replica_takes_the_hosts_puppets_and_items() {
     assert_eq!(replica.replica_players().len(), 1);
 }
 
+/// T08-089: how far a turret's gun is tilted, for one that has it tilted and one that has not.
+#[test]
+fn a_replica_knows_how_a_gun_is_tilted() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    host.gameplay_mut().puppet_mut(ids[1]).unwrap().gun.pitch = -0.35;
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    let pitch = |id| replica.gameplay().puppet(id).unwrap().gun.pitch;
+    assert_eq!(pitch(ids[0]), 0.0);
+    assert!((pitch(ids[1]) + 0.35).abs() < 1.0e-3);
+}
+
 /// T09-103: a client's puppets have no brain, so the host says whom each looks at, by the player's slot and not by
 /// its number in the brain's list.
 #[test]

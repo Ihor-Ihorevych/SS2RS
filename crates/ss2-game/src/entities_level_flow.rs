@@ -1381,6 +1381,42 @@ impl GameplayWorld {
         self.flow.effects.get(&id).copied()
     }
 
+    /// The state of every effect entity, for the co-op players (T08-089): one byte each, in the order of the level,
+    /// which is the same on every machine.
+    pub(super) fn effects_net(&self) -> Vec<u8> {
+        self.flow
+            .effects
+            .iter()
+            .map(|(id, state)| {
+                let state = match state {
+                    EffectState::Idle => 0,
+                    EffectState::Started => 1,
+                    EffectState::Stopped => 2,
+                    EffectState::Terminating => 3,
+                };
+                let emitting = self.flow.emitting.get(id).copied().unwrap_or(false);
+                state | u8::from(emitting) << 2
+            })
+            .collect()
+    }
+
+    /// Put every effect in the state of the host's, `net` ([`Self::effects_net`]). A list of another length is of
+    /// another level and changes nothing.
+    pub(super) fn effects_follow(&mut self, net: &[u8]) {
+        if net.len() != self.flow.effects.len() {
+            return;
+        }
+        for ((id, state), told) in self.flow.effects.iter_mut().zip(net) {
+            *state = match told & 3 {
+                0 => EffectState::Idle,
+                1 => EffectState::Started,
+                2 => EffectState::Stopped,
+                _ => EffectState::Terminating,
+            };
+            self.flow.emitting.insert(*id, told & 4 != 0);
+        }
+    }
+
     /// A static sound entity's last command, if `id` is one.
     #[must_use]
     pub fn static_sound_mode(&self, id: EntityId) -> Option<StaticSoundMode> {
