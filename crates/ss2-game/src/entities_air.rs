@@ -28,15 +28,23 @@
 //!   players' bodies cut it): the helicopter kicks from a tenth of its speed, once a second; the
 //!   mental fighter at any speed, at every step.
 //!
-//! **Stand-ins**: a flying boss meets no scenery but the standing breakable things; its body
-//! rests no lower than on the floor its foe stands on; the throw's speed comes from the impulse
-//! by the factor of the melee blows, not from the player's mass; the flying boss keeps its own
-//! kick rule (no speed gate, a box test against the breakables) beside the contact kick the
-//! other kickers have (what they run into besides the player is `entities_ride_kicks`'s,
-//! T09-204); an aircraft with `ka_bExplodeWhenCantKick` does not die on what it touches
-//! (T09-740).
+//! * **An aircraft and the level** (T09-740): the level's static collision stops it and it slides
+//!   on along what stopped it, as the original's body does. A kicker that explodes when it cannot
+//!   kick (`ka_bExplodeWhenCantKick`: the mental fighters) dies when it runs into a static model
+//!   whose record says "Disable destruction", by the rules of any other kick: fast enough towards
+//!   it, and not within the period of the last one.
+//!
+//! **Stand-ins**: an aircraft meets the level as a ball about its hull's middle, and one that is
+//! in a wall already is held by its middle only; doors, lifts and props do not hold it. A
+//! script's flight to a marker goes where it is sent. A flying boss meets no scenery but the
+//! standing breakable things; its body rests no lower than on the floor its foe stands on; the
+//! throw's speed comes from the impulse by the factor of the melee blows, not from the player's
+//! mass; the flying boss keeps its own kick rule (no speed gate, a box test against the
+//! breakables) beside the contact kick the other kickers have (what they run into besides the
+//! player is `entities_ride_kicks`'s, T09-204).
 
 use ss2_core::math::Vec3;
+use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
 
 use super::{GameplayWorld, PuppetRuntime, player_slot_of};
 use crate::hull::Hull;
@@ -205,6 +213,11 @@ impl Vigour {
         self.velocity = Vec3::select(free, self.velocity, Vec3::ZERO);
     }
 
+    /// Lose the speed into a surface of `normal`; what goes along it stays.
+    pub(super) fn slide_flight(&mut self, normal: Vec3) {
+        self.velocity -= normal * self.velocity.dot(normal).min(0.0);
+    }
+
     /// Note what a step of `dt` seconds by `wanted` asked of a walking puppet, whose nominal
     /// speed is `nominal` ([`Self::charge`]).
     pub(super) fn note_charge(&mut self, wanted: Vec3, dt: f32, nominal: f32) {
@@ -305,6 +318,74 @@ pub(super) fn keep_out(from: Vec3, to: Vec3, hull: &Hull, solid: &[(Vec3, Vec3)]
     slides.into_iter().find(|&at| free(at)).unwrap_or(from)
 }
 
+/// How far off a surface a flier is stopped, metres.
+const WALL_SKIN: f32 = 0.02;
+/// What is left of a flier's ball when it is in a surface already, metres in radius.
+const CORE: f32 = 0.1;
+
+/// What stopped a flier in the static world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Wall {
+    /// Its surface's normal, towards the flier.
+    pub normal: Vec3,
+    /// The triangle.
+    pub triangle: Option<u32>,
+}
+
+/// Move a flier's body (a ball about the middle of `hull`) from `from` to `to` through the static
+/// world: where it gets to, sliding along what it meets, and the first thing that stopped it. A
+/// body that is in something already is held by its middle only (it could never leave otherwise).
+pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    from: Vec3,
+    to: Vec3,
+    hull: &Hull,
+) -> (Vec3, Option<Wall>) {
+    let centre = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
+    let radius = hull.radius.min((hull.top - hull.bottom) * 0.5);
+    if radius <= 0.0 || !radius.is_finite() {
+        return (to, None);
+    }
+    let mut ball = Shape::Sphere { radius };
+    let filter = QueryFilter {
+        dynamics: false,
+        front_only: true,
+        ..QueryFilter::default()
+    };
+    let (mut at, mut rest, mut wall) = (from, to - from, None);
+    let mut whole = true;
+    // The floor, a wall and a corner, and once more for a body that is in one.
+    for _ in 0..4 {
+        let length = rest.length();
+        if length < 1e-5 {
+            break;
+        }
+        let hit = match physics.shapecast(&ball, at + centre, rest, &filter) {
+            Ok(Some(hit)) if !hit.started_overlapping => hit,
+            Ok(Some(_)) if whole => {
+                whole = false;
+                ball = Shape::Sphere {
+                    radius: CORE.min(radius),
+                };
+                continue;
+            }
+            _ => {
+                at += rest;
+                break;
+            }
+        };
+        let gone = ((hit.distance - WALL_SKIN) / length).clamp(0.0, 1.0);
+        at += rest * gone;
+        rest *= 1.0 - gone;
+        rest -= hit.normal * rest.dot(hit.normal).min(0.0);
+        wall.get_or_insert(Wall {
+            normal: hit.normal,
+            triangle: hit.triangle,
+        });
+    }
+    (at, wall)
+}
+
 /// Where a flier at `from` is after `dt` seconds. Its velocity turns towards the way to `goal`
 /// no faster than its `acceleration`, or its `deceleration` while that slows it. With `pass` it
 /// wants `speed` all the way and does not stop; without, it slows to arrive at the goal.
@@ -398,6 +479,17 @@ impl PuppetRuntime {
         moving_ratio(speed, self.nominal_speed(rnd, fallback))
     }
 
+    /// Whether running into something that never breaks kills it (module docs): `normal` is the
+    /// surface's, `velocity` what its flight asked for and `nominal` its nominal speed.
+    pub(super) fn dies_on(&self, normal: Vec3, velocity: Vec3, nominal: f32) -> bool {
+        self.body.and_then(|b| b.kick).is_some_and(|kick| {
+            kick.explodes
+                && nominal > 0.0
+                && self.vigour.kick_ready_other()
+                && kick.kicks_at(-normal.dot(velocity) / nominal)
+        })
+    }
+
     /// A flier the app moves in three dimensions (module docs).
     pub(super) fn flies_free(&self) -> bool {
         self.script.boss && !self.fixed_mount && self.flies()
@@ -410,6 +502,23 @@ impl PuppetRuntime {
 }
 
 impl GameplayWorld {
+    /// Kill the aircraft of `crashed`, which flew into something that never breaks (T09-740).
+    pub(super) fn crash_aircraft(&mut self, crashed: &[ss2_sim::EntityId]) {
+        for id in crashed {
+            if let Some(puppet) = self.puppets.get_mut(id) {
+                let hit = DamageHit {
+                    impulse: None,
+                    amount: super::KILL_SENTINEL,
+                    damage_type: DamageType::Kicking,
+                    dealer: puppet.target_id(),
+                    direction: Vec3::ZERO,
+                    point: puppet.position,
+                };
+                puppet.receive_damage(hit);
+            }
+        }
+    }
+
     /// The corners of the boxes of the standing breakable things, which stop a flier; empty
     /// while nothing flies.
     pub(super) fn flier_obstacles(&self) -> Vec<(Vec3, Vec3)> {

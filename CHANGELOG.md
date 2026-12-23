@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Enemy aircraft no longer fly through walls, houses and cliffs: they slide along them, and the mental fighters crash into what cannot be destroyed.
 - A spawned enemy that wandered off and lost track of you, or left the level's height range, is removed as in the original, so a fight no longer waits for an enemy nobody can find.
 - Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
