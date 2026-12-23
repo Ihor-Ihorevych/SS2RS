@@ -8,19 +8,21 @@
 //! flashes) is not shared: a seat has none of those, only the shot itself.
 //!
 //! The weapon key, the hand grenade and the Serious Bomb's fuse are honoured (T08-043); the shots that
-//! were fired are listed for the app, which plays their sound. Stand-ins: no muzzle flashes for other
-//! players, no dual-wield choice for them.
+//! were fired are listed for the app, which plays their sound. What a client holds is its own choice, in each hand
+//! (T08-092): the seat follows it, and changes no weapon by itself.
 
 use std::collections::BTreeMap;
 
+use ss2_game::auto_aim;
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::chapter_start;
 use ss2_game::coop::{NetInput, PlayerSlot, held, pressed};
 use ss2_game::play::PlaySession;
 use ss2_game::play::coop_replication::{self, NetEvent};
+use ss2_game::sniper_zoom::{self, SniperZoom, ZoomParams};
 use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
-use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons, SwitchRequest};
+use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons};
 use ss2_vfs::Vfs;
 
 /// The weapon a seat starts with when its level names none (the Colt).
@@ -40,8 +42,10 @@ struct Seated {
 #[derive(Default)]
 pub struct SeatWeapons {
     by_slot: BTreeMap<PlayerSlot, PlayerWeapons>,
-    /// The weapon code and `pressed` bits each seat sent last frame (the keys act on their rising edge).
-    seen: BTreeMap<PlayerSlot, (u8, u16)>,
+    /// The `pressed` bits each seat sent last frame (the keys act on their rising edge).
+    seen: BTreeMap<PlayerSlot, u16>,
+    /// The sniper rifle's zoom numbers, read when the first seat zooms (`Some(None)`: they cannot be read).
+    zoom: Option<Option<ZoomParams>>,
     /// The shots of this frame: who, which weapon, how many.
     fired: Vec<(PlayerSlot, u16, u32)>,
     /// The seats whose Serious Bomb went off in this frame (T08-048).
@@ -51,12 +55,6 @@ pub struct SeatWeapons {
     /// What players who are not here held, by name (T08-022c): brought from the level before or a saved game, or left
     /// behind by a player whose connection broke. Whoever sits down under the name gets it.
     away: Vec<(String, PlayerCarry)>,
-}
-
-/// The weapon switch a seat's input asks for: the number key `weapon` (`0` for none).
-#[must_use]
-pub fn switch_of(input: &NetInput) -> Option<SwitchRequest> {
-    crate::coop_keys::request_of(input.weapon)
 }
 
 /// Whether the fire key counts: held, alive and with free hands.
@@ -165,7 +163,7 @@ impl SeatWeapons {
                     s.raise_vitals_floor(start.health as f32, start.armor as f32);
                 });
             }
-            let auto = AutoChangeWeapon::OnlyIfStronger;
+            let auto = AutoChangeWeapon::Off;
             let armed = chapter_start::armed(&start, DEFAULT_WEAPON, auto, cache, vfs);
             self.by_slot.insert(slot, armed);
             let who = Seated {
@@ -193,24 +191,35 @@ impl SeatWeapons {
                 })
                 .unwrap_or_default();
             if let Some(start) = session.boot_inventory(boot, &before) {
-                *weapons = chapter_start::armed(
-                    &start,
-                    DEFAULT_WEAPON,
-                    AutoChangeWeapon::OnlyIfStronger,
-                    cache,
-                    vfs,
-                );
+                *weapons =
+                    chapter_start::armed(&start, DEFAULT_WEAPON, AutoChangeWeapon::Off, cache, vfs);
             }
         }
-        let (seen_weapon, seen_pressed) = self
-            .seen
-            .insert(slot, (input.weapon, input.pressed))
-            .unwrap_or_default();
-        if input.weapon != seen_weapon
-            && let Some(req) = switch_of(&input)
-        {
-            let _ = weapons.request_switch(req, cache, vfs);
+        let seen_pressed = self.seen.insert(slot, input.pressed).unwrap_or_default();
+        // T08-092: his hands hold what he sees in them. (A client that has not said keeps what the seat has.)
+        if input.weapon != 0 {
+            weapons.follow(
+                crate::coop_keys::weapon_of(input.weapon),
+                crate::coop_keys::weapon_of(input.left_weapon),
+            );
         }
+        // T08-092: a scoped shot does the rifle file's zoomed damage.
+        let scoped = input.buttons & held::ZOOMED != 0
+            && weapons.current() == Some(sniper_zoom::SNIPER)
+            && !weapons.fires_separately();
+        let (fov, damage) = if scoped {
+            let zoom = self
+                .zoom
+                .get_or_insert_with(|| sniper_zoom::load_zoom_params(vfs, false).ok());
+            zoom.map_or((1.0, 1.0), |params| {
+                let mut zoom = SniperZoom::new(params);
+                zoom.toggle();
+                (zoom.fov_multiplier(), zoom.damage_scale())
+            })
+        } else {
+            (1.0, 1.0)
+        };
+        session.as_seat(slot, |s| s.set_sniper_zoom(fov, damage));
         if crate::coop_keys::rising(seen_pressed, input.pressed, pressed::GRENADE) {
             // T08-066: the grenade is judged against the targets where the thrower saw them.
             // T08-070: it carries the sequence of the client's predicted grenade, for that one to be replaced.
@@ -232,6 +241,9 @@ impl SeatWeapons {
         weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy);
         session.sync_weapon_rules(weapons);
         let events = weapons.step(dt, fire_held_of(&input, alive, riding, busy), cache, vfs);
+        // T08-092: his shots bend by his own option and his own guns, not by those of the host's player.
+        let hands = auto_aim::hands_support(weapons.current(), weapons.left_weapon());
+        let hosts = session.swap_auto_aim((input.buttons & held::AUTO_AIM != 0, hands));
         for event in events {
             // The Serious Bomb's fuse ran out: everything that lives dies (the white-out is the local player's).
             if let InventoryEvent::Weapon {
@@ -271,6 +283,7 @@ impl SeatWeapons {
                 tracing::warn!(?slot, weapon, error = %e, "a seat's weapon could not fire");
             }
         }
+        session.swap_auto_aim(hosts);
         // Ammunition and weapons lying around are the seat's to pick up too.
         // T08-045: and the client of the seat is told what each one gave, for its HUD line.
         let picked = session
@@ -344,14 +357,33 @@ mod tests {
         assert_eq!(held_by(&seats), [both[1].clone(), both[0].clone()]);
     }
 
+    /// T08-092: the view behind him and the scope reach the host's copy of the player.
     #[test]
-    fn a_weapon_key_asks_for_a_slot_and_zero_for_nothing() {
-        assert_eq!(switch_of(&NetInput::default()), None);
-        let input = NetInput {
-            weapon: 3,
-            ..Default::default()
+    fn a_seat_aims_as_its_client_does() {
+        let vfs = ss2_vfs::MemoryVfs::new();
+        let mut cache = WeaponDataCache::new(false);
+        let mut seats = SeatWeapons::default();
+        let mut s = session();
+        let slot = PlayerSlot(1);
+        assert!(s.seat_player(slot, "Bob"));
+        let behind = NetInput {
+            buttons: held::THIRD_PERSON | held::ZOOMED,
+            ..NetInput::default()
         };
-        assert_eq!(switch_of(&input), Some(SwitchRequest::Slot(3)));
+        let mut frame = |s: &mut PlaySession, input: NetInput| {
+            s.step_seats(&[(slot, input)], 0.01);
+            seats.step(s, &mut cache, &vfs, 0.01);
+            s.as_seat(slot, |s| (s.third_person(), s.is_zoomed()))
+                .unwrap()
+        };
+        assert_eq!(frame(&mut s, behind), (true, false), "no rifle, no scope");
+        assert_eq!(frame(&mut s, NetInput::default()), (false, false));
+        assert!(!s.third_person(), "the host's own view is his");
+        assert_eq!(
+            s.swap_auto_aim((true, true)),
+            (true, false),
+            "his auto-aim is untouched"
+        );
     }
 
     #[test]

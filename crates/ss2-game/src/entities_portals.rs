@@ -13,17 +13,23 @@
 //! `Deactivate` plays it backwards (it goes down and stays there). How far it has got is in every
 //! snapshot, so a player who joins later sees it as it is.
 //!
-//! **Stand-ins.** The detector is an upright cylinder about the portal ([`REACH`], [`BELOW`],
-//! [`ABOVE`]) instead of the box of the model's `playerdetector` mechanism. `Deactivate` switches
-//! the portal off at once, not at the end of its animation.
+//! What a player has to touch is the hull of the model's mechanism (a doorway as wide as the
+//! portal, a metre deep), so walking past a portal does nothing.
+//!
+//! **Stand-ins.** The hull comes up with the portal in a straight line, not on its bone. A model
+//! without one that can be read has an upright cylinder ([`REACH`], [`BELOW`], [`ABOVE`]).
+//! `Deactivate` switches the portal off at once, not at the end of its animation.
 
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport};
+use ss2_vfs::{Vfs, VfsPath};
 
 use super::{ChapterPlacement, GameplayWorld};
 use crate::macros::ActionOutcome;
+use crate::player_hull::{PLAYER_HULL_RADIUS, PlayerHull};
+use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism, TemplateHull};
 
 /// The model a portal shows when its record names none.
 const MODEL: &str = "Content/SeriousSam2/Models/Generic/Objects/Portal/Portal.mdl";
@@ -34,6 +40,10 @@ pub const REACH: f32 = 1.5;
 pub const BELOW: f32 = 1.0;
 /// ... and how far above, metres.
 pub const ABOVE: f32 = 3.0;
+
+/// How deep a player's body has to be in the hull, metres: one that is still in the ground does not
+/// touch the feet of who stands on it.
+const SKIN: f32 = 0.01;
 
 /// Metres right (+x) and back (+z) of the chapter's marker for seats 0 to 14 and 16; every other
 /// seat gets the last spot.
@@ -64,6 +74,8 @@ struct Portal {
     /// The entities the record refers to; the one that is a chapter is the portal's link.
     links: Vec<Option<EntityId>>,
     model: String,
+    /// What a player touches, where the portal stands; empty until the model is read.
+    detector: Vec<TemplateHull>,
     active: bool,
     /// How far the `Activate` animation is, 0 (in the ground) to 1 (standing).
     open: f32,
@@ -78,6 +90,7 @@ impl Default for Portal {
         Self {
             links: Vec::new(),
             model: MODEL.to_string(),
+            detector: Vec::new(),
             active: false,
             open: 1.0,
             seconds: 0.0,
@@ -87,6 +100,29 @@ impl Default for Portal {
 }
 
 impl Portal {
+    /// Whether a player with the body `player` touches the portal standing at `at`, turned by `turn`.
+    fn touched(&self, player: &PlayerHull, at: Vec3, turn: Quat) -> bool {
+        if self.detector.is_empty() {
+            let from = player.feet - at;
+            let flat = from.x * from.x + from.z * from.z;
+            return flat <= REACH * REACH && (-BELOW..=ABOVE).contains(&from.y);
+        }
+        let hulls = || self.detector.iter().map(|h| h.place(at, turn, 1.0));
+        let (low, high) = hulls().fold((f32::MAX, f32::MIN), |(low, high), hull| {
+            let bounds = hull.bounds();
+            (low.min(bounds.min.y), high.max(bounds.max.y))
+        });
+        // How far it is still in the ground.
+        let sunk = Vec3::Y * ((high - low) * (1.0 - self.open));
+        let (low, high) = player.axis();
+        hulls().any(|hull| {
+            (0..=8).any(|i| {
+                let point = low.lerp(high, i as f32 / 8.0) + sunk;
+                hull.distance(point) < PLAYER_HULL_RADIUS - SKIN
+            })
+        })
+    }
+
     fn step(&mut self, dt: f32) {
         if std::mem::take(&mut self.switched) {
             self.open = if self.active { 0.0 } else { 1.0 };
@@ -167,6 +203,27 @@ impl Portals {
 }
 
 impl GameplayWorld {
+    /// Read what a player touches of every portal from its model in `vfs`. Called by
+    /// [`Self::resolve_enemy_attacks`].
+    pub(super) fn resolve_portals(&mut self, vfs: &dyn Vfs) {
+        let file = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
+        for portal in self.flow.portals.0.values_mut() {
+            let mechanism = file(&portal.model)
+                .and_then(|bytes| PropMechanism::read(&bytes, DEFAULT_MECHANISM, &file).ok());
+            if let Some(mechanism) = mechanism {
+                portal.detector = mechanism.hulls;
+            }
+        }
+    }
+
+    /// What a player touches of portal `id`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn set_portal_detector(&mut self, id: EntityId, hulls: Vec<TemplateHull>) {
+        if let Some(portal) = self.flow.portals.0.get_mut(&id) {
+            portal.detector = hulls;
+        }
+    }
+
     /// Whether portal `id` is switched on (`false` for anything else).
     #[must_use]
     pub fn portal_active(&self, id: EntityId) -> bool {
@@ -209,19 +266,22 @@ impl GameplayWorld {
             .collect()
     }
 
-    /// Where the player of seat `slot` goes if his feet are at `feet`: `None` when no active
-    /// portal is there, or it leads nowhere.
-    pub(crate) fn portal_destination(&self, feet: Vec3, slot: u8) -> Option<ChapterPlacement> {
+    /// Where the player of seat `slot` goes if his body is `player`: `None` when it touches no
+    /// active portal, or that leads nowhere.
+    pub(crate) fn portal_destination(
+        &self,
+        player: &PlayerHull,
+        slot: u8,
+    ) -> Option<ChapterPlacement> {
         self.flow
             .portals
             .0
             .iter()
             .filter(|(_, p)| p.active)
             .find_map(|(&id, portal)| {
-                let at = Vec3::from_array(self.model.world_transform(id).ok()?.translation);
-                let from = feet - at;
-                let flat = from.x * from.x + from.z * from.z;
-                if flat > REACH * REACH || from.y < -BELOW || from.y > ABOVE {
+                let place = self.model.world_transform(id).ok()?;
+                let turn = Quat::from_array(place.rotation).normalize();
+                if !portal.touched(player, Vec3::from_array(place.translation), turn) {
                     return None;
                 }
                 let chapter = portal

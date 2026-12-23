@@ -61,7 +61,7 @@ use crate::puppet_anim::AnimIntent;
 ///
 /// **Bump it with every change of the snapshot layout.** It is part of the number the connect handshake and the LAN
 /// reply carry (`ss2-app`'s `coop_net::handshake`), so builds that differ are refused (T08-080). Only ever raise it.
-pub const VERSION: u8 = 13;
+pub const VERSION: u8 = 14;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -241,7 +241,13 @@ pub struct PlayerNet {
     pub lives: u32,
     /// Whether it has spent them all: dead, it does not come back.
     pub out_of_lives: bool,
+    /// Whether his hands are not free for the weapon: a prop is in them, or the fire key that threw it is still
+    /// held (T08-091).
+    pub hands_busy: bool,
+    /// The ride the player sits in (T08-091).
+    pub ride: Option<RideNet>,
 }
+pub use super::rides::{RideNet, RidePhase};
 
 #[path = "coop_events.rs"]
 pub mod events;
@@ -635,6 +641,10 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
                 seat.kills = p.kills;
                 seat.score = p.score;
             }
+            // T08-091: who sits in a ride, before anything is said about where he stands.
+            s.follow_ride(p);
+            // A client carries nothing itself: this is all `hands_busy` reads there.
+            s.fire_taken = p.hands_busy;
             // The local player is predicted: reconciled with what the host did with the input
             // it acknowledges (T08-042). The others are placed from the interpolators below.
             if !slot_is_remote(p.slot, local) {
@@ -1097,6 +1107,7 @@ impl PlaySession {
     fn player_net(&self, slot: PlayerSlot) -> Option<PlayerNet> {
         let i = self.player_info(slot)?;
         let stats = self.player_stats(slot).unwrap_or_default();
+        let ride = self.ride_net(slot);
         Some(PlayerNet {
             slot,
             alive: i.alive,
@@ -1106,7 +1117,7 @@ impl PlaySession {
             pitch: i.pitch,
             health: i.health,
             armor: i.armor,
-            velocity: i.velocity,
+            velocity: ride.map_or(i.velocity, |(_, v)| v),
             grounded: i.grounded,
             crouched: i.crouched,
             inventory: i.inventory,
@@ -1116,6 +1127,8 @@ impl PlaySession {
             left_weapon: i.held_left_weapon,
             lives: self.seat_lives(slot).0,
             out_of_lives: self.seat_lives(slot).1,
+            hands_busy: self.seat_hands_busy(slot),
+            ride: ride.map(|(r, _)| r),
         })
     }
 
@@ -1683,7 +1696,7 @@ impl Writer {
         self.f32(p.velocity.x);
         self.f32(p.velocity.y);
         self.f32(p.velocity.z);
-        self.u8(u8::from(p.grounded) | (u8::from(p.crouched) << 1));
+        self.u8(u8::from(p.grounded) | (u8::from(p.crouched) << 1) | (u8::from(p.hands_busy) << 2));
         self.u32(p.inventory.owned);
         for a in p.inventory.ammo {
             self.u16(a);
@@ -1700,6 +1713,14 @@ impl Writer {
         // T09-775: the lives.
         self.u16(p.lives.min(u32::from(u16::MAX)) as u16);
         self.u8(u8::from(p.out_of_lives));
+        // T08-091: the ride, fixed in size (seat 255: none; ammunition 65535: no limit).
+        self.u64(p.ride.map_or(0, |r| r.ride.to_u64()));
+        self.u8(p.ride.map_or(u8::MAX, |r| r.seat.min(254)));
+        self.u8(p.ride.map_or(0, |r| r.phase as u8));
+        self.u16(p.ride.map_or(0, |r| r.elapsed));
+        for left in p.ride.map_or([None; 2], |r| r.ammo) {
+            self.u16(left.unwrap_or(u16::MAX));
+        }
     }
     /// A matrix as its translation, rotation (four 16-bit parts) and scale (three 16-bit).
     fn transform(&mut self, m: &Mat4) {
@@ -1861,6 +1882,25 @@ impl<'a> Reader<'a> {
         let left_weapon = Some(self.u8()?).filter(|w| *w != u8::MAX).map(u16::from);
         let lives = u32::from(self.u16()?);
         let out_of_lives = self.u8()? != 0;
+        let ride = EntityId::from_u64(self.u64()?);
+        let seat = self.u8()?;
+        let phase = match self.u8()? {
+            1 => RidePhase::Entering,
+            2 => RidePhase::Exiting,
+            _ => RidePhase::Seated,
+        };
+        let elapsed = self.u16()?;
+        let mut ammo = [None; 2];
+        for left in &mut ammo {
+            *left = Some(self.u16()?).filter(|n| *n != u16::MAX);
+        }
+        let ride = (seat != u8::MAX).then_some(RideNet {
+            ride,
+            seat,
+            phase,
+            elapsed,
+            ammo,
+        });
         Some(PlayerNet {
             slot,
             alive,
@@ -1873,6 +1913,7 @@ impl<'a> Reader<'a> {
             velocity,
             grounded: flags & 1 != 0,
             crouched: flags & 2 != 0,
+            hands_busy: flags & 4 != 0,
             inventory,
             kills,
             score,
@@ -1880,6 +1921,7 @@ impl<'a> Reader<'a> {
             left_weapon,
             lives,
             out_of_lives,
+            ride,
         })
     }
     fn transform(&mut self) -> Option<Mat4> {

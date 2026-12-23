@@ -261,7 +261,7 @@ impl PlaySession {
             if !s.vitals.is_alive() {
                 return;
             }
-            let Some(place) = s.gameplay.portal_destination(s.feet(), s.active.0) else {
+            let Some(place) = s.gameplay.portal_destination(&s.hit_hull(), s.active.0) else {
                 return;
             };
             let feet = s.on_ground(place);

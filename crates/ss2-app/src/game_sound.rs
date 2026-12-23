@@ -1330,6 +1330,13 @@ impl AppAudio {
         }
     }
 
+    /// The player shivers in the cold (T09-318).
+    pub(crate) fn shiver(&mut self, sounds: &mut LevelAudio, volume: f32) {
+        if let Some(audio) = &mut self.audio {
+            sounds.player.shiver(audio, volume);
+        }
+    }
+
     /// Something happened to the player's weapons (call for every event, before anything else is
     /// done with it): the sounds no animation event names follow it.
     pub(crate) fn weapon_event(

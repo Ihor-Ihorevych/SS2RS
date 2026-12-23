@@ -162,6 +162,18 @@ fn ball_of(p: &super::PuppetRuntime) -> (EntityId, Vec3, f32, Quat) {
 }
 
 impl RideState {
+    /// Sit `player` where a co-op host says, over whatever was known (T08-091).
+    pub(super) fn set_player(&mut self, player: EntityId, seat: Option<(EntityId, usize)>) {
+        match seat {
+            Some((ride, seat)) => {
+                self.riders.insert(player, Seated { ride, seat });
+            }
+            None => {
+                self.riders.remove(&player);
+            }
+        }
+    }
+
     /// The top speed and acceleration of the rolling ball whose parameter file is at
     /// `params_path`; `None` for anything else.
     pub(super) fn ball_motor(&self, params_path: Option<&str>) -> Option<(f32, f32)> {

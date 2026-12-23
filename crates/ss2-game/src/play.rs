@@ -1216,6 +1216,11 @@ impl PlaySession {
             };
         }
         match self.mode {
+            // T08-091: on a co-op client the ride is the host's.
+            Mode::Walk if self.drive.is_some() && !host => {
+                self.sit_in_ride(input, dt);
+                self.leave_water();
+            }
             Mode::Walk if self.drive.is_some() => {
                 self.step_ride(input, dt);
                 self.leave_water();
@@ -2322,6 +2327,18 @@ impl PlaySession {
             .is_none()
         {
             tracing::warn!(class, "a thrown tool's item class is unknown");
+        }
+    }
+
+    /// T09-318: how frozen the player of a co-op client is: the host counts it for the damage it deals, the client for
+    /// its own HUD and breath, once for each tick (a replay after a correction does not count again).
+    pub(super) fn feel_cold(&mut self, dt: f32) {
+        if self.mode == Mode::Walk && self.vitals.is_alive() {
+            let cold = self.gameplay.player_is_freezing(&self.player_hull());
+            // The point of damage is the host's to deal.
+            let _ = self.freezing.step(cold, dt);
+        } else {
+            self.freezing = crate::hazards::Freezing::default();
         }
     }
 

@@ -350,10 +350,16 @@ pub fn udp_host(port: u16) -> Result<HostRuntime<NetHostLink<UdpTransport>>, Str
 
 /// A host runtime over any transport (the tests use the loopback and impaired sockets).
 pub fn host_over<T: Transport>(transport: T) -> HostRuntime<NetHostLink<T>> {
+    host_with(transport, "")
+}
+
+/// [`host_over`] that asks those who join for `password` (T08-090), unless it is empty.
+pub fn host_with<T: Transport>(transport: T, password: &str) -> HostRuntime<NetHostLink<T>> {
     let mut cfg = HostConfig::new(handshake());
     cfg.max_players = max_players();
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = MOD_HASH;
+    cfg.password = (!password.is_empty()).then(|| password.as_bytes().to_vec());
     HostRuntime::new(NetHostLink::new(HostEndpoint::new(transport, cfg)))
 }
 
@@ -387,7 +393,10 @@ pub fn udp_client(
 ///
 /// # Errors
 /// The port could not be bound.
-pub fn app_host(port: u16) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
+pub fn app_host(
+    port: u16,
+    password: &str,
+) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
     let udp = UdpTransport::bind(("0.0.0.0", port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
     // T08-086: a tunnel program on this PC (`ngrok tcp PORT`) connects here. Without it the game goes on over UDP.
@@ -399,7 +408,7 @@ pub fn app_host(port: u16) -> Result<HostRuntime<NetHostLink<AppTransport>>, Str
         Ok(tcp) => Socket::Host(udp, tcp),
         Err(()) => Socket::Udp(udp),
     };
-    Ok(host_over(AppTransport::new(socket)))
+    Ok(host_with(AppTransport::new(socket), password))
 }
 
 /// [`udp_client`] with the transport `--bad-network` asks for (T08-044); a `tcp://HOST:PORT` address goes through a tunnel.
@@ -409,11 +418,18 @@ pub fn app_host(port: u16) -> Result<HostRuntime<NetHostLink<AppTransport>>, Str
 pub fn app_client(
     addr: &str,
     name: &str,
+    password: &str,
     now_us: u64,
 ) -> Result<ClientRuntime<NetClientLink<AppTransport>>, String> {
     if let Some(target) = ss2_ui::coop_addr::tunnel_target(addr) {
         let transport = AppTransport::new(Socket::Tunnel(TcpClient::connect(target)));
-        return Ok(client_over(transport, TcpClient::SERVER, name, now_us));
+        return Ok(client_with(
+            transport,
+            TcpClient::SERVER,
+            name,
+            password,
+            now_us,
+        ));
     }
     let remote: SocketAddr = addr
         .to_socket_addrs()
@@ -423,10 +439,11 @@ pub fn app_client(
     let mut udp = UdpTransport::bind_for(remote)
         .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = udp.connect_to(remote);
-    Ok(client_over(
+    Ok(client_with(
         AppTransport::new(Socket::Udp(udp)),
         server,
         name,
+        password,
         now_us,
     ))
 }
@@ -438,7 +455,19 @@ pub fn client_over<T: Transport>(
     name: &str,
     now_us: u64,
 ) -> ClientRuntime<NetClientLink<T>> {
+    client_with(transport, server, name, "", now_us)
+}
+
+/// [`client_over`] that gives `password` (T08-090).
+pub fn client_with<T: Transport>(
+    transport: T,
+    server: PeerId,
+    name: &str,
+    password: &str,
+    now_us: u64,
+) -> ClientRuntime<NetClientLink<T>> {
     let mut cfg = ClientConfig::new(handshake(), name);
+    cfg.password = password.as_bytes().to_vec();
     cfg.mod_hash = MOD_HASH;
     // T08-074: a host that is really gone is given up after about 35 s (10 s idle, then 25 s of tries), not 100 s; the seat
     // is held for 60 s on the host's side.

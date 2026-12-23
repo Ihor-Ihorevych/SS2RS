@@ -27,6 +27,15 @@ impl PlaySession {
         self.auto_aiming
     }
 
+    /// Put the option and what the hands allow (`(auto_aiming, hands)`) in place of what is set, and give that back:
+    /// a host asks for each of its players in turn (T08-092).
+    pub fn swap_auto_aim(&mut self, (option, hands): (bool, bool)) -> (bool, bool) {
+        (
+            std::mem::replace(&mut self.auto_aiming, option),
+            std::mem::replace(&mut self.auto_aim_hands, hands),
+        )
+    }
+
     /// The puppet the player's auto-aim has chosen now (module docs of [`crate::auto_aim`]): the
     /// one under the straight view ray when the original may aim at it, else the nearest one the
     /// ray passes within the difficulty's margin of and can see. `None` when auto-aim is off, the

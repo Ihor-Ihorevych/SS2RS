@@ -5,7 +5,7 @@
 //! themselves and keep their connection and seat when the host changes level (T08-049). A single-player run (no co-op
 //! flag) never builds a [`CoopApp`].
 
-use ss2_game::coop::NetInput;
+use ss2_game::coop::{NetInput, held};
 use ss2_game::play::{PlayInput, PlaySession};
 
 use crate::coop_impair::AppTransport;
@@ -22,6 +22,21 @@ const HOST_NOTE_SECONDS: f32 = 12.0;
 const ROUTER_NOTE_SECONDS: f32 = 20.0;
 /// T08-078: how often the link figures go to the log.
 const STATS_LOG_SECONDS: f32 = 5.0;
+
+/// How the player aims, as [`held`] bits: from behind himself, or through the scope.
+fn aim_buttons(session: &PlaySession) -> u16 {
+    let mut bits = 0;
+    if session.third_person() {
+        bits |= held::THIRD_PERSON;
+    }
+    if session.is_zoomed() {
+        bits |= held::ZOOMED;
+    }
+    if session.auto_aiming() {
+        bits |= held::AUTO_AIM;
+    }
+    bits
+}
 
 #[allow(clippy::large_enum_variant)] // one value per run
 enum Live {
@@ -107,11 +122,12 @@ impl CoopApp {
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::app_host(*port)?,
+                rt: coop_net::app_host(*port, &args.password)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
-                rt: coop_net::app_client(addr, &args.name, clock.now_us())?.manual_adopt(),
+                rt: coop_net::app_client(addr, &args.name, &args.password, clock.now_us())?
+                    .manual_adopt(),
             },
         };
         tracing::info!(level, "co-op: {}", status_of(&live));
@@ -139,7 +155,10 @@ impl CoopApp {
             _ => None,
         };
         let beacon = match &live {
-            Live::Host { port, .. } => crate::coop_discovery::HostBeacon::open(*port),
+            Live::Host { port, .. } => {
+                let locked = !args.password.is_empty();
+                crate::coop_discovery::HostBeacon::open(*port, locked)
+            }
             Live::Client { .. } => None,
         };
         Ok(Self {
@@ -285,7 +304,12 @@ impl CoopApp {
         self.poll_router();
         self.ask_for_look(session, dt);
         let (yaw, pitch) = session.turn_view(input.look);
+        // T08-092: the view key is this machine's own; the host only learns how he aims.
+        if input.toggle_view {
+            session.toggle_third_person();
+        }
         let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
+        local.buttons |= aim_buttons(session);
         self.keys.apply(&mut local, dt);
         match &mut self.live {
             Live::Host { rt, .. } => {
@@ -448,9 +472,9 @@ impl CoopApp {
         }
     }
 
-    /// A weapon key or the wheel asked for `req` (sent to the host with the next inputs).
-    pub(crate) fn note_switch(&mut self, req: ss2_game::weapon_switch::SwitchRequest) {
-        self.keys.note_switch(req);
+    /// The weapon chosen for each hand (sent to the host with every input, T08-092).
+    pub(crate) fn note_weapons(&mut self, right: Option<u16>, left: Option<u16>) {
+        self.keys.note_weapons(right, left);
     }
 
     /// The grenade key went down.

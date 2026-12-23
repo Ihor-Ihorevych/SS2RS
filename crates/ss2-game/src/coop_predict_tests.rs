@@ -392,3 +392,38 @@ fn a_correction_shows_neither_in_the_drawn_camera_nor_a_second_time() {
     }
     panic!("no correction: {:?}", replica.prediction_stats());
 }
+
+/// T09-318: the host takes a client's health in the cold; the client sees it coming, as far as the host has it, and
+/// corrections of its walk (which run ticks again) do not freeze it faster.
+#[test]
+fn a_client_freezes_on_its_own_screen_as_fast_as_on_the_host() {
+    let (mut host, mut replica) = pair();
+    for s in [&mut host, &mut replica] {
+        s.gameplay_mut().insert_zone(crate::hazards::Zone {
+            min: Vec3::splat(-500.0),
+            max: Vec3::splat(500.0),
+            to_local: ss2_core::math::Mat4::IDENTITY,
+            healing: false,
+        });
+    }
+    let mut snapshots = std::collections::VecDeque::new();
+    for tick in 1..=360u32 {
+        let input = walk_forward(tick);
+        if tick % 60 == 30 {
+            let at = host.player_info(PlayerSlot(1)).unwrap().feet;
+            host.as_player(PlayerSlot(1), |s| s.teleport(at + Vec3::Z * 0.5));
+        }
+        tick_both(&mut host, &mut replica, tick, input);
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() > 6 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+        }
+    }
+    assert!(replica.prediction_stats().corrections > 0);
+    let there = host
+        .as_player(PlayerSlot(1), |s| s.freezing_ratio())
+        .unwrap();
+    assert!((there - 0.1).abs() < 0.01, "{there}");
+    assert!((replica.freezing_ratio() - there).abs() < 0.005);
+}

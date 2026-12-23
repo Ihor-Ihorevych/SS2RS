@@ -17,10 +17,29 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   from its chapter after 8, and after the last level the first one of the command line starts again.
 - The rules (difficulty, lives, friendly fire, enemy multipliers) are those of the options files of the account it runs under.
 - It writes no saves: a restart begins at `--level` again.
-- On standard input: `status`, `kick NUMBER`, `quit`. `quit` tells the players. With standard input closed (a service) it keeps running;
-  a killed process tells nobody, and the players wait for the time-out.
-- **There is no password and no encryption** (T08-027): whoever knows the address can join. Limit who reaches the port with a firewall.
+- On standard input: `status`, `kick NUMBER`, `quit`. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
+  `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
+  the players wait for the time-out.
+- `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
+  password too; limit who reaches the port with a firewall where that matters.
 - Tried by unit tests only, among them a client joining over a local socket. **Not yet run with the game's levels or on Linux.**
+
+As a service on Linux, `/etc/systemd/system/ss2.service` (a sketch: nobody has run it yet; change the paths and the user):
+
+```
+[Unit]
+Description=Serious Sam 2 co-op server (SS2RS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ss2
+ExecStart=/opt/ss2rs/ss2-app --dedicated --data /srv/ss2 --name "Our server"
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
 
 The rest of this page is about `ss2-server`, an older program of its own that does not serve a game.
 

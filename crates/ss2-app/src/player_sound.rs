@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ss2_audio_api::{Audio, Priority, VoiceId};
+use ss2_audio_api::{Audio, PlayParams, Priority, VoiceId};
 use ss2_game::combat_fx::{Surface, SurfaceImpact};
 use ss2_game::coop::PlayerSlot;
 use ss2_game::weapon_contact::WeaponContact;
@@ -241,6 +241,13 @@ impl PlayerAudio {
                 | WorldSound::Delivered { .. } => {}
             }
         }
+    }
+
+    /// The shiver of a freezing player (T09-318), as loud as the player is frozen.
+    pub(crate) fn shiver(&mut self, audio: &mut dyn Audio, volume: f32) {
+        let sound = audio.resources().sound(crate::cold_breath::SHIVER);
+        let params = PlayParams::sfx().with_volume(volume);
+        self.voice.play(audio, sound, &params);
     }
 
     /// Start or stop the diving loop.

@@ -345,6 +345,7 @@ fn the_command_line_flags_are_read() {
             role: CoopRole::Host { port: DEFAULT_PORT },
             name: "Ann".into(),
             dedicated: false,
+            password: String::new(),
         })
     );
     assert_eq!(rest, ["--level", "x"]);
@@ -370,6 +371,12 @@ fn the_command_line_flags_are_read() {
     let (a, _) = args(&["--host", "1234", "--dedicated"]).unwrap();
     assert_eq!(a.unwrap().role, CoopRole::Host { port: 1234 });
     assert!(args(&["--dedicated", "--connect", "a"]).is_err());
+    // T08-090: the password.
+    let (a, rest) = args(&["--dedicated", "--password", "pw"]).unwrap();
+    assert_eq!(a.unwrap().password, "pw");
+    assert!(rest.is_empty());
+    assert!(args(&["--password", "pw"]).is_err());
+    assert!(args(&["--host", "--password"]).is_err());
 }
 
 // ---------------------------------------------------------------------------------------------------------------

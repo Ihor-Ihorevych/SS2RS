@@ -12,8 +12,11 @@ mod author.
 
 ### Added
 
-- Co-op: a server nobody has to play on. `ss2-app --dedicated` hosts a game without a window, for a machine that stays on; type `quit` to stop it.
+- In the cold of the snow levels you see your breath and hear yourself shiver, more so the further you are frozen.
 - The save and load lists show the difficulty, the time played, the score, the kills and the secrets of the highlighted save (saves made from now on).
+- The dedicated server stops cleanly on Ctrl+C and when a service manager stops it: the players are told at once instead of waiting for a time-out.
+- Co-op: a password for your game. Set PASSWORD on the session settings (or `--password` on the command line); whoever joins is asked for it, and the list of games shows which ones have one.
+- Co-op: a server nobody has to play on. `ss2-app --dedicated` hosts a game without a window, for a machine that stays on; type `quit` to stop it.
 - Press any other key during a cutscene and the game says which one skips it.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
@@ -36,9 +39,15 @@ mod author.
 
 ### Fixed
 
+- Co-op: turning the mouse wheel fast could leave a second player with one gun on the screen while another one fired. The two can no longer differ, and a stronger weapon a second player picks up comes to the hand.
+- Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.
+- Co-op: the third-person view key works, and shots go where its crosshair points. Auto aim follows each player's own gun and option instead of the host's, and works on a dedicated server.
+- Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
+- Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - The weapon in your hands moves smoothly from one animation to the next instead of jumping after a shot, a reload or a draw.
 - Rolling balls that are thrown into the level (Land of Giants, Chan's palace, Sky Islands) fly out of their launcher and roll on where they land, instead of dropping where they appear.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
+- Co-op: a portal takes only who walks into its doorway, not everyone who passes close by.
 - Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.
 - With twice the enemies or more, the original's corrections per level now all count: Zum Zum's arena gets its swarm of flies, the bone snakes of the canyon come in greater numbers, some crowds are smaller, and guards on a post are no longer doubled into one another.
 - In co-op the other players see what only the host saw: fires, smoke and steam that a level turns on or off, the clubs and shields enemies hold, throw and drop, turrets tilting their guns, the rolling ball rolling, and splashes. Host and players need the same version.

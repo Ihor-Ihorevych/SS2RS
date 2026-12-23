@@ -562,7 +562,12 @@ impl PlayerWeapons {
         if net.owned == 0 {
             return;
         }
-        self.owned = OwnedWeapons::from_bits(net.owned);
+        let before = std::mem::replace(&mut self.owned, OwnedWeapons::from_bits(net.owned));
+        // T08-092: a weapon he just picked up comes to his hand by his own rule. (Several at once are a start.)
+        let gained = net.owned & !before.bits();
+        if gained.count_ones() == 1 && !before.is_empty() {
+            self.receive_weapon(gained.trailing_zeros() as u16);
+        }
         if with_ammo {
             for kind in AmmoKind::ALL {
                 self.ammo.set_count(kind, u32::from(net.ammo[kind.index()]));
@@ -574,6 +579,31 @@ impl PlayerWeapons {
                 .map_or(SwitchRequest::Best, SwitchRequest::Index);
             let _ = self.request_switch(req, cache, vfs);
         }
+    }
+
+    /// The weapon the right hand holds or is on its way to (T08-092: what a client tells its host).
+    #[must_use]
+    pub fn chosen(&self) -> Option<u16> {
+        self.desired.or(self.pending_to).or(self.current)
+    }
+
+    /// The weapon chosen for the left hand while the hands fire on their own.
+    #[must_use]
+    pub fn chosen_left(&self) -> Option<u16> {
+        self.left_chosen.filter(|_| self.fires_separately())
+    }
+
+    /// A co-op host's copy of a client's weapons takes what the client chose for each hand (T08-092). A weapon the
+    /// seat does not own is not taken.
+    pub fn follow(&mut self, right: Option<u16>, left: Option<u16>) {
+        if let Some(right) = right.filter(|w| self.owned.contains(*w))
+            && self.chosen() != Some(right)
+        {
+            self.desired = Some(right);
+        }
+        self.combo = left.is_some();
+        self.dual_switch = self.combo;
+        self.left_chosen = left.filter(|w| self.owned.contains(*w) && *w != SERIOUS_BOMB_INDEX);
     }
 
     /// The player no longer has weapon `index` (T10-151). One in the hand, or on its way there, gives way to the

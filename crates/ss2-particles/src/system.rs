@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_format_fx::pfx::{Effect, ParticleEffect, ParticleKind, ParticleTexture};
+use ss2_format_fx::pfx::{Effect, ParticleKind, ParticleTexture};
 use ss2_render_api::particles::{ParticleBlend, ParticleFrame};
 use ss2_render_api::transparency::{DrawItem, sort_draws};
 use ss2_render_api::{Camera, RenderId};
 
 use crate::effect::{RenderOrder, Shape};
-use crate::sim::{Budget, Collider, EffectInstance, Emitter, Owner, Particle, shape_of};
+use crate::sim::{Budget, Collider, EffectInstance, Owner, Particle, shape_of};
 
 /// The limits of a [`ParticleSystem`] (chosen; the original has a per-emitter count only for effects that play once and
 /// a global quality bias, no hard budget).
@@ -45,6 +45,8 @@ struct Entry {
     textures: Vec<Option<u32>>,
     /// Removed by itself once it is [`EffectInstance::finished`].
     auto_remove: bool,
+    /// How opaque it is drawn, 1 as authored.
+    opacity: f32,
 }
 
 struct Slot {
@@ -177,6 +179,7 @@ impl ParticleSystem {
             owner,
             textures,
             auto_remove,
+            opacity: 1.0,
         };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -218,6 +221,13 @@ impl ParticleSystem {
     pub fn set_owner(&mut self, h: EffectHandle, owner: Owner) {
         if let Some(e) = self.entry_mut(h) {
             e.owner = owner;
+        }
+    }
+
+    /// Draw `h` with this share of its opacity (0 to 1; 1 as authored).
+    pub fn set_opacity(&mut self, h: EffectHandle, opacity: f32) {
+        if let Some(e) = self.entry_mut(h) {
+            e.opacity = opacity.clamp(0.0, 1.0);
         }
     }
 
@@ -356,17 +366,7 @@ impl ParticleSystem {
                 continue;
             };
             let ei = ei as usize;
-            let pe = &entry.instance.effect().particle_effects[ei];
-            let em = &entry.instance.emitters()[ei];
-            push_emitter(
-                out,
-                &mut self.order,
-                &view,
-                self.now,
-                pe,
-                em,
-                entry.textures[ei].as_ref(),
-            );
+            push_emitter(out, &mut self.order, &view, self.now, entry, ei);
         }
     }
 }
@@ -428,15 +428,18 @@ fn to_u8(c: [f32; 4], fade: [f32; 4]) -> [u8; 4] {
     std::array::from_fn(|i| ((c[i] * fade[i]).clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
+/// Add the particles of emitter `ei` of `entry`.
 fn push_emitter(
     out: &mut ParticleFrame<u32>,
     order: &mut Vec<u32>,
     view: &View,
     now: f64,
-    pe: &ParticleEffect,
-    em: &Emitter,
-    texture: Option<&u32>,
+    entry: &Entry,
+    ei: usize,
 ) {
+    let pe = &entry.instance.effect().particle_effects[ei];
+    let em = &entry.instance.emitters()[ei];
+    let texture = entry.textures[ei].as_ref();
     let (shape, machine) = match &pe.kind {
         ParticleKind::Machine(m) => (shape_of(m), Some(m.as_ref())),
         ParticleKind::Atomic(_) => (Shape::Billboard, None),
@@ -465,7 +468,8 @@ fn push_emitter(
     for &i in order.iter() {
         let p = &ps[i as usize];
         let size = p.size * em.size_fade;
-        let color = to_u8(p.color, em.color_fade);
+        let [r, g, b, a] = em.color_fade;
+        let color = to_u8(p.color, [r, g, b, a * entry.opacity]);
         let frame = p
             .frame
             .unwrap_or_else(|| atlas_frame(&pe.texture, p.age(now), p.rand));

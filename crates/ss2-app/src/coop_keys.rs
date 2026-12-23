@@ -1,49 +1,31 @@
-//! The keys a co-op player presses that are not part of [`ss2_game::play::PlayInput`] (T08-043): a weapon
-//! choice and the hand grenade. The single-player path reads these keys as events; the net input is a state
+//! The keys a co-op player presses that are not part of [`ss2_game::play::PlayInput`] (T08-043), the hand grenade
+//! first, and the weapons he has chosen (T08-092). The single-player path reads these keys as events; the net input is a state
 //! sent every tick, so a press is held for a short while ([`HOLD`]) and the host acts on its rising edge.
 
 use ss2_game::coop::{NetInput, pressed};
-use ss2_game::weapon_switch::SwitchRequest;
 
 /// How long a press stays in the input, in seconds (a few ticks, so one lost packet does not eat it).
 const HOLD: f32 = 0.12;
 
-const NEXT: u8 = 250;
-const PREVIOUS: u8 = 251;
-const LAST: u8 = 252;
-const BEST: u8 = 253;
-
-/// The [`NetInput::weapon`] code of a switch request (`0` for one that cannot be sent).
+/// A weapon as [`NetInput::weapon`] carries it: the index plus one, `0` for none.
 #[must_use]
-pub fn code_of(req: SwitchRequest) -> u8 {
-    match req {
-        SwitchRequest::Slot(n @ 1..=9) => n,
-        SwitchRequest::Next => NEXT,
-        SwitchRequest::Previous => PREVIOUS,
-        SwitchRequest::Last => LAST,
-        SwitchRequest::Best => BEST,
-        SwitchRequest::Slot(_) | SwitchRequest::Index(_) => 0,
-    }
+pub fn code_of(weapon: Option<u16>) -> u8 {
+    weapon
+        .and_then(|w| u8::try_from(w + 1).ok())
+        .unwrap_or_default()
 }
 
-/// The switch request a [`NetInput::weapon`] code stands for.
+/// The weapon a [`NetInput::weapon`] code stands for.
 #[must_use]
-pub fn request_of(code: u8) -> Option<SwitchRequest> {
-    match code {
-        1..=9 => Some(SwitchRequest::Slot(code)),
-        NEXT => Some(SwitchRequest::Next),
-        PREVIOUS => Some(SwitchRequest::Previous),
-        LAST => Some(SwitchRequest::Last),
-        BEST => Some(SwitchRequest::Best),
-        _ => None,
-    }
+pub fn weapon_of(code: u8) -> Option<u16> {
+    code.checked_sub(1).map(u16::from)
 }
 
 /// The presses of the last moments.
 #[derive(Default)]
 pub struct CoopKeys {
-    weapon: u8,
-    weapon_left: f32,
+    /// The weapon chosen for each hand (T08-092).
+    weapons: (u8, u8),
     grenade_left: f32,
     /// T08-075: how long the camera skip stays in the input.
     skip_left: f32,
@@ -54,13 +36,10 @@ pub struct CoopKeys {
 }
 
 impl CoopKeys {
-    /// A weapon key or the wheel asked for `req`.
-    pub fn note_switch(&mut self, req: SwitchRequest) {
-        let code = code_of(req);
-        if code != 0 {
-            self.weapon = code;
-            self.weapon_left = HOLD;
-        }
+    /// What the player has chosen for the right hand, and for the left one while the hands fire on their own
+    /// (T08-092). It is sent with every input until something else is chosen.
+    pub fn note_weapons(&mut self, right: Option<u16>, left: Option<u16>) {
+        self.weapons = (code_of(right), code_of(left));
     }
 
     /// The grenade key went down.
@@ -84,10 +63,7 @@ impl CoopKeys {
 
     /// Age the presses by `dt` and write what is still held into `input`.
     pub fn apply(&mut self, input: &mut NetInput, dt: f32) {
-        if self.weapon_left > 0.0 {
-            input.weapon = self.weapon;
-            self.weapon_left -= dt;
-        }
+        (input.weapon, input.left_weapon) = self.weapons;
         if self.grenade_left > 0.0 {
             input.pressed |= pressed::GRENADE;
             if self.grenade_seq != 0 {
@@ -118,35 +94,27 @@ mod tests {
 
     #[test]
     fn codes_round_trip() {
-        for req in [
-            SwitchRequest::Slot(1),
-            SwitchRequest::Slot(9),
-            SwitchRequest::Next,
-            SwitchRequest::Previous,
-            SwitchRequest::Last,
-            SwitchRequest::Best,
-        ] {
-            assert_eq!(request_of(code_of(req)), Some(req));
+        for weapon in [None, Some(0), Some(13), Some(31)] {
+            assert_eq!(weapon_of(code_of(weapon)), weapon);
         }
-        assert_eq!(code_of(SwitchRequest::Slot(0)), 0);
-        assert_eq!(request_of(0), None);
+        assert_eq!(code_of(None), 0, "what an input with nothing to say holds");
     }
 
     #[test]
     fn a_press_is_held_a_short_while() {
         let mut keys = CoopKeys::default();
-        keys.note_switch(SwitchRequest::Slot(4));
+        keys.note_weapons(Some(4), None);
         keys.note_grenade(0);
         let mut input = NetInput::default();
         keys.apply(&mut input, 0.05);
-        assert_eq!(input.weapon, 4);
+        assert_eq!((input.weapon, input.left_weapon), (5, 0));
         assert_eq!(input.pressed, pressed::GRENADE);
         let mut later = NetInput::default();
         keys.apply(&mut later, 0.05);
         keys.apply(&mut later, 0.05);
         let mut gone = NetInput::default();
         keys.apply(&mut gone, 0.05);
-        assert_eq!(gone.weapon, 0);
+        assert_eq!(gone.weapon, 5, "a choice stays");
         assert_eq!(gone.pressed, 0);
     }
 

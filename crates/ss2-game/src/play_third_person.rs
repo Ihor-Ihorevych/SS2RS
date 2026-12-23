@@ -50,6 +50,12 @@ impl PlaySession {
         }
     }
 
+    /// Whether the sniper rifle's scope is up ([`Self::set_sniper_zoom`]).
+    #[must_use]
+    pub fn is_zoomed(&self) -> bool {
+        self.zoom_fov_multiplier != 1.0
+    }
+
     /// Whether the view key's flag is on (whatever is drawn now).
     #[must_use]
     pub fn third_person(&self) -> bool {

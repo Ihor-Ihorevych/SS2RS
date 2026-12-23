@@ -1219,3 +1219,101 @@ fn a_rider_is_met_where_his_ride_hovers() {
     press_use(&mut s);
     assert_eq!(s.hit_hull(), s.player_hull());
 }
+
+/// Hand the host's world to the replica, both having ticked once.
+fn tell(host: &mut PlaySession, client: &mut PlaySession, tick: u32) {
+    use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+    let slot = crate::coop::PlayerSlot(1);
+    apply_snapshot(client, tick, tick, &encode_snapshot(host, slot));
+}
+
+/// T08-091: a second player's ride on his own machine.
+#[test]
+fn a_co_op_client_sits_in_the_ride_the_host_put_him_in() {
+    use crate::coop::{CoopReplica, NetInput, PlayerSlot};
+    let seat = PlayerSlot(1);
+    let (mut host, ride) = session();
+    let (mut client, own) = session();
+    client.become_replica(seat);
+    host.seat_player(seat, "Second");
+    host.as_seat(seat, |s| assert!(s.enter_ride(ride, 0)));
+    host.gameplay.replica_ride_ammo(ride, [Some(6), None]);
+    tell(&mut host, &mut client, 1);
+    assert_eq!(client.riding(), Some(own), "he knows that he rides");
+    assert!(client.rider_pose().is_some(), "and is drawn on the seat");
+    assert_eq!(client.gameplay.ride_ammo(own, 0), Some(6));
+    assert_eq!(client.gameplay.ride_ammo(own, 1), None);
+    // The host drives it with his keys; he goes with it and walks nowhere himself.
+    let keys = NetInput {
+        movement: [0, 0, 127],
+        ..NetInput::default()
+    };
+    for tick in 2..40 {
+        client.predict(tick, &keys, DT);
+        let play = super::super::seats::play_input_of(&keys);
+        host.as_seat(seat, |s| {
+            s.step_ride(&play, DT);
+        });
+        tell(&mut host, &mut client, tick);
+    }
+    let there = host.gameplay.puppet(ride).unwrap().position;
+    let here = client.gameplay.puppet(own).unwrap().position;
+    assert!((there - here).length() < 0.1, "{there} {here}");
+    assert!((client.feet() - here).length() < 1.5, "he is in it");
+    assert!(
+        client
+            .ride_view()
+            .position
+            .distance(client.camera().position)
+            > 1.0
+    );
+    // Out again: he stands where the host says, and walks.
+    host.as_seat(seat, |s| s.dismount());
+    tell(&mut host, &mut client, 40);
+    assert_eq!(client.riding(), None);
+    assert!(client.rider_pose().is_none());
+    let out = host.player_info(seat).unwrap().feet;
+    assert!((client.feet() - out).length() < 0.05);
+    let from = client.feet();
+    for tick in 41..60 {
+        client.predict(tick, &keys, DT);
+    }
+    assert!((client.feet() - from).length() > 0.3, "his own feet again");
+}
+
+/// T08-091: the others see him on the seat, not standing in the vehicle.
+#[test]
+fn a_co_op_client_sees_the_host_s_player_in_his_ride() {
+    use crate::coop::{CoopReplica, PlayerSlot};
+    let (mut host, ride) = session();
+    let (mut client, own) = session();
+    client.become_replica(PlayerSlot(1));
+    host.seat_player(PlayerSlot(1), "Second");
+    assert!(host.enter_ride(ride, 0));
+    tell(&mut host, &mut client, 1);
+    assert_eq!(client.riding(), None, "it is not his ride");
+    assert!(client.seat_rides(PlayerSlot(0)));
+    let pose = client.as_seat(PlayerSlot(0), |s| s.rider_pose()).flatten();
+    assert_eq!(pose.map(|p| (p.ride, p.seat)), Some((own, 0)));
+    assert_eq!(client.ride_to_enter(), None, "the seat is taken");
+}
+
+/// T08-091: a second player with a prop in his hands holds no weapon on his own screen either.
+#[test]
+fn a_co_op_client_knows_that_his_hands_are_full() {
+    use crate::coop::{CoopReplica, PlayerSlot};
+    let seat = PlayerSlot(1);
+    let ((mut host, _), (mut client, _)) = (session(), session());
+    client.become_replica(seat);
+    host.seat_player(seat, "Second");
+    tell(&mut host, &mut client, 1);
+    assert!(!client.hands_busy());
+    host.as_seat(seat, |s| s.fire_taken = true);
+    tell(&mut host, &mut client, 2);
+    assert!(client.hands_busy());
+    let other = client.as_seat(PlayerSlot(0), |s| s.hands_busy());
+    assert_eq!(other, Some(false), "only his");
+    host.as_seat(seat, |s| s.fire_taken = false);
+    tell(&mut host, &mut client, 3);
+    assert!(!client.hands_busy());
+}

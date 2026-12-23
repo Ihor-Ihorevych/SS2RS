@@ -52,6 +52,12 @@ pub mod held {
     pub const FIRE: u16 = 1 << 3;
     /// Secondary fire.
     pub const ALT_FIRE: u16 = 1 << 4;
+    /// The player's view is behind him (T08-092): his shots go where that crosshair points.
+    pub const THIRD_PERSON: u16 = 1 << 5;
+    /// He looks through the sniper rifle's scope (T08-092): its shots do the zoomed damage.
+    pub const ZOOMED: u16 = 1 << 6;
+    /// His "Auto aim" option is on (T08-092): the host bends his shots as his own screen marks them.
+    pub const AUTO_AIM: u16 = 1 << 7;
 }
 
 /// Bits of [`NetInput::pressed`]: keys that went down on this tick.
@@ -75,7 +81,7 @@ pub mod pressed {
 
 /// Revision of the bytes of [`NetInput`] on the wire. Raise it (never lower it) when a field or the meaning of a bit
 /// changes: it is part of the number the connect handshake carries (T08-080).
-pub const INPUT_LAYOUT: u16 = 2;
+pub const INPUT_LAYOUT: u16 = 3;
 
 /// What one player does on one tick, as sent to the host.
 ///
@@ -93,8 +99,12 @@ pub struct NetInput {
     pub buttons: u16,
     /// [`pressed`] bits.
     pub pressed: u16,
-    /// The weapon slot the player wants in hand; `0` for no change.
+    /// The weapon the player has chosen, its index plus one; `0` when he has not said. Sent with every input and not as
+    /// a key press, so that the host's hand and the client's cannot part (T08-092).
     pub weapon: u8,
+    /// The weapon chosen for the left hand while the hands fire on their own (combo weapons), its index plus one; `0`
+    /// when they do not (T08-092).
+    pub left_weapon: u8,
     /// The host tick whose world the player was looking at when they fired (lag compensation);
     /// `0` when unknown.
     pub view_tick: u32,

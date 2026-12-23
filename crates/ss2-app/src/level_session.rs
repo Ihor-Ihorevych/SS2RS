@@ -2190,6 +2190,13 @@ pub(crate) fn take_level_screenshot(
                 started.elapsed().as_secs_f64() * 1e3 / f64::from(steps)
             );
         }
+        // T09-318: `--freezing` shows the breath too, a second after it began (the puff itself comes late).
+        if let Some(cold) = view.hud.as_ref().and_then(|h| h.freezing) {
+            for _ in 0..66 {
+                let _ = particles.cold_breath(cold, &camera, 1.0 / 60.0, game.vfs());
+                particles.update(&mut gameplay, 1.0 / 60.0, camera.position);
+            }
+        }
         // T05-100: the blob shadows under the puppets (`SS2_NO_SHADOWS` leaves them out to compare,
         // `SS2_BLOB_SHADOWS` gives the puppets the low setting's disc).
         if std::env::var_os("SS2_NO_SHADOWS").is_none()

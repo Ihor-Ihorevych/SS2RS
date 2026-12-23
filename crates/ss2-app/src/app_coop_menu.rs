@@ -28,6 +28,7 @@ pub(crate) fn args_of(request: &CoopRequest) -> CoopArgs {
         role,
         name: request.name.clone(),
         dedicated: false,
+        password: request.password.clone(),
     }
 }
 
@@ -42,6 +43,9 @@ pub(super) struct CoopUx {
     search: Option<crate::coop_discovery::LanSearch>,
     /// T09-009: the choices behind the rows of the character setting.
     looks: Vec<String>,
+    /// T08-090: the passwords typed in this run, of the game hosted and of the one joined (they are not written down).
+    host_password: String,
+    join_password: String,
 }
 
 impl CoopUx {
@@ -57,6 +61,8 @@ impl CoopUx {
             joined: false,
             search: None,
             looks: Vec::new(),
+            host_password: String::new(),
+            join_password: String::new(),
         }
     }
 
@@ -124,6 +130,7 @@ impl App {
         let chosen = looks.iter().position(|l| l.id == mine).unwrap_or(0);
         screen.set_characters(looks.iter().map(|l| l.name.clone()).collect(), chosen);
         self.coop_ux.looks = looks.into_iter().map(|l| l.id).collect();
+        screen.set_password(&self.coop_ux.host_password);
         screen.set_paste_button(cfg!(target_os = "android"));
         self.coop_screen = Some(screen);
         self.coop_ux.search = None;
@@ -147,7 +154,11 @@ impl App {
         self.coop_ux.joined = false;
         self.open_coop_menu();
         if let Some(screen) = &mut self.coop_screen {
-            screen.show_join_problem(&ss2_ui::coop_addr::explain_end(raw_reason));
+            if raw_reason.contains("wrong password") {
+                screen.ask_join_password(&self.coop_ux.join_password);
+            } else {
+                screen.show_join_problem(&ss2_ui::coop_addr::explain_end(raw_reason));
+            }
         }
     }
 
@@ -249,6 +260,7 @@ impl App {
             self.coop_ux.prefs.character = Some(look.clone()).filter(|l| !l.is_empty());
         }
         if request.host {
+            self.coop_ux.host_password.clone_from(&request.password);
             self.coop_ux.prefs.port = Some(request.port);
             self.coop_ux.prefs.max_players = Some(request.max_players);
             crate::coop_net::set_max_players(self.coop_ux.prefs.host_max_players());
@@ -266,6 +278,7 @@ impl App {
                 }
             }
         } else {
+            self.coop_ux.join_password.clone_from(&request.password);
             self.coop_ux.prefs.address = Some(request.address.clone());
         }
         if let Some(path) = &self.coop_ux.path {
@@ -301,6 +314,7 @@ mod tests {
             max_players: 4,
             difficulty: 2,
             address: address.into(),
+            password: String::new(),
             name: "Ann".into(),
             character: 0,
             rules: Vec::new(),
