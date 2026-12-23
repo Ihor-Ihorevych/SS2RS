@@ -433,6 +433,35 @@ impl AttachmentRig {
             .collect()
     }
 
+    /// Whether the attachment (or bone) `name` hangs on the bone `ancestor` or on one of its
+    /// descendants (ignoring ASCII case): a slot is on its bone, a bone on itself.
+    #[must_use]
+    pub fn hangs_on(&self, name: &str, ancestor: &str) -> bool {
+        let Some(sk) = &self.skeleton else {
+            return false;
+        };
+        let bone = self
+            .slots
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
+            .map_or_else(|| sk.index_of_name(name), |s| s.bone);
+        let Some(target) = sk.index_of_name(ancestor) else {
+            return false;
+        };
+        let mut at = bone;
+        // A skeleton is a forest: the walk ends at a root.
+        for _ in 0..sk.bones().len() {
+            let Some(i) = at else {
+                return false;
+            };
+            if i == target {
+                return true;
+            }
+            at = sk.bones()[i].parent.and_then(|p| sk.index_of(p));
+        }
+        false
+    }
+
     /// Whether the rig has the attachment `name` (ignoring ASCII case).
     #[must_use]
     pub fn has(&self, name: &str) -> bool {

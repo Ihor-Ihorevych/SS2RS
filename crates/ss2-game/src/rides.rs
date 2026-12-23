@@ -27,6 +27,11 @@
 //! [`RideProfile::gun_pivot`]). The hover fighter's run-over record is for its brain, the player's ramming is its kick
 //! record ([`crate::entities::GameplayWorld::kick_from_ride`]).
 //!
+//! T09-245: a turret's gun tilts only as far as its model's up-down joint lets it
+//! ([`RideProfile::gun_limits`], [`crate::turret_joint`]), and the seat of a turret hangs on the
+//! part the gun tilts with ([`Seat::on_gun`]), so the rider tilts with it
+//! ([`crate::entities::GameplayWorld::seat_point`]).
+//!
 //! T09-168: an aircraft is flown ([`RideKind::Air`], [`crate::ride_flight`]), and a ride's
 //! secondary fire key starts its `sp_pfPlayerFire` 2 attack ([`RideProfile::secondary`]: the
 //! player's helicopter has one, its machine gun; T09-225 missed it, it read only the vehicles).
@@ -101,6 +106,9 @@ pub struct Seat {
     pub entering: Vec<RideAnim>,
     /// The first way's exiting sequence (`wts_csoExitingAnimSequence`).
     pub exiting: Vec<RideAnim>,
+    /// The seat hangs on the part of the model the gun tilts with (T09-245: every retail
+    /// turret's does), so it tilts with the gun.
+    pub on_gun: bool,
 }
 
 impl Seat {
@@ -552,6 +560,10 @@ pub struct RideProfile {
     /// A turret's gun pivot in model space, the bone its gun tilts about (T09-225; `None`: no
     /// such bone, or not a turret).
     pub gun_pivot: Option<Vec3>,
+    /// How far the gun tilts, down (negative) and up, radians: its model's up-down joint's limits
+    /// (T09-245, [`crate::turret_joint::pitch_limits`]); `None` when they are not read
+    /// ([`crate::turret::PITCH_RANGE`] holds).
+    pub gun_limits: Option<(f32, f32)>,
 }
 
 /// The bones a turret's gun tilts on, the first the model has: the up-down joint of the cannon
@@ -864,6 +876,10 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             |m| AttachmentRig::from_model(vfs, &m),
         );
     let place = |name: &str| rig.place_at_rest(name).map(|p| p.position);
+    let gun_bone = GUN_BONES
+        .iter()
+        .copied()
+        .find(|bone| rig.bone_point(bone).is_some());
     let sequence = |way: Option<&ParamObject>, name: &str| -> Vec<RideAnim> {
         contained(way.and_then(|w| object(w, name)))
             .map(|step| RideAnim {
@@ -879,6 +895,7 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
         .map(|seat| {
             let way = contained(object(seat, "psd_csoWaysToSeat")).next();
             let attachment = text(seat, "psd_idSeatAttachment");
+            let on_gun = gun_bone.is_some_and(|gun| rig.hangs_on(&attachment, gun));
             Seat {
                 name: text(seat, "psd_idSeatName"),
                 flags: flags_of(seat, "psd_sfSeatFlags"),
@@ -889,6 +906,7 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
                 moving: text(seat, "psd_idRiderAnimRideMoving"),
                 entering: sequence(way, "wts_csoEnteringAnimSequence"),
                 exiting: sequence(way, "wts_csoExitingAnimSequence"),
+                on_gun,
             }
         })
         .collect();
@@ -942,6 +960,9 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             .map(str::to_string),
         gun_pivot: matches!(kind, RideKind::Turret { .. })
             .then(|| GUN_BONES.iter().find_map(|b| rig.bone_point(b)))
+            .flatten(),
+        gun_limits: matches!(kind, RideKind::Turret { .. })
+            .then(|| crate::turret::read_pitch_limits(vfs, path))
             .flatten(),
     })
 }

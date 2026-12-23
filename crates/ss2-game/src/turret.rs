@@ -104,9 +104,10 @@ pub fn spin_step(
     (step, speed)
 }
 
-/// How far a gun tilts, radians: down and up (the range of the turrets' ride camera, 30 degrees
-/// down and 45 up; the instance's own joint limits `tpe_fDnJointLimitEul` and `tpe_fUpJointLimitEul`
-/// are not read, a stand-in).
+/// How far a gun tilts when its model's joint says nothing, radians: down and up (the range of the
+/// turrets' ride camera, 30 degrees down and 45 up). Every retail turret has its own joint limits
+/// ([`crate::turret_joint::pitch_limits`], `tpe_fDnJointLimitEul` and `tpe_fUpJointLimitEul`),
+/// which [`GunMotion::limits`] holds.
 pub const PITCH_RANGE: (f32, f32) = (-std::f32::consts::FRAC_PI_6, std::f32::consts::FRAC_PI_4);
 
 /// What a fixed mount's gun is doing (T09-225): how fast it turns about the vertical and which
@@ -121,15 +122,25 @@ pub struct GunMotion {
     pub pitch: f32,
     /// The tilting speed, radians per second.
     pub pitch_speed: f32,
+    /// How far it may tilt, down (negative) and up, radians: its model's joint limits (T09-245);
+    /// `None` until they are read ([`PITCH_RANGE`] meanwhile).
+    pub limits: Option<(f32, f32)>,
 }
 
 impl GunMotion {
-    /// One step of `dt` seconds of the tilt towards `desired` (clamped to [`PITCH_RANGE`]), at the
+    /// How far the gun may tilt now, radians: down (negative) and up.
+    #[must_use]
+    pub fn range(&self) -> (f32, f32) {
+        self.limits.unwrap_or(PITCH_RANGE)
+    }
+
+    /// One step of `dt` seconds of the tilt towards `desired` (clamped to [`Self::range`]), at the
     /// gun's top speed `max_speed` and its acceleration and deceleration `accel`.
     pub fn tilt_towards(&mut self, desired: f32, max_speed: f32, accel: (f32, f32), dt: f32) {
-        let desired = desired.clamp(PITCH_RANGE.0, PITCH_RANGE.1);
+        let range = self.range();
+        let desired = desired.clamp(range.0, range.1);
         let (step, speed) = spin_step(self.pitch, desired, self.pitch_speed, max_speed, accel, dt);
-        self.pitch = (self.pitch + step).clamp(PITCH_RANGE.0, PITCH_RANGE.1);
+        self.pitch = (self.pitch + step).clamp(range.0, range.1);
         self.pitch_speed = speed;
     }
 
@@ -203,6 +214,15 @@ pub fn read_gun_acceleration(vfs: &dyn Vfs, path: &str) -> Option<(f32, f32)> {
     Some(gun_acceleration_of(
         &EntityParams::from_bytes(&bytes).ok()?.root,
     ))
+}
+
+/// How far the gun of the turret whose parameter file is at `path` tilts, radians, down
+/// (negative) and up: its model's up-down joint ([`crate::turret_joint::pitch_limits`]); `None`
+/// when the file or the joint cannot be read.
+#[must_use]
+pub fn read_pitch_limits(vfs: &dyn Vfs, path: &str) -> Option<(f32, f32)> {
+    let model = crate::model_clips::puppet_model_path(vfs, path)?;
+    crate::turret_joint::pitch_limits(&vfs.read(&VfsPath::new(&model).ok()?).ok()?)
 }
 
 /// [`turn_rate_of`] for the parameter file at `path`; `None` when the file cannot be read or is not
@@ -337,6 +357,34 @@ mod tests {
             gun.tilt_towards(-2.0, PI, inf, 0.1);
         }
         assert!((gun.pitch - PITCH_RANGE.0).abs() < 1e-5);
+    }
+
+    /// T09-245: a gun with joint limits of its own goes no further than they say (the cannon's
+    /// are 5 degrees down and 20 up), however it is asked.
+    #[test]
+    fn the_joint_limits_of_the_model_bound_the_tilt() {
+        let mut gun = GunMotion {
+            limits: Some((-5f32.to_radians(), 20f32.to_radians())),
+            ..GunMotion::default()
+        };
+        let inf = (f32::INFINITY, f32::INFINITY);
+        for _ in 0..100 {
+            gun.tilt_towards(2.0, PI, inf, 0.1);
+        }
+        assert!(
+            (gun.pitch - 20f32.to_radians()).abs() < 1e-5,
+            "{}",
+            gun.pitch
+        );
+        for _ in 0..100 {
+            gun.tilt_towards(-2.0, PI, inf, 0.1);
+        }
+        assert!(
+            (gun.pitch + 5f32.to_radians()).abs() < 1e-5,
+            "{}",
+            gun.pitch
+        );
+        assert_eq!(GunMotion::default().range(), PITCH_RANGE);
     }
 
     #[test]

@@ -169,6 +169,9 @@ mod replica_mechanisms;
 mod replica_pose;
 #[path = "entities_rides.rs"]
 mod rides_glue;
+// T09-245: a tilted ride and its "to fix" prompt.
+#[path = "entities_ride_fix.rs"]
+mod ride_fix;
 // T09-205: the characters as the walking player meets them.
 #[path = "entities_solid.rs"]
 mod solid_glue;
@@ -1193,6 +1196,9 @@ struct ResolvedPuppet {
     /// How its gun speeds up and slows down ([`PuppetRuntime::gun_accel`]).
     #[serde(default)]
     gun_accel: Option<(f32, f32)>,
+    /// How far its gun tilts ([`crate::turret::GunMotion::limits`], T09-245).
+    #[serde(default)]
+    gun_limits: Option<(f32, f32)>,
 }
 
 /// An enemy's nominal health on this difficulty (T09-031b): the parameter file's health times
@@ -1233,6 +1239,7 @@ impl ResolvedPuppet {
         if puppet.fixed_mount {
             puppet.turn_rate = self.turn_rate;
             puppet.gun_accel = self.gun_accel;
+            puppet.gun.limits = self.gun_limits;
         }
         // `OnBoot`: health and its maximum are the parameter file's nominal health, whatever the
         // placement stored (T09-062). A puppet already hurt keeps what it has.
@@ -1285,8 +1292,8 @@ impl ResolvedPuppet {
     }
 }
 
-/// A turret's turning rate, and how its gun speeds up and slows down.
-type TurretTurning = (f32, Option<(f32, f32)>);
+/// A turret's turning rate, how its gun speeds up and slows down, and how far it tilts.
+type TurretTurning = (f32, Option<(f32, f32)>, Option<(f32, f32)>);
 
 /// The file the member `name` of a puppet's record names.
 fn puppet_file(record: &Record, name: &str) -> Option<String> {
@@ -1452,15 +1459,20 @@ impl ResolveFiles {
         let turret = params.and_then(|path| {
             *self.turrets.entry(path.to_string()).or_insert_with(|| {
                 let rate = crate::turret::read_turn_rate(vfs, path)?;
-                Some((rate, crate::turret::read_gun_acceleration(vfs, path)))
+                Some((
+                    rate,
+                    crate::turret::read_gun_acceleration(vfs, path),
+                    crate::turret::read_pitch_limits(vfs, path),
+                ))
             })
         });
         ResolvedPuppet {
             attack,
             speed_range,
             keep_breath,
-            turn_rate: turret.map(|(rate, _)| rate),
-            gun_accel: turret.and_then(|(_, accel)| accel),
+            turn_rate: turret.map(|(rate, ..)| rate),
+            gun_accel: turret.and_then(|(_, accel, _)| accel),
+            gun_limits: turret.and_then(|(.., limits)| limits),
             kill_score,
             sniper_multiplier,
             brain,

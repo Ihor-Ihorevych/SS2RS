@@ -438,6 +438,7 @@ fn a_ball_that_can_be_sat_in_lies_on_the_floor_until_the_player_drives_it() {
                 moving: String::new(),
                 entering: Vec::new(),
                 exiting: Vec::new(),
+                on_gun: false,
             }],
             kind: RideKind::Other,
             camera: RideCamera::named(""),
@@ -447,6 +448,7 @@ fn a_ball_that_can_be_sat_in_lies_on_the_floor_until_the_player_drives_it() {
             icon: None,
             ammo_icon: None,
             gun_pivot: None,
+            gun_limits: None,
         },
     );
     let ball = world

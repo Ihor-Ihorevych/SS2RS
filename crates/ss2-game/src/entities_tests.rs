@@ -6089,6 +6089,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             sniper_multiplier: 1.0,
             turn_rate: Some(1.5),
             gun_accel: Some((4.0, 5.0)),
+            gun_limits: None,
             attack: EnemyAttackProfile {
                 chase_speed: 0.0,
                 melee: Some(MeleeAttack {
