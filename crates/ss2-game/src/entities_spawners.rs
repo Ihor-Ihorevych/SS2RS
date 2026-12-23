@@ -1883,6 +1883,7 @@ fn formation_of(
     Some(Formation {
         shape,
         reverse: flag(object, "CFormation", "1"),
+        turned: flag(object, "CFormation", "3"),
         permute: flag(object, "CFormation", "2"),
         random: flag(object, "CFormation", "5"),
     })

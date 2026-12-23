@@ -7311,3 +7311,26 @@ fn a_door_put_back_keeps_its_detection_box() {
     old.carry_door_boxes(&mut fresh);
     assert_eq!(fresh.triggers.area(id), old.triggers.area(id));
 }
+
+/// T09-805: a patrol's `Die` kills its puppet, but not the level's registered boss.
+#[test]
+fn a_patrol_that_ends_in_die_does_not_kill_the_boss() {
+    for boss in [false, true] {
+        let (mut world, puppet, tactics) =
+            patrol_world(1, &[patrol_tactic(crate::tactics::OnLastMarker::Die)]);
+        let p = world.puppet_mut(puppet).unwrap();
+        p.patrol.default_tactic = Some(tactics[0]);
+        p.patrol.desired_tactic = Some(tactics[0]);
+        p.script.boss = boss;
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        for _ in 0..600 {
+            world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        }
+        assert_eq!(
+            world.puppet(puppet).is_some_and(|p| p.alive),
+            boss,
+            "boss: {boss}"
+        );
+    }
+}

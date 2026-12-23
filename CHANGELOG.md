@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- Enemies of the formations that turn them round now face the way they do in the original.
 - Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - The wide bosses (Kwongo, Prince Chan, the Transformer, ZumZum) kick and break only what their own body parts touch, not everything within the radius of their model hull.

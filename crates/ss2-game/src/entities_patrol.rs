@@ -548,7 +548,9 @@ impl PuppetRuntime {
         self.patrol.markers = markers;
         self.patrol.rng = rng;
         match command {
-            Some(PuppetCommand::Die) => {
+            // T09-805: `Die` is a hit of the amount the level's registered boss ignores
+            // (`behavior-marker-movers.md` 2.4a).
+            Some(PuppetCommand::Die) if !self.script.boss => {
                 self.health = 0.0;
                 self.accumulated_damage = super::KILL_ACCUMULATED_DAMAGE;
                 self.alive = false;
@@ -557,7 +559,7 @@ impl PuppetRuntime {
                 self.hidden = true;
                 self.blackboard.forget();
             }
-            Some(PuppetCommand::Disappear) | None => {}
+            Some(PuppetCommand::Die | PuppetCommand::Disappear) | None => {}
         }
         if out.result == MoverResult::ReplaceMe {
             // `TacticEnded`, the next tactic, and the band's mover again after 0.01 s.
