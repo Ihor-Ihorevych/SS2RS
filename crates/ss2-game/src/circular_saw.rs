@@ -17,8 +17,9 @@
 //! is not in the weapon file: the entity's constructor sets 200, 400 in a deathmatch.
 //!
 //! **Impulse.** Each ray also pushes the body it meets by `cswp_fCuttingForceImpulse` along the
-//! ray ([`SawRayHit::impulse`]). Nothing here has a body that takes an impulse (puppets are moved
-//! by their AI; a hanging prop is let go by the damage itself), so it is only reported.
+//! ray ([`SawRayHit::impulse`]); it goes with the damage ([`DamageHit::impulse`]), which a free prop and a
+//! falling corpse take. The retail number is 1 kg m/s, so it hardly moves anything. Living puppets are moved
+//! by their AI and take none.
 //!
 //! **Contact.** Only the middle ray plays the effect of what it meets (the surface material's
 //! `ChainSaw` event) and decides how hard the view shakes ([`SawShake`]).
@@ -174,7 +175,7 @@ pub struct SawRayHit {
     pub normal: Vec3,
     /// Which way the ray ran (unit).
     pub direction: Vec3,
-    /// The push on the body met (module docs: reported, not applied).
+    /// The push on the body met (module docs).
     pub impulse: Vec3,
     /// The surface's physical material (the static level; 0 otherwise).
     pub material: PhysMaterialId,
@@ -254,7 +255,8 @@ pub fn cut(
             target = Some(t.target_id());
             if amount != 0.0 {
                 killed = t.receive_damage(DamageHit {
-                    impulse: None,
+                    // T09-188: the ray's own push, which a prop's or a corpse's body takes.
+                    impulse: Some(direction * params.impulse),
                     amount,
                     damage_type: DamageType::Cutting,
                     dealer: owner,
