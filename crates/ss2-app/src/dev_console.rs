@@ -2,7 +2,8 @@
 //!
 //! The back quote key opens the drop-down console of `ss2_ui::devconsole` over whatever is on screen (a menu, a level,
 //! the loading screen); while it is open it takes every key and every typed character, so nothing reaches the game
-//! behind it. Console variables: `r_show_fps` (a corner overlay with the frame rate and frame times) and `net_graph`
+//! behind it. Console variables: `r_show_fps` (a corner overlay with the frame rate and frame times), `r_gpu_times` (the
+//! GPU time of each pass, T04-019b) and `net_graph`
 //! (the network figures of a co-op run; in the single-player game the overlay says there is no session). Commands:
 //! `map <level>` starts a level by its id, `quit` leaves the program; the console's own `help`, `cvarlist`, `set`
 //! and `toggle` work as in any console.
@@ -49,6 +50,8 @@ pub(crate) struct DevConsole {
     stats: FrameStats,
     /// T08-044: the lines of the `net_graph` overlay, set by the app while a co-op run goes on.
     net_lines: Vec<String>,
+    /// T04-019b: the lines of the `r_gpu_times` overlay, set by the app each frame while it is on.
+    gpu_lines: Vec<String>,
     requests: Rc<RefCell<Vec<ConsoleRequest>>>,
     /// The key that opened the console also sends its text right after it: drop that text.
     swallow_text: bool,
@@ -72,6 +75,7 @@ impl DevConsole {
             view,
             stats: FrameStats::new(STATS_WINDOW),
             net_lines: Vec::new(),
+            gpu_lines: Vec::new(),
             requests,
             swallow_text: false,
         }
@@ -85,6 +89,11 @@ impl DevConsole {
             "r_show_fps",
             CVarValue::Bool(false),
             "show the frame rate and frame times in a corner of the screen",
+        ))?;
+        console.register_cvar(CVarSpec::new(
+            "r_gpu_times",
+            CVarValue::Bool(false),
+            "show the GPU time of each render pass (needs a graphics card with timestamp queries)",
         ))?;
         console.register_cvar(CVarSpec::new(
             "net_graph",
@@ -155,6 +164,16 @@ impl DevConsole {
     pub(crate) fn record_frame(&mut self, delta: Duration) {
         self.stats
             .record_micros(u64::try_from(delta.as_micros()).unwrap_or(u64::MAX));
+    }
+
+    /// Whether the `r_gpu_times` overlay is on (the app then times the passes and builds its lines each frame).
+    pub(crate) fn gpu_times_on(&self) -> bool {
+        self.flag("r_gpu_times")
+    }
+
+    /// The lines of the `r_gpu_times` overlay.
+    pub(crate) fn set_gpu_lines(&mut self, lines: Vec<String>) {
+        self.gpu_lines = lines;
     }
 
     /// Whether the `net_graph` overlay is on (the app then builds its lines each frame).
@@ -236,6 +255,9 @@ impl DevConsole {
                 &mut list,
                 draw_overlay(&stats_lines(&self.stats), Corner::TopRight),
             );
+        }
+        if self.flag("r_gpu_times") {
+            append(&mut list, draw_overlay(&self.gpu_lines, Corner::TopLeft));
         }
         if self.flag("net_graph") {
             let lines = if self.net_lines.is_empty() {

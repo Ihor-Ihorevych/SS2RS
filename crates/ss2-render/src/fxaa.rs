@@ -193,6 +193,7 @@ impl FxaaGpu {
                 },
             ],
         });
+        let stamp = crate::gpu_timer::stamp("fxaa");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("fxaa"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -205,7 +206,7 @@ impl FxaaGpu {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });

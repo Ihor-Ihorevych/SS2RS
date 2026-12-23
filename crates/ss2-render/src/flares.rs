@@ -398,6 +398,7 @@ impl FlaresGpu {
         resolve: Option<&wgpu::TextureView>,
         label: &str,
     ) -> wgpu::RenderPass<'e> {
+        let stamp = crate::gpu_timer::stamp("flares");
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -410,7 +411,7 @@ impl FlaresGpu {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         })

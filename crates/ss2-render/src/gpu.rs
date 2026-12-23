@@ -63,7 +63,9 @@ impl LimitsProfile {
     fn features(self, offered: wgpu::Features) -> wgpu::Features {
         let mut wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
-            | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER;
+            | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+            // GPU time per pass for the developer overlay (T04-019b); only asked for when the device has it.
+            | wgpu::Features::TIMESTAMP_QUERY;
         if self != Self::Native {
             wanted.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
         }

@@ -2629,6 +2629,7 @@ impl WorldGpu {
         let Some((depth, _)) = &self.depth else {
             return;
         };
+        let stamp = crate::gpu_timer::stamp("world");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world"),
             color_attachments: &[Some(Self::colour_attachment(
@@ -2650,7 +2651,7 @@ impl WorldGpu {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -2767,6 +2768,7 @@ impl WorldGpu {
                     skinned: &self.skinned,
                 },
             );
+            let stamp = crate::gpu_timer::stamp("world");
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world after refraction"),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -2781,6 +2783,7 @@ impl WorldGpu {
                     }),
                     stencil_ops: None,
                 }),
+                timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
                 ..refraction_pass
             });
             pass.set_bind_group(0, &self.camera_group, &[]);
@@ -2988,6 +2991,7 @@ impl WorldGpu {
         let Some((depth, _)) = &self.viewmodel_depth else {
             return;
         };
+        let stamp = crate::gpu_timer::stamp("view model");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("viewmodel"),
             color_attachments: &[Some(Self::colour_attachment(
@@ -3004,7 +3008,7 @@ impl WorldGpu {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
