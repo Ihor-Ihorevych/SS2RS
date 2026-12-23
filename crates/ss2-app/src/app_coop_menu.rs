@@ -42,7 +42,7 @@ pub(super) struct CoopUx {
     /// T08-019b: the LAN search of the Join form.
     search: Option<crate::coop_discovery::LanSearch>,
     /// T09-009: the choices behind the rows of the character setting.
-    looks: Vec<String>,
+    pub(super) looks: Vec<String>,
     /// T09-783: the one with the focus while it is being chosen.
     pub(super) page: crate::character_page::CharacterPage,
     /// T08-090: the passwords typed in this run, of the game hosted and of the one joined (they are not written down).
@@ -247,6 +247,7 @@ impl App {
         };
         match command {
             CoopMenuCommand::Back => {
+                self.profile_characters_back();
                 self.coop_screen = None;
                 self.coop_ux.search = None;
             }

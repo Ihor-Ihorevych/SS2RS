@@ -9,12 +9,120 @@
 
 use ss2_core::settings::Settings;
 use ss2_platform_api::{InputEvent, KeyCode};
+use ss2_ui::ScreenId;
 use ss2_ui::UiInput;
+use ss2_ui::options_panel::OptionsPanel;
+use ss2_ui::profile_hub::HubLink;
 use ss2_ui::profile_screen::{ProfileCommand, ProfileScreen};
 
 use super::{App, MenuCommand, controls, options};
 
+/// The caption of the options page of the keyboard and mouse controls (and the controller's one row), and of the page of the profile's game options.
+const CONTROLS_PAGE: &str = "CONTROLS";
+const GAME_PAGE: &str = "GAME OPTIONS";
+
+/// T10-095: where the page of the player's settings went while a page of another screen is up, and what comes back.
+#[derive(Default)]
+pub(super) struct ProfileTrip {
+    /// The profile list with the page of settings over it, set aside while one of the screens it links to is up.
+    stash: Option<ProfileScreen>,
+    /// The options page that opens straight (its caption and the row to focus), until the options screen is built; `Some` after that too while it shows.
+    options: Option<(&'static str, Option<&'static str>)>,
+    /// Whether the screen up is the options screen (the other is the page of characters).
+    via_options: bool,
+}
+
+impl ProfileTrip {
+    /// Open the page the trip is for on a new options `panel`.
+    pub(super) fn open_page(&mut self, panel: &mut OptionsPanel) {
+        if let Some((title, row)) = self.options.take() {
+            panel.open_direct(title, row);
+        }
+    }
+}
+
 impl App {
+    /// "Profile Settings": the profile list, whose choice opens the page of that player's settings (T10-095).
+    pub(super) fn open_profile_settings(&mut self) {
+        let (names, active) = match &self.profiles {
+            Some(store) => (store.names(), store.active()),
+            None => (Vec::new(), 0),
+        };
+        let mut screen = ProfileScreen::for_settings(names, active);
+        screen.set_kept(Some(0));
+        // With nowhere to keep profiles there is nothing to choose: the page opens at once.
+        if self.profiles.is_none() {
+            screen.open_settings();
+        }
+        self.profile_screen = Some(screen);
+    }
+
+    /// Back from an options page or the page of characters that the page of settings opened: show the page of settings again.
+    pub(super) fn profile_trip_return(&mut self) {
+        let trip = &mut self.profile_trip;
+        if trip.via_options && trip.stash.is_some() && self.menu.screen() != ScreenId::Options {
+            trip.via_options = false;
+            trip.options = None;
+            self.profile_screen = trip.stash.take();
+        }
+    }
+
+    /// The page of characters was left: keep the character chosen and show the page of settings again.
+    pub(super) fn profile_characters_back(&mut self) {
+        if self.profile_trip.via_options {
+            return;
+        }
+        let Some(stash) = self.profile_trip.stash.take() else {
+            return;
+        };
+        if let Some(screen) = &self.coop_screen
+            && let Some(look) = self.coop_ux.looks.get(screen.chosen_character())
+        {
+            self.coop_ux.prefs.character = Some(look.clone()).filter(|l| !l.is_empty());
+            self.coop_ux.save_prefs();
+        }
+        self.profile_screen = Some(stash);
+    }
+
+    /// A link of the page of settings: the screen it opens takes the place of the list until it is left.
+    fn open_profile_link(&mut self, link: HubLink) {
+        match link {
+            HubLink::ChangeName => {}
+            HubLink::Controls => self.profile_options_page(CONTROLS_PAGE, None),
+            // Stand-in: the original's page is the pad's axes and buttons; ours has the dead zone, on the controls page.
+            HubLink::Controller => {
+                self.profile_options_page(CONTROLS_PAGE, Some("controller_dead_zone"));
+            }
+            // Stand-in: the original's page of the profile's input and view options is the game options page here.
+            HubLink::Advanced => self.profile_options_page(GAME_PAGE, None),
+            HubLink::Characters => self.profile_characters(),
+        }
+    }
+
+    fn profile_options_page(&mut self, title: &'static str, row: Option<&'static str>) {
+        self.profile_trip.stash = self.profile_screen.take();
+        self.profile_trip.options = Some((title, row));
+        self.profile_trip.via_options = true;
+        let commands = self.menu.open_options_screen();
+        self.run_menu_commands(commands);
+    }
+
+    fn profile_characters(&mut self) {
+        self.open_coop_menu();
+        if self.coop_ux.looks.len() < 2 {
+            self.coop_screen = None;
+            if let Some(screen) = &mut self.profile_screen {
+                screen.show_message("There is only one character to choose.");
+            }
+            return;
+        }
+        if let Some(screen) = &mut self.coop_screen {
+            screen.pick_character_only();
+        }
+        self.profile_trip.stash = self.profile_screen.take();
+        self.profile_trip.via_options = false;
+    }
+
     /// "Single Player": show the profile list, or go straight on when there is nowhere to keep profiles.
     pub(super) fn open_profiles(&mut self) {
         let Some(store) = &self.profiles else {
@@ -58,15 +166,14 @@ impl App {
         self.profile_command(command);
     }
 
-    /// The keys of the list that are not navigation: Insert makes a profile, F2 changes the name of the focused one and
-    /// Delete deletes it. `true` when the key was one of them.
+    /// The keys of the list that are not navigation: Insert makes a profile and Delete deletes the focused one (the name is changed on the page of
+    /// the player's settings). `true` when the key was one of them.
     pub(super) fn profile_key(&mut self, key: KeyCode) -> bool {
         let Some(screen) = self.profile_screen.as_mut() else {
             return false;
         };
         match key {
             KeyCode::Insert => screen.begin_new(),
-            KeyCode::F2 => screen.begin_rename(),
             KeyCode::Delete => screen.begin_delete(),
             _ => return false,
         }
@@ -84,6 +191,19 @@ impl App {
     fn profile_command(&mut self, command: ProfileCommand) {
         match command {
             ProfileCommand::Back => self.profile_screen = None,
+            ProfileCommand::Choose(index)
+                if self
+                    .profile_screen
+                    .as_ref()
+                    .is_some_and(ProfileScreen::is_for_settings) =>
+            {
+                self.use_profile(index);
+                self.profiles_changed(index);
+                if let Some(screen) = &mut self.profile_screen {
+                    screen.open_settings();
+                }
+            }
+            ProfileCommand::Open(link) => self.open_profile_link(link),
             ProfileCommand::Choose(index) => {
                 self.profile_screen = None;
                 self.use_profile(index);
