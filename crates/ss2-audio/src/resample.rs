@@ -1,5 +1,5 @@
-//! Sample-rate conversion from the mixer's rate to the device's (T06-001): a streaming, polyphase, **windowed-sinc** resampler for
-//! interleaved stereo.
+//! Sample-rate conversion: a streaming, polyphase, **windowed-sinc** resampler for interleaved stereo from the mixer's rate to the
+//! device's (T06-001), and the same kernel read at any position of a decoded buffer, for sources below the mixer's rate (T06-027).
 //!
 //! The mixer works at one fixed rate (44.1 kHz, the original's) and the device runs at whatever its driver says (usually 48 kHz),
 //! so everything the mixer produces goes through this on its way out. It is a band-limited interpolator: each output frame is a
@@ -52,6 +52,146 @@ fn sinc(x: f64) -> f64 {
     }
 }
 
+/// `(phases + 1) * 2 * half` weights of a Kaiser-windowed sinc that cuts at `cutoff` (a share of the input's Nyquist frequency);
+/// row `p` is the kernel for a fraction of `p / phases` of the way from the input frame at the position to the next one.
+fn kernel_table(half: usize, phases: usize, cutoff: f64) -> Vec<f32> {
+    let taps = 2 * half;
+    let mut table = vec![0.0f32; (phases + 1) * taps];
+    let i0_beta = bessel_i0(KAISER_BETA);
+    for p in 0..=phases {
+        let frac = p as f64 / phases as f64;
+        let row = &mut table[p * taps..(p + 1) * taps];
+        let mut weights = vec![0.0f64; taps];
+        for (j, w) in weights.iter_mut().enumerate() {
+            // The tap at input offset `k` from the integer part of the position; its distance from the position is `k - frac`.
+            let k = j as f64 - half as f64 + 1.0;
+            let x = k - frac;
+            let r = x / half as f64;
+            let window = if r.abs() >= 1.0 {
+                0.0
+            } else {
+                bessel_i0(KAISER_BETA * (1.0 - r * r).sqrt()) / i0_beta
+            };
+            *w = cutoff * sinc(cutoff * x) * window;
+        }
+        // Unit gain at DC for every phase, so a level never wobbles with the position.
+        let sum: f64 = weights.iter().sum();
+        for (dst, w) in row.iter_mut().zip(&weights) {
+            *dst = (w / sum) as f32;
+        }
+    }
+    table
+}
+
+/// Taps of the [`SourceKernel`].
+const TAPS: usize = 2 * HALF_TAPS;
+/// Phases of the [`SourceKernel`]: a power of two, so that the positions of 22.05 and 11.025 kHz sources in a 44.1 kHz mix fall
+/// exactly on a row. Other positions (a pitch that is not whole) are interpolated between two rows.
+const SOURCE_PHASES: usize = 512;
+
+/// The band-limited read of a decoded buffer **at any position**, for a source that is played below the mixer's rate. Unlike
+/// [`Resampler`] it keeps no state: the position, the loop and the end stay the voice's own. The table is built once (about
+/// 100 KiB), and reading allocates nothing.
+pub(crate) struct SourceKernel {
+    table: Vec<f32>,
+}
+
+impl SourceKernel {
+    pub(crate) fn new() -> Self {
+        Self {
+            table: kernel_table(HALF_TAPS, SOURCE_PHASES, CUTOFF),
+        }
+    }
+
+    /// The left and right values at `frame + frac` of `samples` (interleaved, 1 or 2 `channels`; a mono source gives both
+    /// sides the same). Around the ends a `looped` source wraps round and any other is silent. An empty buffer is silent.
+    pub(crate) fn read(
+        &self,
+        samples: &[f32],
+        channels: usize,
+        looped: bool,
+        frame: usize,
+        frac: f64,
+    ) -> [f32; 2] {
+        let frames = samples.len() / channels;
+        if frames == 0 {
+            return [0.0; 2];
+        }
+        // The weights for this fraction.
+        let x = frac * SOURCE_PHASES as f64;
+        let row = (x as usize).min(SOURCE_PHASES - 1);
+        let mu = (x - row as f64) as f32;
+        let rows = &self.table[row * TAPS..(row + 2) * TAPS];
+        let (k0, k1) = rows.split_at(TAPS);
+        let mut weights = [0.0f32; TAPS];
+        for ((w, a), b) in weights.iter_mut().zip(k0).zip(k1) {
+            *w = a + (b - a) * mu;
+        }
+        // The input frames the kernel reaches: `frame - HALF_TAPS + 1 ..= frame + HALF_TAPS`.
+        let edge;
+        let window = match (frame + 1).checked_sub(HALF_TAPS) {
+            Some(first) if first + TAPS <= frames => {
+                &samples[first * channels..(first + TAPS) * channels]
+            }
+            _ => {
+                edge = edge_window(samples, channels, looped, frame);
+                &edge[..TAPS * channels]
+            }
+        };
+        if channels == 1 {
+            let mono: &[f32; TAPS] = window.try_into().expect("the window is the kernel's width");
+            let v = dot(&weights, mono);
+            [v, v]
+        } else {
+            let (mut left, mut right) = ([0.0f32; TAPS], [0.0f32; TAPS]);
+            for ((l, r), f) in left
+                .iter_mut()
+                .zip(&mut right)
+                .zip(window.as_chunks::<2>().0)
+            {
+                [*l, *r] = *f;
+            }
+            [dot(&weights, &left), dot(&weights, &right)]
+        }
+    }
+}
+
+/// The kernel's input frames around `frame` when they reach past an end of the buffer: wrapped for a loop, silence otherwise.
+fn edge_window(samples: &[f32], channels: usize, looped: bool, frame: usize) -> [f32; 2 * TAPS] {
+    let frames = (samples.len() / channels) as i64;
+    let mut window = [0.0f32; 2 * TAPS];
+    for (j, dst) in window[..TAPS * channels]
+        .chunks_exact_mut(channels)
+        .enumerate()
+    {
+        let at = frame as i64 + j as i64 + 1 - HALF_TAPS as i64;
+        let at = if looped { at.rem_euclid(frames) } else { at };
+        if (0..frames).contains(&at) {
+            let at = at as usize;
+            dst.copy_from_slice(&samples[at * channels..(at + 1) * channels]);
+        }
+    }
+    window
+}
+
+/// The sum of `weights[j] * samples[j]`, in eight lanes so that the compiler can use vector instructions.
+#[inline]
+fn dot(weights: &[f32; TAPS], samples: &[f32; TAPS]) -> f32 {
+    const LANES: usize = 8;
+    let mut lanes = [0.0f32; LANES];
+    for (w, s) in weights
+        .as_chunks::<LANES>()
+        .0
+        .iter()
+        .zip(samples.as_chunks::<LANES>().0)
+    {
+        for i in 0..LANES {
+            lanes[i] += w[i] * s[i];
+        }
+    }
+    lanes.iter().sum()
+}
+
 /// A streaming stereo resampler. See the module documentation.
 pub struct Resampler {
     in_rate: u32,
@@ -89,33 +229,11 @@ impl Resampler {
         let half = (HALF_TAPS as f64 / scale).ceil() as usize;
         let phases = usize::try_from(out_red).map_or(MAX_PHASES, |p| p.min(MAX_PHASES));
         let taps = 2 * half;
-        let mut table = vec![0.0f32; (phases + 1) * taps];
-        if !identity {
-            let cutoff = CUTOFF * scale;
-            let i0_beta = bessel_i0(KAISER_BETA);
-            for p in 0..=phases {
-                let frac = p as f64 / phases as f64;
-                let row = &mut table[p * taps..(p + 1) * taps];
-                let mut weights = vec![0.0f64; taps];
-                for (j, w) in weights.iter_mut().enumerate() {
-                    // The tap at input offset `k` from the integer part of the position; its distance from the position is `k - frac`.
-                    let k = j as f64 - half as f64 + 1.0;
-                    let x = k - frac;
-                    let r = x / half as f64;
-                    let window = if r.abs() >= 1.0 {
-                        0.0
-                    } else {
-                        bessel_i0(KAISER_BETA * (1.0 - r * r).sqrt()) / i0_beta
-                    };
-                    *w = cutoff * sinc(cutoff * x) * window;
-                }
-                // Unit gain at DC for every phase, so a level never wobbles with the position.
-                let sum: f64 = weights.iter().sum();
-                for (dst, w) in row.iter_mut().zip(&weights) {
-                    *dst = (w / sum) as f32;
-                }
-            }
-        }
+        let table = if identity {
+            vec![0.0; (phases + 1) * taps]
+        } else {
+            kernel_table(half, phases, CUTOFF * scale)
+        };
         Some(Self {
             in_rate,
             out_rate,

@@ -1479,3 +1479,166 @@ fn a_voice_with_the_blend_on_is_centred_in_the_hot_spot_and_one_without_is_not()
     let (l, r) = play(false);
     assert!(near(l, 0.0, 1e-4) && near(r, 1.0, 1e-4), "{l} {r}");
 }
+
+/// The rate the engine mixes at.
+const MIX: u32 = 44_100;
+
+fn mixer_at_the_engine_rate() -> Mixer {
+    Mixer::new(MixerConfig {
+        sample_rate: MIX,
+        ..MixerConfig::default()
+    })
+    .unwrap()
+}
+
+/// `frames` frames of a mono sine of `freq` Hz at `rate`.
+fn sine_at(rate: u32, freq: f64, frames: usize) -> SampleBuffer {
+    let samples = (0..frames)
+        .map(|n| (0.5 * (std::f64::consts::TAU * freq * n as f64 / f64::from(rate)).sin()) as f32)
+        .collect();
+    SampleBuffer::new(rate, 1, samples).unwrap()
+}
+
+/// The left channel of one voice of `buffer`, undoing the centre gain.
+fn left_of(buffer: SampleBuffer, params: &PlayParams, frames: usize) -> Vec<f32> {
+    let mut m = mixer_at_the_engine_rate();
+    m.add_sound(id(1), buffer);
+    m.play(id(1), params).unwrap();
+    render_offline(&mut m, frames, 512)
+        .iter()
+        .step_by(2)
+        .map(|s| s / std::f32::consts::FRAC_1_SQRT_2)
+        .collect()
+}
+
+/// The amplitude of `freq` in `samples` at the mixing rate (a one-bin DFT under a Hann window).
+fn amplitude_at(samples: &[f32], freq: f64) -> f64 {
+    let (mut re, mut im, mut sum) = (0.0, 0.0, 0.0);
+    for (n, s) in samples.iter().enumerate() {
+        let w = 0.5 - 0.5 * (std::f64::consts::TAU * n as f64 / samples.len() as f64).cos();
+        let a = std::f64::consts::TAU * freq * n as f64 / f64::from(MIX);
+        re += w * f64::from(*s) * a.cos();
+        im += w * f64::from(*s) * a.sin();
+        sum += w;
+    }
+    2.0 * (re * re + im * im).sqrt() / sum
+}
+
+#[test]
+fn a_low_rate_source_has_no_image_above_its_own_nyquist() {
+    // (source rate, tone near its Nyquist): the image of a tone at f is at rate - f. Linear interpolation leaves it only
+    // about 2 to 3 dB under the tone.
+    for (rate, freq) in [(22_050u32, 10_000.0f64), (11_025, 5_000.0)] {
+        for pitch in [1.0f32, 1.01] {
+            let out = left_of(
+                sine_at(rate, freq, rate as usize),
+                &PlayParams::sfx().with_pitch(pitch),
+                20_000,
+            );
+            let steady = &out[2_000..18_000];
+            let tone = amplitude_at(steady, freq * f64::from(pitch));
+            let image = amplitude_at(steady, (f64::from(rate) - freq) * f64::from(pitch));
+            let below = 20.0 * (tone / image).log10();
+            println!("{rate} Hz source, {freq} Hz tone, pitch {pitch}: image {below:.1} dB down");
+            assert!(
+                // 91 % of the source's Nyquist is where the roll-off starts: within 0.6 dB.
+                (tone - 0.5).abs() < 0.035,
+                "{rate} Hz, pitch {pitch}: the tone is at {tone}"
+            );
+            assert!(
+                below > 60.0,
+                "{rate} Hz, pitch {pitch}: the image is only {below} dB down"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_low_rate_loop_has_no_click_or_drift_at_the_seam() {
+    // Whole periods in the loop, so the looped sound is one unbroken sine. Loops longer and shorter than the kernel.
+    for (rate, freq, frames) in [
+        (22_050u32, 1_050.0f64, 210usize),
+        (11_025, 1_050.0, 21),
+        (22_050, 2_205.0, 10),
+    ] {
+        for pitch in [1.0f32, 1.37] {
+            let out = left_of(
+                sine_at(rate, freq, frames),
+                &PlayParams::sfx().looped().with_pitch(pitch),
+                44_100,
+            );
+            // After the fade-in of the first block; hundreds of passes over the seam.
+            for (n, got) in out.iter().enumerate().skip(1_024) {
+                let t = n as f64 / f64::from(MIX) * f64::from(pitch);
+                let want = 0.5 * (std::f64::consts::TAU * freq * t).sin();
+                assert!(
+                    (f64::from(*got) - want).abs() < 0.002,
+                    "{rate} Hz, {frames} frames, pitch {pitch}: frame {n} is {got}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_low_rate_one_shot_ends_on_its_exact_output_frame() {
+    for (rate, factor) in [(22_050u32, 2usize), (11_025, 4)] {
+        let mut m = mixer_at_the_engine_rate();
+        m.add_sound(id(1), sine_at(rate, 1_000.0, 1_000));
+        let voice = m.play(id(1), &PlayParams::sfx()).unwrap();
+        render(&mut m, 1_000 * factor - 1);
+        assert_eq!(
+            m.voice_state(voice).unwrap().position,
+            1_000.0 - 1.0 / factor as f64
+        );
+        assert!(m.is_playing(voice), "{rate} Hz ended early");
+        // The last frame, and one more that finds the source used up.
+        let tail = render(&mut m, 2);
+        assert!(tail[0] != 0.0 && tail[2] == 0.0, "{rate} Hz: {tail:?}");
+        assert!(!m.is_playing(voice), "{rate} Hz plays on");
+    }
+}
+
+#[test]
+fn a_low_rate_stereo_source_keeps_its_channels() {
+    let mut m = mixer_at_the_engine_rate();
+    let samples = [0.5f32, -0.25].repeat(2_000);
+    m.add_sound(id(1), SampleBuffer::new(22_050, 2, samples).unwrap());
+    m.play(id(1), &PlayParams::sfx().on_bus(Bus::Music))
+        .unwrap();
+    // The first block fades in.
+    render(&mut m, 500);
+    for f in render(&mut m, 500).as_chunks::<2>().0 {
+        assert!(near(f[0], 0.5, 1e-5) && near(f[1], -0.25, 1e-5), "{f:?}");
+    }
+}
+
+/// Not a check: what a block costs. `cargo test --release -p ss2-audio --test mixer cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing, for docs/MIXER.md"]
+fn cost_of_a_block_of_resampled_voices() {
+    for (rate, what) in [(44_100u32, "linear"), (22_050, "band-limited")] {
+        for voices in [8, 32] {
+            let mut m = Mixer::new(MixerConfig {
+                sample_rate: MIX,
+                max_voices: voices,
+                max_same_sound: 1_000.0,
+                ..MixerConfig::default()
+            })
+            .unwrap();
+            m.add_sound(id(1), sine_at(rate, 440.0, rate as usize));
+            for _ in 0..voices {
+                m.play(id(1), &PlayParams::sfx().looped().with_pitch(1.01))
+                    .unwrap();
+            }
+            let mut block = vec![0.0f32; 2 * 512];
+            let start = std::time::Instant::now();
+            for _ in 0..2_000 {
+                m.render(std::hint::black_box(&mut block));
+            }
+            let us = start.elapsed().as_secs_f64() * 1e6 / 2_000.0;
+            assert_eq!(m.stats().audible, voices);
+            println!("{what} ({rate} Hz), {voices} voices: {us:.0} us per 512-frame block");
+        }
+    }
+}

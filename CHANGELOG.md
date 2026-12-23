@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
 - The zixie of 2_3 who brings a crate carries it.
