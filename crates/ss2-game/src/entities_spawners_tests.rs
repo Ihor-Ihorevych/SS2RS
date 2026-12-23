@@ -915,7 +915,7 @@ fn a_carrier_thrown_from_a_marker_on_the_floor_stays_above_it() {
     let mut shots = crate::projectile::ProjectileWorld::new();
     let shot = shots.spawn(crate::projectile::ProjectileSpawn {
         class: launch.class,
-        position: launch.position,
+        position: crate::projectile::clear_of_floor(&floor, launch.position, launch.rise),
         direction: Vec3::NEG_Z,
         launch_velocity: Some(10.0),
         shooter_velocity: Vec3::ZERO,
@@ -937,6 +937,48 @@ fn a_carrier_thrown_from_a_marker_on_the_floor_stays_above_it() {
         "from {marker} it ended at {}",
         ended[0].1
     );
+}
+
+/// T09-797: a carrier starts where its own shape clears the marker it lies on, however it is turned,
+/// and flies as the ball that fits in it.
+#[test]
+fn a_carrier_starts_and_flies_by_its_own_body() {
+    use crate::hull::Hull;
+    let body = |radius: f32, bottom: f32, top: f32| Hull {
+        radius,
+        bottom,
+        top,
+        reach: radius,
+    };
+    let capsule = body(0.25, -0.5, 0.5);
+    let upright = Quat::IDENTITY;
+    let on_its_side = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    assert!(near(depth_below(&capsule, upright), 0.5));
+    assert!(near(depth_below(&capsule, on_its_side), 0.25));
+    // An egg whose origin is its lowest point has nothing below it.
+    let egg = body(0.8, 0.0, 2.2);
+    assert!(near(depth_below(&egg, upright), 0.0));
+
+    let launched = |body: Option<Hull>| {
+        let (mut world, id) = world_with_carrier();
+        if let Some(body) = body {
+            world.carrier_bodies.insert("Capsule.ep".into(), body);
+        }
+        assert!(world.trigger_spawner_simple(id, &effective()));
+        let _ = run_for(&mut world, 1.0);
+        let launch = world.take_carrier_launches()[0];
+        let marker = world.spawner_setups[&id].position;
+        assert_eq!(launch.position, marker, "where the marker is");
+        (launch.rise, launch.ball)
+    };
+    let (up, ball) = launched(Some(capsule));
+    assert!(near(up, 0.5) && near(ball, 0.25), "{up} {ball}");
+    // No less than the ball of every other projectile, and that one without a readable model.
+    let least = crate::projectile::PROBE_RADIUS;
+    for (up, ball) in [launched(Some(egg)), launched(None)] {
+        assert!(near(up, least) && near(ball, least), "{up} {ball}");
+    }
 }
 
 /// T09-311: a carrier that never reports its end does not lose the spawnee.
@@ -1850,4 +1892,152 @@ fn a_spawnee_is_heard_as_it_appears_unless_its_spawner_is_quiet() {
             heard > 0
         );
     }
+}
+
+/// A spawner of `limit_type` makes one puppet that had a foe at time 0 and has had none since;
+/// `change` then has its way with it, and the world looks at `now`.
+fn lost(
+    limit_type: i64,
+    now: f32,
+    change: impl FnOnce(&mut crate::entities::PuppetRuntime),
+) -> bool {
+    let (mut world, id) = world_with(&Spec {
+        limit_type,
+        ..Spec::new(1, 1)
+    });
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0)[0].1;
+    let puppet = world.puppet_mut(made).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    assert_eq!(world.remove_lost_enemies(), 0, "it has a foe");
+    let puppet = world.puppet_mut(made).unwrap();
+    puppet.blackboard.foe = None;
+    change(puppet);
+    world.ai_time = now;
+    let killed = world.remove_lost_enemies();
+    world.sync_deaths();
+    let finished = world.named_event_counts().get("AllKilled") == Some(&1);
+    assert_eq!(killed == 1, finished, "the spawner counts the dead");
+    killed == 1
+}
+
+/// T09-794: an evil spawner's enemy that has lost its foe is removed after a minute, and every
+/// other one stays.
+#[test]
+fn an_evil_spawnee_long_without_a_foe_is_removed() {
+    assert!(lost(3, 60.5, |_| {}));
+    assert!(!lost(3, 59.5, |_| {}), "not yet");
+    assert!(
+        !lost(3, 200.0, |p| p.purge.spawned_at = Some(196.0)),
+        "just made"
+    );
+    assert!(!lost(2, 200.0, |_| {}), "a good spawner's");
+    assert!(!lost(4, 200.0, |_| {}), "a misc spawner's");
+    assert!(!lost(3, 200.0, |p| p.purge.spawned_at = None), "placed");
+    assert!(
+        !lost(3, 200.0, |p| p.blackboard.foe =
+            Some(crate::foe::Foe::Player(0))),
+        "a foe"
+    );
+    assert!(
+        !lost(3, 200.0, |p| p.blackboard.last_seen_at = 150.0),
+        "a foe seen lately"
+    );
+    assert!(!lost(3, 200.0, |p| p.script.boss = true), "a boss");
+    assert!(!lost(3, 200.0, |p| p.invulnerable = true), "invulnerable");
+    assert!(
+        !lost(3, 200.0, |p| p.alignment = crate::entities::Alignment::Good),
+        "a friend"
+    );
+    assert!(!lost(3, 200.0, |p| p.hidden = true), "hidden");
+    assert!(!lost(3, 200.0, |p| p.health = 8_000.0), "a thing");
+    assert!(
+        !lost(3, 200.0, |p| p.params_path =
+            Some("Puppets/Animals/Worm.ep".into())),
+        "the worm"
+    );
+}
+
+/// T09-794: a spawned puppet that never had a foe is not lost.
+#[test]
+fn a_spawnee_that_never_had_a_foe_stays() {
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    run_for(&mut world, 1.0);
+    world.ai_time = 500.0;
+    assert_eq!(world.remove_lost_enemies(), 0);
+}
+
+/// T09-794: a puppet that sees through walls counts its foe as seen while it holds one.
+#[test]
+fn a_foe_held_by_one_that_sees_through_walls_counts_as_seen() {
+    assert!(!lost(3, 200.0, |p| {
+        p.senses.sensitivity = crate::senses::Sensitivity::SeeThroughWalls;
+        p.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    }));
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0)[0].1;
+    let puppet = world.puppet_mut(made).unwrap();
+    puppet.senses.sensitivity = crate::senses::Sensitivity::SeeThroughWalls;
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    world.remove_lost_enemies();
+    world.ai_time = 200.0;
+    world.remove_lost_enemies();
+    world.puppet_mut(made).unwrap().blackboard.foe = None;
+    world.ai_time = 230.0;
+    assert_eq!(world.remove_lost_enemies(), 0, "seen 30 s ago");
+    world.ai_time = 261.0;
+    assert_eq!(world.remove_lost_enemies(), 1);
+}
+
+/// T09-794: below or above the level's enemy heights a spawned puppet dies, foe or not.
+#[test]
+fn a_spawnee_out_of_the_enemy_heights_dies() {
+    let at = |limit_type: i64, y: f32, change: fn(&mut crate::entities::PuppetRuntime)| {
+        let (mut world, id) = world_with(&Spec {
+            limit_type,
+            ..Spec::new(1, 1)
+        });
+        assert!(world.trigger_spawner_simple(id, &effective()));
+        let made = run_for(&mut world, 1.0)[0].1;
+        world.ai_time = 6.0;
+        let puppet = world.puppet_mut(made).unwrap();
+        puppet.position.y = y;
+        change(puppet);
+        world.set_enemy_heights(Some(-50), None);
+        world.remove_lost_enemies() == 1
+    };
+    assert!(at(3, -51.0, |_| {}));
+    assert!(at(3, 181.0, |_| {}));
+    assert!(!at(3, -49.0, |_| {}));
+    assert!(!at(3, 179.0, |_| {}));
+    assert!(at(3, -51.0, |p| p.invulnerable = true));
+    assert!(at(3, -51.0, |p| p.alignment = crate::entities::Alignment::Good));
+    assert!(!at(3, -51.0, |p| p.script.boss = true), "a boss");
+    assert!(!at(4, -51.0, |_| {}), "a misc spawner's");
+    assert!(!at(3, -51.0, |p| p.purge.spawned_at = None), "placed");
+    // Our own: one that appears above the height has time to come down (a fighter of `1_4`).
+    assert!(!at(3, 185.0, |p| p.purge.spawned_at = Some(2.0)), "new");
+}
+
+/// T09-794: a co-op replica removes nobody.
+#[test]
+fn a_replica_removes_no_enemy() {
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0)[0].1;
+    world.puppet_mut(made).unwrap().position.y = -1000.0;
+    world.replica_mode = true;
+    assert_eq!(world.remove_lost_enemies(), 0);
+}
+
+/// T09-794: the enemy heights are the level's, not the save's.
+#[test]
+fn the_enemy_heights_are_taken_from_the_fresh_level() {
+    let mut fresh = GameplayWorld::new();
+    fresh.set_enemy_heights(Some(-200), Some(300));
+    let mut loaded = GameplayWorld::new();
+    loaded.adopt_level_data(&fresh);
+    assert_eq!(loaded.enemy_heights, fresh.enemy_heights);
 }

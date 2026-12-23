@@ -119,6 +119,9 @@ mod portals;
 #[path = "entities_music.rs"]
 mod music_glue;
 
+#[path = "entities_purge.rs"]
+mod purge_glue;
+
 #[path = "entities_corpse.rs"]
 mod corpse_body;
 #[path = "entities_corpse_fall.rs"]
@@ -672,6 +675,9 @@ pub struct PuppetRuntime {
     pub armor: f32,
     /// The Team component.
     pub alignment: Alignment,
+    /// What the removal of lost enemies remembers (T09-794, `entities_purge.rs`).
+    #[serde(default)]
+    purge: purge_glue::PurgeMemory,
     /// Whether the puppet is still alive (false once health has reached zero, until
     /// [`GameplayWorld::sync_deaths`] removes it).
     #[serde(default)]
@@ -2590,6 +2596,7 @@ impl GameplayWorld {
         self.classes = fresh.classes;
         self.anims.adopt_clips(&fresh.anims);
         self.music.air_control = fresh.music.air_control;
+        self.enemy_heights = fresh.enemy_heights;
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }
@@ -2781,6 +2788,10 @@ pub struct GameplayWorld {
     custom_data: BTreeMap<EntityId, i64>,
     /// Who sits in which ride (module `rides_glue`).
     rides: rides_glue::RideState,
+    /// The level's enemy heights (T09-794). Level data: not saved, taken again from the freshly
+    /// spawned level ([`Self::adopt_level_data`]).
+    #[serde(skip)]
+    enemy_heights: purge_glue::EnemyHeights,
     /// The items picked, or spawnees killed, of each spawner that runs no procedure.
     gone_without_procedure: BTreeMap<EntityId, u32>,
     /// How many `SpawnOne` calls each spawner has answered: the slot index of its formation.
@@ -2793,6 +2804,8 @@ pub struct GameplayWorld {
     carriers_flown: bool,
     /// The carrying projectiles' classes, read by [`Self::resolve_spawn_effects`], by file.
     carrier_classes: BTreeMap<String, crate::projectile::ProjectileClass>,
+    /// The bodies of those projectiles' models (T09-797).
+    carrier_bodies: BTreeMap<String, crate::hull::Hull>,
     /// Carrying projectiles to start, not yet taken ([`Self::take_carrier_launches`]).
     carrier_launches: Vec<spawners::CarrierLaunch>,
     /// Spawnees a flying projectile carries, by the token it was launched with.
@@ -3090,6 +3103,7 @@ impl GameplayWorld {
             local_slot: 0,
             custom_data: BTreeMap::new(),
             rides: rides_glue::RideState::default(),
+            enemy_heights: purge_glue::EnemyHeights::default(),
             gone_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
             spawn_effect_files: BTreeMap::new(),
@@ -3097,6 +3111,7 @@ impl GameplayWorld {
             delayed_spawns: Vec::new(),
             carriers_flown: false,
             carrier_classes: BTreeMap::new(),
+            carrier_bodies: BTreeMap::new(),
             carrier_launches: Vec::new(),
             carriers_in_flight: BTreeMap::new(),
             next_carrier: 0,
@@ -3318,6 +3333,7 @@ impl GameplayWorld {
             turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
+            purge: purge_glue::PurgeMemory::default(),
             senses: Senses::default(),
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
@@ -5785,7 +5801,8 @@ impl GameplayWorld {
             .values()
             .filter(|p| p.present() && !p.walks_free())
         {
-            if puppet.walks_on_ground() {
+            // T09-795: nor do they walk into a rolling ball.
+            if puppet.walks_on_ground() || puppet.vigour.is_ball() {
                 crowd.add_puppet(
                     puppet.entity.to_u64(),
                     crate::hull::Body {
@@ -6455,6 +6472,10 @@ impl GameplayWorld {
                 }
                 _ => band_ranges,
             };
+            // T09-486: a stand-in band list has no active range, its last band's own edge stands in.
+            let next_band_distance = matched.map_or(crate::ai::NO_BAND_NEXT_DISTANCE, |m| {
+                m.next.unwrap_or(m.end)
+            });
             // A tactic's or patrol's speed: the nominal speed, the band's velocity adjuster and the
             // mover's own multipliers (`GetCurrentVelocityMultiplier`).
             let engagement = if patrol.drive == patrol_glue::Drive::Free {
@@ -6503,6 +6524,7 @@ impl GameplayWorld {
                 foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
                 band_start,
                 band_end,
+                next_band_distance,
                 area_ratio,
                 puppet_rnd,
                 time_since_start: now - puppet.blackboard.mover_started,
@@ -6888,13 +6910,13 @@ impl GameplayWorld {
                     self.rides.ball_push_rule(puppet.params_path.as_deref());
                 puppet.vigour.note_ball(push_damage, push_rest, own_top);
                 // T09-297: after a push the motor rests, and the ball rolls on as it was set going.
-                let driven = if puppet.vigour.motor_resting(dt) {
-                    puppet.vigour.velocity()
+                let spin = if puppet.vigour.motor_resting(dt) {
+                    puppet.vigour.spin()
                 } else {
-                    crate::ball_drive::steer(puppet.vigour.velocity(), way, top, accel, dt)
+                    crate::ball_drive::turned(puppet.vigour.spin(), way, top, accel, dt)
                 };
                 let radius = (-puppet.hull.bottom).max(puppet.hull.radius.min(0.5));
-                let (to, mut velocity) = crate::ball_drive::roll(
+                let (to, mut velocity, spin) = crate::ball_drive::roll(
                     physics,
                     (
                         self.rides.ball_surface(puppet.params_path.as_deref()),
@@ -6902,7 +6924,7 @@ impl GameplayWorld {
                     ),
                     self.gravity,
                     from,
-                    driven,
+                    (puppet.vigour.velocity(), spin),
                     radius,
                     dt,
                 );
@@ -6916,6 +6938,7 @@ impl GameplayWorld {
                     velocity = (kept - from) / dt;
                 }
                 puppet.vigour.set_velocity(velocity);
+                puppet.vigour.set_spin(spin);
                 kept
             } else if puppet.walks_on_ground() {
                 // T09-130: the feelers and the de-blocking turn the step, then the hull keeps the
@@ -7065,7 +7088,7 @@ impl GameplayWorld {
                 // T09-064: a circling puppet that a wall stopped turns round (`OnWallHit`;
                 // stand-in: the wall the ground step met, `Ground::last_block`).
                 if puppet.ground.last_block().is_some() {
-                    puppet.blackboard.circle_wall_hit(now);
+                    puppet.circle_wall_hit(now);
                 }
                 landed
             } else {

@@ -141,17 +141,22 @@ pub fn read_no_ammo_click(vfs: &dyn Vfs) -> String {
 /// (`docs/re/mechanism-classes-world-info.md`), the same file in every world.
 pub const SHALLOW_WATER_MATERIAL: &str = "Content/SeriousSam2/Databases/Materials/ShallowWater.mat";
 
-/// The least time between two cries of pain, seconds (`OnDamageTaken`).
+/// The least time between two cries of pain, seconds. This and the numbers below are the
+/// original's (`docs/re/audio.md`, "The player's own cries").
 pub const WOUND_GAP: f32 = 1.5;
 /// A hit below this many health points is a weak wound; one below [`STRONG_WOUND`] a medium one.
 const MEDIUM_WOUND: f32 = 5.0;
 /// A hit of this many health points or more is a strong wound.
 const STRONG_WOUND: f32 = 25.0;
-/// How long in the air before coming down is a landing, and the least time between two, seconds.
-const LAND_AIR: f32 = 0.4;
-const LAND_GAP: f32 = 0.5;
+/// Coming down sooner than this after the last jump began is no landing, seconds.
+const LAND_AFTER_JUMP: f32 = 0.4;
+/// A player this newly born makes no landing, seconds.
+const LAND_AFTER_BIRTH: f32 = 0.5;
+/// This soon out of the water, the air under the feet does not make a landing, seconds.
+const AIR_AFTER_SWIM: f32 = 0.5;
 
-/// The cry of a wound of `amount` health points (the scheme event of the player model).
+/// The cry of a wound of `amount` health points out of the water (the scheme event of the player
+/// model).
 #[must_use]
 pub fn wound_event(amount: f32) -> &'static str {
     if amount < MEDIUM_WOUND {
@@ -163,45 +168,98 @@ pub fn wound_event(amount: f32) -> &'static str {
     }
 }
 
+/// What the body did in one step of walking, as far as its cries go.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VoiceStep {
+    /// The feet are on something.
+    pub grounded: bool,
+    /// In the water deep enough to swim.
+    pub swimming: bool,
+    /// Crouch is held.
+    pub crouched: bool,
+    /// A jump began in this step.
+    pub jump: Option<Jump>,
+}
+
+/// A jump, as heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Jump {
+    /// With a cry: off the ground, the up-wish at least three quarters.
+    Loud,
+    /// Without: a low auto-jump, or a jump out of the water.
+    Quiet,
+}
+
 /// When the player cries out: which event of its sound scheme a wound, a jump or a landing plays,
 /// if any. The death cry (`Death`, `DeathWater` under water) has no condition. The water's own
 /// events (diving, surfacing, bubbles, the breath warning) come from `crate::fluids::Breath`.
+///
+/// Stand-ins: a drop of up to 0.45 m that our walker follows without leaving the ground is silent;
+/// a co-op client picks its cry of pain by size, also under water (the original is silent there);
+/// for another player `crate::seat_feel` takes any quick lift-off for a jump with a cry, a low
+/// auto-jump too.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PlayerVoice {
     wound_wait: f32,
-    land_wait: f32,
-    airborne: f32,
+    /// Seconds since this body was born.
+    age: f32,
+    since_jump: Option<f32>,
+    since_swim: Option<f32>,
+    in_air: bool,
 }
 
 impl PlayerVoice {
     /// Time passes.
     pub fn tick(&mut self, dt: f32) {
         self.wound_wait = (self.wound_wait - dt).max(0.0);
-        self.land_wait = (self.land_wait - dt).max(0.0);
+        self.age += dt;
+        for since in [&mut self.since_jump, &mut self.since_swim]
+            .into_iter()
+            .flatten()
+        {
+            *since += dt;
+        }
     }
 
-    /// The player was hurt by `amount` health points.
-    pub fn wounded(&mut self, amount: f32) -> Option<&'static str> {
+    /// The player was hurt by `amount` health points, `under_water` or not. The retail voices
+    /// have no `WoundWater`, so under water nothing is heard.
+    pub fn wounded(&mut self, amount: f32, under_water: bool) -> Option<&'static str> {
         if self.wound_wait > 0.0 {
             return None;
         }
         self.wound_wait = WOUND_GAP;
-        Some(wound_event(amount))
+        Some(if under_water {
+            "WoundWater"
+        } else {
+            wound_event(amount)
+        })
     }
 
-    /// One step of walking: whether the player stands now, and whether it just jumped.
-    pub fn moved(&mut self, grounded: bool, jumped: bool, dt: f32) -> Option<&'static str> {
-        if !grounded {
-            self.airborne += dt;
-            return jumped.then_some("Jump");
+    /// One step of walking. A landing is coming down from the air, not crouched, long enough after
+    /// the last jump began; how long the fall was does not count.
+    pub fn moved(&mut self, step: VoiceStep) -> Option<&'static str> {
+        if step.jump.is_some() {
+            self.since_jump = Some(0.0);
         }
-        let fell = std::mem::take(&mut self.airborne);
-        if fell > LAND_AIR && self.land_wait <= 0.0 {
-            self.land_wait = LAND_GAP;
-            return Some("Land");
+        if step.swimming {
+            self.since_swim = Some(0.0);
+            self.in_air = false;
+        } else if !step.grounded {
+            self.in_air |= self.since_swim.is_none_or(|t| t > AIR_AFTER_SWIM);
         }
-        None
+        if step.jump == Some(Jump::Loud) {
+            return Some("Jump");
+        }
+        if step.swimming || !step.grounded {
+            return None;
+        }
+        let fell = std::mem::take(&mut self.in_air);
+        let landed = fell
+            && !step.crouched
+            && self.age > LAND_AFTER_BIRTH
+            && self.since_jump.is_none_or(|t| t > LAND_AFTER_JUMP);
+        landed.then_some("Land")
     }
 }
 

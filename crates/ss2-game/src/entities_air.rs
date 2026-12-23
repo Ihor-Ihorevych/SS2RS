@@ -72,6 +72,9 @@ pub struct Vigour {
     /// then rests (T09-297). `None` for anything else.
     #[serde(default)]
     ball_rule: Option<(i32, f32)>,
+    /// How fast a rolling ball's surface goes round ([`crate::ball_drive`], T09-795).
+    #[serde(default)]
+    spin: Vec3,
     /// Seconds its motor still rests after a push.
     #[serde(default)]
     motor_rest: f32,
@@ -121,6 +124,15 @@ impl Vigour {
 
     pub(super) fn set_velocity(&mut self, velocity: Vec3) {
         self.velocity = velocity;
+    }
+
+    /// How fast its surface goes round, a rolling ball's.
+    pub(super) fn spin(&self) -> Vec3 {
+        self.spin
+    }
+
+    pub(super) fn set_spin(&mut self, spin: Vec3) {
+        self.spin = spin;
     }
 
     /// Bounce off something whose side `normal` faces the ball (`crate::ball_drive`).

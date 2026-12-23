@@ -42,6 +42,7 @@ use ss2_core::math::Vec3;
 use ss2_sim::EntityId;
 use ss2_sim::record::{MemberKey, Record, RecordValue};
 
+use crate::ai::CircleClock;
 use crate::markers::Markers;
 use crate::movers::MoverKind;
 
@@ -177,6 +178,13 @@ pub struct SteerSpec {
     /// ([`crate::air_pass::AirPass::flat`]).
     #[serde(default)]
     pub air: Option<(f32, f32, f32)>,
+    /// `CMCCircleAroundFoe`: the minimum and maximum time between two turns
+    /// (`en_fChangeDirectionTimeMin`/`Max`); a time of 0 means it never turns round.
+    #[serde(default)]
+    pub circle_flip: Option<(f32, f32)>,
+    /// `CMCCircleAroundFoe`: `ICD_RANDOM`, the way round is drawn at the mover's first step.
+    #[serde(default)]
+    pub random_direction: bool,
 }
 
 /// Which mover a tactic holds.
@@ -296,31 +304,47 @@ impl MoverSpec {
                             own("mc_fMaxFlyAwayDistanceDistance", -1.0),
                         )
                     }),
+                    circle_flip: None,
+                    random_direction: false,
                 })
             }
             "CMCDontMove" | "CMCDummy" => TacticMoverKind::Steer(SteerSpec {
                 mover: MoverKind::DontMove,
                 ranges: None,
                 air: None,
+                circle_flip: None,
+                random_direction: false,
             }),
             "CMCAwayFromFoe" => TacticMoverKind::Steer(SteerSpec {
                 mover: MoverKind::AwayFromFoe,
                 ranges: None,
                 air: None,
+                circle_flip: None,
+                random_direction: false,
             }),
-            "CMCCircleAroundFoe" => TacticMoverKind::Steer(SteerSpec {
-                mover: MoverKind::CircleAroundFoe {
-                    // `ICD_LEFT` 1 and `ICD_RIGHT` 2 are fixed; the draw is the puppet's
-                    // (`crate::movers::default_mover_for_band`), made by the caller.
-                    circle_right: int(record, class, "en_icdInitialDirection", 0) == 2,
-                },
-                ranges: Some((own("mc_fInnerRange", 8.0), own("mc_fOuterRange", 16.0))),
-                air: None,
-            }),
+            "CMCCircleAroundFoe" => {
+                // `ICD_RANDOM` 0 draws; `ICD_LEFT` 1 and `ICD_RIGHT` 2 are fixed; the unaltered 3
+                // keeps the constructor's right.
+                let direction = int(record, class, "en_icdInitialDirection", 0);
+                TacticMoverKind::Steer(SteerSpec {
+                    mover: MoverKind::CircleAroundFoe {
+                        circle_right: direction >= 2,
+                    },
+                    ranges: Some((own("mc_fInnerRange", 8.0), own("mc_fOuterRange", 16.0))),
+                    air: None,
+                    circle_flip: Some((
+                        own("en_fChangeDirectionTimeMin", 0.0),
+                        own("en_fChangeDirectionTimeMax", 0.0),
+                    )),
+                    random_direction: direction == 0,
+                })
+            }
             "CMCStayInArea" => TacticMoverKind::Steer(SteerSpec {
                 mover: MoverKind::StayInArea,
                 ranges: Some((own("mc_fInnerRange", 8.0), own("mc_fOuterRange", 16.0))),
                 air: None,
+                circle_flip: None,
+                random_direction: false,
             }),
             "CMCPatternMoving" => {
                 // The weave is `scale x sin(2 pi phase)`: the sine graph's own scale
@@ -339,6 +363,8 @@ impl MoverSpec {
                     },
                     ranges: None,
                     air: None,
+                    circle_flip: None,
+                    random_direction: false,
                 })
             }
             _ => return None,
@@ -574,6 +600,9 @@ pub struct TacticRun {
     last_reached_point: Option<Vec3>,
     /// The goal point of [`Self::order`] was reported reached.
     reported: bool,
+    /// A circling mover's own turning clock.
+    #[serde(default)]
+    circle: CircleClock,
 }
 
 impl TacticRun {
@@ -626,6 +655,7 @@ impl TacticRun {
             order: Order::Stop,
             last_reached_point: None,
             reported: false,
+            circle: CircleClock::default(),
         }
     }
 
@@ -748,7 +778,19 @@ impl TacticRun {
             RunState::Closest(_) => self.closest_step(env, puppet, &mut out),
             RunState::Diamond(_) => self.diamond_step(env, rng),
             RunState::Mellon(params) => self.mellon_step(params, env),
-            RunState::Steer(spec) => out.steer = Steer::Mover(spec),
+            RunState::Steer(mut spec) => {
+                if let MoverKind::CircleAroundFoe { circle_right } = &mut spec.mover {
+                    self.circle.tick(
+                        circle_right,
+                        self.started,
+                        spec.circle_flip,
+                        env.now,
+                        &mut || rng.next_unit(),
+                    );
+                    self.state = RunState::Steer(spec);
+                }
+                out.steer = Steer::Mover(spec);
+            }
         }
         out
     }
@@ -785,7 +827,26 @@ impl TacticRun {
                     self.closest_send_along_best_path(env, puppet);
                 }
             }
+            RunState::Steer(mut spec) => {
+                if spec.random_direction
+                    && let MoverKind::CircleAroundFoe { circle_right } = &mut spec.mover
+                {
+                    *circle_right = rng.next_unit() > 0.5;
+                    self.state = RunState::Steer(spec);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// `OnWallHit`: a wall stopped the puppet; a circling mover turns round
+    /// ([`CircleClock::wall_hit`]), any other takes no notice.
+    pub fn on_wall_hit(&mut self, now: f32) {
+        if let RunState::Steer(mut spec) = self.state
+            && let MoverKind::CircleAroundFoe { circle_right } = &mut spec.mover
+        {
+            self.circle.wall_hit(circle_right, now);
+            self.state = RunState::Steer(spec);
         }
     }
 
