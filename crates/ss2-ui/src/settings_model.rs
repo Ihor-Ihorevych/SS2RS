@@ -607,7 +607,8 @@ impl SettingsScreen {
         }
     }
 
-    /// Replace the words of a choice row, for a list that only the host knows (the sound devices). The words must hold the
+    /// Replace the words of a choice row, for a list that only the host knows (the sound devices, the
+    /// languages of the install). The words must hold the
     /// row's applied and pending values and its default; returns whether they were taken.
     pub fn set_choices(&mut self, id: &str, words: Vec<String>) -> bool {
         let Ok(i) = self.index(id) else {
@@ -712,23 +713,6 @@ impl SettingsScreen {
     }
 
     // ---------------------------------------------------------------- editing
-
-    /// The words a choice row offers, for a list only the host knows (the languages of the install). The row keeps
-    /// its value when the list holds it; `false` for a row that is no choice or a list without its value.
-    pub fn set_choices(&mut self, id: &str, words: Vec<String>) -> bool {
-        let Ok(i) = self.index(id) else {
-            return false;
-        };
-        let held = |value: &String| words.contains(value);
-        if !matches!(self.rows[i].kind, RowKind::Choice(_))
-            || !held(&self.applied[i])
-            || !held(&self.pending[i])
-        {
-            return false;
-        }
-        self.rows[i].kind = RowKind::Choice(words);
-        true
-    }
 
     /// Load the **current** value of a row, as both the applied and the pending value (use it to show the settings the game has).
     ///
