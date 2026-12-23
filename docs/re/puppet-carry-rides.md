@@ -71,7 +71,7 @@ Global parameters: `ggp_fMinObjectShootoutTime` **0.05 s** and `ggp_fMaxObjectSh
 
 | Value | Flag | Read by |
 |---|---|---|
-| 1 | `SF_RIDER_CAN_SHOOT_OWN_WEAPON` | `CanFireFromOwnWeapons` (3.4); the player's `IsAutoAimingSupported` (the seat without it asks the ride's parameters: a member of the ride's parameters decides) |
+| 1 | `SF_RIDER_CAN_SHOOT_OWN_WEAPON` | `CanFireFromOwnWeapons` (3.4); the player's `IsAutoAimingSupported` (the seat without it asks the ride's parameters: whether they have a shooting process) |
 | 2 | `SF_WAY_POINT_SEAT` | `FindBestSeat` (skipped); the AI's `GetAvailableSeat` (`brain-rides.md` 1) |
 | 4 | `SF_PUPPETS_CANT_SEAT` | **only** the AI's `GetAvailableSeat`; **not** `FindBestSeat` |
 | 8 | `SF_RIDER_DIES_WITH_RIDE` | `DoDying` of the ride: a rider on a seat with it dies (`ApplyLethalDamage`) when the ride dies; without it the rider falls out (`DoFallOutFromRide`) (section 7) |

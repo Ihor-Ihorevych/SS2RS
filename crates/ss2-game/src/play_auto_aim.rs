@@ -1,12 +1,14 @@
 //! The player's auto-aim in a session (roadmap T09-236, [`crate::auto_aim`] has the rules): which
 //! puppet the view has chosen this moment, for the shot to bend towards and for the HUD to ring.
 
+use ss2_core::math::Vec3;
 use ss2_physics::ballistics::{ignore_collider, ray_hit};
 
 use super::PlaySession;
 use crate::auto_aim;
 use crate::entities::AimedPuppet;
 use crate::projectile::DamageTarget as _;
+use crate::rides::SEAT_OWN_WEAPON;
 
 impl PlaySession {
     /// Tell the session what the player holds: whether either hand's weapon allows auto-aim
@@ -41,22 +43,44 @@ impl PlaySession {
     /// or enemy's solid projectile under the straight view ray when the original may aim at it,
     /// else the nearest puppet the ray passes within the difficulty's margin of and can see.
     /// `None` when auto-aim is off, the
-    /// hands hold nothing that supports it, or the player is dead or riding.
+    /// the player is dead, or nothing he has supports it: the weapons in his hands, or in a ride
+    /// whose seat does not let him fire them, the ride's own shooting attack (T09-240).
     #[must_use]
     pub fn auto_aimed(&self) -> Option<AimedPuppet> {
-        if !self.auto_aiming
-            || !self.auto_aim_hands
-            || !self.vitals().is_alive()
-            || self.riding().is_some()
-        {
+        if !self.auto_aiming || !self.vitals().is_alive() {
             return None;
         }
-        let camera = self.aim_camera();
+        let ride = self.riding();
+        let supported = match ride {
+            None => self.auto_aim_hands,
+            Some(_) => self.rider_auto_aim(),
+        };
+        if !supported {
+            return None;
+        }
+        let camera = if ride.is_some() {
+            self.ride_view()
+        } else {
+            self.aim_camera()
+        };
+        // The camera of a ride hangs behind it: what is behind the ride is not aimed at.
+        let ahead_of = ride
+            .and_then(|r| self.gameplay.puppet(r))
+            .map(|p| (p.position - camera.position).dot(camera.forward()));
+        let ahead = |point: Vec3| {
+            ahead_of.is_none_or(|d| (point - camera.position).dot(camera.forward()) > d)
+        };
         // One view ray in the original: a projectile in front of a puppet is what it meets.
-        if let Some(projectile) = self.aimed_projectile(&camera) {
+        if let Some(projectile) = self
+            .aimed_projectile(&camera)
+            .filter(|a| ahead(a.shoot_point))
+        {
             return Some(projectile);
         }
-        if let Some(direct) = self.aimed_puppet(&camera).filter(|a| a.marked) {
+        if let Some(direct) = self
+            .aimed_puppet(&camera)
+            .filter(|a| a.marked && Some(a.entity) != ride && ahead(a.shoot_point))
+        {
             return Some(self.in_aim_box(direct));
         }
         let from = camera.position;
@@ -65,6 +89,9 @@ impl PlaySession {
         let candidates = self.gameplay.auto_aim_candidates();
         let reached = auto_aim::in_reach(&candidates, from, along, &self.auto_aim_angle, factor);
         let chosen = reached.iter().find(|c| {
+            if Some(c.key.0) == ride || !ahead(c.point) {
+                return false;
+            }
             let way = c.point - from;
             let distance = way.length();
             // Nothing of the level, or the candidate itself, is on the line: another character
@@ -81,6 +108,27 @@ impl PlaySession {
         self.gameplay
             .aimed_entity(chosen.key.0)
             .map(|a| self.in_aim_box(a))
+    }
+
+    /// Whether the ride the player sits in gives him auto-aim (T09-240,
+    /// `IsAutoAimingSupported`): by the weapons in his hands on a seat that lets him fire them,
+    /// on any other when the ride's file has a shooting attack.
+    fn rider_auto_aim(&self) -> bool {
+        let Some((ride, seat)) = self.gameplay.ride_of(self.me()) else {
+            return false;
+        };
+        let Some(profile) = self.gameplay.ride_profile(ride) else {
+            return false;
+        };
+        if profile
+            .seats
+            .get(seat)
+            .is_none_or(|s| s.flags & SEAT_OWN_WEAPON != 0)
+        {
+            self.auto_aim_hands
+        } else {
+            profile.shooting
+        }
     }
 
     /// `aimed` with the middle and the size of its auto-aim box, which the original's ring is

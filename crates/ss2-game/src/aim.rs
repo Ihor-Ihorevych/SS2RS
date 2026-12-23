@@ -38,7 +38,7 @@
 //! velocity along its direction ([`with_shooter_velocity`]; a puppet's velocity is what it moved
 //! over the last tick).
 //!
-//! A ridden puppet the player drives is aimed by him: its target is what
+//! A ridden puppet the player drives is aimed by him: its target is his auto-aimed one, else what
 //! his view meets, with no lead (T09-120, `play_rides.rs`). An enemy that rides something aims
 //! as any puppet does.
 

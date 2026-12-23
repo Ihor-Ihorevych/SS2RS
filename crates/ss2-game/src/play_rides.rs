@@ -1003,7 +1003,7 @@ impl PlaySession {
     }
 
     /// One blast of the ride's guns, aimed by whoever drives it (T09-120, `puppet-attacks.md`
-    /// section 5.2): at what the ride camera's
+    /// section 5.2): at the auto-aimed target when there is one, else at what the ride camera's
     /// middle looks at, through the blast's own aim ([`aim::solve`]: its miss graphs, the flight
     /// of its projectile, the decline of its barrel from where the ride faces). The shot is the
     /// first of its series (a held key asks for one without end).
@@ -1029,10 +1029,12 @@ impl PlaySession {
                 .raycast(&ray, AIM_DISTANCE, &QueryFilter::default())
         });
         // Something between the camera and the guns is not what is aimed at.
-        let target = met
+        let looked_at = met
             .map(|hit| hit.point)
             .filter(|p| (*p - view.position).dot(forward) > (origin - view.position).dot(forward))
             .unwrap_or(view.position + forward * AIM_DISTANCE);
+        // T09-240: the ride's own shots go to the rider's auto-aimed target.
+        let target = self.auto_aimed().map_or(looked_at, |a| a.shoot_point);
         // Where the ride faces, its gun's tilt and all: what the barrel clamp is about.
         let tilt = self.drive.as_ref().map_or(0.0, |d| d.tilt.pitch);
         let faces = self.gameplay.puppet(ride).map_or(forward, |p| {

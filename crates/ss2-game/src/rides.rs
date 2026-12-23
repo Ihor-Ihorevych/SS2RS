@@ -52,6 +52,8 @@ use crate::model_attach::AttachmentRig;
 use crate::model_clips::{BlastKind, ModelClips};
 use crate::motion::Motion;
 
+/// `SF_RIDER_CAN_SHOOT_OWN_WEAPON`.
+pub const SEAT_OWN_WEAPON: u32 = 1;
 /// `SF_WAY_POINT_SEAT`: not a seat to sit on.
 pub const SEAT_WAY_POINT: u32 = 2;
 /// `SF_RIDER_DIES_WITH_RIDE`.
@@ -574,6 +576,10 @@ pub struct RideProfile {
     /// (T09-245, [`crate::turret_joint::pitch_limits`]); `None` when they are not read
     /// ([`crate::turret::PITCH_RANGE`] holds).
     pub gun_limits: Option<(f32, f32)>,
+    /// The file has a shooting attack (`pa_aspShoot` is not empty): what gives a rider who
+    /// cannot fire his own weapon his auto-aim (T09-240).
+    #[serde(default)]
+    pub shooting: bool,
 }
 
 /// The bones a turret's gun tilts on, the first the model has: the up-down joint of the cannon
@@ -976,6 +982,10 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
         gun_pivot: matches!(kind, RideKind::Turret { .. })
             .then(|| GUN_BONES.iter().find_map(|b| rig.bone_point(b)))
             .flatten(),
+        shooting: object(root, "pp_paPuppetAttack")
+            .and_then(|a| a.find("pa_aspShoot"))
+            .and_then(ParamValue::as_list)
+            .is_some_and(|l| !l.is_empty()),
         gun_limits: matches!(kind, RideKind::Turret { .. })
             .then(|| crate::turret::read_pitch_limits(vfs, path))
             .flatten(),

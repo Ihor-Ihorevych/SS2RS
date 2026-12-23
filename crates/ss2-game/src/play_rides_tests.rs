@@ -38,6 +38,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     })
 }
 
@@ -211,6 +212,7 @@ fn a_walking_ride_with_a_brain_stays_put_under_the_player() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     // A walking character with a brain, as the level's dinosaurs are.
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
@@ -261,6 +263,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);
@@ -360,6 +363,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -431,6 +435,7 @@ fn the_ride_camera_hangs_over_the_ride_s_eyes() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -504,6 +509,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     s.rider_clips = Some(Arc::new(crate::model_clips::ModelClips::with_clips([(
         "Ride".to_string(),
@@ -576,6 +582,7 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -637,6 +644,7 @@ fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     let hull = &mut s.gameplay.puppet_mut(ride).unwrap().hull;
     (hull.radius, hull.bottom, hull.top) = (0.5, 0.0, 0.57);
@@ -706,6 +714,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert!(bank_of(&s, ride).abs() < 1e-3, "level at first");
@@ -805,6 +814,7 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     for _ in 0..60 {
@@ -902,6 +912,7 @@ fn a_turret_gun_tilts_to_the_look_at_its_acceleration() {
         ammo_icon: None,
         gun_pivot: Some(Vec3::Y),
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     let pitch = |s: &PlaySession| s.gameplay.puppet(ride).unwrap().gun.pitch;
@@ -971,6 +982,7 @@ fn aircraft(gun: Option<crate::rides::RideGun>) -> RideProfile {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     }
 }
 
@@ -1169,6 +1181,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     for _ in 0..30 {
@@ -1240,6 +1253,7 @@ fn dino_like(
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);
@@ -1580,6 +1594,56 @@ fn one_ray_gun() -> crate::rides::RideGun {
         reload: String::new(),
         wait_after: 0.0,
     }
+}
+
+/// T09-240: a rider's auto-aim is what the ride's file gives him (a shooting attack), or what his
+/// hands give on a seat that lets him fire his own weapon; the ride's own shots go to the target.
+#[test]
+fn a_rider_s_auto_aim_bends_the_ride_s_own_shots() {
+    let ride_with = |shooting: bool, flags: u32| {
+        let mut profile = aircraft(Some(one_ray_gun()));
+        profile.shooting = shooting;
+        profile.seats[0].flags = flags;
+        let (mut s, ride) = session_of(profile, "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        // (A shoot target on the floor itself would be hidden by it.)
+        let at = Vec3::new(0.0, s.gameplay.puppet(ride).unwrap().position.y + 0.5, -6.0);
+        let record = Record {
+            placement: Some(Transform::from_translation(at.to_array())),
+            ..Record::new(2, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(2))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1000))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1000));
+        let foe = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+        s.gameplay.puppet_mut(foe).unwrap().alignment = crate::entities::Alignment::Evil;
+        s.physics.set_dynamic(s.gameplay.colliders());
+        // Look a little beside the foe along the ride camera, which moves as the view turns.
+        for _ in 0..8 {
+            let way = at + Vec3::new(0.9, 1.0, 0.0) - s.ride_view().position;
+            let eye = s.camera().position;
+            s.look_at(eye + way);
+        }
+        (s, foe)
+    };
+    let (mut s, foe) = ride_with(true, 0);
+    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
+    let fire = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    s.update(&fire, DT);
+    assert!(s.gameplay.puppet(foe).unwrap().health < 1000.0);
+    // A file with no shooting attack gives none, whatever he holds.
+    let (mut s, _) = ride_with(false, 0);
+    s.set_auto_aim_hands(true);
+    assert_eq!(s.auto_aimed(), None);
+    // A seat that lets him fire his own weapon goes by the hands.
+    let (mut s, foe) = ride_with(true, crate::rides::SEAT_OWN_WEAPON);
+    assert_eq!(s.auto_aimed(), None);
+    s.set_auto_aim_hands(true);
+    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
 }
 
 /// T09-120: the driver aims the ride's shot, but no further from where the ride faces than the
