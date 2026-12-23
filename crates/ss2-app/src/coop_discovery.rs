@@ -10,7 +10,7 @@ use ss2_net::protocol::Compat;
 use ss2_transport::{DISCOVERY_PORT, LanBrowser, LanResponder};
 use ss2_ui::coop_menu::{Build, FoundGame};
 
-use crate::coop_net::{self, AppClock, MOD_HASH};
+use crate::coop_net::{self, AppClock};
 
 /// How often the Join form asks again.
 const SCAN_EVERY_US: u64 = 2_000_000;
@@ -62,9 +62,15 @@ fn host_info(
         port,
         protocol: ours.version,
         schema_hash: ours.schema_hash,
-        mods_hash: MOD_HASH,
+        mods_hash: coop_net::mod_hash(),
         password: locked,
     }
+}
+
+/// How many players a hosted game lists: the clients, and the host's own player unless it is a dedicated server (T08-020b), where
+/// nobody plays on the host's machine.
+pub(crate) fn players_listed(clients: usize, dedicated: bool) -> usize {
+    clients + usize::from(!dedicated)
 }
 
 /// The answering side of a hosted game.
@@ -79,8 +85,16 @@ impl HostBeacon {
     /// Listens for searches for the game on UDP `port`. `None` (and a log line) when the discovery port is taken: the
     /// game goes on, friends type the address.
     pub(crate) fn open(port: u16, locked: bool) -> Option<Self> {
+        Self::open_at(
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT)),
+            port,
+            locked,
+        )
+    }
+
+    /// As [`open`](Self::open) on another discovery address (a test listens on loopback, on a port the system picks).
+    fn open_at(at: SocketAddr, port: u16, locked: bool) -> Option<Self> {
         let max_players = coop_net::max_players();
-        let at = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT));
         match LanResponder::bind(at, host_info(port, "", "", 1, max_players, locked)) {
             Ok(responder) => Some(Self {
                 responder,
@@ -184,6 +198,63 @@ impl LanSearch {
 mod tests {
     use super::*;
     use ss2_net::protocol::{Handshake, check_handshake};
+    use std::time::{Duration, Instant};
+
+    /// A search over loopback, as the Join form makes it, of a beacon that says `players` of its game.
+    fn found_by_a_search(name: &str, level: &str, players: usize, locked: bool) -> Vec<FoundGame> {
+        let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let mut beacon = HostBeacon::open_at(any, 25600, locked).expect("a free loopback port");
+        let target = beacon.responder.local_addr().unwrap();
+        let mut browser = LanBrowser::open(coop_net::handshake(), &[Ipv4Addr::LOCALHOST]).unwrap();
+        browser.scan(0, 7, 10_000_000, &[target]);
+        let start = Instant::now();
+        while browser.found().count() < 1 && start.elapsed() < Duration::from_secs(5) {
+            let now = start.elapsed().as_micros() as u64;
+            beacon.poll(now, name, level, players);
+            browser.poll(now, 10_000_000);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        browser
+            .found()
+            .map(|e| FoundGame {
+                address: e.addr.to_string(),
+                name: e.info.name.clone(),
+                level: e.info.map.clone(),
+                players: e.info.players,
+                max_players: e.info.max_players,
+                locked: e.info.password,
+                build: build_of(&e.compat),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dedicated_server_does_not_list_a_player_of_its_own() {
+        assert_eq!(players_listed(0, true), 0);
+        assert_eq!(players_listed(3, true), 3);
+        assert_eq!(players_listed(0, false), 1, "a host at home plays");
+        assert_eq!(players_listed(3, false), 4);
+    }
+
+    #[test]
+    fn a_server_answers_a_search_with_its_name_level_players_and_whether_it_asks_for_a_password() {
+        let open = found_by_a_search("Our server", "1_1_jungle", players_listed(2, true), false);
+        assert_eq!(open.len(), 1, "{open:?}");
+        let game = &open[0];
+        assert_eq!(
+            (
+                game.name.as_str(),
+                game.level.as_str(),
+                game.players,
+                game.locked
+            ),
+            ("Our server", "1_1_jungle", 2, false)
+        );
+        assert_eq!(game.build, Build::Same);
+        let locked = found_by_a_search("Private", "2_1_swamp", players_listed(0, true), true);
+        assert_eq!(locked.len(), 1, "{locked:?}");
+        assert_eq!((locked[0].players, locked[0].locked), (0, true));
+    }
 
     #[test]
     fn what_a_host_answers_is_always_valid() {

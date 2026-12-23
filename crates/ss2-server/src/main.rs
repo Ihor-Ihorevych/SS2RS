@@ -98,9 +98,12 @@ fn execute<I: IntoIterator<Item = String>>(
 
 fn serve(settings: &ServerSettings) -> Result<(), String> {
     let log_ready = match &settings.log_dir {
-        Some(dir) => ss2_core::logging::init_logging_with_file("info", FileLogConfig::new(dir))
-            .map_err(|e| format!("cannot open the log file: {e}"))?,
-        None => ss2_core::logging::init_logging("info"),
+        Some(dir) => ss2_core::logging::init_logging_with_file(
+            &settings.log_filter(),
+            FileLogConfig::new(dir),
+        )
+        .map_err(|e| format!("cannot open the log file: {e}"))?,
+        None => ss2_core::logging::init_logging(&settings.log_filter()),
     };
     let _ = log_ready;
     tracing::info!(name = %settings.name, bind = %settings.bind, max_players = settings.max_players, tick_hz = settings.tick_hz, "ss2-server starting (no network yet: the server runs an empty world)");

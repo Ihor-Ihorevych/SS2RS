@@ -35,6 +35,7 @@ mod modcheck;
 mod modinstall;
 mod modload;
 mod mods;
+mod modstart;
 mod overlay;
 mod path;
 
@@ -72,9 +73,10 @@ pub use mods::{
     ModInfo, ModManifest, ModModule, Nfo, discover_mods, mod_archive_names, mount_mod,
     parse_current_mod, selected_mod,
 };
+pub use modstart::{ActiveMod, ModChoice, ModStart, start_mods};
 pub use overlay::{
-    ModLayers, ModOverlay, OverlayReport, PairSummary, PathConflict, Sameness, analyze_overlays,
-    overlay_report,
+    KindCount, ModLayers, ModOverlay, OverlayReport, PairSummary, PathConflict, Sameness,
+    analyze_overlays, overlay_report,
 };
 pub use path::VfsPath;
 

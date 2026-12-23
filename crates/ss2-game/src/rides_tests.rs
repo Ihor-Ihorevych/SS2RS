@@ -306,3 +306,30 @@ fn the_bosses_own_names_are_read() {
     assert_eq!(name("dragon").as_deref(), Some("ETRSB1125F4B=Cecil"));
     assert_eq!(name("pyramidslow"), None);
 }
+
+/// T09-245, data-gated: every ridable turret's gun tilts as far as its model's joint says (the
+/// cannon -5 to 20 degrees, the machine gun -30 to 30, its CTF kind -5 to 30, the plasma -15 to 15)
+/// and its seat hangs on the part the gun tilts.
+#[test]
+fn the_turrets_tilt_by_their_joints_and_carry_their_seats() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let degrees = |name: &str| {
+        let path = format!("Content/SeriousSam2/Databases/Puppets/Turrets/{name}.ep");
+        let ride = read_ride(&vfs, &path).unwrap();
+        assert!(ride.seats[0].on_gun, "{name}");
+        let (low, high) = ride.gun_limits.unwrap();
+        (low.to_degrees().round(), high.to_degrees().round())
+    };
+    assert_eq!(degrees("Turret_Cannon"), (-5.0, 20.0));
+    assert_eq!(degrees("Turret_MachineGun"), (-30.0, 30.0));
+    assert_eq!(degrees("Turret_MachineGun_CTF"), (-5.0, 30.0));
+    assert_eq!(degrees("Turret_Plasma"), (-15.0, 15.0));
+    // The dinosaur has no gun joint.
+    let dino = read_ride(
+        &vfs,
+        "Content/SeriousSam2/Databases/Puppets/Vehicles/Dino_S.ep",
+    )
+    .unwrap();
+    assert!(dino.gun_limits.is_none() && !dino.seats[0].on_gun);
+}

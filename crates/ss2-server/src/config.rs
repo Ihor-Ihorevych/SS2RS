@@ -25,6 +25,9 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// The words `log_level` takes.
+const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
+
 /// Everything an operator can set.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -47,6 +50,8 @@ pub struct ServerSettings {
     pub log_dir: Option<PathBuf>,
     /// Where to serve metrics (`127.0.0.1:9100`); `None` serves none.
     pub metrics_bind: Option<String>,
+    /// How much the server logs: `off`, `error`, `warn`, `info`, `debug` or `trace`. The `RUST_LOG` variable, when set, wins.
+    pub log_level: String,
     /// Read commands from standard input.
     pub console: bool,
     /// A message shown to players who join (up to 200 characters).
@@ -65,6 +70,7 @@ impl Default for ServerSettings {
             data_dir: None,
             log_dir: None,
             metrics_bind: None,
+            log_level: "info".into(),
             console: true,
             motd: String::new(),
         }
@@ -83,6 +89,7 @@ impl fmt::Debug for ServerSettings {
             .field("data_dir", &self.data_dir)
             .field("log_dir", &self.log_dir)
             .field("metrics_bind", &self.metrics_bind)
+            .field("log_level", &self.log_level)
             .field("console", &self.console)
             .field("motd", &self.motd)
             .finish()
@@ -106,6 +113,11 @@ impl ServerSettings {
         if let Some(dir) = &options.data_dir {
             self.data_dir = Some(dir.clone());
         }
+    }
+
+    /// The log filter to start logging with: the validated `log_level`, in lower case.
+    pub fn log_filter(&self) -> String {
+        self.log_level.to_ascii_lowercase()
     }
 
     /// Every problem with the values, as sentences; empty when the settings are usable.
@@ -146,6 +158,16 @@ impl ServerSettings {
                 "metrics_bind {addr:?} is not an IP address and port such as 127.0.0.1:9100"
             ));
         }
+        if !LOG_LEVELS
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(&self.log_level))
+        {
+            problems.push(format!(
+                "log_level {:?} is not one of {}",
+                self.log_level,
+                LOG_LEVELS.join(", ")
+            ));
+        }
         if self.motd.chars().count() > 200 {
             problems.push("motd is longer than 200 characters".to_owned());
         }
@@ -163,6 +185,8 @@ impl ServerSettings {
              bind = {bind:?}\n\
              max_players = {max}\n\
              tick_hz = {hz}\n\
+             # off, error, warn, info, debug or trace; the RUST_LOG variable wins when it is set.\n\
+             log_level = {level:?}\n\
              console = {console}\n\
              motd = {motd:?}\n\n\
              # Leave the next keys out for the default of none.\n\
@@ -175,6 +199,7 @@ impl ServerSettings {
             bind = d.bind,
             max = d.max_players,
             hz = d.tick_hz,
+            level = d.log_level,
             console = d.console,
             motd = d.motd,
         )
@@ -208,6 +233,7 @@ mod tests {
             data_dir = "/srv/ss2"
             log_dir = "/var/log/ss2"
             metrics_bind = "127.0.0.1:9100"
+            log_level = "Debug"
             console = false
             motd = "Welcome"
         "#;
@@ -222,7 +248,29 @@ mod tests {
         assert_eq!(s.metrics_bind.as_deref(), Some("127.0.0.1:9100"));
         assert!(!s.console);
         assert_eq!(s.motd, "Welcome");
+        assert_eq!(
+            s.log_filter(),
+            "debug",
+            "any case is read, the filter is lower case"
+        );
         assert!(s.validate().is_empty());
+    }
+
+    #[test]
+    fn the_log_level_is_one_of_the_six_words_and_a_wrong_one_is_named() {
+        assert_eq!(ServerSettings::default().log_level, "info");
+        for word in ["off", "error", "warn", "info", "debug", "trace", "TRACE"] {
+            let s = ServerSettings::from_toml(&format!("log_level = {word:?}")).unwrap();
+            assert!(s.validate().is_empty(), "{word}");
+        }
+        let s = ServerSettings::from_toml("log_level = \"loud\"").unwrap();
+        let problems = s.validate();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("log_level") && p.contains("loud")),
+            "{problems:?}"
+        );
     }
 
     #[test]

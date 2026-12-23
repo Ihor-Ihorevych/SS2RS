@@ -694,6 +694,13 @@ pub(crate) fn ride_prompt(strings: &StringTable, use_key: &str) -> String {
         &[("plcmdUse", use_key)],
     )
 }
+/// The prompt over a ride that is tilted too far to get into (`ETRSObjectActionMessage.UseButtonToFix`, T09-245).
+pub(crate) fn fix_prompt(strings: &StringTable, use_key: &str) -> String {
+    strings.translate_with(
+        "ETRSObjectActionMessage.UseButtonToFix=Press {plcmdUse} to fix",
+        &[("plcmdUse", use_key)],
+    )
+}
 /// The prompt over a prop the player can take (`ETRSObjectActionMessage.UseButtonToTake`).
 pub(crate) fn take_prompt(strings: &StringTable, use_key: &str) -> String {
     strings.translate_with(

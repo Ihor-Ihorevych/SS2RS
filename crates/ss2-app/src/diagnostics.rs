@@ -67,14 +67,14 @@ pub fn start(options: &LaunchOptions) -> Option<PlatformPaths> {
     let paths = match paths_for(options, &exe_dir, UserDirs::detect().ok()) {
         Ok(paths) => paths,
         Err(e) => {
-            init_logging("info");
+            init_logging(crate::log_level::filter());
             tracing::warn!("no folders for logs and settings ({e}); logging to the terminal only");
             return None;
         }
     };
     let diagnostics = configure(&paths, env!("CARGO_PKG_VERSION"));
-    if let Err(e) = init_logging_with_file("info", diagnostics.log) {
-        init_logging("info");
+    if let Err(e) = init_logging_with_file(crate::log_level::filter(), diagnostics.log) {
+        init_logging(crate::log_level::filter());
         tracing::warn!("cannot write the log file ({e}); logging to the terminal only");
     }
     install_panic_hook(diagnostics.crash);
