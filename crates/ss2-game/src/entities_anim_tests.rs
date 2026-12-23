@@ -160,6 +160,25 @@ fn static_auto_animation_starts_once_at_boot_and_ignores_unknown_clips() {
     assert!(world.macro_animations(ids[0]).is_empty());
 }
 
+#[test]
+fn a_model_that_starts_by_itself_is_among_the_animated_ones() {
+    let auto = static_model(1).member(
+        "CStaticModelProperties",
+        "8",
+        RecordValue::Text("Hum".into()),
+    );
+    let (world, _) = spawn(&[auto]);
+    assert_eq!(
+        world
+            .animated_static_models()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [MODEL]
+    );
+    let (world, _) = spawn(&[static_model(1)]);
+    assert!(world.animated_static_models().is_empty());
+}
+
 /// The wait is the clip's length minus the offset minus the engine's own 0.2 s trim.
 #[test]
 fn a_static_models_play_anim_wait_lasts_the_clip_less_the_trim() {

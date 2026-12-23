@@ -39,7 +39,7 @@ pub struct Bonuses {
     pub secrets: u32,
     /// A thousand a life left.
     pub lives: u32,
-    /// One a second under the estimated time.
+    /// 10 a second under the estimated time.
     pub time: u32,
 }
 
@@ -69,7 +69,10 @@ impl LevelStatistics {
             kills: self.kills.saturating_mul(10),
             secrets,
             lives: self.lives.unwrap_or(0).saturating_mul(1_000),
-            time: self.par_seconds.saturating_sub(self.playing_seconds),
+            time: self
+                .par_seconds
+                .saturating_sub(self.playing_seconds)
+                .saturating_mul(10),
         }
     }
 }
@@ -111,7 +114,7 @@ mod tests {
                 kills: 610,
                 secrets: 800,
                 lives: 2_000,
-                time: 200
+                time: 2_000
             }
         );
         let cheated = LevelStatistics {

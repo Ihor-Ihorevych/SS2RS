@@ -111,11 +111,10 @@ impl AnimAudio {
         gameplay: &GameplayWorld,
     ) {
         self.steps.prepare(audio, vfs, STEP_EVENT);
-        for used in gameplay.animation_census() {
-            if used.kind == "static model" && !used.model.is_empty() {
-                self.static_table(audio, vfs, &used.model);
-                ss2_platform::system_ui::answer_input();
-            }
+        // T06-009: the plants that sway by themselves among them, or each one's model is read when it first plays.
+        for model in gameplay.animated_static_models() {
+            self.static_table(audio, vfs, model);
+            ss2_platform::system_ui::answer_input();
         }
     }
 

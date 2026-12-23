@@ -145,16 +145,45 @@ For a reimplementation: a **console with history and tab completion** is needed 
 
 ## Key bindings
 
-- **The default key assignments are not in the install.** The custom-keys gadget (`CMenuGadgetCustomKeysLayout`, in `CMSCustomizeKeys` and `CMSCustomizeButtons`) only has an up/down scroll and a caption: the **action list and the default devices and keys come from code**, and the chosen bindings are written to the profile. The console prints `"%1 rebound to %2 for profile %3"` after a rebinding (action, control, profile).
-- **The defaults are built in code** (T01-081, one function of `Sam2Game.dll` that registers the preset `Keyboard+Mouse`, up to three controls per command, only the first used by every entry). In the order registered: `Mouse X+`, `Mouse X-`, `Mouse Y+`, `Mouse Y-`, `Arrow Right`, `Arrow Left`, `Arrow Down`, `Arrow Up`, `A`, `D`, `Space`, `Left Control`, `W`, `S`, `H`, `T`, `Mouse Button 1`, `2`, `3`, `Mouse Wheel Up`, `Down`, `B`, `V`, `Left Alt`, `Z`, `Left Shift`, `X`, `R`, `F`, `Enter`, `Tab`, `F2`, `N`, `Backspace`, `\`, `Page Up`, `Page Down`, `Home`, `End`, `[`, `Num -`, `]`, `Num +`, `J`, `O`, `G`, `Insert`, `Y`, `L`, `U`, `I`, `K`, `Num *`, `Num /`, `1` to `9`, `F3`, `F4`, `F6`, `F9`, `F7`, `F8`. **The command each entry belongs to is lost in the export** (the name is turned into an identifier by a call whose argument does not show), so no action is assigned here by this page.
+- **The default key assignments are not in the data: they are in the code** of `Sam2Game.dll` (table below). The custom-keys gadget (`CMenuGadgetCustomKeysLayout`, in `CMSCustomizeKeys` and `CMSCustomizeButtons`) only has an up/down scroll and a caption; the chosen bindings are written to the profile. The console prints `"%1 rebound to %2 for profile %3"` after a rebinding (action, control, profile).
 - **Bindings are per profile and per device.** The input layer names every control of every device (keyboard, mouse, gamepads; `inpGetControlName`, `inpGetControlText`), and the name of `men_bShowHiddenKeys` suggests a switch that shows controls the menu normally hides.
 - **Gamepad**: the controller screen shows a picture of a pad with labels on **Start, Back, Black, White, Red, Green, Blue, Yellow, D-pad (4), left and right thumb and trigger, and left and right trigger arrows** (the Xbox pad: the *colour* buttons are the A, B, X, Y buttons, Black and White are the extra buttons). Presets are chosen by name (lists above); `Custom` means "use the custom table".
 - **Vibration** is a separate effect set (`fx.md`: `.vfx`).
-- A reimplementation therefore has to define its **own default bindings** (T03-005 input state; T10 menus). For authenticity the *action vocabulary* can be taken from the game's player controls (`weapons.md`, `player-rules.md`: move, strafe, jump, crouch/duck, fire, alt-fire, weapon select, use, look, zoom) and the preset *names* above; **the exact default keys of Serious Sam 2 remain unspecified** (T01-078, oracle capture T01-038 can record them from a running original).
+
+### Default bindings (T01-078)
+
+Read from the binding lists in the code (command, control, device). Confidence **medium**: the lists are read whole, but which of them a new profile takes was not traced.
+
+| Action (command) | Keyboard and mouse |
+|---|---|
+| Move forward / back, strafe left / right | `W` / `S`, `A` / `D` |
+| Look (`plcmdH`, `plcmdP`) | mouse axes and the arrow keys |
+| Jump, duck | `Space`, `Left Control` |
+| Fire, secondary fire, grenade | mouse buttons 1, 2, 3 |
+| Next / previous weapon | wheel up / down, also `B` / `V` |
+| Weapon slots 1 to 9 | `1` to `9` |
+| Use / show way points | `F` and `Enter` |
+| Reload, choose left weapon, combo weapons | `R`, `Left Alt`, `Z` |
+| Sprint, toggle sprint | `Left Shift`, `X` |
+| Third person, talk, Netricsa | `H`, `T`, `Tab` |
+| Quick save, quick load | `F6`, `F9` |
+| Start / stop demo recording | `F7` / `F8` |
+| Vote yes / no | `F3` / `F4` |
+| Start next level, weapon adjusting | `F2`, `N` |
+| Reset world: current chapter, first, previous, next | `Backspace`, `\`, `Page Up`, `Page Down` |
+| Store / restore favourite chapter | `Home` / `End` |
+| Time slower / faster | `[` or `Num -`, `]` or `Num +` |
+| Cheats: turbo, give all, god, add life, ghost, fly, auto aim, invisible, kill all | `J`, `O`, `G`, `Insert`, `Y`, `L`, `U`, `I`, `K` |
+| Cheats: slow motion, screen size | `Num *`, `Num /` |
+| Menu; menu or leave a test; screenshot | `F10`; `Escape`; `F11` |
+| Debug settings (with a running game or cheats) | `.` |
+
+**Gamepad, default set:** A jump, B Netricsa, X toggle sprint, Y use, shoulders previous / next weapon, left / right trigger secondary / primary fire, left stick click duck, D-pad up grenade, down third person, left combo weapons, Start the menu. The code holds seven such button lists (as many as the named presets other than `custom`; which list is which name was not traced) and four shorter lists, presumably the axis presets (not read). One other button list, for example, has B grenade, X use, Y Netricsa and nothing on the D-pad.
+
 
 ## What is not in the data
 
-1. Which command each default key of the list above belongs to, and the gamepad presets' tables.
+1. Which default list a new profile takes, what the named controller presets change, and the value of `plp_iMaxPlayerProfiles` on PC.
 2. The default values of the variables that `SafeMode.cfg` does not set (they are initial values inside the modules, not read). Ranges have no central table: code clamps a value where it uses it, for example `tex_iQuality` and `lmp_iQuality` 0 to 3, `tex_iBaseMip` 0 to 4, `tex_iMaxSize` 5 to 15, `ren_iDynamicShadowQuality` 0 to 3, `ren_pixDynamicShadowSize` 64 to 1,024 rounded to a power of two.
 3. Which exported functions are callable from the console, their arguments, and the cheat command names.
 4. The wire format of the remote console (out of scope).

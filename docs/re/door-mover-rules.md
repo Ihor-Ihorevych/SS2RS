@@ -100,9 +100,33 @@ Door with the open animation of `Door_destructible.mdl` (`Open`, frames 0 to 90 
 
 A touch at any time in state 4 restarts the 1 s delay (the pending `AutoClose` is replaced). A touch at 3.8 + *s* (0.55 s into the closing): `DoOpening` from state 2: offset = 2.25 - 0.55 = 1.70; state 3 for **0.55 s**; the door is back to open (state 4) at 4.35 + 2*s* (about) and closes again after 1 s. A touch during state 3 does nothing.
 
-### 7. Detection area, sounds and replication (outline; low)
+### 7. Detection area, sounds and replication (read; medium; T01-306)
 
-`OnCreate` builds the door's model renderable from the record (stretch, cull distance, fade length), the mechanism named by `ep_idMechanismName` from the model (a warning "Model configuration for a door with ID ... doesn't have a mechanism." and no mechanism if missing), two sound sources (the door's own and one for the animation-event sounds), the animation event handler, and, when the record asks for it, the **detection hull**: a box derived from the model's bounding box, widened by `ep_fExtraArea` (0 in 110 records, 0.94 in 13, **negative in 28** (-6 in 9, -0.93 in 8, -1.16 in 5 ...), which shrinks it) and `ep_fSafetyOffset` (0 in 150 records, 0.5 in 9, 0.1 in 4 ...), with the sides chosen by `ep_bDetectorFront` / `ep_bDetectorBack` (data: back only 52, front only 33, both 46, **neither 45: exactly the 45 doors without a detection hull**); its collision category is "playerdetector" when `ep_bPlayersOnly` (102 of 176) else "detector". The exact box formula was not recovered (**T01-306**). Sound events of the open animation (`OnAnimEventProduceSound`) play through the second source; those flagged to terminate are stopped when the move ends. The replicated members and the client's start-at-offset rule are in `mechanism-classes-movers.md` and `replication.md`.
+`OnCreate` builds the door's model renderable from the record (stretch, cull distance, fade length), the mechanism named by `ep_idMechanismName` from the model (a warning "Model configuration for a door with ID ... doesn't have a mechanism." and no mechanism if missing), two sound sources, the animation event handler and the detection hull.
+
+**The hull is one box.** It starts as the renderable's bounding box (`min`, `max`, in the door's own axes; +x right, -z forward). With `e` = `ep_fExtraArea`, `s` = `ep_fSafetyOffset` (both metres):
+
+1. `min.x := min.x - e`, `max.x := max.x + e`; then `W := max.x - min.x` (the widened width). `y` is not changed.
+2. **`ep_bDetectorFront`:** set: `max.z := max(max.z, W) + e`; clear: `max.z := -s`.
+3. **`ep_bDetectorBack`:** set: `min.z := min(min.z, -W) - e`; clear: `min.z := +s`.
+4. The box is made **only if `max.z - min.z` is above 0**. It is centred in `[min, max]`, sized `max - min`, and placed with the door's position and rotation.
+
+So each enabled side reaches **at least the door's widened width** out from the door (a 4 m door with `e` = 0 is opened from 4 m away), a one-sided door starts `s` past the middle plane on its own side, and a door with neither side gets depth `-2 s`, hence no box. A negative `e` (28 records, down to -6) narrows the box and shortens the reach (twice over: through `W` and by the added `e`). Note that "front" is the side the code puts at **+z**, against the engine's forward axis; this was read from the property order `.2` front, `.3` back (`mechanism-classes-movers.md`) and was not run. The hull's collision category is "playerdetector" when `ep_bPlayersOnly` (102 of 176) else "detector". Data: `e` 0 in 110 records, 0.94 in 13, negative in 28; `s` 0 in 150, 0.5 in 9, 0.1 in 4; back only 52, front only 33, both 46, **neither 45: exactly the 45 doors without a hull**.
+
+A touch of the hull by a player or character (`OnHullTouched`) does nothing on a locked door; on an open door (state 4) it re-arms `AutoClose` after the closing delay; in the other states it asks the door to open.
+
+**Sounds.** `en_hssMoving` plays two sounds of the model's sound scheme, `Moving` and `Close` (`SetState`):
+
+| State change | Sound |
+|---|---|
+| at rest (1 or 4) to moving (2 or 3) | `Moving` (play mode 3), if the scheme has it |
+| moving to at rest | `Close` (play mode 2) replaces it; a scheme without `Close` just stops the source |
+| moving to moving (a reversal) | nothing: `Moving` goes on |
+| 1 to 2, or 4 to 3 (not produced by `DoOpening` / `DoClosing`) | no `Moving` |
+
+`en_hssAnimEvents`, the other source, plays the sound events of the door's animations (`OnAnimEventProduceSound`); an event sound flagged as terminable is remembered and stopped by the animation's own terminate event. Both sources get their distances (hot spot and fall-off) from the global game parameters' door values, or from the record's `ep_fDoorSoundHotSpot` / `ep_fDoorSoundFallOff` when those are not -1 (they are -1 in all 176).
+
+**Network.** The host sends the state, the current animation and its play flags and its play time (not above the animation's length). A client that receives a different animation or flags restarts it at the received time; a different state goes through `SetState`, and a state 1 or 4 also puts the mechanism in its final pose and stops it. Each step on a client the remaining time error is corrected with the network thresholds: below 0.05 s ignored, at or above 0.5 s applied at once, in between melted (`worldcontent-models-props.md`, `ApplyClientOffsetCorrection`; formula T01-098).
 
 ### 8. Animated movers (read; medium)
 
@@ -115,17 +139,19 @@ A touch at any time in state 4 restarts the 1 s delay (the pending `AutoClose` i
 - **`PlayAnimWait(id)`**: as `PlayAnim`, then `en_fPlayedAnimationLength` := **(last frame - first frame + 1) / frames per second** of the animation looked up in the mover's animation configuration (0 if not found) and the script is **suspended** (`BeginLatent`). `SetState(1)` has scheduled `WaitMoverToEndMoving` for the next step; that function, **if the length is not -1**, schedules `OnLatentAnimationFinished` after the length; that function ends the latent wait and the script resumes. The script therefore resumes **about `length` + two 0.00001 s hops after the call**, by timer: it does not watch the playback, and the length uses the "+ 1" form (unlike the doors, the animation's last frame counts).
 - **Groups:** a command on a group is called on each member by itself. Each `PlayAnimWait` begins that member's latent slot (ending whoever waited on it), and the calling thread keeps only its newest latent id, so it resumes with the **last** member's end.
 - **`Stop`**: `SetState(0)`.
-- **`OnTrigger`** (a trigger entity that points at the mover): unless already moving, `en_fPlayedAnimationLength` := -1 and `SetState(1)`; it starts **whatever animation is current** (it does not select one: after boot that is none, so a mover that is only ever triggered must have been given an animation by a script first; open, **T01-307**).
+- **`OnTrigger`** (a trigger entity that points at the mover): unless already moving, `en_fPlayedAnimationLength` := -1 and `SetState(1)`; it starts **whatever animation is current** (it does not select one). **With none current** (after boot) the evaluation finds nothing to play and returns its defaults, so the mover enters state 1 and **stays at its default placement with zero velocity**. `Stop` does not stop the animation's clock: a later `OnTrigger` shows the pose for the time that has passed since the play began, so a one-shot animation may already be at its end (**medium**, read; nothing run; T01-307).
 
-**`SetState`**: leaving state 1 sets the body's linear and angular velocity to zero and switches the per-step update off; storing the new state; entering state 1 switches the update on and schedules `WaitMoverToEndMoving` after 0.00001 s. **Nothing returns the state to 0 when a non-looping animation ends**: the mover stays in state 1, its body held at the last evaluated pose with zero velocity, until `Stop`.
+**`SetState`**: leaving state 1 sets the body's linear and angular velocity to zero and switches the per-step update off; storing the new state; entering state 1 switches the update on and schedules `WaitMoverToEndMoving` after 0.00001 s. **Nothing returns the state to 0 when a non-looping animation ends**: the mover stays in state 1 until `Stop`; the engine holds a non-looping animation at its last frame (`ans.md`, "Duration and looping"), so the body rests there with zero velocity. A looping one wraps over `last - first + 1` frames.
 
-**`EvalFrame`** (the pose): the animation's channel named **`AnimatedMover`** is evaluated for position and rotation (`aniEvaluatePosLength`, `aniEvaluateRotation`); with `en_bRelativePath` (always 1 in the data) the pose is **composed with `en_qvDefault`**: rotation := default rotation times the sampled rotation, position := default position + (default rotation applied to the sampled position). The six envelope names the editor offers are `Pos.X`, `Pos.Y`, `Pos.Z`, `Rot.H`, `Rot.P`, `Rot.B` (`mechanism-classes-movers.md` section 3); the interpolation between keys is not recovered (`ans.md`).
+**`EvalFrame`** (the pose): the animation's channel named **`AnimatedMover`** is evaluated for position and rotation (`aniEvaluatePosLength`, `aniEvaluateRotation`); with `en_bRelativePath` (always 1 in the data) the pose is **composed with `en_qvDefault`**: rotation := default rotation times the sampled rotation, position := default position + (default rotation applied to the sampled position). The six envelope names the editor offers are `Pos.X`, `Pos.Y`, `Pos.Z`, `Rot.H`, `Rot.P`, `Rot.B` (`mechanism-classes-movers.md` section 3); between keys the position is interpolated **linearly** and the rotation by **slerp** over the shorter arc (`ans.md`, "Interpolation").
 
 **`OnStep`** (state 1, every step): evaluate the pose; **velocity** := (new position - previous position) / step; **angular velocity** := the relative rotation from the previous to the new orientation as axis times angle / step (the shorter way: the quaternion is negated when its dot product with the previous one is negative); both are given to the kinematic body so that things standing on the mover are carried. `en_qvLastStep` keeps the previous pose.
 
 **`OnBoot`** (chapter restore): clear the animation instance, current animation := none, last pose and placement := `en_qvDefault`, the body is placed there, `SetState(0)`: **a restored mover is idle at its default placement**.
 
 **Data (script section 2).** The 277 movers carry animation sets with **1 animation (132 movers), 2 (53), 4 (45), 3 (24), 8 (17), none (3), 5, 7 and 10 (one each)**, 648 animations in all; names `Default` 129, `Down` 58, `Up` 50, `Move01` to `Move03`, `Move_01` to `Move_04`, `Deep`, `Half` ...; frame rates 30 (235), 1 (95), 66.67 (75), 1.33 (51), 0.5 (34) and others down to 0.02; **every one of the 648 animations has exactly two envelopes** (a position and a rotation channel of the `AnimatedMover` target); lengths (last - first + 1) / frame rate from **0.015 s to 1,470 s, median 3 s** (the long ones are slow rides: `First_Ride` and `Second_Ride` of `2_4_woodstock` 300 s, `Slide` of `7_7_mental` 280 s). 
+
+**Which scripts command movers (T01-307).** In the text of the 42 level scripts, calls on variables bound to animated movers (a lower bound: calls through loop variables are not counted): `PlayAnim` 136 in 19 levels, `PlayAnimWait` 124 in 16, `PlayAnimLoop` 73 in 12, `Stop` 61 in 5 (`2_3`, `3_3`, `5_3`, `5_5`, `6_1`), `Start` 8 in 3 (`7_1`, `7_2`, `7_6`).
 
 ### 9. Platforms (read; medium)
 
@@ -139,7 +165,7 @@ A touch at any time in state 4 restarts the 1 s delay (the pending `AutoClose` i
 
 ### 10. Portals (read; medium)
 
-- **Single player.** `Activate` and `Deactivate` (two separate functions) begin with the test `samIsSinglePlayer` (the game info's type field equals **1**) and do **nothing** when it is true. The "playerdetector" mechanism (the hull a player must touch) is created **only** inside these two functions, so **in single player a portal has no hull: it can never be touched** and teleports nobody; it only plays its default animation from `OnCreate` (`Up` in the sample).
+- **Single player.** `Activate` and `Deactivate` (two separate functions) begin with the test `samIsSinglePlayer` (the game info's type field equals **1**, `GT_SINGLEPLAYER`; the values are listed in `players-session-classes.md`) and do **nothing** when it is true. The "playerdetector" mechanism (the hull a player must touch) is created **only** inside these two functions, so **in single player a portal has no hull: it can never be touched** and teleports nobody; it only plays its default animation from `OnCreate` (`Up` in the sample).
 - **Multiplayer / co-op.** `Activate` (script command): builds the mechanism if the model has it (`Default` creates it, category `playerdetector`), enables the per-step update (it evaluates the mechanism's animation), plays the animation **`Activate` forwards** (flags 0) and schedules `StopMoving` after the animation's length (the door-style length: last - first over fps). `Deactivate`: the same but the animation **backwards** (flags 4). `StopMoving`: switches the update off and stops the kinematic parts.
 - **Touch** (`OnHullTouched`): only a **player puppet with a player brain** counts; the portal needs a **chapter link** (all 54 have one). The player is **teleported** (`Teleport(placement)`) to `samGetPlayerPlacementOnChapter(chapter, slot, player)` where *slot* is the brain's **player slot number** (not recovered further).
 - **Arrival placement** (`samGetPlayerPlacementOnChapter`; medium): the chapter entity's own placement (the chapter's "start" marker) with the position shifted by **R * (a, 0, b)** metres, R being the chapter placement's rotation and (a, b) from the table below (x = right, z = back in the chapter's frame); the orientation is the chapter's orientation unchanged. If the chapter record's "fall down" member is set the shifted point is raised **2 m along the up axis** and `samGetFallDownPosition` (a ground search) may replace it with the grounded position for this player; if the search fails the shifted point is used.
@@ -160,10 +186,8 @@ Slots 0 to 7 form a ring of eight spots around the chapter's start point, 8 to 1
 
 ## Open questions
 
-1. **The detection hull geometry** (the exact box from the model's bounding box, extra area and safety offset), the sound scheme tables and the client offset correction. **T01-306.**
-2. **Mover animations**: what `OnTrigger` plays when no animation is current, the interpolation between keys, which scripts call `Start` / `Stop`, what a mover does at the end of a looping or one-shot animation in the retail levels (all by run time). **T01-307.**
-3. The value names of the game info's type field behind `samIsSinglePlayer` (1) and the mode used by `ShouldntSpawnAmmoItems` (2). **T01-307.**
-4. Run-time confirmation of the door and platform timings and of the portal offsets. T01-174.
+1. **Run check** of the hull: which side of a one-sided door opens it (section 7 puts `ep_bDetectorFront` at +z), and whether the bounding box includes the record's stretch. T01-174.
+2. Run-time confirmation of the door and platform timings and of the portal offsets. T01-174.
 
 ## Test vectors
 

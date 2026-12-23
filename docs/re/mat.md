@@ -135,6 +135,6 @@ Counts over the retail install (`crates/ss2-game/tests/animation_schemes.rs`): t
 ## Open questions
 
 - The meaning of `CMaterialAttributes.3` and `.4`, the units, and how the physics uses all four (T01-023 physics middleware).
-- The bits of `SndFlags` and the third member of `CWeightedPFXInScheme`; the exact use of `.4`/`.5`/`.6` (pitch, variation, volume).
+- The third member of `CWeightedPFXInScheme`. (`SndFlags`: [`audio.md`](audio.md). A played scheme sound takes `.6` as volume held to 0..1, `.4` as pitch and `.5` as random pitch `r`: a uniform `x` in `[-r, r]` divides the pitch by `1 - x` when negative and multiplies it by `1 + x` otherwise; the source keeps its own ranges. `samPlaySchemeSound`, T01-067, **medium**.)
 - Event resolution order across a scheme and its base, and how `Step` events on a material are chosen between its particle scheme and the entity's own scheme (gameplay, T01-024).
 - The class `CMovingAnimationScheme` (`.mas`). (`CAnimationScheme` is answered by T09-090, above.)

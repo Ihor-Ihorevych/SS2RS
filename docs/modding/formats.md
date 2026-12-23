@@ -51,7 +51,7 @@ found, 2 wrong command line. More: [meta-dump](../META_DUMP.md), [asset-export](
 | `.wav`, `.ogg` | sound | RIFF, Ogg Vorbis | `ss2-audio::decode` | any audio tool |
 | `.ogv` | movie | Ogg Theora/Vorbis | not yet (T06-010) | any video tool |
 | `.xmv` | Xbox movie | proprietary | **ignored by design** | no |
-| `.dsc`, `.srt`, `.crt`, `.preload` | descriptions, subtitles, credits, preload lists | text | specified only | a text editor |
+| `.dsc`, `.srt`, `.crt`, `.preload` | descriptions, subtitles, credits, preload lists | text | specified only (`.preload`: `ss2_vfs::read_preload`) | a text editor |
 
 ## CTSEMETA: the container of almost everything
 
@@ -189,8 +189,9 @@ level in a mod is a `.wld` plus its description `.nfo` in the same folder (the c
 
 `.nfo` is described in [start here](start-here.md#contentmodnfo) and the [Mod API](api.md#nfo-keys). The other text types
 (`.dsc` a description paragraph that goes with an `.nfo`; `.srt` subtitles that also schedule voice lines; `.crt` credits;
-`.preload` lists of files to load first) are specified in [the spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/misc-types.md): UTF-8 (sometimes with a BOM, a few Latin-1), CRLF or LF. **No reader
-for them exists in the repository yet.** Localised copies of text live under `Content/SeriousSam2/Locales/<lang>/` with the
+`.preload` lists of files to load first) are specified in [the spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/misc-types.md): UTF-8 (sometimes with a BOM, a few Latin-1), CRLF or LF. **Only
+`.preload` has a reader in the repository (`ss2_vfs::read_preload`), and the game does not use it: the lists do not
+have to be shipped or updated by a mod.** Localised copies of text live under `Content/SeriousSam2/Locales/<lang>/` with the
 original path repeated below it; the retail install has English plus a partial German overlay, no translation tables
 ([spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/localization.md)).
 

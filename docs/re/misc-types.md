@@ -76,6 +76,8 @@ The list is in load order, has **no duplicate path** within a file (checked in a
 
 Implementation note: it is a **hint for loading and streaming** (preload everything on the list behind a loading screen), not a dependency map: the world's own references remain the authority. The engine (T01-088, `main-loop.md` "World loading") requests the entries in list order before the world, uses the number as a progress-bar weight (negative as 0) and skips the lines with an empty path.
 
+In our engine: `ss2_vfs::read_preload` reads the list; the game does not use it (measured in T06-009: what play needs is already read from the world's own references). How the original uses the list at run time has not been read.
+
 ### `.cfg`
 
 Two engine start-up scripts in `Content/SeriousSam2/Config/` (`autoexec.cfg`, and the Xbox variant), written in the console language: `[Section]` headers (`Core`, `Engine`, `ProcRender`, `Sam2Game`), `//` comments, `if(!var) { … }` blocks and calls such as `svcStartService(ident("Service.RConServer_Local"))`. Specified with the console variables in T01-033.
