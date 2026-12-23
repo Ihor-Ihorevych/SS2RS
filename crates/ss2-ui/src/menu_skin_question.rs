@@ -14,7 +14,9 @@ impl MenuSkin {
         let middle = HAlign::Center;
         let centre = (question.panel.x + question.panel.w / 2.0) / SX;
         let first = question.panel.y / SY + 22.0;
-        for (i, line) in question.lines.iter().enumerate() {
+        // The original's question is one text; a translation breaks it into lines itself.
+        let asked = question.lines.join("\n");
+        for (i, line) in self.say("Popup", &asked).lines().enumerate() {
             let y = first + 22.0 * i as f32;
             Self::text(
                 out,
@@ -30,8 +32,8 @@ impl MenuSkin {
         let pulse = focus_color(time);
         let text_height = 15.0 * SY;
         for (rect, label, focused) in [
-            (question.yes, "YES", question.yes_focused),
-            (question.no, "NO", !question.yes_focused),
+            (question.yes, self.say("Popup", "YES"), question.yes_focused),
+            (question.no, self.say("Popup", "NO"), !question.yes_focused),
         ] {
             if focused {
                 Self::highlight(out, rect);
@@ -41,7 +43,7 @@ impl MenuSkin {
                 x: rect.x + rect.w / 2.0,
                 y: rect.y + (rect.h - text_height) / 2.0,
             };
-            Self::line(out, zurich, label, at, text_height, middle, color, rect.w);
+            Self::line(out, zurich, &label, at, text_height, middle, color, rect.w);
         }
     }
 }

@@ -22,7 +22,8 @@ impl MenuSkin {
         );
         let left = HAlign::Left;
         let caption = "PROFILE SELECTION";
-        Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
+        let caption = self.say("ProfileSelection", caption);
+        Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
 
         let pulse = focus_color(time);
         let text_height = 15.0 * SY;
@@ -66,11 +67,11 @@ impl MenuSkin {
             WHITE,
         );
         let at = right - key - 4.0;
-        let text = "select";
+        let text = &self.say("ProfileSelection", "select");
         Self::text(out, verdana, small, text, at, bar_y + 2.0, end, PALE_BLUE);
         image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
         let at = 54.5 + key + 4.0;
-        let text = "back";
+        let text = &self.say("ProfileSelection", "back");
         Self::text(out, verdana, small, text, at, bar_y + 2.0, start, PALE_BLUE);
         let hint = KEY_HINT;
         Self::text(
