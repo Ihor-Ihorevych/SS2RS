@@ -44,12 +44,15 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | `locate_text` | `ss2_vfs::parse_reg_query`, `parse_library_folders`, `load_choice` | always an answer |
 | `lobby_text` | `ss2_ui::lobby::parse_address`, `normalize_invite` | read or refused; normalizing an invite twice changes nothing |
 | `net_chunks` | `ss2_net::join::ChunkSender` and `ChunkReceiver`, driven by `arbitrary` | an honest transfer (random order, repeats, drops) always delivers the blob intact; chunks with any header never panic or grow the receiver past its limit |
+| `video_cues` | `ss2_video::parse_cues` and `companion_path` (the `.srt`/`.crt` files of a movie) | never fails; no more cues than lines; times and places are finite |
+| `preload_list` | `ss2_vfs::parse_preload`, `preload_path` | never fails; no more entries than bytes |
+| `server_config` | `ss2_server::config::ServerSettings::from_toml`, then `validate` | read or refused; what passes `validate` holds its ranges; the password is never printed |
 
-The first twelve targets (T12-007) keep their property in the file of the target; the others (seventeen from T02-030, then one per reader added since) are one line
+The first twelve targets (T12-007) keep their property in the file of the target; the others (those of T02-030 and T02-030b, and one per reader added since) are one line
 each, `fuzz_target!(|data: &[u8]| ss2_fuzzkit::format_tex(data))`, and their property lives in the workspace crate
 `crates/ss2-fuzzkit`. That split is deliberate: **the same properties also run on stable**, in the normal test suite
 (`cargo test -p ss2-fuzzkit`, next section), so a parser that breaks one is caught on the pull request and not a night
-later. Add a target the same way: a function in `crates/ss2-fuzzkit/src/targets.rs`, an entry in `TARGETS` (`lib.rs`) and
+later. To add a target: a function in `crates/ss2-fuzzkit/src/targets.rs`, an entry in `TARGETS` (`lib.rs`) and
 seeds in `seeds.rs`, a file in `fuzz/fuzz_targets/` calling it, a `[[bin]]` in `fuzz/Cargo.toml`, the name in the matrix of
 `.github/workflows/nightly.yml` and a row in the table above; `cargo test -p xtask` fails when the four lists differ and
 `cargo test -p ss2-fuzzkit` fails when the crate, the fuzz folder and the committed seeds differ.
@@ -59,15 +62,13 @@ have a loader today are containers (`.tex`, `.bmf`, `.ans`, `.ep`, `.fnt`, `.pfx
 
 ### What is not fuzzed, and why
 
-A reader that does not exist cannot be fuzzed. These stay open as the roadmap task `T02-030b` and each gets its target in the
-pull request that adds the reader (the definition of done of every reader task says so):
+A reader that does not exist cannot be fuzzed. Each gets its target in the pull request that adds the reader (the definition
+of done of every reader task says so):
 
-| Reader | Why not yet |
+| Reader | Why not |
 |---|---|
-| the full `.wld` world (T02-020; the minimal reader of T02-035 is `format_wld`), `.mdl` model (T02-017), `.skl` skeleton (T02-015) | the loader does not exist (`ss2-world` is an empty crate) |
-| `.srt .dsc` and string tables (T02-027), `.cfg .mac .scp` (T02-029) | the loaders do not exist |
-| `.preload` (`ss2_vfs::parse_preload`, T02-028) | no target yet; property tests on garbage only |
-| `ss2-server` configuration (`ServerSettings::from_toml`), `ss2-app` command line (`parse_args`) and the remembered data location | these live in binary crates with no library target, so a fuzz crate cannot call them; moving them into a library is a change in another crate |
+| `.dsc` and string tables (T02-027), `.cfg .mac .scp` (T02-029) | the loaders do not exist |
+| `ss2-app` command line (`parse_args`) and the remembered data location | `ss2-app`'s library is the whole program (GPU, window, audio), too large a dependency for a fuzz binary. The command line has a stable random-argument test beside it in `cli.rs` (`any_command_line_is_parsed_or_refused`) instead |
 | `ss2-render` golden-image PNG decoder, `ss2-render` GPU name parsing | test and diagnostics code behind `wgpu` (a large dependency for a fuzz binary); the PNG decoding itself is the `png` crate |
 | `ss2-script`, `ss2-shaderxlat` | empty crates |
 | Android content provider (T02-005) | Phase 2 |
@@ -112,7 +113,7 @@ added as a seed only after it is reduced and checked by hand (see the last secti
 
 ## Stable checks: the same properties without nightly
 
-`cargo test -p ss2-fuzzkit` (part of `cargo test --workspace`) runs every target of the 17 above on its seeds and on 3,000
+`cargo test -p ss2-fuzzkit` (part of `cargo test --workspace`) runs every target of `ss2-fuzzkit` in the table above on its seeds and on 3,000
 deterministic inputs each: a seed with one or two random edits (flipped bit, byte, a number replaced by 0, 1, 255, 65535,
 2^31 - 1, 2^31, 2^32 - 1; a range cut, repeated, or truncated), two seeds spliced, a seed cut anywhere, and random bytes. It
 fails on a panic **including one that the code under test catches itself** (the Vorbis decoder runs `lewton` under

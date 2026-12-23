@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 ss2-core = { path = "../ss2-core" }
 ss2-vfs = { path = "../ss2-vfs" }
+ss2-video = { path = "../ss2-video" }
+ss2-server = { path = "../ss2-server" }
 ss2-meta = { path = "../ss2-meta" }
 ss2-testkit = { path = "../ss2-testkit" }
 ss2-format-ans = { path = "../ss2-format-ans" }

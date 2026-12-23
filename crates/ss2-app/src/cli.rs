@@ -645,6 +645,107 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
 
 #[cfg(test)]
 mod tests {
+    /// T02-030b: any command line is parsed or refused with a message, never a panic. A stable test and not a
+    /// libFuzzer target: the parser lives in this crate, which a fuzz binary cannot take without the whole app.
+    #[test]
+    fn any_command_line_is_parsed_or_refused() {
+        use ss2_fuzzkit::mutate::{Rng, mutate, random_bytes};
+        let words: &[&str] = &[
+            "--screenshot",
+            "main",
+            "levels",
+            "out.png",
+            "--size",
+            "1280x720",
+            "0x0",
+            "--level",
+            "M01",
+            "--data",
+            "--data=x",
+            "--mod",
+            "none",
+            "--at",
+            "--script",
+            "--eye",
+            "--look",
+            "--shoot",
+            "1,2,3",
+            "--hud",
+            "--health",
+            "--armor",
+            "--age",
+            "--pickup",
+            "--netricsa",
+            "--netricsa-description",
+            "--weapon",
+            "--ammo",
+            "--lives",
+            "--score",
+            "--ride-ammo",
+            "--freezing",
+            "--air",
+            "--glare",
+            "--sniper-scope",
+            "--boss",
+            "--timer",
+            "45,60",
+            "--counter",
+            "3,12",
+            "--hit",
+            "-1,0,0,30",
+            "--forget-data",
+            "--debug-shots",
+            "--combo-weapons",
+            "--chapter",
+            "--chapter=a",
+            "--gpu-report",
+            "--demo-compare",
+            "--play-sound",
+            "--demo-view",
+            "--chase",
+            "--out",
+            "--smoke-frames",
+            "0",
+            "7",
+            "-1",
+            "nan",
+            "inf",
+            "4294967296",
+            "--connect",
+            "--listen",
+            "--set",
+            "a=b",
+            "--help",
+            "--version",
+            "--",
+            "-",
+            "",
+        ];
+        let mut rng = Rng::new(0x02_030B);
+        let mut refused = 0;
+        for _ in 0..20_000 {
+            let args: Vec<String> = (0..rng.below(9))
+                .map(|_| match rng.below(8) {
+                    0 => {
+                        let len = rng.below(24);
+                        String::from_utf8_lossy(&random_bytes(&mut rng, len)).into_owned()
+                    }
+                    1 => {
+                        let mut word = words[rng.below(words.len())].as_bytes().to_vec();
+                        mutate(&mut rng, &mut word, 2, 64);
+                        String::from_utf8_lossy(&word).into_owned()
+                    }
+                    _ => words[rng.below(words.len())].to_owned(),
+                })
+                .collect();
+            if let Err(message) = super::parse_args(args.clone()) {
+                assert!(!message.is_empty(), "{args:?}");
+                refused += 1;
+            }
+        }
+        assert!(refused > 0);
+    }
+
     use super::*;
     use ss2_ui::ScreenId;
     use std::path::PathBuf;

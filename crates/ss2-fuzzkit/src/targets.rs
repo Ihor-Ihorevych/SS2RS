@@ -665,3 +665,56 @@ pub fn net_chunks(data: &[u8]) {
     };
     let _ = (ack.count(), ack.has(u.arbitrary::<u32>().unwrap_or(0)));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The text readers that came after T02-030 (T02-030b)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// `ss2-video`: the subtitle and credits cues of a movie. Every cue starts with a time line, so there are never more
+/// cues than lines; times and places are finite; the companion path of any name is well formed.
+pub fn video_cues(data: &[u8]) {
+    let data = cap(data);
+    let lines = data.iter().filter(|&&b| b == b'\n' || b == b'\r').count() + 1;
+    let cues = ss2_video::parse_cues(data);
+    assert!(cues.len() <= lines, "more cues than lines");
+    for cue in &cues {
+        assert!(cue.start >= 0.0 && cue.start.is_finite(), "a cue's start");
+        assert!(cue.end >= 0.0 && cue.end.is_finite(), "a cue's end");
+        if let Some((x, y)) = cue.pos {
+            assert!(x.is_finite() && y.is_finite(), "a cue's place");
+        }
+    }
+    if let Some(path) = ss2_video::companion_path(&text(data), "srt") {
+        assert!(path.ends_with(".srt") && !path.contains('\\'));
+    }
+}
+
+/// `ss2-vfs`: a level's `.preload` list. It never fails; no entry is invented.
+pub fn preload_list(data: &[u8]) {
+    let data = cap(data);
+    let entries = ss2_vfs::parse_preload(data);
+    assert!(entries.len() <= data.len(), "more entries than bytes");
+    if let Ok(wld) = ss2_vfs::VfsPath::new(&text(data)) {
+        let _ = ss2_vfs::preload_path(&wld);
+    }
+}
+
+/// `ss2-server`: the TOML configuration file. Read or refused; settings that pass [`validate`] hold what it promises,
+/// and the password is never printed.
+///
+/// [`validate`]: ss2_server::config::ServerSettings::validate
+pub fn server_config(data: &[u8]) {
+    use ss2_server::config::ServerSettings;
+    let Ok(settings) = ServerSettings::from_toml(&text(data)) else {
+        return;
+    };
+    let _ = settings.log_filter();
+    if settings.password.is_some() {
+        assert!(format!("{settings:?}").contains("password: Some(\"<set>\")"));
+    }
+    if settings.validate().is_empty() {
+        assert!(settings.bind.parse::<std::net::SocketAddr>().is_ok());
+        assert!((1..=64).contains(&settings.max_players));
+        assert!((1..=1000).contains(&settings.tick_hz));
+    }
+}

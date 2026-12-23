@@ -67,6 +67,9 @@ jobs:
           - locate_text
           - lobby_text
           - net_chunks
+          - video_cues
+          - preload_list
+          - server_config
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
