@@ -39,6 +39,7 @@ mod author.
 
 ### Fixed
 
+- The cannon's ball rolls on through every enemy it kills, as in the original, and the more you charge it the stronger the enemies it goes through; it used to burst on the first one.
 - You can shoot enemy rockets, bombs, footballs and fireballs out of the air, as in the original; bullets used to fly through them.
 - You hear enemies and items appear: the short sound the original plays where something is spawned was missing.
 - Destroy what brings the enemies and the fight ends as soon as the last of them is dead, without a wait for the ones that can no longer come.

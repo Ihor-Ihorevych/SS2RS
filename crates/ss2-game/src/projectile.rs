@@ -62,7 +62,8 @@
 //!   launch homing projectiles. **Not read**: the "has it moved" self-destruct check (a homing
 //!   projectile that covers less than a quarter of the distance it should in a quarter second
 //!   explodes; a wall touch already explodes it here).
-//! - **Not modelled**: piercing; the random spin a model gets at creation (a rendering
+//! - **Piercing** (T09-787): [`DamageTarget::piercing_resilience`].
+//! - **Not modelled**: the random spin a model gets at creation (a rendering
 //!   concern, out of scope here); puppet-only effects (`bp_bExplodesOnPuppets`).
 //! - **Shot out of the air** (T09-785): [`crate::shot_down`].
 
@@ -353,6 +354,10 @@ pub struct ProjectileClass {
     /// damage needs it: it is neither saved nor sent.
     #[serde(skip)]
     pub shot_down: ShotDown,
+    /// `bp_slPiercingPowerMin`/`Max` (T09-787): it kills what has less left than this and flies
+    /// on ([`Self::piercing_power`]). Neither saved nor sent, like [`Self::shot_down`].
+    #[serde(skip)]
+    pub piercing: Pair,
 }
 
 /// The members of a homing projectile's file that choose a target (`docs/re/projectile-classes.md`
@@ -556,6 +561,11 @@ pub trait DamageTarget {
     /// it (T09-328). `false` by default.
     fn forces_piercing_to_explode(&self) -> bool {
         false
+    }
+    /// `GetPiercingProjectileResilience` (T09-787): a piercing projectile of `dealer`'s with more
+    /// power than this destroys the target and flies on; `None`: it never does, and bursts on it.
+    fn piercing_resilience(&self, _dealer: TargetId) -> Option<f32> {
+        None
     }
     /// Apply `hit`. Returns whether this hit was fatal, for a caller that wants kill credit
     /// (e.g. [`apply_explosion`]'s own [`KillCredit`]s).
@@ -761,7 +771,7 @@ struct Projectile {
     /// What the session handed to [`ProjectileWorld::set_delivery`]: told back at its end.
     #[serde(default)]
     delivery: Option<u64>,
-    /// The puppets a flame has flown through, none of them hit twice (T09-328).
+    /// What a flame or a piercing projectile has flown through, none of it hit twice (T09-328).
     #[serde(default)]
     pierced: Vec<TargetId>,
     /// T08-067: the owner's fire sequence of the shot that made it (`0`: none), as the owner's input
@@ -830,11 +840,41 @@ fn no_life_after_touch() -> f32 {
     -1.0
 }
 
+/// What a pierced prop is dealt, as a multiple of what breaks it.
+const PIERCED_PROP_DAMAGE: f32 = 10.0;
+
 enum StepOutcome {
     Fly,
-    /// Flew on through the puppet it touched, at the point (T09-328).
-    Through(TargetId, Vec3),
+    /// Flew on through what it touched, at the point (T09-328); the damage that destroys it, for a
+    /// piercing projectile (T09-787), else the class's own.
+    Through(TargetId, Vec3, Option<f32>),
     Explode(Option<TargetId>, Option<ProjectileContact>),
+}
+
+impl ProjectileClass {
+    /// The piercing power at `fire_power`; under 1 it pierces nothing (T09-787).
+    #[must_use]
+    pub fn piercing_power(&self, fire_power: f32) -> f32 {
+        if self.piercing.at_one > 0.0 {
+            self.piercing.lerp(fire_power)
+        } else {
+            self.piercing.at_zero
+        }
+    }
+
+    /// The damage that destroys `target` when this projectile, fired by `owner`, goes through it.
+    fn pierces(&self, fire_power: f32, owner: TargetId, target: &dyn DamageTarget) -> Option<f32> {
+        if self.piercing.at_zero < 1.0 || target.forces_piercing_to_explode() {
+            return None;
+        }
+        let resilience = target.piercing_resilience(owner)?;
+        (resilience < self.piercing_power(fire_power)).then_some(if target.is_puppet() {
+            crate::entities::KILL_SENTINEL
+        } else {
+            // Enough for any armour of a prop's material, and no more push than that.
+            (resilience + 1.0) * PIERCED_PROP_DAMAGE
+        })
+    }
 }
 
 /// A sim-safe world of flying projectiles (module docs): [`spawn`](Self::spawn) adds one from a
@@ -1554,6 +1594,23 @@ impl ProjectileWorld {
         None
     }
 
+    /// The rest of a step of a projectile that went through what it met: up to the next thing in
+    /// its way, which the next step meets. A wall right behind an enemy still stops it.
+    fn fly_on(
+        p: &mut Projectile,
+        world: &dyn SpatialQuery,
+        delta: Vec3,
+        exclude: Option<ColliderId>,
+        targets: &[&dyn DamageTarget],
+    ) {
+        let way = delta.length();
+        let next = Self::sweep_past_pierced(p, world, delta, exclude, targets)
+            .filter(|h| h.distance <= way);
+        // A little short of it, so that the next sweep starts outside.
+        let share = next.map_or(1.0, |h| ((h.distance - PROBE_RADIUS) / way).clamp(0.0, 1.0));
+        p.position += delta * share;
+    }
+
     fn step_one(
         p: &mut Projectile,
         dt: f32,
@@ -1578,17 +1635,13 @@ impl ProjectileWorld {
         // `bp_fDontExplodePeriod` only holds the *explosion* back: the body still collides, so a
         // grenade thrown into a wall in its first second and a half bounces off it.
         let too_young_to_explode = p.age < p.class.dont_explode_period;
+        let exclude = (p.age <= p.class.ignore_launcher_period)
+            .then(|| targets.iter().find(|t| t.target_id() == p.owner))
+            .flatten()
+            .map(|t| t.collider_id());
         let hit = if delta == Vec3::ZERO {
             None
         } else {
-            let exclude = if p.age <= p.class.ignore_launcher_period {
-                targets
-                    .iter()
-                    .find(|t| t.target_id() == p.owner)
-                    .map(|t| t.collider_id())
-            } else {
-                None
-            };
             Self::sweep_past_pierced(p, world, delta, exclude, targets)
         };
         if let Some(h) = hit
@@ -1606,8 +1659,23 @@ impl ProjectileWorld {
             {
                 let id = target.target_id();
                 p.pierced.push(id);
-                p.position += delta;
-                return StepOutcome::Through(id, h.point);
+                Self::fly_on(p, world, delta, exclude, targets);
+                return StepOutcome::Through(id, h.point, None);
+            }
+            // T09-787: a cannon ball destroys what has less left than its power, and flies on.
+            if let Some(target) = touched_target
+                && !p.pierced.contains(&target.target_id())
+                && let Some(deadly) = p.class.pierces(p.fire_power, p.owner, *target)
+            {
+                let id = target.target_id();
+                p.pierced.push(id);
+                if h.collider.is_some() {
+                    Self::fly_on(p, world, delta, exclude, targets);
+                } else {
+                    // Breakable scenery is part of the static world until its damage is dealt.
+                    p.position = h.point + h.normal * PROBE_RADIUS;
+                }
+                return StepOutcome::Through(id, h.point, Some(deadly));
             }
             p.position = h.point + h.normal * PROBE_RADIUS;
             let counts_down = p.life_after_touch >= 0.0;
@@ -1738,15 +1806,16 @@ impl ProjectileWorld {
             );
             match outcome {
                 StepOutcome::Fly => i += 1,
-                StepOutcome::Through(target, at) => {
+                StepOutcome::Through(target, at, deadly) => {
                     let p = &self.live[i];
-                    // The direct damage alone: the flame goes on, and bursts only at its end.
+                    // The direct damage alone: it goes on, and bursts only at its end.
                     self.touches.push(Explosion {
                         position: at,
                         owner: p.owner,
                         direct_hit: Some(DirectHit { target }),
-                        direct_damage: p.class.direct_damage.lerp(p.fire_power)
-                            * p.damage_multiplier,
+                        direct_damage: deadly.unwrap_or(
+                            p.class.direct_damage.lerp(p.fire_power) * p.damage_multiplier,
+                        ),
                         area_damage: 0.0,
                         damage_hotspot: 0.0,
                         damage_falloff: 0.0,

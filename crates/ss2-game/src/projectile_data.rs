@@ -95,6 +95,13 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
     };
     Ok(ProjectileClass {
         shot_down,
+        piercing: {
+            let power = |name| of(name).and_then(ParamValue::as_f64).unwrap_or(-1.0) as f32;
+            Pair {
+                at_zero: power("bp_slPiercingPowerMin"),
+                at_one: power("bp_slPiercingPowerMax"),
+            }
+        },
         source: ProjectileSource::of(path.as_str()),
         body,
         falls_under_gravity: flags == 1,
