@@ -496,3 +496,24 @@ fn a_clients_skip_press_held_until_the_hosts_end_does_not_shoot() {
     lock.step(false, false);
     assert!(lock.filter(held).fire, "a new press fires");
 }
+
+/// T10-021: the prompt shows after a press that does not skip, goes by itself, and never outlives the scene.
+#[test]
+fn the_skip_prompt_comes_with_a_press_and_goes() {
+    let jump = Binding::Key(ss2_platform_api::KeyCode::Space);
+    let south = Binding::GamepadButton(ss2_platform_api::GamepadButton::South);
+    let mut hint = SkipHint::default();
+    assert_eq!(hint.step(0.1, true), None, "a scene watched in peace");
+    hint.ask(jump);
+    assert_eq!(hint.step(0.1, true), Some(false));
+    hint.ask(south);
+    assert_eq!(hint.step(SKIP_HINT_SECONDS, true), Some(true));
+    assert_eq!(hint.step(0.1, true), None);
+    hint.ask(jump);
+    assert_eq!(
+        hint.step(0.1, false),
+        None,
+        "the scene is over, or may not be skipped"
+    );
+    assert_eq!(hint.step(0.1, true), None);
+}
