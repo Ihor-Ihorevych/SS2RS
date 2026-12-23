@@ -47,8 +47,10 @@ Only configs marked for the PC are used (a preset without any falls back to its 
 3. else the first config with a base colour texture;
 4. else the first config.
 
-Every PC config **after** it is drawn over it as a pass, in order, each with its own blend type, as the original does.
-Water is the exception: its only other config used is refraction. A preset whose **first** config is specular,
+Every PC config **after** it is drawn over it as a pass, in order, each with its own blend type. Only shade, blend-layers,
+normal-mapped, specular and reflection configs can be a pass: a later one of another class is left out (glass refraction
+has its own path, below). Configs **before** the chosen one are not drawn. Water is different: its only other config
+used is refraction. A preset whose **first** config is specular,
 reflection or normal-mapped draws that config by its own program, in place of the plain surface.
 
 A preset with a refraction config and no water config is **glass**: a faint pane that bends what is behind it, drawn
