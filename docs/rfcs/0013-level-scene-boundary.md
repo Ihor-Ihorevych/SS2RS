@@ -1229,7 +1229,14 @@ pass as the disc of amendment 38; the renderer only draws the picture:
   level of its new FXAA word, saved as `msaa = "FXAA"`.
 - Not done: TAA (not in the original; it needs motion vectors and a history buffer).
 
-### Amendment 50: levels of detail by distance (T04-024b)
+### Amendment 50: GPU time per pass (T04-019b)
+
+- `Renderer::set_gpu_timing(bool) -> bool` (whether the device has timestamp queries) and `Renderer::gpu_pass_times()` are new: the GPU time of the passes of a recent
+  frame, one `PassTiming` per pass name in the order they ran, read some frames late without waiting for the GPU. Off (the default) the passes carry no timestamps.
+- `ss2_render_api::frame_timing::gpu_lines` is the GPU rows of `overlay_lines` on their own.
+- The device is asked for `TIMESTAMP_QUERY` where it offers it.
+
+### Amendment 51: levels of detail by distance (T04-024b)
 
 The meshes of the install carry one to four levels with a switch distance each (`docs/re/bmf.md`), and the original
 picks one by distance, not by screen coverage (`docs/LOD.md`). New:

@@ -1,4 +1,4 @@
-//! Levels of detail by distance (RFC 0013 amendment 50, T04-024b): a mesh that is a level of a model
+//! Levels of detail by distance (RFC 0013 amendment 51, T04-024b): a mesh that is a level of a model
 //! ([`ss2_render_api::model_lod::MeshLod`]) is drawn only where the model's level for that distance is this mesh's.
 //!
 //! The distance is the eye's to the placement's origin (its matrix's translation), scaled by

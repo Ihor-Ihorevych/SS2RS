@@ -12,6 +12,7 @@ use ss2_render_api::{Aabb, Camera, DebugLine};
 use crate::bloom::BloomGpu;
 use crate::fxaa::FxaaGpu;
 use crate::gamma::{GammaGpu, GammaRamp};
+use crate::gpu_timer::GpuTimer;
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
 
@@ -139,6 +140,9 @@ pub struct Renderer {
         wgpu::BindGroup,
         (u32, u32),
     )>,
+    /// The timestamp queries of the passes, when the device has them, and whether they run ([`Renderer::set_gpu_timing`]).
+    timer: Option<GpuTimer>,
+    timing: bool,
     /// Whether FXAA smooths the world ([`Renderer::set_fxaa`]) and its pass, made when it is first asked for.
     fxaa: bool,
     fxaa_gpu: Option<FxaaGpu>,
@@ -387,6 +391,7 @@ impl Renderer {
         let world = WorldGpu::new(&device, &queue, format, 1, 0, Default::default());
         let bloom = BloomGpu::new(&device, format);
         let gamma = GammaGpu::new(&device, format);
+        let timer = GpuTimer::new(&device, &queue);
         let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-scale upscale quad"),
             size: 6 * std::mem::size_of::<Vertex>() as u64,
@@ -422,6 +427,8 @@ impl Renderer {
             scaled_target: None,
             fxaa: false,
             fxaa_gpu: None,
+            timer,
+            timing: false,
             blit_vertices,
             instance,
             config,
@@ -773,6 +780,28 @@ impl Renderer {
         }
     }
 
+    /// Time the passes of every frame drawn to the window on the GPU from the next frame, or stop. Returns whether
+    /// the device can (it needs timestamp queries; a capture is timed too, and read back at once). Off (the default) adds nothing to
+    /// the passes. The result is read some frames after the one it is of, without waiting for the GPU
+    /// ([`Renderer::gpu_pass_times`]).
+    pub fn set_gpu_timing(&mut self, on: bool) -> bool {
+        let Some(timer) = self.timer.as_mut() else {
+            return false;
+        };
+        if self.timing && !on {
+            timer.clear();
+        }
+        self.timing = on;
+        true
+    }
+
+    /// The GPU time of each pass of a recent frame (passes with one name added up, in the order they ran), once
+    /// [`Renderer::set_gpu_timing`] is on and a frame has come back from the GPU; `None` before that and on a device
+    /// without timestamp queries.
+    pub fn gpu_pass_times(&self) -> Option<&[ss2_render_api::frame_timing::PassTiming]> {
+        self.timer.as_ref().and_then(GpuTimer::latest)
+    }
+
     /// Whether FXAA is on ([`Renderer::set_fxaa`]).
     pub fn fxaa(&self) -> bool {
         self.fxaa
@@ -889,6 +918,14 @@ impl Renderer {
             });
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = Canvas::fit(size.0, size.1).expect("size is non-zero");
+        // GPU time per pass (T04-019b): the finished frames are read first, then this one's passes take their slots.
+        let timed = match self.timer.as_mut().filter(|_| self.timing) {
+            Some(timer) => {
+                timer.collect(&self.device);
+                timer.begin_frame()
+            }
+            None => None,
+        };
         // With a gamma ramp in force the whole picture is drawn aside and written through the ramp (T04-107).
         let ramp = self.active_ramp();
         let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, size));
@@ -898,7 +935,14 @@ impl Renderer {
             self.gamma
                 .encode(&self.device, &self.queue, &mut encoder, &view, &ramp);
         }
+        if let (Some(timer), Some(_)) = (self.timer.as_mut(), &timed) {
+            timer.resolve(&mut encoder);
+        }
         self.queue.submit(Some(encoder.finish()));
+        if let (Some(timer), Some(_)) = (self.timer.as_mut(), &timed) {
+            timer.submitted();
+        }
+        drop(timed);
         self.queue.present(frame);
         self.text.trim();
         self.tracker.frame_ok();
@@ -1089,6 +1133,10 @@ impl Renderer {
             });
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = Canvas::fit(size.0, size.1).expect("size is non-zero");
+        let timed = match self.timer.as_mut().filter(|_| self.timing) {
+            Some(timer) => timer.begin_frame(),
+            None => None,
+        };
         let ramp = self.active_ramp();
         let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, (w, h)));
         let ui_clear = self.encode_world(&mut encoder, &drawn, (w, h), world, clear);
@@ -1105,7 +1153,17 @@ impl Renderer {
             self.gamma
                 .encode(&self.device, &self.queue, &mut encoder, &view, &ramp);
         }
-        let pixels = self.read_texture(encoder, &texture, (w, h), swap_red_blue)?;
+        if let (Some(timer), Some(_)) = (self.timer.as_mut(), &timed) {
+            timer.resolve(&mut encoder);
+        }
+        let pixels = self.read_texture(encoder, &texture, (w, h), swap_red_blue);
+        // The capture waited for the GPU, so what the passes timed can be read at once.
+        if let (Some(timer), Some(_)) = (self.timer.as_mut(), &timed) {
+            timer.submitted();
+            timer.collect(&self.device);
+        }
+        drop(timed);
+        let pixels = pixels?;
         self.text.trim();
         Ok(ImageRgba8 {
             width: w,
@@ -1369,6 +1427,7 @@ impl Renderer {
             .write_buffer(&self.blit_vertices, 0, bytemuck::cast_slice(&quad));
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[w, h, 0.0, 0.0]));
+        let stamp = crate::gpu_timer::stamp("upscale");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("render-scale upscale"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1381,7 +1440,7 @@ impl Renderer {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1464,6 +1523,7 @@ impl Renderer {
             }
         }
 
+        let stamp = crate::gpu_timer::stamp("ui");
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ui"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1476,7 +1536,7 @@ impl Renderer {
                 },
             })],
             depth_stencil_attachment: None,
-            timestamp_writes: None,
+            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -1694,7 +1754,7 @@ impl Renderer {
     }
 
     /// Make `mesh` one level of detail of a model: it is drawn only where the model's level for that distance is its
-    /// own (RFC 0013 amendment 50, T04-024b; `ss2_render_api::model_lod`). Call it before the batches that use the mesh
+    /// own (RFC 0013 amendment 51, T04-024b; `ss2_render_api::model_lod`). Call it before the batches that use the mesh
     /// are given to [`Renderer::set_world`]; a mesh never given this is drawn everywhere.
     ///
     /// # Errors
