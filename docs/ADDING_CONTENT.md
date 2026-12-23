@@ -37,7 +37,9 @@ let thing = {
    delivered; an unhandled class is counted), and named events if scripts use them.
 7. **Spawners**: if a spawner can make it, look at `entities_spawners.rs` (templates, `is_dormant_template`).
 8. **Save**: state that play changes must be on `GameplayWorld` or in the save. Every new saved field needs
-   `#[serde(default)]`; the test `a_save_without_a_field_still_loads` checks it.
+   `#[serde(default)]`. The test `a_save_without_a_field_still_loads` checks that for a session and a world, not for a
+   level's entities: for your runtime struct, write a test of your own (`ss2-app/src/save_round_trip_tests.rs` round
+   trips a real level and needs the game).
 9. **Co-op**: the host decides. If a client must see the change, it has to be replicated (`entities_replica*.rs`,
    `coop_replication.rs`). Say in the PR if it is not.
 10. **Draw and sound** in `ss2-app` (for example `item_render.rs`, `door_render.rs`, `puppet_render.rs`). `ss2-game`
@@ -74,8 +76,10 @@ In `ss2-app/src/`: `viewmodel.rs` (first-person model), `muzzle.rs` (muzzle flas
 Most enemies need **no new class and often no code**. A placed puppet is one of the five movement classes in
 `PUPPET_LEAVES` (`entities.rs`). What it is comes from the two files its record names:
 
-- the parameters `.ep` (`en_pppPuppetParams`): model, health, attacks, score;
+- the parameters `.ep` (`en_pppPuppetParams`): model, attacks, score;
 - the behaviour `.cb` (`en_pcbCharacterBehavior`): states, distance bands, movers, actions.
+
+Health, armour and alignment come from the record itself (`SPuppetEntity`), not from the `.ep`.
 
 So try the level first and look at what is missing:
 
@@ -85,9 +89,9 @@ So try the level first and look at what is missing:
    `tactics.rs`).
 3. **It attacks.** Melee blows and shots come from the `.ep` (`enemy_attacks.rs`), projectiles from
    `enemy_bullets.rs` and `projectile.rs`.
-4. **Its actions run.** `brain::resolve_action` answers `Unsupported` for an action class that is parsed but not run,
-   and `action_run.rs` refuses an unknown one. A new action class is parsed in `ss2-format-cb`, run in
-   `action_run.rs`, and specified from [behavior-action-classes](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/behavior-action-classes.md).
+4. **Its actions run.** Every action class `ss2-format-cb` knows is run. One it does not know is
+   `ActionKind::Unknown`, and `brain::resolve_action` answers `Unsupported`. A new one is parsed in `ss2-format-cb`,
+   run in `action_run.rs`, and specified from [behavior-action-classes](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/behavior-action-classes.md).
 5. **A new movement class** goes into `PUPPET_LEAVES` and needs its own step, like `turret.rs` or `hover.rs`.
 
 ## Tests and checks
