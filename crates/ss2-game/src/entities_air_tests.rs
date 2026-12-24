@@ -135,6 +135,59 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
     assert!(!world.puppet(id).unwrap().vigour.healing());
 }
 
+/// T09-849: on Tourist an evil puppet has half its health, and its thresholds are halved too: it
+/// does not heal unhurt.
+#[test]
+fn the_healing_thresholds_move_with_the_difficultys_health() {
+    use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100));
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    world.set_spawn_effective(
+        Effective::new(
+            DifficultyTable::PC.get(Difficulty::Tourist),
+            &CoopScaling::NONE,
+            1,
+        )
+        .expect("one player"),
+    );
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.alignment = Alignment::Evil;
+    puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
+        shoot_target: Vec3::ZERO,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        max_health: Some(100.0),
+        healing: Some(Healing {
+            start: 99.0,
+            end: 100.0,
+            per_second: 10.0,
+        }),
+        kick: None,
+    });
+    (puppet.health, puppet.max_health) = (50.0, 50.0);
+    world.step_vigour(0.25);
+    assert!(!world.puppet(id).unwrap().vigour.healing(), "49 and up");
+    world.puppets.get_mut(&id).unwrap().health = 40.0;
+    for _ in 0..12 {
+        world.step_vigour(0.25);
+    }
+    let puppet = world.puppet(id).unwrap();
+    assert_eq!(puppet.health, 50.0);
+    assert!(!puppet.vigour.healing());
+}
+
 /// The rhino's record (`rhino.ep`).
 fn rhino_kick() -> Kick {
     Kick {
