@@ -253,6 +253,8 @@ pub use super::rides::{RideNet, RidePhase};
 
 #[path = "coop_events.rs"]
 pub mod events;
+#[path = "coop_parts.rs"]
+pub mod parts;
 #[path = "coop_relevancy.rs"]
 pub mod relevancy;
 pub use events::{
@@ -338,7 +340,14 @@ pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     let mut net = session.gameplay().replica_capture();
     session.mark_burning(&mut net);
     let players = session_players(session);
-    write_snapshot(session, viewer, &net, &players, None)
+    write_snapshot(
+        session,
+        viewer,
+        &net,
+        &players,
+        None,
+        &mut parts::SnapshotParts::default(),
+    )
 }
 
 /// The host's world as `viewer` needs it within the byte budget (T08-051, [`relevancy`]): whole
@@ -359,16 +368,20 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
     }
     if st.is_new() {
         st.begin(&net);
-        let bytes = write_snapshot(session, viewer, &net, &players, None);
+        let mut parts = parts::SnapshotParts::default();
+        let bytes = write_snapshot(session, viewer, &net, &players, None, &mut parts);
         st.note_bytes(bytes.len());
+        st.parts.note(&parts);
         return bytes;
     }
     // T08-081: after the world was made again every snapshot is whole until the client confirms one. A lost first one
     // would otherwise be followed by partial ones only, which the client drops: it stayed frozen.
     if st.unconfirmed() {
         st.repeat_whole(&net);
-        let bytes = write_snapshot(session, viewer, &net, &players, None);
+        let mut parts = parts::SnapshotParts::default();
+        let bytes = write_snapshot(session, viewer, &net, &players, None, &mut parts);
         st.note_bytes(bytes.len());
+        st.parts.note(&parts);
         return bytes;
     }
     net.partial = true;
@@ -379,11 +392,21 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
         reach_m: Some(cfg.reach_m),
         ..relevancy::Selected::default()
     };
-    let overhead = write_snapshot(session, viewer, &net, &players, Some(&bare)).len();
+    let overhead = write_snapshot(
+        session,
+        viewer,
+        &net,
+        &players,
+        Some(&bare),
+        &mut parts::SnapshotParts::default(),
+    )
+    .len();
     let pool = cfg.cap_bytes.saturating_sub(overhead);
     let sel = st.select(&cfg, &net, &players, pool, destroyed);
-    let bytes = write_snapshot(session, viewer, &net, &players, Some(&sel));
+    let mut parts = parts::SnapshotParts::default();
+    let bytes = write_snapshot(session, viewer, &net, &players, Some(&sel), &mut parts);
     st.note_bytes(overhead + sel.present_bytes());
+    st.parts.note(&parts);
     bytes
 }
 
@@ -395,14 +418,16 @@ fn session_players(session: &PlaySession) -> Vec<PlayerNet> {
         .collect()
 }
 
-/// Writes a snapshot; `sel` `None` is a whole one.
+/// Writes a snapshot; `sel` `None` is a whole one. `parts` is told the length of each section (T08-018b); it changes no byte.
 fn write_snapshot(
     session: &PlaySession,
     viewer: PlayerSlot,
     net: &WorldNet,
     players: &[PlayerNet],
     sel: Option<&relevancy::Selected>,
+    parts: &mut parts::SnapshotParts,
 ) -> Vec<u8> {
+    use parts::Part;
     let projectiles = if sel.is_some() {
         Vec::new()
     } else {
@@ -417,6 +442,7 @@ fn write_snapshot(
     for p in players {
         w.player(p);
     }
+    parts.close(Part::Players, w.0.len());
     // Progress.
     let stats = session.stats();
     w.u32(stats.kills);
@@ -433,6 +459,7 @@ fn write_snapshot(
     let (left, total) = net.progress.timer.unwrap_or((0.0, 0.0));
     w.u32((left.max(0.0) * 1000.0) as u32);
     w.u32((total.max(0.0) * 1000.0) as u32);
+    parts.close(Part::Progress, w.0.len());
     // Fixed sections: one slot per entity, by id; a partial snapshot says which are present.
     let whole_slots = |records: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<relevancy::Slot> {
         records
@@ -458,29 +485,44 @@ fn write_snapshot(
                 (&owned.0, &owned.1, &owned.2)
             }
         };
-    for slots in [pslots, islots, rslots] {
+    for (slots, part) in [
+        (pslots, Part::Puppets),
+        (islots, Part::Items),
+        (rslots, Part::Props),
+    ] {
         w.slots(slots);
+        parts.close(part, w.0.len());
     }
     w.u16(net.breakables.len().min(MAX_SECTION) as u16);
     for (id, phase) in net.breakables.iter().take(MAX_SECTION) {
         w.u64(id.to_u64());
         w.u16(*phase);
     }
+    parts.close(Part::Breakables, w.0.len());
     // Blobs.
     for slot in pslots {
         w.blob(&slot.blob);
     }
+    parts.close(Part::PuppetAnims, w.0.len());
     w.blob(&rmp_serde::to_vec(&net.doors).unwrap_or_default());
+    parts.close(Part::Doors, w.0.len());
     w.blob(&rmp_serde::to_vec(&net.movers).unwrap_or_default());
+    parts.close(Part::Movers, w.0.len());
     w.blob(&rmp_serde::to_vec(&net.portals).unwrap_or_default());
+    parts.close(Part::Portals, w.0.len());
     w.blob(&rmp_serde::to_vec(&net.hands).unwrap_or_default());
+    parts.close(Part::Hands, w.0.len());
     w.blob(&net.effects);
+    parts.close(Part::Effects, w.0.len());
     w.blob(&rmp_serde::to_vec(&net.switches).unwrap_or_default());
+    parts.close(Part::Switches, w.0.len());
     w.blob(&rmp_serde::to_vec(&net.body_tools).unwrap_or_default());
+    parts.close(Part::Tools, w.0.len());
     match sel.and_then(|s| s.reach_m) {
         Some(reach) => {
             let centres: Vec<Vec3> = players.iter().map(|p| p.feet).collect();
             w.blob(&session.projectiles().replicate_near(&centres, reach));
+            parts.close(Part::Projectiles, w.0.len());
             let corpses: Vec<_> = net
                 .corpses
                 .iter()
@@ -490,9 +532,11 @@ fn write_snapshot(
         }
         None => {
             w.blob(&projectiles);
+            parts.close(Part::Projectiles, w.0.len());
             w.blob(&rmp_serde::to_vec(&net.corpses).unwrap_or_default());
         }
     }
+    parts.close(Part::Corpses, w.0.len());
     w.string(net.progress.level_exit.as_deref().unwrap_or(""));
     // Destroyed ids (partial snapshots only), after everything else so a death moves nothing.
     let gone = sel.map_or(&[][..], |s| s.destroyed.as_slice());
@@ -500,6 +544,7 @@ fn write_snapshot(
     for id in gone.iter().take(MAX_SECTION) {
         w.u64(id.to_u64());
     }
+    parts.close(Part::Tail, w.0.len());
     w.0
 }
 
@@ -1230,6 +1275,16 @@ impl PlaySession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .config = budget;
+    }
+
+    /// T08-018b: the bytes of each part of the snapshots sent to `slot`, averaged, before delta coding; `None` before
+    /// the first snapshot (or on a replica).
+    #[must_use]
+    pub fn coop_snapshot_parts(&self, slot: PlayerSlot) -> Option<parts::PartsAverage> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .parts(slot.0)
     }
 
     /// What the last snapshot for `slot` cost and left out (T08-051).
@@ -2114,3 +2169,7 @@ mod pickups_tests;
 #[cfg(test)]
 #[path = "coop_hardening_tests.rs"]
 mod hardening_tests;
+
+#[cfg(test)]
+#[path = "coop_parts_tests.rs"]
+mod parts_tests;

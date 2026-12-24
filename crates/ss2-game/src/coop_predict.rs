@@ -43,7 +43,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
 use ss2_physics::controller::Walker;
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{DynamicCollider, QueryFilter, SpatialQuery as _};
+use ss2_physics::query::{ColliderId, DynamicCollider, QueryFilter, SpatialQuery as _};
 use ss2_physics::spatial::Layers;
 use ss2_sim::EntityId;
 
@@ -74,10 +74,12 @@ const SLIDE_RATE: f32 = 3.0;
 pub const MAX_EXTRAPOLATION_US: u64 = 150_000;
 /// A remote entity that moves further than this between two snapshots was teleported: no blend.
 pub const TELEPORT_DISTANCE: f32 = 5.0;
-/// The farthest back a shot is judged against, in host ticks (250 ms at 60 Hz).
-pub const MAX_REWIND_TICKS: u32 = 15;
+/// The farthest back a shot is judged against, in host ticks (500 ms at 60 Hz: the 100 ms a client smooths over and
+/// 400 ms of ping, T08-010b; a game through a tunnel has 150 to 250 ms). The players are a team, so nobody loses by
+/// a long one.
+pub const MAX_REWIND_TICKS: u32 = 30;
 /// How many host ticks of target positions are kept for the rewind.
-pub const LAG_HISTORY: usize = 16;
+pub const LAG_HISTORY: usize = MAX_REWIND_TICKS as usize + 1;
 /// The most entities one interpolator follows.
 const MAX_TRACKS: usize = 32_768;
 
@@ -86,6 +88,16 @@ const MAX_TRACKS: usize = 32_768;
 #[must_use]
 pub fn tick_time_us(tick: u32) -> u64 {
     u64::from(tick) * 1_000_000 / u64::from(TICK_HZ)
+}
+
+/// The host tick nearest to `time_us` of the host's clock ([`tick_time_us`]).
+#[must_use]
+pub fn tick_at_us(time_us: u64) -> u32 {
+    let tick = time_us
+        .saturating_mul(u64::from(TICK_HZ))
+        .saturating_add(500_000)
+        / 1_000_000;
+    u32::try_from(tick).unwrap_or(u32::MAX)
 }
 
 // ---- the local player --------------------------------------------------------------------------
@@ -1171,6 +1183,8 @@ pub struct LagHistory {
     /// The projectiles as the shooter of the shot being judged saw them (inside
     /// [`PlaySession::with_rewound_world`]).
     view: Option<Vec<(ProjectileId, Vec3)>>,
+    /// T08-010b, inside the same: how far each moving collider is from where it is now.
+    moved: BTreeMap<ColliderId, Vec3>,
 }
 
 /// The entry of `ring` a shot that looked at host tick `view_tick` is judged against, seen from `now`
@@ -1228,6 +1242,12 @@ impl LagHistory {
         });
     }
 
+    /// T08-010b: from where the owner of `collider` is now to where the shooter of the shot being judged saw it;
+    /// zero outside [`PlaySession::with_rewound_world`].
+    pub(super) fn seen_from_now(&self, collider: ColliderId) -> Vec3 {
+        self.moved.get(&collider).copied().unwrap_or(Vec3::ZERO)
+    }
+
     /// The projectiles as they were at host tick `view_tick`, seen from `now` (as [`Self::at`]).
     fn missiles_at(&self, now: u32, view_tick: u32) -> Option<&[(ProjectileId, Vec3)]> {
         entry_for(&self.missile_ring, now, view_tick).map(Vec::as_slice)
@@ -1272,8 +1292,30 @@ impl PlaySession {
     /// projectile launch) with the targets where they stood at host tick `view_tick`. Static
     /// geometry is the live one: nothing is hit through a wall that exists now. Targets that no
     /// longer exist are not hit.
+    ///
+    /// T08-010b: the whole of the session's collision world is of that tick meanwhile, for the exact line of a
+    /// pellet, the saw, the beam and the view ray ask it; the auto-aim, which goes by the puppets themselves,
+    /// takes how far each has gone since from the lag history.
     pub fn with_rewound_world<R>(&mut self, view_tick: u32, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.rewound = self.rewound_puppet_positions(view_tick);
+        let live = self.gameplay.colliders();
+        self.rewound = self.rewound_puppet_positions(view_tick).map(|mut then| {
+            // The first collider of each: a body may have several.
+            let mut now = BTreeMap::new();
+            for c in &live {
+                now.entry(c.id).or_insert(c.position);
+            }
+            then.retain(|c| now.contains_key(&c.id));
+            self.lag_history.moved.clear();
+            for c in &then {
+                if let Some(at) = now.remove(&c.id) {
+                    self.lag_history.moved.insert(c.id, c.position - at);
+                }
+            }
+            then
+        });
+        if let Some(then) = &self.rewound {
+            self.physics.set_dynamic(then.clone());
+        }
         self.lag_history.view = self
             .lag_history
             .missiles_at(self.net_tick, view_tick)
@@ -1288,8 +1330,11 @@ impl PlaySession {
         self.projectiles.set_launch_lag(lag);
         let out = f(self);
         self.projectiles.set_launch_lag(0);
-        self.rewound = None;
+        if self.rewound.take().is_some() {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
         self.lag_history.view = None;
+        self.lag_history.moved.clear();
         out
     }
 
@@ -1337,6 +1382,10 @@ impl PlaySession {
 #[cfg(test)]
 #[path = "coop_near_enemies_tests.rs"]
 mod near_enemies_tests;
+
+#[cfg(test)]
+#[path = "coop_rewound_shots_tests.rs"]
+mod rewound_shots_tests;
 
 #[cfg(test)]
 #[path = "coop_missile_lag_tests.rs"]

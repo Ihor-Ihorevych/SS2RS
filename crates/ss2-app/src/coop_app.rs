@@ -342,7 +342,8 @@ impl CoopApp {
             Live::Client { rt, .. } => {
                 // T08-043: the host tick the player is looking at (what a shot is judged against).
                 if let Some(t) = rt.link().render_time_us() {
-                    local.view_tick = (t * u64::from(ss2_game::coop::TICK_HZ) / 1_000_000) as u32;
+                    // T08-010b: the nearest one, not the one before: that alone was half a tick of a running enemy.
+                    local.view_tick = ss2_game::play::coop_predict::tick_at_us(t);
                 }
                 // T08-067: the sequence of the shot this frame's weapon step may make, for the host to stamp its missile with.
                 // T08-070: unless the input carries the press of a predicted hand grenade, whose sequence it is.
@@ -414,7 +415,7 @@ impl CoopApp {
         match &self.live {
             Live::Host { port, rt } => {
                 let s = rt.link().endpoint().stats();
-                vec![
+                let mut lines = vec![
                     format!(
                         "net_graph: host, UDP {port}, {} client(s)",
                         rt.clients().count()
@@ -427,7 +428,16 @@ impl CoopApp {
                         "snapshots {} full, {} delta",
                         s.full_snapshots, s.delta_snapshots
                     ),
-                ]
+                ];
+                // T08-018b: what the snapshots hold, for the first client (host only: a client does not take
+                // its snapshot apart).
+                if let Some(slot) = rt.clients().next()
+                    && let Some(avg) = session.coop_snapshot_parts(ss2_game::coop::PlayerSlot(slot))
+                    && let Some(line) = ss2_game::play::coop_replication::parts::parts_line(&avg, 4)
+                {
+                    lines.push(format!("slot {slot}: {line}"));
+                }
+                lines
             }
             Live::Client { rt, .. } => {
                 let s = rt.link().endpoint().stats();
