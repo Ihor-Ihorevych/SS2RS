@@ -2954,7 +2954,8 @@ impl App {
                         weapons.apply_replicated(
                             &host.inventory,
                             host.weapon,
-                            playing.ammo_quiet >= AMMO_QUIET,
+                            // T09-038: a dead player fires nothing, whatever he holds down.
+                            playing.ammo_quiet >= AMMO_QUIET || !host.alive,
                             &mut playing.weapon_cache,
                             vfs,
                         );
