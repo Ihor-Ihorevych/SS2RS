@@ -52,6 +52,20 @@ pub enum StateError {
     Schema,
 }
 
+/// A copy of a session's saved state: [`PlaySession::freeze_state`] takes it on the frame and [`FrozenState::encode`]
+/// gives the bytes of [`PlaySession::save_state`] later, on another thread.
+pub struct FrozenState(Box<StateOwned>);
+
+impl FrozenState {
+    /// The bytes [`PlaySession::save_state`] gave at the moment of the copy.
+    ///
+    /// # Errors
+    /// When a value cannot be encoded.
+    pub fn encode(&self) -> Result<Vec<u8>, StateError> {
+        Ok(rmp_serde::to_vec_named(&*self.0)?)
+    }
+}
+
 /// What a save keeps of one player of a team (T09-855); his health, armour, weapons and
 /// ammunition go with the file's own record by name (T09-835).
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -76,6 +90,14 @@ macro_rules! session_state {
             $($field: &'a $ty,)*
         }
 
+        /// The same state, owned: a copy taken on the frame that a thread encodes (see [`FrozenState`]).
+        #[derive(serde::Serialize)]
+        struct StateOwned {
+            schema: u64,
+            seats: Vec<SavedSeat>,
+            $($field: $ty,)*
+        }
+
         /// A field the file does not have (one a later build added) reads as `None`, and the
         /// session keeps the value it was made with.
         #[derive(serde::Deserialize)]
@@ -93,6 +115,15 @@ macro_rules! session_state {
                     schema: self.gameplay.class_schema_hash(),
                     seats: self.saved_seats(),
                     $($field,)*
+                }
+            }
+
+            fn state_owned(&self) -> StateOwned {
+                let PlaySession { $($field,)* $($kept: _,)* } = self;
+                StateOwned {
+                    schema: self.gameplay.class_schema_hash(),
+                    seats: self.saved_seats(),
+                    $($field: $field.clone(),)*
                 }
             }
 
@@ -262,6 +293,12 @@ impl PlaySession {
                 s.deaths = saved.deaths;
             });
         }
+    }
+
+    /// A copy of everything [`Self::save_state`] writes, to be encoded elsewhere.
+    #[must_use]
+    pub fn freeze_state(&self) -> FrozenState {
+        FrozenState(Box::new(self.state_owned()))
     }
 
     /// Everything of the session that play changes, as bytes.
