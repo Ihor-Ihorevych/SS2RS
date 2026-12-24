@@ -77,7 +77,7 @@ pub(crate) fn demo_list(install: &Path) -> Vec<SlotEntry> {
             let stem = nfo.file_stem().unwrap_or_default().to_string_lossy();
             let name = value(&text, "NAME").unwrap_or(&stem);
             let file = nfo.with_extension("dem");
-            let mut entry = SlotEntry::new(&file.to_string_lossy(), name, "", "");
+            let mut entry = SlotEntry::new(&file.to_string_lossy(), name, "", name);
             entry.age = stem.to_string();
             entry.date = value(&text, "TIMESTAMP").unwrap_or_default().to_string();
             entry
