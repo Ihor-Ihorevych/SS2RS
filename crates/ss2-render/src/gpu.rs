@@ -864,6 +864,10 @@ pub(crate) async fn request_gpu(
             last_error = device_error;
             continue;
         };
+        // A picture that fails is not the end of a game; without a window (the tests, the stills) it is.
+        if surface.is_some() {
+            crate::gpu_errors::go_on_after_errors(&device);
+        }
         let lost = LostSignal::new();
         {
             let lost = lost.clone();
