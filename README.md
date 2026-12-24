@@ -57,7 +57,7 @@ What works today:
 The engine is a behaviour port: it is made to act like the original, but some places still do not.
 
 - **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. A test bot has not finished `1_6`, `3_3` and `5_6`; no engine fault is proven there, but a player still has to confirm that they can be finished.
-- **Look.** The original's shaders are not translated: glass and some special surfaces look different.
+- **Look.** The original's shaders are rewritten, not translated, and every kind of material the game's levels, models and weapons use is drawn by a program of its own (glass, water, mirrors and shiny metal, ground, normal-mapped weapons and enemies). What still differs is small: the order in which the two sides of a see-through object are drawn (a cactus or an ice block can show it), the numbers of a randomly flickering light, and the oldest graphics-card tiers, which are not ported.
 - **Options that do nothing yet:** maximum decals (the original leaves no marks, so there is nothing for it to limit).
 - **Mods:** data mods such as Sam 2 Renovation run (the MODS page of the main menu); a mod with program code of its own, such as InSamnity 2, is named and not started.
 - **Android** is experimental: tried on one phone, with small menus. Co-op over the network works but is young: see the [co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md).
