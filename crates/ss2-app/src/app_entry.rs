@@ -274,8 +274,10 @@ impl Entry {
                 .map(Step::Item),
         );
         // T03-047: and what a spawner or a weapon switch would read in play.
+        // T03-098: and the bodies of the characters the players chose.
+        let looks = level_preload::look_models(vfs, &playing.session);
         steps.extend(
-            level_preload::steps(gameplay, playing.weapons.as_ref(), combo, bodies)
+            level_preload::steps(gameplay, playing.weapons.as_ref(), combo, bodies, &looks)
                 .into_iter()
                 .map(Step::Play),
         );
@@ -507,6 +509,10 @@ impl super::App {
             visible,
             self.hud.strings(),
         );
+        // T03-098: a character a player takes after this is read by a thread, not in a frame of play.
+        if let Some(shared) = self.levels.shared_vfs() {
+            playing.puppet_cache.read_in_background(shared);
+        }
         playing.entry = Some(entry);
         Ok(true)
     }

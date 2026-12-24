@@ -2484,6 +2484,28 @@ fn continue_after_a_finished_level_starts_the_next_one_with_the_carry() {
     drop_saves(&dir);
 }
 
+/// T03-098: F6 hands the save to the save thread, as the automatic save does, so that the frame does not wait for packing
+/// and writing it: where the folder cannot be made, the thread reports it, not the key.
+#[test]
+fn a_quick_save_is_written_by_the_save_thread_not_on_the_frame() {
+    let folder = tempfile::tempdir().unwrap();
+    let blocker = folder.path().join("a file");
+    std::fs::write(&blocker, b"x").unwrap();
+    let saves = blocker.join("saves");
+    let mut a = app();
+    a.save_dir = Some(saves.clone());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    // The automatic save of the level's start met the same wall.
+    crate::save_writer::flush();
+    let _ = crate::save_writer::take_problems(&saves);
+    a.quick_save();
+    crate::save_writer::flush();
+    let told = crate::save_writer::take_problems(&saves);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("The game was not saved"), "{told:?}");
+}
+
 /// T08-022b: a damaged save gives way to the one before it, and the player is told.
 #[test]
 fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot() {
@@ -2505,6 +2527,8 @@ fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot()
     until_playing(&mut a);
     a.quick_save();
     a.quick_save();
+    // T03-098: written by the save thread.
+    crate::save_writer::flush();
     std::fs::write(&quick, b"SS2RSAVE and junk").unwrap();
     a.quick_load();
     assert!(a.pending_load.is_some(), "the backup is being loaded");

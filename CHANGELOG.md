@@ -90,6 +90,7 @@ mod author.
 
 ### Fixed
 
+- Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
 - The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).

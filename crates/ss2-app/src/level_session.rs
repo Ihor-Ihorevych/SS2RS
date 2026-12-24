@@ -157,7 +157,10 @@ impl GameData {
         let levels =
             discover_levels(vfs.as_ref()).map_err(|e| format!("cannot list the levels: {e}"))?;
         Ok(Self {
-            vfs: Arc::new(ss2_vfs::LocalizedVfs::new(vfs)),
+            // T03-098: what the main thread reads in a frame of play is counted.
+            vfs: Arc::new(ss2_vfs::LocalizedVfs::new(Arc::new(
+                crate::frame_reads::Watched(vfs),
+            ))),
             levels,
             root: None,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),

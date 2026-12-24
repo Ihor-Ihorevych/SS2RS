@@ -11,6 +11,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::frame_reads::FrameReads;
+
 /// How much frame time one report covers.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
@@ -84,6 +86,8 @@ pub(crate) struct FrameStats {
     window: Vec<Duration>,
     /// The longest named step of the frame in progress ([`step`]).
     longest_step: (Duration, &'static str),
+    /// What the frame in progress read from the archives (T03-098).
+    reads: FrameReads,
     /// When the last hitch was logged.
     slow_logged: Option<Instant>,
     /// Hitches since then that the rate limit kept out of the log.
@@ -148,10 +152,26 @@ impl FrameStats {
         if time >= NAMED_STEP {
             line += &format!("; {name} alone {} ms", time.as_millis());
         }
+        // T03-098: a read in play is the likeliest cause of a hitch that nothing else explains.
+        let reads = &self.reads;
+        if reads.count > 0 {
+            line += &format!(
+                "; {} reads from the archives in this frame, {} ms in all, the longest {} ms ({})",
+                reads.count,
+                reads.total.as_millis(),
+                reads.longest.0.as_millis(),
+                reads.longest.1
+            );
+        }
         if unlogged > 0 {
             line += &format!("; {unlogged} more since the last line");
         }
         Some(line)
+    }
+
+    /// What the frame in progress read from the archives.
+    pub(crate) fn record_reads(&mut self, reads: FrameReads) {
+        self.reads = reads;
     }
 
     /// A named step of the frame in progress took `time`.
@@ -194,12 +214,14 @@ impl FrameStats {
             samples.push(std::mem::take(time));
         }
         self.longest_step = Default::default();
+        self.reads = FrameReads::default();
     }
 
     /// Forget the frame in progress: it was not one of play.
     pub(crate) fn discard_frame(&mut self) {
         self.current = Default::default();
         self.longest_step = Default::default();
+        self.reads = FrameReads::default();
     }
 
     /// Mean, 99th percentile (nearest rank) and worst of every stage over the kept frames; zeros without one.
@@ -400,6 +422,29 @@ mod tests {
         stats.record(Stage::Frame, ms(60));
         let line = stats.slow_frame(start + ms(3000)).expect("a hitch");
         assert!(!line.contains("alone"), "{line}");
+    }
+
+    #[test]
+    fn a_hitch_says_what_its_frame_read_and_the_next_frame_starts_clean() {
+        let mut stats = FrameStats::from_value(None);
+        let start = Instant::now();
+        stats.record(Stage::Frame, ms(60));
+        stats.record_reads(FrameReads {
+            count: 3,
+            total: ms(48),
+            longest: (ms(40), "models/gun.mdl".to_owned()),
+        });
+        let line = stats.slow_frame(start).expect("a hitch");
+        assert!(
+            line.ends_with(
+                "; 3 reads from the archives in this frame, 48 ms in all, the longest 40 ms (models/gun.mdl)"
+            ),
+            "{line}"
+        );
+        stats.end_frame();
+        stats.record(Stage::Frame, ms(60));
+        let line = stats.slow_frame(start + ms(3000)).expect("a hitch");
+        assert!(!line.contains("reads"), "{line}");
     }
 
     #[test]

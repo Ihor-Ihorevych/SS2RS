@@ -70,6 +70,21 @@ level are counted: not the menus, the pause screen, loading or the frame that en
 
 The times are the main thread's. Turn vsync off (Options, or `--set vsync=off`), or waiting for the display counts.
 
+## Reads from the archives in a frame of play (T03-098)
+
+Whatever a level holds is read behind its loading screen; a file the main thread still has to open or read in a frame of
+play is a gap in that, and it is written down without any switch:
+
+- a read that took 2 ms or more is logged at once, `read on the frame in play file=... ms=...` (at most 40 lines a run);
+- a `slow frame:` line (above) ends with `N reads from the archives in this frame, X ms in all, the longest Y ms (file)`
+  when its frame made any.
+
+Only the main thread counts (`crates/ss2-app/src/frame_reads.rs`); the sound bank, the music streams, the save writer and
+the threads that read a movie or a character read on their own and are not what it looks for. A name in such a line is
+a file to add to what the level reads at its start (`level_preload.rs`, `app_entry.rs`). What is left that is known, and
+its sizes, is in the roadmap line T03-098; `cargo test -p ss2-app --lib first_use_costs -- --ignored --nocapture` times those
+first uses on a real install, and `preload_measure` (T06-009) lists the files a scripted fight still opens.
+
 ## Measured 2026-12-14 (T03-042)
 
 A release build on the owner's PC (12 logical processors), 1920x1080 borderless, MSAA 2x, high shadows, vsync off.
