@@ -128,7 +128,7 @@ A touch of the hull by a player or character (`OnHullTouched`) does nothing on a
 
 **Network.** The host sends the state, the current animation and its play flags and its play time (not above the animation's length). A client that receives a different animation or flags restarts it at the received time; a different state goes through `SetState`, and a state 1 or 4 also puts the mechanism in its final pose and stops it. Each step on a client the remaining time error is corrected with the network thresholds: below 0.05 s ignored, at or above 0.5 s applied at once, in between melted (`worldcontent-models-props.md`, `ApplyClientOffsetCorrection`; formula T01-098).
 
-**In SS2RS (T09-806):** the box above, with the renderable's box taken as the model's bind-pose bounds times the stretch. Over the levels 131 of the 176 doors get one and 45 have none. In `5_1_village` the chapter starts face -z and the one-sided corridor doors detect +z, so each is approached from the side that detects: this agrees with `.2` being the +z side.
+**In SS2RS (T09-806):** the box above, with the renderable's box taken as the model's bind-pose bounds times the stretch. Over the levels 131 of the 176 doors get one and 45 have none. In `5_1_village` the chapter starts face -z and the one-sided corridor doors detect +z, so each is approached from the side that detects: this agrees with `.2` being the +z side. A side that is off ends at the door's own plane (less the safety offset), not at the leaf: `Door_06`'s leaf stands 1 to 2.5 m behind that plane, so with `s` = 0 it also opens for a player coming from the side that is off.
 
 ### 8. Animated movers (read; medium)
 
