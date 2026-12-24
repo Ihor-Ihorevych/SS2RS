@@ -2350,3 +2350,18 @@ fn spawn_one_waits_for_its_spawn_effect() {
     assert_eq!(world.take_world_sounds().len(), 1);
     assert_eq!(run_for(&mut world, 1.0).len(), 1);
 }
+
+/// T09-825: the `All...` events come when the count reaches the total, not again for every one
+/// past it (a death spawner that many enemies share goes on past its total).
+#[test]
+fn all_killed_is_raised_once_by_a_spawner_that_goes_past_its_total() {
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    let at = Placement::at(Vec3::ZERO);
+    for _ in 0..2 {
+        let made = world.death_spawn(id, at).expect("a spawnee");
+        world.credit_spawnee_death(made);
+    }
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneKilled"), Some(&2));
+    assert_eq!(counts.get("AllKilled"), Some(&1));
+}

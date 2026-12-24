@@ -1520,7 +1520,7 @@ impl GameplayWorld {
         if gone.is_multiple_of(group) {
             self.raise_spawner_event(names[1], spawner);
         }
-        if gone >= total {
+        if gone == total {
             self.raise_spawner_event(names[2], spawner);
         }
     }
@@ -1538,7 +1538,7 @@ impl GameplayWorld {
         if killed.is_multiple_of(group) {
             self.raise_spawner_event(names[1], spawner);
         }
-        if killed >= total {
+        if killed == total {
             self.raise_spawner_event(names[2], spawner);
         }
     }
