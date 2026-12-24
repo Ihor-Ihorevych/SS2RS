@@ -29,7 +29,7 @@ impl GameplayWorld {
         self.flow
             .usage
             .iter()
-            .filter(|&&id| !self.is_hidden(id))
+            .filter(|&&id| !self.is_hidden(id) && !self.is_broken_prop(id))
             .filter_map(|&entity| {
                 Some(UsageTarget {
                     entity,
@@ -42,6 +42,11 @@ impl GameplayWorld {
                 })
             })
             .collect()
+    }
+
+    /// Whether `id` is a prop that is broken and gone (T09-807: the use bit put it in the list).
+    fn is_broken_prop(&self, id: EntityId) -> bool {
+        self.props.get(&id).is_some_and(|p| !p.present())
     }
 
     /// The player used `id`: its scripts get `Used`. `false` when usage is not on for it.
