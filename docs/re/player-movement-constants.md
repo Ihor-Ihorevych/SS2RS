@@ -411,7 +411,13 @@ brake works and 55.3 (the two at right angles) in a turn. 47.4 = 75 x 0.632 and 
 (`puppet-legged-movement.md` section 4), for the player as for every legged puppet. Ported: the walker's rates are
 multiplied by the floor's friction over hardwood's (`WalkInput::floor_grip`), capped at 1: hardwood keeps 47 and
 57, ice (0.173) gives 18 and 22. By the original's rule stone (0.775) would be 81 and 99 and grass more; that is not
-ported, so that the walk on ordinary floors stays as it was. **Doubt:** the walker's stop of 57 on hardwood is the turn's
+ported, so that the walk on ordinary floors stays as it was.
+
+Of the 24 floor materials in the retail levels' collision triangles, these lie below hardwood and so change the
+player's walk (factor on start and stop): `Ice` 0.39 (5 levels), `Snow` 0.45 (3), `Lava` 0.55 (5), `SwampDeadly` 0.55
+(2), `LightWood` 0.78 (30); 41 of the 58 levels have one of them, 13 without light wood. On these the walker's start
+is the original's rule (75 x grip) exactly, and its stop is nearer to the original's 45 x grip than before; the rule
+was checked against a demo on hardwood only. Enemies already went by their floor (T09-800). **Doubt:** the walker's stop of 57 on hardwood is the turn's
 number; a stop with no key held should be 28.5 there. It is left as it was, and the slope's share of the grip is
 not applied to the player.
 
