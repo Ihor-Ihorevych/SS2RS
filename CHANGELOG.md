@@ -306,6 +306,7 @@ mod author.
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
 - Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
+- The save list shows each save's date in your own time zone, summer time included (Windows).
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - Co-op: a level that ends while the host has the pause menu, Netricsa or the save list open shows its statistics to him too, not behind the menu (T09-855).
 - A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).

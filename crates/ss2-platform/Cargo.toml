@@ -24,9 +24,10 @@ tracing.workspace = true
 winit.workspace = true
 gilrs = { workspace = true, optional = true }
 
-# The clipboard (T10-035): `src/clipboard.rs` reads CF_UNICODETEXT. The language (T10-085): `src/locale.rs`.
+# The clipboard (T10-035): `src/clipboard.rs` reads CF_UNICODETEXT. The language (T10-085): `src/locale.rs`. The local
+# time of a date (T10-053): `src/local_time.rs`.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Globalization", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Time"] }
 
 # Android (T03-006): `NativeActivity` glue for the winit loop (no Java, no Gradle).
 [target.'cfg(target_os = "android")'.dependencies]
