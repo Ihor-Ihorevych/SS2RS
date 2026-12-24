@@ -60,7 +60,7 @@ fn flight_hull_of(vfs: &dyn Vfs, params: &EntityParams) -> FlightHull {
     let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
     let shapes = nth_member(&params.root, PARAMS_OWNER, 0)
         .and_then(ParamValue::as_file)
-        .and_then(|model| read(model))
+        .and_then(read)
         .map(|bytes| crate::hull::primitives_from_model(&bytes, &read))
         .unwrap_or_default();
     let stretch = |pos| {
