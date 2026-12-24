@@ -910,16 +910,18 @@ impl GameplayWorld {
     /// A new spawnee `id` plays `clip`, when its model has it, and its brain waits until the clip
     /// is over less the model's blend time (`PS_SPAWNEE_RISING`, `puppet-spawning.md` section 1).
     pub(super) fn rise_spawnee(&mut self, id: EntityId, clip: &str) {
+        // The name is a term of the model's animation scheme, or a clip of its own.
         let found = self.puppets.get(&id).and_then(|p| {
             let (clips, lerp) = self.anims.puppet_clips.get(p.params_path.as_ref()?)?;
-            let (_, seconds, _) = clips.clip(clip)?;
+            let resolved = clips.resolve(clip);
+            let played = resolved.alternatives.iter().find(|a| a.seconds.is_some())?;
             let lerp = if *lerp >= 0.0 { *lerp } else { DEFAULT_LERP };
-            Some((seconds - lerp).max(0.0))
+            Some((played.clip.clone(), (played.seconds? - lerp).max(0.0)))
         });
-        let Some(seconds) = found else {
+        let Some((played, seconds)) = found else {
             return;
         };
-        self.start_script_clip(id, clip);
+        self.start_script_clip(id, &played);
         let until = self.ai_time + seconds;
         if let Some(puppet) = self.puppets.get_mut(&id) {
             puppet.rising_until = Some(until);

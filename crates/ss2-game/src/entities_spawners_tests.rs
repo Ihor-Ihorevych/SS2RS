@@ -382,7 +382,7 @@ fn a_turret_under_a_multiplier_comes_at_once_and_takes_no_place() {
         initial: 5.0,
         single: 5.0,
         group_delay: 5.0,
-        ..Spec::new(3, 1)
+        ..Spec::new(3, 2)
     };
     let turret = Record {
         class: "STurretCharacterEntity".into(),
@@ -396,6 +396,8 @@ fn a_turret_under_a_multiplier_comes_at_once_and_takes_no_place() {
     assert!(world.trigger_spawner_simple(id, &effective()));
     let made = run_for(&mut world, 6.0);
     assert_eq!(made.len(), 3, "not multiplied, not held back");
+    // Its group is 1 from now on, for the events too.
+    assert_eq!(world.named_event_counts().get("GroupSpawned"), Some(&3));
     assert!(made[0].0 < 0.2, "no first wait: {}", made[0].0);
     assert_eq!(world.enemy_lag_factor(), 0.0);
 }
@@ -2393,4 +2395,41 @@ fn a_multiplied_spawner_thins_its_one_events() {
     assert_eq!(counts.get("OneKilled"), Some(&2));
     assert_eq!(counts.get("GroupKilled"), Some(&2));
     assert_eq!(counts.get("AllKilled"), Some(&1));
+}
+
+/// T09-825: the spawn effect of the configuration plays before a death spawner's spawnee.
+#[test]
+fn a_death_spawner_waits_for_its_spawn_effect() {
+    let mut world = GameplayWorld::new();
+    let effect = object(
+        920,
+        "CSpawnEffectConfiguration",
+        &[
+            (
+                "CSpawnEffectConfiguration",
+                "sfx_fSpawnDelay",
+                RecordValue::Float(0.9),
+            ),
+            (
+                "CSpawnEffectConfiguration",
+                "sfxc_pbsSound",
+                RecordValue::File("Appear.wav".into()),
+            ),
+        ],
+    );
+    world.set_spawner_objects([(920, effect)].into());
+    let report = world.spawn_records(&[
+        with_member(
+            spawner(100, 200, &Spec::new(1, 1)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(920)),
+        ),
+        puppet(200),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let before = world.puppet_count();
+    assert_eq!(world.death_spawn(id, Placement::at(Vec3::ZERO)), None);
+    assert_eq!(world.puppet_count(), before, "the effect is playing");
+    assert_eq!(run_for(&mut world, 1.0).len(), 1);
 }

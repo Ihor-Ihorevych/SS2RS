@@ -79,7 +79,8 @@ mod author.
 - What a level makes one at a time now appears with its spawn effect, is counted by the level's scripts, and stops at the spawner's total (T09-825).
 - A level's "everything is dead" reaction no longer repeats when a spawner goes on past its total (T09-825).
 - Co-op: level events that wait for enemies to appear or die are no longer raised twice as often when the enemies are multiplied (T09-825).
-- Enemies that a level spawns get up or fly in with their animation before they start fighting (T09-825).
+- Co-op: a secret found by a script is announced to the player closest to it (T09-825).
+- Spawned enemies whose model has the animation the level names now get up or fly in with it before they start fighting (T09-825).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).

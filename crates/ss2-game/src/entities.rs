@@ -6096,7 +6096,9 @@ impl GameplayWorld {
                 puppet.actions.interrupt();
                 continue;
             }
-            if puppet.rising_until.is_some_and(|until| until > now) {
+            // A flier goes on flying what its launcher gave it (below); a walker stands.
+            let rising = puppet.rising_until.is_some_and(|until| until > now);
+            if rising && !puppet.flies() {
                 let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
                 puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
                 puppet.actions.interrupt();
@@ -6681,6 +6683,7 @@ impl GameplayWorld {
             // the player, or standing at the player's old position, would still hit.
             let attack_allowed = !action_tick.blocking
                 && !puppet.script.ai_disabled
+                && !rising
                 && !source_run.is_some_and(spawners::SourceRun::is_releasing)
                 && seen.is_some_and(|(_, foe)| match pending {
                     PendingAttack::Melee(_) => {
@@ -6698,7 +6701,7 @@ impl GameplayWorld {
                 // T09-045: a navigation mover walks to its own waypoint instead, and a failed
                 // plan stands.
                 mover: match (nav_command, patrol.drive) {
-                    _ if puppet.script.ai_disabled => crate::movers::MoverKind::DontMove,
+                    _ if puppet.script.ai_disabled || rising => crate::movers::MoverKind::DontMove,
                     (NavCommand::Goto(_), _) => crate::movers::MoverKind::TowardsFoe,
                     (NavCommand::Stand, _) => crate::movers::MoverKind::DontMove,
                     (NavCommand::Mover, patrol_glue::Drive::Goal(_)) => {

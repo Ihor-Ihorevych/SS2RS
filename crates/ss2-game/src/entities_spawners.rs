@@ -1015,6 +1015,7 @@ impl GameplayWorld {
         if let Some(plan) = plan {
             if plan.turret {
                 runtime.lag_factor = 0.0;
+                runtime.event_group = 1;
                 runtime.delay_initial = 0.0;
                 runtime.delay_group = 0.0;
                 runtime.pace = Some((0.0, now));

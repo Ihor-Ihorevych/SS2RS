@@ -1339,3 +1339,15 @@ fn a_static_sound_with_a_cone_is_quieter_behind_it() {
     let between = 0.25 + 0.75 * 75.0_f32.to_radians().cos() / 0.5;
     assert!((at(75.0) - between).abs() < 1e-5);
 }
+
+/// T09-825: a secret marked with no finder belongs to the player closest to it.
+#[test]
+fn a_secret_with_no_finder_goes_to_the_closest_player() {
+    let mut record = plain(1, "CSecretEntity");
+    record.placement = Some(ss2_sim::Transform::from_translation([10.0, 0.0, 0.0]));
+    let (mut world, ids) = spawn(&[record]);
+    world.sync_player(0, ss2_core::math::Vec3::ZERO, true, 100.0);
+    let near = world.sync_player(1, ss2_core::math::Vec3::new(9.0, 0.0, 0.0), true, 100.0);
+    act(&mut world, ids[0], "MarkFulfilled", &[]);
+    assert_eq!(world.take_script_messages()[0].player, near);
+}
