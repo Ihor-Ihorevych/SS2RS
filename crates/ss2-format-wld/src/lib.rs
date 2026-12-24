@@ -184,6 +184,27 @@ pub struct StaticModel {
     /// The placement's own fade length in metres (`CStaticModelProperties.6`), `None` when the record has none: over
     /// this many metres before the cull distance the model fades out instead of the mesh's own ten (T04-024c).
     pub fade_length: Option<f32>,
+    /// The vis box whose group the model's renderable is in (`CRenderable.2`), an index into [`World::vis_boxes`];
+    /// `None` for a renderable in no group (`wld-visibility.md`).
+    pub vis_box: Option<usize>,
+}
+
+/// One vis box (`CVisBoxRenderable`): a hand-placed box that names a group of renderables, which the original stops
+/// drawing beyond the box's cull distance (`wld-visibility.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisBox {
+    /// World rotation of the box (`CAspect.7`).
+    pub rotation: Quat,
+    /// World translation of the box's centre (`CAspect.7`).
+    pub translation: Vec3,
+    /// The box's edge lengths (`CVisBoxRenderable.1`).
+    pub size: Vec3,
+    /// The distance in metres from the eye to the box beyond which its group is not drawn (`.2`), `None` without a
+    /// limit (the files store a very large number).
+    pub cull_distance: Option<f32>,
+    /// The box this box is itself a member of, an index into [`World::vis_boxes`]. Following it never comes back:
+    /// a file with such a cycle is not read.
+    pub parent: Option<usize>,
 }
 
 /// What a placement's animation queue holds as the level is stored (`CModelInstance.2` → `CAnimQueue.1` →
@@ -789,6 +810,8 @@ pub struct World {
     pub entity_count: usize,
     /// Every `CStaticModelEntity`, in entity-list order.
     pub static_models: Vec<StaticModel>,
+    /// Every vis box that can be read, in object order.
+    pub vis_boxes: Vec<VisBox>,
     /// Every `CSpawnMarkerEntity`, in entity-list order. Only deathmatch worlds have them, and
     /// only deathmatch places players at them (`helper-classes-iterators.md` section 2.5,
     /// `chapter-restore-players.md` section 2.9).
@@ -850,6 +873,8 @@ pub struct Flare {
     pub glare: f32,
     /// `.1`: the parts, stored in the world or in a `.lfx` file.
     pub configuration: FlareSource,
+    /// The vis box whose group the flare's renderable is in, as [`StaticModel::vis_box`].
+    pub vis_box: Option<usize>,
 }
 
 /// Where a flare's parts are.
@@ -1362,6 +1387,74 @@ struct ModelInstance {
     model: ObjectRef,
 }
 
+/// A vis box's own members, read apart from [`Aspect`].
+#[derive(MetaDeserialize)]
+struct VisBoxMembers {
+    #[meta(owner = "CVisBoxRenderable", name = "1")]
+    size: Vector3f,
+    #[meta(owner = "CVisBoxRenderable", name = "2")]
+    cull: f32,
+}
+
+/// The group a renderable is in, read apart: a renderable without it is in none.
+#[derive(MetaDeserialize)]
+struct Grouped {
+    #[meta(owner = "CRenderable", name = "2")]
+    group: ObjectRef,
+}
+
+/// A distance at or above this is the files' "no limit" (3.0e38 is stored).
+const NO_CULL_LIMIT: f32 = 1.0e30;
+
+/// Every vis box that can be read, and each one's place in the list by object id. A box that cannot be read is left
+/// out, so that its members are drawn as if in no group.
+fn vis_boxes(g: &Graph<'_>) -> Result<(Vec<VisBox>, HashMap<u32, usize>)> {
+    let mut boxes = Vec::new();
+    let mut by_id = HashMap::new();
+    let mut parents = Vec::new();
+    for o in &g.decoded.objects {
+        if g.class_of(o) != "CVisBoxRenderable" {
+            continue;
+        }
+        let (Ok(aspect), Ok(members)) = (
+            g.typed::<Aspect>(o, "a vis box"),
+            g.typed::<VisBoxMembers>(o, "a vis box"),
+        ) else {
+            continue;
+        };
+        let (rotation, translation) = aspect.world.split();
+        let size: Vec3 = members.size.into();
+        let length = rotation.length();
+        if !(length.is_finite() && length > 1e-6 && translation.is_finite() && size.is_finite()) {
+            continue;
+        }
+        by_id.insert(o.id, boxes.len());
+        parents.push(g.typed::<Grouped>(o, "").ok().and_then(|p| p.group.0));
+        boxes.push(VisBox {
+            rotation: rotation / length,
+            translation,
+            size: size.abs(),
+            cull_distance: (members.cull >= 0.0 && members.cull < NO_CULL_LIMIT)
+                .then_some(members.cull),
+            parent: None,
+        });
+    }
+    for (vis, parent) in boxes.iter_mut().zip(parents) {
+        vis.parent = parent.and_then(|id| by_id.get(&id).copied());
+    }
+    // A chain longer than the list has come back to a box of itself.
+    for start in 0..boxes.len() {
+        let mut at = boxes[start].parent;
+        for _ in 0..boxes.len() {
+            at = at.and_then(|i| boxes[i].parent);
+        }
+        if at.is_some() {
+            return Err(bad("the vis boxes are members of one another in a circle"));
+        }
+    }
+    Ok((boxes, by_id))
+}
+
 /// Read apart from [`ModelInstance`]: a broken modifier list costs the lightmap, not the model.
 #[derive(MetaDeserialize)]
 struct InstanceModifiers {
@@ -1864,10 +1957,12 @@ impl World {
             AspectIndex::default()
         };
 
+        let (vis_boxes, vis_box_ids) = vis_boxes(&g)?;
         let mut world = Self {
             gravity: root.gravity.into(),
             entity_count: root.entities.len(),
             static_models: Vec::new(),
+            vis_boxes,
             spawn_markers: Vec::new(),
             chapters: Vec::new(),
             first_chapter: None,
@@ -1930,9 +2025,9 @@ impl World {
             match class {
                 "CStaticModelEntity" => {
                     let record = records.get(&o.id).copied();
-                    world
-                        .static_models
-                        .push(static_model(&g, o, record, serial, name, &own_hulls)?);
+                    let (mut model, group) = static_model(&g, o, record, serial, name, &own_hulls)?;
+                    model.vis_box = group.and_then(|id| vis_box_ids.get(&id).copied());
+                    world.static_models.push(model);
                 }
                 "CCubeBackgroundEntity" => {
                     let record = records.get(&o.id).copied();
@@ -1948,7 +2043,7 @@ impl World {
                 }
                 "SFlareEntity" => {
                     // A flare that cannot be read is left out: it is only for show.
-                    world.flares.extend(flare(&g, o, serial).ok());
+                    world.flares.extend(flare(&g, o, serial, &vis_box_ids).ok());
                 }
                 "SCrumbsEntity" => {
                     world.crumbs.push(crumbs(&g, o, serial, name)?);
@@ -2037,7 +2132,7 @@ fn static_model(
     serial: u32,
     name: String,
     own_hulls: &HashMap<u32, Vec<PrimitiveHull>>,
-) -> Result<StaticModel> {
+) -> Result<(StaticModel, Option<u32>)> {
     let entity: StaticModelEntity = g.typed(o, "a static model entity")?;
     let what = format!("the renderable of static model {}", o.id);
     let renderable = g.object(entity.renderable.0, &what)?;
@@ -2050,7 +2145,11 @@ fn static_model(
     let distances = record.and_then(|r| g.typed::<StaticModelDistances>(r, "").ok());
     // A negative value is the original's "not set".
     let own = |v: f32| (v.is_finite() && v >= 0.0).then_some(v);
-    Ok(StaticModel {
+    let group = g
+        .typed::<Grouped>(renderable, "")
+        .ok()
+        .and_then(|r| r.group.0);
+    let model = StaticModel {
         serial,
         name,
         model: g.model_ref(instance.model.0)?,
@@ -2075,7 +2174,9 @@ fn static_model(
             .is_some_and(|s| s.setting == 1),
         cull_distance: distances.as_ref().and_then(|d| own(d.cull)),
         fade_length: distances.as_ref().and_then(|d| own(d.fade)),
-    })
+        vis_box: None,
+    };
+    Ok((model, group))
 }
 
 /// The primitive hulls of every mechanism that has no model hull, by the mechanism's object id. A mechanism with a
@@ -2208,7 +2309,12 @@ fn sky(
     })
 }
 
-fn flare(g: &Graph<'_>, o: &Object, serial: u32) -> Result<Flare> {
+fn flare(
+    g: &Graph<'_>,
+    o: &Object,
+    serial: u32,
+    vis_box_ids: &HashMap<u32, usize>,
+) -> Result<Flare> {
     let entity: FlareEntity = g.typed(o, "a flare entity")?;
     let what = format!("the renderable of flare {}", o.id);
     let renderable = g.object(entity.renderable.0, &what)?;
@@ -2261,6 +2367,11 @@ fn flare(g: &Graph<'_>, o: &Object, serial: u32) -> Result<Flare> {
         radius: r.radius,
         glare: r.glare,
         configuration,
+        vis_box: g
+            .typed::<Grouped>(renderable, "")
+            .ok()
+            .and_then(|r| r.group.0)
+            .and_then(|id| vis_box_ids.get(&id).copied()),
     })
 }
 

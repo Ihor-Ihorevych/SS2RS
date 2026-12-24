@@ -1024,6 +1024,27 @@ impl PlaySession {
             wish = Vec2::ZERO;
             jump = false;
         }
+        if let Some(ball) = mobility.ball_jump {
+            // T09-849: the ball's jump grows with its speed; the walker's is not it.
+            let world = fields.around(&self.physics, BarrierMover::Player);
+            let level = QueryFilter {
+                dynamics: false,
+                ..QueryFilter::default()
+            };
+            let ground = Ray::new(drive.body.position + Vec3::Y * 0.5, Vec3::NEG_Y)
+                .and_then(|ray| world.raycast(&ray, 3.0, &level))
+                .map_or(Vec3::Y, |hit| hit.normal);
+            let share = drive.body.velocity.length() / top.max(f32::EPSILON);
+            if let Some(kick) =
+                drive
+                    .hover
+                    .ball_jump(&ball, jump, drive.body.grounded, ground, share, dt)
+            {
+                drive.body.velocity += kick;
+                drive.body.grounded = false;
+            }
+            jump = false;
+        }
         let from = (before.0, drive.body.velocity.y, before.2);
         drive.body.step(
             &fields.around(&self.physics, BarrierMover::Player),

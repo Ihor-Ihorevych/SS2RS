@@ -164,6 +164,7 @@ impl App {
         self.show_netricsa_buttons();
         // What was held (a walking key) must not stay held while the world stands.
         self.controls.release_all();
+        self.drop_held_scope();
     }
 
     /// Give the open page the buttons of the device in use.

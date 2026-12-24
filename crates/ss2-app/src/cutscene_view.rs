@@ -254,6 +254,17 @@ pub(crate) struct CutsceneFrame {
 }
 
 impl CutsceneFrame {
+    /// The frame with a fade to white at `strength` of its opacity (the reduce-flashing option, T10-010b). A fade to
+    /// black stays as it is: it hides what a cut would show.
+    pub(crate) fn soften_flash(mut self, strength: f32) -> Self {
+        if let Some([r, _, _, alpha]) = &mut self.fade
+            && *r > 0.0
+        {
+            *alpha *= strength;
+        }
+        self
+    }
+
     /// Draw the bars and the fade over the world, in canvas units (`canvas` maps them to the
     /// window). `out` is cleared first: nothing of the game's HUD shows during a cutscene.
     pub(crate) fn draw_into(&self, canvas: &ss2_ui::Canvas, out: &mut DrawList) {

@@ -247,6 +247,18 @@ impl Turning {
     }
 }
 
+/// The angle a standing puppet's foe may be off its front before the body turns: none when it
+/// looks ahead or a marker says which way to face (`square`) or when an attack turns it to its
+/// foe, else its look-around `cone`.
+#[must_use]
+pub fn body_cone(movement: crate::action_run::Movement, square: bool, cone: f32) -> f32 {
+    if square || movement == crate::action_run::Movement::FaceFoe {
+        0.0
+    } else {
+        cone
+    }
+}
+
 #[cfg(test)]
 #[path = "facing_tests.rs"]
 mod tests;

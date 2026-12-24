@@ -33,6 +33,7 @@ fn session_profile() -> RideProfile {
             lean: None,
             hover: None,
             turns_to_walk: false,
+            ball_jump: None,
             seat_follows_keys: false,
             footing: None,
         }),
@@ -341,6 +342,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             lean: None,
             hover: None,
             turns_to_walk: true,
+            ball_jump: None,
             seat_follows_keys: false,
             footing: None,
         }),
@@ -589,6 +591,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             lean: None,
             hover: None,
             turns_to_walk: false,
+            ball_jump: None,
             seat_follows_keys: false,
             footing: None,
         }),
@@ -818,6 +821,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             lean: Some(lean),
             hover: None,
             turns_to_walk: false,
+            ball_jump: None,
             seat_follows_keys: false,
             footing: None,
         }),
@@ -920,6 +924,7 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
                 ..crate::hover::Hover::default()
             }),
             turns_to_walk: false,
+            ball_jump: None,
             seat_follows_keys: false,
             footing: None,
         }),
@@ -1255,6 +1260,7 @@ fn only_a_legged_mount_jumps_by_itself() {
         lean: None,
         hover: None,
         turns_to_walk: false,
+        ball_jump: None,
         seat_follows_keys: false,
         footing: None,
     };
@@ -1291,6 +1297,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
             lean: None,
             hover: Some(hover),
             turns_to_walk: false,
+            ball_jump: None,
             seat_follows_keys: false,
             footing: None,
         }),
@@ -1338,6 +1345,52 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
     assert!(bank_of(&s, ride).abs() < 1e-4);
 }
 
+/// T09-849: a standing rolling ball jumps at its least jump speed, a rolling one higher, and not
+/// again within half a second.
+#[test]
+fn a_rolling_ball_jumps_higher_the_faster_it_rolls() {
+    let mut profile = session_profile();
+    let RideKind::Ground(mobility) = &mut profile.kind else {
+        unreachable!()
+    };
+    mobility.jump = 20.0;
+    mobility.ball_jump = Some(crate::hover::BallJump {
+        jump: (10.0, 20.0),
+        slope_cos: 60f32.to_radians().cos(),
+    });
+    let (mut s, _) = session_with(profile);
+    press_use(&mut s);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let jump = PlayInput {
+        jump: true,
+        ..PlayInput::default()
+    };
+    s.update(&jump, DT);
+    let standing = s.drive.as_ref().unwrap().body.velocity.y;
+    assert!((standing - 10.0).abs() < 1.0, "{standing}");
+    for _ in 0..180 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let forward = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&forward, DT);
+    }
+    s.update(
+        &PlayInput {
+            jump: true,
+            ..forward
+        },
+        DT,
+    );
+    let rolling = s.drive.as_ref().unwrap().body.velocity.y;
+    assert!(rolling > 17.0, "{rolling}");
+}
+
 /// A ridden walker with the numbers of the small dinosaur (T09-495): 12 m/s, 360 degrees a second
 /// walking, `standing` degrees a second standing, a 90 degree look cone, free to walk at any
 /// angle; it may back up and may not strafe.
@@ -1360,6 +1413,7 @@ fn dino_like(
             lean: None,
             hover: None,
             turns_to_walk: true,
+            ball_jump: None,
             seat_follows_keys: false,
             footing: Some(crate::rides::Footing {
                 standing_turn: standing.to_radians(),

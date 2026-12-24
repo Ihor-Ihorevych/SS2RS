@@ -6,7 +6,9 @@
 //! until it can thrust towards the foe, then jump with the desired tempo
 //! `(d.x m, d.y m + u, d.z m)` times the nominal speed (`d` the unit way to the foe, `m` and `u`
 //! the record's two numbers); one hit per leap, on touching the foe; on landing (not before
-//! 0.5 s) it runs on forward for the record's time if it touched nobody, then waits.
+//! 0.5 s) it runs on forward for the record's time if it touched nobody, then waits; a record that
+//! turns to the foe (the two kung-fu zombie leaps) turns between its two waits and may then play
+//! its own animation (T09-849).
 //!
 //! **The run-over** (`behavior-generic-puppet.md` 5): turn, approach at the record's speed
 //! multiplier (the charging emotion) until closer than the run-through distance, run straight on
@@ -16,8 +18,7 @@
 //! **Stand-ins, labelled:** "can thrust towards the foe" is [`THRUST_ANGLE`], given up on after
 //! [`TURN_LIMIT`]; the jump's flight is a plain ballistic arc (the movement step that performs it
 //! was not read); the foe is touched when the bodies are [`ExecContext::foe_touching`] (the
-//! original: the physics' contact), and only the foe, not another puppet; the leap's rotate
-//! animations are not played; the run-over's turn after it is left to the mover; the distances to
+//! original: the physics' contact), and only the foe, not another puppet; the run-over's turn after it is left to the mover; the distances to
 //! the foe are the horizontal ones.
 //!
 //! Sim-safe: no clock, no hash maps.
@@ -38,6 +39,10 @@ pub const THRUST_ANGLE: f32 = 45.0;
 pub const TURN_LIMIT: f32 = 2.0;
 /// A landing counts from this long after the jump (`OnGenGroundTouched`).
 pub const LANDING_AFTER: f32 = 0.5;
+/// A turning leap has faced its foe under this heading error, degrees (`GenLeapRotating`).
+pub const FACED_ANGLE: f32 = 20.0;
+/// And gives up turning after this long, seconds.
+pub const ROTATE_LIMIT: f32 = 3.0;
 /// A leap that never lands ends after this, seconds (**stand-in**).
 const AIR_LIMIT: f32 = 5.0;
 
@@ -64,6 +69,15 @@ pub struct LeapRecord {
     pub run_away: f32,
     /// `la_fWaitAfterAttackTime`, seconds.
     pub wait_after: f32,
+    /// `la_bRotateTowardsFoeDuringWait`: turn to the foe before the second wait.
+    #[serde(default)]
+    pub rotate: bool,
+    /// `la_idAfterRotateAnimation`, a term of the animation scheme (empty: none).
+    #[serde(default)]
+    pub after_animation: String,
+    /// `la_fAfterAnimationProbability`.
+    #[serde(default)]
+    pub after_probability: f32,
 }
 
 /// `CRunOverFoeAttack`.
@@ -127,10 +141,27 @@ fn run(way: Vec3, speed: f32, dt: f32) -> Movement {
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum LeapStage {
-    Turn { left: f32 },
-    Air { tempo: Vec3, elapsed: f32 },
-    RunAway { way: Vec3, left: f32 },
-    Wait { left: f32 },
+    Turn {
+        left: f32,
+    },
+    Air {
+        tempo: Vec3,
+        elapsed: f32,
+    },
+    RunAway {
+        way: Vec3,
+        left: f32,
+    },
+    Wait {
+        left: f32,
+    },
+    /// The wait before the turn to the foe (turning leaps only).
+    BeforeRotate {
+        left: f32,
+    },
+    Rotate {
+        elapsed: f32,
+    },
 }
 
 /// A leap in progress.
@@ -162,7 +193,8 @@ impl LeapRun {
     #[must_use]
     pub fn clip(&self) -> Option<&str> {
         match self.stage {
-            LeapStage::Air { .. } => self.clip.as_deref(),
+            // The turn is over before the wait that plays its animation.
+            LeapStage::Air { .. } | LeapStage::Wait { .. } => self.clip.as_deref(),
             _ => None,
         }
     }
@@ -243,8 +275,15 @@ impl LeapRun {
                 } else {
                     // The record's wait is waited twice, before the turn to the foe and after it
                     // (`puppet-legged-sequences.md` section 2, T09-822).
-                    self.stage = LeapStage::Wait {
-                        left: 2.0 * self.record.wait_after,
+                    self.clip = None;
+                    self.stage = if self.record.rotate {
+                        LeapStage::BeforeRotate {
+                            left: self.record.wait_after,
+                        }
+                    } else {
+                        LeapStage::Wait {
+                            left: 2.0 * self.record.wait_after,
+                        }
                     };
                     ChargeStep::of(Movement::Halt)
                 }
@@ -256,6 +295,39 @@ impl LeapRun {
                 } else {
                     ChargeStep::over()
                 }
+            }
+            LeapStage::BeforeRotate { left } => {
+                self.stage = if left > 0.0 {
+                    LeapStage::BeforeRotate { left: left - dt }
+                } else {
+                    // The turn's time runs from the start of the wait before it.
+                    LeapStage::Rotate {
+                        elapsed: self.record.wait_after,
+                    }
+                };
+                // It may turn from the start of this wait (`GenLeapStartRotate`).
+                ChargeStep::of(Movement::FaceFoe)
+            }
+            LeapStage::Rotate { elapsed } => {
+                if ctx.foe_point.is_none() || elapsed > ROTATE_LIMIT {
+                    return ChargeStep::over();
+                }
+                if ctx.foe_angle_deg.is_some_and(|a| a.abs() >= FACED_ANGLE) {
+                    self.stage = LeapStage::Rotate {
+                        elapsed: elapsed + dt,
+                    };
+                } else {
+                    let after = clips
+                        .filter(|_| !is_unset_id(&self.record.after_animation))
+                        .filter(|_| rng.next_unit() < self.record.after_probability)
+                        .and_then(|t| t.pick(&self.record.after_animation, || rng.next_unit()));
+                    let left = after.as_ref().map_or(self.record.wait_after, |p| {
+                        p.seconds.max(self.record.wait_after)
+                    });
+                    self.clip = after.map(|p| p.clip);
+                    self.stage = LeapStage::Wait { left };
+                }
+                ChargeStep::of(Movement::FaceFoe)
             }
         }
     }

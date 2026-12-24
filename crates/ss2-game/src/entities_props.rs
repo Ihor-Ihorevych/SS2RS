@@ -1146,6 +1146,29 @@ impl GameplayWorld {
                 Some((model, mechanism, pose_of(&s.template)))
             }))
             .collect();
+        // A model stored in the world has no file to read, but what it breaks into may have one.
+        let stored = self
+            .props
+            .values()
+            .filter(|p| p.model_path.is_none())
+            .filter_map(|p| Some((p.in_world?, p.mechanism.clone(), p.pose.clone())))
+            .chain(self.spawner_setups.values().filter_map(|s| {
+                let mechanism = text(&s.template, "SPropEntity", "7")
+                    .or_else(|| text(&s.template, "SPropProperties", "10"))
+                    .unwrap_or_else(|| DEFAULT_MECHANISM.to_string());
+                Some((in_world(&s.template)?, mechanism, pose_of(&s.template)))
+            }));
+        wanted.extend(stored.filter_map(|(object, mechanism, pose)| {
+            match &self
+                .prop_models
+                .get(&in_world_name(object))?
+                .as_ref()?
+                .substitute
+            {
+                Substitute::Model(next) => Some((next.clone(), mechanism, pose)),
+                _ => None,
+            }
+        }));
         let mut read = 0;
         while let Some((path, mechanism, pose)) = wanted.pop() {
             let key = mechanism_key(&path, &mechanism, &pose);
