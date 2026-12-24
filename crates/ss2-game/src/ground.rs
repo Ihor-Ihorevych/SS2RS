@@ -94,9 +94,8 @@
 //!   the static world's ([`Source::Platform`], the higher of the two under the puppet), and the
 //!   puppet standing on it is carried by its motion (`crate::entities::GameplayWorld::think_ai`),
 //!   walking or not, until it walks or falls off: a **stand-in** for what the original's solver
-//!   does with a rigid body on a moving support (not read). The auto-jump takes a part's face as
-//!   the static level's (T09-148, as the original does). A door's face it still does not take: its collider is
-//!   told from a prop's by nothing the sweep knows (T09-148, open).
+//!   does with a rigid body on a moving support (not read). The auto-jump takes a part's face, and
+//!   a door's ([`GroundEnv::doors`]), as the static level's (T09-148, as the original does).
 //! - **A door's top** (T09-132). A puppet stands on a door's own hull ([`Source::Door`]) and goes with its
 //!   move, as the walker does (`crate::entities`, the door riding, the same stand-in). A walking puppet takes
 //!   a door's top only as high as [`crate::hull::RIDE`]; a falling one takes any.
@@ -1320,13 +1319,18 @@ impl Ground {
             && self.since_jump >= JUMP_COOLDOWN
             && self.climb_wait <= 0.0
         {
-            // The face touched: the lower band's, else the upper one's; the static level or a
-            // mover's part (the original's auto-jump leaves props alone).
+            // The face touched: the lower band's, else the upper one's; the static level, a
+            // mover's part or a door (the original's auto-jump leaves props alone).
             let touched = [lower, upper].into_iter().find(|s| s.blocked);
-            if touched.is_some_and(|s| !s.contact_solid) {
+            let solid = |s: &hull::Slide| {
+                s.contact_solid
+                    || s.collider
+                        .is_some_and(|c| env.doors.binary_search(&c).is_ok())
+            };
+            if touched.is_some_and(|s| !solid(&s)) {
                 self.no_climb = Some(NoClimb::NotStatic);
             }
-            if let Some(contact) = touched.filter(|s| s.contact_solid).and_then(|s| s.contact) {
+            if let Some(contact) = touched.filter(solid).and_then(|s| s.contact) {
                 match self.auto_jump(env, limits, hull.bottom, from, flat, contact) {
                     Ok(speed) => {
                         self.footing = Footing::Falling {
