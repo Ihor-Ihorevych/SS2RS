@@ -96,6 +96,16 @@ impl LimitsProfile {
     }
 }
 
+/// The multisample counts the renderer uses out of the `counts` a device offers: none with OpenGL, which cannot read the
+/// multisampled depth texture the flares look into (T04-149); FXAA is there for it.
+fn msaa_offered(backend: wgpu::Backend, counts: Vec<u32>) -> Vec<u32> {
+    if backend == wgpu::Backend::Gl {
+        Vec::new()
+    } else {
+        counts
+    }
+}
+
 /// How much GPU memory is taken from the driver at a time: 16 to 32 MiB for what lies on the GPU, and half of that for
 /// what the CPU writes. The default takes 64 to 256 MiB, and a frame that happened to need the next block stood for
 /// about 50 ms per 64 MiB (measured on an RTX 4050, T03-046). Something larger has a block of its own.
@@ -913,7 +923,10 @@ pub(crate) async fn request_gpu(
         });
         let mut report = DeviceReport::collect(&adapter, &device, tier, surface);
         for (_, counts) in &mut report.msaa {
-            *counts = profile.msaa(std::mem::take(counts));
+            *counts = msaa_offered(
+                adapter.get_info().backend,
+                profile.msaa(std::mem::take(counts)),
+            );
         }
         for line in report.lines() {
             tracing::info!("{line}");
@@ -1045,6 +1058,11 @@ mod tests {
         );
         assert_eq!(LimitsProfile::parse(""), Some(LimitsProfile::Native));
         assert_eq!(LimitsProfile::parse("adreno"), None);
+        assert!(msaa_offered(wgpu::Backend::Gl, vec![2, 4, 8]).is_empty());
+        assert_eq!(
+            msaa_offered(wgpu::Backend::Dx12, vec![2, 4, 8]),
+            vec![2, 4, 8]
+        );
         assert_eq!(LimitsProfile::Mali.msaa(vec![2, 4, 8]), vec![4, 8]);
         assert_eq!(LimitsProfile::Native.msaa(vec![2, 4, 8]), vec![2, 4, 8]);
         let mali = LimitsProfile::Mali.limits(LimitTier::Default, &wgpu::Limits::default());
