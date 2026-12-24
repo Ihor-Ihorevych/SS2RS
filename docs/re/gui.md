@@ -74,11 +74,12 @@ Read in the unexported screen functions of `Sam2Game.dll` (command handler, per-
 - **Hover is focus.** When the pointer is over another focusable gadget it takes the focus (the old one gets lose-focus, the new one set-focus) and `Move1` plays.
 - **Starting focus.** A screen that finds nothing focused takes the **last** focusable gadget of its list (how the list is ordered against the layout was not checked). Popups name their button (`menu-classes.md`).
 - **Menu sounds** play on 8 channels of the menu's own sound list; a ninth at once is dropped. A code switch can silence the command sounds.
+- **How a gadget's state looks.** Text and textures are multiplied by the gadget's own colour and by a state colour: **half brightness** (grey 127) when not focused; when focused a **pulse** between white and grey 144, a sine of the uptime (period not read); a disabled value box is at a quarter (grey 63), while some button kinds draw disabled like unfocused. A click's pressed state was not found. Value boxes: `menu-gadget-members.md` section 7 (sliders stop at the ends, number and option boxes wrap).
 - **Transitions.** None was found: the screen's update and drawing keep no timer or fade, and a new screen replaces the old one at once (its underlay and overlay screens are updated and drawn with it).
 - **Canvas.** The developer grid of the menus draws guide lines at heights **94, 248 and 402** across a width of 640.
 
 ## Open questions
 
-- **Runtime behaviour** still open (the screen's input handling is above): the anchors and the arranger's placing, how a focused or pressed gadget is drawn (the skin states), the key-repeat delay and period. Which default binding list a new profile takes: `console-config.md`.
+- **Runtime behaviour** still open (the screen's input handling is above): the anchors and the arranger's placing (its stored members: `menu-gadget-members.md` section 6), the key-repeat delay and period, the pulse period. Which default binding list a new profile takes: `console-config.md`.
 - The unnamed members of `CMenuGadgetLayout` (`.2`, `.3` positions and sizes, `.5` colour, `.6` a boolean) are treated as position, size, colour and visibility by their types.
 - The in-game HUD elements (`SHudElementParams`, `rsc-ctl.md`) are a separate system from these menus.
