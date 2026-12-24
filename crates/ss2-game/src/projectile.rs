@@ -1098,7 +1098,7 @@ impl ProjectileClass {
 /// [`ProjectileSpawn`], [`step`](Self::step) advances every live one by `dt` and returns the
 /// [`Explosion`]s that happened this step (impact or expiry) — applying them to the game's own
 /// targets is the caller's job, through the free function [`apply_explosion`].
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ProjectileWorld {
     next_id: u64,

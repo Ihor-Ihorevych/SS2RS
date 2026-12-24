@@ -1,8 +1,9 @@
 //! Writing the automatic save off the frame: packing and writing a save of three megabytes held a frame for
-//! tens of milliseconds at each chapter start (the player's log shows saves of 3.4 and 3.7 MB). The state is
-//! encoded on the frame, as it stands then; the packing and the file are done by a thread. One writer runs at a
-//! time and the next waits for it, so the saves land in the order they were asked. Whatever reads the save folder
-//! calls [`flush`] first.
+//! tens of milliseconds at each chapter start (the player's log shows saves of 3.4 and 3.7 MB). The frame takes a
+//! copy of the state as it stands then (`SaveDraft`: a fifth of the time of encoding it, measured on three levels,
+//! T08-022c); the encoding, the packing and the file are done by a thread. One writer runs at a time and the next
+//! waits for it, so the saves land in the order they were asked. Whatever reads the save folder, a load, leaving the
+//! level and the end of the app call [`flush`] first.
 //!
 //! What goes wrong on the thread is kept until the app that saves into that folder asks for it
 //! ([`take_problems`]) and tells the player.
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 
-use ss2_game::save_game::SaveGame;
+use ss2_game::save_game::SaveDraft;
 
 /// The writer that is running, if any, and the file it writes.
 static PENDING: Mutex<Option<(PathBuf, JoinHandle<()>)>> = Mutex::new(None);
@@ -47,7 +48,8 @@ fn wait((path, handle): (PathBuf, JoinHandle<()>)) {
 }
 
 /// Write `save` at `path` on a thread of its own, after the one before it.
-pub(crate) fn write_later(save: SaveGame, path: PathBuf) {
+pub(crate) fn write_later(save: impl Into<SaveDraft>, path: PathBuf) {
+    let draft = save.into();
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(before) = pending.take() {
         wait(before);
@@ -56,7 +58,13 @@ pub(crate) fn write_later(save: SaveGame, path: PathBuf) {
     let spawned = std::thread::Builder::new()
         .name("save-writer".into())
         .spawn(move || {
-            if let Err(e) = save.write(&path) {
+            let written = draft.finish().and_then(|save| {
+                let bytes = save.state.len();
+                save.write(&path)?;
+                tracing::debug!(path = %path.display(), bytes, "game saved");
+                Ok(())
+            });
+            if let Err(e) = written {
                 report(&path, format!("The game was not saved: {e}"));
             }
         });
@@ -78,7 +86,7 @@ pub(crate) fn flush() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_game::save_game::SaveInfo;
+    use ss2_game::save_game::{SaveGame, SaveInfo};
 
     fn save(name: &str, state: u8) -> SaveGame {
         SaveGame {
@@ -93,6 +101,7 @@ mod tests {
                 mods: Vec::new(),
                 totals: None,
                 debris: Vec::new(),
+                ..SaveInfo::default()
             },
             weapons: None,
             state: vec![state; 1000],

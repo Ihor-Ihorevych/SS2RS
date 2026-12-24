@@ -35,6 +35,7 @@ fn info() -> SaveInfo {
         mods: vec!["sam2renovation".to_string()],
         totals: None,
         debris: Vec::new(),
+        ..SaveInfo::default()
     }
 }
 
@@ -338,8 +339,8 @@ fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    // The ten fields of the header, the six of what a teammate carries and the four of the progress.
-    assert_eq!(tried, 20);
+    // The twelve fields of the header, the six of what a teammate carries and the four of the progress.
+    assert_eq!(tried, 22);
     assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
 }
 
@@ -498,7 +499,7 @@ fn a_save_of_another_build_is_called_that_and_not_damaged() {
     std::fs::write(&path, packed.finish().expect("packs")).expect("writes");
     let error = SaveGame::read_or_backup(&path).expect_err("another build");
     assert!(!error.is_damage());
-    assert!(error.to_string().contains("another build"), "{error}");
+    assert!(error.to_string().contains("cannot be read"), "{error}");
     assert!(!SaveInfo::read(&path).expect_err("the header").is_damage());
 }
 
@@ -569,4 +570,300 @@ fn the_pieces_of_broken_models_are_saved() {
         SaveGame::from_bytes(&bytes).unwrap().info.debris,
         debris.pieces()
     );
+}
+
+// ---- T08-022c: saves across builds ----
+
+/// A file whose header is `header`, with no weapons and `state` after them.
+fn file_with_header(header: &rmpv::Value, state: &[u8]) -> Vec<u8> {
+    let mut packed = GzEncoder::new(MAGIC.to_vec(), Compression::fast());
+    rmpv::encode::write_value(&mut packed, header).expect("packs");
+    rmpv::encode::write_value(&mut packed, &rmpv::Value::Nil).expect("packs");
+    packed.write_all(state).expect("packs");
+    packed.finish().expect("packs")
+}
+
+/// The header of `info` as a value, to be taken apart.
+fn header_value(info: &SaveInfo) -> rmpv::Value {
+    let mut bytes = Vec::new();
+    rmp_serde::encode::write_named(&mut bytes, info).expect("encodes");
+    rmpv::decode::read_value(&mut bytes.as_slice()).expect("reads back")
+}
+
+fn set(header: &mut rmpv::Value, key: &str, value: rmpv::Value) {
+    let rmpv::Value::Map(pairs) = header else {
+        panic!("a header is a map")
+    };
+    match pairs.iter_mut().find(|(k, _)| k.as_str() == Some(key)) {
+        Some(pair) => pair.1 = value,
+        None => pairs.push((rmpv::Value::from(key), value)),
+    }
+}
+
+#[test]
+fn a_save_carries_the_layout_and_the_version_that_wrote_it() {
+    let bytes = save_named("stamped", Vec::new()).to_bytes().expect("packs");
+    let read = SaveGame::from_bytes(&bytes).expect("reads");
+    assert_eq!(read.info.format, FORMAT);
+    assert_eq!(read.info.build, env!("CARGO_PKG_VERSION"));
+    assert!(read.info.check_format().is_ok());
+    // A header of a build before the stamp has neither, and still reads (the layout is then 0).
+    let mut old = header_value(&info());
+    let rmpv::Value::Map(pairs) = &mut old else {
+        panic!("a map")
+    };
+    pairs.retain(|(k, _)| !matches!(k.as_str(), Some("format" | "build")));
+    let read = SaveGame::from_bytes(&file_with_header(&old, &[])).expect("reads");
+    assert_eq!((read.info.format, read.info.build.as_str()), (0, ""));
+    assert_eq!(read.info.name, info().name);
+}
+
+#[test]
+fn a_save_of_a_newer_layout_is_refused_as_that_and_stays_on_the_disk_untouched() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("old good one", vec![1; 9])
+        .write(&path)
+        .expect("writes");
+    let mut newer = save_named("from the future", vec![2; 9]);
+    newer.info.format = FORMAT + 1;
+    newer.info.build = "99.0.0".to_string();
+    let bytes = newer.to_bytes().expect("packs");
+    std::fs::write(&path, &bytes).expect("writes");
+    let error = SaveGame::read_or_backup(&path).expect_err("refused");
+    assert_eq!(
+        error.to_string(),
+        "this save was made by a newer version of the game"
+    );
+    // Not damage: the backup is not taken for it, and nothing is rewritten.
+    assert!(!error.is_damage());
+    assert_eq!(std::fs::read(&path).expect("reads"), bytes);
+    // The list can still say what it is.
+    let head = SaveInfo::read(&path).expect("the header");
+    assert_eq!(head.name, "from the future");
+    assert!(matches!(head.check_format(), Err(SaveGameError::Newer)));
+}
+
+#[test]
+fn a_save_whose_header_or_state_is_not_understood_says_which_way_it_differs() {
+    let state = session().save_state().expect("encodes");
+    let this = env!("CARGO_PKG_VERSION");
+    // The header holds a difficulty this build has no name for.
+    let header = |format: u32, build: &str| {
+        let mut header = header_value(&info());
+        set(&mut header, "format", rmpv::Value::from(format));
+        set(&mut header, "build", rmpv::Value::from(build));
+        set(&mut header, "difficulty", rmpv::Value::from("Nightmare"));
+        file_with_header(&header, &state)
+    };
+    let said = |bytes: &[u8]| {
+        SaveGame::from_bytes(bytes)
+            .expect_err("refused")
+            .to_string()
+    };
+    let newer = "this save was made by a newer version of the game";
+    let older = "this save was made by an older version of the game that can no longer be read";
+    assert_eq!(said(&header(FORMAT, "99.0.0")), newer);
+    assert_eq!(said(&header(FORMAT, "99.0.0-beta.2")), newer);
+    assert_eq!(said(&header(FORMAT, "0.0.1")), older);
+    assert_eq!(said(&header(0, "")), older);
+    assert_eq!(
+        said(&header(FORMAT, this)),
+        "this save cannot be read by this version of the game"
+    );
+    // The same for a state: other entity classes, or a state that does not read.
+    let mut wrong_schema: rmpv::Value =
+        rmpv::decode::read_value(&mut state.as_slice()).expect("reads");
+    set(&mut wrong_schema, "schema", rmpv::Value::from(1_u64));
+    let mut other_classes = Vec::new();
+    rmpv::encode::write_value(&mut other_classes, &wrong_schema).expect("encodes");
+    let mut save = save_named("x", other_classes);
+    save.info.build = "99.0.0".to_string();
+    assert_eq!(save.check_state().expect_err("refused").to_string(), newer);
+    save.info.build = "0.0.1".to_string();
+    assert_eq!(save.check_state().expect_err("refused").to_string(), older);
+    save.state = vec![0xc1];
+    assert!(save.check_state().is_err());
+    save.state = state;
+    assert!(save.check_state().is_ok());
+}
+
+#[test]
+fn a_header_that_is_not_a_map_is_unreadable_and_not_damage() {
+    let bytes = file_with_header(&rmpv::Value::from(7), &[]);
+    let error = SaveGame::from_bytes(&bytes).expect_err("refused");
+    assert!(matches!(error, SaveGameError::Unreadable), "{error}");
+    assert!(!error.is_damage());
+}
+
+#[test]
+fn a_save_that_cannot_be_written_leaves_the_one_before_it_and_no_half_file() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("one", vec![1; 9]).write(&path).expect("writes");
+    save_named("two", vec![2; 9]).write(&path).expect("writes");
+    // A folder stands where the file beside the save has to go: nothing can be written there.
+    std::fs::create_dir(path.with_extension("new")).expect("a blocker");
+    let error = save_named("three", vec![3; 9])
+        .write(&path)
+        .expect_err("cannot be written");
+    assert!(matches!(error, SaveGameError::Io(_)), "{error}");
+    assert_eq!(name_at(&path), "two");
+    assert_eq!(name_at(&backup_path(&path)), "one");
+    std::fs::remove_dir(path.with_extension("new")).expect("removes");
+    assert_eq!(
+        files_in(folder.path()),
+        ["quicksave.bak", "quicksave.ss2save"]
+    );
+    // The words the player reads.
+    for (kind, text) in [
+        (ErrorKind::StorageFull, "the disk is full"),
+        (
+            ErrorKind::PermissionDenied,
+            "the system denied access to the save file",
+        ),
+        (
+            ErrorKind::ReadOnlyFilesystem,
+            "the save folder is read-only",
+        ),
+    ] {
+        assert_eq!(
+            SaveGameError::from(std::io::Error::from(kind)).to_string(),
+            text
+        );
+    }
+}
+
+#[test]
+fn a_save_file_that_may_not_be_changed_keeps_its_content_whatever_the_system_does() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("one", vec![1; 9]).write(&path).expect("writes");
+    let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&path, permissions.clone()).expect("read-only");
+    // Some systems replace a read-only file by a rename, some refuse: either way a whole save is there.
+    let result = save_named("two", vec![2; 9]).write(&path);
+    let name = name_at(&path);
+    assert!(
+        (result.is_ok() && name == "two") || (result.is_err() && name == "one"),
+        "{result:?} {name}"
+    );
+    assert!(
+        !files_in(folder.path()).iter().any(|f| f.ends_with(".new")),
+        "{:?}",
+        files_in(folder.path())
+    );
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    // The folder's cleanup has to be able to remove it.
+    let _ = std::fs::set_permissions(&path, permissions);
+}
+
+// ---- the fixture: a save an earlier build made must still load ----
+
+/// Where the committed save is: a synthetic level (the test room of our own code), no game content.
+fn fixture_path() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/saves/test_room_format_1.ss2save")
+}
+
+/// The session the fixture was saved from.
+fn fixture_session() -> PlaySession {
+    let walk = PlayInput {
+        movement: Vec3::new(0.0, 0.0, 1.0),
+        ..PlayInput::default()
+    };
+    let mut played = session();
+    play(&mut played, &walk, 45);
+    played.set_vitals(37.0, 12.0);
+    played
+}
+
+/// Every place of a value that has a name, as one text each: the names of a struct's fields and of an enum's variant,
+/// `[]` for the items of an array and `{}` for the entries of a map that has no names (numbers and pairs as keys).
+fn name_paths(value: &rmpv::Value, here: &str, into: &mut std::collections::BTreeSet<String>) {
+    match value {
+        rmpv::Value::Map(pairs) => {
+            for (key, inner) in pairs {
+                let at = match key.as_str() {
+                    Some(name)
+                        if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') =>
+                    {
+                        format!("{here}.{name}")
+                    }
+                    _ => format!("{here}.{{}}"),
+                };
+                into.insert(at.clone());
+                name_paths(inner, &at, into);
+            }
+        }
+        rmpv::Value::Array(items) => {
+            let at = format!("{here}[]");
+            for inner in items {
+                name_paths(inner, &at, into);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn paths_of(state: &[u8]) -> std::collections::BTreeSet<String> {
+    let value: rmpv::Value = rmpv::decode::read_value(&mut &*state).expect("reads");
+    let mut paths = std::collections::BTreeSet::new();
+    name_paths(&value, "", &mut paths);
+    paths
+}
+
+const WHAT_TO_DO: &str = "A save an earlier build wrote can no longer be read as it was. A player's save of the \
+beta would be refused or misread. Read \"When you change a saved type\" in docs/SAVES.md: a renamed \
+field needs `#[serde(alias = \"old name\")]`, a new field a default, a removed one loses what players had; if the old \
+file cannot be kept readable, raise `FORMAT` (and `OLDEST_FORMAT`) in save_game.rs and make a new fixture with \
+SS2_BLESS_SAVE=1.";
+
+/// `SS2_BLESS_SAVE=1 cargo test -p ss2-game --lib an_earlier_build_s_save` writes the fixture again.
+#[test]
+fn an_earlier_build_s_save_of_a_synthetic_level_still_loads() {
+    let path = fixture_path();
+    if std::env::var_os("SS2_BLESS_SAVE").is_some() {
+        let save = SaveGame::of(info(), &fixture_session(), None).expect("encodes");
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        save.write(&path).expect("writes");
+        let _ = std::fs::remove_file(backup_path(&path));
+    }
+    let save = SaveGame::read(&path).unwrap_or_else(|e| {
+        panic!(
+            "the committed save {} does not read: {e}\n{WHAT_TO_DO}",
+            path.display()
+        )
+    });
+    assert_eq!(save.info.name, "Before the bridge");
+    assert!(save.info.format <= FORMAT);
+    save.check_state()
+        .unwrap_or_else(|e| panic!("the committed save is refused: {e}\n{WHAT_TO_DO}"));
+    let mut loaded = session();
+    assert_ne!(loaded.feet(), fixture_session().feet());
+    loaded
+        .load_state(&save.state)
+        .map_err(|e| save.explain(e))
+        .unwrap_or_else(|e| panic!("the committed save does not load: {e}\n{WHAT_TO_DO}"));
+    assert_eq!((loaded.health(), loaded.armor()), (37.0, 12.0));
+    // Nothing the old file named is gone from what this build writes: a field renamed or removed would load as
+    // its default and lose what the player had.
+    let then = paths_of(&save.state);
+    let now = paths_of(&loaded.save_state().expect("encodes"));
+    let lost: Vec<_> = then.difference(&now).collect();
+    assert!(lost.is_empty(), "no longer saved: {lost:?}\n{WHAT_TO_DO}");
+}
+
+#[test]
+fn a_frozen_state_encodes_to_the_bytes_of_the_state_it_was_taken_from() {
+    fn assert_send<T: Send + 'static>() {}
+    assert_send::<crate::play::FrozenState>();
+    let mut played = fixture_session();
+    let frozen = played.freeze_state();
+    let before = played.save_state().expect("encodes");
+    // The session plays on; the frozen state is of the moment it was taken.
+    play(&mut played, &PlayInput::default(), 30);
+    assert_eq!(frozen.encode().expect("encodes"), before);
+    assert_ne!(played.save_state().expect("encodes"), before);
 }
