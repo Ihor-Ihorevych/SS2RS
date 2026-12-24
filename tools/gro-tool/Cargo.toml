@@ -21,6 +21,7 @@ ss2-vfs = { path = "../../crates/ss2-vfs" }
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
 regex.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 ss2-testkit = { path = "../../crates/ss2-testkit" }

@@ -11,6 +11,7 @@ VFS; their public API is unchanged. It needs no game data to run on a file you g
 asset-export tex   FILE -o out.png                      one texture file
 asset-export tex   --install DIR content/x/y.tex -o out.png   one texture of the install (a VFS path)
 asset-export tex   --all FOLDER -o OUTDIR [--install DIR]     every .tex below FOLDER, mirrored under OUTDIR, + manifest-texture.json
+asset-export png2tex FILE.png -o out.tex [--format auto|rgb|rgba|dxt1|dxt5] [--clamp]   a texture for a mod
 asset-export sheet FILES... -o sheet.png                contact sheet (+ sheet.json, the list of cells)
 asset-export mesh  FILE -o out.glb | out.gltf           one model
 asset-export mesh  --all FOLDER -o OUTDIR [--install DIR]     every .bmf below FOLDER, mirrored, + manifest-mesh.json
@@ -56,6 +57,14 @@ end points are expanded by bit replication and interpolated with integer divisio
 always use four opaque colours; DXT3 alpha is 4 bits (stored `a` comes back as `a * 17`); DXT5 alpha uses the 8-value or 6-value table. A GPU may differ from this by one level per channel. Rows are
 written top to bottom as stored (the spec confirms the orientation visually). Normal-map handling (what the channels of a `_nm` texture mean) is **not** touched: the channels are written as
 stored. PNG output is 8-bit and deterministic (the same input gives the same bytes); no gamma, colour-space or text chunks are written.
+
+### A texture from a PNG: `png2tex`
+
+`asset-export png2tex picture.png -o picture.tex` writes a format-8 `.tex` that the engine's reader takes. The picture may be
+any PNG (grey, palette and 16-bit are turned into 8-bit RGBA); each side is a power of two up to 4096. `--format auto` (the
+default) is DXT1, or DXT5 when a pixel is not opaque, with every mip level down to 1 x 1; the block compressor is a simple one
+(two end colours per block), so a fine gradient shows bands. `rgb` and `rgba` are exact and have one level, because the reader
+keeps mips only for the DXT formats. `--clamp` makes the texture stop at its edges instead of repeating.
 
 ### Contact sheets: `sheet`
 

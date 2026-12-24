@@ -26,13 +26,14 @@ need to know Rust. It has six pages:
 | Checking a mod for mistakes | **Yes**: `ss2-doctor --mod NAME`, `--mod-dir DIR`, `--all-mods` ([lint list](api.md#the-lint-codes)) |
 | Replacing the game's textures, sounds, parameters by path | **Yes in principle** (a mod file with the same path wins); not tried on a whole mod |
 | Looking inside the game's files | **Yes**: `gro-tool`, `meta-dump`, `asset-export` ([formats](formats.md)) |
-| Making new `.tex` textures | Only by hand-building the file; there is **no PNG-to-`.tex` converter** in the repository |
+| Making new `.tex` textures | **Yes**: `asset-export png2tex` turns a PNG into a `.tex` ([tutorial](tutorial.md#5-look-inside-the-texture)) |
+| Packing a mod into a `.gro` | **Yes**: `gro-tool pack`, which refuses what may not be in a mod ([tutorial](tutorial.md#7-pack-and-install-it)) |
 | Making models (`.mdl`, `.bmf`), levels (`.wld`), skeletons, animations | **No authoring tool.** The repository can read these formats; the only writer is the container writer of the test fixtures (`ss2_meta::write`) |
 | A scripting language for mods | **No.** The runtime strategy is undecided ([T13-002](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/roadmap/T13-mods.md)); the `ss2-script` crate is an empty placeholder |
 | A Rust plugin interface, a "Mod API" with events, spawning, UI hooks | **No** (T13-005 is planned for after the entity API is stable) |
 | Native game modules (`.dll`) like the one `InSamnity! 2` ships | **Never**: a Rust engine cannot load them; the checker warns (`MOD023`) |
 | Mods that must be the same on every player of a co-op game | **Not decided** (T13-006) |
-| A mod list screen to enable or disable mods | **Yes**: MODS on the main menu lists the installed mods and switches them on or off; it takes effect at the next start (an order editor and per-profile lists are not there) |
+| A mod list screen to enable or disable mods | **Yes**: MODS on the main menu lists the installed mods and switches them on or off; left and right set the load order, each profile keeps its own list, and leaving the page applies the choice without a restart |
 
 If you want a mod that only changes **data** (textures, sounds, parameter files, level descriptions) you are on firm ground:
 that is what the descriptor and the overlay rules below describe. If you want new behaviour, there is nothing to build on yet.
@@ -47,9 +48,9 @@ All are built from this repository (`cargo run -p <package> -- ...`); they are n
 | Tool | Package | Does |
 |---|---|---|
 | `ss2-doctor` | `ss2-vfs` (`--bin ss2-doctor`) | checks the install and, with `--mod`, your mod ([Mod validation](../MOD_VALIDATION.md)) |
-| `gro-tool` | `gro-tool` | `list`, `find`, `where`, `cat`, `extract`, `stats` over the install's `.gro` archives as the game sees them (newest patch wins) |
+| `gro-tool` | `gro-tool` | `list`, `find`, `where`, `cat`, `extract`, `stats` over the install's `.gro` archives as the game sees them (newest patch wins); `pack` makes a mod's archive |
 | `meta-dump` | `meta-dump` | prints any CTSEMETA file (nearly every game file) as annotated text, JSON or RON ([meta-dump](../META_DUMP.md)) |
-| `asset-export` | `asset-export` | `.tex` to PNG, `.bmf` to glTF ([asset-export](../ASSET_EXPORT.md)) |
+| `asset-export` | `asset-export` | `.tex` to PNG and back, `.bmf` to glTF ([asset-export](../ASSET_EXPORT.md)) |
 
 `gro-tool` finds the install through `--data DIR` or the `SS2_DATA_DIR` environment variable. `ss2-doctor` takes the install
 folder as its first argument, or `SS2_DATA_DIR`. Anything these tools write from the game's own files is the game's content
@@ -82,7 +83,7 @@ Content/SeriousSam2/Databases/Something.ep           would replace the game's fi
 ```
 
 A mod being made is simpler: a **loose folder** with the same `Content/` tree and no archive (this is what `--mod-dir` checks
-and what the [example mod](tutorial.md) is):
+and what the [example mods](tutorial.md) are):
 
 ```
 HelloMod/

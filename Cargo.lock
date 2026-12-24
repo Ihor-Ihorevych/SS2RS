@@ -1234,6 +1234,7 @@ dependencies = [
  "ss2-testkit",
  "ss2-vfs",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
