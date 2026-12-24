@@ -498,3 +498,47 @@ fn the_viewmodel_glows_in_the_bloom() {
     let glow = px(&bloomed, outside, 128);
     assert!(glow[0] > 8, "the glow reaches past the edge: {glow:?}");
 }
+
+/// T03-046: the weapon is given again in every frame, posed anew. Its GPU objects are kept, and the picture is the one
+/// a renderer that never drew it before makes.
+#[test]
+fn a_viewmodel_given_again_is_posed_anew_without_being_built_anew() {
+    let _gpu = gpu_test_guard();
+    let (Some(mut r), Some(mut fresh)) = (offscreen(), offscreen()) else {
+        return;
+    };
+    let skeleton = one_bone();
+    let vm = |mesh, x: f32, bone_y: f32, tint| {
+        let place = Mat4::from_translation(Vec3::new(x, 0.0, -2.0));
+        let mut draw = viewmodel_draw(mesh, &skeleton, place);
+        draw.palette = vec![Mat4::from_translation(Vec3::new(0.0, bone_y, 0.0))];
+        draw.tint = tint;
+        Some(ViewModel {
+            draws: vec![draw],
+            fov_x_at_4_3: 0.8,
+            near: 0.1,
+        })
+    };
+    let picture = |r: &mut Renderer| {
+        r.render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap()
+            .pixels
+    };
+    let mesh = r.create_skinned_mesh(&quad(&skeleton, 0.2)).unwrap();
+    r.set_viewmodel(vm(mesh, 0.0, 0.0, RED)).unwrap();
+    let before = picture(&mut r);
+    let built = r.skinned_built();
+    r.set_viewmodel(vm(mesh, 0.3, 0.2, RED)).unwrap();
+    assert_eq!(r.skinned_built(), built, "nothing is built for a new pose");
+    let after = picture(&mut r);
+    assert_ne!(after, before);
+    let own = fresh.create_skinned_mesh(&quad(&skeleton, 0.2)).unwrap();
+    fresh.set_viewmodel(vm(own, 0.3, 0.2, RED)).unwrap();
+    assert_eq!(after, picture(&mut fresh));
+    // Another look is another object, and one refused leaves the weapon as it was.
+    r.set_viewmodel(vm(mesh, 0.3, 0.2, BLUE)).unwrap();
+    assert_eq!(r.skinned_built(), built + 1);
+    let blue = picture(&mut r);
+    assert!(r.set_viewmodel(vm(mesh, f32::NAN, 0.0, BLUE)).is_err());
+    assert_eq!(picture(&mut r), blue);
+}
