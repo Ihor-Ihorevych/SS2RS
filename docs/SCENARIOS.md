@@ -71,6 +71,8 @@ SS2_LOG=ss2_game::macros=debug SS2_STARTS_LEVEL=2_2_deserted_base \
 
 With that `SS2_LOG` every thread a script starts and every action it gives stands between the `STARTS` lines, with its
 arguments, whom it was for and what came of it; it works in the game as well, for whoever writes a level.
+Two runs of one build give the same lines at the same seconds, so its best use is to run it before and after a change to
+the scripts or to what they act on, and to compare the two.
 
 | Variable | Meaning | Default |
 |---|---|---|
