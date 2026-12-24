@@ -219,7 +219,9 @@ Two things the data shows about these members:
   its created value is sent again). The rule of section 5 and `replication.md` 3.4 would put it back to the baseline;
   what differs for these two classes was not traced.
 - **The held weapon** is player members 63 and 66: the string is the weapon's tool file, `PlayerWeapon_<name>_R.ctl`
-  or `_L.ctl`; an empty string (or an index the table does not have) means nothing in that hand (**medium**).
+  or `_L.ctl`; an empty string (or an index the table does not have) means nothing in that hand (**medium**). In
+  a demo of the installed build member 63 held the `_L` file and 66 the `_R` one, so a reader takes the side from
+  the file's name (**seen** in one demo).
 
 **The static level entities** arrive by an initial update and carry no class in the stream: their class is in the level
 file, by the id of the remap list (`Timeline::build_with_level` takes it from the caller; the five demos' ids all

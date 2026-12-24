@@ -6,28 +6,38 @@
 //! ([`crate::puppet_render::add_ghost`]); a frame then only moves the draws of the entities that exist at the
 //! viewed moment, so scrubbing back and forth costs matrices and palettes, never an upload.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
+use ss2_game::combat_fx::{ProjectileSource, ProjectileView};
 use ss2_game::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
 use ss2_game::play::PlayInput;
+use ss2_game::player_view::PlayerView;
+use ss2_game::projectile::ProjectileId;
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_physics::controller::WalkConfig;
-use ss2_render::{Renderer, WorldBatch};
+use ss2_render::{RefractionBatch, Renderer, TextureHandle, WorldBatch};
+use ss2_render_api::particles::{ParticleBatch, ParticleFrame};
 use ss2_render_api::{Aabb, Camera, DebugCategory, DebugColor, DebugDraw};
+use ss2_sim::EntityId;
 use ss2_ui::{CANVAS_H, Color, DrawList, Quad, Rect, TextAlign, TextRun, theme};
 use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
 use crate::demo_view_model::{
     BAR_H, BAR_W, BAR_X, BAR_Y, CameraMode, Controls, DemoModel, Ghost, GhostState, RUN_SPEED,
-    Side, WALK_SPEED, step_value,
+    Side, WALK_SPEED, flight_direction, links, step_value,
 };
 use crate::demo_view_sim::Loaded;
-use crate::door_render::{self, DoorModelCache};
+use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::item_render::{self, ItemModelCache};
-use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
+use crate::level_session::{
+    SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
+};
+use crate::projectile_render::ProjectileModels;
 use crate::puppet_render::{self, GhostSlot, PuppetModelCache};
+use crate::viewmodel::{self, ViewModelCache};
 
 /// The colours our puppets' models are multiplied by: blue, so the two sets differ at a glance.
 const OUR_TINT: [f32; 4] = [0.55, 0.85, 1.5, 1.0];
@@ -41,6 +51,7 @@ const CYAN: DebugColor = DebugColor([70, 220, 255, 255]);
 const DEAD_CYAN: DebugColor = DebugColor([70, 120, 140, 255]);
 const PROJECTILE_YELLOW: DebugColor = DebugColor([255, 220, 60, 255]);
 const ITEM_GREEN: DebugColor = DebugColor([90, 255, 110, 255]);
+const LINK_WHITE: DebugColor = DebugColor([235, 235, 235, 255]);
 
 /// The box drawn for an entity: feet at the origin, a person's size.
 fn body_box() -> Aabb {
@@ -51,6 +62,16 @@ fn body_box() -> Aabb {
 pub(crate) struct Stage {
     scene: Arc<LevelScene>,
     world: WorldUpload,
+    vfs: Box<dyn Vfs + Send + Sync>,
+    doors: DoorDraws,
+    door_cache: DoorModelCache,
+    /// Each drawn door's level id.
+    door_ids: BTreeMap<EntityId, u32>,
+    items: ItemModelCache,
+    projectiles: ProjectileModels,
+    weapons: ViewModelCache,
+    /// Whether the last frame added batches of its own to the world.
+    added: bool,
     /// Door and item batches, sent with the world each frame (the attachments of the level's animated placements
     /// are re-posed each frame too, so the world is resent anyway).
     extra: Vec<WorldBatch>,
@@ -77,16 +98,33 @@ impl Stage {
         let world = upload(renderer, &scene)?;
         let vfs: &dyn Vfs = loaded.vfs.as_ref();
         renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
-        let (mut draws, door_batches, _doors, _report) = door_render::rebuild(
+        let mut door_cache = DoorModelCache::new();
+        let (mut draws, door_batches, doors, _report) = door_render::rebuild(
             renderer,
             vfs,
             loaded.session.gameplay_mut(),
-            &mut DoorModelCache::new(),
+            &mut door_cache,
             &world.base_skinned,
         );
+        let door_ids = loaded
+            .session
+            .gameplay()
+            .doors()
+            .filter_map(
+                |(id, _)| match loaded.session.gameplay().model().get(id, "serial") {
+                    Ok(ss2_sim::PropertyValue::U32(serial)) => Some((id, serial)),
+                    _ => None,
+                },
+            )
+            .collect();
         let mut item_cache = ItemModelCache::new();
-        let (item_batches, items, _report) =
-            item_render::rebuild(renderer, vfs, loaded.session.gameplay(), &mut item_cache);
+        let (item_batches, items, _report) = item_render::rebuild_with(
+            renderer,
+            vfs,
+            loaded.session.gameplay(),
+            &mut item_cache,
+            false,
+        );
         let mut extra = door_batches;
         extra.extend(item_batches);
         // T09-273: the turning items, as they stand when made.
@@ -122,9 +160,19 @@ impl Stage {
         );
         let mut debug = DebugDraw::new(16_384, 512);
         debug.overlays_mut().set(DebugCategory::Gameplay, true);
+        // The stage keeps the install for the models it first meets while playing.
+        let vfs = std::mem::replace(&mut loaded.vfs, Box::new(ss2_vfs::MemoryVfs::new()));
         Ok(Stage {
             scene,
             world,
+            vfs,
+            doors,
+            door_cache,
+            door_ids,
+            items: item_cache,
+            projectiles: ProjectileModels::default(),
+            weapons: ViewModelCache::default(),
+            added: false,
             extra,
             cache,
             slots,
@@ -257,22 +305,70 @@ impl Stage {
                 );
             }
         }
-        // The original's shots and dropped pickups, as small boxes.
-        for (projectile, thing) in &model.things {
+        // Our nearest enemy of the same kind beside each of the original's.
+        if controls.links && controls.show_original && controls.show_ours {
+            for (i, j) in links(&model.ghosts, t) {
+                if let (Some(a), Some(b)) = (model.ghosts[i].at(t), model.ghosts[j].at(t)) {
+                    let up = Vec3::Y;
+                    self.debug
+                        .line(DebugCategory::Gameplay, a.pos + up, b.pos + up, LINK_WHITE);
+                }
+            }
+        }
+        // The pickups and shots with their models; a box where none can be drawn.
+        let mut shots = Vec::new();
+        let mut moving = Vec::new();
+        let mut glass: Vec<RefractionBatch> = Vec::new();
+        if controls.show_original {
+            for item in &model.level_items {
+                if item.gone.is_none_or(|g| t < g) {
+                    self.items.push(
+                        renderer,
+                        self.vfs.as_ref(),
+                        &item.model,
+                        &[item.transform],
+                        &mut moving,
+                        &mut glass,
+                    );
+                }
+            }
+        }
+        for (n, (projectile, thing)) in model.things.iter().enumerate() {
             let Some(state) = thing.at(t).filter(|_| controls.show_original) else {
                 continue;
             };
+            if let Some(file) = &thing.params {
+                if *projectile {
+                    let source = ProjectileSource::of(file);
+                    shots.push((n, source, state.pos, thing));
+                } else {
+                    let before = moving.len() + glass.len();
+                    self.items.push(
+                        renderer,
+                        self.vfs.as_ref(),
+                        file,
+                        &[Mat4::from_translation(state.pos)],
+                        &mut moving,
+                        &mut glass,
+                    );
+                    if moving.len() + glass.len() > before && !controls.boxes {
+                        continue;
+                    }
+                }
+            }
             let (half, colour) = if *projectile {
                 (0.15, PROJECTILE_YELLOW)
             } else {
                 (0.35, ITEM_GREEN)
             };
-            self.debug.obb(
-                DebugCategory::Gameplay,
-                Aabb::new(Vec3::splat(-half), Vec3::splat(half)),
-                Mat4::from_translation(state.pos),
-                colour,
-            );
+            if !*projectile || thing.params.is_none() || controls.boxes {
+                self.debug.obb(
+                    DebugCategory::Gameplay,
+                    Aabb::new(Vec3::splat(-half), Vec3::splat(half)),
+                    Mat4::from_translation(state.pos),
+                    colour,
+                );
+            }
             if controls.labels && (state.pos - camera.position).length() <= LABEL_RANGE {
                 self.debug.label(
                     DebugCategory::Gameplay,
@@ -284,12 +380,77 @@ impl Stage {
         }
         renderer.set_debug_lines(self.debug.lines());
 
+        // The shots, each looking the way it flies. Their power is not read: all are drawn full.
+        let views = shots.iter().map(|&(n, source, position, thing)| {
+            let facing = flight_direction(&thing.track, t);
+            ProjectileView {
+                id: ProjectileId(n as u64),
+                source,
+                position,
+                velocity: facing,
+                fire_power: 1.0,
+                facing,
+                age: (t - thing.appears) as f32,
+                homing: false,
+                turned: Quat::IDENTITY,
+                touched_at: None,
+            }
+        });
+        let bodies = self.projectiles.draw(renderer, self.vfs.as_ref(), views);
+        moving.extend(bodies.batches);
+        glass.extend(bodies.glass);
+        renderer
+            .set_moving_refraction(&glass)
+            .map_err(|e| e.to_string())?;
+        let mut glow = ParticleFrame::<TextureHandle>::default();
+        for run in &bodies.glow {
+            let start = glow.vertices.len() as u32;
+            glow.vertices.extend_from_slice(&run.vertices);
+            glow.batches.push(ParticleBatch {
+                tiled: run.tiled,
+                texture: run.texture,
+                blend: run.blend,
+                vertices: start..glow.vertices.len() as u32,
+            });
+        }
+        renderer.set_particles(&glow).map_err(|e| e.to_string())?;
+
+        // The doors as the original had them.
+        door_render::pose_with(renderer, &self.doors, &self.door_cache, |id, duration| {
+            let level_id = self.door_ids.get(&id)?;
+            Some(model.door_at(*level_id, t, duration))
+        })?;
+
+        // The original player's weapons, seen through his own eyes only (idle: the demo holds no
+        // fire input).
+        let own_eyes = controls.camera == CameraMode::Follow && self.chase <= 0.0;
+        let [right, left] = model.held_weapons(t).map(|w| w.filter(|_| own_eyes));
+        let mut right = right.and_then(|w| self.weapons.get(renderer, self.vfs.as_ref(), w, false));
+        let mut left = left.and_then(|w| self.weapons.get(renderer, self.vfs.as_ref(), w, true));
+        let two = right.is_some() && left.is_some();
+        for hand in [&mut right, &mut left].into_iter().flatten() {
+            hand.set_hands(two, None);
+        }
+        let in_hand = viewmodel::pose_hands(
+            right.as_ref(),
+            left.as_ref(),
+            anim_clock,
+            &PlayerView::new(),
+        );
+        renderer.set_viewmodel(in_hand).map_err(|e| e.to_string())?;
+
         // Fog, bloom and the level's own animated attachments (as the game's frame does).
         let fog = self.scene.fog_at(camera.position);
         renderer.set_fog(fog).map_err(|e| e.to_string())?;
         let blooms = self.scene.blooms_at(camera.position);
         renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
-        pose_attachments(renderer, &self.scene, &self.world, &self.extra, anim_clock)?;
+        if self.added && moving.is_empty() && self.extra.is_empty() {
+            // nothing added this frame: the last one's shots must not stay
+            send_static_world(renderer, &self.world)?;
+        }
+        self.added = !moving.is_empty();
+        moving.extend(self.extra.iter().cloned());
+        pose_attachments(renderer, &self.scene, &self.world, &moving, anim_clock)?;
 
         self.build_overlay(model, controls, &camera, size);
         Ok(camera)

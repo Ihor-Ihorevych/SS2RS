@@ -43,6 +43,8 @@ pub struct EntityRecord {
     pub in_snapshot: bool,
     /// Time of the delete message, if any.
     pub deleted_at: Option<i64>,
+    /// The body model of an item made at run time (a `.mdl` path).
+    pub model: Option<String>,
     /// The parameter file path (puppets and projectiles).
     pub params: Option<String>,
     /// Time the alive flag went false or the health reached 0 (puppets).
@@ -66,8 +68,9 @@ pub struct EntityRecord {
     /// The player's view pitch samples `(time, radians)`, positive looking up (from the brain that
     /// drives the player).
     pub pitch_track: Vec<(i64, f32)>,
-    /// What the player holds in the right and in the left hand: `(time, hand, tool file)`, hand 0
-    /// is the right one; `None` when the hand holds no tool the stream has named.
+    /// What the player holds in either hand: `(time, hand, tool file)`; `None` when the hand holds
+    /// no tool the stream has named. `hand` is the member (0 the first), which is not the same side
+    /// in every demo: the file's `_R` or `_L` says the side.
     pub tool_track: Vec<(i64, u8, Option<String>)>,
     /// The position members of a thing as last sent (projectiles, items, debris, props).
     placed: [Option<f32>; 3],
@@ -82,6 +85,7 @@ impl EntityRecord {
             created_at,
             in_snapshot: false,
             deleted_at: None,
+            model: None,
             params: None,
             died_at: None,
             min_health: None,
@@ -108,7 +112,7 @@ impl EntityRecord {
         i.checked_sub(1).map(|i| self.pitch_track[i].1)
     }
 
-    /// The tool file held in `hand` (0 right, 1 left) at `t` (the player).
+    /// The tool file of member `hand` (0 or 1) at `t` (the player).
     pub fn tool_at(&self, hand: u8, t: i64) -> Option<&str> {
         let i = self.tool_track.partition_point(|(s, _, _)| *s <= t);
         self.tool_track[..i]
@@ -208,6 +212,8 @@ const TOOL_RIGHT: u8 = 63;
 const TOOL_LEFT: u8 = 66;
 /// A projectile's parameter file.
 const PROJECTILE_PARAMS: u8 = 3;
+/// An item's body model.
+const ITEM_BODY: u8 = 20;
 
 /// One brain: the puppet it drives and its pitch samples.
 #[derive(Default)]
@@ -564,6 +570,11 @@ impl Timeline {
             && let Some(ix) = m.get(PROJECTILE_PARAMS).and_then(Value::as_u32)
         {
             e.params = strings.get(&ix).cloned();
+        }
+        if thing == Thing::Item
+            && let Some(ix) = m.get(ITEM_BODY).and_then(Value::as_u32)
+        {
+            e.model = strings.get(&ix).filter(|s| !s.is_empty()).cloned();
         }
         let Some((now, original)) = thing.position_members() else {
             return;
