@@ -113,7 +113,9 @@ use ss2_render_api::skinning::{BoneTransform, attachment_transform};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
-use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
+use ss2_world::scene::{
+    AnimationPlayer, Attachment, PlayMode, SkeletalAnimation, SkinnedModelData,
+};
 
 use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
@@ -144,6 +146,41 @@ pub(crate) fn resolve_model_path(vfs: &dyn Vfs, path: &VfsPath) -> Option<String
     nth_member(body, "SPuppetBodyParams", MODEL_POS)
         .and_then(ParamValue::as_file)
         .map(str::to_string)
+}
+
+/// The attachment slots the parameter file at `path` shows (`pp_aiShownAttachments`: the
+/// footballer's `Ball`), by name; empty when it cannot be read or names none.
+fn shown_attachments(vfs: &dyn Vfs, path: &VfsPath) -> Vec<String> {
+    let Some(params) = vfs
+        .read(path)
+        .ok()
+        .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(ParamValue::List(names)) = params.root.find("pp_aiShownAttachments") else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .filter_map(|n| match n {
+            ParamValue::Ident(name) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Unhide the slots of `attachments` that `shown` names (`ShowDefaultAttachments`, T09-849). The
+/// clips' events that hide and show a slot again are not read (T09-850).
+fn show_attachments(attachments: &mut [Attachment], shown: &[String]) {
+    for attachment in attachments {
+        if shown
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&attachment.name))
+        {
+            attachment.hidden = false;
+        }
+    }
 }
 
 /// Candidate clip names for one [`AnimIntent`] (module docs' own "Clip names are read from the
@@ -315,6 +352,7 @@ fn load_and_upload(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     model_path: &str,
+    shown: &[String],
 ) -> Option<PuppetModel> {
     let path = match VfsPath::new(model_path) {
         Ok(p) => p,
@@ -333,7 +371,7 @@ fn load_and_upload(
     for line in &built.skipped {
         tracing::debug!(model = model_path, "skipped: {line}");
     }
-    let Some(skinned) = built.skinned else {
+    let Some(mut skinned) = built.skinned else {
         tracing::debug!(
             model = model_path,
             "the model has no animated build: drawn as it stands"
@@ -417,6 +455,7 @@ fn load_and_upload(
             }
         }
     }
+    show_attachments(&mut skinned.attachments, shown);
     let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
     let bounds = idle_bounds(&skinned);
     Some(PuppetModel {
@@ -581,7 +620,10 @@ impl PuppetModelCache {
         if !self.models.contains_key(ep_path) {
             let model = match VfsPath::new(ep_path) {
                 Ok(path) => resolve_model_path(vfs, &path)
-                    .and_then(|model_path| load_and_upload(renderer, vfs, &model_path))
+                    .and_then(|model_path| {
+                        let shown = shown_attachments(vfs, &path);
+                        load_and_upload(renderer, vfs, &model_path, &shown)
+                    })
                     .map(|model| PuppetModel {
                         look: LookParams::read(vfs, ep_path),
                         ..model
@@ -1730,6 +1772,48 @@ mod rider;
 
 #[cfg(test)]
 mod tests {
+    /// Data-gated: the footballer's file shows the `Ball` slot his model hides and fills.
+    #[test]
+    fn the_footballers_file_shows_his_ball() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let ep = "Content/SeriousSam2/Databases/Puppets/Enemies/Footballer.ep";
+        let path = ss2_vfs::VfsPath::new(ep).unwrap();
+        let shown = super::shown_attachments(&vfs, &path);
+        assert_eq!(shown, ["Ball"]);
+        let model = super::resolve_model_path(&vfs, &path).unwrap();
+        let model = ss2_vfs::VfsPath::new(&model).unwrap();
+        let options = ss2_world::load::LoadOptions::default();
+        let built = ss2_world::load::load_standalone_model(&vfs, &model, &options).unwrap();
+        let mut skinned = built.skinned.unwrap();
+        super::show_attachments(&mut skinned.attachments, &shown);
+        let ball = skinned
+            .attachments
+            .iter()
+            .find(|a| a.name == "Ball")
+            .unwrap();
+        assert!(!ball.hidden && ball.model.is_some());
+    }
+
+    /// T09-849: the parameter file's default attachments are drawn though the model hides them.
+    #[test]
+    fn a_slot_the_parameter_file_shows_is_not_hidden() {
+        let slot = |name: &str| super::Attachment {
+            name: name.to_string(),
+            bone: 0,
+            offset: ss2_render_api::skinning::BoneTransform::new(
+                ss2_core::math::Quat::IDENTITY,
+                ss2_core::math::Vec3::ZERO,
+            ),
+            stretch: ss2_core::math::Vec3::ONE,
+            model: None,
+            hidden: true,
+        };
+        let mut slots = [slot("Ball"), slot("Barrel01")];
+        super::show_attachments(&mut slots, &["ball".to_string()]);
+        assert!(!slots[0].hidden && slots[1].hidden);
+    }
+
     use super::*;
 
     use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};

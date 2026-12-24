@@ -79,6 +79,7 @@ mod author.
 
 - A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
 - A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
+- The footballer now carries his ball (T09-849).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
 - The game no longer uses up more and more memory while its window is minimised or hidden and the game goes on, as in co-op (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
