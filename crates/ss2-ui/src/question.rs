@@ -36,6 +36,8 @@ pub enum Question {
     RestoreDefaults,
     /// Delete a player profile (T10-094): asked by the profile screen, never by the menu.
     DeleteProfile,
+    /// "Continue Playing" without lives: the score is frozen until the end of the level (`ETRSInGameMessage`).
+    ContinuePlaying,
 }
 
 impl Question {
@@ -62,6 +64,10 @@ impl Question {
             Question::ApplySettings => &["Apply these settings", "(this might take a while)?"],
             // `ETRSVideoOptionsMenu.ResetToDefaults`.
             Question::RestoreDefaults => &["Restore default settings?"],
+            Question::ContinuePlaying => &[
+                "Are you sure you want to continue playing?",
+                "Your score will be frozen until the end of this level.",
+            ],
             Question::DeleteProfile => &[
                 "Are you sure you want to delete this player?",
                 "Game progress and settings will be lost.",
@@ -151,18 +157,26 @@ impl Asked {
         }
     }
 
+    /// The button at `p`: `Some(true)` is "yes".
+    fn target(p: Vec2) -> Option<bool> {
+        let (_, yes, no) = places();
+        if yes.contains(p) {
+            Some(true)
+        } else if no.contains(p) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Whether letting the pointer go at `p` answers the question.
+    pub(crate) fn release_activates(&self, p: Vec2) -> bool {
+        self.pressed.is_some() && self.pressed == Self::target(p)
+    }
+
     /// Take one input.
     pub(crate) fn handle(&mut self, input: UiInput) -> Answer {
-        let (_, yes, no) = places();
-        let target = |p: Vec2| {
-            if yes.contains(p) {
-                Some(true)
-            } else if no.contains(p) {
-                Some(false)
-            } else {
-                None
-            }
-        };
+        let target = Self::target;
         match input {
             // The original's popups swallow "back": only a button answers.
             UiInput::Nav(NavInput::Back) => {}

@@ -1344,7 +1344,13 @@ impl PlaySession {
                         power_ups::SPEED_MULTIPLIER
                     } else {
                         1.0
-                    },
+                    } * self.gameplay.player_floor_speed(
+                        // The floor slows or speeds only who stands on it (`docs/re/mat.md`).
+                        self.walker
+                            .grounded
+                            .then(|| self.ground_material(self.walker.position))
+                            .flatten(),
+                    ),
                     jump_multiplier: if self.is_power_up_active(PowerUpIndex::Jump) {
                         power_ups::JUMP_SPEED_MULTIPLIER
                     } else {
@@ -1875,7 +1881,8 @@ impl PlaySession {
         let owner = puppet.target_id();
         let owner_collider = puppet.collider_id();
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-        let forward = rotation * Vec3::NEG_Z;
+        // T09-823: a lob's added pitch raises what the barrel's window is measured from.
+        let forward = rotation * Quat::from_rotation_x(aim.pitch) * Vec3::NEG_Z;
         // The blast's attachment on the model at the puppet's stretch, else its eye (T09-147).
         let eye = puppet.eye_point(self.ai_profile.eye_height);
         let origin = aim.origin.map_or_else(

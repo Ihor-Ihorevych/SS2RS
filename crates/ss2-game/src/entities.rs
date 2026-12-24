@@ -846,6 +846,10 @@ pub struct PuppetRuntime {
     /// The characters that are not evil: their hits are not another enemy's.
     #[serde(default)]
     pub(crate) friends: Arc<BTreeSet<TargetId>>,
+    /// The puppets of its own character class (the same parameter file), itself among them: none
+    /// of them can hurt another but with an explosion.
+    #[serde(default)]
+    pub(crate) kin: Arc<BTreeSet<TargetId>>,
     /// How fast a fixed mount's gun turns, radians per second (`tpp_fRotationSpeed`); `None`
     /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
     /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
@@ -1635,6 +1639,8 @@ enum PendingAttack {
 impl PuppetRuntime {
     /// Whether this puppet takes `hit` at all (T09-227; `docs/re/puppet-entity-classes.md`
     /// section 7, `ReceivesDamageFrom`, and `docs/re/puppet-damage.md` section 1 step 1). A hit
+    /// from another puppet of its own character class ([`Self::kin`]) counts only when it is an
+    /// explosion: kleers do not kill each other with their bones (T09-843). A hit
     /// with no dealer ([`crate::projectile::NO_DEALER`]: a script's damage), one the puppet
     /// dealt itself, and the kill sentinel always count. Otherwise an evil or neutral puppet
     /// takes it from anyone, and every other one (good, semi-neutral: the Simbas, the
@@ -1646,6 +1652,11 @@ impl PuppetRuntime {
             || hit.amount >= KILL_SENTINEL
         {
             return true;
+        }
+        if hit.damage_type != crate::projectile::DamageType::Explosion
+            && self.kin.contains(&hit.dealer)
+        {
+            return false;
         }
         if matches!(self.alignment, Alignment::Evil | Alignment::Neutral) {
             return true;
@@ -2853,6 +2864,9 @@ pub struct GameplayWorld {
     /// took it (`en_tmLastDamageAppliedByMaterial`; module `material_glue`).
     material_clock: f64,
     material_last: BTreeMap<EntityId, f64>,
+    /// The speed factor of the floor under each puppet that has one other than 1, noted each step.
+    #[serde(skip)]
+    material_slow: BTreeMap<EntityId, f32>,
     /// The level's bouncers (module `bounce_glue`).
     bouncers: BTreeMap<EntityId, crate::bouncers::Bouncer>,
     /// The simulation seconds the bouncers have run.
@@ -3195,6 +3209,7 @@ impl GameplayWorld {
             hazard_clock: 0.0,
             material_clock: 0.0,
             material_last: BTreeMap::new(),
+            material_slow: BTreeMap::new(),
             bouncers: BTreeMap::new(),
             bounce_clock: 0.0,
             diamonds: diamonds_glue::DiamondWorld::default(),
@@ -3436,6 +3451,7 @@ impl GameplayWorld {
             just_spawned: false,
             examine: None,
             friends: Arc::default(),
+            kin: Arc::default(),
             turn_rate: None,
             gun_accel: None,
             gun: crate::turret::GunMotion::default(),
@@ -4294,6 +4310,7 @@ impl GameplayWorld {
         if !dead.is_empty() {
             self.roster_serial += 1;
         }
+        self.note_wrecks();
         self.puppets.retain(|_, p| p.alive);
         gone + broken
     }
@@ -6228,14 +6245,22 @@ impl GameplayWorld {
                 .and_then(|f| roster.get(f))
                 .map(|c| c.eye);
             let target = puppet.blackboard.steer_target(foe_position);
-            let horizontal_distance = target
+            // A brain measures its bands to where the foe **is** (`CacheAreaData`), seen or not.
+            let measured = puppet.brain.as_ref().and(foe_position).or(target);
+            let horizontal_distance = measured
                 .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
             let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
             // T09-088: the speed the puppet wants in the medium it is in now, with its own share
             // of `GetCurrentVelocityMultiplier` (the band's is applied by `brain::plan`).
             let evil = puppet.brain.as_ref().is_some_and(|b| b.def.alignment == 1);
+            let floor_speed = self
+                .material_slow
+                .get(&puppet.entity)
+                .copied()
+                .unwrap_or(1.0);
             let nominal = puppet.nominal_speed(puppet_rnd, profile.chase_speed)
-                * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed);
+                * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed)
+                * floor_speed;
             // T09-086: what the `.cb` actions need to know of the puppet's surroundings.
             // T09-087: `CanSeeFoe(0)` is a line of sight to the foe itself, whether or not the
             // perception sees it this tick (its cone and range are the foe manager's).
@@ -6299,13 +6324,13 @@ impl GameplayWorld {
                 } else {
                     0.0
                 },
-                foe_direction: target
+                foe_direction: measured
                     .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
                     .and_then(Vec3::try_normalize),
                 nominal_speed: nominal,
                 melee_busy: profile.attack_cooldown,
                 position: puppet.position,
-                foe_point: target.map(|t| foe_floor(t, &player_feet)),
+                foe_point: measured.map(|t| foe_floor(t, &player_feet)),
                 airborne: puppet.ground.is_falling(),
                 ammo: puppet.script.ammo,
                 // T09-089, **stand-in** for the hull contact: the two bodies' circles meet and
@@ -6425,7 +6450,7 @@ impl GameplayWorld {
                         horizontal_distance.and_then(|d| crate::ai::band_lookup(&bands, d));
                     (
                         Engagement {
-                            chase_speed: profile.chase_speed,
+                            chase_speed: profile.chase_speed * floor_speed,
                             engage_range: profile.attack_range,
                             attack_cooldown: profile.attack_cooldown,
                         },
@@ -6698,7 +6723,9 @@ impl GameplayWorld {
                     ..engagement
                 }
             };
-            // An attack needs a foe **seen this tick** (a puppet steering to the foe's last-seen
+            // A brain thinks whether or not it sees its foe (`ThinkPoint`); each action asks for
+            // the sight it needs ([`brain::execute_in`]). A stand-in attack needs a foe **seen this
+            // tick** (a puppet steering to the foe's last-seen
             // point is in range of that point, not of the foe) and, for melee, real 3-D reach:
             // the band test above is horizontal only, so without this a puppet one floor below
             // the player, or standing at the player's old position, would still hit.
@@ -6706,16 +6733,17 @@ impl GameplayWorld {
                 && !puppet.script.ai_disabled
                 && !rising
                 && !source_run.is_some_and(spawners::SourceRun::is_releasing)
-                && seen.is_some_and(|(_, foe)| match pending {
-                    PendingAttack::Melee(_) => {
+                && match pending {
+                    PendingAttack::Brain => true,
+                    PendingAttack::Melee(_) => seen.is_some_and(|(_, foe)| {
                         let reach = puppet
                             .attack
                             .as_ref()
                             .map_or(profile.attack_range, |a| a.melee.map_or(0.0, |m| m.range));
                         (foe - eye).length() <= reach + MELEE_REACH_SLACK
-                    }
-                    PendingAttack::Shoot(..) | PendingAttack::Brain => true,
-                });
+                    }),
+                    PendingAttack::Shoot(..) => seen.is_some(),
+                };
             let mut steering = crate::ai::Steering {
                 attack_allowed,
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
@@ -6801,16 +6829,34 @@ impl GameplayWorld {
             let mut executed: Option<brain::Executed> = None;
             // T09-086: the generic behaviour that just ended restarts the action timer
             // (`ResetActionTime`): the next think point is one think period away.
-            if action_tick.finished
-                && let Some(plan) = &brain_plan
-            {
-                puppet.ai.attack_cooldown = brain::next_think(
+            if let Some(plan) = &brain_plan {
+                brain::retime_think(
+                    &mut puppet.ai,
                     plan,
-                    steering.area_ratio,
-                    puppet_rnd,
-                    think_multiplier,
-                    &mut *rng,
+                    puppet.blackboard.state,
+                    action_tick.blocking,
+                    || {
+                        brain::next_think(
+                            plan,
+                            steering.area_ratio,
+                            puppet_rnd,
+                            think_multiplier,
+                            &mut *rng,
+                        )
+                    },
                 );
+                if action_tick.finished {
+                    puppet.ai.start_think(brain::next_think(
+                        plan,
+                        steering.area_ratio,
+                        puppet_rnd,
+                        think_multiplier,
+                        &mut *rng,
+                    ));
+                }
+                if !action_tick.blocking && puppet.moments.take_think_at_once() {
+                    puppet.ai.start_think(0.0);
+                }
             }
             let step = crate::ai::step_moving(
                 &mut puppet.ai,

@@ -310,3 +310,15 @@ fn the_pointer_hits_the_links_and_the_back_entry() {
     assert_eq!(click(&mut screen, centre(back_rect())), None);
     assert!(!screen.in_settings());
 }
+
+#[test]
+fn the_page_of_settings_by_itself_leaves_on_back_and_keeps_the_profiles() {
+    let mut screen = ProfileScreen::for_settings(names(&["Sam", "Mia"]), 1);
+    screen.open_settings_only();
+    // The list is not behind the page: neither of its keys acts on it.
+    screen.begin_delete();
+    screen.begin_new();
+    assert!(!screen.naming());
+    assert_eq!(nav(&mut screen, NavInput::Back), Some(ProfileCommand::Back));
+    assert!(screen.in_settings(), "the list never comes up");
+}

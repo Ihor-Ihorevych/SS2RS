@@ -92,6 +92,9 @@ pub(super) struct RideState {
     #[serde(default)]
     approaching: BTreeMap<EntityId, Approach>,
     riders: BTreeMap<EntityId, Seated>,
+    /// The players whose ride died under them on a seat that takes its rider along (T09-837).
+    #[serde(default)]
+    wrecked: BTreeSet<EntityId>,
     /// What `fixed_mount` was of each seated puppet: seated, it neither walks nor stands in the
     /// others' way.
     walked: BTreeMap<EntityId, bool>,
@@ -597,6 +600,8 @@ impl GameplayWorld {
             return false;
         }
         self.rides.riders.insert(rider, Seated { ride, seat });
+        // A wreck he never got to answer for (he died of its blast first) is not this ride's.
+        self.rides.wrecked.remove(&rider);
         let yaw = self.puppets.get(&ride).map(|p| {
             let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
             crate::turret::yaw_of(rotation)
@@ -877,10 +882,35 @@ impl GameplayWorld {
             .is_some_and(|p| p.receive_damage(hit))
     }
 
+    /// Remember the players a dead ride takes with it, while the ride is still on the roster.
+    pub(super) fn note_wrecks(&mut self) {
+        let taken: Vec<EntityId> = self
+            .rides
+            .riders
+            .iter()
+            .filter(|(rider, seated)| {
+                self.players.contains_key(rider)
+                    && self.puppets.get(&seated.ride).is_some_and(|p| !p.alive)
+                    && self
+                        .ride_profile(seated.ride)
+                        .and_then(|p| p.seats.get(seated.seat).map(|seat| seat.flags))
+                        .is_some_and(|f| f & SEAT_RIDER_DIES != 0)
+            })
+            .map(|(&rider, _)| rider)
+            .collect();
+        self.rides.wrecked.extend(taken);
+    }
+
+    /// Whether the ride of `rider` died and takes him along; answers once.
+    pub(crate) fn take_wrecked_rider(&mut self, rider: EntityId) -> bool {
+        self.rides.wrecked.remove(&rider)
+    }
+
     /// One tick of the rides: put the placed riders on, drop the riders of what is gone, say
     /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
     pub fn think_rides<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
         self.mount_waiting();
+        self.note_wrecks();
         let lost: Vec<(EntityId, bool)> = self
             .rides
             .riders

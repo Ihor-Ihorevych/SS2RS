@@ -425,6 +425,7 @@ fn a_moment_s_blasts_are_those_of_the_attack_run_last() {
             clip: "Left_Hand_Sweep".into(),
             seconds: Some(2.0),
             blasts: vec![BlastEvent {
+                first_pass_only: false,
                 kind: BlastKind::Melee,
                 id: "Left".into(),
                 seconds: 0.5,

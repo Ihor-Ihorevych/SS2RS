@@ -118,7 +118,7 @@ Each button asks the game info entity, which passes it to the **local player** (
 
 The variable behind the global level is not established by a binding (`sam_iEnableCheats` stays the likely one).
 
-**Our port (T10-157).** F1 over the pause menu opens the panel when `sv_cheats` is on and the game is not a co-op one (`ss2_ui::ScreenId::Cheats`). It has the buttons the console has a command for: give all items (`give all`), god mode (`god`), kill all enemies (`killall`), refresh health (`give health`), ghost (`noclip`). **Left out:** turbo, add extra life, toggle HUD, unlock levels and the chapter list (no console command), and the button bar's "cheats" entry. **Pause menu:** "Restart Chapter" is not in the original look's menu (Xbox only above); our plain menu keeps it.
+**Our port (T10-157).** F1 over the pause menu opens the panel when `sv_cheats` is on and the game is not a co-op one (`ss2_ui::ScreenId::Cheats`). It has the buttons the console has a command for: give all items (`give all`), god mode (`god`), kill all enemies (`killall`), refresh health (`give health`), ghost (`noclip`). **Left out:** turbo, add extra life, toggle HUD, unlock levels and the chapter list (no console command), and the button bar's "cheats" entry. **Pause menu:** "Restart Chapter" is not in the original look's menu (Xbox only above); our plain menu keeps it. **Profile Settings** opens the player's page over the game, without the profile list (T10-163); Record Demo is not there (T10-165).
 
 ### 5. Extras, achievements, mods (3 classes)
 

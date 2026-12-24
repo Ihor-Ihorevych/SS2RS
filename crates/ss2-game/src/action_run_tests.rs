@@ -200,14 +200,26 @@ fn crouch_stop_moving_and_the_abilities_change_act_at_once() {
 }
 
 #[test]
-fn tactics_succeed_without_changing_anything() {
-    for kind in [CbAction::StopUsingTactic, CbAction::ReuseTactic] {
+fn a_tactic_is_dropped_and_taken_up_again() {
+    let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.patrol.default_tactic = Some(id);
+    puppet.patrol.desired_tactic = Some(id);
+    puppet.blackboard.set_tactic(1.0);
+    for (kind, wanted) in [
+        (CbAction::StopUsingTactic, None),
+        (CbAction::ReuseTactic, Some(id)),
+    ] {
         let (brain, i) = brain_with(kind);
-        let mut r = runner();
-        assert!(start(&mut r, &brain, i, &ctx()).is_some());
-        assert!(!r.is_busy());
-        assert_eq!(r.status, PuppetStatus::default());
-        assert!(r.take_effects().is_empty());
+        assert!(start(&mut puppet.actions, &brain, i, &ctx()).is_some());
+        assert!(!puppet.actions.is_busy());
+        let _ = apply_effects(puppet, &[], 2.0);
+        assert_eq!(puppet.patrol.desired_tactic, wanted);
+        // The first ends the tactic's mover: the band chooses one again.
+        assert_ne!(
+            puppet.blackboard.mover_reason,
+            crate::ai::MoverReason::Tactic
+        );
     }
 }
 
@@ -279,6 +291,7 @@ fn foe_control_actions_raise_their_effects() {
         r.take_effects(),
         [WorldEffect::ForceFoe {
             player: 0,
+            hostility: 6,
             auto_off: -1.0
         }]
     );
@@ -561,6 +574,8 @@ fn a_melee_member_swings_and_keeps_the_list_waiting_until_the_swing_ends() {
     assert!(r.status.desired_tempo.is_none(), "the swing goes on");
     let ticks = run_for(&mut r, &brain, &ctx(), 0.6);
     assert!(ticks.iter().any(|t| t.finished));
+    // A list member's swing is no cue to change foes: only a lone attack is.
+    assert!(ticks.iter().all(|t| !t.attack_ended));
     assert!(r.status.desired_tempo.is_some());
     // A foe out of reach when the blow lands: it misses, the swing is not refused.
     let far = ExecContext {
@@ -684,6 +699,19 @@ fn a_local_move_that_takes_strafing_away_gives_it_back() {
     assert_eq!(r.status.abilities.apply(0b111_111), 0b010_111);
     run_for(&mut r, &brain, &ctx(), 2.0);
     assert_eq!(r.status.abilities.apply(0b111_111), 0b111_111);
+}
+
+#[test]
+fn a_local_move_gives_strafing_back_before_its_wait() {
+    let mut m = local_move(0.0, 1.0, 1.0);
+    m.disable_strafing = true;
+    let (brain, i) = brain_with(CbAction::LocalMove(Box::new(m)));
+    let mut r = runner();
+    assert!(start(&mut r, &brain, i, &ctx()).is_some());
+    run_for(&mut r, &brain, &ctx(), 1.5);
+    assert!(r.is_busy(), "still waiting");
+    assert_eq!(r.status.abilities.apply(0b111_111), 0b111_111);
+    assert_eq!(r.status.forced_pose, None);
 }
 
 // ---- through think_ai ---------------------------------------------------------------------------
@@ -833,12 +861,70 @@ fn lose_foe_makes_the_puppet_forget_and_wait_before_looking_again() {
 }
 
 #[test]
+fn a_forced_foe_displaces_another_only_with_a_higher_hostility() {
+    let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
+    let players = [Vec3::new(500.0, 0.0, 0.0), Vec3::new(600.0, 0.0, 0.0)];
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.foes.rank = crate::foe::Rank::Damaged;
+    for (hostility, held) in [(0, 0), (9, 1)] {
+        puppet.actions.effects.push(WorldEffect::ForceFoe {
+            player: 1,
+            hostility,
+            auto_off: -1.0,
+        });
+        let _ = apply_effects(puppet, &players, 5.0);
+        assert_eq!(puppet.blackboard.foe, Some(crate::foe::Foe::Player(held)));
+    }
+}
+
+/// A wall across the whole world at `z`.
+fn wall_at(z: f32) -> QueryWorld {
+    let v = [
+        Vec3::new(-50.0, -50.0, z),
+        Vec3::new(50.0, -50.0, z),
+        Vec3::new(50.0, 50.0, z),
+        Vec3::new(-50.0, 50.0, z),
+    ];
+    let mut w = QueryWorld::new();
+    w.set_static(
+        ss2_physics::spatial::TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap(),
+        vec![ss2_physics::query::PhysMaterialId(0); 2],
+    )
+    .unwrap();
+    w
+}
+
+#[test]
+fn a_brain_thinks_about_a_foe_it_does_not_see_from_where_the_foe_is() {
+    let mut cb = sample_behavior();
+    let die = handler(CbMoment::Action, vec![action(CbAction::Die, 1.0)]);
+    let idle = handler(CbMoment::Action, vec![action(CbAction::NoAction, 1.0)]);
+    cb.states[0].land[0].handler = idle;
+    cb.states[0].land[1].handler = die;
+    let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.brain = Some(brain_of(&cb));
+    // The foe is behind a wall, 10 m away (`Middle`); it was last seen close by (`Slash`).
+    let foe = Vec3::new(0.0, 1.0, -10.0);
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.blackboard.foe_last_seen = Vec3::new(0.0, 1.0, -0.5);
+    let wall = wall_at(-1.0);
+    let profile = AiProfile::default();
+    for _ in 0..2 {
+        let _ = world.think_ai(&wall, &[foe], &profile, 1.0 / 60.0);
+    }
+    assert!(world.puppet(id).is_none_or(|p| !p.alive));
+}
+
+#[test]
 fn a_forced_foe_is_set_without_sight_and_given_up_at_its_auto_off_time() {
     let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
     let players = [Vec3::new(500.0, 0.0, 0.0), Vec3::new(600.0, 0.0, 0.0)];
     let puppet = world.puppet_mut(id).unwrap();
     puppet.actions.effects.push(WorldEffect::ForceFoe {
         player: 1,
+        hostility: 6,
         auto_off: 2.0,
     });
     let events = apply_effects(puppet, &players, 5.0);
@@ -1100,6 +1186,7 @@ fn one_shot_series_take_the_shoot_animations_in_turn() {
         name: name.into(),
         seconds: 0.5,
         blasts: vec![BlastEvent {
+            first_pass_only: false,
             kind: BlastKind::Shoot,
             id: "B".into(),
             seconds: 0.1,

@@ -126,6 +126,7 @@ fn a_puppet_vanishes_at_the_event_of_its_disappear_clip() {
     use crate::model_clips::{BlastEvent, BlastKind, Clip, ModelClips};
     let mut disappear = Clip::plain("Disappear", 2.0);
     disappear.blasts.push(BlastEvent {
+        first_pass_only: false,
         kind: BlastKind::PuppetDisappear,
         id: String::new(),
         seconds: 0.5,

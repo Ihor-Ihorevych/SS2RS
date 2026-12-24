@@ -170,6 +170,8 @@ pub struct RowSpec {
     pub risky: bool,
     /// One line the screen shows under the rows while the row has the focus (empty: the screen's own line).
     pub hint: &'static str,
+    /// Stepping past an end of a number goes to the other end, as in the original's integer boxes (its sliders stop).
+    pub wraps: bool,
 }
 
 impl RowSpec {
@@ -183,7 +185,14 @@ impl RowSpec {
             format: ValueFormat::Plain,
             risky: false,
             hint: "",
+            wraps: false,
         }
+    }
+
+    /// Wrap a number at its ends.
+    pub fn wrapping(mut self) -> Self {
+        self.wraps = true;
+        self
     }
 
     /// The line to show under the rows while this row has the focus.
@@ -879,8 +888,9 @@ impl SettingsScreen {
         Ok(self.pending[i].clone())
     }
 
-    /// Step the pending value of a row: a choice cycles (and wraps), a range or count moves by its step and **stops at the ends**, a toggle flips.
-    /// A preset selector steps over its custom word, as the original's option boxes do: that word only says what the member rows are.
+    /// Step the pending value of a row: a choice cycles (and wraps), a toggle flips, and a range or count moves by its step and stops at the ends
+    /// unless the row [wraps](RowSpec::wrapping). A preset selector steps over its custom word, as the original's option boxes do: that word only says what
+    /// the member rows are.
     /// Returns the new value.
     ///
     /// # Errors
@@ -888,7 +898,11 @@ impl SettingsScreen {
     pub fn step(&mut self, id: &str, step: Step) -> Result<String, SettingsError> {
         self.editable()?;
         let i = self.index(id)?;
-        let mut value = step_value(&self.rows[i].kind, &self.pending[i], step);
+        let row = &self.rows[i];
+        let mut value = step_value(&row.kind, &self.pending[i], step);
+        if row.wraps && value == self.pending[i] {
+            value = other_end(&row.kind, step).unwrap_or(value);
+        }
         if self.presets.iter().any(|p| p.row == i && p.custom == value) {
             value = step_value(&self.rows[i].kind, &value, step);
         }
@@ -1170,6 +1184,16 @@ fn step_value(kind: &RowKind, current: &str, step: Step) -> String {
             }
             .to_string()
         }
+    }
+}
+
+/// The end of a number row that stepping past the opposite one arrives at.
+fn other_end(kind: &RowKind, step: Step) -> Option<String> {
+    let up = step == Step::Increase;
+    match kind {
+        RowKind::Range { min, max, .. } => Some(if up { min } else { max }.to_string()),
+        RowKind::Count { min, max, .. } => Some(if up { min } else { max }.to_string()),
+        _ => None,
     }
 }
 

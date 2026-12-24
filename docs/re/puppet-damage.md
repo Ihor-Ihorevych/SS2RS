@@ -300,7 +300,8 @@ left behind. It fires only when **all** of: the puppet touched something this st
 (`en_bTouchedAnything`); the touched material object has a non-zero configured damage amount;
 `CanReceiveDamageFromMaterial` (already named in `players-session-classes.md`'s method list) allows
 it; and enough time has passed since the last tick of this same material (a material-specific period,
-tracked by a per-puppet "last damage applied by material" clock — `en_tmLastDamageAppliedByMaterial`).
+tracked by a per-puppet "last damage applied by material" clock (nothing restarts it when the puppet leaves
+the material, so hopping off and on does not burn any faster) — `en_tmLastDamageAppliedByMaterial`).
 When all hold, it builds a fresh `CDamage` record with the material's own configured amount, directed
 **away from the surface** (the negated floor normal), no dealer, and dispatches it through the normal
 entry point like the kick above; its damage *type* was not explicitly set in this reading

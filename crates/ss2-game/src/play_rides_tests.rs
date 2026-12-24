@@ -15,7 +15,11 @@ const DT: f32 = 1.0 / 60.0;
 
 /// The test room with a hovercraft 3 m ahead of the player.
 fn session() -> (PlaySession, ss2_sim::EntityId) {
-    session_with(RideProfile {
+    session_with(session_profile())
+}
+
+fn session_profile() -> RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Ground(Mobility {
             forward: 10.0,
@@ -39,7 +43,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    })
+    }
 }
 
 fn seat() -> Seat {
@@ -182,6 +186,83 @@ fn the_ride_takes_the_hits_and_throws_the_player_out_when_it_is_destroyed() {
     s.apply_damage_to_player(hit);
     assert_eq!(s.riding(), None);
     assert_eq!(s.health(), health);
+}
+
+/// A session on a ride whose seat takes its rider along when it dies (`SF_RIDER_DIES_WITH_RIDE`,
+/// the player's helicopter), the player seated.
+fn session_on_a_deadly_seat() -> (PlaySession, ss2_sim::EntityId) {
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![Seat {
+            flags: crate::rides::SEAT_RIDER_DIES,
+            ..seat()
+        }],
+        ..session_profile()
+    });
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    (s, ride)
+}
+
+/// T09-837: the seat takes him even though getting off a ride gives a moment of grace.
+#[test]
+fn a_rider_dies_with_the_ride_that_a_hit_on_him_destroys() {
+    let (mut s, _) = session_on_a_deadly_seat();
+    let hit = Damage {
+        amount: 1000.0,
+        damage_type: DamageType::Piercing,
+        dealer: Dealer::World,
+        direction: Vec3::Z,
+        point: s.feet(),
+    };
+    s.apply_damage_to_player(hit);
+    assert_eq!(s.riding(), None);
+    assert_eq!(s.deaths, 1);
+}
+
+/// T09-837: and when the craft itself is shot down, not him.
+#[test]
+fn a_rider_dies_with_the_ride_that_dies_under_him() {
+    let (mut s, ride) = session_on_a_deadly_seat();
+    s.gameplay.damage_ride(
+        ride,
+        crate::projectile::DamageHit {
+            impulse: None,
+            amount: 1000.0,
+            damage_type: DamageType::Bullet,
+            dealer: crate::projectile::NO_DEALER,
+            direction: Vec3::Z,
+            point: s.feet(),
+        },
+    );
+    for _ in 0..3 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None);
+    assert_eq!(s.deaths, 1);
+}
+
+/// T09-837: in the game the dead craft is off the roster before the rider is looked at.
+#[test]
+fn a_rider_dies_with_a_ride_that_leaves_the_roster_dead() {
+    let (mut s, ride) = session_on_a_deadly_seat();
+    s.gameplay.damage_ride(
+        ride,
+        crate::projectile::DamageHit {
+            impulse: None,
+            amount: 1000.0,
+            damage_type: DamageType::Bullet,
+            dealer: crate::projectile::NO_DEALER,
+            direction: Vec3::Z,
+            point: s.feet(),
+        },
+    );
+    let _ = s.gameplay.sync_deaths();
+    assert!(s.gameplay.puppet_voice_place(ride).is_none());
+    for _ in 0..3 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None);
+    assert_eq!(s.deaths, 1);
 }
 
 #[test]
@@ -1752,4 +1833,22 @@ fn a_ride_s_projectiles_are_lobbed_and_take_the_craft_s_speed() {
     let plain = step(false, false, 15);
     let added = step(false, true, 15);
     assert!(added.length() > plain.length() + 0.1, "{plain} {added}");
+}
+
+/// T09-821: only a seat with `SF_RIDER_CAN_SHOOT_OWN_WEAPON` leaves its rider his weapons.
+#[test]
+fn a_seat_may_leave_its_rider_his_own_weapons() {
+    use crate::coop::PlayerSlot;
+    for (flags, down) in [(0, true), (crate::rides::SEAT_OWN_WEAPON, false)] {
+        let (mut s, ride) = session_with(RideProfile {
+            seats: vec![Seat { flags, ..seat() }],
+            kind: RideKind::Other,
+            ..aircraft(None)
+        });
+        assert!(!s.weapons_put_down());
+        assert!(s.enter_ride(ride, 0));
+        assert_eq!(s.weapons_put_down(), down, "flags {flags}");
+        assert_eq!(s.seat_weapons_put_down(PlayerSlot(0)), down);
+        assert!(!s.seat_weapons_put_down(PlayerSlot(1)));
+    }
 }

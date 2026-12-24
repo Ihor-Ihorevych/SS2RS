@@ -36,7 +36,8 @@
 //! `GetCurrentVelocityMultiplier`, **the product of five factors**: the band's
 //! `ava_fSpeedMultiplier` (`en_ava`), the mover's `mc_fSpeedMultiplier` (`en_fMoverMultiplier`,
 //! 1 when there is no mover), the puppet's own `en_fSpeedMultiplier` (1: only a local move or a
-//! patrol sets it), the picked tool's factor (1: this engine has no picked tools) and the
+//! patrol sets it), the floor's (`sm_fMovementSpeedMultiplier` of the physical material stood on,
+//! `crate::entities` `material_glue`; applied apart from these) and the
 //! **difficulty's `dif_fEnemySpeedMultiplier`**, which applies to a puppet whose behaviour is
 //! evil-aligned (`cb_baAligment` 1) and whose `.ep` does not set `ma_bSameVelocityAllDifficulties`.
 //! (`enemy-runtime-behavior.md` found no reader of that difficulty member; this is it.) The earlier

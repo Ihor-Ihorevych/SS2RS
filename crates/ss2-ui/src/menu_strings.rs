@@ -107,6 +107,11 @@ const KEYS: &[(&str, &str, &str)] = &[
     ("InGameMenu", "SAVE GAME", "InGameMenu.lnkSaveGame.Name"),
     ("InGameMenu", "LOAD GAME", "InGameMenu.lnkLoadGame.Name"),
     ("InGameMenu", "OPTIONS", "InGameMenu.lnkOptions.Name"),
+    (
+        "InGameMenu",
+        "PROFILE SETTINGS",
+        "InGameMenu.lnkPlayerSettings.Name",
+    ),
     ("Cheats", "GIVE ALL ITEMS", "Cheats.btnGiveAllItems.Name"),
     ("Cheats", "GOD MODE", "Cheats.btnGodMode.Name"),
     (
@@ -177,6 +182,11 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Popup",
+        "Are you sure you want to continue playing?\nYour score will be frozen until the end of this level.",
+        "InGameMessage.RestartLevel",
+    ),
+    (
+        "Popup",
         "Are you sure you want to delete this player?\nGame progress and settings will be lost.",
         "MainMenu.DeleteProfile",
     ),
@@ -232,7 +242,7 @@ const KEYS: &[(&str, &str, &str)] = &[
         "PROFILE SETTINGS",
         "MainMenu.lnkProfileSettings.Name",
     ),
-    ("MainMenu", "MODS", "MainMenu.lnkSelectMod.Name"),
+    ("MainMenu", "SELECT MOD", "MainMenu.lnkSelectMod.Name"),
     ("Options", "ABOUT", "SS2RSMenu.About"),
     (
         "About",

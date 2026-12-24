@@ -440,6 +440,9 @@ pub struct ShootRun {
     /// Blast events fired, which picks the next shoot animation.
     blasts_fired: usize,
     halt: bool,
+    /// The added pitch of the look, radians up, from the pose on ([`Self::added_pitch`]).
+    #[serde(default)]
+    throw_pitch: f32,
     /// `sp_pmcCharacterMover` as the movement catalogue's kind, for the whole series.
     forced: Option<crate::movers::MoverKind>,
     /// The same mover when it is `CMCAirAttack` ([`crate::air_pass`]).
@@ -491,6 +494,7 @@ impl ShootRun {
             index: 0,
             blasts_fired: 0,
             halt: draw.stop,
+            throw_pitch: 0.0,
             forced: series_forced,
             phase: Phase::Done,
             since_order: 0.0,
@@ -537,6 +541,21 @@ impl ShootRun {
     #[must_use]
     pub fn shots(&self) -> i32 {
         self.count
+    }
+
+    /// How far the puppet's aim is raised now, radians up (T09-823): the throw's pitch of a lobbing series from its
+    /// pose until the look turns back.
+    #[must_use]
+    pub fn added_pitch(&self) -> f32 {
+        let over = matches!(
+            self.phase,
+            Phase::Done
+                | Phase::Timer {
+                    then: After::LookBack,
+                    ..
+                }
+        );
+        if over { 0.0 } else { self.throw_pitch }
     }
 
     /// The clip the series plays now, if one is.
@@ -673,6 +692,20 @@ impl ShootRun {
         if self.series.must_stop {
             self.halt = true;
         }
+        // The pitch graph is read at the distance to the foe (**stand-in**: from the puppet's eyes, not from the
+        // barrel), without one at the blast's scatter distance.
+        self.throw_pitch = self
+            .series
+            .blasts
+            .first()
+            .filter(|b| {
+                self.series.adjust_pitch && b.projectile.is_some_and(|p| p.falls_under_gravity)
+            })
+            .map_or(0.0, |b| {
+                let distance = ctx.reach_distance.or(ctx.foe_distance);
+                b.aim
+                    .throw_pitch(distance.unwrap_or(b.aim.scatter.distance))
+            });
         let pause = if self.series.skip_look_pause {
             MIN_DELAY
         } else {
@@ -875,6 +908,7 @@ impl ShootRun {
             spec: blast.aim,
             ratio,
             origin: place,
+            pitch: self.added_pitch(),
         };
         if let Some(shot) = blast.bullets {
             fires.push(Fire::Bullets { shot, aim });

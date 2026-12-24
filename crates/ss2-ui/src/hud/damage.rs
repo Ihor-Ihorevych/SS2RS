@@ -264,46 +264,63 @@ impl DamageFlashes {
     }
 }
 
-/// `rect` stretched to the window's own side on the edge it hugs.
-/// The frost colour (**chosen**: the original scatters up to 300 white frost sprites over the screen, scaled by
-/// the freezing ratio; its sprite picture is not read).
-const FROST_COLOR: [f32; 3] = [0.78, 0.92, 1.0];
+/// The most frost sprites on the screen (`fhep_ctMaxCount` of `CFreezingHudElementParams`).
+const FROST_COUNT: u32 = 300;
+/// A frost sprite's side in canvas units, before and after its depth makes it larger (`fhep_fMinSize`, `fhep_fMaxSize`).
+const FROST_SIZE: (f32, f32) = (80.0, 150.0);
+/// How far from the canvas' middle the outermost frost stands: its corners' distance.
+const FROST_REACH: f32 = 400.0;
+/// The keys of `fhep_gradColorOverLife`: white, clear up to the first depth and opaque from the second.
+const FROST_FADE: (f32, f32) = (0.19, 0.99);
 
-/// T09-144: the freezing element (`CFreezingHudElement`), a stand-in: the screen's four edges whiten by the player's
-/// freezing ratio (0 draws nothing), with the damage bands' own picture.
+/// The fixed number `lane` of frost sprite `index`, in 0 to 1. **Stand-in**: the original takes these from a random
+/// table of its own, so its sprites stand at other places; this sequence is ours.
+fn frost_random(index: u32, lane: u32) -> f32 {
+    let mut x = (index * 3 + lane + 1).wrapping_mul(0x9E37_79B9);
+    x = (x ^ (x >> 16)).wrapping_mul(0x85EB_CA6B);
+    x = (x ^ (x >> 13)).wrapping_mul(0xC2B2_AE35);
+    // The upper 24 bits, which an `f32` holds exactly.
+    ((x ^ (x >> 16)) >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// T10-161: the freezing element (`CFreezingHudElement`, `hud-classes-special.md` section 4). Every sprite of the frost
+/// keeps its own angle and distance from the middle; it appears when the player's freezing ratio reaches its threshold,
+/// the outer ones first, and grows and whitens with the ratio beyond it. 0 draws nothing.
 pub fn draw_frost(m: &HudMetrics, out: &mut HudFrame, ratio: f32) {
     let ratio = ratio.clamp(0.0, 1.0);
     if ratio <= 0.0 {
         return;
     }
-    let band = Color([FROST_COLOR[0], FROST_COLOR[1], FROST_COLOR[2], 0.85 * ratio]);
-    for edge in Edge::ALL {
-        let (image, rect, uv) = match edge {
-            Edge::Top => (
-                HudImage::DamageFlat,
-                m.rect(0.0, 0.0, HUD_W, BAND_WIDTH),
-                [0.0, 0.0, 1.0, 1.0],
-            ),
-            Edge::Bottom => (
-                HudImage::DamageFlat,
-                m.rect(0.0, HUD_H - BAND_WIDTH, HUD_W, BAND_WIDTH),
-                [0.0, 1.0, 1.0, 0.0],
-            ),
-            Edge::Left => (
-                HudImage::DamageSide,
-                m.rect(0.0, 0.0, BAND_WIDTH, HUD_H),
-                [0.0, 0.0, 1.0, 1.0],
-            ),
-            Edge::Right => (
-                HudImage::DamageSide,
-                m.rect(HUD_W - BAND_WIDTH, 0.0, BAND_WIDTH, HUD_H),
-                [1.0, 0.0, 0.0, 1.0],
-            ),
+    for index in 0..FROST_COUNT {
+        let threshold = frost_random(index, 1).powi(2);
+        let depth = ratio - threshold;
+        let alpha = ((depth - FROST_FADE.0) / (FROST_FADE.1 - FROST_FADE.0)).clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            continue;
+        }
+        let (sin, cos) = (frost_random(index, 0) * std::f32::consts::TAU).sin_cos();
+        let reach = FROST_REACH * (1.0 - threshold);
+        // A screen effect: the places stretch with the whole window, the sprites stay square.
+        let x = (HUD_W / 2.0 + cos * reach) / HUD_W * m.window.0;
+        let y = (HUD_H / 2.0 + sin * reach) / HUD_H * m.window.1;
+        let (min, max) = FROST_SIZE;
+        let side = m.len(min + (max - min) * frost_random(index, 2) * depth);
+        let rect = Rect {
+            x: x - side / 2.0,
+            y: y - side / 2.0,
+            w: side,
+            h: side,
         };
-        out.image_uv(image, widen(m, edge, rect), uv, band);
+        out.image_uv(
+            HudImage::FrostSprite,
+            rect,
+            [0.0, 0.0, 1.0, 1.0],
+            Color([1.0, 1.0, 1.0, alpha]),
+        );
     }
 }
 
+/// `rect` stretched to the window's own side on the edge it hugs.
 fn widen(m: &HudMetrics, edge: Edge, mut rect: Rect) -> Rect {
     match edge {
         Edge::Left => {

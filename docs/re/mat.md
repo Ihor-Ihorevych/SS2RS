@@ -124,7 +124,7 @@ Counts over the retail install (`crates/ss2-game/tests/animation_schemes.rs`): t
 2. Match event names by the string from the file's own `IDNT` table.
 3. For a sound or particle event: look it up in the scheme, then in its base scheme (sound), then give up silently.
 4. Resolve every external reference through the virtual file system (all resolve in the retail data).
-5. Apply the speed multiplier and damage per period while an entity stands on a surface whose material has them (the `…OnPlayersOnly` flags restrict this to players).
+5. Apply the speed multiplier and damage per period while an entity stands on a surface whose material has them (the `…OnPlayersOnly` flags restrict this to players). Speed (read in the game module, T04-144): the multiplier scales the puppet's current nominal velocity while it stands on ground (`GetCurrentVelocityMultiplier`); a player takes it whatever the flag says, any other puppet only when the flag is clear.
 
 ## Test vectors
 

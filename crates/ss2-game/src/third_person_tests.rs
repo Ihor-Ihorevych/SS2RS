@@ -196,6 +196,7 @@ fn body() -> BodyAnimation {
     // The Colt's draw, as the retail clip has it: the draw-tool event at 0.033 s, for 0.1 s,
     // and the store event of the clip played backwards.
     let event = |kind| BlastEvent {
+        first_pass_only: false,
         kind,
         id: String::new(),
         seconds: 0.0333,

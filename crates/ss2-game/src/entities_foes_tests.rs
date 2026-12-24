@@ -382,3 +382,52 @@ fn the_foe_follows_its_player_when_the_list_shifts() {
         "no foe, nobody to see die"
     );
 }
+
+#[test]
+fn a_puppet_hurts_its_own_class_only_with_an_explosion() {
+    let of = |record: Record, file: &str| {
+        record.member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File(format!("Databases/Puppets/{file}.ep")),
+        )
+    };
+    let (mut world, ids) = world_of(&[
+        of(puppet(1, Vec3::ZERO, EVIL), "Kleer"),
+        of(puppet(2, Vec3::new(20.0, 0.0, 0.0), EVIL), "Kleer"),
+        of(puppet(3, Vec3::new(-20.0, 0.0, 0.0), EVIL), "Rhino"),
+    ]);
+    let (first, second, rhino) = (ids[0], ids[1], ids[2]);
+    let hit = |world: &GameplayWorld, dealer: EntityId, damage_type| DamageHit {
+        impulse: None,
+        amount: 1.0,
+        damage_type,
+        dealer: world.puppet(dealer).unwrap().target_id(),
+        direction: Vec3::X,
+        point: Vec3::ZERO,
+    };
+    let health = |world: &GameplayWorld| world.puppet(first).unwrap().health;
+
+    let bone = hit(&world, second, DamageType::Cutting);
+    world.puppet_mut(first).unwrap().receive_damage(bone);
+    assert!((health(&world) - 100.0).abs() < 1e-3);
+
+    let blast = hit(&world, second, DamageType::Explosion);
+    world.puppet_mut(first).unwrap().receive_damage(blast);
+    let after = health(&world);
+    assert!(after < 100.0);
+
+    let horn = hit(&world, rhino, DamageType::Cutting);
+    world.puppet_mut(first).unwrap().receive_damage(horn);
+    assert!(health(&world) < after);
+
+    // A spawner's copy is of its template's class too.
+    let template = of(puppet(4, Vec3::ZERO, EVIL), "Kleer");
+    let spawned = world
+        .spawn_copy(&template, Vec3::new(5.0, 0.0, 0.0), [0.0, 0.0, 0.0, 1.0])
+        .unwrap();
+    let before = health(&world);
+    let bone = hit(&world, spawned, DamageType::Cutting);
+    world.puppet_mut(first).unwrap().receive_damage(bone);
+    assert!((health(&world) - before).abs() < 1e-3);
+}

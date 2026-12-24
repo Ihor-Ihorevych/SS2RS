@@ -294,6 +294,41 @@ fn the_next_think_follows_the_band_period() {
     assert!((1.0..2.0).contains(&d), "{d}");
 }
 
+#[test]
+fn a_change_of_band_times_the_pending_think_again() {
+    let brain = sample_brain();
+    let mut rng = ActionRng::for_key(1);
+    let at = |d| plan(&brain, 0, Some(d), 8.0, 1.0, 0.5, Medium::Land);
+    let mut ai = AiState::default();
+    // Thinking in `Middle` (period 3), one second ago.
+    retime_think(&mut ai, &at(30.0), 0, false, || {
+        next_think(&at(30.0), 0.5, 0.5, 1.0, &mut rng)
+    });
+    ai.start_think(3.0);
+    ai.attack_cooldown -= 1.0;
+    retime_think(&mut ai, &at(31.0), 0, false, || {
+        next_think(&at(31.0), 0.5, 0.5, 1.0, &mut rng)
+    });
+    assert_eq!(ai.attack_cooldown, 2.0, "same band: nothing is timed again");
+    // Into `Slash`, which thinks as fast as the engine can.
+    retime_think(&mut ai, &at(2.0), 0, false, || {
+        next_think(&at(2.0), 0.5, 0.5, 1.0, &mut rng)
+    });
+    assert_eq!(ai.attack_cooldown, 0.0);
+    // Back out, with a think pending: its period, less the time already waited.
+    ai.start_think(1.5);
+    ai.attack_cooldown -= 1.0;
+    retime_think(&mut ai, &at(30.0), 0, false, || {
+        next_think(&at(30.0), 0.5, 0.5, 1.0, &mut rng)
+    });
+    assert!((ai.attack_cooldown - 2.0).abs() < 1e-5, "{ai:?}");
+    // While a generic behaviour runs there is no think point to move.
+    retime_think(&mut ai, &at(2.0), 0, true, || {
+        next_think(&at(2.0), 0.5, 0.5, 1.0, &mut rng)
+    });
+    assert!((ai.attack_cooldown - 2.0).abs() < 1e-5, "{ai:?}");
+}
+
 // ---- through `think_ai` ----------------------------------------------------------------------------
 
 fn puppet_record(id: u32) -> Record {
@@ -456,11 +491,8 @@ fn a_state_change_action_moves_the_puppet_to_the_named_state() {
     assert_eq!(world.puppet(id).unwrap().blackboard.state, 0);
     let events = run(&mut world, Vec3::new(30.0, 0.0, 0.0), 1.0);
     assert!(events.is_empty(), "a state change fires no attack");
-    // `SetDesiredState`: the state changes at the next think point, one band period later
+    // `SetDesiredState`: the state changes at the next move update
     // (T09-079: `crate::ai_moments`).
-    assert_eq!(world.puppet(id).unwrap().blackboard.state, 0);
-    assert_eq!(world.puppet(id).unwrap().moments.desired_state(), Some(1));
-    run(&mut world, Vec3::new(30.0, 0.0, 0.0), 4.0);
     assert_eq!(world.puppet(id).unwrap().blackboard.state, 1);
 }
 

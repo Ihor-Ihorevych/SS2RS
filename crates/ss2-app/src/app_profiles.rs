@@ -51,8 +51,14 @@ impl App {
         };
         let mut screen = ProfileScreen::for_settings(names, active);
         screen.set_kept(Some(0));
-        // With nowhere to keep profiles there is nothing to choose: the page opens at once.
-        if self.profiles.is_none() {
+        // Over a game the page is that of the profile in play, with no list to change profiles on.
+        if matches!(
+            self.menu.screen(),
+            ScreenId::Pause | ScreenId::PauseOriginal
+        ) {
+            screen.open_settings_only();
+        } else if self.profiles.is_none() {
+            // With nowhere to keep profiles there is nothing to choose: the page opens at once.
             screen.open_settings();
         }
         self.profile_screen = Some(screen);

@@ -252,7 +252,10 @@ impl DoorRuntime {
                     *left -= dt;
                     if *left <= 0.0 {
                         self.auto_close = None;
-                        self.do_closing();
+                        // A script may have locked it open while the delay ran (T09-837).
+                        if !self.locked {
+                            self.do_closing();
+                        }
                     }
                 }
             }
@@ -614,6 +617,22 @@ mod tests {
     use super::*;
 
     // ---- doors ----------------------------------------------------------------------------------
+
+    #[test]
+    fn a_script_s_open_holds_a_door_a_touch_had_opened() {
+        let mut d = DoorRuntime::new(false, 1.0, true);
+        d.anim_len = 1.0;
+        d.touch();
+        d.tick(1.0);
+        assert_eq!(d.state, DoorState::Open);
+        d.script_open();
+        d.tick(2.0);
+        assert_eq!(d.state, DoorState::Open);
+        // `Unlock` starts the delay again.
+        d.script_unlock();
+        d.tick(1.0);
+        assert_eq!(d.state, DoorState::Closing);
+    }
 
     #[test]
     fn a_fresh_door_is_closed_and_unlocked_at_rest() {
