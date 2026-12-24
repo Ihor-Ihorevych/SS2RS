@@ -312,6 +312,30 @@ impl EffectInstance {
         }
     }
 
+    /// Out of sight an effect holds still, but what can never be seen again goes: a one-shot whose time is up stops
+    /// emitting, and the dead particles of an effect that does not emit are dropped. Otherwise both would keep their
+    /// places in the system (the particles in its budget) until the camera came back.
+    fn expire(&mut self, now: f64) {
+        let fx = &self.effect;
+        if LifeType::from_raw(fx.life_type) == LifeType::Once {
+            let longest_delay = fx
+                .particle_effects
+                .iter()
+                .map(|p| p.member_8)
+                .fold(0.0, f32::max);
+            if (now - self.start) as f32 > fx.member_1.max(1e-3) + longest_delay {
+                self.emitting = false;
+            }
+        }
+        if !self.emitting {
+            for e in &mut self.emitters {
+                // The special effects' particles (their frame chosen) have no life of their own.
+                e.particles
+                    .retain(|p| p.frame.is_none() && p.age(now) <= p.life);
+            }
+        }
+    }
+
     /// Step to system time `now` for an owner at `owner` seen from `camera`: returns whether the effect is drawn this
     /// frame (it is not stepped at all, and so holds still, beyond its fade-end distance).
     pub fn step(&mut self, now: f64, owner: &Owner, camera: Vec3, budget: &mut Budget) -> bool {
@@ -349,6 +373,7 @@ impl EffectInstance {
             (fade_end - distance) / (fade_end - fade_start)
         };
         if fade <= 0.0 {
+            self.expire(now);
             return false;
         }
         let life_type = LifeType::from_raw(fx.life_type);
