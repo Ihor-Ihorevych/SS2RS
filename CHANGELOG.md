@@ -14,6 +14,7 @@ mod author.
 
 - First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
 - Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
+- Saves survive updates of the game: a save made by an older beta still loads, and one that a version cannot read (made by a newer or by a much older version) is refused with a plain sentence in the load list instead of crashing, and is never touched; the quick save and the automatic save also cost less time in the middle of play (T08-022c).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
 - Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
@@ -101,6 +102,7 @@ mod author.
 - Windows: the downloaded game starts on a PC without Microsoft's Visual C++ package, instead of saying that `VCRUNTIME140.dll` was not found (T12-022).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
 - Co-op: the Use key of the player who joined shows the markers of the way (beacon and objectives) on his screen too (T08-111).
+- Less stutter in play: the weapons that a later chapter of a level hands out are read while the level loads, not in the frame they are first held (T08-112).
 - Co-op: when the player who joined dies, his view sinks over the body as the host's does, and after a fall out of the level it stays where he fell and watches the body fall (T08-111).
 - Fights no longer stutter when an enemy is blown apart for the first time or a weapon, ammunition or armour first drops: what they need is read behind the loading screen, which takes a moment longer (T03-099).
 - Kleerofski's arena (`4_4`): if the last circle closes while his hand is closing a diamond, he now keeps seeing through walls for the second part of the fight, as in the original, instead of being set back to normal sight a moment later (T09-857).
