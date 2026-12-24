@@ -53,7 +53,15 @@ fn worlds_without_a_navigation_mesh_and_their_puppets() {
             .filter(|r| r.class == "SSpawnerEntity")
             .count();
         println!("{path}: spawners {spawners}, puppets {puppets:?}");
+        assert!(
+            path.contains("/multiplayer/"),
+            "{path}: no mesh outside deathmatch"
+        );
+        assert!(
+            puppets.keys().all(|c| *c == "SAircraftCharacterEntity"),
+            "{path}: a ground puppet in a world with no mesh: {puppets:?}"
+        );
     }
     println!("{without} of {} worlds have no usable mesh", worlds.len());
-    assert!(without > 0 && without < worlds.len());
+    assert_eq!((without, worlds.len()), (11, 59));
 }
