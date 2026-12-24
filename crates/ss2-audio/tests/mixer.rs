@@ -1819,3 +1819,32 @@ fn a_placed_sound_is_panned_to_the_speakers_around_the_listener() {
     let out = render(&mut m, 480);
     assert!(near(out[958], 0.0, 1e-4) && near(out[959], 0.5, 1e-4));
 }
+
+/// T07-096: a buffer that a decoder got wrong (no channels at all) makes the mixer panic at the first sample. That voice is stopped and
+/// counted; the voices beside it go on, and the next block is as it should be.
+#[test]
+fn a_voice_that_panics_costs_only_that_voice() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(0.25, 48_000));
+    let damaged = SampleBuffer {
+        rate: RATE,
+        channels: 0,
+        samples: vec![0.5f32; 480].into(),
+    };
+    m.add_sound(id(2), damaged);
+    let good = m.play(id(1), &PlayParams::sfx()).unwrap();
+    let bad = m.play(id(2), &PlayParams::sfx()).unwrap();
+    let out = render(&mut m, 480);
+    assert_eq!(m.stats().voice_panics, 1);
+    assert!(!m.is_playing(bad), "the voice that panicked is gone");
+    assert!(m.is_playing(good), "the other voice goes on");
+    // The good voice is heard in the next block, and nothing panics again.
+    let out2 = render(&mut m, 480);
+    assert!(out.iter().all(|s| s.is_finite()));
+    assert!(
+        out2[958] > 0.1 && (out2[958] - 0.25 * CENTRE).abs() < 1e-3,
+        "{}",
+        out2[958]
+    );
+    assert_eq!(m.stats().voice_panics, 1);
+}

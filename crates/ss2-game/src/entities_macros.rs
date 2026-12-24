@@ -14,6 +14,27 @@
 //! T09-074). Everything else is counted as unsupported by the runtime
 //! ([`crate::macros::MacroRuntime::unsupported`]).
 //!
+//! ## Which actions a script waits for (T09-863)
+//!
+//! A plain `Action` holds its script only when the action is one of these (the whole list of the
+//! original, read in its code); every other goes on at once, and so does every `ActionAsync`:
+//!
+//! | Of | Action | The wait ends |
+//! |---|---|---|
+//! | a macro entity | `StartFunction` (and the `Run` statement) | with the function it started, however that ends |
+//! | a mover, a static model, a camera, a character | `PlayAnimWait` | by its own clock, also when the target is destroyed (stand-in: the original waits on) |
+//! | a static model | `PlayAnimNLoops` | the same |
+//! | a static sound | `PlayOnceWait` | the same |
+//! | a character | `AttackMelee` | the same |
+//! | a character | `PatrolMarkers`, `ContinuePatrolingMarkers` | at the last marker, when it is stopped, sees a foe or dies, and when it disappears (stand-in) |
+//!
+//! The target holds **one** wait: the next of these actions on it ends the one before, and only its
+//! own end ends it. As in the original, a mover or a sound that is played again by a plain command
+//! while a script waits for it does not wake that script.
+//!
+//! **Not waited for here, though the original does:** a character's `AttackShoot` and a camera's
+//! `StartWait`; no level of the campaign calls the first without `Async`, or the second at all.
+//!
 //! ## No auto-start of spawners
 //!
 //! T09-018 started every recognised spawner's Simple procedure right away, and T09-072 kept that
@@ -426,6 +447,11 @@ impl MacroHost for WorldHost<'_> {
 
     fn is_gone(&self, entity: EntityId) -> bool {
         self.world.is_gone(entity)
+    }
+
+    fn name_of(&self, entity: EntityId) -> String {
+        let name = self.world.entity_name(entity).unwrap_or("?");
+        format!("{name}#{}", entity.index())
     }
 
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
@@ -1139,6 +1165,12 @@ fn walk_block(
                 }
             }
             MacroStatement::Block(b) => walk_block(b, this, vars, names, out),
+            MacroStatement::HandledBlock { body, handlers } => {
+                walk_block(body, this, vars, names, out);
+                for h in handlers {
+                    walk_block(&h.body, this, vars, names, out);
+                }
+            }
             MacroStatement::VarHint { .. }
             | MacroStatement::Break
             | MacroStatement::ExitThread
@@ -1193,6 +1225,12 @@ fn walk_uses(
             }
             MacroStatement::For { body, .. } | MacroStatement::Block(body) => {
                 walk_uses(body, this, vars, names, out);
+            }
+            MacroStatement::HandledBlock { body, handlers } => {
+                walk_uses(body, this, vars, names, out);
+                for h in handlers {
+                    walk_uses(&h.body, this, vars, names, out);
+                }
             }
             _ => {}
         }

@@ -25,7 +25,9 @@
 //! The [`AudioEngine`] methods never wait for the device. They take a short lock held also by the mixer thread, and queue a command that
 //! takes effect at the next block.
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -66,6 +68,10 @@ const DEFAULT_MAX_LATENCY_MS: f32 = 200.0;
 const UNDERRUN_REPORT_SECS: u64 = 10;
 /// At most this many blocks are rendered in one tick, so a stall cannot turn into a long burst of work.
 const MAX_BLOCKS_PER_TICK: usize = 32;
+/// How many times the mixer is made anew after a panic within [`RESTART_WINDOW`] before the engine gives up and stays silent.
+const MAX_RESTARTS: usize = 3;
+/// The time in which [`MAX_RESTARTS`] counts: a panic now and then in a long session does not use the restarts up.
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
 
 /// How the engine is set up.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,6 +167,11 @@ pub struct EngineStatus {
     pub output_delay_ms: Option<f32>,
     /// What the mixer reports for its last block.
     pub mixer: MixerStats,
+    /// Times the mixer was made anew after a panic in the mixer thread (T07-096).
+    pub restarts: u32,
+    /// Why the engine stopped making sound for good: the mixer panicked more often than the restarts allow in a minute.
+    /// `None` while the engine is working.
+    pub gave_up: Option<String>,
 }
 
 enum Command {
@@ -296,6 +307,8 @@ impl AudioEngine {
                 rendered_frames: 0,
                 output_delay_ms: None,
                 mixer: MixerStats::default(),
+                restarts: 0,
+                gave_up: None,
             }),
             counters,
             ready: AtomicBool::new(false),
@@ -600,6 +613,11 @@ struct Engine {
     rendered: u64,
     losses: u64,
     opens: u64,
+    /// When the mixer was made anew after a panic, the recent ones (see [`RESTART_WINDOW`]).
+    recent_restarts: Vec<Instant>,
+    restarts: u32,
+    /// The engine has given up after too many panics: it answers no command but the shutdown and makes no sound.
+    gave_up: Option<String>,
 }
 
 impl Engine {
@@ -635,6 +653,9 @@ impl Engine {
             rendered: 0,
             losses: 0,
             opens: 0,
+            recent_restarts: Vec::new(),
+            restarts: 0,
+            gave_up: None,
         }
     }
 
@@ -645,30 +666,105 @@ impl Engine {
     }
 
     fn run(&mut self) {
+        loop {
+            // T07-096: a panic anywhere in a pass (the mixer, the resampler, the device backend) does not end the thread: the mixer is
+            // made anew with the music and the looped sounds and the device is opened again.
+            match catch_unwind(AssertUnwindSafe(|| self.pump())) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(panic) => self.survive(panic),
+            }
+        }
+        // The farewell may panic too; the thread ends either way and the handle joins it.
+        if catch_unwind(AssertUnwindSafe(|| self.finish())).is_err() {
+            tracing::warn!("audio: the shutdown panicked; the device is let go");
+        }
+    }
+
+    /// One pass of the thread: wait for a command or the tick, apply what is queued, fill the ring. `true` to stop.
+    fn pump(&mut self) -> bool {
         let mut stop = false;
+        match self.rx.recv_timeout(self.tick_duration()) {
+            Ok(command) => stop = self.apply(command),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => stop = true,
+        }
         while !stop {
-            match self.rx.recv_timeout(self.tick_duration()) {
+            match self.rx.try_recv() {
                 Ok(command) => stop = self.apply(command),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => stop = true,
+                Err(_) => break,
             }
-            while !stop {
-                match self.rx.try_recv() {
-                    Ok(command) => stop = self.apply(command),
-                    Err(_) => break,
-                }
-            }
-            if stop {
-                break;
-            }
+        }
+        if !stop {
             self.tick();
         }
-        self.finish();
+        stop
+    }
+
+    /// A pass panicked: make the mixer anew (or give up when this keeps happening) and let the log say why. The sounds and the
+    /// settings are kept; the first time the looped and the streamed voices go on too, after that nothing is carried over, so a voice
+    /// that makes the mixer panic every time cannot do it again.
+    fn survive(&mut self, panic: Box<dyn Any + Send>) {
+        let why = ss2_core::crash::payload_message(&*panic);
+        drop(panic);
+        let now = Instant::now();
+        self.recent_restarts
+            .retain(|t| now.duration_since(*t) < RESTART_WINDOW);
+        // The device may be half way through a call: let it go and open it again with the next tick.
+        if catch_unwind(AssertUnwindSafe(|| {
+            self.close_device("the mixer thread was restarted".to_owned());
+        }))
+        .is_err()
+        {
+            tracing::warn!("audio: the device would not close after the panic");
+        }
+        if self.gave_up.is_some() {
+            return;
+        }
+        if self.recent_restarts.len() >= MAX_RESTARTS {
+            let reason = format!(
+                "the audio mixer panicked {} times in a minute ({why}); there is no sound until the game is started again",
+                self.recent_restarts.len() + 1
+            );
+            tracing::error!("audio: {reason}");
+            self.gave_up = Some(reason);
+            // Whatever the old mixer held may be what panics: a clean one that is never rendered.
+            if let Ok(clean) = Mixer::new(self.cfg.mixer) {
+                self.mixer = clean;
+            }
+            self.publish();
+            return;
+        }
+        let first = self.recent_restarts.is_empty();
+        self.recent_restarts.push(now);
+        self.restarts += 1;
+        match self.mixer.renewed(first) {
+            Ok(fresh) => {
+                self.mixer = fresh;
+                tracing::warn!(
+                    "audio: the mixer thread panicked ({why}); the mixer is made anew{} and the device opened again (restart {} of at most {MAX_RESTARTS} in a minute)",
+                    if first {
+                        ", with the music and the looped sounds going on"
+                    } else {
+                        " without any voice"
+                    },
+                    self.recent_restarts.len()
+                );
+            }
+            Err(e) => {
+                tracing::error!("audio: the mixer cannot be made anew ({e}); there is no sound");
+                self.gave_up = Some(format!("the mixer cannot be made anew: {e}"));
+            }
+        }
+        self.publish();
     }
 
     /// Apply one command; `true` for the shutdown request.
     fn apply(&mut self, command: Command) -> bool {
         self.applied += 1;
+        if self.gave_up.is_some() {
+            return matches!(command, Command::Shutdown);
+        }
         match command {
             Command::AddSound(sound, buffer) => self.mixer.add_sound(sound, buffer),
             Command::RemoveSound(sound) => self.mixer.remove_sound(sound),
@@ -714,6 +810,10 @@ impl Engine {
     }
 
     fn tick(&mut self) {
+        if self.gave_up.is_some() {
+            self.publish();
+            return;
+        }
         if std::mem::take(&mut self.reopen) {
             // A choice, not a loss: no delay and nothing counted.
             if matches!(self.sink, Sink::Open(_)) {
@@ -1049,6 +1149,8 @@ impl Engine {
         status.device_opens = self.opens;
         status.rendered_frames = self.rendered;
         status.mixer = self.mixer.stats();
+        status.restarts = self.restarts;
+        status.gave_up.clone_from(&self.gave_up);
     }
 
     /// Fade out, let the device play the tail, close.

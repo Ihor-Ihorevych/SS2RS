@@ -112,7 +112,22 @@ pub struct ReplicaState {
     pub(super) shots: u8,
     /// Where the local player stood when the host said he was dead (T08-111), for the view of his death.
     pub(super) died_at: Option<Vec3>,
+    /// T12-027: the connection came back to a game that was being played: what this session last knew.
+    back: Option<CameBack>,
 }
+
+/// What a session that already followed the host knew when it was seated again (T12-027).
+#[derive(Clone, Copy, Debug)]
+struct CameBack {
+    /// The host's world epoch: another one since means that its world was made again meanwhile.
+    epoch: u8,
+    /// Where the local player stood.
+    feet: Vec3,
+}
+
+/// A player who came back is taken for one put at the chapter's place when he stands this near to it (the seats
+/// stand up to 3 m around it), metres.
+const AT_THE_CHAPTER: f32 = 5.0;
 
 /// Calls of [`take_events`] (one per host tick) between two sendings of the roster of names.
 const ROSTER_EVERY: u32 = 60;
@@ -150,12 +165,14 @@ pub struct HostEvents {
     chat: Vec<(PlayerSlot, String)>,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
-    /// T06-015b: whether the clients were told of a looping sound that the next roster turn must take back.
+    /// T06-015b: whether the clients were ever told of a looping sound, which a later roster turn must take back.
     loops_told: bool,
     /// T08-076: the music state the clients were last told (a change is told at once).
     music_told: Option<crate::music::MusicSync>,
     /// T09-775: the mission the clients were last told.
     mission_told: crate::entities::MissionSync,
+    /// T08-113: whether the clients were ever told of a mission, which a later roster turn must take back.
+    mission_ever: bool,
     /// T08-077: the script clips each entity was last told with (name and start tick).
     clips_told: BTreeMap<EntityId, Vec<(String, u64)>>,
     /// T08-077: where the next retelling of the clips begins.
@@ -307,16 +324,19 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
             let music = session.gameplay.music_sync();
             session.coop_host.music_told = Some(music.clone());
             out.push(NetEvent::Music(music).encode());
-            // T09-775: and the mission, once there is one (an empty one is what a freshly loaded world has).
+            // T09-775: and the mission, once there is one (an empty one is what a freshly loaded world has). T08-113: and
+            // from then on, empty or not: who was cut off as it ended would have it for good.
             let mission = session.gameplay.mission_sync();
-            if mission != Default::default() {
+            if mission != Default::default() || session.coop_host.mission_ever {
+                session.coop_host.mission_ever = true;
                 session.coop_host.mission_told = mission.clone();
                 out.push(NetEvent::Mission(mission).encode());
             }
-            // T06-015b: and the sounds scripts left looping (an empty list once, after the last one stopped).
+            // T06-015b: and the sounds scripts left looping, also when none is left (T08-113: more than once, or who was
+            // cut off as the last one stopped would hear it to the level's end).
             let loops = session.gameplay.looping_static_sounds();
             if !loops.is_empty() || session.coop_host.loops_told {
-                session.coop_host.loops_told = !loops.is_empty();
+                session.coop_host.loops_told = true;
                 let ids = loops
                     .iter()
                     .take(events::MAX_STATIC_LOOPS)
@@ -578,6 +598,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         return;
     };
     let first = replica.applied == 0;
+    let back = replica.back;
     let mut new_world = first;
     if first {
         // A client that joins late takes the host's epoch as it is: nothing to rebuild.
@@ -609,7 +630,12 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             new_world = true;
             session.replica_rebuild();
         }
-        std::cmp::Ordering::Equal => {}
+        // T12-027: one whose connection came back still has the world of the epoch he knew.
+        std::cmp::Ordering::Equal => {
+            if first && back.is_some_and(|b| b.epoch != decoded.epoch) {
+                session.replica_rebuild();
+            }
+        }
     }
     let Some(replica) = session.replica.as_mut() else {
         return;
@@ -716,7 +742,15 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     session.place_remote();
     // T08-098: who comes in stands at the current chapter's place, which may be a later one than his level began with, and
     // looks as it does. (The heading in the snapshot is that of an input he has not sent yet.)
-    if first && let Some(place) = session.gameplay.current_chapter_placement() {
+    // T12-027: not one whose connection came back: he stands where he stood, unless his seat was given up meanwhile.
+    if first
+        && let Some(place) = session.gameplay.current_chapter_placement()
+        && back.is_none_or(|b| {
+            let feet = replica_feet(session, local);
+            feet.distance(place.position) < AT_THE_CHAPTER
+                && feet.distance(b.feet) > super::coop_predict::TELEPORT_DISTANCE
+        })
+    {
         session.camera.set_view(place.yaw, 0.0);
     }
     if new_world {
@@ -800,7 +834,18 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         _ => {}
     }
     if replica.applied == 0 {
-        replica.events_before_join = replica.events_before_join.saturating_add(1);
+        // T08-113: what is told once, and holds whatever the world looks like, is not dropped: the end of the level and
+        // of the campaign (the host's world stands then, so no snapshot follows them), and for a player whose connection
+        // came back also what was said and where he was turned meanwhile.
+        let (local, back) = (replica.local, replica.back.is_some());
+        match event {
+            NetEvent::CampaignEnd(_) | NetEvent::LevelExit(_) => keep_for_app(session, event),
+            NetEvent::Chat { .. } if back => keep_for_app(session, event),
+            NetEvent::View { slot, yaw, pitch } if back && slot == local => {
+                session.camera.set_view(yaw, pitch);
+            }
+            _ => replica.events_before_join = replica.events_before_join.saturating_add(1),
+        }
         return;
     }
     // T08-093: the own shots and breath are shown here as they happen.
@@ -1485,6 +1530,14 @@ impl PlaySession {
         }
     }
 
+    /// What is remembered of the player who sat in `slot`: the next one is another (T08-113). Without it he who took the
+    /// seat of a dead player was told to everybody as back on his feet, and hurt if he came with less health.
+    pub(super) fn coop_forget_seat(&mut self, slot: PlayerSlot) {
+        self.coop_host.players.remove(&slot.0);
+        self.coop_host.fire.remove(&slot.0);
+        self.coop_host.pinged_at.remove(&slot.0);
+    }
+
     /// Turns the copying on or off as seats come and go; on, it starts from what is now, so
     /// nothing of before is told.
     pub(super) fn coop_tap_refresh(&mut self) {
@@ -1726,6 +1779,7 @@ impl PlaySession {
         // T09-775: the mission, when a script changed it (the roster's turn tells it again).
         let mission = self.gameplay.mission_sync();
         if self.coop_host.mission_told != mission {
+            self.coop_host.mission_ever = true;
             self.coop_host.mission_told = mission.clone();
             made.push(NetEvent::Mission(mission));
         }
@@ -1754,8 +1808,19 @@ impl CoopReplica for PlaySession {
         }
         // T08-077: after the copy, so a rebuild starts them again.
         self.gameplay.replica_start_anims();
+        // T12-027: a lost connection that came back seats the same session again.
+        let feet = self.feet();
+        let back = self.replica.take().and_then(|r| {
+            let epoch = r.epoch;
+            if r.applied > 0 {
+                Some(CameBack { epoch, feet })
+            } else {
+                r.back
+            }
+        });
         self.replica = Some(ReplicaState {
             local,
+            back,
             ..ReplicaState::default()
         });
         if self.player_name(local).is_none() {

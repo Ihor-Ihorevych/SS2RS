@@ -80,22 +80,19 @@ pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
     }
 }
 
-/// Write the options file (to a temporary sibling first, then renamed, so a crash cannot leave half a file).
+/// Write the options file (to a temporary sibling first, then renamed, so a crash cannot leave half a file, and a failure leaves the
+/// file that was there).
 ///
 /// # Errors
 /// The reason, with the path, if the folder or file cannot be written.
 pub(crate) fn save(path: &Path, game: &GameSettings) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, game.options_text())
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cannot write {}: {e}", path.display())
-    })
+    crate::write_trouble::write_replacing(path, game.options_text().as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// [`save`], and the player is told (once, `crate::write_trouble`) when it could not be written; the log keeps the reason.
+pub(crate) fn save_telling(path: &Path, game: &GameSettings) {
+    crate::write_trouble::report(crate::write_trouble::Kind::Settings, path, save(path, game));
 }
 
 /// The resolutions to offer: those of the primary monitor, or a short list of common ones when the window layer reports none.

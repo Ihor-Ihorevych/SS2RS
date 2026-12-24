@@ -60,8 +60,9 @@ const SNAPSHOT_TICK_SLACK: u64 = 600;
 /// With no snapshot completed for this long, the next fragment is taken whatever tick it says: a broken number that
 /// got through (a first one after a connect has nothing to be measured against) stops the stream only this long.
 const SNAPSHOT_STALE_US: u64 = 5_000_000;
-/// An input tick this far before the last one sent starts the stream of inputs over (see `send_input`).
-const INPUT_RESTART_TICKS: u32 = 600;
+/// An input tick this far before the last one sent starts the stream of inputs over (see `send_input`): the host takes
+/// none further ahead of its own tick than this (`InputConfig::max_ahead_ticks`), so those sent are lost anyway.
+const INPUT_RESTART_TICKS: u32 = 30;
 /// How far ahead of the host's tick the first input of a client may be; a client that starts further
 /// off is ignored until it sends a sane tick (its stream would never be stepped).
 const MAX_FIRST_INPUT_AHEAD: u32 = 600;
@@ -1340,6 +1341,12 @@ impl<T: Transport> ClientEndpoint<T> {
         self.stats.snapshot_jitter_us
     }
 
+    /// How long nothing at all has come from the host, in microseconds: one that loads a level sends no snapshots, but
+    /// answers.
+    pub fn silence_us(&self, now_us: u64) -> u64 {
+        self.session.silence_us(now_us)
+    }
+
     /// How far behind the host's clock the renderer should draw, in microseconds (see
     /// `ss2_net::snapshots::InterpolationDelay`): it rises at once and falls slowly.
     pub fn interpolation_delay_us(&self) -> u64 {
@@ -1738,7 +1745,8 @@ impl<T: Transport> ClientEndpoint<T> {
             return;
         }
         if self.last_input_tick.saturating_sub(tick) > INPUT_RESTART_TICKS {
-            // The app went back far: what it counted from was wrong (a broken snapshot tick). Start over.
+            // The app went back far: what it counted from was wrong (a broken snapshot tick), or the host's ticks stood
+            // still for a while (T08-113). Start over.
             self.sender = InputSender::new(InputConfig::default());
         }
         if self.sender.push(u64::from(tick), bytes.to_vec()) {

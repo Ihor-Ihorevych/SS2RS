@@ -56,6 +56,7 @@ mod author.
 - Levels load faster: the models of the enemies, weapons, items and pieces a fight needs are read and prepared on several threads of your processor while the loading screen runs, not one after another. On a 4-core PC the second half of the wait is about half as long (the jungle 2.9 s to 1.2 s, the village 3.3 s to 1.5 s); the picture, the sound and the game are the same (T02-047).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
+- **For mod authors:** start the game with the environment variable `SS2_LOG=ss2_game::macros=debug` and the log tells what the scripts of a level do: each function that starts and each action, with its time, whom it was for and what came of it (T09-864).
 - The console `spawn` cheat works: it makes characters of the level in front of you.
 - The in-game menu has "Profile Settings", as in the original: change your name, controls or options without leaving the game, and choose the character for your next co-op game (T10-163).
 - The right mouse button goes back in the menus, as in the original (T10-163).
@@ -112,6 +113,7 @@ mod author.
 - Fights no longer stutter when an enemy is blown apart for the first time or a weapon, ammunition or armour first drops: what they need is read behind the loading screen, which takes a moment longer (T03-099).
 - Kleerofski's arena (`4_4`): if the last circle closes while his hand is closing a diamond, he now keeps seeing through walls for the second part of the fight, as in the original, instead of being set back to normal sight a moment later (T09-857).
 - Co-op: the others no longer hear and see a gun fired while a player throws a prop or fires the guns of a vehicle (T08-111).
+- Co-op: a game goes on well after its first level. A player whose connection came back after the host had gone on follows him to the new level instead of staying behind in the old one, the others can move at once when the host has loaded (their keys could be dead for up to ten seconds), whoever takes the seat of a player who left is not mistaken for him, and a second co-op game does not begin with the chat of the first (T08-113).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
 - More of the levels is drawn as the original draws it: flames lick along the lava shores of Kleer's levels and the lava stadium, the windows of the night city's towers are lit, the swamp ripples, conveyor belts run, a switch that waits for you fades in and out, and the cave door of the first level and three moving bridges and tunnels no longer wear one blurred, stretched texture (T04-154).
 - Minimising the window holds the level behind the pause menu instead of letting enemies shoot you unseen, and a co-op host with its window minimised no longer keeps a processor core busy (T03-101).
@@ -128,6 +130,8 @@ mod author.
 - Co-op: every player now sees the flash an enemy appears in, bullet tracers, the sparks of the others' saw and beam, bubbles, splashes and thrown-away weapons, and no longer sees and hears the hits of their own bullets twice (T08-093).
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
 - `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
+- The dropships of `1_1` and `1_4` open their doors before the troops come out, ZumZum of `2_6` no longer stays away from his healing flower for ever when something is in his way, and the phone booth of `7_6` counts as a secret (T09-863).
+- The secret lift of `2_3 Branchester` goes up and down as often as you use it (it stopped for good after one trip each way), the stall of `5_6` where you throw balls at cans gives its reward in every round and not only the first, the press of `6_3` works each time, and the tank general of `7_2` comes 220 seconds after you enter his area and not at once (T09-866).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
 - Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
@@ -246,6 +250,7 @@ mod author.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
 - Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
 - Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- When something breaks inside the game it goes on and says so: a damaged sound or music file costs only that sound, a sound system that crashes is started again with the music going, a damaged cutscene is skipped and the story goes on, and settings or best times that cannot be saved (full disk, folder you cannot write to) show one notice on the screen and no longer wipe the file that was there (T07-096).
 - Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
 - Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
 - The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).
@@ -257,6 +262,7 @@ mod author.
 - A homing shot that gets stuck, such as one of the Klodovik creatures, now blows up within about half a second, as in the original, instead of lying there until its time runs out (T09-846).
 - "Restart Chapter" now takes the playing time back with the chapter, so the time spent on the lost attempt no longer counts against the level's time bonus (T09-852).
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
+- Co-op: on every level after the first, a guest's shots again hit a running enemy where he sees it (he had to aim ahead of it by his ping); a guest whose connection drops for a moment is no longer turned round, and sees every enemy if the host restarted the chapter meanwhile. And in a loaded game, a thing you had carried or thrown far no longer vanishes while you stand near it (T12-027).
 - After loading a saved game, enemy rockets and other missiles can be shot out of the air again, and they push and pierce as they should (T09-852).
 - Enemies react sooner and keep acting as in the original: they strike as soon as you step into reach instead of waiting out a slower pause, go on deciding what to do while you are out of sight, and act right after their first "spotted you" animation (T09-840).
 - Hopping off lava or deadly swamp and back on no longer burns you again at once; the ticks keep their own beat (T04-144).

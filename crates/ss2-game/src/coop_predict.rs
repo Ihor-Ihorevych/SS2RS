@@ -1260,11 +1260,17 @@ impl LagHistory {
 }
 
 impl PlaySession {
-    /// The host tick of the last [`PlaySession::step_seats`] (counted by the session; the tick
-    /// the app stamps its snapshots with, as both count the steps of a game from zero).
+    /// The host tick of the last [`PlaySession::step_seats`]: the one the app stamps its snapshots with
+    /// ([`crate::coop::CoopHost::set_host_tick`]; a session nobody tells counts its own steps from zero).
     #[must_use]
     pub fn net_tick(&self) -> u32 {
         self.net_tick
+    }
+
+    /// T12-027: the coming step is host tick `tick`. The connection counts on over the levels, each of which is a
+    /// session of its own.
+    pub(super) fn set_net_tick(&mut self, tick: u32) {
+        self.net_tick = tick.wrapping_sub(1);
     }
 
     /// Count a host tick and keep the targets' positions of it (only in a team: a lone player

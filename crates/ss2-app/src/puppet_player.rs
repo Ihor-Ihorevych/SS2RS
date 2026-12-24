@@ -124,6 +124,25 @@ pub(crate) struct PlayerParts {
 /// A body read and built on a thread: the model, and the animation at rest that [`PlayerBody::update`] asks for.
 type BuiltBody = (Option<StandaloneModel>, Option<BodyAnimation>);
 
+/// Read a body's model and rest animation. A file that makes the readers panic (T07-096) is a body that cannot be drawn: the answer is
+/// `(None, None)`, which the frame sees as failed. Without this the thread ended with nothing left in its place and the body stayed
+/// "being read" for ever, a player that is never drawn and nothing in the log to say why.
+fn read_body_guarded(vfs: &dyn Vfs, model_path: &str) -> BuiltBody {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let model = read_puppet_model(vfs, model_path);
+        let animation = BodyAnimation::load(vfs, model_path, PLAYER_PARAMS);
+        (model, animation)
+    }))
+    .unwrap_or_else(|panic| {
+        tracing::warn!(
+            model = model_path,
+            "reading a player's body panicked ({}); it is not drawn",
+            ss2_core::crash::payload_message(&*panic)
+        );
+        (None, None)
+    })
+}
+
 /// The place a thread leaves its [`BuiltBody`] in.
 type Building = Arc<Mutex<Option<BuiltBody>>>;
 
@@ -215,9 +234,8 @@ fn body_at(
         let spawned = std::thread::Builder::new()
             .name("ss2-body-read".into())
             .spawn(move || {
-                let model = read_puppet_model(shared.as_ref(), &name);
-                let animation = BodyAnimation::load(shared.as_ref(), &name, PLAYER_PARAMS);
-                *to.lock().unwrap_or_else(PoisonError::into_inner) = Some((model, animation));
+                let built = read_body_guarded(shared.as_ref(), &name);
+                *to.lock().unwrap_or_else(PoisonError::into_inner) = Some(built);
             });
         if spawned.is_err() {
             load_body(renderer, vfs, cache, path);
@@ -1153,5 +1171,35 @@ mod held_tests {
                 assert_eq!((&x.name, x.place), (&y.name, y.place));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod guarded_read_tests {
+    use super::*;
+
+    /// A file system whose every read panics.
+    struct Panicking;
+
+    impl Vfs for Panicking {
+        fn stat(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+            panic!("the reader fell over")
+        }
+        fn open(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+            panic!("the reader fell over")
+        }
+        fn list(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+            panic!("the reader fell over")
+        }
+        fn read(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<u8>> {
+            panic!("the reader fell over")
+        }
+    }
+
+    /// T07-096: a body whose files make the reader panic is a body that cannot be drawn, not one that is "being read" for ever.
+    #[test]
+    fn a_body_whose_reading_panics_is_a_failed_body() {
+        let (model, animation) = read_body_guarded(&Panicking, PLAYER_MODEL);
+        assert!(model.is_none() && animation.is_none());
     }
 }

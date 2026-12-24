@@ -329,10 +329,8 @@ impl App {
         effects.set_fullscreen = None;
         // The files are written only where this changes what they hold.
         effects.save_settings = self.state.settings != core;
-        if game != from_file
-            && let Err(e) = options::save(&options_path, &game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if game != from_file {
+            options::save_telling(&options_path, &game);
         }
         self.game = game;
         self.load_language();
