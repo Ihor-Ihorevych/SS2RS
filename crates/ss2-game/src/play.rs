@@ -2887,7 +2887,7 @@ impl PlaySession {
         let eye = self.walker.eye(&self.walk);
         self.camera.set_position(eye);
         let (sin, cos) = yaw.sin_cos();
-        self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
+        self.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.view = PlayerView::new();
         self.last_fall_damage = None;
         // The chapter the player is in; a level without a chain has the marker at its start.
@@ -2945,11 +2945,12 @@ impl PlaySession {
             .set_position(feet + Vec3::Y * self.walk.eye_height);
     }
 
-    /// Turn the view so that it looks at `point` from where the eyes are now (a test or a
-    /// diagnostic that aims a shot).
+    /// Turn the view so that it looks at `point` from where the eyes are now. The player of a co-op client is told
+    /// (T08-096): the view he sends is his own machine's.
     pub fn look_at(&mut self, point: Vec3) {
         if point.is_finite() {
             self.camera.look_at(point);
+            self.coop_note_turned();
         }
     }
 

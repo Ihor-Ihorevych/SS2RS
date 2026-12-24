@@ -2395,3 +2395,24 @@ fn an_updraught_lifts_a_client_until_the_host_switches_it_off() {
     replica.walker.velocity = Vec3::ZERO;
     assert!(up(&mut replica, 11) <= 0.0, "and not after it is off");
 }
+
+/// T08-096: a client looks where the host's respawn, script or ride turned him, and the host's own view stays its own.
+#[test]
+fn a_client_looks_where_the_host_turned_him() {
+    let (mut host, mut replica) = pair();
+    joined(&mut host, &mut replica);
+    replica.camera.set_view(2.0, 0.3);
+    host.as_player(PlayerSlot(1), |s| {
+        s.teleport(Vec3::new(1.0, 0.0, 1.0));
+        s.look_at(s.camera.position() + Vec3::new(1.0, 1.0, 0.0));
+    });
+    let turned = host.as_player(PlayerSlot(1), |s| (s.camera.yaw(), s.camera.pitch()));
+    deliver(&mut host, &mut replica);
+    let seen = (replica.camera.yaw(), replica.camera.pitch());
+    assert_eq!(Some(seen), turned);
+    assert!((seen.0 - 2.0).abs() > 0.1);
+    // The host's own turn is nobody else's.
+    host.look_at(Vec3::new(0.0, 0.0, 50.0));
+    deliver(&mut host, &mut replica);
+    assert_eq!((replica.camera.yaw(), replica.camera.pitch()), seen);
+}

@@ -169,6 +169,11 @@ fn samples() -> Vec<NetEvent> {
             stretch: 1.0,
             strength: 0.5,
         },
+        NetEvent::View {
+            slot,
+            yaw: 1.5,
+            pitch: -0.5,
+        },
         NetEvent::Effect {
             effect: s(),
             at: p,
@@ -252,6 +257,7 @@ fn has_a_sample(event: &NetEvent) {
         | NetEvent::ToolFlew { .. }
         | NetEvent::PropSplash { .. }
         | NetEvent::Effect { .. }
+        | NetEvent::View { .. }
         | NetEvent::Touch { .. }
         | NetEvent::Trail { .. }
         | NetEvent::Bubbles { .. }
@@ -278,7 +284,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (11, 0xe8d6_38f8_fd7d_59e3),
+        (12, 0x3278_79ab_3403_9c5e),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

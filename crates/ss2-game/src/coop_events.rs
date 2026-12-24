@@ -45,7 +45,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 11;
+pub const LAYOUT: u16 = 12;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -348,6 +348,15 @@ pub enum NetEvent {
     },
     /// T08-089: a character's tool flew off as a piece of debris (its club as it dies, its broken shield).
     ToolFlew(crate::puppet_tools::FlungTool),
+    /// T08-096: the host turned a player's view (a respawn, a teleport, a ride).
+    View {
+        /// Whose.
+        slot: PlayerSlot,
+        /// Radians.
+        yaw: f32,
+        /// Radians.
+        pitch: f32,
+    },
     /// T08-093: a one-shot effect: what an enemy appears in, a beam that ends in the air.
     Effect {
         /// The `.pfx` file.
@@ -719,6 +728,12 @@ impl NetEvent {
                 w.dir(*normal);
                 w.dir(*direction);
                 write_seat(&mut w, *seat);
+            }
+            Self::View { slot, yaw, pitch } => {
+                w.u8(50);
+                w.u8(slot.0);
+                w.f32(*yaw);
+                w.f32(*pitch);
             }
             Self::Effect {
                 effect,
@@ -1145,6 +1160,11 @@ impl NetEvent {
                     seat: read_seat(&mut r)?,
                 }
             }
+            50 => Self::View {
+                slot: PlayerSlot(r.u8()?),
+                yaw: r.f32()?.clamp(-10.0, 10.0),
+                pitch: r.f32()?.clamp(-1.6, 1.6),
+            },
             45 => Self::Effect {
                 effect: r.string()?,
                 at: r.pos()?,
