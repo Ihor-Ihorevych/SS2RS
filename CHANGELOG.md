@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
 - Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).

@@ -146,6 +146,15 @@ impl CoopViews {
         self.viewers.get(&slot).map(|v| v.stats)
     }
 
+    /// The smoothed parts of the snapshots sent to `slot` (T08-018b).
+    #[must_use]
+    pub fn parts(&self, slot: u8) -> Option<super::parts::PartsAverage> {
+        self.viewers
+            .get(&slot)
+            .map(|v| v.parts)
+            .filter(super::parts::PartsAverage::seen)
+    }
+
     /// The client in `slot` confirmed the snapshots of these host ticks; the next snapshot is sent
     /// under `send_tick` (T08-056).
     pub fn set_client_ack(&mut self, slot: u8, send_tick: u32, acked_ticks: &[u32]) {
@@ -180,6 +189,8 @@ pub struct ViewerState {
     roster: BTreeSet<EntityId>,
     destroyed: Vec<(EntityId, u32)>,
     stats: BudgetStats,
+    /// T08-018b: the bytes of each part of the snapshots sent, averaged.
+    pub(super) parts: super::parts::PartsAverage,
     /// Whether the app tells which snapshots the client confirmed.
     ack_mode: bool,
     /// The host tick the coming snapshot is sent under.
