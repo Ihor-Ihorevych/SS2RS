@@ -36,6 +36,8 @@
 
 The configuration is validated (`DynamicResolutionConfig::validate`).
 
+**What the game feeds it (T04-151, `ss2-app` `gpu_scale.rs`).** Not the wall-clock frame time alone: with the display's sync on a frame is never shorter than one refresh, so the controller could only go down and a hitch while a level loaded kept the picture small for good. On a device that times its passes (`Renderer::gpu_pass_times`) it gets the sum of the passes plus 4.5 ms for what they leave out (the copies between them, the present; 3 to 6.7 ms measured on an Intel UHD), or the wall-clock time where that is over 1.15 times the target (two frames at most); a level's first frames, before any time has come back, and the menus change nothing; a device without timestamp queries gets the wall-clock time. The game's values are the default's with the step up at 85 % of the target (`gpu_scale::config`). Below render scale 1 FXAA smooths the picture at the size it was drawn at, before the upscale.
+
 ## How it was tested
 
 Twenty unit tests and a doctest. Fifteen deliberate breakages: ten failed a test at once, **five survived my first tests**. Four were real gaps (the two exact-threshold comparisons, a zero frame time counted, and the decal bound off by one); I added a test for each and they now fail. The fifth (removing the "below the ceiling" check on the step up) is equivalent: the step is clamped to the ceiling anyway.
