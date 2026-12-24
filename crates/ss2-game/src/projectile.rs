@@ -936,6 +936,9 @@ struct Projectile {
     /// stands, whatever its fuse period.
     #[serde(default)]
     hit_at_once: bool,
+    /// What it was told it hit, when that was something that takes damage.
+    #[serde(default)]
+    hit_at_once_on: Option<TargetId>,
     /// What the session handed to [`ProjectileWorld::set_delivery`]: told back at its end.
     #[serde(default)]
     delivery: Option<u64>,
@@ -1563,6 +1566,7 @@ impl ProjectileWorld {
             life_after_touch: no_life_after_touch(),
             explode_at: None,
             hit_at_once: false,
+            hit_at_once_on: None,
             delivery: None,
             pierced: Vec::new(),
             shot: self.launch_predicted.map_or(self.launch_shot, |(s, _)| s),
@@ -1629,6 +1633,14 @@ impl ProjectileWorld {
     pub fn hit_at_once(&mut self, id: ProjectileId) {
         if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
             p.hit_at_once = true;
+        }
+    }
+
+    /// [`hit_at_once`](Self::hit_at_once) with what it hit: that takes the direct damage too.
+    pub fn hit_at_once_on(&mut self, id: ProjectileId, struck: TargetId) {
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+            p.hit_at_once = true;
+            p.hit_at_once_on = Some(struck);
         }
     }
 
@@ -1864,7 +1876,7 @@ impl ProjectileWorld {
     ) -> StepOutcome {
         p.age += dt;
         if p.hit_at_once {
-            return StepOutcome::Explode(None, None);
+            return StepOutcome::Explode(p.hit_at_once_on, None);
         }
         if p.spin != Vec3::ZERO {
             p.turned = (Quat::from_scaled_axis(p.spin * dt) * p.turned).normalize();

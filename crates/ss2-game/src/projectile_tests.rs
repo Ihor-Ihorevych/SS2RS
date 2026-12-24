@@ -2062,3 +2062,17 @@ fn a_body_inside_two_it_passes_still_meets_the_wall_and_never_its_launcher() {
         assert!((hit.distance - 0.5).abs() < 1e-3, "{}", hit.distance);
     }
 }
+
+#[test]
+fn a_projectile_told_what_it_hit_at_once_gives_it_the_direct_hit() {
+    let mut world = ProjectileWorld::new();
+    let start = Vec3::new(0.0, 5.0, 0.0);
+    let id = world.spawn(basic_spawn(
+        grenade_class(3.0),
+        start,
+        Vec3::new(0.0, 0.0, -1.0),
+    ));
+    world.hit_at_once_on(id, TargetId(7));
+    let e = world.step(DT, &floor_world(), GRAVITY, &[]);
+    assert_eq!(e[0].direct_hit, Some(DirectHit { target: TargetId(7) }));
+}

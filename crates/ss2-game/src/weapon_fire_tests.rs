@@ -468,10 +468,10 @@ fn a_muzzle_behind_a_wall_starts_in_front_of_it() {
 #[test]
 fn the_wall_flag_follows_the_muzzle() {
     let world = flat_wall(2.0);
-    let (_, walled) = muzzle_placement_walled(eye(), Vec3::new(0.0, 0.0, -3.0), &world);
-    assert!(walled);
-    let (_, open) = muzzle_placement_walled(eye(), Vec3::new(0.0, 0.0, -0.5), &world);
-    assert!(!open);
+    let (_, walled) = muzzle_placement_walled(eye(), Vec3::new(0.0, 0.0, -3.0), &world, None);
+    assert!(walled.is_some());
+    let (_, open) = muzzle_placement_walled(eye(), Vec3::new(0.0, 0.0, -0.5), &world, None);
+    assert!(open.is_none());
 }
 
 /// T09-212: the Colt's ray starts at the barrel and keeps the view's direction (parallel to the line of sight, no
@@ -527,4 +527,26 @@ fn a_hitscan_ray_starts_at_the_barrel_and_keeps_the_views_direction() {
         wall.distance
     );
     assert!(wall.target.is_none());
+}
+
+/// A door, a prop or an enemy between the eye and the barrel is as much in the way as a wall; the shooter's own
+/// body is not.
+#[test]
+fn a_moving_body_between_the_eye_and_the_barrel_is_in_the_way() {
+    use ss2_physics::query::{ColliderId, DynamicCollider, Shape};
+    use ss2_physics::spatial::Layers;
+    let mut world = QueryWorld::new();
+    world.set_dynamic(vec![DynamicCollider {
+        id: ColliderId(5),
+        layers: Layers::BODY,
+        shape: Shape::Sphere { radius: 0.2 },
+        position: eye().position + Vec3::new(0.0, 0.0, -1.0),
+        material: PhysMaterialId(0),
+    }]);
+    let barrel = Vec3::new(0.0, 0.0, -1.5);
+    let (from, met) = muzzle_placement_walled(eye(), barrel, &world, None);
+    assert_eq!(met.and_then(|h| h.collider), Some(ColliderId(5)));
+    assert!(from.position.z > eye().position.z - 0.5, "{:?}", from.position);
+    let (_, own) = muzzle_placement_walled(eye(), barrel, &world, Some(ColliderId(5)));
+    assert!(own.is_none());
 }
