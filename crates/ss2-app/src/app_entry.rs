@@ -362,8 +362,11 @@ impl super::App {
         let PlatformEvent::Input(input) = event else {
             return false;
         };
-        let loading = self.state.scene == Scene::Playing
-            && matches!(self.phase, Some(super::Phase::Loading(_)));
+        // T09-855: under a menu the press is the menu's, whatever waits behind it.
+        if self.state.scene != Scene::Playing {
+            return false;
+        }
+        let loading = matches!(self.phase, Some(super::Phase::Loading(_)));
         if loading || self.entering() {
             let at = match *input {
                 InputEvent::Touch { x, y, .. } => Vec2 { x, y },

@@ -3013,3 +3013,34 @@ fn a_host_at_the_level_list_keeps_its_connection_going() {
     a.advance(1.0 / 60.0);
     assert!(a.coop.as_ref().unwrap().idled_at() > before);
 }
+
+/// A test room that stands at the entry, its GPU an offscreen one; `None` on a machine without any.
+fn entering_room(a: &mut App) -> Option<std::sync::MutexGuard<'static, ()>> {
+    let gpu = crate::test_frames::gpu_guard();
+    let renderer = ss2_render::Renderer::new_offscreen((64, 64)).ok()?;
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(a);
+    a.renderer = Some(renderer);
+    assert!(a.enter_step(None).unwrap() && a.entering());
+    Some(gpu)
+}
+
+/// T09-855: with the pause menu up over a level that waits for a press (a phone's notification shade), a touch is the
+/// menu's and does not start the level behind it.
+#[test]
+fn a_press_on_the_pause_menu_does_not_start_the_level_behind_it() {
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Asked;
+    a.pause();
+    let tap = PlatformEvent::Input(InputEvent::Touch {
+        id: 1,
+        phase: ss2_platform_api::TouchPhase::Started,
+        x: 1.0,
+        y: 1.0,
+    });
+    assert!(!a.start_event(&tap));
+    assert!(a.start_key == entry::StartKey::Asked);
+}
