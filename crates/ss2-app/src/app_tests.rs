@@ -2952,3 +2952,64 @@ fn a_quick_load_over_the_save_list_closes_it() {
     assert!(a.slots.is_none() && a.is_playing());
     drop_saves(&dir);
 }
+
+/// T09-855: what was carried to a level that was backed out of, or could not be read, goes with it.
+#[test]
+fn a_level_that_is_not_coming_takes_its_carried_inventory_along() {
+    let mut a = app();
+    a.pending_carry = Some(PlayerCarry::default());
+    a.start_loading(TEST_ROOM_ID);
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.pending_carry.is_none(), "backed out of");
+    a.pending_carry = Some(PlayerCarry::default());
+    a.start_loading("no-such-level");
+    until_picking(&mut a);
+    assert!(a.pending_carry.is_none(), "failed");
+}
+
+/// T09-855: a joined player whose level cannot be read leaves the game.
+#[test]
+fn a_co_op_client_that_cannot_load_the_level_leaves_the_game() {
+    let mut a = app();
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.start_loading("no-such-level");
+    until_picking(&mut a);
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.is_none() && a.phase.is_none());
+}
+
+fn until_picking(a: &mut App) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !matches!(a.phase, Some(Phase::Picking(_))) {
+        assert!(Instant::now() < until, "the load never failed");
+        a.advance(0.01);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// T09-855: a host back at the level list still services its connection.
+#[test]
+fn a_host_at_the_level_list_keeps_its_connection_going() {
+    let mut a = app();
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Host { port: 0 },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+    a.state.scene = Scene::Playing;
+    a.phase = Some(Phase::Picking(a.new_picker()));
+    let before = a.coop.as_ref().unwrap().idled_at();
+    std::thread::sleep(Duration::from_millis(5));
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.as_ref().unwrap().idled_at() > before);
+}

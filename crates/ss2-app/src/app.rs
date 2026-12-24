@@ -1617,6 +1617,12 @@ impl App {
         )));
     }
 
+    /// A level that is not coming takes what was carried to it along (T09-855): another one must not start with it.
+    fn drop_pending_carry(&mut self) {
+        self.pending_carry = None;
+        self.pending_team.clear();
+    }
+
     /// T10-164: the profile's last level, which the level list opens on. A co-op level is not the profile's own.
     fn keep_last_level(&mut self, id: &str) {
         if self.coop.is_some() || self.game.last_level == id {
@@ -2231,6 +2237,7 @@ impl App {
                     if self.coop.as_ref().is_some_and(|c| c.is_client()) {
                         self.coop_leave = Some("Left the co-op game".to_owned());
                     } else {
+                        self.drop_pending_carry();
                         self.phase = Some(Phase::Picking(self.new_picker()));
                     }
                 }
@@ -3144,6 +3151,7 @@ impl App {
                             if self.coop.as_ref().is_some_and(|c| c.is_client()) {
                                 self.coop_leave = Some(format!("Cannot load {name}: {e}"));
                             }
+                            self.drop_pending_carry();
                             self.phase = Some(Phase::Picking(self.new_picker()));
                         }
                     }
