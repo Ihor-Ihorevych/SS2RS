@@ -437,8 +437,7 @@ impl Debris {
             let way = at.rotation * turned * own.normalize_or(Vec3::NEG_Z);
             let [heading, pitch, bank] = what.disturbance.map(|range| self.rolls.within(range));
             let mut velocity = disturbed(way, heading, pitch, bank) * self.rolls.within(what.speed);
-            // The original adds the breaker's velocity to the piece's own throw. It turns the breaker's by the
-            // throw's own frame first; here it is added as the breaker moved (**chosen**, `destruction.md`).
+            // The original adds the breaker's velocity to the piece's own throw, as the breaker moved.
             if effect.transfer_velocity {
                 velocity += at.velocity;
             }
