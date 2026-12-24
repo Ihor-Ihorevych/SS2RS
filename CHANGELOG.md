@@ -87,6 +87,8 @@ mod author.
 
 ### Fixed
 
+- A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
+- Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
 - The game does less work in every frame of play: the weapon in view and the level's scenery are no longer built anew each time, and the shadows of large enemies such as Kwongo cost less (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
