@@ -1906,6 +1906,28 @@ fn a_projectile_meets_a_wall_with_its_own_ball() {
     }
 }
 
+/// T09-855: Kwongo's rock is modelled above its origin and passes over what a ball round the
+/// origin would meet.
+#[test]
+fn a_ball_is_swept_where_the_model_has_its_middle() {
+    let above = crate::shot_down::FlightHull {
+        centre: Vec3::Y * 2.0,
+        ..ball_hull(2.0)
+    };
+    // A wall whose top is 0.5 m under the origin's line: the ball starts at that line.
+    let qw = level(&[
+        quad(Vec3::new(0.0, -5.5, -5.0), Vec3::X * 5.0, Vec3::Y * 5.0),
+        quad(Vec3::new(0.0, 0.0, -10.0), Vec3::X * 5.0, Vec3::Y * 5.0),
+    ]);
+    let (at, _) = burst_of(
+        with_hull(rocket_class(20.0), above),
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+        &qw,
+    );
+    assert!((at.z + 8.0).abs() < 1e-3, "{at}");
+}
+
 #[test]
 fn the_hull_grows_with_the_model_s_stretch_and_the_fire_power() {
     let hull = crate::shot_down::FlightHull {

@@ -101,11 +101,7 @@ fn flight_hull(shapes: &[crate::hull::Primitive]) -> FlightHull {
         radius: radius.max(crate::projectile::PROBE_RADIUS),
         half_height,
         axis: shape.axes[1],
-        centre: if half_height > 0.0 {
-            shape.centre
-        } else {
-            Vec3::ZERO
-        },
+        centre: shape.centre,
         stretch: (1.0, 1.0),
     }
 }

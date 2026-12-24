@@ -26,10 +26,18 @@ fn a_sphere_is_its_own_ball_and_no_smaller_than_the_probe() {
 fn a_capsule_is_itself_only_across_the_flight() {
     let size = [0.5, 1.0, 0.5];
     let along = flight_hull(&[shape(2, size, Vec3::Z, Vec3::Z)]);
-    assert!(along.half_height == 0.0 && along.centre == Vec3::ZERO);
+    assert!(along.half_height == 0.0 && along.centre == Vec3::Z);
     let across = flight_hull(&[shape(2, size, Vec3::Y, Vec3::Y)]);
     assert!((across.radius - 0.25).abs() < 1e-6 && (across.half_height - 0.25).abs() < 1e-6);
     assert_eq!(across.centre, Vec3::Y);
+}
+
+#[test]
+fn a_ball_keeps_the_middle_the_model_gives_it() {
+    let middle = Vec3::Y * 4.6;
+    let rock = flight_hull(&[shape(1, [12.5, 9.2, 12.5], middle, Vec3::Y)]);
+    assert!((rock.radius - 4.6).abs() < 1e-6);
+    assert_eq!(rock.centre, middle);
 }
 
 #[test]
