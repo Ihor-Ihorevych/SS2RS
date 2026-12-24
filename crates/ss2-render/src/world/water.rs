@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt;
 use super::lighting::{SH_FLOATS, Sh};
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
 
 /// A water surface drawn at many places ([`crate::Renderer::set_water`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -198,7 +199,7 @@ impl WaterGpu {
             }),
         ];
         let pipelines = [false, true].map(|opaque| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
                 label: Some("water"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {

@@ -30,7 +30,8 @@
 //!   thread of the caller's interpreter, whatever `Obj` is: a puppet, a flower, another macro
 //!   entity), so it shares the caller's instance variables; a handler's thread has the `This`
 //!   of the run that armed it; `StartFunction("Name", Obj)` starts `Name` in the target macro
-//!   entity's instance with `This` = `Obj`.
+//!   entity's instance with `This` = `Obj`. A `Run` and an `Action` of `StartFunction` last until
+//!   the thread they started ends; `RunAsync` and `ActionAsync` go on at once (T09-862).
 //! * **Boot once.** [`MacroRuntime::boot`] starts every instance's function exactly once, in the
 //!   order the instances were added (the world's entity order), and runs each thread until it
 //!   blocks (`main-loop.md` 5.1, vector 25: `CExecuteMacrosIterator` from
@@ -303,7 +304,7 @@ enum ThreadState {
     Scheduled,
     /// Waiting for a condition.
     Waiting(BoolExpr, Arm),
-    /// Waiting for a `Run` child to finish.
+    /// Waiting for the thread of a `Run`, or of a script's `StartFunction`, to finish.
     Joined(u32),
     /// Suspended on a host latent slot ([`ActionOutcome::Latent`]).
     Latent(EntityId),
@@ -402,10 +403,16 @@ struct HandlerSlot {
     active: bool,
 }
 
-/// Whether a block waits: a `Wait` or a `Run` that the caller waits for, anywhere in it.
+/// Whether a block waits: a `Wait`, or a `Run` or `StartFunction` that the caller waits for,
+/// anywhere in it.
 fn block_waits(block: &MacroBlock) -> bool {
     block.statements.iter().any(|s| match s {
         MacroStatement::Wait(_) => true,
+        MacroStatement::Action {
+            name,
+            is_async: false,
+            ..
+        } => name == "StartFunction",
         MacroStatement::Run {
             is_async: false, ..
         } => true,
@@ -774,36 +781,26 @@ impl MacroRuntime {
     /// program's function `Name` as a new thread of its own instance, with `This` = `Object` when
     /// the argument is given (a `NULL` one included) and the target itself otherwise (the
     /// standard-behaviour macros of the retail levels are started this way for each spawnee).
-    /// `false` when a target is not a macro entity or the name is missing, so the caller counts
-    /// the action as unsupported.
-    fn start_function_action(&mut self, target: &MacroValue, args: &[MacroValue]) -> bool {
-        let Some(function) = args
-            .first()
-            .and_then(MacroValue::as_str)
-            .map(str::to_string)
-        else {
-            return false;
-        };
-        let Some(targets) = target
+    /// Returns the last thread started, which a non-`Async` action waits for (T09-862: each start
+    /// takes the caller's wait over, so the last of a group's is the one that ends it). `None`
+    /// when nothing started: a target is not a macro entity, or the name is missing or no
+    /// function of its program, so the caller counts the action as unsupported.
+    fn start_function_action(&mut self, target: &MacroValue, args: &[MacroValue]) -> Option<u32> {
+        let function = args.first().and_then(MacroValue::as_str)?.to_string();
+        let targets = target
             .entities()
             .into_iter()
             .map(|e| self.instance_of(e))
-            .collect::<Option<Vec<usize>>>()
-        else {
-            return false;
-        };
-        if targets.is_empty() {
-            return false;
-        }
-        let mut started = false;
+            .collect::<Option<Vec<usize>>>()?;
+        let mut last = None;
         for t in targets {
             let this = match args.get(1) {
                 Some(v) => v.entity().unwrap_or(EntityId::NULL),
                 None => self.instances[t].entity,
             };
-            started |= self.start_function(t, &function, this).is_some();
+            last = self.start_function(t, &function, this).or(last);
         }
-        started
+        last
     }
 
     /// Start `function` of instance `index` as a new thread with `This` = `this` (arming its
@@ -1350,8 +1347,17 @@ impl MacroRuntime {
                     let target = self.eval(object, scope, host);
                     let args: Vec<MacroValue> =
                         args.iter().map(|a| self.variant(a, scope)).collect();
-                    if name == "StartFunction" && self.start_function_action(&target, &args) {
-                        continue;
+                    if name == "StartFunction"
+                        && let Some(child) = self.start_function_action(&target, &args)
+                    {
+                        // T09-862: the action lasts as long as the function it started.
+                        if *is_async {
+                            continue;
+                        }
+                        if let Some(t) = self.threads.get_mut(&id) {
+                            t.state = ThreadState::Joined(child);
+                        }
+                        return;
                     }
                     // T09-793: the original warns of an action on an empty variable and goes on;
                     // an empty group is not worth a warning.
