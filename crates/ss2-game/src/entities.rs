@@ -4565,7 +4565,10 @@ impl GameplayWorld {
         let host_dead =
             self.players.len() > 1 && self.players.get(&player).is_some_and(|p| !p.alive);
         let mut touchers = Vec::new();
-        if !host_dead {
+        // T09-855: with no record of slot 0 among others (a dedicated server) there is nobody
+        // there to stand in an area.
+        let no_host = !self.players.is_empty() && !self.players.contains_key(&player);
+        if !host_dead && !no_host {
             touchers.push(Toucher::player(
                 player,
                 &PlayerHull::posed(player_position, crouched),
