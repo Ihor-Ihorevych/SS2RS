@@ -97,6 +97,8 @@ mod author.
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
 - Faster and sharper on a laptop's built-in graphics (Intel, AMD): until you choose an anti-aliasing yourself, the game takes the cheaper FXAA there instead of the original's 4x multisampling, which made it lower the picture's resolution (T04-150).
+- Faster on a laptop's built-in graphics: the game smooths the picture (FXAA) at the size it draws it at instead of after stretching it, lowers its resolution by what your graphics chip really takes, raises it again where a level is lighter, and no longer stays small for good after one slow moment (T04-151).
+- On a computer whose processor is the slow part, the picture no longer loses resolution in a big fight, which did not make it any faster (T04-152).
 - Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
 - Windows: the downloaded game starts on a PC without Microsoft's Visual C++ package, instead of saying that `VCRUNTIME140.dll` was not found (T12-022).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).

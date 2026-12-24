@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::play::TEST_ROOM_ID;
 use ss2_platform_api::{GamepadId, ScriptStep, run_script};
+use ss2_render_api::quality::DynamicResolutionConfig;
 use ss2_ui::ScreenId;
 
 #[test]
@@ -1299,16 +1300,27 @@ fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resoluti
     )
     .unwrap();
     assert_eq!(a.renderer.as_ref().unwrap().render_scale(), 1.0);
+    // T04-151: a device that times its passes is steered by the GPU's time, which has not come back for a first frame, so the
+    // wall-clock time stands for nothing there; one that cannot is steered by the wall-clock time.
+    let timed = a.renderer.as_mut().unwrap().set_gpu_timing(true);
     // The render itself (there is no window, so it has nowhere to draw) may fail after this and set
     // `a.exit`/`a.failure`; this test only cares what happened to the render scale before that.
     let _ = a.frame(&FrameInfo {
         index: 0,
         delta: Duration::from_millis(50),
     });
-    assert!(
-        a.renderer.as_ref().unwrap().render_scale() < 1.0,
-        "a 50 ms frame against a 10 ms target steps the scale down"
-    );
+    let scale = a.renderer.as_ref().unwrap().render_scale();
+    if timed {
+        assert_eq!(
+            scale, 1.0,
+            "no GPU times yet: a long wall-clock frame says nothing"
+        );
+    } else {
+        assert!(
+            scale < 1.0,
+            "a 50 ms frame against a 10 ms target steps the scale down"
+        );
+    }
 }
 
 #[test]
