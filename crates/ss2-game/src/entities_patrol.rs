@@ -287,13 +287,7 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
-        // T09-162: a vehicle without a behaviour patrols too (`rides_glue::drive_patrols`).
-        if !PATROL_COMMANDS.contains(&name)
-            || !targets.iter().all(|&t| {
-                self.puppets
-                    .get(&t)
-                    .is_some_and(|p| !p.passive || self.ride_profile(t).is_some())
-            })
+        if !PATROL_COMMANDS.contains(&name) || !targets.iter().all(|t| self.puppets.contains_key(t))
         {
             return None;
         }
@@ -305,6 +299,8 @@ impl GameplayWorld {
             .unwrap_or("?");
         *self.patrol_commands.entry(command).or_insert(0) += targets.len();
         let mut outcome = ActionOutcome::Done;
+        // A puppet without a behaviour patrols too: its brain still takes the patrol
+        // (`docs/re/brain-assignment.md` section 4), and `rides_glue::drive_patrols` walks it.
         for &t in targets {
             let Some(puppet) = self.puppets.get_mut(&t) else {
                 continue;

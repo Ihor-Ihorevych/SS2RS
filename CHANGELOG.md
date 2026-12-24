@@ -281,6 +281,7 @@ mod author.
 - Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
 - Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
 - Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
+- A boss's rock and other shots whose model is not centred on its origin are met where the model is: Kwongo's first rock no longer bursts on a turret in front of the player.
 - A game saved under water is heard as under water again after it is loaded.
 - A breaking object that leaves a wreck behind still hurts what stands around it when it blows up (T09-855).
 - A moving platform that can also break, or that a level script watches for hits, carries the player and loose things again (T09-855).

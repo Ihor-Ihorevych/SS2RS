@@ -2759,6 +2759,25 @@ fn a_script_patrol_is_latent_sends_marker_events_and_a_foe_stops_it() {
     assert_eq!(outcome, crate::macros::ActionOutcome::Done);
 }
 
+/// T09-855: `dm_dockingbay` orders a patrol of a puppet placed without a behaviour, no vehicle.
+#[test]
+fn a_puppet_without_a_behaviour_walks_the_patrol_a_script_orders() {
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    world.puppet_mut(puppet).unwrap().passive = true;
+    let outcome = world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(EntityId::new(1001, 0))],
+    );
+    assert_eq!(outcome, crate::macros::ActionOutcome::Latent(puppet));
+    let physics = QueryWorld::new();
+    for _ in 0..600 {
+        world.think_rides(&physics, 1.0 / 60.0);
+    }
+    let at = world.puppet(puppet).unwrap().position;
+    assert!(at.z < -20.0, "{at}");
+}
+
 /// A puppet with the auto-patrol flag starts walking its nearest marker chain on its first think
 /// and turns on the last (`brain-movement.md` 5.4).
 #[test]
