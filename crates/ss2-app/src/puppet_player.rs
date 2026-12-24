@@ -124,15 +124,23 @@ impl PlayerParts {
             .or_insert_with(|| BodyAnimation::load(vfs, path, PLAYER_PARAMS))
             .clone()
     }
+}
 
+impl PuppetModelCache {
+    /// The slots of the weapon model of `tool` that flash. The tool itself is read by then, or its model is read here.
     fn flashes(&mut self, vfs: &dyn Vfs, tool: &str) -> &[FlashSlot] {
-        self.flash_slots
+        let models = &self.tool_models;
+        self.players
+            .flash_slots
             .entry(tool.to_ascii_lowercase())
-            .or_insert_with(|| read_flash_slots(vfs, tool))
+            .or_insert_with(|| read_flash_slots(vfs, tool, models))
             .as_deref()
             .unwrap_or_default()
     }
 }
+
+/// A weapon's model that took this long to read while playing is worth a line in the log (T03-046).
+const SLOW_READ_MS: u128 = 5;
 
 /// Read what the body of a player who looks like Sam needs, before one is in the game.
 pub(crate) fn preload_body(renderer: &mut Renderer, vfs: &dyn Vfs, cache: &mut PuppetModelCache) {
@@ -151,7 +159,7 @@ pub(crate) fn preload_held(
     let tools: Vec<String> = right.into_iter().chain(left).collect();
     cache.load_tools(renderer, vfs, &tools);
     for tool in &tools {
-        cache.players.flashes(vfs, tool);
+        cache.flashes(vfs, tool);
     }
 }
 
@@ -266,16 +274,23 @@ fn drawn_tool(vfs: &dyn Vfs, path: &str) -> DrawnTool {
 }
 
 /// The slots of the tool's model at `ctl_path` that hold a flare, placed with the model at rest.
-fn read_flash_slots(vfs: &dyn Vfs, ctl_path: &str) -> Option<Vec<FlashSlot>> {
+fn read_flash_slots(
+    vfs: &dyn Vfs,
+    ctl_path: &str,
+    models: &BTreeMap<String, ToolModel>,
+) -> Option<Vec<FlashSlot>> {
     let bytes = vfs.read(&VfsPath::new(ctl_path).ok()?).ok()?;
     let model_path = ss2_format_rsc::CharacterTool::from_bytes(&bytes)
         .ok()?
         .model?;
     let path = VfsPath::new(&model_path).ok()?;
     let model = Model::from_bytes(&vfs.read(&path).ok()?).ok()?;
-    let built = load_standalone_model(vfs, &path, &LoadOptions::default()).ok();
-    let skinned = built.as_ref().and_then(|b| b.skinned.as_ref());
-    let rest = skinned.map(|s| s.palette(usize::MAX, 0.0));
+    let rest = match models.get(&model_path.to_ascii_lowercase()) {
+        Some(read) => read.rest.clone(),
+        None => read_static(vfs, &model_path)
+            .and_then(|b| ToolRest::of(&b))
+            .map(Arc::new),
+    };
     let slots: Vec<FlashSlot> = model
         .children
         .iter()
@@ -285,14 +300,13 @@ fn read_flash_slots(vfs: &dyn Vfs, ctl_path: &str) -> Option<Vec<FlashSlot>> {
             };
             let flare = flare_of(vfs, flare).ok()?;
             let offset = Mat4::from_rotation_translation(child.rotation, child.translation);
-            let place = match skinned {
-                Some(s) => {
-                    let names = (0..s.skeleton.bones().len())
-                        .map(|i| s.skeleton.bone_name(i).unwrap_or_default());
+            let place = match rest.as_deref() {
+                Some(rest) => {
+                    let names = rest.names.iter().map(String::as_str);
                     match child.parent_among(names) {
                         SlotParent::Origin => offset,
                         SlotParent::Bone(bone) => {
-                            attachment_transform(Mat4::IDENTITY, rest.as_deref()?, bone, offset)?
+                            attachment_transform(Mat4::IDENTITY, &rest.palette, bone, offset)?
                         }
                         SlotParent::Missing => return None,
                     }
@@ -403,7 +417,12 @@ impl PlayerBody {
         // them held the frame of a switch.
         if behind {
             let paths: Vec<String> = self.hands.iter().flatten().cloned().collect();
+            let start = std::time::Instant::now();
             cache.load_tools(renderer, vfs, &paths);
+            let ms = start.elapsed().as_millis();
+            if ms >= SLOW_READ_MS {
+                tracing::info!(?paths, ms, "a weapon in his hands was read in play");
+            }
         }
     }
 
@@ -642,7 +661,7 @@ impl PlayerBody {
             let Some((world, look)) = self.tool_world(cache, path) else {
                 continue;
             };
-            for part in &look.parts {
+            for part in look.parts.iter() {
                 batches.push(WorldBatch {
                     mesh: part.mesh,
                     texture: part.texture,
@@ -761,7 +780,6 @@ impl PlayerBody {
                 continue;
             };
             let Some(slot) = cache
-                .players
                 .flashes(vfs, &path)
                 .iter()
                 .find(|s| s.name.eq_ignore_ascii_case(&flash.slot))
@@ -932,5 +950,42 @@ mod remote_flash_tests {
         assert_eq!(body.pending.len(), 1);
         body.remote_fired(1.0 + REMOTE_FLASH_GAP);
         assert_eq!(body.pending.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    /// T03-046: the two hands' tools of a weapon name one model: it is read once and shared, and its flashes come from
+    /// the same reading.
+    #[test]
+    fn a_weapon_s_model_is_read_once_for_both_hands_and_its_flashes() {
+        const UZI: u16 = 4;
+        let dir = ss2_testkit::require_game_data!();
+        let _guard = crate::test_frames::gpu_guard();
+        let Ok(mut renderer) = Renderer::new_offscreen((64, 64)) else {
+            return;
+        };
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let mut cache = PuppetModelCache::new();
+        preload_held(&mut renderer, &vfs, &mut cache, UZI);
+        assert_eq!(cache.tool_models.len(), 1);
+        let (right, left) = third_person::weapon_tools(&vfs, UZI);
+        let tools = [right.unwrap(), left.unwrap()];
+        let [a, b] = tools.each_ref().map(|t| {
+            let look = cache.tools[&t.to_ascii_lowercase()].as_ref().unwrap();
+            look.parts.clone()
+        });
+        assert!(!a.is_empty() && Arc::ptr_eq(&a, &b));
+        for tool in &tools {
+            // The same slots as when the model is read for them alone.
+            let alone = read_flash_slots(&vfs, tool, &BTreeMap::new()).unwrap();
+            let shared = cache.flashes(&vfs, tool);
+            assert_eq!(alone.len(), shared.len());
+            for (x, y) in alone.iter().zip(shared) {
+                assert_eq!((&x.name, x.place), (&y.name, y.place));
+            }
+        }
     }
 }
