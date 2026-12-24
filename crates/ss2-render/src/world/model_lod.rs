@@ -134,7 +134,8 @@ impl WorldGpu {
     /// The quality's `lod_bias` ([`ss2_render_api::model_lod::distance_factor`]), from the next frame on.
     pub(crate) fn set_lod_bias(&mut self, bias: f32) {
         if bias.is_finite() {
-            self.lod.bias = bias.clamp(-1.0, 3.0);
+            // The range of the original's multiplier, 1/16 to 16: its own presets go down to a quarter.
+            self.lod.bias = bias.clamp(-4.0, 4.0);
         }
     }
 

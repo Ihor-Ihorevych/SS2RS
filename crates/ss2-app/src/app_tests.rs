@@ -2641,6 +2641,15 @@ fn the_pause_menus_profile_settings_opens_without_the_list_and_returns_to_the_pa
     assert!(matches!(a.phase, Some(Phase::Playing(_))));
 }
 
+/// T09-855: the install's model detail counts, but does not undo a quality that saves on the models.
+#[test]
+fn the_installs_model_detail_does_not_undo_a_saving_quality() {
+    assert_eq!(with_install_bias(0.0, -2.0), -2.0);
+    assert_eq!(with_install_bias(-0.5, -2.0), -2.5);
+    assert_eq!(with_install_bias(2.0, -2.0), 2.0);
+    assert_eq!(with_install_bias(1.0, 0.5), 1.5);
+}
+
 /// T10-012b: a name edited with the pad gets the keyboard on the screen, which takes the pad until the name is done.
 #[test]
 fn a_name_edited_with_the_pad_is_typed_on_the_screens_keyboard() {
