@@ -415,7 +415,7 @@ impl CoopApp {
         match &self.live {
             Live::Host { port, rt } => {
                 let s = rt.link().endpoint().stats();
-                vec![
+                let mut lines = vec![
                     format!(
                         "net_graph: host, UDP {port}, {} client(s)",
                         rt.clients().count()
@@ -428,7 +428,16 @@ impl CoopApp {
                         "snapshots {} full, {} delta",
                         s.full_snapshots, s.delta_snapshots
                     ),
-                ]
+                ];
+                // T08-018b: what the snapshots hold, for the first client (host only: a client does not take
+                // its snapshot apart).
+                if let Some(slot) = rt.clients().next()
+                    && let Some(avg) = session.coop_snapshot_parts(ss2_game::coop::PlayerSlot(slot))
+                    && let Some(line) = ss2_game::play::coop_replication::parts::parts_line(&avg, 4)
+                {
+                    lines.push(format!("slot {slot}: {line}"));
+                }
+                lines
             }
             Live::Client { rt, .. } => {
                 let s = rt.link().endpoint().stats();

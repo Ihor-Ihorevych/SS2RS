@@ -7,6 +7,7 @@
 //! The level travels on the command line: the host starts with `--level NAME --host`, a client joins with the same
 //! `--level NAME --connect IP:PORT`. Slot 0 is the host's own player.
 
+use crate::profiling;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
 
@@ -813,6 +814,8 @@ impl<L: HostLink> HostRuntime<L> {
             self.link.send_event(&event);
         }
         if self.tick.is_multiple_of((TICK_HZ / SNAPSHOT_HZ).max(1)) {
+            // T08-018b: the host's send path (write every client's snapshot and hand it to the transport).
+            profiling::profile_scope!("coop_send_snapshots");
             let counter = self.level.as_ref().map_or(0, |l| l.counter as u8);
             for (slot, seat) in &mut self.remotes {
                 if let Some(since) = seat.loading_since {
@@ -1046,6 +1049,8 @@ impl<L: ClientLink> ClientRuntime<L> {
 
     /// One app frame. `local` is this frame's input of the local player.
     pub fn frame<G: CoopReplica>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
+        // T08-018b: the client's receive path (poll the transport, read and apply what arrived).
+        profiling::profile_scope!("coop_receive");
         let mut game_events = 0;
         for event in self.link.poll(now_us) {
             if matches!(event, ClientLinkEvent::Event { .. }) {
