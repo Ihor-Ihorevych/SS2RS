@@ -2640,3 +2640,36 @@ fn the_pause_menus_profile_settings_opens_without_the_list_and_returns_to_the_pa
     assert_eq!(a.menu.screen(), ScreenId::PauseOriginal);
     assert!(matches!(a.phase, Some(Phase::Playing(_))));
 }
+
+/// T09-855: a level change or a lost host closes the page of the player's settings and forgets where it was going.
+#[test]
+fn a_left_level_takes_the_profile_pages_with_it() {
+    for leave in [false, true] {
+        let mut a = app();
+        a.start_level = Some(TEST_ROOM_ID.to_string());
+        until_playing(&mut a);
+        a.pause();
+        a.open_profile_settings();
+        a.dispatch(UiInput::Nav(NavInput::Down));
+        a.dispatch(UiInput::Nav(NavInput::Activate));
+        assert!(a.profile_screen.is_none(), "the controls page is up");
+        if leave {
+            a.leave_game();
+            a.menu.open_main();
+        } else {
+            a.start_loading(TEST_ROOM_ID);
+            a.menu.open_pause();
+        }
+        a.profile_trip_return();
+        assert!(a.profile_screen.is_none(), "leave: {leave}");
+
+        // And the page itself, open when the host goes on.
+        a.open_profile_settings();
+        if leave {
+            a.leave_game();
+        } else {
+            a.start_loading(TEST_ROOM_ID);
+        }
+        assert!(a.profile_screen.is_none(), "leave: {leave}");
+    }
+}

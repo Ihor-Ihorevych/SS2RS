@@ -81,6 +81,7 @@ mod author.
 
 ### Fixed
 
+- A level change or a lost host closes the page of profile settings, which no longer comes back over the next pause menu.
 - Choosing a profile that plays with other mods stays on the Single Player screen.
 - A profile with another language is read in it as soon as it is chosen, and a held sniper scope no longer stays up after the pause menu, the console or Netricsa.
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).

@@ -1390,6 +1390,7 @@ impl App {
         self.pending_load = None;
         self.autosave_due = false;
         self.close_slots();
+        self.forget_profile_pages();
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1842,6 +1843,7 @@ impl App {
         self.pending_team.clear();
         self.autosave_due = false;
         self.close_slots();
+        self.forget_profile_pages();
         self.phase = None;
         self.refresh_continue();
         self.controls.release_all();

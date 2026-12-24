@@ -64,6 +64,16 @@ impl App {
         self.profile_screen = Some(screen);
     }
 
+    /// T09-855: the level is left, or another begins: the page of the player's settings closes, and so does the way back
+    /// to it from a page it had opened.
+    pub(super) fn forget_profile_pages(&mut self) {
+        let trip = std::mem::take(&mut self.profile_trip);
+        if trip.stash.is_some() && !trip.via_options {
+            self.coop_screen = None;
+        }
+        self.profile_screen = None;
+    }
+
     /// Back from an options page or the page of characters that the page of settings opened: show the page of settings again.
     pub(super) fn profile_trip_return(&mut self) {
         let trip = &mut self.profile_trip;
