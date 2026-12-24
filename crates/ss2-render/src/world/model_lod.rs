@@ -60,6 +60,7 @@ impl WorldGpu {
     ) -> Result<(), RenderError> {
         let index = self.mesh_index(mesh)?;
         self.lod.tag_mesh(index).lod = Some(lod);
+        self.kept_list.clear();
         Ok(())
     }
 
@@ -83,6 +84,7 @@ impl WorldGpu {
     ) -> Result<(), RenderError> {
         let index = self.mesh_index(mesh)?;
         self.lod.tag_mesh(index).cull = Some(cull);
+        self.kept_list.clear();
         Ok(())
     }
 
@@ -105,6 +107,7 @@ impl WorldGpu {
             .filter(|(m, c)| c.is_set() && m.is_finite())
             .map(|(m, c)| (super::matrix_key(m), *c))
             .collect();
+        self.kept_list.clear();
     }
 
     /// The level's vis boxes, and which box's group each placement (by its matrix) and each flare (by its position)
