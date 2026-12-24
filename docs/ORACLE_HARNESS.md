@@ -59,6 +59,8 @@ The loop does not burst to catch up: when a sample takes longer than a slot, the
 
 The **sidecar** (`FILE.csv.json`) holds: the scenario name, start time (UTC), rate, tool version, process name and id and its pointer width, the **install's build id** (read from the files on disk, never from the process: size, SHA-256 and PE time stamp of `Sam2.exe`, `Engine.dll`, `Core.dll` and `Sam2Game.dll`, the names and sizes of the `Patch_*.gro` archives, and one 16-hex-digit id over all of it), the SHA-256 of the target map file, the list of columns with their types, and the capture statistics (samples, missed slots, jitter and interval and read-time statistics, why it ended). It contains **no offsets or addresses**.
 
+**Replaying a capture through our controller (T07-019):** add the columns `wish_x`, `wish_y`, `yaw`, `jump`, `crouch` (the capture does not record keys) and run `cargo test -p ss2-physics --test movement_replay -- --nocapture` with `SS2_REPLAY_CSV` set to the file; the header of that test says the rest.
+
 ## The target map
 
 A JSON file mapping field names to a place in the process: a module, a chain of numeric offsets and a type.
