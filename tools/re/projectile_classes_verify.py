@@ -105,6 +105,42 @@ def ranges(values):
     return f"{min(nums):g} .. {max(nums):g}" if nums and len(nums) == len(values) else "-"
 
 
+LAUNCHERS = ("SMarkersLauncher", "SRelativeRandomConeLauncher")
+
+
+# The editor records of a crumbs layout (T01-137): the names are the declared ones of `ProcRender.dll`, in the data by number.
+CRUMB_RECORDS = {
+    "CCrumbMapBaker": {"1": "cmb_slWidth", "2": "cmb_slHeight", "3": "cmb_idBaseBag", "8": "cmm_fBrightness", "9": "cmm_fContrast",
+                       "4": "cmb_acmmMasks (count)", "5": "cmb_bPreview"},
+    "CCrumbMapMask": {"1": "cmm_idUVMap", "2": "cmm_ptexMask", "3": "cmm_idAMaskBag", "4": "cmm_idRMaskBag", "5": "cmm_idGMaskBag",
+                      "6": "cmm_idBMaskBag"},
+}
+
+
+def crumb_records(install):
+    """Instances of the two editor records over all worlds: count, and per member the values (an identifier only as named or empty)."""
+    cnt = collections.Counter(); vals = collections.defaultdict(collections.Counter)
+    for name, d in sorted(merged_files(install, ".wld").items()):
+        r = parse(d)
+        if not ({t.name for t in r["types"].values()} & set(CRUMB_RECORDS)): continue
+        dec = TreeDec(d, r); objs, edob = dec.objects(); extra, _ = dec.extra_objects(edob)
+        def walk(v):
+            if isinstance(v, list) and not isinstance(v, Obj):
+                for x in v: walk(x)
+            elif isinstance(v, Obj):
+                if v.type in CRUMB_RECORDS:
+                    cnt[v.type] += 1
+                    for k, x in v:
+                        member = CRUMB_RECORDS[v.type][k.partition(".")[2]]
+                        if isinstance(x, Ref): continue
+                        if "_id" in member: x = "named" if r["idnt"][x] else "empty"
+                        elif isinstance(x, list): x = len(x)
+                        vals[(v.type, member)][x] += 1
+                for _, x in v: walk(x)
+        for o in list(objs.values()) + list(extra.values()): walk(o)
+    return cnt, vals
+
+
 def struct_values(install, ext, struct):
     """Every `struct` member value over all files of the extension: {member: Counter(values)}, number of files, number of struct objects."""
     vals = collections.defaultdict(collections.Counter); files = objn = 0
@@ -132,7 +168,7 @@ def world_instances(install):
     """Instances of the world-stored classes of the family: count, number of worlds, and value counts of the named members."""
     want = {"SMarkersLauncher", "SRelativeRandomConeLauncher", "SBulletShooterEntity", "SCrumbsEntity"}
     vals = {w: collections.defaultdict(collections.Counter) for w in want}; cnt = collections.Counter(); worlds = collections.Counter()
-    owners = collections.Counter()
+    owners = collections.Counter(); cones = collections.Counter()
     for name, d in sorted(merged_files(install, ".wld").items()):
         r = parse(d)
         if not ({t.name for t in r["types"].values()} & want): continue
@@ -145,7 +181,11 @@ def world_instances(install):
                 for k, v in o:
                     if k.partition(".")[2] and not k.partition(".")[2].isdigit() and not isinstance(v, Obj):
                         vals[o.type][k.partition(".")[2]][str(v)] += 1
+                    elif o.type in LAUNCHERS and not isinstance(v, (Obj, list, Ref)):
+                        vals[o.type][k.partition(".")[2]][str(v)] += 1          # members the data stores by number (T01-136)
                     if o.type == "SBulletShooterEntity" and k.endswith(".6") and isinstance(v, Ref) and v.oid in objs: owners[objs[v.oid].type] += 1
+            if o.type == "SRelativeRandomConeLauncher":
+                cones[tuple(o.get(f"{o.type}.{i}") for i in range(1, 6))] += 1
         def walk(o):
             for k, v in o:
                 if isinstance(v, Obj): visit(v); walk(v)
@@ -155,7 +195,7 @@ def world_instances(install):
         for o in objs.values():
             if isinstance(o, Obj): visit(o); walk(o)
         for t in seen: worlds[t] += 1
-    return cnt, worlds, vals, owners
+    return cnt, worlds, vals, owners, cones
 
 
 def main():
@@ -284,12 +324,19 @@ def main():
     for k in BIN["CLaunchVelocities"]:
         c = vals.get(k, {})
         print(f"      {k:26s} {len(c):2d}  {ranges(list(c)):14s} " + ", ".join(f"{v}({n})" for v, n in collections.Counter(c).most_common(3)))
-    cnt, worlds, wv_, owners = world_instances(install)
+    cnt, worlds, wv_, owners, cones = world_instances(install)
     print("\n5. stored instances in the worlds: instances / worlds")
     for t in sorted(cnt): print(f"   {t:30s} {cnt[t]:4d} / {worlds[t]}")
     for t in ("SBulletShooterEntity", "SMarkersLauncher"):
         for k, c in wv_[t].items(): print(f"      {t}.{k}: " + ", ".join(f"{v}({n})" for v, n in c.most_common(4)))
+    for k, c in sorted(wv_["SRelativeRandomConeLauncher"].items()):
+        print(f"      SRelativeRandomConeLauncher.{k}: {len(c)} values, " + ", ".join(f"{v}({n})" for v, n in c.most_common(6)))
+    print(f"      cone members 1 to 5 together: {len(cones)} combinations, " + ", ".join(f"{t}({n})" for t, n in cones.most_common(5)))
     print("   owners of the stored shooters (type of the embedded puppet):", dict(owners))
+    ccnt, cvals = crumb_records(install)
+    print("   crumb editor records (T01-137): " + ", ".join(f"{t} {n}" for t, n in sorted(ccnt.items())))
+    for (t, m), c in sorted(cvals.items()):
+        print(f"      {t}.{m}: {len(c)} values, {ranges(list(c))}, " + ", ".join(f"{v:g}({n})" if not isinstance(v, str) else f"{v}({n})" for v, n in c.most_common(6)))
     print("   CBulletFireing (the bullet description inside blasts, .ep):", cat["CBulletFireing"]["files"], "files")
 
 
