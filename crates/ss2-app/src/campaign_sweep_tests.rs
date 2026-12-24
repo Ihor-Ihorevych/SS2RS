@@ -421,6 +421,28 @@ fn run(
     chapters
 }
 
+/// The levels `asked` names (commas, or `all` for the campaign), every n-th of them when the
+/// variable `part` says `i/n`.
+pub(super) fn asked_levels(dir: &std::path::Path, asked: &str, part: &str) -> Vec<String> {
+    let mut levels: Vec<String> = asked.split(',').map(str::to_owned).collect();
+    if asked == "all" {
+        let game = crate::level_session::GameData::open(dir).expect("the real install mounts");
+        levels = game
+            .levels()
+            .iter()
+            .filter(|l| l.id.starts_with(|c: char| c.is_ascii_digit()))
+            .map(|l| l.id.clone())
+            .collect();
+    }
+    if let Ok(part) = std::env::var(part)
+        && let Some((i, n)) = part.split_once('/')
+        && let (Ok(i), Ok(n)) = (i.parse::<usize>(), n.parse::<usize>())
+    {
+        levels = levels.into_iter().skip(i).step_by(n.max(1)).collect();
+    }
+    levels
+}
+
 /// `SS2_SWEEP_LEVEL` names levels (commas) or `all`; `SS2_SWEEP_PART=i/n` takes every n-th of them;
 /// `SS2_SWEEP_SECONDS` and `SS2_SWEEP_CHAPTER_SECONDS` say how long (0 leaves the chapters out).
 #[test]
@@ -439,22 +461,7 @@ fn the_campaign_sweep() {
     let chapter_seconds: f32 = number("SS2_SWEEP_CHAPTER_SECONDS", 0.0);
     let seed = number("SS2_SWEEP_SEED", 1.0) as u64;
     let asked = std::env::var("SS2_SWEEP_LEVEL").unwrap_or_else(|_| "1_1_jungle".into());
-    let mut levels: Vec<String> = asked.split(',').map(str::to_owned).collect();
-    if asked == "all" {
-        let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
-        levels = game
-            .levels()
-            .iter()
-            .filter(|l| l.id.starts_with(|c: char| c.is_ascii_digit()))
-            .map(|l| l.id.clone())
-            .collect();
-    }
-    if let Ok(part) = std::env::var("SS2_SWEEP_PART")
-        && let Some((i, n)) = part.split_once('/')
-        && let (Ok(i), Ok(n)) = (i.parse::<usize>(), n.parse::<usize>())
-    {
-        levels = levels.into_iter().skip(i).step_by(n.max(1)).collect();
-    }
+    let levels = asked_levels(&dir, &asked, "SS2_SWEEP_PART");
     let mut failed = Vec::new();
     for level in &levels {
         let began = Instant::now();

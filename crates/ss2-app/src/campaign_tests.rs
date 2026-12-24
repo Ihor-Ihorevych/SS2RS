@@ -35,6 +35,9 @@ mod city;
 #[path = "campaign_auto_tests.rs"]
 mod auto;
 
+#[path = "campaign_starts_tests.rs"]
+mod starts;
+
 #[path = "campaign_sweep_tests.rs"]
 mod sweep;
 
