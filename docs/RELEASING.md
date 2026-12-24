@@ -144,6 +144,8 @@ The same commit gives the same release bytes (roadmap T12-008). Three things mak
   cargo home (`/cargo`), the rustup home (`/rustup`) and, when `CARGO_TARGET_DIR` is set, the target folder (`/target`), so
   the folders the build ran in are not in the binary; and, on Windows, the linker flag `/Brepro`, which puts a hash instead of the
   build time in the executable. `release.yml` builds with `RUSTFLAGS="$(scripts/dist-flags.sh)"`.
+  On Windows it also builds Microsoft's C runtime into the programs (`+crt-static`), so they start on a PC without the
+  Visual C++ package; `release.yml` stops if a packaged program names `vcruntime*.dll` or `msvcp*.dll` (T12-022).
 - **`scripts/make_archive.py`** makes the `.tar.gz` or `.zip`: entries sorted, the time of the **commit** (`SOURCE_DATE_EPOCH`,
   never the clock), no owner, normalised modes, no time or name in the gzip header, a zip that says it was made on Unix. Its tests
   run in CI (`python3 -m unittest discover -s scripts`).
