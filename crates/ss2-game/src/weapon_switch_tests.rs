@@ -1022,3 +1022,53 @@ fn a_ride_stops_the_beam_of_the_left_hand() {
         "{events:?}"
     );
 }
+
+/// T09-855: saved with a charge held, with a fuse lit or on its last round, the weapons read back
+/// do what the unsaved ones do, shot for shot and switch for switch.
+#[test]
+fn a_charge_a_fuse_and_a_last_round_go_on_after_a_save() {
+    let mut charged = data(0.1, 0.3, Some(AmmoKind::CannonBalls), 1, 30);
+    charged.timing.charging_flag = true;
+    charged.timing.charging_time = 1.0;
+    charged.timing.charging_auto_fire_time = 1.0;
+    let mut bomb = data(0.1, 0.3, Some(AmmoKind::SeriousBombs), 1, 3);
+    bomb.fuse_duration = Some(2.0);
+    let gun = data(0.1, 0.3, Some(AmmoKind::Bullets), 1, 500);
+    let saw = data(0.1, 0.3, None, 0, 0);
+    let vfs = MemoryVfs::new();
+    for (weapon, held, kind) in [
+        (8, charged, AmmoKind::CannonBalls),
+        (
+            crate::weapon_data::SERIOUS_BOMB_INDEX,
+            bomb,
+            AmmoKind::SeriousBombs,
+        ),
+        (6, gun, AmmoKind::Bullets),
+    ] {
+        let mut cache = cache_with(&[(0, saw), (weapon, held)]);
+        let mut owned = OwnedWeapons::EMPTY;
+        owned.insert(0);
+        owned.insert(weapon);
+        let mut on = PlayerWeapons::new(owned, AutoChangeWeapon::On, weapon, &mut cache, &vfs);
+        on.ammo_mut().set_cap(kind, held.ammo_cap);
+        on.ammo_mut().add(kind, 1);
+        for _ in 0..30 {
+            on.step(1.0 / 60.0, true, &mut cache, &vfs);
+        }
+        let bytes = rmp_serde::to_vec_named(&on).expect("encodes");
+        let mut loaded: PlayerWeapons = rmp_serde::from_slice(&bytes).expect("decodes");
+        for tick in 0..240 {
+            let trigger = tick < 20;
+            let a = on.step(1.0 / 60.0, trigger, &mut cache, &vfs);
+            let b = loaded.step(1.0 / 60.0, trigger, &mut cache, &vfs);
+            assert_eq!(a, b, "weapon {weapon}, tick {tick}");
+        }
+        assert_eq!(loaded.current(), on.current(), "weapon {weapon}");
+        assert_eq!(loaded.ammo(), on.ammo(), "weapon {weapon}");
+        assert_eq!(
+            on.ammo().count(kind),
+            0,
+            "weapon {weapon}: its last round left"
+        );
+    }
+}

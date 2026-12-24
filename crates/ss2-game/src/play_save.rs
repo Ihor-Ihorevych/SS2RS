@@ -336,6 +336,11 @@ impl PlaySession {
         self.impact_marks = ImpactMarks::new();
         self.player_hits.clear();
         self.gameplay.replay_sounds();
+        // T09-855: the diving loop of a player saved under water, which only the dive started.
+        if self.breath.is_under() {
+            self.gameplay
+                .queue_world_sound(crate::world_sounds::WorldSound::PlayerDiving { on: true });
+        }
         // The collision world is the level's with what the gameplay world says on it.
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);
