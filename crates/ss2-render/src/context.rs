@@ -528,7 +528,10 @@ impl Renderer {
         };
         match self.tracker.device_lost(self.now_ms()) {
             Verdict::GiveUp => Err(RenderError::DeviceLost(reason)),
-            _ => self.rebuild_device(&reason).map(|()| true),
+            _ => {
+                std::thread::sleep(self.tracker.settle());
+                self.rebuild_device(&reason).map(|()| true)
+            }
         }
     }
 
@@ -541,12 +544,18 @@ impl Renderer {
             Target::Window { surface, .. } => Some(surface),
             _ => None,
         };
-        let gpu = pollster::block_on(gpu::request_gpu(
-            &self.instance,
-            surface,
-            None,
-            &self.config,
-        ))?;
+        // T03-102: the picture stands while the driver comes back; a single try ended the game when it was not there yet.
+        let had_card = !self.report.is_software();
+        let gpu = gpu::make_patiently(std::thread::sleep, || {
+            let gpu = pollster::block_on(gpu::request_gpu(
+                &self.instance,
+                surface,
+                None,
+                &self.config,
+            ))?;
+            gpu::same_kind(had_card, &gpu.report)?;
+            Ok(gpu)
+        })?;
         let offscreen = if matches!(self.target, Target::Offscreen { .. }) {
             let size = (self.size.0.max(1), self.size.1.max(1));
             Some(capture_texture(&gpu.device, gpu.format, size)?)

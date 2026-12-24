@@ -3312,7 +3312,10 @@ impl App {
                                 self.coop_leave = Some(format!("Cannot load {name}: {e}"));
                             }
                             self.drop_pending_carry();
-                            self.phase = Some(Phase::Picking(self.new_picker()));
+                            // T03-102: with the reason over the list; it was only in the log.
+                            let mut picker = self.new_picker();
+                            picker.set_note(&trouble::level_failure(&name, &id, &e));
+                            self.phase = Some(Phase::Picking(picker));
                         }
                     }
                 }
