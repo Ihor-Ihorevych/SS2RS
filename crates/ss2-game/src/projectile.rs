@@ -2213,7 +2213,7 @@ impl ProjectileWorld {
         let p = &self.live[i];
         let way = p.position - from;
         let by_player = p.owner == crate::play::PLAYER_TARGET;
-        self.bodies.iter().find_map(|body| {
+        let along = self.bodies.iter().filter_map(|body| {
             if by_player && (!body.friends_too || body.slot == p.shooter) {
                 return None;
             }
@@ -2233,8 +2233,10 @@ impl ProjectileWorld {
             let middle = (feet + head) * 0.5;
             (off(low) < crate::play::ENEMY_SHOT_HIT_RADIUS - 1e-3
                 && blast_reaches(world, at, middle, None))
-            .then_some(at)
-        })
+            .then_some((low, at))
+        });
+        // Of two in line he stands first who is nearer where the step began.
+        along.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
     }
 
     /// Take projectile `i` away as it bursts where it is.

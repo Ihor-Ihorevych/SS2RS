@@ -786,6 +786,38 @@ fn a_shot_that_ends_on_one_player_blasts_the_other_too() {
 }
 
 #[test]
+fn a_shot_through_two_players_in_line_meets_the_first_of_them() {
+    use crate::projectile::{ProjectileSpawn, TargetId};
+    for (first, behind) in [(0, 1), (1, 0)] {
+        let mut s = team();
+        let health = |s: &PlaySession, slot| s.player_info(PlayerSlot(slot)).unwrap().health;
+        let feet = |s: &PlaySession, slot| s.player_info(PlayerSlot(slot)).unwrap().feet;
+        let way = (feet(&s, behind) - feet(&s, first)).normalize();
+        s.projectiles.spawn(ProjectileSpawn {
+            class: crate::play::tests::test_projectile(20.0, 3600.0),
+            position: feet(&s, first) - way * 3.0 + Vec3::Y,
+            direction: way,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: TargetId(99),
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        s.spawn_protection = 0.0;
+        s.as_player(PlayerSlot(1), |s| s.spawn_protection = 0.0);
+        let before = [health(&s, 0), health(&s, 1)];
+        s.step_seats(&[], DT);
+        assert!(
+            health(&s, first) < before[first as usize],
+            "the first {first}"
+        );
+        assert_eq!(health(&s, behind), before[behind as usize], "behind");
+    }
+}
+
+#[test]
 fn serious_score_is_the_shooters_own() {
     use crate::items::PowerUpIndex;
     use crate::projectile::DamageTarget as _;
