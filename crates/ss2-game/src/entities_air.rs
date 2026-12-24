@@ -5,7 +5,8 @@
 //! * **Healing** (`php_slHealingStart`/`End`/`PerSec`): while recharging is allowed
 //!   (`macAllowRecharging`), a puppet under the start health begins to heal
 //!   (`HealingStarted`) and heals until it reaches the end health (`HealingStopped`),
-//!   invulnerable or not.
+//!   invulnerable or not. The two thresholds scale with the difficulty as the health does, and
+//!   forbidding it ends the healing under way.
 //! * **Flight**: a flying boss moves in three dimensions with the acceleration, deceleration and
 //!   speed of its air record. To a marker (its tactic's, or a scripted patrol's) it flies
 //!   straight; at its foe the movers keep it at the behaviour's altitude over him
@@ -596,6 +597,7 @@ impl GameplayWorld {
     /// Healing and kicking of this tick (part of [`Self::think_ai`]).
     pub(super) fn step_vigour(&mut self, dt: f32) {
         let mut events = Vec::new();
+        let enemy_health = self.enemy_health_multiplier();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             let vigour = &mut puppet.vigour;
             vigour.kick_wait = (vigour.kick_wait - dt).max(0.0);
@@ -604,10 +606,24 @@ impl GameplayWorld {
                 continue;
             };
             if puppet.script.no_recharge {
+                // Forbidding it ends the healing under way: allowed again, it starts anew.
+                vigour.healing = false;
                 continue;
             }
+            // The two thresholds scale with the difficulty as the health does, cut to whole
+            // points; the rate does not.
+            let scale = match puppet.body.and_then(|b| b.max_health) {
+                Some(file) if file > 0.0 && puppet.alignment == super::Alignment::Evil => {
+                    super::enemy_nominal_health(file, enemy_health) / file
+                }
+                _ => 1.0,
+            };
+            let (start, end) = (
+                (healing.start * scale).trunc(),
+                (healing.end * scale).trunc(),
+            );
             if !vigour.healing {
-                if puppet.health < healing.start {
+                if puppet.health < start {
                     vigour.healing = true;
                     vigour.heal_clock = 0.0;
                     events.push((puppet.entity, "HealingStarted"));
@@ -621,7 +637,7 @@ impl GameplayWorld {
             }
             vigour.heal_clock -= points / healing.per_second;
             puppet.health = (puppet.health + points).min(puppet.max_health);
-            if puppet.health >= healing.end.min(puppet.max_health) {
+            if puppet.health >= end.min(puppet.max_health) {
                 vigour.healing = false;
                 events.push((puppet.entity, "HealingStopped"));
             }
