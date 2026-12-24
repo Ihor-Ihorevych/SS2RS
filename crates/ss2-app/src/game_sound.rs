@@ -232,8 +232,9 @@ impl LevelSounds {
                 StaticSoundCommand::PlayOnce(_) => {
                     self.start(audio, i, false);
                     // `StatePlayOnce` stops it after the file's length, whatever the pitch: a lowered one is cut.
+                    // An effect entity's sound plays out.
                     let e = &mut self.emitters[i];
-                    if e.pitch < 1.0 {
+                    if e.pitch < 1.0 && !e.setup.of_effect {
                         e.stop_at = length_of(e.sound)
                             .filter(|l| *l > 0.0)
                             .map(|l| self.clock + l);

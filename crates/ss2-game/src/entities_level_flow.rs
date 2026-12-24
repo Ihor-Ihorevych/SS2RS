@@ -204,6 +204,9 @@ pub struct StaticSoundSetup {
     /// Its cone; `None` for a sound heard alike all around.
     #[serde(default)]
     pub cone: Option<SoundCone>,
+    /// The sound of an effect entity, not of a static sound entity: no end is scheduled for its play.
+    #[serde(default)]
+    pub of_effect: bool,
 }
 
 /// The cone of a static sound entity ("Cone angle", "Soft angle" and "Outside cone volume" of its properties).
@@ -583,6 +586,7 @@ fn effect_sound(
         return None;
     };
     Some(StaticSoundSetup {
+        of_effect: true,
         entity,
         sound: sound.clone(),
         flags: number("pes_ulFlags", 2.0) as u32,
@@ -743,6 +747,7 @@ impl GameplayWorld {
                     {
                         let t = transform.translation;
                         flow.sound_setups.push(StaticSoundSetup {
+                            of_effect: false,
                             entity: id,
                             sound: sound.clone(),
                             flags: number(entity, "4").map_or(0, |v| v as u32),

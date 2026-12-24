@@ -19,6 +19,7 @@ fn setup(entity: EntityId, flags: u32, autoplay: bool) -> StaticSoundSetup {
         fall_off: 100.0,
         position: Vec3::new(5.0, 1.0, -3.0),
         cone: None,
+        of_effect: false,
     }
 }
 
@@ -837,4 +838,17 @@ fn a_static_sounds_times_follow_its_pitch_as_the_originals_do() {
     assert_eq!(audio.playing_count(), 1);
     wait(&mut audio, &mut sounds, 0.2);
     assert_eq!(audio.playing_count(), 0, "cut after the file's length");
+
+    // An effect entity's own sound has no such end.
+    let mut audio = NullAudio::new();
+    let mut effect = slow(2);
+    effect.of_effect = true;
+    let mut sounds = LevelSounds::register(&mut audio, &[effect]);
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::PlayOnce(ENTITY),
+    );
+    wait(&mut audio, &mut sounds, 4.1);
+    assert_eq!(audio.playing_count(), 1);
 }
