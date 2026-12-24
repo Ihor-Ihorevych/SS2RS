@@ -244,7 +244,7 @@ impl LoadAhead {
         let mut started = 0;
         for n in 0..workers {
             let mine = Arc::clone(&shared);
-            // Counted before it runs, so that a drop right after the start still waits for it in the tests.
+            // Counted before it runs, so that the count is never low.
             shared.live.fetch_add(1, Ordering::SeqCst);
             let spawned = std::thread::Builder::new()
                 .name(format!("load ahead {n}"))
