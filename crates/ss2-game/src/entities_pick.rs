@@ -529,6 +529,7 @@ mod tests {
             name: name.into(),
             seconds: 0.6,
             blasts: vec![BlastEvent {
+                first_pass_only: false,
                 kind,
                 id: String::new(),
                 seconds,

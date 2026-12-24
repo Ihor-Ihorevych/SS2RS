@@ -1464,6 +1464,7 @@ fn source_clips(seconds: f32, releases: &[f32]) -> Arc<ModelClips> {
     clip.blasts = releases
         .iter()
         .map(|&at| BlastEvent {
+            first_pass_only: false,
             kind: BlastKind::ReleaseSpawnee,
             id: "Egg".into(),
             seconds: at,

@@ -139,6 +139,9 @@ pub struct BlastEvent {
     /// event's frame (T09-113, [`crate::model_attach`]): by attachment name. Empty for a model
     /// with no attachments or one whose clips were not posed.
     pub places: Vec<(String, Placement)>,
+    /// `AnimEventFlags` bit 1: in a looping play it comes in the first round only.
+    #[serde(default)]
+    pub first_pass_only: bool,
 }
 
 impl BlastEvent {
@@ -217,7 +220,7 @@ pub struct PickedClip {
 #[serde(default)]
 pub struct ModelClips {
     /// Every clip of the animation host in the host's order (the first of a name wins).
-    clips: Vec<Clip>,
+    pub(crate) clips: Vec<Clip>,
     /// The scheme chain, the model's own scheme first, then its bases.
     schemes: Vec<AnimationScheme>,
     /// The moving-animation scheme chain ([`crate::moving_anim`]), the model's own first.
@@ -328,8 +331,9 @@ fn set_lengths(set: &AnimSet, rig: &AttachmentRig, names: &[String]) -> Vec<Clip
 
 /// The `Melee blast` and `Shoot blast` events of an animation, by time, with its macro events
 /// and its tool events (T09-215). `AnimEventFlags` bit 1 holds an event back only in the later
-/// passes of a looping play (`docs/re/helper-classes-events.md` section 1), and these clips are
-/// taken once, so it changes nothing here. A tool event flagged for the other way of playing
+/// passes of a looping play (`docs/re/helper-classes-events.md` section 1), so it is kept
+/// with [`BlastEvent::first_pass_only`] for the clips that are looped. A tool event flagged for
+/// the other way of playing
 /// (bit 4) is left out, but for the store events of a draw clip, kept
 /// as [`BlastKind::StoreToolBackwards`] for the clip played backwards.
 fn blast_events(
@@ -363,6 +367,7 @@ fn blast_events(
             };
             if matches!(kind, BlastKind::PuppetDisappear | BlastKind::PuppetAppear) {
                 return Some(BlastEvent {
+                    first_pass_only: e.flags & 1 != 0,
                     kind,
                     id: String::new(),
                     seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
@@ -391,6 +396,7 @@ fn blast_events(
                 (e.name_param(member)?.to_string(), 0.0)
             };
             Some(BlastEvent {
+                first_pass_only: e.flags & 1 != 0,
                 kind,
                 id,
                 seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
@@ -987,7 +993,7 @@ mod tests {
         };
         let events = blast_events(&animation, &AttachmentRig::default(), &[]);
         assert_eq!(events.len(), 2);
-        assert!(events.iter().any(|e| e.kind == BlastKind::Melee));
+        assert!(events.iter().all(|e| e.first_pass_only));
         assert_eq!(events[0].kind, BlastKind::ReleaseSpawnee);
         assert_eq!(events[0].id, "Barrel01");
         assert!((events[0].seconds - 1.0).abs() < 1e-6);

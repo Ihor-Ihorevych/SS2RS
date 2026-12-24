@@ -420,4 +420,14 @@ fn a_puppet_hurts_its_own_class_only_with_an_explosion() {
     let horn = hit(&world, rhino, DamageType::Cutting);
     world.puppet_mut(first).unwrap().receive_damage(horn);
     assert!(health(&world) < after);
+
+    // A spawner's copy is of its template's class too.
+    let template = of(puppet(4, Vec3::ZERO, EVIL), "Kleer");
+    let spawned = world
+        .spawn_copy(&template, Vec3::new(5.0, 0.0, 0.0), [0.0, 0.0, 0.0, 1.0])
+        .unwrap();
+    let before = health(&world);
+    let bone = hit(&world, spawned, DamageType::Cutting);
+    world.puppet_mut(first).unwrap().receive_damage(bone);
+    assert!((health(&world) - before).abs() < 1e-3);
 }

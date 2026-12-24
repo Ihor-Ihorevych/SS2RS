@@ -63,6 +63,7 @@ fn draw(count: i32, stop: bool) -> ShootDraw {
 
 fn blast(kind: BlastKind, id: &str, seconds: f32) -> BlastEvent {
     BlastEvent {
+        first_pass_only: false,
         kind,
         id: id.into(),
         seconds,
@@ -894,6 +895,7 @@ fn blast_at(
     places: Vec<(String, crate::model_attach::Placement)>,
 ) -> BlastEvent {
     BlastEvent {
+        first_pass_only: false,
         places,
         ..blast(kind, id, seconds)
     }

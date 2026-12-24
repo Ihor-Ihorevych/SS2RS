@@ -3143,6 +3143,7 @@ fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
             clip: "Smash".into(),
             seconds: Some(1.2),
             blasts: vec![BlastEvent {
+                first_pass_only: false,
                 kind: BlastKind::Melee,
                 id: "Blow".into(),
                 seconds: 0.5,
