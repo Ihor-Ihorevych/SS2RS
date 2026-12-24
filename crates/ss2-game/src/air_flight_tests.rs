@@ -168,6 +168,7 @@ const FIGHTER: Motors = Motors {
     front: axis(50.0, 100.0),
     up: axis(30.0, 100.0),
     right: axis(1.0, 2000.0),
+    turns_in_place: false,
 };
 
 /// `Witch_Flying.ep`: slower up and to the side than ahead.
@@ -175,6 +176,7 @@ const WITCH: Motors = Motors {
     front: axis(25.0, 30.0),
     up: axis(10.0, 30.0),
     right: axis(12.0, 30.0),
+    turns_in_place: true,
 };
 
 fn towards(point: Vec3, pass: bool, speed: f32, yaw: f32, strafes: bool) -> Drive {
@@ -201,9 +203,11 @@ fn a_fighter_flies_along_its_nose_and_comes_round_by_turning() {
         velocity.x < 1.0 && velocity.z < -30.0,
         "no slip: {velocity}"
     );
-    // Its heading comes round: the velocity goes with it, at once.
+    // Its heading comes round: the velocity goes with it, within two steps at full speed.
     let turned = towards(goal, true, 50.0, -45f32.to_radians(), false);
-    let _ = FIGHTER.fly(&mut velocity, Vec3::ZERO, &turned, dt);
+    for _ in 0..2 {
+        let _ = FIGHTER.fly(&mut velocity, Vec3::ZERO, &turned, dt);
+    }
     let way = velocity.normalize();
     assert!((way - goal.normalize()).length() < 0.05, "{velocity}");
 }
@@ -325,4 +329,34 @@ fn a_turn_held_at_the_limit_grows_the_steering_radius_a_hundredth_at_a_time() {
     // A break starts the 0.2 s again and keeps what was measured.
     assert_eq!(radius.step(10.0, None, 0.15), first);
     assert_eq!(radius.step(10.0, Some((15.0, 0.5)), 0.15), first);
+}
+
+#[test]
+fn a_craft_that_cannot_strafe_does_not_back_up_and_a_mental_fighter_never_slows() {
+    let axis = Axis {
+        top: 20.0,
+        accel: 1000.0,
+        decel: 1000.0,
+    };
+    let behind = Drive {
+        to: Some(Aim {
+            point: Vec3::new(0.0, 0.0, 500.0),
+            pass: true,
+            speed: 5.0,
+        }),
+        yaw: 0.0,
+        strafes: false,
+        thrust: (1.0, 1.0),
+        slowing: false,
+    };
+    let flown = |turns_in_place| {
+        let mut motors = Motors::of_axes(axis, axis, axis);
+        motors.turns_in_place = turns_in_place;
+        let mut velocity = Vec3::ZERO;
+        let _ = motors.fly(&mut velocity, Vec3::ZERO, &behind, 0.1);
+        velocity
+    };
+    // Its nose is towards -Z.
+    assert!((flown(true).z + 5.0).abs() < 1e-3, "{}", flown(true));
+    assert!((flown(false).z + 20.0).abs() < 1e-3, "{}", flown(false));
 }

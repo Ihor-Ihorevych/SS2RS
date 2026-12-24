@@ -779,3 +779,36 @@ fn an_aircraft_stays_slowed_for_a_while_after_a_goal_it_could_not_turn_to() {
     }
     assert!(vigour.velocity().length() > slowed + 10.0);
 }
+
+#[test]
+fn a_bomber_held_at_its_turn_limit_widens_its_steering_circle() {
+    let axis = crate::ride_flight::Axis {
+        top: 15.0,
+        accel: 1000.0,
+        decel: 1000.0,
+    };
+    use crate::air_flight::Motors;
+    let motors = Motors::of_axes(axis, axis, axis);
+    // A goal ahead and 30 m aside: outside the circles of 10 m, inside those of the measure
+    // (15 m/s at 0.35 rad/s is over 40 m).
+    let drive = crate::air_flight::Drive {
+        to: Some(crate::air_flight::Aim {
+            point: Vec3::new(30.0, 0.0, -1.0),
+            pass: true,
+            speed: 15.0,
+        }),
+        yaw: 0.0,
+        strafes: false,
+        thrust: (1.0, 1.0),
+        slowing: false,
+    };
+    let flown = |adjust| {
+        let mut vigour = Vigour::default();
+        for _ in 0..600 {
+            let _ = vigour.fly_motors(&motors, Vec3::ZERO, &drive, 10.0, adjust, 1.0 / 60.0);
+        }
+        vigour.velocity().length()
+    };
+    assert!(flown(None) > 14.0);
+    assert!(flown(Some((0.785, 0.35 / 60.0))) < 14.0);
+}

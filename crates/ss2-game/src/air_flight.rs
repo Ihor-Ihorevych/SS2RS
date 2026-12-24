@@ -248,6 +248,8 @@ pub struct Motors {
     front: Axis,
     up: Axis,
     right: Axis,
+    #[serde(default = "crate::ride_flight::turns_in_place")]
+    turns_in_place: bool,
 }
 
 impl From<RideFlight> for Motors {
@@ -256,6 +258,7 @@ impl From<RideFlight> for Motors {
             front: flight.front,
             up: flight.up,
             right: flight.right,
+            turns_in_place: flight.turns_in_place,
         }
     }
 }
@@ -332,7 +335,12 @@ pub struct Drive {
 impl Motors {
     #[cfg(test)]
     pub(crate) fn of_axes(front: Axis, up: Axis, right: Axis) -> Self {
-        Self { front, up, right }
+        Self {
+            front,
+            up,
+            right,
+            turns_in_place: true,
+        }
     }
 
     /// Whether the goal of `drive` is one an aircraft of steering radius `radius`, at `from` and
@@ -369,6 +377,13 @@ impl Motors {
         } else {
             part
         };
+        // One that cannot strafe never flies backwards after a goal behind it, and one that may
+        // not turn on the spot either puts everything into its front motor.
+        let part = match (strafes, self.turns_in_place) {
+            (true, _) => part,
+            (false, true) => Vec3::new(part.x, part.y, part.z.abs()),
+            (false, false) => Vec3::new(0.0, part.y, 1.0),
+        };
         right * (part.x * self.right.top)
             + Vec3::Y * (part.y * self.up.top)
             + front * (part.z * self.front.top)
@@ -382,7 +397,12 @@ impl Motors {
         let goal = drive.to.filter(|aim| aim.speed > 0.0);
         let way = goal.and_then(|aim| (aim.point - from).try_normalize().map(|way| (aim, way)));
         let mut wanted = way.map_or(Vec3::ZERO, |(aim, way)| {
-            let share = aim.speed / self.front.top.abs().max(1e-3);
+            // Full speed, whatever its mover asks, for one that cannot turn on the spot.
+            let share = if drive.strafes || self.turns_in_place {
+                aim.speed / self.front.top.abs().max(1e-3)
+            } else {
+                1.0
+            };
             let wanted = self.top_on(way, *velocity, drive.yaw, drive.strafes) * share;
             let braking = 2.0 * self.front.decel.abs() * brake * aim.point.distance(from);
             if aim.pass || braking <= 0.0 {
