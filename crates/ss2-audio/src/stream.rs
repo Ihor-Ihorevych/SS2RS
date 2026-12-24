@@ -651,14 +651,15 @@ fn run(rx: &Receiver<Message>, cfg: StreamConfig) {
         }
         jobs.retain(|j| !j.shared.closed.load(Ordering::Acquire));
         for job in &mut jobs {
-            if !job.done && !is_full(job, cfg) {
-                if let Err(panic) = catch_unwind(AssertUnwindSafe(|| feed(job, cfg))) {
-                    let why = ss2_core::crash::payload_message(&*panic);
-                    fail(
-                        job,
-                        &Error::invalid("ogg stream", format!("panicked: {why}")),
-                    );
-                }
+            if !job.done
+                && !is_full(job, cfg)
+                && let Err(panic) = catch_unwind(AssertUnwindSafe(|| feed(job, cfg)))
+            {
+                let why = ss2_core::crash::payload_message(&*panic);
+                fail(
+                    job,
+                    &Error::invalid("ogg stream", format!("panicked: {why}")),
+                );
             }
         }
     }
