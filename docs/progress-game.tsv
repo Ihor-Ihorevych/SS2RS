@@ -1,3 +1,3 @@
 # Counts measured on an install, one row per measurement (asset-export numbers); docs/PROGRESS.md.
-date	file_types	file_types_loading	files	files_loaded	levels	levels_loaded	classes	classes_registered	records	records_registered
-2026-12-24	29	29	10681	10681	58	58	94	59	73095	37860
+date	file_types	file_types_loading	files	files_loaded	levels	levels_loaded	classes	classes_registered	records	records_registered	weapons	weapons_working	enemies	enemies_resolved
+2026-12-24	29	29	10681	10681	58	58	94	59	73095	37860	16	16	66	64

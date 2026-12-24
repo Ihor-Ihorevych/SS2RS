@@ -19,10 +19,15 @@ Eleven unit tests: counting per track and per phase on a sample roadmap, follow-
 
 ## The game part
 
-`docs/progress-game.tsv` holds one row per measurement, oldest first: the date and then counts only (file types with a reader and those where every file loads, files and those that load, levels and those that load, entity classes of the levels and those the game registers, entity records and those of a registered class). Add a row with `asset-export numbers --install DIR --date YYYY-MM-DD` (`docs/ASSET_EXPORT.md`) on an install; CI has no game data and only reads the file. `cargo xtask progress` shows the last row and the one before it, `--json` adds a `game` member (`null` without the file). A damaged file is an error. CI writes the report to the run summary; nothing is posted on pull requests.
+`docs/progress-game.tsv` holds one row per measurement, oldest first: the date and then counts only (file types with a reader and those where every file loads, files and those that load, levels and those that load, entity classes of the levels and those the game registers, entity records and those of a registered class, weapons and those that work, enemies and those with every attack resolved). Add a row with `asset-export numbers --install DIR --date YYYY-MM-DD` (`docs/ASSET_EXPORT.md`) on an install; CI has no game data and only reads the file. `cargo xtask progress` shows the last row and the one before it, `--json` adds a `game` member (`null` without the file). A damaged file is an error. CI writes the report to the run summary; nothing is posted on pull requests.
 
-"Registered" is not "implemented": a class the game registers can still lack behaviour, and weapons and enemies are not counted on their own. The other way round, a class that is not registered is not necessarily missing from the game: another pass of the level load may read its records (path markers, tactics and macro scripts are read that way), so the share of registered records understates what works.
+Weapons and enemies (`ss2_game::census::implemented`, the retail game's parameter files only):
 
-## Not covered (follow-up T11-012b)
+- **Weapons:** the `<name>Weapon.ep` files, without the circular saw's thrown blades. One works when the engine takes it up (its timing and first-person model load) and fires it (`weapon_fire::fire_kind` knows how and the shot's single-player data loads). It does not say that the weapon looks, sounds or hurts as in the original.
+- **Enemies:** the parameter files of `Databases/Puppets/{Enemies,Bosses,Turrets,BossTurrets}` whose puppet attack record has something to hit with (variants of one enemy count each). One counts when every attack listed is read: named, a melee blast with its damage, every blast of a shooting process with bullets or a projectile that loads; a list of attacks the engine does not read counts against it. It does not say that the behaviour orders the attack, or that it plays as in the original.
 
-Weapons and enemies implemented, a weighted measure by task size, a history of the roadmap numbers (the game numbers keep theirs as rows), a page on the documentation site, and a CI step that posts the report on each pull request. The GitHub issue of T11-012 stays open.
+"Registered" is not "implemented": a class the game registers can still lack behaviour. The other way round, a class that is not registered is not necessarily missing from the game: another pass of the level load may read its records (path markers, tactics and macro scripts are read that way), so the share of registered records understates what works.
+
+## Not covered
+
+A weighted measure by task size, a history of the roadmap numbers (the game numbers keep theirs as rows), a page on the documentation site. A CI step that comments the report on each pull request was left out on purpose (a bot comment on each push is noise and needs a token with write rights): CI writes it to the run summary.

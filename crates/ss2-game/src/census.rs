@@ -8,11 +8,15 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use ss2_format_ep::EntityParams;
 use ss2_sim::SpawnReport;
-use ss2_vfs::Vfs;
 use ss2_vfs::levels::discover_levels;
+use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
+use crate::enemy_attacks::{attacks_resolved, resolve_tables};
 use crate::entities::GameplayWorld;
+use crate::weapon_data::{load_weapon, weapon_named};
+use crate::weapon_fire::{FireKind, fire_kind};
 
 /// The entity records of one spawned level.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -110,6 +114,101 @@ pub fn census(vfs: &dyn Vfs) -> ss2_core::error::Result<Vec<LevelCensus>> {
         .collect())
 }
 
+/// The retail game's parameter files (mods live in folders of their own).
+const PARAMS_DIR: &str = "content/serioussam2/databases/entityparams";
+
+/// The folders of the enemies' puppet files. The NPCs', the vehicles', the animals' and the cutscenes' are other
+/// folders.
+const ENEMY_DIRS: [&str; 4] = [
+    "content/serioussam2/databases/puppets/enemies",
+    "content/serioussam2/databases/puppets/bosses",
+    "content/serioussam2/databases/puppets/turrets",
+    "content/serioussam2/databases/puppets/bossturrets",
+];
+
+/// What of an install's weapons and enemies the engine can work (T11-012b).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Implemented {
+    /// Weapons with a `<name>Weapon.ep` file.
+    pub weapons: usize,
+    /// Those the engine takes up (timing and model load) and fires (the shot's data loads).
+    pub weapons_working: usize,
+    /// Puppet parameter files with something to hit with.
+    pub enemies: usize,
+    /// Those with every attack resolved (`crate::enemy_attacks`).
+    pub enemies_resolved: usize,
+}
+
+/// The stem of the weapon a parameter file is for; `None` for any other file. The circular saw's thrown blades
+/// have a file named like a weapon's but are no weapon of their own.
+fn weapon_stem(file: &str) -> Option<&str> {
+    file.strip_suffix("weapon.ep")
+        .filter(|stem| !stem.is_empty() && *stem != "circularsawblades")
+}
+
+/// Whether the weapon of files `stem` can be taken up and fired.
+fn weapon_works(vfs: &dyn Vfs, stem: &str) -> bool {
+    let Some(index) = weapon_named(stem) else {
+        return false;
+    };
+    let shot = match fire_kind(index) {
+        Some(FireKind::Hitscan) => {
+            crate::hitscan_data::load_hitscan_for_weapon(vfs, index, false).is_ok()
+        }
+        Some(FireKind::Projectile) => {
+            crate::projectile_data::load_projectile_for_weapon(vfs, index, false).is_ok()
+        }
+        Some(FireKind::Beam) => crate::beam_gun::load_beam_params(vfs, false).is_ok(),
+        Some(FireKind::CircularSaw) => crate::circular_saw::load_saw_params(vfs, false).is_ok(),
+        // The bomb launches nothing: paying for it is the whole shot.
+        Some(FireKind::SeriousBomb) => true,
+        None => false,
+    };
+    shot && load_weapon(vfs, index, false).is_ok()
+}
+
+/// Count the weapons and the enemies of `vfs` ([`Implemented`]).
+///
+/// # Errors
+/// The folder of parameter files could not be listed.
+pub fn implemented(vfs: &dyn Vfs) -> ss2_core::error::Result<Implemented> {
+    let mut out = Implemented::default();
+    for entry in vfs.list(&VfsPath::new(PARAMS_DIR)?)? {
+        if let Some(stem) = weapon_stem(&entry.name) {
+            out.weapons += 1;
+            out.weapons_working += usize::from(weapon_works(vfs, stem));
+        }
+    }
+    let mut dirs = Vec::new();
+    for dir in ENEMY_DIRS {
+        let dir = VfsPath::new(dir)?;
+        if vfs.exists(&dir) {
+            dirs.push(dir);
+        }
+    }
+    while let Some(dir) = dirs.pop() {
+        for entry in vfs.list(&dir)? {
+            let path = VfsPath::new(&format!("{}/{}", dir.as_str(), entry.name))?;
+            if entry.kind == EntryKind::Dir {
+                dirs.push(path);
+            } else if let Some(resolved) = enemy_resolved(vfs, &path) {
+                out.enemies += 1;
+                out.enemies_resolved += usize::from(resolved);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `None`: not a puppet file with something to hit with.
+fn enemy_resolved(vfs: &dyn Vfs, path: &VfsPath) -> Option<bool> {
+    let bytes = vfs.read(path).ok()?;
+    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let attack = params.root.find("pp_paPuppetAttack")?.as_object()?;
+    let tables = resolve_tables(vfs, path.as_str()).ok()?;
+    attacks_resolved(attack, &tables)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +263,28 @@ mod tests {
             }
         );
         assert_eq!(totals.len(), 2);
+    }
+
+    #[test]
+    fn a_weapon_is_counted_by_its_file_and_works_only_with_its_data() {
+        assert_eq!(weapon_stem("coltweapon.ep"), Some("colt"));
+        for other in [
+            "coltweapon_dm.ep",
+            "coltweaponrendering.ep",
+            "beamgunweapon - copy.ep",
+            "circularsawbladesweapon.ep",
+            "comboweaponsitem.ep",
+        ] {
+            assert_eq!(weapon_stem(other), None, "{other}");
+        }
+        let vfs = ss2_vfs::MemoryVfs::from_files([(
+            "content/serioussam2/databases/entityparams/coltweapon.ep",
+            b"nonsense".as_slice(),
+        )])
+        .unwrap();
+        let counted = implemented(&vfs).unwrap();
+        assert_eq!((counted.weapons, counted.weapons_working), (1, 0));
+        assert_eq!(counted.enemies, 0);
     }
 
     #[test]
