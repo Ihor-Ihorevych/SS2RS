@@ -270,7 +270,10 @@ fn an_enemy_walks_up_to_the_player_it_sees() {
         );
     })
     .unwrap();
-    let away = move |w: &GameplayWorld| w.puppet(id).map_or(f32::MAX, |p| p.position.distance(player));
+    let away = move |w: &GameplayWorld| {
+        w.puppet(id)
+            .map_or(f32::MAX, |p| p.position.distance(player))
+    };
     s.probe("away", move |w| f64::from(away(w))).unwrap();
     let ticks = s
         .run_until(20 * 60, move |w| away(w) <= REACH)
@@ -279,6 +282,9 @@ fn an_enemy_walks_up_to_the_player_it_sees() {
     // No sooner than a walk in a straight line, and it did walk: it was 20 m off.
     let straight = f64::from((20.0 - REACH) / SPEED);
     let taken = s.seconds_of(ticks);
-    assert!(taken >= straight - 0.05 && taken < straight + 3.0, "{taken} s");
+    assert!(
+        taken >= straight - 0.05 && taken < straight + 3.0,
+        "{taken} s"
+    );
     assert!(s.series("away").unwrap().total_rise() < 0.01);
 }
