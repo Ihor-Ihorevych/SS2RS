@@ -2183,8 +2183,7 @@ impl Renderer {
         instance: usize,
         transform: Mat4,
     ) -> Result<(), RenderError> {
-        self.world
-            .set_skinned_transform(&self.queue, instance, transform)
+        self.world.set_skinned_transform(instance, transform)
     }
 
     /// How many static batch looks GPU objects have been made for, for the tests.

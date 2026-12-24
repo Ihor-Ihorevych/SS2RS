@@ -410,6 +410,9 @@ struct GpuSkinnedDraw {
     /// A palette given with [`WorldGpu::set_bone_palette_shared`] that is not in `palette` yet: it is written the
     /// first frame the draw is drawn (T09-281). `None`: `palette` is what the draw shows.
     pending: Option<Arc<[Mat4]>>,
+    /// Whether `instance` holds an older matrix than `transform`: [`WorldGpu::set_skinned_transform`] only keeps the
+    /// new one, and it is written in the first frame the draw is drawn, with its palette (T03-100).
+    instance_stale: bool,
     /// A CPU copy of `instance`'s matrix, kept in step by [`WorldGpu::set_skinned`] and
     /// [`WorldGpu::set_skinned_transform`]: `wgpu::Buffer` cannot be read back, and culling (T04-048) needs it
     /// every frame without a GPU round trip.
@@ -2268,6 +2271,7 @@ impl WorldGpu {
             palette,
             palette_group,
             pending: None,
+            instance_stale: false,
             transform: d.transform,
             bounds: d.bounds,
             sh,
@@ -2347,8 +2351,9 @@ impl WorldGpu {
                     };
                     queue.write_buffer(&g.palette, 0, bytemuck::cast_slice(&skin));
                     g.pending = None;
-                    if g.transform != transform {
+                    if g.transform != transform || g.instance_stale {
                         g.transform = transform;
+                        g.instance_stale = false;
                         queue.write_buffer(
                             &g.instance,
                             0,
@@ -2483,13 +2488,24 @@ impl WorldGpu {
         view_limit: (Vec3, f32),
     ) {
         for d in &mut self.skinned {
-            let Some(palette) = &d.pending else { continue };
+            if d.pending.is_none() && !d.instance_stale {
+                continue;
+            }
             if d.refraction.is_none()
                 && !(skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
                     && d.opacity > 0.0)
             {
                 continue;
             }
+            if d.instance_stale {
+                queue.write_buffer(
+                    &d.instance,
+                    0,
+                    bytemuck::cast_slice(&d.transform.to_cols_array()),
+                );
+                d.instance_stale = false;
+            }
+            let Some(palette) = &d.pending else { continue };
             // Checked when it was given: it only fails if the draw's mesh changed since.
             if let Ok(skin) = Self::skin_bytes(&self.skinned_meshes[d.mesh as usize], palette) {
                 queue.write_buffer(&d.palette, 0, bytemuck::cast_slice(&skin));
@@ -2501,7 +2517,6 @@ impl WorldGpu {
     /// Move skinned instance `instance` to `transform` from the next frame on.
     pub(crate) fn set_skinned_transform(
         &mut self,
-        queue: &wgpu::Queue,
         instance: usize,
         transform: Mat4,
     ) -> Result<(), RenderError> {
@@ -2512,11 +2527,9 @@ impl WorldGpu {
         }
         let draw = self.skinned_draw_mut(instance)?;
         draw.transform = transform;
-        queue.write_buffer(
-            &draw.instance,
-            0,
-            bytemuck::cast_slice(&transform.to_cols_array()),
-        );
+        // Written in the first frame the draw is drawn (`write_pending_palettes`): a draw out of the view costs
+        // nothing until it is seen (T03-100).
+        draw.instance_stale = true;
         Ok(())
     }
 
