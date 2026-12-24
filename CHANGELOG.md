@@ -91,6 +91,7 @@ mod author.
 ### Fixed
 
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
+- Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
 - Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
@@ -433,6 +434,10 @@ mod author.
   no longer takes the place of a damaged one.
 - Levels full of animated props (swaying plants and the like) take less of each frame: props that move the same way share one pose.
 - Big fights with many enemies in view cost less: their animation poses are sent to the graphics card only for the parts that are really drawn (about 3 ms of a frame less with 200 enemies in view).
+- Windows: when the game cannot start or stops with an error, the text window beside it no longer closes at once. It says what happened, where the log is and what to do, and waits for Enter (`SS2_NO_PAUSE=1` turns the waiting off) (T12-023).
+- A missing or old graphics driver is now explained in plain words (update the driver from NVIDIA, AMD or Intel) and the log says when the picture is drawn by the processor, which makes the game far too slow (T12-023).
+- The first window now fits the screen: on a 1080p laptop with 150 % scaling or on a 1366 x 768 screen it opened bigger than the screen (T12-023).
+- The README in the zip says how to get past Windows's warning and where the log is, no longer calls mods "not done", and no longer says that model detail does nothing (T12-023).
 
 ## [0.1.0] - 2026-12-22
 

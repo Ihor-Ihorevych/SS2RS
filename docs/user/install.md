@@ -21,8 +21,8 @@ Devolver Digital. "Serious Sam" and "Serious Engine" are trademarks of their own
   movies, levels or game executables. The README and the NOTICE file say so.
 - **Not a way to get the game.** You need your own legally obtained copy of Serious Sam 2. The
   project does not provide one.
-- **Not finished.** The campaign and co-op play, with known rough spots (the README lists them); mods
-  and the dedicated server over the network are still planned ([roadmap](../roadmap/README.md)).
+- **Not finished.** The campaign, co-op and data mods play, with known rough spots (the README lists them); the dedicated
+  server over the network is still planned ([roadmap](../roadmap/README.md)).
 
 ## Supported game versions
 

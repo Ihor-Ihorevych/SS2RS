@@ -160,7 +160,12 @@ impl App {
 
     /// [`Self::write_save`]; with `later` the packing and the file are left to a thread (`save_writer`), and whatever
     /// reads the folder waits for it.
-    fn write_save_with(&mut self, file: &str, name: &str, later: bool) -> Result<(), String> {
+    pub(super) fn write_save_with(
+        &mut self,
+        file: &str,
+        name: &str,
+        later: bool,
+    ) -> Result<(), String> {
         if self.is_coop_client() {
             return Err(ONLY_THE_HOST.to_string());
         }
@@ -211,7 +216,9 @@ impl App {
         if self.level_end.is_some() || !matches!(self.phase, Some(Phase::Playing(_))) {
             return;
         }
-        match self.write_save(QUICK_SAVE, "") {
+        // T03-098: packed and written by the save thread, as the automatic one is: on the frame a save of a few
+        // megabytes held it for tens of milliseconds.
+        match self.write_save_with(QUICK_SAVE, "", true) {
             Ok(()) => {}
             Err(e) => self.note(&format!("Cannot save: {e}")),
         }

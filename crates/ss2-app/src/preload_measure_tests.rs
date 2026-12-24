@@ -169,6 +169,29 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
     if !report {
         return;
     }
+    // T03-098: F6 on the frame: encode, pack, write and sync the whole save.
+    let saves = std::env::temp_dir().join("ss2-hitch-probe-saves");
+    std::fs::create_dir_all(&saves).unwrap();
+    app.save_dir = Some(saves.clone());
+    for _ in 0..3 {
+        let at = Instant::now();
+        let saved = app.write_save("probe.ss2save", "");
+        let size = std::fs::metadata(saves.join("probe.ss2save")).map_or(0, |m| m.len());
+        println!(
+            "quick save on the frame: {:.1} ms, {size} bytes, {saved:?}",
+            at.elapsed().as_secs_f64() * 1e3
+        );
+    }
+    for _ in 0..3 {
+        let at = Instant::now();
+        let saved = app.write_save_with("probe.ss2save", "", true);
+        println!(
+            "quick save handed to the save thread: {:.1} ms on the frame, {saved:?}",
+            at.elapsed().as_secs_f64() * 1e3
+        );
+        crate::save_writer::flush();
+    }
+    let _ = std::fs::remove_dir_all(&saves);
     let log = log.lock().unwrap();
     let after = &log[started..];
     let mut threads: BTreeMap<&str, Vec<&Access>> = BTreeMap::new();
@@ -272,4 +295,151 @@ fn load_memory_measure() {
         loading.elapsed().as_millis(),
         peaks()
     );
+}
+
+/// What is left to be read the first time it is needed in play (T03-098): each first use below timed on its own, the
+/// best of three (the first of them is the cold one; the operating system's cache is warm for the rest, as it is for a
+/// second visit). Run by name, with a GPU: `SS2_DATA_DIR=... cargo test -p ss2-app --lib first_use_costs -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "a measurement, run by name"]
+fn first_use_costs() {
+    let dir = ss2_testkit::require_game_data!();
+    let _gpu = crate::test_frames::gpu_guard();
+    let Ok(mut renderer) = ss2_render::Renderer::new_offscreen((64, 64)) else {
+        eprintln!("SKIPPED (no GPU adapter)");
+        return;
+    };
+    let vfs = ss2_vfs::mount_install(&dir).expect("the install mounts");
+    let ms = |at: Instant| at.elapsed().as_secs_f64() * 1e3;
+    let report = |what: &str, times: &[f64]| {
+        let best = times.iter().copied().fold(f64::MAX, f64::min);
+        println!("{what}: first {:.2} ms, best {best:.2} ms", times[0]);
+    };
+    let time = |what: &str, mut run: Box<dyn FnMut() + '_>| {
+        let times: Vec<f64> = (0..3)
+            .map(|_| {
+                let at = Instant::now();
+                run();
+                ms(at)
+            })
+            .collect();
+        report(what, &times);
+    };
+    time(
+        "serious bomb glare (GlobalGameParameters)",
+        Box::new(|| {
+            let _ = ss2_game::bomb_glare::SeriousBombGlare::read_or_retail(&vfs);
+        }),
+    );
+    time(
+        "sniper zoom parameters",
+        Box::new(|| {
+            ss2_game::sniper_zoom::load_zoom_params(&vfs, false).unwrap();
+        }),
+    );
+    time(
+        "hand grenade parameters",
+        Box::new(|| {
+            ss2_game::hand_grenade::HandGrenade::load(&vfs).unwrap();
+        }),
+    );
+    time(
+        "auto aim parameters",
+        Box::new(|| {
+            let _ = ss2_game::auto_aim::AutoAimAngle::read_or_retail(&vfs);
+        }),
+    );
+    time(
+        "zoom sound scheme",
+        Box::new(|| {
+            crate::model_sounds::weapon_scheme_sound(&vfs, ss2_game::sniper_zoom::SNIPER, "Zoom");
+        }),
+    );
+    // A boss's icon and name, from the parameter file of every kind of 1_8_bossarena and 6_5_bossarena.
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    for id in ["1_8_bossarena", "6_5_bossarena"] {
+        let Some(level) = levels.iter().find(|l| l.id == id) else {
+            continue;
+        };
+        let mut gameplay = ss2_game::entities::GameplayWorld::new();
+        gameplay
+            .spawn_level(&vfs.read(&level.wld).unwrap())
+            .unwrap();
+        for (params, _) in gameplay.puppet_kinds() {
+            time(
+                &format!("boss icon and name of {params}"),
+                Box::new(|| {
+                    let _ = ss2_game::rides::boss_icon(&vfs, &params);
+                    let _ = ss2_game::rides::boss_name(&vfs, &params);
+                }),
+            );
+        }
+    }
+    // The two textures of the bullet tracers, read and uploaded the first time a shot leaves one.
+    for path in [
+        "Content/SeriousSam2/Textures/Effects/Bullets/BulletTrail_01.tex",
+        "Content/SeriousSam2/Textures/Effects/Bullets/BulletTrail_02.tex",
+    ] {
+        let at = Instant::now();
+        let data = crate::particles_view::read_texture(&vfs, path).unwrap();
+        let read = ms(at);
+        renderer.create_texture(&data).unwrap();
+        println!(
+            "tracer texture {path}: read {read:.2} ms, with the upload {:.2} ms",
+            ms(at)
+        );
+    }
+    // A picture of a 2560x1440 window, encoded and written as a screenshot is.
+    let (w, h) = (2560u32, 1440u32);
+    let pixels: Vec<u8> = (0..w * h * 4)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let image = ss2_render::ImageRgba8 {
+        width: w,
+        height: h,
+        pixels,
+    };
+    let folder = std::env::temp_dir().join("ss2-hitch-probe-shots");
+    let at = Instant::now();
+    let path = crate::screenshot::save_interactive(&folder, &image).unwrap();
+    println!(
+        "screenshot of 2560x1440 encoded and written on the frame: {:.1} ms",
+        ms(at)
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = path;
+    // A step of the render scale: the targets are made again at the next size.
+    if let Ok(mut big) = ss2_render::Renderer::new_offscreen((1920, 1080)) {
+        big.set_msaa(4);
+        let camera = ss2_render_api::Camera::default();
+        let sky = ss2_ui::Color([0.2, 0.3, 0.5, 1.0]);
+        let mut frame = |scale: f32| {
+            big.set_render_scale(scale);
+            let at = Instant::now();
+            big.render_world_to_image(&camera, None, sky).unwrap();
+            ms(at)
+        };
+        let steady: Vec<f64> = (0..4).map(|_| frame(1.0)).collect();
+        println!("render at 1.0, 1920x1080, 4x: {steady:.1?} ms");
+        for scale in [0.95, 0.9, 0.85, 0.95, 1.0] {
+            let first = frame(scale);
+            let again = frame(scale);
+            println!("render scale {scale}: first frame {first:.1} ms, next {again:.1} ms");
+        }
+    }
+    // A crosshair, each of the twenty, read, decoded and uploaded.
+    let mut assets = crate::hud_assets::HudAssets::load(&mut renderer, &vfs);
+    for index in 0..20u8 {
+        let at = Instant::now();
+        assets.ensure_crosshair(&mut renderer, &vfs, index);
+        println!("crosshair {index}: {:.2} ms", ms(at));
+    }
+    // Every character a player may look like: the body's model, read and uploaded.
+    for look in ss2_game::player_look::all(&vfs) {
+        let mut cache = crate::puppet_render::PuppetModelCache::new();
+        let at = Instant::now();
+        let loaded = crate::puppet_render::load_body(&mut renderer, &vfs, &mut cache, &look.model);
+        println!("body of {:?}: {:.2} ms, loaded {loaded}", look.id, ms(at));
+    }
 }

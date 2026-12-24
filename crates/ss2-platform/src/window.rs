@@ -467,6 +467,23 @@ impl Driver<'_> {
         for note in &plan.notes {
             tracing::warn!("{note}");
         }
+        // A window asked for in logical pixels can be bigger than a small or scaled screen (T12-023).
+        let (w, h) = match (
+            &fullscreen,
+            event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next()),
+        ) {
+            (None, Some(monitor)) if !cfg!(target_os = "android") => {
+                let screen = monitor.size();
+                display::fit_to_monitor(
+                    (w, h),
+                    translate::sanitize_scale(monitor.scale_factor()),
+                    (screen.width, screen.height),
+                )
+            }
+            _ => (w, h),
+        };
         let attributes = Window::default_attributes()
             .with_title(self.config.title.clone())
             .with_window_icon(self.config.icon.as_ref().and_then(|icon| {
