@@ -3023,6 +3023,9 @@ pub struct GameplayWorld {
     /// (T08-036, module `replica`); empty on a host.
     #[serde(skip)]
     replica_ids: BTreeMap<u64, EntityId>,
+    /// The (spawner, kind) pairs a replica could find no template for and has said so (T08-110).
+    #[serde(skip)]
+    replica_unmade: BTreeSet<(u64, u32)>,
     /// T08-077, replica: the puppets the host says burn, each with its number of flames; empty on a host.
     #[serde(skip)]
     replica_burning: BTreeMap<EntityId, u8>,
@@ -3313,6 +3316,7 @@ impl GameplayWorld {
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
+            replica_unmade: BTreeSet::new(),
             replica_burning: BTreeMap::new(),
             replica_looks: BTreeMap::new(),
             replica_mode: false,
