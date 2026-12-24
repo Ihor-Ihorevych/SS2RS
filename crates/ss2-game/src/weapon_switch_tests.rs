@@ -792,6 +792,35 @@ fn the_replica_overwrites_a_drifted_ammo_count_but_not_while_firing() {
     assert_eq!(client.inventory_net().ammo, net.ammo);
 }
 
+/// T09-038: bullets picked up with the fire key down reach the gun at once, and shots the host has not counted yet
+/// are not given back.
+#[test]
+fn ammunition_picked_up_while_firing_reaches_the_client() {
+    let (mut client, mut cache, vfs) = client_with_host_weapons();
+    let bullets = |c: &PlayerWeapons| c.ammo().count(AmmoKind::Bullets);
+    let mut net = client.inventory_net();
+    let mut hear = |c: &mut PlayerWeapons, count: u16, quiet: bool| {
+        net.ammo[AmmoKind::Bullets.index()] = count;
+        c.apply_replicated(&net, None, quiet, &mut cache, &vfs);
+    };
+    hear(&mut client, 10, true);
+    // Seven shots here, of which the host has counted four.
+    client.ammo_mut().set_count(AmmoKind::Bullets, 3);
+    hear(&mut client, 6, false);
+    assert_eq!(bullets(&client), 3, "its own shots are not given back");
+    hear(&mut client, 56, false);
+    assert_eq!(bullets(&client), 53, "50 picked up");
+    hear(&mut client, 56, false);
+    assert_eq!(bullets(&client), 53, "and only once");
+    // A gun that ran dry fires again.
+    client.ammo_mut().set_count(AmmoKind::Bullets, 0);
+    hear(&mut client, 2, false);
+    hear(&mut client, 22, false);
+    assert_eq!(bullets(&client), 20);
+    hear(&mut client, 21, true);
+    assert_eq!(bullets(&client), 21, "the fire key is up: the host's count");
+}
+
 #[test]
 fn a_held_weapon_the_host_seat_lost_is_put_down_for_its_weapon() {
     let (mut client, mut cache, vfs) = client_with_host_weapons();
