@@ -1321,7 +1321,14 @@ impl PlaySession {
                 let fluid = self
                     .gameplay
                     .fluid_at(self.walker.position, crate::player_hull::PLAYER_HULL_HEIGHT);
+                // The floor's numbers act only on who stands on it (`docs/re/mat.md`).
+                let floor = self
+                    .walker
+                    .grounded
+                    .then(|| self.ground_material(self.walker.position))
+                    .flatten();
                 let walk = WalkInput {
+                    floor_grip: self.gameplay.player_floor_grip(floor),
                     pitch: self.camera.pitch(),
                     rise: f32::from(u8::from(input.jump)) - f32::from(u8::from(input.crouch)),
                     fluid,
@@ -1344,13 +1351,7 @@ impl PlaySession {
                         power_ups::SPEED_MULTIPLIER
                     } else {
                         1.0
-                    } * self.gameplay.player_floor_speed(
-                        // The floor slows or speeds only who stands on it (`docs/re/mat.md`).
-                        self.walker
-                            .grounded
-                            .then(|| self.ground_material(self.walker.position))
-                            .flatten(),
-                    ),
+                    } * self.gameplay.player_floor_speed(floor),
                     jump_multiplier: if self.is_power_up_active(PowerUpIndex::Jump) {
                         power_ups::JUMP_SPEED_MULTIPLIER
                     } else {

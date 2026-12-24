@@ -465,10 +465,12 @@ impl WalkConfig {
         // Stored nominal ground speed, one for all directions (high).
         speed: 7.5,
         // Measured on the running original (T01-432, medium): a linear ramp of about 47 units/s^2, full speed in
-        // about 0.16 s. The stored `pep_fAcceleration` (75) drives a joint force, not dv/dt directly.
+        // about 0.16 s, on a hardwood floor (T04-146): the stored `pep_fAcceleration` (75) times that floor's
+        // grip of 0.632. [`WalkInput::floor_grip`] scales it for other floors.
         accel: 47.0,
-        // Measured (T01-432, medium): about 55 to 60 units/s^2, a stop in about 0.14 s (stored
-        // `pep_fDecceleration` 45 is again a joint force).
+        // Measured (T01-432, medium): about 55 to 60 units/s^2, a stop in about 0.14 s, on the same hardwood
+        // floor. **Doubt** (T04-146): the stored 45 times its grip is 28.5, and the measured 55 is a turn
+        // (drive and brake at once).
         friction: 57.0,
         // T07-086: in the air the motion joint has no force except inside the air-control window,
         // where its two limits are the stored land numbers (75 and 45) times the air-control
@@ -533,6 +535,11 @@ pub struct WalkInput {
     /// gated off while crouched (no spec rule says the power-up should be, unlike sprint); the
     /// crouch halves the product (T07-087).
     pub speed_multiplier: f32,
+    /// What [`WalkConfig::accel`] and [`WalkConfig::friction`] are multiplied by on the floor stood
+    /// on (T04-146: its friction over that of the floor the two were measured on), 1.0 doing
+    /// nothing. Not read in the air or in the water. A number that is not finite or is negative
+    /// counts as 1.
+    pub floor_grip: f32,
     /// Extra multiplier on [`WalkConfig::jump_speed`] (T09-049, `ss2_game::power_ups`'s own
     /// "serious jump" `JUMP_SPEED_MULTIPLIER`), 1.0 doing nothing. The original's own "serious
     /// jump" power-up also substitutes the air-control window's three numbers
@@ -568,6 +575,7 @@ impl Default for WalkInput {
             crouch: false,
             sprint: false,
             speed_multiplier: 1.0,
+            floor_grip: 1.0,
             jump_multiplier: 1.0,
             air_power_up: None,
             air_level: AirControlOverride::default(),
@@ -1059,13 +1067,19 @@ impl Walker {
             }
         }
         let horizontal = if self.grounded {
-            let rate = if wish == Vec2::ZERO {
-                cfg.friction
+            let grip = if input.floor_grip.is_finite() && input.floor_grip >= 0.0 {
+                input.floor_grip
             } else {
-                cfg.accel
+                1.0
+            };
+            let rate = if wish == Vec2::ZERO {
+                cfg.friction * grip
+            } else {
+                let accel = cfg.accel * grip;
+                accel
                     - self
                         .climb_drag(target, gravity)
-                        .min(cfg.accel * (1.0 - CLIMB_LEAST))
+                        .min(accel * (1.0 - CLIMB_LEAST))
             };
             move_towards(horizontal, target, rate * h)
         } else if cfg.air_control_period > 0.0 {
