@@ -747,6 +747,10 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         replica.events_before_join = replica.events_before_join.saturating_add(1);
         return;
     }
+    // T08-093: the own shots and breath are shown here as they happen.
+    if event.shown_by() == Some(replica.local) {
+        return;
+    }
     let sound = event.to_world_sound(&|host| session.gameplay.replica_local_id(host));
     if let Some(sound) = sound {
         session.gameplay.inject_world_sound(sound);
@@ -806,6 +810,21 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                     scheme_id: scheme,
                     params_path,
                 });
+        }
+        NetEvent::Effect {
+            effect,
+            at,
+            rotation,
+            stretch,
+            ..
+        } => {
+            let event = crate::entities::EffectEvent {
+                effect,
+                position: at,
+                rotation,
+                stretch,
+            };
+            session.gameplay.queue_effect(event, None);
         }
         NetEvent::Say(line) => session.gameplay.inject_message(line),
         NetEvent::Mission(sync) => session.gameplay.apply_mission_sync(&sync),
@@ -1524,8 +1543,18 @@ impl PlaySession {
             crate::combat_fx::CombatFx::Death(d) => self.gameplay.death_velocity(d.entity),
             _ => Vec3::ZERO,
         };
-        for fx in self.fx.take_tap() {
-            made.extend(NetEvent::from_fx(&fx, &speed));
+        for (fx, seat) in self.fx.take_tap() {
+            made.extend(NetEvent::from_fx(&fx, seat.map(PlayerSlot), &speed));
+        }
+        // T08-093: what enemies appear in, and the beams that end in the air.
+        for (event, seat) in tapped.effects {
+            made.push(NetEvent::Effect {
+                effect: event.effect,
+                at: event.position,
+                rotation: event.rotation,
+                stretch: event.stretch,
+                seat: seat.map(PlayerSlot),
+            });
         }
         // Puppets hurt or dead.
         let mut now = BTreeMap::new();
@@ -1612,7 +1641,16 @@ impl PlaySession {
             made.push(NetEvent::Mission(mission));
         }
         self.collect_clips(&mut made);
+        // T08-093: not what the only other player's own machine has shown.
+        let others: Vec<_> = self
+            .seated()
+            .into_iter()
+            .filter(|s| *s != self.local)
+            .collect();
         for e in made {
+            if others.iter().all(|s| e.shown_by() == Some(*s)) {
+                continue;
+            }
             self.coop_note(e);
         }
     }

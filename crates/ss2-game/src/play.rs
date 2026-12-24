@@ -2717,10 +2717,12 @@ impl PlaySession {
             voice(&mut self.gameplay, "UnderWaterBubbles");
             // T07-063: seen as well as heard, at the eye.
             let eye = self.camera.camera();
+            self.fx.set_seat(Some(self.active.0));
             self.fx.push(CombatFx::Bubbles {
                 position: eye.position,
                 rotation: eye.rotation,
             });
+            self.fx.set_seat(None);
         }
         if events.warning {
             voice(&mut self.gameplay, "Drown");
@@ -4068,18 +4070,22 @@ impl PlaySession {
             self.end_predicted_shot(fired.as_ref().is_ok_and(|o| !o.spawned.is_empty()));
         }
         let outcome = fired?;
+        // T08-093: the shooter's own machine shows what follows by itself.
+        let seat = Some(self.active.0);
+        self.fx.set_seat(seat);
         // T09-015h: everything the beam met, and its miss effect when that is nothing.
         for tick in &outcome.beams {
             for hit in &tick.hits {
                 self.touched(weapon_contact::BEAM_EVENT, hit.touched(tick.direction));
             }
             if let (Some(point), Some(effect)) = (tick.miss_point(), &tick.miss_effect) {
-                self.gameplay.queue_effect(EffectEvent {
+                let event = EffectEvent {
                     effect: effect.clone(),
                     position: point,
                     rotation: tick.miss_rotation(),
                     stretch: 1.0,
-                });
+                };
+                self.gameplay.queue_effect(event, seat);
             }
         }
         // T09-015g: what the saw's middle ray met, for the effect and the sound of its surface
@@ -4096,6 +4102,7 @@ impl PlaySession {
         );
         // T09-014: and the tracers they leave.
         combat_fx::hitscan_trails(weapon_index, &outcome.hitscan, &mut self.fx);
+        self.fx.set_seat(None);
         // T09-050: credit each hitscan/projectile-launch kill's own `GetKillScore` *before*
         // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
         // reason: `kill_score_of` needs the puppet still here).

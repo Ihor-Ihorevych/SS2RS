@@ -303,6 +303,7 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             point: at,
             normal: up,
             direction: -up,
+            seat: Some(PlayerSlot(1)),
         },
         NetEvent::Death {
             entity: 4,
@@ -2250,4 +2251,97 @@ fn a_client_knows_how_fast_what_burst_and_what_exploded_was_moving() {
     assert_eq!(bursts, flew);
     assert_eq!(deaths, [ran]);
     assert_eq!(broke, [slid]);
+}
+
+/// The fight's effects of a tick, one of each kind a client is told, made while `seat` shoots.
+fn one_of_each(host: &mut PlaySession, seat: Option<u8>) {
+    use crate::combat_fx::{BulletTrail, CombatFx, PuppetWater, Surface, SurfaceImpact};
+    let impact = SurfaceImpact {
+        surface: Surface::World(ss2_physics::query::PhysMaterialId(3)),
+        point: Vec3::ONE,
+        normal: Vec3::Y,
+        direction: Vec3::NEG_Y,
+    };
+    let event = crate::weapon_contact::SAW_EVENT;
+    host.fx.set_seat(seat);
+    host.fx.push(CombatFx::Impact(impact.clone()));
+    host.fx.push(CombatFx::Touch { event, impact });
+    host.fx.push(CombatFx::Trail(BulletTrail {
+        start: Vec3::ONE,
+        direction: Vec3::X,
+        length: 12.5,
+        moving: true,
+    }));
+    host.fx.push(CombatFx::Bubbles {
+        position: Vec3::ONE,
+        rotation: Quat::IDENTITY,
+    });
+    host.fx.set_seat(None);
+    host.fx.push(CombatFx::PuppetWater(PuppetWater {
+        params_path: "d.ep".into(),
+        drown: true,
+        position: Vec3::ONE,
+        rotation: Quat::IDENTITY,
+    }));
+    host.fx.push(CombatFx::PropSplash {
+        point: Vec3::ONE,
+        stretch: 2.0,
+    });
+    host.fx
+        .push(CombatFx::ToolFlew(crate::puppet_tools::FlungTool {
+            model: "club.mdl".into(),
+            position: Vec3::ONE,
+            rotation: Quat::IDENTITY,
+            stretch: 1.0,
+            velocity: Vec3::X,
+            spin: Vec3::Y,
+            life: 3.0,
+        }));
+    host.gameplay_mut().queue_effect(
+        crate::entities::EffectEvent {
+            effect: "beam.pfx".into(),
+            position: Vec3::ONE,
+            rotation: Quat::IDENTITY,
+            stretch: 1.0,
+        },
+        seat,
+    );
+}
+
+/// T08-093: what an enemy appears in, tracers, saw and beam sparks, bubbles, flung tools and splashes reach a client.
+#[test]
+fn a_client_sees_the_effects_of_the_others_fight() {
+    let (mut host, mut replica) = pair();
+    joined(&mut host, &mut replica);
+    let _ = (host.take_combat_fx(), replica.take_combat_fx());
+    one_of_each(&mut host, None);
+    assert_eq!(deliver(&mut host, &mut replica), 8);
+    let (made, seen) = (host.take_combat_fx(), replica.take_combat_fx());
+    assert_eq!(made.len(), 7);
+    assert_eq!(seen, made);
+    let effects = replica.gameplay_mut().take_effect_events();
+    assert_eq!(effects, host.gameplay_mut().take_effect_events());
+    assert_eq!(effects.len(), 1);
+}
+
+/// T08-093: his own shots are shown by his own machine, once; they are only sent when a third player looks on.
+#[test]
+fn a_client_does_not_see_its_own_shots_twice() {
+    let (mut host, mut replica) = pair();
+    joined(&mut host, &mut replica);
+    let _ = replica.take_combat_fx();
+    one_of_each(&mut host, Some(1));
+    assert_eq!(
+        deliver(&mut host, &mut replica),
+        3,
+        "nobody else to show them"
+    );
+    assert_eq!(replica.take_combat_fx().len(), 3);
+    assert!(host.seat_player(PlayerSlot(2), "Three"));
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    one_of_each(&mut host, Some(1));
+    assert_eq!(deliver(&mut host, &mut replica), 8, "the third sees them");
+    assert_eq!(replica.take_combat_fx().len(), 3);
+    assert!(replica.gameplay_mut().take_effect_events().is_empty());
 }

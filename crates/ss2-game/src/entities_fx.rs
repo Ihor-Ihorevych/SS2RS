@@ -192,7 +192,13 @@ impl GameplayWorld {
     /// Queue a one-shot effect for the presentation ([`Self::take_effect_events`]): a weapon's
     /// (T09-015h, the beam's miss effect). Bounded like the other presentation queues, the
     /// oldest dropped, so a session nobody watches does not grow.
-    pub fn queue_effect(&mut self, event: EffectEvent) {
+    /// `seat` is the player whose own machine shows it by itself, `None` when no client does (T08-093).
+    pub fn queue_effect(&mut self, event: EffectEvent, seat: Option<u8>) {
+        if let Some(tap) = &mut self.tap_effects
+            && tap.len() < MAX_QUEUED
+        {
+            tap.push((event.clone(), seat));
+        }
         if self.effect_events.len() >= MAX_QUEUED {
             self.effect_events.remove(0);
         }

@@ -27,8 +27,8 @@ use ss2_sim::EntityId;
 
 use super::{Reader, Writer};
 use crate::combat_fx::{
-    CombatFx, CorpseSink, DeathBurst, ProjectileBurst, ProjectileContact, ProjectileSource,
-    PropLanding, Surface, SurfaceImpact,
+    BulletTrail, CombatFx, CorpseSink, DeathBurst, ProjectileBurst, ProjectileContact,
+    ProjectileSource, PropLanding, PuppetWater, Surface, SurfaceImpact,
 };
 use crate::coop::PlayerSlot;
 use crate::debris::ModelBreak;
@@ -38,13 +38,14 @@ use crate::entities::{
 };
 use crate::play::DeathCause;
 use crate::projectile::ProjectileId;
+use crate::weapon_contact::{BEAM_EVENT, SAW_EVENT};
 use crate::world_sounds::WorldSound;
 use ss2_physics::query::PhysMaterialId;
 
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 10;
+pub const LAYOUT: u16 = 11;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -153,6 +154,8 @@ pub enum NetEvent {
         normal: Vec3,
         /// Which way the pellet flew.
         direction: Vec3,
+        /// Whose shot it was: his own machine shows it by itself (T08-093).
+        seat: Option<PlayerSlot>,
     },
     /// A puppet exploded as it died.
     Death {
@@ -345,6 +348,67 @@ pub enum NetEvent {
     },
     /// T08-089: a character's tool flew off as a piece of debris (its club as it dies, its broken shield).
     ToolFlew(crate::puppet_tools::FlungTool),
+    /// T08-093: a one-shot effect: what an enemy appears in, a beam that ends in the air.
+    Effect {
+        /// The `.pfx` file.
+        effect: String,
+        /// Where.
+        at: Vec3,
+        /// Which way it faces.
+        rotation: Quat,
+        /// Its size factor.
+        stretch: f32,
+        /// As in [`NetEvent::Impact`].
+        seat: Option<PlayerSlot>,
+    },
+    /// T08-093: a saw or a beam touched a surface.
+    Touch {
+        /// The beam, else the saw.
+        beam: bool,
+        /// What it met.
+        surface: NetSurface,
+        /// Where.
+        point: Vec3,
+        /// The surface's normal.
+        normal: Vec3,
+        /// Which way the ray ran.
+        direction: Vec3,
+        /// As in [`NetEvent::Impact`].
+        seat: Option<PlayerSlot>,
+    },
+    /// T08-093: the tracer of a bullet.
+    Trail {
+        /// Where it starts.
+        start: Vec3,
+        /// Which way it flies.
+        direction: Vec3,
+        /// How far.
+        length: f32,
+        /// A moving trail, else a static one.
+        moving: bool,
+        /// As in [`NetEvent::Impact`].
+        seat: Option<PlayerSlot>,
+    },
+    /// T08-093: a diving player breathes out.
+    Bubbles {
+        /// The eye.
+        at: Vec3,
+        /// Which way it looks.
+        rotation: Quat,
+        /// As in [`NetEvent::Impact`].
+        seat: Option<PlayerSlot>,
+    },
+    /// T08-093: a puppet under water breathes out or drowns.
+    PuppetWater {
+        /// Its parameter file.
+        params_path: String,
+        /// It drowns, else it breathes out.
+        drown: bool,
+        /// Its eye.
+        at: Vec3,
+        /// Which way it looks.
+        rotation: Quat,
+    },
     /// T08-089: a prop fell into water.
     PropSplash {
         /// Where, at the surface.
@@ -448,6 +512,32 @@ impl NetSurface {
 /// The steps of a sent speed in a metre a second; it reaches 511 of them on each axis.
 const VELOCITY_STEPS: f32 = 64.0;
 
+/// The byte of a player's seat, 255 for nobody's.
+fn write_seat(w: &mut Writer, seat: Option<PlayerSlot>) {
+    w.u8(seat.map_or(u8::MAX, |s| s.0));
+}
+
+fn read_seat(r: &mut Reader<'_>) -> Option<Option<PlayerSlot>> {
+    let seat = r.u8()?;
+    Some((seat != u8::MAX).then_some(PlayerSlot(seat)))
+}
+
+fn write_turn(w: &mut Writer, turn: Quat) {
+    for c in turn.to_array() {
+        w.i16((c * 32767.0).round() as i16);
+    }
+}
+
+fn read_turn(r: &mut Reader<'_>) -> Option<Quat> {
+    let mut axis = || Some(f32::from(r.i16()?) / 32767.0);
+    Some(unit_turn(Quat::from_xyzw(
+        axis()?,
+        axis()?,
+        axis()?,
+        axis()?,
+    )))
+}
+
 fn write_velocity(w: &mut Writer, velocity: Vec3) {
     for v in velocity.to_array() {
         w.i16((v * VELOCITY_STEPS).round() as i16);
@@ -524,6 +614,11 @@ impl NetEvent {
                 | Self::PropLand { .. }
                 | Self::ToolFlew { .. }
                 | Self::PropSplash { .. }
+                | Self::Effect { .. }
+                | Self::Touch { .. }
+                | Self::Trail { .. }
+                | Self::Bubbles { .. }
+                | Self::PuppetWater { .. }
         )
     }
 
@@ -616,12 +711,76 @@ impl NetEvent {
                 point,
                 normal,
                 direction,
+                seat,
             } => {
                 w.u8(10);
                 write_surface(&mut w, surface);
                 w.pos(*point);
                 w.dir(*normal);
                 w.dir(*direction);
+                write_seat(&mut w, *seat);
+            }
+            Self::Effect {
+                effect,
+                at,
+                rotation,
+                stretch,
+                seat,
+            } => {
+                w.u8(45);
+                w.string(clip(effect));
+                w.pos(*at);
+                write_turn(&mut w, *rotation);
+                w.f32(*stretch);
+                write_seat(&mut w, *seat);
+            }
+            Self::Touch {
+                beam,
+                surface,
+                point,
+                normal,
+                direction,
+                seat,
+            } => {
+                w.u8(46);
+                w.u8(u8::from(*beam));
+                write_surface(&mut w, surface);
+                w.pos(*point);
+                w.dir(*normal);
+                w.dir(*direction);
+                write_seat(&mut w, *seat);
+            }
+            Self::Trail {
+                start,
+                direction,
+                length,
+                moving,
+                seat,
+            } => {
+                w.u8(47);
+                w.pos(*start);
+                w.dir(*direction);
+                w.f32(*length);
+                w.u8(u8::from(*moving));
+                write_seat(&mut w, *seat);
+            }
+            Self::Bubbles { at, rotation, seat } => {
+                w.u8(48);
+                w.pos(*at);
+                write_turn(&mut w, *rotation);
+                write_seat(&mut w, *seat);
+            }
+            Self::PuppetWater {
+                params_path,
+                drown,
+                at,
+                rotation,
+            } => {
+                w.u8(49);
+                w.string(clip(params_path));
+                w.u8(u8::from(*drown));
+                w.pos(*at);
+                write_turn(&mut w, *rotation);
             }
             Self::Death {
                 entity,
@@ -983,8 +1142,42 @@ impl NetEvent {
                     point: r.pos()?,
                     normal: r.dir()?,
                     direction: r.dir()?,
+                    seat: read_seat(&mut r)?,
                 }
             }
+            45 => Self::Effect {
+                effect: r.string()?,
+                at: r.pos()?,
+                rotation: read_turn(&mut r)?,
+                stretch: r.size()?.clamp(0.0, 100.0),
+                seat: read_seat(&mut r)?,
+            },
+            46 => Self::Touch {
+                beam: r.u8()? != 0,
+                surface: read_surface(&mut r)?,
+                point: r.pos()?,
+                normal: r.dir()?,
+                direction: r.dir()?,
+                seat: read_seat(&mut r)?,
+            },
+            47 => Self::Trail {
+                start: r.pos()?,
+                direction: r.dir()?,
+                length: r.size()?.clamp(0.001, 1.0e4),
+                moving: r.u8()? != 0,
+                seat: read_seat(&mut r)?,
+            },
+            48 => Self::Bubbles {
+                at: r.pos()?,
+                rotation: read_turn(&mut r)?,
+                seat: read_seat(&mut r)?,
+            },
+            49 => Self::PuppetWater {
+                params_path: r.string()?,
+                drown: r.u8()? != 0,
+                at: r.pos()?,
+                rotation: read_turn(&mut r)?,
+            },
             11 => Self::Death {
                 entity: r.u64()?,
                 params_path: r.string()?,
@@ -1292,9 +1485,13 @@ impl NetEvent {
     }
 
     /// The event for an effect of the fight, `None` for the kinds that are not sent. `speed` says how fast what burst or
-    /// exploded was moving.
+    /// exploded was moving, `seat` whose machine shows it already.
     #[must_use]
-    pub fn from_fx(fx: &CombatFx, speed: &dyn Fn(&CombatFx) -> Vec3) -> Option<Self> {
+    pub fn from_fx(
+        fx: &CombatFx,
+        seat: Option<PlayerSlot>,
+        speed: &dyn Fn(&CombatFx) -> Vec3,
+    ) -> Option<Self> {
         Some(match fx {
             CombatFx::Burst(b) => Self::Burst {
                 source: b.source.0,
@@ -1316,6 +1513,33 @@ impl NetEvent {
                 point: i.point,
                 normal: i.normal,
                 direction: i.direction,
+                seat,
+            },
+            CombatFx::Touch { event, impact } => Self::Touch {
+                beam: *event == BEAM_EVENT,
+                surface: NetSurface::of(&impact.surface),
+                point: impact.point,
+                normal: impact.normal,
+                direction: impact.direction,
+                seat,
+            },
+            CombatFx::Trail(t) => Self::Trail {
+                start: t.start,
+                direction: t.direction,
+                length: t.length,
+                moving: t.moving,
+                seat,
+            },
+            CombatFx::Bubbles { position, rotation } => Self::Bubbles {
+                at: *position,
+                rotation: *rotation,
+                seat,
+            },
+            CombatFx::PuppetWater(w) => Self::PuppetWater {
+                params_path: w.params_path.clone(),
+                drown: w.drown,
+                at: w.position,
+                rotation: w.rotation,
             },
             CombatFx::Death(d) => Self::Death {
                 entity: d.entity.to_u64(),
@@ -1349,6 +1573,18 @@ impl NetEvent {
         })
     }
 
+    /// The player whose own machine has shown this by itself, if any (T08-093).
+    pub(super) fn shown_by(&self) -> Option<PlayerSlot> {
+        match self {
+            Self::Impact { seat, .. }
+            | Self::Effect { seat, .. }
+            | Self::Touch { seat, .. }
+            | Self::Trail { seat, .. }
+            | Self::Bubbles { seat, .. } => *seat,
+            _ => None,
+        }
+    }
+
     /// The effect this event stands for on a replica, `None` for the other kinds. `local` maps
     /// the host's entity to the replica's own.
     #[must_use]
@@ -1379,11 +1615,59 @@ impl NetEvent {
                 point,
                 normal,
                 direction,
+                seat: _,
             } => CombatFx::Impact(SurfaceImpact {
                 surface: surface.local(),
                 point: *point,
                 normal: *normal,
                 direction: *direction,
+            }),
+            Self::Touch {
+                beam,
+                surface,
+                point,
+                normal,
+                direction,
+                seat: _,
+            } => CombatFx::Touch {
+                event: if *beam { BEAM_EVENT } else { SAW_EVENT },
+                impact: SurfaceImpact {
+                    surface: surface.local(),
+                    point: *point,
+                    normal: *normal,
+                    direction: *direction,
+                },
+            },
+            Self::Trail {
+                start,
+                direction,
+                length,
+                moving,
+                seat: _,
+            } => CombatFx::Trail(BulletTrail {
+                start: *start,
+                direction: *direction,
+                length: *length,
+                moving: *moving,
+            }),
+            Self::Bubbles {
+                at,
+                rotation,
+                seat: _,
+            } => CombatFx::Bubbles {
+                position: *at,
+                rotation: *rotation,
+            },
+            Self::PuppetWater {
+                params_path,
+                drown,
+                at,
+                rotation,
+            } => CombatFx::PuppetWater(PuppetWater {
+                params_path: params_path.clone(),
+                drown: *drown,
+                position: *at,
+                rotation: *rotation,
             }),
             Self::PropLand {
                 surface,
