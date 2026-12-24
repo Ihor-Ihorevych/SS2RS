@@ -846,6 +846,10 @@ pub struct PuppetRuntime {
     /// The characters that are not evil: their hits are not another enemy's.
     #[serde(default)]
     pub(crate) friends: Arc<BTreeSet<TargetId>>,
+    /// The puppets of its own character class (the same parameter file), itself among them: none
+    /// of them can hurt another but with an explosion.
+    #[serde(default)]
+    pub(crate) kin: Arc<BTreeSet<TargetId>>,
     /// How fast a fixed mount's gun turns, radians per second (`tpp_fRotationSpeed`); `None`
     /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
     /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
@@ -1635,6 +1639,8 @@ enum PendingAttack {
 impl PuppetRuntime {
     /// Whether this puppet takes `hit` at all (T09-227; `docs/re/puppet-entity-classes.md`
     /// section 7, `ReceivesDamageFrom`, and `docs/re/puppet-damage.md` section 1 step 1). A hit
+    /// from another puppet of its own character class ([`Self::kin`]) counts only when it is an
+    /// explosion: kleers do not kill each other with their bones (T09-843). A hit
     /// with no dealer ([`crate::projectile::NO_DEALER`]: a script's damage), one the puppet
     /// dealt itself, and the kill sentinel always count. Otherwise an evil or neutral puppet
     /// takes it from anyone, and every other one (good, semi-neutral: the Simbas, the
@@ -1646,6 +1652,11 @@ impl PuppetRuntime {
             || hit.amount >= KILL_SENTINEL
         {
             return true;
+        }
+        if hit.damage_type != crate::projectile::DamageType::Explosion
+            && self.kin.contains(&hit.dealer)
+        {
+            return false;
         }
         if matches!(self.alignment, Alignment::Evil | Alignment::Neutral) {
             return true;
@@ -3436,6 +3447,7 @@ impl GameplayWorld {
             just_spawned: false,
             examine: None,
             friends: Arc::default(),
+            kin: Arc::default(),
             turn_rate: None,
             gun_accel: None,
             gun: crate::turret::GunMotion::default(),
