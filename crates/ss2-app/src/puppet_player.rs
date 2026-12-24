@@ -191,7 +191,7 @@ pub(crate) struct PlayerBody {
     tools_for: Option<(Option<u16>, Option<u16>, bool)>,
     /// The `.ctl` paths of the tools in the right and the left hand.
     hands: [Option<String>; 2],
-    /// Each tool's draw term and blend flag, by path.
+    /// Each tool's draw and store terms, blend flags and limb, by path.
     draws: BTreeMap<String, DrawnTool>,
     /// Where he stands and his pose this frame, for his tools.
     transform: Mat4,
@@ -239,7 +239,7 @@ fn hand_tool(vfs: &dyn Vfs, weapon: Option<u16>, left: bool) -> Option<String> {
     if left { left_tool } else { right }
 }
 
-/// The draw term and blend flag of the tool at `path` (none when it cannot be read).
+/// The draw and store terms, their blend flags and the limb of the tool at `path` (none when it cannot be read).
 fn drawn_tool(vfs: &dyn Vfs, path: &str) -> DrawnTool {
     let tool = VfsPath::new(path)
         .ok()
@@ -251,7 +251,13 @@ fn drawn_tool(vfs: &dyn Vfs, path: &str) -> DrawnTool {
             .as_ref()
             .map(|t| t.draw.name.clone())
             .unwrap_or_default(),
-        blend: tool.is_some_and(|t| t.draw.blend),
+        blend: tool.as_ref().is_some_and(|t| t.draw.blend),
+        store: tool
+            .as_ref()
+            .map(|t| t.store.name.clone())
+            .unwrap_or_default(),
+        store_blend: tool.as_ref().is_some_and(|t| t.store.blend),
+        limb: tool.map(|t| t.limb).unwrap_or_default(),
     }
 }
 
@@ -604,7 +610,12 @@ impl PlayerBody {
         if !self.shown || hands_busy {
             return batches;
         }
-        for path in self.hands.iter().flatten() {
+        // T09-218: with the tools being put away, which the hands no longer name.
+        let shown: Vec<&str> = match &self.animation {
+            Some(a) => a.shown_tools().collect(),
+            None => self.hands.iter().flatten().map(String::as_str).collect(),
+        };
+        for path in shown {
             let Some((world, look)) = self.tool_world(cache, path) else {
                 continue;
             };

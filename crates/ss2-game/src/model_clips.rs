@@ -103,6 +103,9 @@ pub enum BlastKind {
     DrawTool,
     /// A tool put away starts to shrink (`CStoreToolAnimEvent`, over its period).
     StoreTool,
+    /// The same in a draw clip, for when it is played backwards to put the tool away (T09-218): its
+    /// [`BlastEvent::seconds`] are still counted from the clip's start.
+    StoreToolBackwards,
     /// A picked object starts to fly into the hand (`CAttachToolAnimEvent`, over its period).
     AttachTool,
     /// A thrown tool leaves the hand (`CDetachToolAnimEvent`).
@@ -326,9 +329,9 @@ fn set_lengths(set: &AnimSet, rig: &AttachmentRig, names: &[String]) -> Vec<Clip
 /// The `Melee blast` and `Shoot blast` events of an animation, by time, with its macro events
 /// and its tool events (T09-215). An event flagged "only when the animation wraps"
 /// (`AnimEventFlags` bit 1, `docs/re/helper-classes-events.md` section 1) never fires in a clip
-/// that plays once, which is how both attacks play it, so it is left out; so is a tool event
-/// flagged for the other way of playing (bit 4: the store events of a draw clip, which fire only
-/// when it plays backwards), every clip here playing forwards.
+/// that plays once, which is how both attacks play it, so it is left out. A tool event flagged for
+/// the other way of playing (bit 4) is left out too, but for the store events of a draw clip, kept
+/// as [`BlastKind::StoreToolBackwards`] for the clip played backwards.
 fn blast_events(
     a: &ss2_format_ans::Animation,
     rig: &AttachmentRig,
@@ -374,9 +377,11 @@ fn blast_events(
                 kind,
                 BlastKind::Melee | BlastKind::Shoot | BlastKind::Macro | BlastKind::ReleaseSpawnee
             );
-            if tool && e.flags & 4 != 0 {
-                return None;
-            }
+            let kind = match (tool && e.flags & 4 != 0, kind) {
+                (false, kind) => kind,
+                (true, BlastKind::StoreTool) => BlastKind::StoreToolBackwards,
+                (true, _) => return None,
+            };
             let (id, period) = if tool {
                 // The class's default period when the file stores none (0.5 s).
                 let period = match e.param(member) {

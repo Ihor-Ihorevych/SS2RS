@@ -38,10 +38,14 @@
 //!   that comes into a hand plays its draw term (`Body_ColtActivate_R`, the tool's
 //!   `ct_idDrawAnimationTerm`) once as an action, blended in over the body's lerp time when the
 //!   tool asks for it, and the tool shows from the clip's draw-tool event, growing from nothing
-//!   over the event's period. A tool without the clip or the event is there at once. A tool that
-//!   leaves the hand goes at once: the player's weapon clips carry no store event, so the
-//!   original stores them at once too. The tools at the start (and when the view is turned on)
-//!   are there at once.
+//!   over the event's period. A tool without the clip or the event is there at once. The tools at
+//!   the start (and when the view is turned on) are there at once.
+//! * **Putting a weapon away** (T09-218). A tool that leaves the hand plays its store term; the
+//!   player's tools have none, so it plays the draw clip **backwards** and shrinks to nothing over
+//!   the period of that clip's store event, from where the backwards play reaches it. Without
+//!   either event it goes at once. A tool that comes to the same limb waits until the old one is
+//!   gone. **Stand-in:** the other players' weapons do this on every machine (the original's
+//!   clients were read to take them away at once).
 //!
 //! **What the original does not do, so neither does this.** Sam's model plays no firing clip:
 //! `Body_Gun_Fire` and `Body_Minigun_Fire` are clips of the shared biped actions that only the
@@ -69,7 +73,7 @@ use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::facing;
-use crate::model_clips::ModelClips;
+use crate::model_clips::{BlastEvent, BlastKind, ModelClips};
 use crate::motion::{MA_CAN_MOVE_BACKWARD, MA_CAN_STRAFE_H};
 use crate::moving_anim::{self, Locomotion, Selector, Step, pose};
 use crate::rides::RideCamera;
@@ -258,7 +262,7 @@ const BODY_PARAMS_POS: usize = 1;
 /// Position of `pbp_fDefaultAnimationLerpTime` among `SPuppetBodyParams`'s own members.
 const LERP_POS: usize = 3;
 
-/// A clip played once over everything (the original's action group): a tool's draw.
+/// A clip played once over everything (the original's action group): a tool's draw or store.
 #[derive(Clone, Debug, PartialEq)]
 struct Action {
     clip: String,
@@ -266,6 +270,8 @@ struct Action {
     elapsed: f32,
     /// Seconds it takes to blend in (0: at once).
     fade_in: f32,
+    /// Played from its end to its start (a draw clip that puts its tool away).
+    reverse: bool,
 }
 
 /// A tool coming into one of Sam's hands, for [`BodyAnimation::hold`].
@@ -277,21 +283,30 @@ pub struct DrawnTool {
     pub draw: String,
     /// Whether the draw blends in (`ct_bLerpDrawAnimation`).
     pub blend: bool,
+    /// Its store animation term (`ct_idStoreAnimationTerm`; empty: the draw clip backwards).
+    pub store: String,
+    /// Whether the store blends in (`ct_bLerpStoreAnimation`).
+    pub store_blend: bool,
+    /// The limb it is held in (`RightHand`, `LeftHand`).
+    pub limb: String,
 }
 
 /// A tool in Sam's hands and how far it has grown.
 #[derive(Clone, Debug, PartialEq)]
 struct Held {
-    path: String,
-    /// Seconds since it came into the hand.
+    tool: DrawnTool,
+    /// Seconds since it came into the hand, or since it began to be put away.
     elapsed: f32,
-    /// When it starts to grow and over how long, seconds.
+    /// When it starts to grow (or shrink) and over how long, seconds.
     appear: f32,
     period: f32,
+    /// The size it shrinks from, once it is being put away.
+    storing: Option<f32>,
 }
 
 impl Held {
-    fn size(&self) -> f32 {
+    /// How far through its growing or shrinking it is, 0 to 1.
+    fn through(&self) -> f32 {
         if self.elapsed < self.appear {
             0.0
         } else if self.period <= 0.0 {
@@ -299,6 +314,24 @@ impl Held {
         } else {
             ((self.elapsed - self.appear) / self.period).min(1.0)
         }
+    }
+
+    fn size(&self) -> f32 {
+        match self.storing {
+            Some(from) => from * (1.0 - self.through()),
+            None => self.through(),
+        }
+    }
+
+    /// Put away and gone.
+    fn stored(&self) -> bool {
+        self.storing.is_some() && self.elapsed >= self.appear + self.period
+    }
+
+    /// Whether `tool` needs the place this one takes.
+    fn in_the_way_of(&self, tool: &DrawnTool) -> bool {
+        self.tool.path.eq_ignore_ascii_case(&tool.path)
+            || (!tool.limb.is_empty() && self.tool.limb.eq_ignore_ascii_case(&tool.limb))
     }
 }
 
@@ -314,7 +347,10 @@ pub struct BodyAnimation {
     yaw: Option<f32>,
     transition: Option<Transition>,
     actions: Vec<Action>,
+    /// The tools in his hands, those being put away among them.
     held: Vec<Held>,
+    /// The tools he is to hold ([`BodyAnimation::hold`]).
+    wanted: Vec<DrawnTool>,
     fall: Option<Fall>,
 }
 
@@ -362,6 +398,7 @@ impl BodyAnimation {
             transition: None,
             actions: Vec::new(),
             held: Vec::new(),
+            wanted: Vec::new(),
             fall: None,
         }
     }
@@ -372,53 +409,122 @@ impl BodyAnimation {
         self.fall.as_ref().is_some_and(|f| f.clip.is_some())
     }
 
-    /// The tools now in Sam's hands (module docs, "Drawing a weapon"): one that leaves goes at
-    /// once; one that comes plays its draw clip and grows from its draw event, or is there at
-    /// once when `at_once` (the start, the view just turned on) or without the clip.
+    /// The tools Sam is to hold (module docs, "Drawing a weapon" and "Putting a weapon away"): one
+    /// that leaves is put away, one that comes is drawn once its limb is free. With `at_once` (the
+    /// start, the view just turned on) they are all simply there.
     pub fn hold(&mut self, tools: &[DrawnTool], at_once: bool) {
-        self.held
-            .retain(|h| tools.iter().any(|t| t.path.eq_ignore_ascii_case(&h.path)));
-        for tool in tools {
-            if self
-                .held
+        self.wanted = tools.to_vec();
+        if at_once {
+            self.held = tools
                 .iter()
-                .any(|h| h.path.eq_ignore_ascii_case(&tool.path))
-            {
+                .map(|tool| Held {
+                    tool: tool.clone(),
+                    elapsed: 0.0,
+                    appear: 0.0,
+                    period: 0.0,
+                    storing: None,
+                })
+                .collect();
+            return;
+        }
+        let mut index = 0;
+        while index < self.held.len() {
+            let held = &self.held[index];
+            let kept = held.storing.is_some()
+                || self
+                    .wanted
+                    .iter()
+                    .any(|t| t.path.eq_ignore_ascii_case(&held.tool.path));
+            if kept || self.put_away(index) {
+                index += 1;
+            } else {
+                self.held.remove(index);
+            }
+        }
+        self.draw_wanted();
+    }
+
+    /// Start putting `held[index]` away; `false` when it has no clip for that or does not show yet,
+    /// so that it just goes.
+    fn put_away(&mut self, index: usize) -> bool {
+        let held = &self.held[index];
+        let size = held.size();
+        let tool = &held.tool;
+        let (term, kind, reverse) = if tool.store.is_empty() {
+            (&tool.draw, BlastKind::StoreToolBackwards, true)
+        } else {
+            (&tool.store, BlastKind::StoreTool, false)
+        };
+        let blend = tool.store_blend;
+        let found = self.tool_clip(term, kind);
+        let Some((clip, seconds, event)) = found.filter(|_| size > 0.0) else {
+            return false;
+        };
+        let at = event.seconds.max(0.0);
+        let held = &mut self.held[index];
+        held.appear = if reverse { (seconds - at).max(0.0) } else { at };
+        held.period = event.period.max(0.0);
+        held.elapsed = 0.0;
+        held.storing = Some(size);
+        self.act(clip, seconds, blend, reverse);
+        true
+    }
+
+    /// The first clip of `term` that has a `kind` event: its name, length and that event.
+    fn tool_clip(&self, term: &str, kind: BlastKind) -> Option<(String, f32, BlastEvent)> {
+        if term.is_empty() {
+            return None;
+        }
+        self.clips
+            .resolve(term)
+            .alternatives
+            .into_iter()
+            .find_map(|a| {
+                let seconds = a.seconds.filter(|s| *s > 0.0)?;
+                let event = a.blasts.iter().find(|e| e.kind == kind)?.clone();
+                Some((a.clip, seconds, event))
+            })
+    }
+
+    /// Play `clip` once over everything, in place of an earlier play of it.
+    fn act(&mut self, clip: String, seconds: f32, blend: bool, reverse: bool) {
+        self.actions.retain(|a| a.clip != clip);
+        self.actions.push(Action {
+            clip,
+            seconds,
+            elapsed: 0.0,
+            fade_in: if blend { self.lerp } else { 0.0 },
+            reverse,
+        });
+    }
+
+    /// Take into his hands every wanted tool whose limb is free.
+    fn draw_wanted(&mut self) {
+        for index in 0..self.wanted.len() {
+            let tool = self.wanted[index].clone();
+            if self.held.iter().any(|h| h.in_the_way_of(&tool)) {
                 continue;
             }
-            let drawn = (!at_once && !tool.draw.is_empty())
-                .then(|| self.clips.resolve(&tool.draw))
-                .and_then(|r| {
-                    r.alternatives.into_iter().find_map(|a| {
-                        let seconds = a.seconds.filter(|s| *s > 0.0)?;
-                        let event = a
-                            .blasts
-                            .iter()
-                            .find(|e| e.kind == crate::model_clips::BlastKind::DrawTool)?
-                            .clone();
-                        Some((a.clip, seconds, event))
-                    })
-                });
-            let (appear, period) = match drawn {
+            let (appear, period) = match self.tool_clip(&tool.draw, BlastKind::DrawTool) {
                 Some((clip, seconds, event)) => {
-                    self.actions.retain(|a| a.clip != clip);
-                    self.actions.push(Action {
-                        clip,
-                        seconds,
-                        elapsed: 0.0,
-                        fade_in: if tool.blend { self.lerp } else { 0.0 },
-                    });
+                    self.act(clip, seconds, tool.blend, false);
                     (event.seconds.max(0.0), event.period)
                 }
                 None => (0.0, 0.0),
             };
             self.held.push(Held {
-                path: tool.path.clone(),
+                tool,
                 elapsed: 0.0,
                 appear,
                 period,
+                storing: None,
             });
         }
+    }
+
+    /// The paths of the tools that may show: those in his hands and those being put away.
+    pub fn shown_tools(&self) -> impl Iterator<Item = &str> {
+        self.held.iter().map(|h| h.tool.path.as_str())
     }
 
     /// Play the clip of an animation term once over everything (the grab and the throw of a
@@ -432,23 +538,26 @@ impl BodyAnimation {
             .into_iter()
             .find_map(|a| Some((a.clip, a.seconds.filter(|s| *s > 0.0)?)));
         if let Some((clip, seconds)) = found {
-            self.actions.retain(|a| a.clip != clip);
-            self.actions.push(Action {
-                clip,
-                seconds,
-                elapsed: 0.0,
-                fade_in: self.lerp,
-            });
+            self.act(clip, seconds, true, false);
         }
     }
 
-    /// How big the tool at `path` shows, 0 to 1 (1 for a tool [`Self::hold`] was not told of).
+    /// How big the tool at `path` shows, 0 to 1: 0 for one that waits for its limb, 1 for one
+    /// [`Self::hold`] was not told of.
     #[must_use]
     pub fn tool_size(&self, path: &str) -> f32 {
-        self.held
+        if let Some(held) = self
+            .held
             .iter()
-            .find(|h| h.path.eq_ignore_ascii_case(path))
-            .map_or(1.0, Held::size)
+            .find(|h| h.tool.path.eq_ignore_ascii_case(path))
+        {
+            return held.size();
+        }
+        let waits = self
+            .wanted
+            .iter()
+            .any(|t| t.path.eq_ignore_ascii_case(path));
+        if waits { 0.0 } else { 1.0 }
     }
 
     /// The upper-body override to lay over [`Self::clip`] and how far into it, seconds; `None`
@@ -480,11 +589,13 @@ impl BodyAnimation {
                 } else {
                     0.0
                 };
-                (
-                    a.clip.as_str(),
-                    a.elapsed.min(a.seconds),
-                    fade_in.min(fade_out),
-                )
+                let played = a.elapsed.min(a.seconds);
+                let at = if a.reverse {
+                    a.seconds - played
+                } else {
+                    played
+                };
+                (a.clip.as_str(), at, fade_in.min(fade_out))
             })
             .collect()
     }
@@ -526,6 +637,7 @@ impl BodyAnimation {
         };
         if self.fall.is_none() {
             self.actions.clear();
+            self.held.retain(|h| h.storing.is_none());
             self.transition = None;
             let from = Selector {
                 direction,
@@ -582,11 +694,14 @@ impl BodyAnimation {
         for held in &mut self.held {
             held.elapsed += dt;
         }
+        self.held.retain(|h| !h.stored());
         let lerp = self.lerp;
         for action in &mut self.actions {
             action.elapsed += dt;
         }
         self.actions.retain(|a| a.elapsed <= a.seconds + lerp);
+        // A limb that has just come free takes its new tool, whose draw starts from here.
+        self.draw_wanted();
     }
 
     /// The seconds one clip of the body is cross-faded into the next over (`pbp_fDefaultAnimationLerpTime`).
