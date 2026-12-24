@@ -2229,3 +2229,32 @@ fn a_hidden_anti_aliasing_row_keeps_the_level_nobody_chose() {
     let back = applied_settings_over(&screen, &base).unwrap();
     assert_eq!(back.video.anti_aliasing, None);
 }
+
+#[test]
+fn the_pads_rows_stand_on_a_controller_page_behind_the_controls() {
+    let row = |id: &str| RowSpec::new(id, "Jump", RowKind::Key, "");
+    let screen = build_screen_with_keys(
+        &GameSettings::default(),
+        &[],
+        15.0,
+        &[],
+        vec![row("key_jump"), row("key_pad_jump")],
+    )
+    .expect("a screen");
+    let tabs = screen.tab_names();
+    assert_eq!(tabs.last(), Some(&CONTROLLER_TAB));
+    let ids =
+        |tab: usize| -> Vec<&str> { screen.rows_in(tab).iter().map(|r| r.id.as_str()).collect() };
+    assert_eq!(
+        ids(tabs.len() - 1),
+        ["controller_dead_zone", "key_pad_jump"]
+    );
+    assert!(ids(4).contains(&"key_jump"));
+    assert!(!ids(4).contains(&"controller_dead_zone"));
+    assert_eq!(section_of("key_pad_jump"), Some(Section::Controls));
+
+    let hub = options_hub(&screen).expect("a hub");
+    let page = |title: &str| hub.pages.iter().position(|p| p.title == title).unwrap();
+    assert_eq!(hub.pages[page("CONTROLS")].links, [page("CONTROLLER")]);
+    assert_eq!(hub.pages[page("CONTROLLER")].tab, tabs.len() - 1);
+}

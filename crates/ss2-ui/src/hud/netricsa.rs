@@ -25,7 +25,7 @@ use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
 use crate::l10n::StringTable;
 
-use super::{BitmapFont, HAlign, HudCmd, HudFrame, HudImage, HudMetrics, HudResources};
+use super::{BitmapFont, HAlign, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, PadPicture};
 
 /// The panel (`CNetricsaHudElementParams`: position and `nhep_vSize`), in canvas units.
 const PANEL: (f32, f32, f32, f32) = (48.0, 59.2, 548.0, 364.0);
@@ -164,6 +164,16 @@ enum Area {
     Description,
 }
 
+/// The pad's buttons the page's bar shows while a pad is in use: the one that closes the page and the one that
+/// switches the left box. `None`: the button bound to it has no picture, and none is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadPrompts {
+    /// Closes the page.
+    pub exit: Option<PadPicture>,
+    /// Switches the left box.
+    pub toggle: Option<PadPicture>,
+}
+
 /// What the page shows and where it is scrolled to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetricsaPage {
@@ -184,6 +194,8 @@ pub struct NetricsaPage {
     clock: f32,
     /// The clock at the last scroll of each area.
     moved: [f32; 2],
+    /// Set while a pad is in use.
+    pad: Option<PadPrompts>,
 }
 
 /// One wrapped line of the list; `None` text is the space between two objectives.
@@ -252,6 +264,7 @@ impl NetricsaPage {
             desc_max: 0,
             clock: 0.0,
             moved: [f32::MIN; 2],
+            pad: None,
         }
     }
 
@@ -267,6 +280,11 @@ impl NetricsaPage {
     pub fn with_strings(mut self, strings: StringTable) -> Self {
         self.strings = strings;
         self
+    }
+
+    /// Show the pad's buttons (`Some`, while a pad is in use) or the keyboard's on the button bar.
+    pub fn set_pad(&mut self, pad: Option<PadPrompts>) {
+        self.pad = pad;
     }
 
     /// A label of the page in the language in force.
@@ -734,11 +752,22 @@ impl NetricsaPage {
                 BUTTON_BAR,
             );
         }
+        // A pad button whose picture the install lacks leaves the key's picture in its place.
+        let picture = |key: HudImage, button: fn(PadPrompts) -> Option<PadPicture>| match self.pad {
+            None => Some(key),
+            Some(pad) => button(pad).map(|b| {
+                let image = HudImage::NetricsaPad(b);
+                if size_of(image).is_some() { image } else { key }
+            }),
+        };
         for (image, text_rel) in [
-            (HudImage::NetricsaKeyTab, EXIT_TEXT_REL),
-            (HudImage::NetricsaKeyEnter, USE_TEXT_REL),
+            (picture(HudImage::NetricsaKeyTab, |p| p.exit), EXIT_TEXT_REL),
+            (
+                picture(HudImage::NetricsaKeyEnter, |p| p.toggle),
+                USE_TEXT_REL,
+            ),
         ] {
-            let Some((w, h)) = size_of(image) else {
+            let Some((image, (w, h))) = image.and_then(|i| Some((i, size_of(i)?))) else {
                 continue;
             };
             let (w, h) = (w * BAR_STRETCH, h * BAR_STRETCH);
@@ -778,7 +807,11 @@ impl NetricsaPage {
             m,
             out,
             res.messages,
-            "UP / DOWN: objectives    PAGE UP / PAGE DOWN: description",
+            if self.pad.is_some() {
+                "D-PAD UP / DOWN: objectives"
+            } else {
+                "UP / DOWN: objectives    PAGE UP / PAGE DOWN: description"
+            },
             m.point(px + PANEL.2 / 2.0, py + PANEL.3 + 6.0),
             HINT_SCALE,
             HAlign::Center,
@@ -1284,5 +1317,48 @@ mod tests {
                 "{cmd:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_button_bar_shows_the_pads_buttons_while_a_pad_is_in_use() {
+        // Every picture 32 by 32 but the B button's, which the install lacks here.
+        let sizes = |image| (image != HudImage::NetricsaPad(PadPicture::B)).then_some((32, 32));
+        let shown = |page: &mut NetricsaPage| -> Vec<HudImage> {
+            draw_with(page, true, &sizes)
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    HudCmd::Image { image, .. } => Some(*image),
+                    _ => None,
+                })
+                .filter(|i| {
+                    matches!(
+                        i,
+                        HudImage::NetricsaKeyTab
+                            | HudImage::NetricsaKeyEnter
+                            | HudImage::NetricsaPad(_)
+                    )
+                })
+                .collect()
+        };
+        let mut page = NetricsaPage::new(Vec::new());
+        let keys = [HudImage::NetricsaKeyTab, HudImage::NetricsaKeyEnter];
+        assert_eq!(shown(&mut page), keys);
+        page.set_pad(Some(PadPrompts {
+            exit: Some(PadPicture::Y),
+            toggle: Some(PadPicture::X),
+        }));
+        assert_eq!(
+            shown(&mut page),
+            [PadPicture::Y, PadPicture::X].map(HudImage::NetricsaPad)
+        );
+        // A button with no picture draws none; a picture that is not there leaves the key's.
+        page.set_pad(Some(PadPrompts {
+            exit: Some(PadPicture::B),
+            toggle: None,
+        }));
+        assert_eq!(shown(&mut page), [HudImage::NetricsaKeyTab]);
+        page.set_pad(None);
+        assert_eq!(shown(&mut page), keys);
     }
 }

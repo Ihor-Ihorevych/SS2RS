@@ -9,14 +9,17 @@
 //!    empty list unbinds it.
 //!
 //! The keys of the **Controls** tab are rows of `ss2_ui::settings_model::RowKind::Key`: the text of a row is the names of its keyboard and mouse keys joined
-//! by ` / ` (at most two). The gamepad buttons are not shown and not changed there.
+//! by ` / ` (at most two). The pad's buttons are rows of their own on the **Controller** page (T10-054), as the original has a screen for each; their names
+//! differ from every key's, so a button taken for one action leaves the keys alone.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use ss2_meta::{Container, Value};
-use ss2_platform_api::{ActionMap, Binding, GamepadAxis, GamepadButton, KeyCode, MouseButton};
-use ss2_ui::options_panel::{KEY_SEPARATOR, split_keys};
+use ss2_platform_api::{
+    ActionMap, Binding, GamepadAxis, GamepadButton, InputEvent, KeyCode, MouseButton,
+};
+use ss2_ui::options_panel::{KEY_SEPARATOR, PAD_ROW_PREFIX, split_keys};
 use ss2_ui::settings_model::{RowKind, RowSpec};
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
@@ -132,6 +135,11 @@ pub(crate) fn row_id(action: &str) -> String {
     format!("{}{action}", ss2_game::settings::KEY_ROW_PREFIX)
 }
 
+/// The id of the options row of `action`'s pad buttons.
+pub(crate) fn pad_row_id(action: &str) -> String {
+    format!("{PAD_ROW_PREFIX}{action}")
+}
+
 // ------------------------------------------------------------------------ names
 
 /// The names of the keys, as the original's controls screen and profiles spell them.
@@ -235,6 +243,108 @@ const MOUSE_NAMES: [(MouseButton, &str); 5] = [
     (MouseButton::Forward, "Mouse Button 5"),
 ];
 
+/// The pad's buttons that can be bound. Start opens the menu and Guide is the system's: neither is here.
+const PAD_NAMES: [(GamepadButton, &str); 13] = [
+    (GamepadButton::South, "Pad A"),
+    (GamepadButton::East, "Pad B"),
+    (GamepadButton::West, "Pad X"),
+    (GamepadButton::North, "Pad Y"),
+    (GamepadButton::LeftBumper, "Left Bumper"),
+    (GamepadButton::RightBumper, "Right Bumper"),
+    (GamepadButton::LeftStick, "Left Stick Click"),
+    (GamepadButton::RightStick, "Right Stick Click"),
+    (GamepadButton::DPadUp, "D-Pad Up"),
+    (GamepadButton::DPadDown, "D-Pad Down"),
+    (GamepadButton::DPadLeft, "D-Pad Left"),
+    (GamepadButton::DPadRight, "D-Pad Right"),
+    (GamepadButton::Select, "Pad Back"),
+];
+
+/// The pad's triggers, which count as buttons.
+const TRIGGER_NAMES: [(GamepadAxis, &str); 2] = [
+    (GamepadAxis::LeftTrigger, "Left Trigger"),
+    (GamepadAxis::RightTrigger, "Right Trigger"),
+];
+
+/// The name of a pad button or trigger, `None` for anything else.
+pub(crate) fn pad_name_of(binding: Binding) -> Option<String> {
+    let name = match binding {
+        Binding::GamepadButton(b) => PAD_NAMES.iter().find(|(c, _)| *c == b)?.1,
+        Binding::GamepadAxis {
+            axis,
+            positive: true,
+        } => TRIGGER_NAMES.iter().find(|(c, _)| *c == axis)?.1,
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+/// What an input means to a key row that waits for something to bind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Capture {
+    /// The row has nothing to do with it: it goes on to the menu.
+    Pass,
+    /// Swallowed: the row keeps waiting.
+    Wait,
+    /// The row takes this name, or (`None`) stops waiting and keeps what it had.
+    Take(Option<String>),
+    /// The row's bindings are taken away.
+    Clear,
+}
+
+/// What `input` means to a waiting row, of pad buttons (`pad`) or of keys. Esc stops the wait and Delete
+/// clears either kind; a pad row also stops at Start and at a click, and waits through other keys.
+pub(crate) fn capture_of(input: &InputEvent, pad: bool) -> Capture {
+    let named = |name: Option<String>| name.map_or(Capture::Wait, |n| Capture::Take(Some(n)));
+    match *input {
+        InputEvent::Key {
+            key: KeyCode::Escape,
+            pressed: true,
+            ..
+        } => Capture::Take(None),
+        InputEvent::Key {
+            key: KeyCode::Delete,
+            pressed: true,
+            ..
+        } => Capture::Clear,
+        InputEvent::Key {
+            key,
+            pressed: true,
+            repeat: false,
+        } if !pad => named(name_of(Binding::Key(key))),
+        InputEvent::Key { pressed: true, .. } if pad => Capture::Wait,
+        InputEvent::MouseButton {
+            button,
+            pressed: true,
+        } => {
+            if pad {
+                Capture::Take(None)
+            } else {
+                named(name_of(Binding::Mouse(button)))
+            }
+        }
+        InputEvent::GamepadButton {
+            button: GamepadButton::Start,
+            pressed: true,
+            ..
+        } if pad => Capture::Take(None),
+        InputEvent::GamepadButton {
+            button,
+            pressed: true,
+            ..
+        } if pad => named(pad_name_of(Binding::GamepadButton(button))),
+        InputEvent::GamepadAxis { axis, value, .. } if pad && value >= 0.5 => {
+            let trigger = Binding::GamepadAxis {
+                axis,
+                positive: true,
+            };
+            // A pushed stick is not taken: it moves the menu's focus, which stops the wait.
+            pad_name_of(trigger).map_or(Capture::Pass, |n| Capture::Take(Some(n)))
+        }
+        _ => Capture::Pass,
+    }
+}
+
 /// The name of a keyboard key or mouse button, `None` for a gamepad input or a mouse button without a number.
 pub(crate) fn name_of(binding: Binding) -> Option<String> {
     match binding {
@@ -250,7 +360,7 @@ pub(crate) fn name_of(binding: Binding) -> Option<String> {
     }
 }
 
-/// The key or button called `name` (any case).
+/// The key, mouse button or pad button called `name` (any case).
 pub(crate) fn binding_named(name: &str) -> Option<Binding> {
     let name = name.trim();
     let same = |n: &str| n.eq_ignore_ascii_case(name);
@@ -269,6 +379,21 @@ pub(crate) fn binding_named(name: &str) -> Option<Binding> {
                 .iter()
                 .find(|(_, n)| same(n))
                 .map(|(b, _)| Binding::Mouse(*b))
+        })
+        .or_else(|| {
+            PAD_NAMES
+                .iter()
+                .find(|(_, n)| same(n))
+                .map(|(b, _)| Binding::GamepadButton(*b))
+        })
+        .or_else(|| {
+            TRIGGER_NAMES
+                .iter()
+                .find(|(_, n)| same(n))
+                .map(|(axis, _)| Binding::GamepadAxis {
+                    axis: *axis,
+                    positive: true,
+                })
         })
 }
 
@@ -392,6 +517,15 @@ impl KeyMap {
             .collect()
     }
 
+    /// The names of the pad bindings of `action`.
+    pub(crate) fn pad_names(&self, action: &str) -> Vec<String> {
+        self.map
+            .bindings(action)
+            .iter()
+            .filter_map(|b| pad_name_of(*b))
+            .collect()
+    }
+
     /// The name of the first keyboard or mouse binding of `action`, as the prompts spell it
     /// (`fallback` when it has none).
     pub(crate) fn first_name(&self, action: &str, fallback: &str) -> String {
@@ -412,6 +546,21 @@ impl KeyMap {
             .collect();
         self.map.clear(action);
         for b in keys.iter().copied().chain(pads) {
+            self.map.bind(action, b);
+        }
+    }
+
+    /// Replace the pad bindings of `action` by `pads`; the keys and mouse buttons stay.
+    fn set_pads(&mut self, action: &str, pads: &[Binding]) {
+        let keys: Vec<Binding> = self
+            .map
+            .bindings(action)
+            .iter()
+            .copied()
+            .filter(|b| !is_pad(*b))
+            .collect();
+        self.map.clear(action);
+        for b in keys.into_iter().chain(pads.iter().copied()) {
             self.map.bind(action, b);
         }
     }
@@ -498,7 +647,7 @@ impl KeyMap {
         })
     }
 
-    /// The key rows of the Controls tab; `self` is what **Defaults** returns to.
+    /// The key rows of the Controls tab and then the pad's; `self` is what **Defaults** returns to.
     pub(crate) fn rows(&self) -> Vec<RowSpec> {
         ACTIONS
             .iter()
@@ -510,6 +659,14 @@ impl KeyMap {
                     &self.names(a.id).join(KEY_SEPARATOR),
                 )
             })
+            .chain(ACTIONS.iter().map(|a| {
+                RowSpec::new(
+                    &pad_row_id(a.id),
+                    a.label,
+                    RowKind::Key,
+                    &self.pad_row_text(a.id),
+                )
+            }))
             .collect()
     }
 
@@ -518,16 +675,26 @@ impl KeyMap {
         self.names(action).join(KEY_SEPARATOR)
     }
 
-    /// These bindings with the keyboard and mouse keys of every action taken from the rows' texts (`text` gives the text of a row id).
+    /// The text of `action`'s row of pad buttons.
+    pub(crate) fn pad_row_text(&self, action: &str) -> String {
+        self.pad_names(action).join(KEY_SEPARATOR)
+    }
+
+    /// These bindings with the keys and the pad buttons of every action taken from the rows' texts (`text` gives the text of a row id).
     #[must_use]
     pub(crate) fn with_rows(mut self, text: impl Fn(&str) -> Option<String>) -> Self {
+        let bindings = |t: String| -> Vec<Binding> {
+            split_keys(&t)
+                .iter()
+                .filter_map(|n| binding_named(n))
+                .collect()
+        };
         for info in &ACTIONS {
             if let Some(t) = text(&row_id(info.id)) {
-                let keys: Vec<Binding> = split_keys(&t)
-                    .iter()
-                    .filter_map(|n| binding_named(n))
-                    .collect();
-                self.set_keys(info.id, &keys);
+                self.set_keys(info.id, &bindings(t));
+            }
+            if let Some(t) = text(&pad_row_id(info.id)) {
+                self.set_pads(info.id, &bindings(t));
             }
         }
         self

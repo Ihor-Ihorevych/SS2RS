@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
 - **Menu size and wide screens:** Options, Video has "Menu size" (50 to 100 %) and "HUD on wide screens", which keeps the HUD near the middle of an ultrawide monitor instead of out at 21:9 (T10-057).
 - Subtitles follow your choices: the story movies' lines are left out for a speaker (Netricsa, Sam, other characters) whose subtitle box you turned off in the Game options, long lines are wrapped instead of running off the screen, and the lines spoken in a level and over cutscene shots use your subtitle size and background (Options, Accessibility).

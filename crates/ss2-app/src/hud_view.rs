@@ -287,6 +287,13 @@ impl HudView {
         }
     }
 
+    /// Show the pad's buttons on the open page, or the keyboard's.
+    pub(crate) fn set_netricsa_pad(&mut self, pad: Option<ss2_ui::hud::PadPrompts>) {
+        if let Some(page) = &mut self.page {
+            page.set_pad(pad);
+        }
+    }
+
     /// Switch the open page's left box between the statistics and the description.
     pub(crate) fn toggle_netricsa_left(&mut self) {
         if let Some(page) = &mut self.page {

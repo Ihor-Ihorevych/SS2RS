@@ -54,6 +54,20 @@ impl AmmoIcon {
     ];
 }
 
+/// A button of the pad the original has a picture of (`Menu/A_button` and the others).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(missing_docs)] // the buttons of a pad
+pub enum PadPicture {
+    A,
+    B,
+    X,
+    Y,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 /// A picture the HUD draws, named by its role. The app maps each to a texture (`ss2-app`'s `hud_assets`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HudImage {
@@ -201,6 +215,8 @@ pub enum HudImage {
     NetricsaKeyEnter,
     /// The strip of the button bar (`Menu/select_button_bar`).
     NetricsaButtonBar,
+    /// A pad button of the button bar, while a pad is in use.
+    NetricsaPad(PadPicture),
     /// The sniper scope's mask, a quarter of the dark rim (`Sniper/Textures/SniperMask`, T09-015m).
     SniperMask,
     /// The scope's wheel at the centre (`SniperWheel`).

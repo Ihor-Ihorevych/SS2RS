@@ -2046,6 +2046,11 @@ fn shot_hud(
         if shot.netricsa_description {
             hud.toggle_netricsa_left();
         }
+        // A diagnostic (T10-054): the button bar as a pad in use has it.
+        if std::env::var_os("SS2_SHOT_PAD").is_some() {
+            let keys = crate::controls::KeyMap::standard();
+            hud.set_netricsa_pad(Some(crate::app::netricsa::pad_prompts(&keys)));
+        }
     }
     // The first frame starts the first line; then the HUD runs for `age` seconds.
     hud.update(0.0, &state);

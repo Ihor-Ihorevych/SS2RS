@@ -75,7 +75,8 @@ fn the_main_menus_options_opens_the_hub_of_pages() {
             "Gameplay",
             "Controls",
             "Accessibility",
-            "Network"
+            "Network",
+            "Controller"
         ]
     );
     // the rows the app cannot use are not offered

@@ -16,7 +16,7 @@ use ss2_format_rsc::ResourceDatabase;
 use ss2_format_tex::Texture;
 use ss2_render::{ImageHandle, ImageRgba8, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::Canvas;
-use ss2_ui::hud::{AmmoIcon, BitmapFont, GlyphRect, HudFrame, HudImage, HudResources};
+use ss2_ui::hud::{AmmoIcon, BitmapFont, GlyphRect, HudFrame, HudImage, HudResources, PadPicture};
 use ss2_vfs::{Vfs, VfsPath};
 
 const HUD: &str = "content/serioussam2/textures/interface/hud";
@@ -323,6 +323,20 @@ impl HudAssets {
         ] {
             let path = format!("content/serioussam2/textures/menu/{name}.tex");
             assets.add_texture(renderer, vfs, role, &path);
+        }
+        // The pad's buttons, shown instead of the keys while a pad is in use (T10-054).
+        for (button, name) in [
+            (PadPicture::A, "a_button"),
+            (PadPicture::B, "b_button"),
+            (PadPicture::X, "x_button"),
+            (PadPicture::Y, "y_button"),
+            (PadPicture::Up, "dpad_button_up"),
+            (PadPicture::Down, "dpad_button_down"),
+            (PadPicture::Left, "dpad_button_left"),
+            (PadPicture::Right, "dpad_button_right"),
+        ] {
+            let path = format!("content/serioussam2/textures/menu/{name}.tex");
+            assets.add_texture(renderer, vfs, HudImage::NetricsaPad(button), &path);
         }
         // The strip of the text boxes and the scroll arrow also turned a quarter, because the renderer's turn would
         // not follow the HUD's stretch to the window (as the damage band below).

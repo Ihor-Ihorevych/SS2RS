@@ -52,6 +52,20 @@ pub(crate) fn binding_of(event: &InputEvent) -> Option<(Binding, bool, bool)> {
     }
 }
 
+/// Whether `event` shows that a pad is in use (`Some(true)`) or that the keyboard, mouse or screen is
+/// (`Some(false)`); `None` says nothing. The mouse moving does not count, so a nudged mouse changes no picture.
+pub(crate) fn device_of(event: &InputEvent) -> Option<bool> {
+    match *event {
+        InputEvent::GamepadButton { pressed: true, .. } => Some(true),
+        InputEvent::GamepadAxis { value, .. } if value.abs() >= TRIGGER_PRESS => Some(true),
+        InputEvent::GamepadDisconnected(_)
+        | InputEvent::Key { pressed: true, .. }
+        | InputEvent::MouseButton { pressed: true, .. }
+        | InputEvent::Touch { .. } => Some(false),
+        _ => None,
+    }
+}
+
 /// A frame's mouse movement `current` after the smoothing: the original averages it with the frame before's `previous` when "Mouse smoothing" is on.
 fn smoothed(current: Vec2, previous: Vec2, on: bool) -> Vec2 {
     if on {
@@ -719,5 +733,33 @@ next_weapon = [{ Key = \"N\" }]
         c.release_all();
         assert!(c.is_weapon_key(n), "the bindings stay");
         assert_eq!(c.weapon_event(n, false, false), None);
+    }
+
+    #[test]
+    fn a_button_or_a_pull_means_a_pad_and_a_key_or_click_does_not() {
+        let pad = GamepadId(0);
+        let button = |pressed| InputEvent::GamepadButton {
+            pad,
+            button: GamepadButton::South,
+            pressed,
+        };
+        let axis = |value| InputEvent::GamepadAxis {
+            pad,
+            axis: GamepadAxis::LeftStickX,
+            value,
+        };
+        assert_eq!(device_of(&button(true)), Some(true));
+        assert_eq!(device_of(&button(false)), None);
+        assert_eq!(device_of(&axis(-0.9)), Some(true));
+        assert_eq!(device_of(&axis(0.1)), None, "a resting stick");
+        assert_eq!(device_of(&key(KeyCode::W, true)), Some(false));
+        assert_eq!(
+            device_of(&InputEvent::MouseMotion { dx: 3.0, dy: 0.0 }),
+            None
+        );
+        assert_eq!(
+            device_of(&InputEvent::GamepadDisconnected(pad)),
+            Some(false)
+        );
     }
 }

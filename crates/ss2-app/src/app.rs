@@ -733,6 +733,8 @@ struct App {
     sound: AppAudio,
     phase: Option<Phase>,
     controls: PlayControls,
+    /// Whether the last key or button pressed was a pad's: the on-screen button pictures follow it (T10-054).
+    pad_in_use: bool,
     /// What the Controls tab's **Defaults** return to: the standard keys with the player's profile over them.
     key_defaults: KeyMap,
     /// Where the player's rebound keys are saved (`bindings.toml`).
@@ -1115,6 +1117,7 @@ impl App {
             sound: AppAudio::none(),
             phase: None,
             controls: PlayControls::with_keys(keys),
+            pad_in_use: false,
             key_defaults,
             bindings_path,
             crosshair: profile_crosshair.chosen(&loaded.game.crosshair),
@@ -2307,35 +2310,18 @@ impl App {
             self.run_menu_commands(commands);
             return true;
         }
-        let (name, clear) = match *input {
-            InputEvent::Key {
-                key: KeyCode::Escape,
-                pressed: true,
-                ..
-            } => (None, false),
-            InputEvent::Key {
-                key: KeyCode::Delete,
-                pressed: true,
-                ..
-            } => (None, true),
-            InputEvent::Key {
-                key,
-                pressed: true,
-                repeat: false,
-            } => match controls::name_of(Binding::Key(key)) {
-                Some(name) => (Some(name), false),
-                // A key the game has no name for: keep waiting.
-                None => return true,
-            },
-            InputEvent::MouseButton {
-                button,
-                pressed: true,
-            } => match controls::name_of(Binding::Mouse(button)) {
-                Some(name) => (Some(name), false),
-                None => return true,
-            },
-            _ => return false,
+        let pad = self
+            .menu
+            .options_capturing_row()
+            .is_some_and(|row| row.starts_with(ss2_ui::options_panel::PAD_ROW_PREFIX));
+        let (name, clear) = match controls::capture_of(input, pad) {
+            controls::Capture::Pass => return false,
+            controls::Capture::Wait => return true,
+            controls::Capture::Take(name) => (name, false),
+            controls::Capture::Clear => (None, true),
         };
+        // A direction of the D-pad that was bound must not then move the focus while it is held.
+        self.dpad_xy = (0.0, 0.0);
         let commands = self.menu.options_capture(name.as_deref(), clear);
         self.run_menu_commands(commands);
         true
@@ -4943,6 +4929,12 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        if let PlatformEvent::Input(input) = &event
+            && let Some(pad) = crate::play_input::device_of(input)
+        {
+            self.pad_in_use = pad;
+            self.show_netricsa_buttons();
+        }
         // T10-007b: the developer console opens on the back quote and then takes the keyboard.
         if let PlatformEvent::Input(input) = &event {
             let text_field = self.wizard.is_some()
