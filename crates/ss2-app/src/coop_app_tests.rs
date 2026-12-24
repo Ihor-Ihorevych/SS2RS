@@ -142,7 +142,7 @@ fn takes_tunnels(app: &CoopApp) -> bool {
     };
     matches!(
         rt.link().endpoint().transport(),
-        crate::coop_impair::AppTransport::Plain(crate::coop_net::Socket::Host(..))
+        crate::coop_impair::AppTransport::Plain(ss2_transport::Socket::Host(..))
     )
 }
 
