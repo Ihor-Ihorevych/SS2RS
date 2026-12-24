@@ -12,7 +12,7 @@
 //! the level's own effects. The effects of a fight (T04-054: [`crate::combat_particles`]) play through the same
 //! system.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec3};
@@ -66,6 +66,8 @@ pub(crate) struct LevelParticles {
     next_seed: u64,
     /// One per texture key of the system; `None` until loaded (or when it cannot be: drawn white).
     textures: Vec<Option<Option<TextureHandle>>>,
+    /// The pictures read so far, by lower-case path (T03-046), the ones no effect has shown yet among them.
+    pictures: BTreeMap<String, Option<TextureHandle>>,
     /// The renderer's world generation the textures belong to.
     textures_for: Option<u64>,
     frame: ParticleFrame<u32>,
@@ -130,6 +132,7 @@ impl LevelParticles {
             items,
             next_seed: 1 << 32,
             textures: Vec::new(),
+            pictures: BTreeMap::new(),
             textures_for: None,
             frame: ParticleFrame::default(),
             gpu: ParticleFrame::default(),
@@ -310,6 +313,41 @@ impl LevelParticles {
         self.system.set_density(density);
     }
 
+    /// The pictures of every effect read so far that are not on the GPU yet, for [`Self::load_picture`]: a
+    /// level has some 70, up to 2 ms each on a PC, which the frame an effect first shows would wait for (T03-046).
+    pub(crate) fn missing_pictures(&mut self, renderer: &Renderer) -> BTreeSet<String> {
+        self.keep_up(renderer);
+        self.files
+            .values()
+            .flatten()
+            .flat_map(|effect| &effect.particle_effects)
+            .filter_map(|p| p.texture.texture.as_deref())
+            .map(str::to_ascii_lowercase)
+            .filter(|path| !self.pictures.contains_key(path))
+            .collect()
+    }
+
+    /// Read and upload the picture at `path` now.
+    pub(crate) fn load_picture(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, path: &str) {
+        self.keep_up(renderer);
+        picture(&mut self.pictures, renderer, Some(vfs), path);
+    }
+
+    /// Read the effects the model at `model` plays as it breaks.
+    pub(crate) fn prepare_break(&mut self, vfs: &dyn Vfs, model: &str) {
+        self.combat.prepare_break(vfs, model, &mut self.files);
+    }
+
+    /// Forget the uploads of a renderer world that is gone.
+    fn keep_up(&mut self, renderer: &Renderer) {
+        let generation = renderer.world_generation();
+        if self.textures_for != Some(generation) {
+            self.textures.clear();
+            self.pictures.clear();
+            self.textures_for = Some(generation);
+        }
+    }
+
     /// How many particles are alive.
     pub(crate) fn live_particles(&self) -> usize {
         self.system.live_particles()
@@ -318,11 +356,7 @@ impl LevelParticles {
     /// Hand this frame's particles, as `camera` sees them, to `renderer` (loading the textures they need the first
     /// time).
     pub(crate) fn draw(&mut self, renderer: &mut Renderer, vfs: Option<&dyn Vfs>, camera: &Camera) {
-        let generation = renderer.world_generation();
-        if self.textures_for != Some(generation) {
-            self.textures.clear();
-            self.textures_for = Some(generation);
-        }
+        self.keep_up(renderer);
         self.system.build_frame(camera, &mut self.frame);
         self.textures.resize(self.system.textures().len(), None);
         self.gpu.clear();
@@ -343,17 +377,7 @@ impl LevelParticles {
                 let slot = &mut self.textures[k as usize];
                 *slot.get_or_insert_with(|| {
                     let path = &self.system.textures()[k as usize];
-                    let loaded = vfs
-                        .ok_or_else(|| "no game data".to_string())
-                        .and_then(|vfs| read_texture(vfs, path))
-                        .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()));
-                    match loaded {
-                        Ok(h) => Some(h),
-                        Err(e) => {
-                            tracing::warn!(texture = %path, error = %e, "particle texture not loaded (drawn white)");
-                            None
-                        }
-                    }
+                    picture(&mut self.pictures, renderer, vfs, path)
                 })
             });
             self.gpu.batches.push(ParticleBatch {
@@ -411,6 +435,26 @@ fn owner_of(gameplay: &GameplayWorld, id: EntityId) -> Owner {
         },
         ..Owner::default()
     }
+}
+
+/// The picture at `path` on the GPU, read the first time (a failure is logged once: drawn white).
+fn picture(
+    pictures: &mut BTreeMap<String, Option<TextureHandle>>,
+    renderer: &mut Renderer,
+    vfs: Option<&dyn Vfs>,
+    path: &str,
+) -> Option<TextureHandle> {
+    *pictures
+        .entry(path.to_ascii_lowercase())
+        .or_insert_with(|| {
+            vfs.ok_or_else(|| "no game data".to_string())
+                .and_then(|vfs| read_texture(vfs, path))
+                .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
+                .inspect_err(|e| {
+                    tracing::warn!(texture = %path, error = %e, "particle texture not loaded (drawn white)");
+                })
+                .ok()
+        })
 }
 
 /// The effect at `path`, read the first time it is asked for (a failure is logged once and remembered).

@@ -656,15 +656,29 @@ impl CombatParticles {
             .as_ref()
     }
 
+    /// What the model at `model` plays as it breaks, read once.
+    fn break_effects(&mut self, vfs: &dyn Vfs, model: &str) -> &[DestructionParticles] {
+        self.broken
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| destruction_of(vfs, model).map_or_else(Vec::new, |c| c.particles))
+    }
+
+    /// Read the effect files of [`Self::break_effects`] now, not in the frame it breaks (T03-046).
+    pub(crate) fn prepare_break(&mut self, vfs: &dyn Vfs, model: &str, files: &mut EffectFiles) {
+        for alternative in self
+            .break_effects(vfs, model)
+            .iter()
+            .flat_map(|e| &e.alternatives)
+        {
+            if let Some(path) = &alternative.effect {
+                load_file(files, vfs, path);
+            }
+        }
+    }
+
     /// The particle effects of a model that broke (T09-160), at the places its data spreads them.
     fn broke(&mut self, at: &ModelBreak, play: &mut Play<'_>) {
-        let effects = self
-            .broken
-            .entry(at.model.to_ascii_lowercase())
-            .or_insert_with(|| {
-                destruction_of(play.vfs, &at.model).map_or_else(Vec::new, |c| c.particles)
-            })
-            .clone();
+        let effects = self.break_effects(play.vfs, &at.model).to_vec();
         for effect in effects {
             let alternatives: Vec<Weighted> = effect
                 .alternatives

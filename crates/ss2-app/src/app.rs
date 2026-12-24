@@ -4999,6 +4999,14 @@ impl App {
                 });
             (rendered, picture)
         };
+        // T03-046: and the driver is done with all it was given before the player sees the level. It goes on for a
+        // tenth of a second after the first pictures, and the frame it then catches up with waits for it.
+        if cover.is_some()
+            && self.covered == 0
+            && let Some(renderer) = &self.renderer
+        {
+            renderer.finish_gpu_work();
+        }
         frame_stats::lap(&mut self.stats, Stage::Render, rendering);
         if let (Some(stats), Some(renderer)) = (&mut self.stats, &self.renderer) {
             stats.record_wait(renderer.picture_wait());

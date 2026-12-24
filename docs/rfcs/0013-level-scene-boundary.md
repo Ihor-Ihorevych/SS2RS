@@ -1292,7 +1292,12 @@ and interface) is multiplied by the matrix in linear light, in the pass of the d
 ramp. `None`, the default, needs no pass; a matrix with a number that is not finite counts as `None`. The app gives it
 `ss2_ui::accessibility::correction` of the player's colour-blind mode.
 
-### Amendment 55: the fade distance that orders blended surfaces (T04-085)
+### Amendment 55: waiting for the GPU (T03-046)
+
+`ss2_render::Renderer::finish_gpu_work()`: returns when the GPU has done everything it was given so far. It is for a
+loading screen; the app calls it once, after the last picture of a level that is drawn under it.
+
+### Amendment 56: the fade distance that orders blended surfaces (T04-085)
 
 - `ModelData` and `SkinnedModelData` gain `fade_distance` (`CModelConfiguration.6`, model space; 0 for none).
 - `Renderer::set_mesh_fade_distance` and `set_skinned_mesh_fade_distance` give it to a mesh; 0 by default.

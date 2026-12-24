@@ -1687,6 +1687,14 @@ impl Renderer {
         self.world.texture_memory()
     }
 
+    /// Wait until the GPU has done everything it was given so far. For a loading screen: in play it would hold the
+    /// frame for as long as the GPU is behind (RFC 0013 amendment 55, T03-046).
+    pub fn finish_gpu_work(&self) {
+        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            tracing::debug!(error = %e, "the GPU's work was not waited for");
+        }
+    }
+
     /// Build the pipelines of one more kind of material pass, which are otherwise built when a model that needs them
     /// is first drawn and hold that frame. `false` when there is nothing left to build. For a loading screen: call it
     /// until then, as often as a frame has time for.
