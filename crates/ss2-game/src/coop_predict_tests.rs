@@ -391,7 +391,7 @@ fn a_correction_shows_neither_in_the_drawn_camera_nor_a_second_time() {
         if replica.prediction_stats().corrections == 1 {
             // Shots leave from the true eye, not the drawn one.
             let eye = replica.walker.eye(&replica.walk);
-            assert_eq!(replica.rendered_camera(1.5).position, eye);
+            assert_eq!(replica.camera().position, eye);
             return;
         }
     }
@@ -530,9 +530,15 @@ fn a_client_that_falls_into_an_abyss_watches_from_where_he_fell() {
             fell_from = Some(replica.rendered_camera(1.5).position);
         }
     }
-    assert_eq!(replica.death_cause(PlayerSlot(1)), crate::play::DeathCause::Abyss);
+    assert_eq!(
+        replica.death_cause(PlayerSlot(1)),
+        crate::play::DeathCause::Abyss
+    );
     let from = fell_from.expect("his body is drawn falling");
     let now = replica.rendered_camera(1.5).position;
-    assert!((now - from).length() < 0.05, "the view stayed: {from:?} {now:?}");
+    assert!(
+        (now - from).length() < 0.05,
+        "the view stayed: {from:?} {now:?}"
+    );
     assert!(from.y - replica.feet().y > 0.5, "while the body fell on");
 }
