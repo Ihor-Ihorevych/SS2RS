@@ -674,7 +674,8 @@ impl GameplayWorld {
                 // T06-030: the sounds of the phase that breaks.
                 self.sounds
                     .push(crate::world_sounds::WorldSound::Broke { model, position });
-                self.note_model_break(id, collider, broke, range);
+                // The blast is dealt once, by the phase that was hit (`ExecuteDestruction`).
+                self.note_model_break(id, collider, broke, range.filter(|_| made == 0));
                 // T09-229: what hangs on its model by a joint falls.
                 self.unlink_joints_on(id);
                 made += 1;

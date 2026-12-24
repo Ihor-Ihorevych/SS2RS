@@ -186,6 +186,18 @@ impl EntityRecord {
 }
 
 /// The player brain's class code.
+/// The current chapter's place among the player members, counted from the end: the members after
+/// it are the same in both player tables.
+const CHAPTER_FROM_END: usize = 20;
+
+/// The server handle of the chapter a player puppet's body names.
+pub(crate) fn chapter_handle(body: &[u8], kinds: &[Kind]) -> Option<u32> {
+    let member = u8::try_from(kinds.len().checked_sub(CHAPTER_FROM_END)?).ok()?;
+    decode_members(body, kinds)
+        .get(member)
+        .and_then(Value::as_u32)
+}
+
 const BRAIN: u32 = 0x11000;
 /// The brain's members: the puppet it drives, and the pitch of its look direction.
 const BRAIN_PUPPET: u8 = 0;
@@ -252,6 +264,9 @@ pub struct Timeline {
     pub strings: BTreeMap<u32, String>,
     /// The game as it was when the recording began: its settings and statistics so far.
     pub game: Option<GameInfo>,
+    /// The level-file id of the chapter the player was in when the recording began, as the
+    /// player puppet says (`None`: the stream does not say).
+    pub chapter: Option<u32>,
 }
 
 impl Timeline {
@@ -268,6 +283,7 @@ impl Timeline {
         let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
         let mut player_kinds: &[Kind] = &members::PLAYER_KINDS;
         let mut brains = Brains::default();
+        let mut chapter = None;
         for (t, m) in demo.messages() {
             match m {
                 Message::StringIndex { string, index } => {
@@ -307,6 +323,9 @@ impl Timeline {
                             player_kinds = &members::PLAYER_KINDS_SHIPPED;
                         }
                     }
+                    if *class_code == PLAYER_PUPPET && chapter.is_none() {
+                        chapter = chapter_handle(body, player_kinds);
+                    }
                     tl.apply(i, t, body, player_kinds);
                     if *class_code == BRAIN {
                         brains.apply(*handle, t, body);
@@ -343,6 +362,7 @@ impl Timeline {
                 _ => {}
             }
         }
+        tl.chapter = chapter.and_then(|handle| remap.get(&handle).copied());
         for (puppet, pitch) in brains.tracks() {
             if let Some(e) = tl
                 .entities

@@ -7376,3 +7376,104 @@ fn a_puppet_s_eyes_move_with_its_pose() {
     puppet.moments.note_riding(true);
     assert!((puppet.eye_point(1.0).y - 1.6).abs() < 1e-5, "sitting wins");
 }
+
+/// T09-831: a puppet with an allowed moving range goes after its foe no farther than that from
+/// where it booted, and one with a range of 0 does not move.
+#[test]
+fn a_puppet_tied_to_a_place_stays_within_its_range() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let start = Vec3::new(30.0, 0.0, 5.0);
+    for range in [0.0_f32, 6.0] {
+        let (mut world, ids) = nav_world(crate::navigation::tests::ring(), &[start], |r| {
+            r.member(
+                "SPuppetEntity",
+                "en_fAllowedMovingRange",
+                RecordValue::Float(f64::from(range)),
+            )
+        });
+        let foe = [Vec3::new(30.0, 0.0, 15.0)];
+        let mut farthest = 0.0_f32;
+        for _ in 0..600 {
+            world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+            farthest = farthest.max(horizontal(world.puppet(ids[0]).unwrap().position, start));
+        }
+        assert!(farthest <= range + 0.01, "range {range}: went {farthest} m");
+        assert!(farthest >= range - 0.5, "range {range}: went {farthest} m");
+    }
+}
+
+/// T09-831: at the last marker of a patrol that rotates, the puppet turns the way the marker
+/// faces, and only then has it reached it.
+#[test]
+fn a_patrol_turns_to_its_last_marker_s_facing_before_it_ends() {
+    let (mut world, puppet, _) = patrol_world(1, &[]);
+    let marker = EntityId::new(1001, 0);
+    let mut last = *world.path_markers().get(marker).unwrap();
+    last.rotation = ss2_core::math::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    world.insert_marker(marker, last);
+    world.puppet_mut(puppet).unwrap().motion = Some(crate::motion::tests::walker());
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker), MacroValue::Int(1)],
+    );
+    for _ in 0..1200 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        if !world.puppet(puppet).unwrap().patrol.is_patrolling() {
+            break;
+        }
+    }
+    let p = world.puppet(puppet).unwrap();
+    assert!(!p.patrol.is_patrolling(), "the patrol ended");
+    let heading = facing::heading_of(puppet_forward(p)).to_degrees();
+    assert!((heading - 90.0).abs() < 1.5, "heading {heading}");
+}
+
+/// T09-831: a script gives a patrol's turning multiplier as a whole number too.
+#[test]
+fn a_patrol_takes_a_whole_number_as_its_turning_multiplier() {
+    let (mut world, puppet, _) = patrol_world(1, &[]);
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "SetPatrolingRotateSpeedMultiplier",
+        &[MacroValue::Int(3)],
+    );
+    let patrol = &world.puppet(puppet).unwrap().patrol;
+    assert_eq!(patrol.patrol_rotate_speed, 3.0);
+}
+
+/// T09-831: a flier that drifts while it turns at its last marker does not start the arrival over.
+#[test]
+fn a_patrol_that_has_arrived_keeps_its_arrival_while_it_turns() {
+    let (mut world, puppet, _) = patrol_world(1, &[]);
+    let marker = EntityId::new(1001, 0);
+    let mut last = *world.path_markers().get(marker).unwrap();
+    last.rotation = ss2_core::math::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    world.insert_marker(marker, last);
+    world.puppet_mut(puppet).unwrap().motion = Some(crate::motion::tests::walker());
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker), MacroValue::Int(1)],
+    );
+    for _ in 0..1200 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        if world.puppet(puppet).unwrap().patrol.has_arrived() {
+            break;
+        }
+    }
+    assert!(world.puppet(puppet).unwrap().patrol.has_arrived());
+    // Far off, and without a walker's latched braking, as a flier that coasted away.
+    let p = world.puppet_mut(puppet).unwrap();
+    p.position.x += 100.0;
+    p.patrol.brain.as_mut().unwrap().braking = false;
+    for _ in 0..120 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    assert!(!world.puppet(puppet).unwrap().patrol.is_patrolling());
+}

@@ -3675,6 +3675,12 @@ impl PlaySession {
         Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 
+    /// The collision world the level is played in (a developer's layers draw it).
+    #[must_use]
+    pub fn physics(&self) -> &QueryWorld {
+        &self.physics
+    }
+
     /// The level being played.
     pub fn scene(&self) -> &Arc<LevelScene> {
         &self.scene
