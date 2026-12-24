@@ -21,8 +21,10 @@
 //! undecoded, `2` the file could not be read or its frame is damaged.
 
 pub mod analyze;
+pub mod diff;
 pub mod node;
 mod render;
+pub mod survey;
 mod text;
 
 pub use analyze::{Coverage, Damaged, Gap, Outcome, Report, Span, analyze};
