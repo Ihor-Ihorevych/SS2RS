@@ -316,9 +316,9 @@ impl Stage {
             }
         }
         // The pickups and shots with their models; a box where none can be drawn.
-        let mut shots = Vec::new();
         let mut moving = Vec::new();
         let mut glass: Vec<RefractionBatch> = Vec::new();
+        let mut glow = ParticleFrame::<TextureHandle>::default();
         if controls.show_original {
             for item in &model.level_items {
                 if item.gone.is_none_or(|g| t < g) {
@@ -337,12 +337,40 @@ impl Stage {
             let Some(state) = thing.at(t).filter(|_| controls.show_original) else {
                 continue;
             };
+            let before = (moving.len(), glass.len(), glow.batches.len());
             if let Some(file) = &thing.params {
                 if *projectile {
-                    let source = ProjectileSource::of(file);
-                    shots.push((n, source, state.pos, thing));
+                    // The shot looks the way it flies. Its power is not read: it is drawn full.
+                    let facing = flight_direction(&thing.track, t);
+                    let bodies = self.projectiles.draw(
+                        renderer,
+                        self.vfs.as_ref(),
+                        [ProjectileView {
+                            id: ProjectileId(n as u64),
+                            source: ProjectileSource::of(file),
+                            position: state.pos,
+                            velocity: facing,
+                            fire_power: 1.0,
+                            facing,
+                            age: (t - thing.appears) as f32,
+                            homing: false,
+                            turned: Quat::IDENTITY,
+                            touched_at: None,
+                        }],
+                    );
+                    moving.extend(bodies.batches);
+                    glass.extend(bodies.glass);
+                    for run in bodies.glow {
+                        let start = glow.vertices.len() as u32;
+                        glow.vertices.extend_from_slice(&run.vertices);
+                        glow.batches.push(ParticleBatch {
+                            tiled: run.tiled,
+                            texture: run.texture,
+                            blend: run.blend,
+                            vertices: start..glow.vertices.len() as u32,
+                        });
+                    }
                 } else {
-                    let before = moving.len() + glass.len();
                     self.items.push(
                         renderer,
                         self.vfs.as_ref(),
@@ -351,17 +379,15 @@ impl Stage {
                         &mut moving,
                         &mut glass,
                     );
-                    if moving.len() + glass.len() > before && !controls.boxes {
-                        continue;
-                    }
                 }
             }
+            let drawn = (moving.len(), glass.len(), glow.batches.len()) != before;
             let (half, colour) = if *projectile {
                 (0.15, PROJECTILE_YELLOW)
             } else {
                 (0.35, ITEM_GREEN)
             };
-            if !*projectile || thing.params.is_none() || controls.boxes {
+            if !drawn || controls.boxes {
                 self.debug.obb(
                     DebugCategory::Gameplay,
                     Aabb::new(Vec3::splat(-half), Vec3::splat(half)),
@@ -379,40 +405,9 @@ impl Stage {
             }
         }
         renderer.set_debug_lines(self.debug.lines());
-
-        // The shots, each looking the way it flies. Their power is not read: all are drawn full.
-        let views = shots.iter().map(|&(n, source, position, thing)| {
-            let facing = flight_direction(&thing.track, t);
-            ProjectileView {
-                id: ProjectileId(n as u64),
-                source,
-                position,
-                velocity: facing,
-                fire_power: 1.0,
-                facing,
-                age: (t - thing.appears) as f32,
-                homing: false,
-                turned: Quat::IDENTITY,
-                touched_at: None,
-            }
-        });
-        let bodies = self.projectiles.draw(renderer, self.vfs.as_ref(), views);
-        moving.extend(bodies.batches);
-        glass.extend(bodies.glass);
         renderer
             .set_moving_refraction(&glass)
             .map_err(|e| e.to_string())?;
-        let mut glow = ParticleFrame::<TextureHandle>::default();
-        for run in &bodies.glow {
-            let start = glow.vertices.len() as u32;
-            glow.vertices.extend_from_slice(&run.vertices);
-            glow.batches.push(ParticleBatch {
-                tiled: run.tiled,
-                texture: run.texture,
-                blend: run.blend,
-                vertices: start..glow.vertices.len() as u32,
-            });
-        }
         renderer.set_particles(&glow).map_err(|e| e.to_string())?;
 
         // The doors as the original had them.

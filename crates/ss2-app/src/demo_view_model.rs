@@ -273,8 +273,8 @@ pub(crate) fn door_openness(sample: Option<DoorSample>, duration: f32) -> f32 {
     }
 }
 
-/// Pairs each original enemy alive at `t` with our nearest living enemy of the same kind, each used
-/// once, the closest pairs first: `(index of the original, index of ours)` into `ghosts`.
+/// Links each original enemy alive at `t` to our nearest living enemy of the same kind (several may
+/// share one of ours): `(index of the original, index of ours)` into `ghosts`.
 pub(crate) fn links(ghosts: &[Ghost], t: f64) -> Vec<(usize, usize)> {
     let alive = |side: Side| {
         ghosts.iter().enumerate().filter_map(move |(i, g)| {
@@ -282,24 +282,18 @@ pub(crate) fn links(ghosts: &[Ghost], t: f64) -> Vec<(usize, usize)> {
             (g.side == side && g.role == Role::Enemy && s.alive).then_some((i, g, s.pos))
         })
     };
-    let mut pairs: Vec<(f32, usize, usize)> = alive(Side::Original)
-        .flat_map(|(i, g, at)| {
+    alive(Side::Original)
+        .filter_map(|(i, g, at)| {
             alive(Side::Ours)
                 .filter(|(_, o, _)| o.name.eq_ignore_ascii_case(&g.name))
-                .map(move |(j, _, p)| ((p - at).length(), i, j))
+                .min_by(|a, b| {
+                    (a.2 - at)
+                        .length_squared()
+                        .total_cmp(&(b.2 - at).length_squared())
+                })
+                .map(|(j, _, _)| (i, j))
         })
-        .collect();
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-    let mut used = vec![false; ghosts.len()];
-    let mut out = Vec::new();
-    for (_, i, j) in pairs {
-        if !used[i] && !used[j] {
-            used[i] = true;
-            used[j] = true;
-            out.push((i, j));
-        }
-    }
-    out
+        .collect()
 }
 
 /// The direction a shot with `track` flies at `t` (a unit vector): from the sample before `t` to the
@@ -834,28 +828,58 @@ mod tests {
             class_code,
             body: Vec::new(),
         };
+        // member 20 (the body model) as string 7
+        let dropped = Message::CreateEntity {
+            handle: 6,
+            level_id: u32::MAX,
+            module: 0,
+            class_code: 86_274,
+            body: vec![0xA5, 0xE0, 0x00],
+        };
+        let held_by_the_level = Message::CreateEntity {
+            handle: 7,
+            level_id: 900,
+            module: 0,
+            class_code: 86_274,
+            body: Vec::new(),
+        };
         let demo = Demo {
             recorder_slot: 16,
             start_time: 0,
             blocks: vec![Block {
                 time: 0,
-                // a projectile, a health pickup, debris, a prop, a weapon
+                // a projectile, a health pickup, debris, a prop, a weapon, a dropped pickup and one
+                // of the level's own
                 messages: vec![
+                    Message::StringIndex {
+                        string: b"a.mdl".to_vec(),
+                        index: 7,
+                    },
                     create(1, 0x16017),
                     create(2, 86_274),
                     create(3, 0x16013),
                     create(4, 0x19001),
                     create(5, 0x17016),
+                    dropped,
+                    held_by_the_level,
                 ],
             }],
         };
-        let listed: Vec<(bool, String)> = things(&Timeline::build(&demo), &[])
-            .into_iter()
-            .map(|(projectile, g)| (projectile, g.name))
+        let level = [LevelItem {
+            level_id: 900,
+            model: "a.mdl".into(),
+            transform: Mat4::IDENTITY,
+            gone: None,
+        }];
+        let all = things(&Timeline::build(&demo), &level);
+        let listed: Vec<(bool, &str, Option<&str>)> = all
+            .iter()
+            .map(|(projectile, g)| (*projectile, g.name.as_str(), g.params.as_deref()))
             .collect();
-        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert_eq!(listed.len(), 3, "{listed:?}");
         assert!(listed[0].0);
-        assert_eq!(listed[1], (false, "SHealthItemM".to_string()));
+        assert_eq!(listed[1], (false, "SHealthItemM", None));
+        assert_eq!(listed[2], (false, "SHealthItemM", Some("a.mdl")));
     }
 
     #[test]
@@ -895,8 +919,8 @@ mod tests {
             made(Side::Ours, "Kleer", 30.0),
             made(Side::Ours, "Orc", 20.0),
         ];
-        // the closest pair first (10 with 9), then 0 with the one left; no kind, no link
-        assert_eq!(links(&ghosts, 1.0), vec![(1, 4), (0, 5)]);
+        // both are nearest to ours at 9; no kind of ours, no link; the dead one is passed over
+        assert_eq!(links(&ghosts, 1.0), vec![(0, 4), (1, 4)]);
     }
 
     #[test]
