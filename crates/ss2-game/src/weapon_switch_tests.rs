@@ -930,6 +930,16 @@ fn neither_combo_key_moves_the_switch_while_it_is_barred() {
     assert!(pw.fires_separately());
 }
 
+/// A quick load in a ride is the save as it was: the bar of this frame comes back with it.
+#[test]
+fn the_bar_on_the_combo_switch_is_saved() {
+    let (mut pw, _, _) = pair();
+    pw.bar_dual_wielding(true);
+    let saved = rmp_serde::to_vec_named(&pw).unwrap();
+    let back: PlayerWeapons = rmp_serde::from_slice(&saved).unwrap();
+    assert_eq!(format!("{back:?}"), format!("{pw:?}"));
+}
+
 #[test]
 fn the_scope_ends_as_the_sniper_is_put_down() {
     let d = data(0.5, 1.0, None, 0, 0);
