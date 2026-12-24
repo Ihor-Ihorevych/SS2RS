@@ -33,8 +33,10 @@ const INPUT_LEAD_TICKS: u64 = 3;
 const MAX_AHEAD_TICKS: u64 = 8;
 /// The most local input ticks remembered before the first snapshot.
 const MAX_UNSENT: usize = 1024;
-/// Input ticks this far ahead of the host are counted anew.
-const RESTART_TICKS: u64 = 600;
+/// Input ticks this far ahead of the host are counted anew: it takes none further ahead (`InputConfig::max_ahead_ticks`).
+/// The labels run ahead when the host's world stands still (it loads, its list of levels is up, a long frame) while this
+/// machine's clock goes on. T08-113: at 600 the player's keys were dead for up to ten seconds after that.
+const RESTART_TICKS: u64 = 30;
 /// Players at most, the host's seat included, until the options screen says otherwise.
 const MAX_PLAYERS: u8 = 4;
 /// The most players the next hosted game takes (the Network page's row, T10-012b).
@@ -171,8 +173,8 @@ impl<T: Transport> HostLink for NetHostLink<T> {
                 HostEvent::Input { slot, tick, bytes } => {
                     Some(HostLinkEvent::Input { slot, tick, bytes })
                 }
-                // The seat is kept and the endpoint sends the client a full snapshot by itself.
-                HostEvent::Rejoined { .. } => None,
+                // The endpoint sends the client a full snapshot by itself.
+                HostEvent::Rejoined { slot } => Some(HostLinkEvent::Rejoined { slot }),
             })
             .collect()
     }
@@ -270,6 +272,11 @@ impl<T: Transport> NetClientLink<T> {
         Some(self.now_us.saturating_sub(at))
     }
 
+    /// Microseconds since anything at all came from the host.
+    pub fn silence_us(&self) -> u64 {
+        self.ep.silence_us(self.now_us)
+    }
+
     /// The runtime tick that wire tick `acked` stands for (everything up to it is acknowledged).
     fn runtime_ack(&mut self, acked: u32) -> u32 {
         let mut out = 0;
@@ -333,7 +340,7 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
         };
         let target = expected + INPUT_LEAD_TICKS;
         if u64::from(self.last_wire) > target + RESTART_TICKS {
-            // Counted from a snapshot tick that was wrong: the endpoint has recovered, so does this.
+            // The host stood still, or a snapshot's tick was wrong: from what the host's tick is now.
             self.last_wire = 0;
             self.sent.clear();
         }

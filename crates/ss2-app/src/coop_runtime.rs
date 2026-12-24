@@ -307,6 +307,11 @@ pub enum HostLinkEvent {
         /// Its player name.
         name: String,
     },
+    /// A client whose connection was lost won it back, in the seat that was kept for it (T08-113).
+    Rejoined {
+        /// Its seat.
+        slot: u8,
+    },
     /// A client left or timed out.
     Left {
         /// Its seat.
@@ -514,6 +519,9 @@ struct RemoteInputs {
     /// T08-013b: since when (the app clock) the client's game is loading the level; it gets no snapshots and its body
     /// is protected until it says it is ready. `None`: streaming.
     loading_since: Option<u64>,
+    /// T08-113: the level has changed under him and he has not said that he is in the new one: the inputs that still come
+    /// were made on the one before (they wait in the link while this machine loads).
+    of_old_level: bool,
     /// T08-021b: how many of the client's inputs could not be read or were nothing an honest client sends.
     refused: u32,
     /// T10-014b: what the player said lately, as time in microseconds that has to pass ([`SAY_COST_US`] each), and when
@@ -609,6 +617,7 @@ impl<L: HostLink> HostRuntime<L> {
                     seat.last = NetInput::default();
                     // The client loads the new level: no stream until it says it is ready for it.
                     seat.loading_since = Some(self.now_us);
+                    seat.of_old_level = true;
                 }
             } else {
                 tracing::warn!(slot, "co-op: no room for a player in the new level");
@@ -710,6 +719,16 @@ impl<L: HostLink> HostRuntime<L> {
                         self.link.kick(slot, "the game is full");
                     }
                 }
+                HostLinkEvent::Rejoined { slot } => {
+                    // T08-113: a level is announced once and the event kept for seconds only, his seat for a minute:
+                    // he may not know which level is played. One he knows already changes nothing.
+                    if let Some(seat) = self.remotes.get_mut(&slot) {
+                        if let Some(since) = &mut seat.loading_since {
+                            *since = now_us;
+                        }
+                        self.announce();
+                    }
+                }
                 HostLinkEvent::Left { slot } => {
                     if self.remotes.remove(&slot).is_some() {
                         game.remove_player(PlayerSlot(slot));
@@ -723,6 +742,7 @@ impl<L: HostLink> HostRuntime<L> {
                         && current == Some(stamp)
                     {
                         seat.loading_since = None;
+                        seat.of_old_level = false;
                         // Its first snapshot is the whole world as it is now.
                         game.resync_client(slot);
                         self.link.reset_baseline(slot);
@@ -762,7 +782,9 @@ impl<L: HostLink> HostRuntime<L> {
                         continue;
                     };
                     // Late or repeated inputs are of no use.
-                    if tick <= seat.used_tick || seat.queue.back().is_some_and(|(t, _)| tick <= *t)
+                    if tick <= seat.used_tick
+                        || seat.queue.back().is_some_and(|(t, _)| tick <= *t)
+                        || seat.of_old_level
                     {
                         continue;
                     }
@@ -842,6 +864,7 @@ impl<L: HostLink> HostRuntime<L> {
                     // Never said it was ready (another build, or a load that never ends): stream anyway.
                     tracing::warn!(slot, "co-op: a joining player never said it was ready");
                     seat.loading_since = None;
+                    seat.of_old_level = false;
                     game.resync_client(*slot);
                     self.link.reset_baseline(*slot);
                 }
@@ -888,6 +911,8 @@ pub struct ClientRuntime<L: ClientLink> {
     manual_adopt: bool,
     /// T08-013b: a snapshot of the level start the game follows has been applied, so the host knows we are ready.
     heard_snapshot: bool,
+    /// T08-113: the seat given while no game was there to be told of it ([`ClientRuntime::idle`]): the next frame tells it.
+    seat_due: Option<u8>,
 }
 
 /// The most host events a client reads in one frame; more are dropped (an honest host sends a few per tick).
@@ -917,6 +942,7 @@ impl<L: ClientLink> ClientRuntime<L> {
             session_counter: 0,
             manual_adopt: false,
             heard_snapshot: false,
+            seat_due: None,
         }
     }
 
@@ -978,6 +1004,7 @@ impl<L: ClientLink> ClientRuntime<L> {
     pub fn rebind<G: CoopReplica>(&mut self, game: &mut G) {
         self.adopt_announced();
         self.acc = 0.0;
+        self.seat_due = None;
         if let ConnState::Connected(slot) = self.state {
             game.become_replica(slot);
         }
@@ -1059,7 +1086,9 @@ impl<L: ClientLink> ClientRuntime<L> {
     /// announcements and drops the snapshots.
     pub fn idle(&mut self, now_us: u64) {
         for event in self.link.poll(now_us) {
-            let _ = self.absorb(event);
+            if let Some(Delivery::Seat(slot)) = self.absorb(event) {
+                self.seat_due = Some(slot);
+            }
         }
         self.link.flush(now_us);
     }
@@ -1068,9 +1097,14 @@ impl<L: ClientLink> ClientRuntime<L> {
     pub fn frame<G: CoopReplica>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
         // T08-018b: the client's receive path (poll the transport, read and apply what arrived).
         profiling::profile_scope!("coop_receive");
+        if let Some(slot) = self.seat_due.take() {
+            game.become_replica(PlayerSlot(slot));
+        }
         let mut game_events = 0;
         for event in self.link.poll(now_us) {
-            if matches!(event, ClientLinkEvent::Event { .. }) {
+            // The announcement of a level is told once: it does not count, or the player stayed behind.
+            if matches!(&event, ClientLinkEvent::Event { bytes } if bytes.first() != Some(&ANNOUNCE_TAG))
+            {
                 game_events += 1;
                 if game_events > MAX_EVENTS_PER_FRAME {
                     // A host that floods events: the rest of this frame's are dropped.
