@@ -340,9 +340,19 @@ impl GameplayWorld {
                 at(other)
             }
             (None, _) => None,
-        }?;
+        };
         let eye = puppet.eye_point(crate::ai::AiProfile::default().eye_height);
-        crate::spine_look::direction_to(eye, point)
+        let look = point.and_then(|point| crate::spine_look::direction_to(eye, point));
+        // T09-823: a puppet about to lob raises its look by the throw's pitch.
+        let added = puppet.actions.added_pitch();
+        if added == 0.0 {
+            return look;
+        }
+        let (heading, pitch) = look.unwrap_or_else(|| {
+            let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+            (crate::facing::heading_of(rotation * Vec3::NEG_Z), 0.0)
+        });
+        Some((heading, pitch + added))
     }
 
     /// Read the level's moment handlers and give the placed puppets theirs (part of

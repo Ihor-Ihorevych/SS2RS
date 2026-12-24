@@ -77,6 +77,7 @@ mod author.
 
 ### Fixed
 
+- Enemies that lob look up before they throw, and their high lobs are no longer flattened (T09-823).
 - HUD bars stack as in the original: for example a second power-up also drops by the height of the air, frost and boss bars (T10-162).
 - A freezing player's screen frosts over from the edges with the original's frost picture, instead of four whitened edges (T10-161).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).

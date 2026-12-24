@@ -2261,6 +2261,7 @@ fn the_miss_graph_walks_a_burst_of_bullets_off_the_player() {
                 spec,
                 ratio,
                 origin: None,
+                pitch: 0.0,
             },
         );
         s.health() < crate::player::NOMINAL_HEALTH
