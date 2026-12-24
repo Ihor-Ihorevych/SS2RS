@@ -1216,7 +1216,11 @@ impl ActionRunner {
                     child: None,
                 };
                 if let Some(child) = child {
+                    // A member's end is the list's to hear, not a cue to change foes
+                    // (`OnThisBehaviorFinished` draws for a parentless behaviour only).
+                    let ended = self.attack_ended;
                     let (m, rest) = self.advance(*child, brain, ctx, dt);
+                    self.attack_ended = ended;
                     movement = m;
                     if let Some(rest) = rest {
                         if let Latent::List { child, .. } = &mut list {

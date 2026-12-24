@@ -574,6 +574,8 @@ fn a_melee_member_swings_and_keeps_the_list_waiting_until_the_swing_ends() {
     assert!(r.status.desired_tempo.is_none(), "the swing goes on");
     let ticks = run_for(&mut r, &brain, &ctx(), 0.6);
     assert!(ticks.iter().any(|t| t.finished));
+    // A list member's swing is no cue to change foes: only a lone attack is.
+    assert!(ticks.iter().all(|t| !t.attack_ended));
     assert!(r.status.desired_tempo.is_some());
     // A foe out of reach when the blow lands: it misses, the swing is not refused.
     let far = ExecContext {
