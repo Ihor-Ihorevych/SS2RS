@@ -1410,6 +1410,7 @@ fn network_rows() -> Vec<RowSpec> {
             RowKind::Count { min, max, step },
             &default.to_string(),
         )
+        .wrapping()
     };
     // The original's order: the connection type, then the downstream and the upstream limit.
     vec![
@@ -1475,7 +1476,8 @@ fn gameplay_rows(language: &str) -> Vec<RowSpec> {
                 step: 5.0,
             },
             &defaults.puppet_radar_offset.to_string(),
-        ),
+        )
+        .wrapping(),
         RowSpec::new(
             "combo_weapons",
             "Combo weapons",
