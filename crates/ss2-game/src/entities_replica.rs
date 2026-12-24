@@ -554,6 +554,8 @@ impl GameplayWorld {
                 self.puppets.remove(id);
                 self.replica_burning.remove(id);
                 self.replica_looks.remove(id);
+                // T08-112: the host drops this when the death is credited; nothing else would here.
+                self.spawned_by.remove(id);
                 let _ = self.model.destroy(*id);
             }
             self.roster_serial += 1;
@@ -624,6 +626,7 @@ impl GameplayWorld {
         };
         for id in &gone {
             self.items.remove(id);
+            self.spawned_by.remove(id);
             self.picked_items.insert(*id);
             let _ = self.model.destroy(*id);
             changed = true;
@@ -726,3 +729,7 @@ impl GameplayWorld {
         self.replica_advance_anims(dt);
     }
 }
+
+#[cfg(test)]
+#[path = "entities_replica_soak_tests.rs"]
+mod soak_tests;
