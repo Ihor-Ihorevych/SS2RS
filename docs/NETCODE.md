@@ -272,7 +272,9 @@ the predicted path, and side effects such as sounds triggered by predicted movem
 A client sees the puppets about 100 ms in the past (interpolation delay) plus the trip of its input to the host. It stamps every
 input with `NetInput::view_tick`: the host tick of the render time its link derives (`CoopLink::render_time_us`: newest snapshot
 tick, plus the time since it arrived, minus the interpolation delay; the same time `set_render_time_us` draws at), not the newest
-snapshot tick. The host steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot in
+snapshot tick. The host's ticks go on over a level change, while each level is a new `PlaySession`: the runtime tells the session the
+tick of every step (`CoopHost::set_host_tick`, T12-027), so that `view_tick` and the history are of one clock on every level. The host
+steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot in
 `PlaySession::with_rewound_world(input.view_tick, ..)`; `LagHistory::at` serves the colliders of that tick (16 ticks kept, at most
 15 = 250 ms back; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
 colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a

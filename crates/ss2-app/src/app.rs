@@ -1915,7 +1915,10 @@ impl App {
         // T10-164: here, after the co-op game of a hosted level has been made.
         self.keep_last_level(&level_id);
         let static_casters = crate::blob_shadow::static_casters(session.scene());
-        let vis_things = VisThings::new(session.scene().vis_things.clone());
+        let mut vis_things = VisThings::new(session.scene().vis_things.clone());
+        if let Some(level) = session.level_world() {
+            vis_things.set_level_places(level);
+        }
         self.forget_dropped_input();
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
         self.phase = Some(Phase::Playing(Box::new(Playing {

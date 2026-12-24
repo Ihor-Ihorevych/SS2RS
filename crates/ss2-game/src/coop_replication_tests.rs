@@ -2449,6 +2449,55 @@ fn a_late_joiner_looks_as_the_current_chapter_does() {
     assert_eq!((replica.camera.yaw(), replica.camera.pitch()), (0.5, 0.1));
 }
 
+/// T12-027: a player whose connection came back after a few seconds stands where he stood, in the same game, and looks
+/// where he looked; only one who lost his seat and is put at the chapter's place again is turned as the chapter is.
+#[test]
+fn a_connection_that_comes_back_does_not_turn_the_players_view() {
+    let (mut host, mut replica) = pair();
+    let turned = ss2_core::math::Quat::from_rotation_y(2.0);
+    let mut at = Transform::from_translation([1.0, 0.0, 0.0]);
+    at.rotation = turned.to_array();
+    let chapter = Record {
+        placement: Some(at),
+        ..Record::new(90, "CChapterInfoEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(90));
+    let mut id = None;
+    for s in [&mut host, &mut replica] {
+        id = s
+            .gameplay_mut()
+            .spawn_records(std::slice::from_ref(&chapter))
+            .entities[0]
+            .1;
+    }
+    assert!(host.gameplay_mut().activate_chapter(id.unwrap()));
+    host.seat_player(PlayerSlot(1), "Two");
+    let mut tick = 0;
+    let mut show = |host: &PlaySession, replica: &mut PlaySession| {
+        tick += 1;
+        apply_snapshot(replica, tick, 0, &encode_snapshot(host, PlayerSlot(1)));
+        (replica.camera.yaw(), replica.camera.pitch())
+    };
+    assert!((show(&host, &mut replica).0 - 2.0).abs() < 1.0e-3);
+
+    // He walked on and looks elsewhere; the connection breaks and comes back.
+    host.as_player(PlayerSlot(1), |s| s.teleport(Vec3::new(1.0, 0.0, 12.0)));
+    let _ = show(&host, &mut replica);
+    replica.camera.set_view(0.5, 0.1);
+    replica.become_replica(PlayerSlot(1));
+    assert_eq!(show(&host, &mut replica), (0.5, 0.1));
+    // Twice in a row, before a snapshot came through.
+    replica.become_replica(PlayerSlot(1));
+    replica.become_replica(PlayerSlot(1));
+    assert_eq!(show(&host, &mut replica), (0.5, 0.1));
+
+    // His seat was given up, and he came in anew.
+    host.as_player(PlayerSlot(1), |s| s.teleport(Vec3::new(1.0, 0.0, 1.0)));
+    replica.become_replica(PlayerSlot(1));
+    let seen = show(&host, &mut replica);
+    assert!((seen.0 - 2.0).abs() < 1.0e-3 && seen.1 == 0.0, "{seen:?}");
+}
+
 /// T08-111: the others hear and see a seat fire his gun when he does, not when the fire key throws a prop he holds or
 /// shoots a ride's guns (his own weapons are put down or his hands are full then).
 #[test]

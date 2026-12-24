@@ -112,7 +112,22 @@ pub struct ReplicaState {
     pub(super) shots: u8,
     /// Where the local player stood when the host said he was dead (T08-111), for the view of his death.
     pub(super) died_at: Option<Vec3>,
+    /// T12-027: the connection came back to a game that was being played: what this session last knew.
+    back: Option<CameBack>,
 }
+
+/// What a session that already followed the host knew when it was seated again (T12-027).
+#[derive(Clone, Copy, Debug)]
+struct CameBack {
+    /// The host's world epoch: another one since means that its world was made again meanwhile.
+    epoch: u8,
+    /// Where the local player stood.
+    feet: Vec3,
+}
+
+/// A player who came back is taken for one put at the chapter's place when he stands this near to it (the seats
+/// stand up to 3 m around it), metres.
+const AT_THE_CHAPTER: f32 = 5.0;
 
 /// Calls of [`take_events`] (one per host tick) between two sendings of the roster of names.
 const ROSTER_EVERY: u32 = 60;
@@ -578,6 +593,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         return;
     };
     let first = replica.applied == 0;
+    let back = replica.back;
     let mut new_world = first;
     if first {
         // A client that joins late takes the host's epoch as it is: nothing to rebuild.
@@ -609,7 +625,12 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             new_world = true;
             session.replica_rebuild();
         }
-        std::cmp::Ordering::Equal => {}
+        // T12-027: one whose connection came back still has the world of the epoch he knew.
+        std::cmp::Ordering::Equal => {
+            if first && back.is_some_and(|b| b.epoch != decoded.epoch) {
+                session.replica_rebuild();
+            }
+        }
     }
     let Some(replica) = session.replica.as_mut() else {
         return;
@@ -716,7 +737,15 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     session.place_remote();
     // T08-098: who comes in stands at the current chapter's place, which may be a later one than his level began with, and
     // looks as it does. (The heading in the snapshot is that of an input he has not sent yet.)
-    if first && let Some(place) = session.gameplay.current_chapter_placement() {
+    // T12-027: not one whose connection came back: he stands where he stood, unless his seat was given up meanwhile.
+    if first
+        && let Some(place) = session.gameplay.current_chapter_placement()
+        && back.is_none_or(|b| {
+            let feet = replica_feet(session, local);
+            feet.distance(place.position) < AT_THE_CHAPTER
+                && feet.distance(b.feet) > super::coop_predict::TELEPORT_DISTANCE
+        })
+    {
         session.camera.set_view(place.yaw, 0.0);
     }
     if new_world {
@@ -1754,8 +1783,19 @@ impl CoopReplica for PlaySession {
         }
         // T08-077: after the copy, so a rebuild starts them again.
         self.gameplay.replica_start_anims();
+        // T12-027: a lost connection that came back seats the same session again.
+        let feet = self.feet();
+        let back = self.replica.take().and_then(|r| {
+            let epoch = r.epoch;
+            if r.applied > 0 {
+                Some(CameBack { epoch, feet })
+            } else {
+                r.back
+            }
+        });
         self.replica = Some(ReplicaState {
             local,
+            back,
             ..ReplicaState::default()
         });
         if self.player_name(local).is_none() {
