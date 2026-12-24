@@ -3014,14 +3014,13 @@ fn a_host_at_the_level_list_keeps_its_connection_going() {
     assert!(a.coop.as_ref().unwrap().idled_at() > before);
 }
 
-/// A test room that stands at the entry, its GPU an offscreen one; `None` on a machine without any.
+/// A test room not yet on its GPU, an offscreen one, so that it can be entered; `None` on a machine without any.
 fn entering_room(a: &mut App) -> Option<std::sync::MutexGuard<'static, ()>> {
     let gpu = crate::test_frames::gpu_guard();
     let renderer = ss2_render::Renderer::new_offscreen((64, 64)).ok()?;
     a.start_level = Some(TEST_ROOM_ID.to_string());
     until_playing(a);
     a.renderer = Some(renderer);
-    assert!(a.enter_step(None).unwrap() && a.entering());
     Some(gpu)
 }
 
@@ -3033,6 +3032,8 @@ fn a_press_on_the_pause_menu_does_not_start_the_level_behind_it() {
     let Some(_gpu) = entering_room(&mut a) else {
         return;
     };
+    a.start_key = entry::StartKey::Wanted;
+    assert!(a.enter_step(None).unwrap() && a.entering());
     a.start_key = entry::StartKey::Asked;
     a.pause();
     let tap = PlatformEvent::Input(InputEvent::Touch {
