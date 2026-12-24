@@ -271,6 +271,7 @@ mod author.
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.
 - Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.
+- The first change of weapon in a level no longer stops the game while the weapons' models load.
 - A loose barrel lies on its side and rolls only across it, chairs and other things made of several parts no longer sink into the floor, and a thrown thing does not turn into a wall or the floor (T09-814).
 - The loading screen no longer stops for about half a second when a level's files have been read (T02-044).
 - Co-op: a death by a script, lava or a wrecked ride comes back at the chapter; a teammate who leaves as the last with a life ends the game for everyone; Restart Chapter after a load keeps the lives of those not back yet.
