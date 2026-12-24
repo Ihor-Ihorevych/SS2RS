@@ -103,6 +103,19 @@ pub const EFFECT_KINDS: [Kind; 26] = cat(
     ),
 );
 
+/// A level door (the base entity has no replicated member): locked, the animation flags, the
+/// current animation (a string table index), how far into it in seconds, and the door state
+/// (1 closed, 2 closing, 3 opening, 4 open).
+pub const DOOR_KINDS: [Kind; 5] = [B, U, U, F, U];
+
+/// An animated mover: the default placement, relative path, animation config, looping, the current
+/// animation and how far into it in seconds.
+pub const MOVER_KINDS: [Kind; 12] = cat(&PLACEMENT, &[B, U, B, U, F]);
+
+/// A static model: the model, hidden, flags, then what a macro made its animation do, and how far
+/// into the animation it is in seconds.
+pub const STATIC_MODEL_KINDS: [Kind; 15] = [U, B, U, B, U, U, F, F, F, U, F, F, B, F, F];
+
 /// What kind of thing a class code is, for the classes that are not puppets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Thing {

@@ -54,6 +54,7 @@ mod author.
 - The console `spawn` cheat works: it makes characters of the level in front of you.
 - The in-game menu has "Profile Settings", as in the original: change your name, controls or options without leaving the game, and choose the character for your next co-op game (T10-163).
 - The right mouse button goes back in the menus, as in the original (T10-163).
+- Demo viewer (`ss2-app --demo-view`): shows the weapons in the recorded player's hands, models for the shots and pickups, doors opening as they did in the recording, and a line from each original enemy to ours of the same kind (T11-020).
 - Custom Level (and F1 on the difficulty screen) opens the original's single player set-up screen: difficulty, lives, rocket jumping, sprinting, combo weapons and the two enemy multipliers, then START GAME. The level list leaves out the deathmatch levels and opens on the level played last.
 - PLAY DEMOS on the main menu lists the install's recorded demos and plays one in the demo viewer; Esc goes back.
 - **High-DPI screens:** on a display scaled above 100 %, small text no longer shrinks below a readable size (T10-057b).

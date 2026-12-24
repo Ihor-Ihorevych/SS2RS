@@ -10,6 +10,7 @@
 //! - [`bits`]: the bit-packed member bodies of create and update messages
 //!   ([`bits::decode_members`]), and [`puppet`]: the member table prefix every puppet (enemies,
 //!   NPCs, the player) shares, giving health, alive, position, velocity and heading.
+//! - [`calls`]: remote calls by name (pickups, the puppets' animations and shooting, explosions).
 //! - [`game_info`]: the statistics and the settings of the recorded game (difficulty, enemy multiplier).
 //! - [`timeline`]: an entity timeline built from the stream: when each entity appeared, its class
 //!   and parameter file, where it was, when it died and when it was deleted.
@@ -39,6 +40,7 @@
 //! anything is allocated, and nothing recurses.
 
 pub mod bits;
+pub mod calls;
 pub mod classes;
 pub mod game_info;
 pub mod members;
