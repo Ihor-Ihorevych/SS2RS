@@ -453,6 +453,8 @@ impl super::App {
             if self.start_key == StartKey::Off {
                 self.covered = COVERED_FRAMES;
                 self.forget_dropped_input();
+                // T09-855: what was moved and pressed at the loading screen does not act in the level.
+                self.controls.forget_presses();
                 return Ok(false);
             }
             self.start_key = StartKey::Asked;

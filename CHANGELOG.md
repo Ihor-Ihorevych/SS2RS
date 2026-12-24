@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Moving the mouse or pressing keys on the loading screen no longer turns the view or acts as the level starts (T09-855).
 - On a phone, a touch on the pause menu no longer starts the level that waits behind it (T09-855).
 - A level load that is backed out of or fails no longer leaves its carried inventory to the next level started from the console (T09-855).
 - A controller no longer controls a window that does not have the focus, and Alt+Tab with next or previous weapon held no longer switches weapon (T09-855).

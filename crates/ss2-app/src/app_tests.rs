@@ -3044,3 +3044,22 @@ fn a_press_on_the_pause_menu_does_not_start_the_level_behind_it() {
     assert!(!a.start_event(&tap));
     assert!(a.start_key == entry::StartKey::Asked);
 }
+
+/// T09-855: the mouse moved over the loading screen does not turn the view in the level's first frame.
+#[test]
+fn what_gathered_while_a_level_was_entered_is_dropped() {
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Off;
+    a.event(PlatformEvent::Input(InputEvent::MouseMotion {
+        dx: 50.0,
+        dy: 20.0,
+    }));
+    let until = Instant::now() + Duration::from_secs(60);
+    while a.enter_step(None).unwrap() {
+        assert!(Instant::now() < until, "the level is never entered");
+    }
+    assert_eq!(a.controls.frame(0.016).look, ss2_core::math::Vec2::ZERO);
+}
