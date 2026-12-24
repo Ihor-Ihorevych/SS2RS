@@ -91,6 +91,7 @@ mod author.
 ### Fixed
 
 - Kleerofski's arena (`4_4`): if the last circle closes while his hand is closing a diamond, he now keeps seeing through walls for the second part of the fight, as in the original, instead of being set back to normal sight a moment later (T09-857).
+- The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
 - Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
 - Windows: the downloaded game starts on a PC without Microsoft's Visual C++ package, instead of saying that `VCRUNTIME140.dll` was not found (T12-022).

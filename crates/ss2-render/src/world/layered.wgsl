@@ -21,6 +21,8 @@ struct Layered {
     present: vec4<f32>,
     // x: the number of shade textures; y: 1 = lightmapped; z: 1 = an sRGB target (textures come in linear).
     params: vec4<f32>,
+    // The cosine and sine of the second layer's turn (xy) and of the third's (zw).
+    turns: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -83,6 +85,12 @@ fn tile(uv: vec2<f32>, t: vec4<f32>) -> vec2<f32> {
     return uv * t.xy + t.zw;
 }
 
+// Coordinates turned about the middle of the texture, `t` the cosine and sine; the game turns, then tiles.
+fn turned(uv: vec2<f32>, t: vec2<f32>) -> vec2<f32> {
+    let p = uv - vec2<f32>(0.5);
+    return vec2<f32>(p.x * t.x - p.y * t.y, p.x * t.y + p.y * t.x) + vec2<f32>(0.5);
+}
+
 // One layer in stored values: its texel times twice its colour, and its alpha times the colour's.
 fn layer(texel: vec4<f32>, i: u32) -> vec4<f32> {
     let c = look.colour[i];
@@ -95,8 +103,8 @@ fn fs_layered(f: VertexOut) -> @location(0) vec4<f32> {
     let m = textureSample(mask_texture, clamped, tile(f.mask_uv, look.mask_uv));
     let mask = vec4<f32>(stored(m.rgb), m.a);
     let l1 = layer(textureSample(layer_1, tiled, tile(f.uv, look.uv[0])), 0u);
-    let l2 = layer(textureSample(layer_2, tiled, tile(f.uv, look.uv[1])), 1u);
-    let l3 = layer(textureSample(layer_3, tiled, tile(f.uv, look.uv[2])), 2u);
+    let l2 = layer(textureSample(layer_2, tiled, tile(turned(f.uv, look.turns.xy), look.uv[1])), 1u);
+    let l3 = layer(textureSample(layer_3, tiled, tile(turned(f.uv, look.turns.zw), look.uv[2])), 2u);
     let l4 = layer(textureSample(layer_4, tiled, tile(f.uv, look.uv[3])), 3u);
     let l5 = layer(textureSample(layer_5, tiled, tile(f.uv, look.uv[4])), 4u);
     let s1 = stored(textureSample(shade_1, tiled, tile(f.uv, look.shade_uv[0])).rgb);

@@ -39,6 +39,8 @@ pub struct LayeredBatch {
     pub mask: LayerTexture,
     /// The layers, bottom first; a missing one is skipped. The first must be there.
     pub layers: [Option<LayerTexture>; 5],
+    /// How far the second and the third layer are turned about (0.5, 0.5) before their tiling, in degrees (T04-148).
+    pub turns: [f32; 2],
     /// The shade textures, over the layers' coordinates.
     pub shades: [Option<LayerTexture>; 2],
     /// Model-to-world matrices.
@@ -111,8 +113,9 @@ pub(super) struct LayeredGpu {
     batches: Vec<GpuLayered>,
 }
 
-/// Floats of the material uniform: 5 colours, 5 tilings, 2 shade tilings, the mask tiling, presence, parameters.
-const UNIFORM_FLOATS: usize = 4 * (5 + 5 + 2 + 1 + 1 + 1);
+/// Floats of the material uniform: 5 colours, 5 tilings, 2 shade tilings, the mask tiling, presence, parameters, the turns
+/// of the second and the third layer.
+const UNIFORM_FLOATS: usize = 4 * (5 + 5 + 2 + 1 + 1 + 1 + 1);
 
 impl LayeredGpu {
     pub(super) fn new(
@@ -292,6 +295,10 @@ fn uniform_of(b: &LayeredBatch, srgb: bool) -> [f32; UNIFORM_FLOATS] {
     u[56] = b.shades.iter().flatten().count() as f32;
     u[57] = if b.lightmap.is_some() { 1.0 } else { 0.0 };
     u[58] = if srgb { 1.0 } else { 0.0 };
+    for (i, turn) in b.turns.iter().enumerate() {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        u[60 + 2 * i..62 + 2 * i].copy_from_slice(&[cos, sin]);
+    }
     u
 }
 
@@ -509,6 +516,7 @@ mod tests {
             },
             mask: layer,
             layers: [Some(layer), None, Some(layer), None, None],
+            turns: [0.0, 90.0],
             shades: [None, Some(layer)],
             instances: vec![Mat4::IDENTITY],
             lightmap: None,
@@ -524,6 +532,9 @@ mod tests {
         // Layers 2 to 5: only the third is there.
         assert_eq!(&u[52..56], &[0.0, 1.0, 0.0, 0.0]);
         assert_eq!(&u[56..59], &[1.0, 0.0, 1.0]);
+        // T04-148: the cosine and sine of the second layer's turn (none), then of the third's (a quarter).
+        assert_eq!(&u[60..62], &[1.0, 0.0]);
+        assert!(u[62].abs() < 1.0e-6 && (u[63] - 1.0).abs() < 1.0e-6);
     }
 
     #[test]
