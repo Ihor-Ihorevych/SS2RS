@@ -5,7 +5,8 @@
 //! * **Healing** (`php_slHealingStart`/`End`/`PerSec`): while recharging is allowed
 //!   (`macAllowRecharging`), a puppet under the start health begins to heal
 //!   (`HealingStarted`) and heals until it reaches the end health (`HealingStopped`),
-//!   invulnerable or not.
+//!   invulnerable or not. The two thresholds scale with the difficulty as the health does, and
+//!   forbidding it ends the healing under way.
 //! * **Flight**: a flying boss moves in three dimensions with the acceleration, deceleration and
 //!   speed of its air record. To a marker (its tactic's, or a scripted patrol's) it flies
 //!   straight; at its foe the movers keep it at the behaviour's altitude over him
