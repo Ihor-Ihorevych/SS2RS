@@ -451,6 +451,73 @@ fn alpha_blended_shade_surfaces_are_drawn_back_to_front() {
     assert!(close(seen[0], seen[1], 1), "{seen:?}");
 }
 
+/// T09-855: a see-through surface leaves the frame's alpha below 1; drawn at a lower render scale it must not come
+/// out darker for that when the picture is scaled up to the window.
+#[test]
+fn a_see_through_surface_keeps_its_colour_when_upscaled() {
+    use ss2_render_api::particles::ParticleBlend;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let pane = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.5, 0.0, 0.0, 0.5],
+            full_bright: true,
+            one_sided: false,
+            blend: ParticleBlend::Alpha,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            second_uv: [false; 4],
+            third_uv: [false; 4],
+            layers: None,
+            animation: None,
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    r.set_world(vec![pane]).unwrap();
+    let full = px(
+        &r.render_world_to_image(&camera(), None, SKY).unwrap(),
+        32,
+        32,
+    );
+    r.set_render_scale(0.5);
+    let scaled = px(
+        &r.render_world_to_image(&camera(), None, SKY).unwrap(),
+        32,
+        32,
+    );
+    assert!(close(scaled, full, 3), "{scaled:?} against {full:?}");
+    assert_eq!(full[3], 255, "a captured picture is not see-through");
+}
+
+/// T09-855: the options that make the world anew (and a lost device) keep what was set of it.
+#[test]
+fn a_world_made_anew_keeps_the_sky_fog_and_the_sampling() {
+    use ss2_render_api::texture_sampling::WorldSampling;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((32, 32)) else {
+        return;
+    };
+    r.set_sky_fog(true);
+    let low = WorldSampling {
+        anisotropy: 2,
+        skipped_mips: 1,
+    };
+    r.set_world_sampling(low);
+    assert!(r.sky_fog_for_tests(), "after a change of sampling");
+    r.destroy_device_for_tests();
+    r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert_eq!(r.stats().device_rebuilds, 1);
+    assert!(r.sky_fog_for_tests(), "after a lost device");
+    // The renderer still knows the sampling it draws with, so going back to the default is a change.
+    let generation = r.world_generation();
+    r.set_world_sampling(WorldSampling::default());
+    assert_ne!(r.world_generation(), generation);
+}
+
 /// A shade look's modifiers (RFC 0013 amendment 22) run at the clock `set_animation_time` gives: a gradient on the
 /// colour turns the additive square in front of red from green at 0 s to blue at 1 s, half its 2 s cycle.
 #[test]

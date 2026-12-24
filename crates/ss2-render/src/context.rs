@@ -593,6 +593,8 @@ impl Renderer {
         fresh.world.set_refraction_mip(self.world.refraction_mip());
         fresh.world.set_view_distance(self.world.view_distance());
         fresh.world.set_lod_bias(self.world.lod_bias());
+        fresh.world.set_sky_fog(self.world.sky_fog());
+        fresh.sampling = self.sampling;
         *self = fresh;
         Ok(())
     }
@@ -816,6 +818,7 @@ impl Renderer {
         world.set_refraction_mip(self.world.refraction_mip());
         world.set_view_distance(self.world.view_distance());
         world.set_lod_bias(self.world.lod_bias());
+        world.set_sky_fog(self.world.sky_fog());
         world
     }
 
@@ -2259,6 +2262,11 @@ impl Renderer {
     fn active_ramp(&self) -> Option<GammaRamp> {
         (!self.gamma_ramp.is_identity() || self.color_correction.is_some())
             .then_some(self.gamma_ramp)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sky_fog_for_tests(&self) -> bool {
+        self.world.sky_fog()
     }
 
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.

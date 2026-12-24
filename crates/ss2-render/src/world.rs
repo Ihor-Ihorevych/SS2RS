@@ -2451,6 +2451,11 @@ impl WorldGpu {
         Ok(())
     }
 
+    /// What [`WorldGpu::set_sky_fog`] was last given.
+    pub(crate) fn sky_fog(&self) -> bool {
+        self.sky_fog
+    }
+
     /// Draw the sky as the flat fog colour while there is fog (the original's behaviour, T01-429), or keep it clear.
     pub(crate) fn set_sky_fog(&mut self, on: bool) {
         self.sky_fog = on;
