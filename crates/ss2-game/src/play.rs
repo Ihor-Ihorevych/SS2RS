@@ -457,6 +457,8 @@ pub struct PlaySession {
     respawn_due: bool,
     /// The death of the player at play was one that does not respawn in place (T09-855).
     respawn_at_chapter: bool,
+    /// What a loaded save kept of players who have not taken a seat again (T09-855).
+    returning: Vec<save::SavedSeat>,
     /// What the level's killers did to the seats this tick, not yet taken by the seat.
     killer_hits: Vec<(crate::coop::PlayerSlot, f32, DamageType)>,
 }
@@ -613,6 +615,7 @@ impl PlaySession {
             foe_slots: Vec::new(),
             respawn_due: false,
             respawn_at_chapter: false,
+            returning: Vec::new(),
             killer_hits: Vec::new(),
         };
         // T09-125: a puppet without a floor falls by the level's own gravity.

@@ -352,6 +352,8 @@ impl PlaySession {
             return false;
         }
         self.return_to_chapter(ResetKind::Restart);
+        // T09-855: what a save kept of one not back yet is of a later time than the chapter's.
+        self.returning.clear();
         // The playing time goes back with the chapter's saved statistics (boot type 3); a death keeps it.
         if let Some(seconds) = self.checkpoint.as_ref().and_then(|c| c.seconds) {
             self.play_time = seconds;

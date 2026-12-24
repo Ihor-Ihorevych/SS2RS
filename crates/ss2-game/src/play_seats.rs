@@ -581,6 +581,7 @@ impl PlaySession {
             s.protect_boot();
             s.stand_beside_the_start(slot);
         });
+        self.claim_saved_seat(slot);
         true
     }
 

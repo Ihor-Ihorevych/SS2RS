@@ -747,3 +747,35 @@ fn a_restart_drops_a_killer_s_hits_that_wait_for_a_teammate() {
     assert!(s.restart_chapter());
     assert!(s.killer_hits.is_empty());
 }
+
+/// when he takes a seat again, under the same name.
+#[test]
+fn a_save_keeps_each_players_lives_and_board() {
+    use crate::coop::PlayerSlot;
+    let (mut s, _, _) = level();
+    let (mut loaded, _, _) = level();
+    let (mut early, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.as_seat(PlayerSlot(1), |s| {
+        s.game_mode.set_lives_state(1, false);
+        s.deaths = 2;
+    });
+    s.credit_seat(0, 40);
+    s.credit_seat(1, 100);
+    let bytes = s.save_state().expect("encodes");
+    // One who sits there as the save is loaded, and one who comes after.
+    assert!(early.seat_player(PlayerSlot(1), "Client"));
+    early.load_state(&bytes).expect("loads");
+    loaded.load_state(&bytes).expect("loads");
+    // Saved again before he is back: still his.
+    let again = loaded.save_state().expect("encodes");
+    loaded.load_state(&again).expect("loads");
+    assert!(loaded.seat_player(PlayerSlot(2), "Client"));
+    for (s, slot) in [(&early, 1), (&loaded, 2)] {
+        let stats = s.player_stats(PlayerSlot(slot)).unwrap();
+        assert_eq!((stats.kills, stats.score, stats.deaths), (1, 100, 2));
+        assert_eq!(s.seat_lives(PlayerSlot(slot)), (1, false));
+        assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().score, 40);
+    }
+}
