@@ -77,6 +77,7 @@ mod author.
 
 ### Fixed
 
+- "Restart Chapter" now takes the playing time back with the chapter, so the time spent on the lost attempt no longer counts against the level's time bonus (T09-852).
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
 - After loading a saved game, enemy rockets and other missiles can be shot out of the air again, and they push and pierce as they should (T09-852).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
