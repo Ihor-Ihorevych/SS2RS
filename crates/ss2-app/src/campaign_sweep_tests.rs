@@ -14,6 +14,8 @@ const OUT: f32 = 100.0;
 const SLOW: Duration = Duration::from_millis(50);
 /// Weapon indices are below this.
 const WEAPONS: u16 = 17;
+/// A puppet that has fallen further than this is reported, metres.
+const LONG_FALL: f32 = 30.0;
 
 /// A xorshift: the same stream for the same level, chapter and seed.
 struct Stream(u64);
@@ -48,6 +50,9 @@ struct Seen {
     /// The slowest ticks: milliseconds and when.
     slowest: Vec<(f32, String)>,
     slow_ticks: u32,
+    /// How long each part was played, seconds of the game, and whether the save was compared.
+    played: Vec<String>,
+    compared: bool,
 }
 
 fn hold(d: &mut Driver, action: &str, pressed: bool) {
@@ -158,6 +163,23 @@ fn check(d: &Driver, at: &str, seen: &mut Seen) {
             place("projectile".into(), at_place);
         }
     }
+    // The game removes what is 100 m under the level, so a fall is seen while it lasts.
+    for puppet in g.alive_puppets().filter(|puppet| puppet.present()) {
+        let fallen = match puppet.ground.footing() {
+            ss2_game::ground::Footing::Falling { peak, .. } => peak - puppet.position.y,
+            _ => 0.0,
+        };
+        if fallen > LONG_FALL || puppet.position.y < bounds.min.y - 5.0 {
+            let kind = puppet
+                .params_path
+                .as_deref()
+                .and_then(|s| s.rsplit('/').next())
+                .unwrap_or("?");
+            seen.odd
+                .entry(format!("puppet {kind} falls"))
+                .or_insert_with(|| format!("{at}: {fallen:.0} m, now at {}", puppet.position));
+        }
+    }
     let vitals = session.vitals();
     if !vitals.health().is_finite() || !vitals.armor().is_finite() {
         seen.broken
@@ -180,8 +202,9 @@ fn play(d: &mut Driver, name: &str, seconds: f32, seed: u64, seen: &mut Seen) {
         crate::controls::ALT_FIRE,
     ];
     let mut turn = (0.0, 0.0);
-    let (mut next, mut next_weapon, mut next_sample, mut next_board) = (0.0, 0.0, 0.0, 12.0);
-    let mut weapon = 1;
+    // Nothing has been made yet at 0 s, so the first sample is later.
+    let (mut next, mut next_weapon, mut next_sample, mut next_board) = (0.0, 0.0, 5.0, 12.0);
+    let mut weapon = 1 + rng.below(u64::from(WEAPONS) - 1) as u16;
     let mut samples: Vec<[(&str, usize); 6]> = Vec::new();
     give_everything(d);
     while d.time() - start < seconds && d.on_level() {
@@ -243,6 +266,9 @@ fn play(d: &mut Driver, name: &str, seconds: f32, seed: u64, seen: &mut Seen) {
             }
             .into()],
         );
+        let lost = d
+            .playing()
+            .map(|p| (p.session.deaths(), p.session.respawns(), p.session.feet()));
         let began = Instant::now();
         d.frame();
         let took = began.elapsed();
@@ -254,15 +280,24 @@ fn play(d: &mut Driver, name: &str, seconds: f32, seed: u64, seen: &mut Seen) {
             seen.slowest.truncate(3);
         }
         check(d, &at, seen);
+        if let (Some((deaths, respawns, feet)), Some(p)) = (lost, d.playing())
+            && (p.session.deaths() > deaths || p.session.respawns() > respawns)
+        {
+            seen.odd
+                .entry("the player died or was put back".into())
+                .or_insert_with(|| format!("{at}: from {feet}"));
+        }
         if t >= next_sample && d.on_level() {
-            next_sample = t + 10.0;
+            next_sample = t + 5.0;
             samples.push(counts(d));
         }
     }
+    seen.played
+        .push(format!("{name}: {:.0} of {seconds:.0} s", d.time() - start));
     for action in moves {
         hold(d, action, false);
     }
-    if samples.len() >= 4 {
+    if samples.len() >= 3 {
         for i in 0..6 {
             let series: Vec<usize> = samples.iter().map(|s| s[i].1).collect();
             let rising = series.windows(2).all(|w| w[1] >= w[0]);
@@ -270,7 +305,7 @@ fn play(d: &mut Driver, name: &str, seconds: f32, seed: u64, seen: &mut Seen) {
             if rising && last > series[0] * 2 + 50 {
                 seen.odd
                     .entry(format!("{} only grow", samples[0][i].0))
-                    .or_insert_with(|| format!("{name}: {series:?} every 10 s"));
+                    .or_insert_with(|| format!("{name}: {series:?} every 5 s"));
             }
         }
     }
@@ -348,6 +383,7 @@ fn save_and_compare(d: &mut Driver, level: &str, seen: &mut Seen) {
         }
     }
     compare(d, &mut other, "after 5 s more");
+    seen.compared = true;
     d.a.save_dir = None;
 }
 
@@ -461,6 +497,10 @@ fn the_campaign_sweep() {
         for (what, how) in &seen.odd {
             eprintln!("SWEEP {level}: ODD {what}: {how}");
         }
+        eprintln!(
+            "SWEEP {level}: played {:?}, save compared: {}",
+            seen.played, seen.compared
+        );
         eprintln!(
             "SWEEP {level}: done, {runs} runs in {:.0} s, {} slow ticks {:?}",
             began.elapsed().as_secs_f32(),

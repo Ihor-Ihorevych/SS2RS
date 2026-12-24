@@ -321,6 +321,11 @@ pub fn armed(
     }
     let hand = weapon_in_hand(start).unwrap_or(fallback);
     let mut weapons = PlayerWeapons::new(owned, auto_change, hand, cache, vfs);
+    // T09-855: every owned weapon is read now, at the level's entry: the weapon list asks for all of
+    // them, and the first change of weapon would otherwise stop the game while they load.
+    for index in weapons.owned().iter() {
+        cache.get(vfs, index);
+    }
     for kind in AmmoKind::ALL {
         // As it is: the session's rules, which set the caps, are told later.
         weapons
