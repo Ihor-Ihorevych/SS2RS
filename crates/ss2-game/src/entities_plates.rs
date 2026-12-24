@@ -4,8 +4,9 @@
 //! takes, carries and throws ([`crate::play::PlaySession`] has the keys).
 //!
 //! **Stand-ins, labelled.** A taken prop turns as [`super::carry_glue`] says, follows the
-//! view without a joint (a wall stops it short) and falls as a [`FreeBody`] swept as its own box,
-//! or as the ball that fits its smallest side where the hull is not clear. A prop that is hit or pushed by the walking player moves the same way
+//! view without a joint (a wall stops it short) and falls as a [`FreeBody`]: swept as its own box
+//! when it has one compact one, else (and where the box is not clear) as the ball that fits its
+//! smallest side. A prop that is hit or pushed by the walking player moves the same way
 //! (T07-068, [`crate::prop_push`]), and so does one that lay on it. A prop on a joint and
 //! one with no mechanism cannot be taken. A prop too heavy for the grip to lift (T09-298) is
 //! dragged along the floor, not turned, and when let go it is struck where it was held and spins.
