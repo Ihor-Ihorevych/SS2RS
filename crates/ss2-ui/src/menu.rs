@@ -103,6 +103,8 @@ pub enum MenuCommand {
     /// The applied values of the attached options screen ([`Menu::options_screen`]) changed (an edit, Apply, Defaults, a countdown kept or put back): read them
     /// and put them to work.
     OptionsApplied,
+    /// The Video page's Auto detect quality button: the host tests the machine and calls [`Menu::options_auto_detect`].
+    AutoDetectQuality,
     /// A button of the cheat panel (T10-157): the host runs the console's command for it.
     Cheat(CheatButton),
 }
@@ -819,6 +821,19 @@ impl Menu {
         }
     }
 
+    /// The answer to [`MenuCommand::AutoDetectQuality`]: the quality preset the test chose.
+    pub fn options_auto_detect(&mut self, value: &str) -> Vec<MenuCommand> {
+        let applied = self
+            .options
+            .as_mut()
+            .is_some_and(|panel| panel.apply_auto_detect(value).applied);
+        if applied {
+            vec![MenuCommand::OptionsApplied]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Whether the options screen shows the attached panel (so it is the panel that takes input and draws).
     pub fn shows_options_panel(&self) -> bool {
         self.screen() == ScreenId::Options && self.options.is_some()
@@ -893,6 +908,9 @@ impl Menu {
         let mut commands = Vec::new();
         if outcome.applied {
             commands.push(MenuCommand::OptionsApplied);
+        }
+        if outcome.auto_detect {
+            commands.push(MenuCommand::AutoDetectQuality);
         }
         if outcome.close {
             commands.extend(self.go_back());

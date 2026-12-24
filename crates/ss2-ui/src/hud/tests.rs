@@ -1974,3 +1974,25 @@ fn choosing_the_left_weapon_is_written_by_its_effect_while_it_lasts() {
     hud.set_choosing_left(false);
     assert!(!says(&hud));
 }
+
+#[test]
+fn a_smaller_boss_bar_stays_in_the_middle() {
+    let numbers = font(HudImage::NumberFont, 8, 10, 9);
+    let messages = font(HudImage::MessageFont, 6, 8, 7);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: Some(&messages),
+        image_size: &size_of,
+    };
+    let middle = |user: f32| {
+        let m = HudMetrics::new(1280, 960).unwrap().with_user_scale(user);
+        let mut out = HudFrame::default();
+        overlays::boss(&m, &res, &mut out, "Cecil", 0.5, None, None);
+        let parts = images(&out, HudImage::BarHolderTile);
+        let left = parts.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+        let right = parts.iter().map(|r| r.x + r.w).fold(f32::MIN, f32::max);
+        (left + right) / 2.0
+    };
+    let (full, half) = (middle(1.0) - 640.0, middle(0.5) - 640.0);
+    assert!((half - full / 2.0).abs() < 0.5, "{full} {half}");
+}

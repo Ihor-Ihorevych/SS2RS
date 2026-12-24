@@ -167,7 +167,17 @@ pub struct Motion {
     /// `ma_fPatrolingAccelMultiplier` and `ma_fPatrolingDeccelMultiplier`: what the brain's own
     /// patrol multiplies the acceleration and deceleration by (`None`: 1 and 1).
     pub patrol_thrust: Option<(f32, f32)>,
+    /// The speed that says how far ahead a point it runs through counts
+    /// ([`crate::goal_point`]), from `mpp_esEnemySize`, metres per second.
+    pub pass_speed: f32,
+    /// `ma_fInitialSteerRadius` of a puppet that slows down for a goal inside its steering circle
+    /// (`ma_bUseSteeringRadius` and `ma_bSlowDownWhenGPIsInSteerR`), metres; 0 for every other.
+    pub steer_radius: f32,
 }
+
+/// The speeds of the enemy size classes 0 to 5 for a point that is run through; another value
+/// counts as 5. The class of a record that stores none is 1.
+const PASS_SPEEDS: [f32; 6] = [0.5, 1.0, 2.5, 5.0, 10.0, 25.0];
 
 /// `lpbp_fJumpUpVelocity` of a puppet without a legged body record (the human enemies' value:
 /// the player's jumps in the shipped demos leave the ground at 9.6 to 10 m/s).
@@ -366,8 +376,35 @@ impl Motion {
                 get("ma_fPatrolingDeccelMultiplier"),
             )
         });
+        let size = root
+            .members
+            .iter()
+            .filter_map(|m| m.value.as_object())
+            .find(|o| o.class == "CMiscPupeptParams")
+            .and_then(|o| match o.get("CMiscPupeptParams", "8") {
+                Some(ParamValue::Enum { value, .. }) => Some(*value),
+                Some(v) => v.as_i64().map(|i| i as u32),
+                None => None,
+            })
+            .unwrap_or(1);
+        let pass_speed = *PASS_SPEEDS.get(size as usize).unwrap_or(&5.0);
+        let on = |name: &str| {
+            moving
+                .and_then(|m| m.get("SMovingAbilities", name))
+                .and_then(ParamValue::as_i64)
+                .is_some_and(|v| v != 0)
+        };
+        let steer_radius = if on("ma_bUseSteeringRadius") && on("ma_bSlowDownWhenGPIsInSteerR") {
+            moving
+                .and_then(|m| float(m, "SMovingAbilities", "ma_fInitialSteerRadius"))
+                .unwrap_or(10.0)
+        } else {
+            0.0
+        };
         Some(Self {
             model,
+            pass_speed,
+            steer_radius,
             environments,
             abilities,
             allowed_angle,

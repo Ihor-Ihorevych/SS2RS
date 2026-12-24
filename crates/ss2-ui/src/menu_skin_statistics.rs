@@ -58,8 +58,10 @@ impl MenuSkin {
         let words = |out: &mut HudFrame, text, x, align| {
             Self::text(out, verdana, small, text, x, bar_y + 2.0, align, PALE_BLUE);
         };
-        words(out, go_on, at, end);
+        let go_on = self.say("Statistics", go_on);
+        words(out, &go_on, at, end);
         image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
-        words(out, leave, 54.5 + key + 4.0, start);
+        let leave = self.say("Statistics", leave);
+        words(out, &leave, 54.5 + key + 4.0, start);
     }
 }

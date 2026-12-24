@@ -65,7 +65,18 @@ fn header_node(h: &HeaderInfo, data: &[u8], opts: &Options) -> Node {
 }
 
 fn coverage_node(c: &Coverage, data: &[u8], opts: &Options) -> Node {
-    Node::map([
+    let byte_arrays = c
+        .byte_arrays
+        .iter()
+        .map(|a| {
+            Node::map([
+                ("owner", Node::str(a.owner.clone())),
+                ("arrays", int(a.arrays)),
+                ("bytes", int(a.bytes)),
+            ])
+        })
+        .collect();
+    let mut pairs = vec![
         ("total", int(c.total)),
         ("decoded", int(c.decoded)),
         ("decoded_percent", Node::str(percent(c.decoded, c.total))),
@@ -91,7 +102,12 @@ fn coverage_node(c: &Coverage, data: &[u8], opts: &Options) -> Node {
                     .collect(),
             ),
         ),
-    ])
+    ];
+    // Only for a file that has byte arrays.
+    if !c.byte_arrays.is_empty() {
+        pairs.push(("byte_arrays", Node::List(byte_arrays)));
+    }
+    Node::map(pairs)
 }
 
 fn type_node(t: &TypeEntry, data: &[u8], opts: &Options) -> Node {

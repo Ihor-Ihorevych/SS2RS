@@ -204,6 +204,64 @@ fn walk(yaw: f32, jump: bool) -> WalkInput {
     }
 }
 
+/// Push a body into the wedge's corner as `aim` says (the way it looks, whether it jumps, for how many steps), let it
+/// land, and walk it out for a second and a half. `Err` says how it stuck.
+fn out_of_the_corner(
+    half_angle: f32,
+    depth: f32,
+    aim: &[(f32, bool, usize)],
+) -> Result<(), String> {
+    const DT: f32 = 1.0 / 60.0;
+    let world = wedge(half_angle);
+    let mut walker = Walker::new(Vec3::new(0.0, 0.01, depth));
+    for &(yaw, jump, n) in aim {
+        for i in 0..n {
+            // The key is let go now and then, so that holding it jumps more than once.
+            walker.step(&world, &CFG, GRAVITY, &walk(yaw, jump && i % 20 < 10), DT);
+        }
+    }
+    // A body in the middle of a jump still flies at the corner and cannot turn round: the way out begins on the floor.
+    for _ in 0..120 {
+        if walker.grounded {
+            break;
+        }
+        walker.step(&world, &CFG, GRAVITY, &WalkInput::default(), DT);
+    }
+    let from = walker.position;
+    if !walker.grounded {
+        return Err(format!("did not land: {from}"));
+    }
+    if from.z <= 0.0 {
+        return Err(format!("through the corner: {from}"));
+    }
+    for _ in 0..90 {
+        walker.step(
+            &world,
+            &CFG,
+            GRAVITY,
+            &walk(std::f32::consts::PI, false),
+            DT,
+        );
+    }
+    let out = walker.position.z - from.z;
+    if out > 6.0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "walked only {out} m out of the corner, from {from}"
+        ))
+    }
+}
+
+/// Found by CI on 2026-12-24: the push ends in the middle of a jump at the corner.
+#[test]
+fn a_jump_at_the_corner_ends_before_the_body_walks_out() {
+    assert_eq!(
+        out_of_the_corner(1.239_965_4, 5.945_981, &[(0.0, true, 41)]),
+        Ok(())
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -234,22 +292,8 @@ proptest! {
         // Off the bisector, towards one wall or the other, changing as it pushes.
         aim in prop::collection::vec((-1.2f32..1.2, any::<bool>(), 5usize..60), 1..6),
     ) {
-        const DT: f32 = 1.0 / 60.0;
-        let world = wedge(half_angle);
-        let mut walker = Walker::new(Vec3::new(0.0, 0.01, depth));
-        for (yaw, jump, n) in aim {
-            for i in 0..n {
-                // The key is let go now and then, so that holding it jumps more than once.
-                walker.step(&world, &CFG, GRAVITY, &walk(yaw, jump && i % 20 < 10), DT);
-            }
-        }
-        let from = walker.position;
-        prop_assert!(from.z > 0.0, "through the corner: {from}");
-        for _ in 0..90 {
-            walker.step(&world, &CFG, GRAVITY, &walk(std::f32::consts::PI, false), DT);
-        }
-        let out = walker.position.z - from.z;
-        prop_assert!(out > 6.0, "walked only {out} m out of the corner, from {from}");
+        let walked = out_of_the_corner(half_angle, depth, &aim);
+        prop_assert!(walked.is_ok(), "{}", walked.unwrap_err());
     }
 
     #[test]

@@ -674,6 +674,11 @@ impl Renderer {
         }
     }
 
+    /// The size of what is drawn into, pixels.
+    pub(crate) fn pixel_size(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// Resize the drawing surface. A 0x0 size (minimized window) is remembered but not applied.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
@@ -1892,6 +1897,33 @@ impl Renderer {
         cull: ss2_render_api::model_cull::MeshCull,
     ) -> Result<(), RenderError> {
         self.world.set_skinned_mesh_cull(mesh, cull)
+    }
+
+    /// Give `mesh` its model's fade distance in the model's own space, which places its alpha-blended surfaces in the
+    /// draw order (T04-085): while a placement's box is nearer than the distance (times its largest stretch) they are
+    /// drawn before the other alpha-blended ones, nearest first; else, as for a mesh never given this, last and farthest
+    /// first.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_mesh_fade_distance(
+        &mut self,
+        mesh: MeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        self.world.set_mesh_fade_distance(mesh, distance)
+    }
+
+    /// [`Renderer::set_mesh_fade_distance`] for a skinned mesh.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_skinned_mesh_fade_distance(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        self.world.set_skinned_mesh_fade_distance(mesh, distance)
     }
 
     /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their

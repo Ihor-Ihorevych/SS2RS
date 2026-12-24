@@ -79,7 +79,7 @@ fn unknown_mode_exits_1_when_bytes_are_undecoded_and_0_when_all_is_explained() {
     let broken = write(d.path(), "broken.meta", &broken());
     let o = tool(&["--unknown", &broken]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    assert!(out(&o).contains("0x00000169..0x00000186  29 bytes  in OBJS"));
+    assert!(out(&o).contains("0x00000169..0x0000017a  17 bytes  in OBJS"));
     // Without --unknown a file with undecoded bytes still exits 0.
     assert_eq!(tool(&[&broken]).status.code(), Some(0));
 }
@@ -135,7 +135,7 @@ fn reads_a_file_of_the_install_through_the_vfs_and_the_newest_patch_wins() {
     // The patch replaced b.meta with the broken fixture.
     let o = tool(&["--install", dir, "--unknown", "Content/Test/B.meta"]);
     assert_eq!(o.status.code(), Some(1), "{}", err(&o));
-    assert!(out(&o).contains("29 bytes in 1 range(s)"));
+    assert!(out(&o).contains("17 bytes in 1 range(s)"));
 }
 
 #[test]

@@ -10,9 +10,12 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use ss2_meta::{Build, Container, ObjectEntry, ShortForm, TypeDef, TypeShape, TypeSystem, Value};
+use ss2_meta::{
+    Build, Container, FlatMember, ObjectEntry, ShortForm, TypeDef, TypeShape, TypeSystem, Value,
+};
 
 use crate::Options;
+use crate::labels::member_label;
 use crate::node::Node;
 
 /// A half-open byte range of the file.
@@ -244,6 +247,17 @@ pub struct Gap {
     pub reason: String,
 }
 
+/// The raw byte arrays of one owning member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ByteArrays {
+    /// `Class.member` as in the values, or the class of an object that is itself a byte array.
+    pub owner: String,
+    /// How many arrays.
+    pub arrays: usize,
+    /// Their bytes.
+    pub bytes: usize,
+}
+
 /// Which bytes of the file some decoder explained.
 #[derive(Clone, Debug)]
 pub struct Coverage {
@@ -254,6 +268,8 @@ pub struct Coverage {
     /// Of the explained bytes: bytes the decoder reads but whose meaning is unknown (the `INFO`
     /// flag word and raw byte-array payloads).
     pub opaque: usize,
+    /// The raw byte arrays by the member (or class) that holds them, largest first.
+    pub byte_arrays: Vec<ByteArrays>,
     /// The unexplained runs, in file order.
     pub undecoded: Vec<Gap>,
 }
@@ -444,6 +460,7 @@ pub fn analyze<'a>(data: &'a [u8], label: &str, opts: &Options) -> Outcome<'a> {
                     total: data.len(),
                     decoded: data.len() - undecoded_bytes,
                     opaque: 0,
+                    byte_arrays: Vec::new(),
                     undecoded,
                 },
             }))
@@ -458,7 +475,8 @@ struct ValueCtx<'c> {
     /// Object id to `(type id, referenced file)`.
     targets: BTreeMap<u32, (u32, Option<String>)>,
     preview: usize,
-    opaque: usize,
+    /// Owning member to `(arrays, bytes)`.
+    byte_arrays: BTreeMap<String, (usize, usize)>,
 }
 
 impl ValueCtx<'_> {
@@ -520,15 +538,7 @@ impl ValueCtx<'_> {
                     .values
                     .iter()
                     .enumerate()
-                    .map(|(i, v)| {
-                        let label = match layout {
-                            Some(l) if l.len() == s.values.len() => {
-                                format!("{}.{}", l[i].owner_name, l[i].name)
-                            }
-                            _ => format!("#{i}"),
-                        };
-                        (label, self.node(v))
-                    })
+                    .map(|(i, v)| (value_label(layout, s.values.len(), i), self.node(v)))
                     .collect();
                 Node::Struct {
                     name: self
@@ -539,25 +549,98 @@ impl ValueCtx<'_> {
                 }
             }
             Value::List(items) => Node::List(items.iter().map(|i| self.node(i)).collect()),
-            Value::Bytes(b) => {
-                self.opaque += b.len();
-                Node::Bytes {
-                    len: b.len(),
-                    preview: b[..b.len().min(self.preview)].to_vec(),
-                }
-            }
+            Value::Bytes(b) => Node::Bytes {
+                len: b.len(),
+                preview: b[..b.len().min(self.preview)].to_vec(),
+            },
         }
     }
 }
 
-/// Bytes held by raw byte arrays inside `v`.
-fn opaque_bytes(v: &Value) -> usize {
-    match v {
-        Value::Bytes(b) => b.len(),
-        Value::List(items) => items.iter().map(opaque_bytes).sum(),
-        Value::Struct(s) => s.values.iter().map(opaque_bytes).sum(),
-        _ => 0,
+/// The label of member `i` of a struct with `len` values.
+fn value_label(layout: Option<&[FlatMember]>, len: usize, i: usize) -> String {
+    match layout {
+        Some(l) if l.len() == len => member_label(&l[i].owner_name, &l[i].name),
+        _ => format!("#{i}"),
     }
+}
+
+/// Add the raw byte arrays inside `v`, held by `owner`, to `out`.
+fn collect_byte_arrays(
+    types: &TypeSystem,
+    v: &Value,
+    owner: &str,
+    out: &mut BTreeMap<String, (usize, usize)>,
+) {
+    match v {
+        Value::Bytes(b) => {
+            let entry = out.entry(owner.to_string()).or_default();
+            entry.0 += 1;
+            entry.1 += b.len();
+        }
+        Value::List(items) => {
+            for item in items {
+                collect_byte_arrays(types, item, owner, out);
+            }
+        }
+        Value::Struct(s) => {
+            let layout = types.members(s.type_id);
+            for (i, value) in s.values.iter().enumerate() {
+                let label = value_label(layout, s.values.len(), i);
+                collect_byte_arrays(types, value, &label, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Most candidate record headers a single resynchronization tries to decode.
+const MAX_RESYNC_ATTEMPTS: usize = 64;
+
+/// After the record of `table[failed]` did not decode at `from`: the next place where the header
+/// of that or a later entry stands, the record decodes, and it ends where the following header
+/// (or, for the last entry, the end of the records) is. A **heuristic**: the format does not say
+/// where a record ends.
+fn resync(
+    types: &TypeSystem,
+    data: &[u8],
+    from: usize,
+    objects_end: usize,
+    has_extra: bool,
+    table: &[ObjectEntry],
+    failed: usize,
+) -> Option<(usize, usize)> {
+    let wanted: BTreeMap<(u32, u32), usize> = table
+        .iter()
+        .enumerate()
+        .skip(failed)
+        .rev()
+        .map(|(i, e)| ((e.object_id, e.type_id), i))
+        .collect();
+    let header = |at: usize| Some((le32(data, at)?, le32(data, at + 4)?));
+    let mut attempts = 0;
+    for at in from + 1..objects_end.saturating_sub(7) {
+        let Some(&index) = header(at).as_ref().and_then(|h| wanted.get(h)) else {
+            continue;
+        };
+        attempts += 1;
+        if attempts > MAX_RESYNC_ATTEMPTS {
+            break;
+        }
+        let mut end = at;
+        if record(types, data, &mut end, &table[index]).is_err() {
+            continue;
+        }
+        let ends_well = match table.get(index + 1) {
+            Some(next) => header(end) == Some((next.object_id, next.type_id)),
+            None if has_extra => data.get(end..end + 4) == Some(b"EDOB"),
+            None => end == objects_end,
+        };
+        if ends_well {
+            return Some((index, at));
+        }
+    }
+    None
 }
 
 fn describe_type(c: &Container<'_>, t: &TypeDef<'_>, span: Span) -> TypeEntry {
@@ -914,7 +997,7 @@ fn build_report<'a>(c: &Container<'a>, data: &'a [u8], label: &str, opts: &Optio
         types: &types_sys,
         targets,
         preview: opts.preview,
-        opaque: 0,
+        byte_arrays: BTreeMap::new(),
     };
     let mut objects = Vec::new();
     let mut extra = Vec::new();
@@ -922,9 +1005,10 @@ fn build_report<'a>(c: &Container<'a>, data: &'a [u8], label: &str, opts: &Optio
     let mut pos = c.object_data.start;
     let make =
         |vctx: &mut ValueCtx<'_>, span: Span, entry: &ObjectEntry, value: &Value| -> ObjectRec {
-            // Without `--skip-values` no tree is built: only the opaque bytes are counted.
+            let owner = vctx.type_name(entry.type_id).unwrap_or_default();
+            collect_byte_arrays(vctx.types, value, &owner, &mut vctx.byte_arrays);
+            // Without `--skip-values` no tree is built: only the byte arrays are counted.
             let node = if opts.skip_values {
-                vctx.opaque += opaque_bytes(value);
                 None
             } else {
                 Some(vctx.node(value))
@@ -937,15 +1021,39 @@ fn build_report<'a>(c: &Container<'a>, data: &'a [u8], label: &str, opts: &Optio
                 value: node,
             }
         };
-    for entry in &c.object_table {
+    // Failed records after which the decoding went on: `(byte, why)`.
+    let mut skipped: Vec<(usize, String)> = Vec::new();
+    let mut index = 0;
+    while let Some(entry) = c.object_table.get(index) {
         match record(&types_sys, data, &mut pos, entry) {
             Ok((span, value)) => {
                 painter.paint(span.start, span.end);
                 objects.push(make(&mut vctx, span, entry, &value));
+                index += 1;
             }
             Err(message) => {
-                fail = Some((pos, message));
-                break;
+                let found = resync(
+                    &types_sys,
+                    data,
+                    pos,
+                    c.object_data.end,
+                    c.has_extra_records,
+                    &c.object_table,
+                    index,
+                );
+                let Some((next, at)) = found else {
+                    fail = Some((pos, message));
+                    break;
+                };
+                skipped.push((
+                    pos,
+                    format!(
+                        "{message}; decoding goes on at byte {at} with object {} (a heuristic: a matching OBTY header whose record decodes and ends at the next one)",
+                        c.object_table[next].object_id
+                    ),
+                ));
+                pos = at;
+                index = next;
             }
         }
     }
@@ -1012,9 +1120,8 @@ fn build_report<'a>(c: &Container<'a>, data: &'a [u8], label: &str, opts: &Optio
             }
         }
     }
-    if let Some((_, message)) = &fail {
-        problems.push(message.clone());
-    }
+    let fail_at: Vec<(usize, String)> = skipped.into_iter().chain(fail).collect();
+    problems.extend(fail_at.iter().map(|(_, message)| message.clone()));
     if objects.len() < c.object_table.len() {
         problems.push(format!(
             "{} of {} object records were not decoded",
@@ -1088,10 +1195,13 @@ fn build_report<'a>(c: &Container<'a>, data: &'a [u8], label: &str, opts: &Optio
                     || "(frame)".to_string(),
                     |s| String::from_utf8_lossy(&s.tag).into_owned(),
                 );
-            let reason = match &fail {
-                Some((at, message)) if span.start <= *at && *at < span.end => message.clone(),
-                _ => "no decoder explains these bytes".to_string(),
-            };
+            let reason = fail_at
+                .iter()
+                .find(|(at, _)| span.start <= *at && *at < span.end)
+                .map_or_else(
+                    || "no decoder explains these bytes".to_string(),
+                    |(_, message)| message.clone(),
+                );
             Gap {
                 span,
                 section,
@@ -1100,10 +1210,22 @@ fn build_report<'a>(c: &Container<'a>, data: &'a [u8], label: &str, opts: &Optio
         })
         .collect();
     let undecoded_bytes: usize = undecoded.iter().map(|g| g.span.len()).sum();
+    let mut byte_arrays: Vec<ByteArrays> = vctx
+        .byte_arrays
+        .into_iter()
+        .map(|(owner, (arrays, bytes))| ByteArrays {
+            owner,
+            arrays,
+            bytes,
+        })
+        .collect();
+    byte_arrays.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.owner.cmp(&b.owner)));
+    let opaque = byte_arrays.iter().map(|a| a.bytes).sum::<usize>();
     let coverage = Coverage {
         total: data.len(),
         decoded: data.len() - undecoded_bytes,
-        opaque: vctx.opaque + if c.info.flag.is_some() { 4 } else { 0 },
+        opaque: opaque + if c.info.flag.is_some() { 4 } else { 0 },
+        byte_arrays,
         undecoded,
     };
 

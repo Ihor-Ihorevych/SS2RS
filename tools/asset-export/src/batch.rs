@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::error::{ExportError, Result};
 use crate::glob;
 use crate::mesh::{GltfFormat, MeshContext, MeshOptions, Resolver, export_mesh};
+use crate::model::export_model;
 use crate::source::{Entry, Source};
 use crate::tex::{FaceSel, TexOptions, export_texture};
 
@@ -100,7 +101,11 @@ pub fn convert(
                 dir: entry.dir(),
                 resolver,
             };
-            let out = export_mesh(bytes, &ctx, &opts.mesh)?;
+            let out = if entry.key.ends_with(".mdl") {
+                export_model(bytes, &ctx, &opts.mesh)?
+            } else {
+                export_mesh(bytes, &ctx, &opts.mesh)?
+            };
             let i = &out.info;
             Ok(Converted {
                 bytes: out.bytes,
@@ -117,6 +122,8 @@ pub fn convert(
                     "materials": i.materials,
                     "textures": i.textures,
                     "skinned_surfaces": i.skinned_surfaces,
+                    "joints": i.joints,
+                    "animations": i.animations,
                     "repaired_normals": i.repaired_normals,
                     "repaired_tangents": i.repaired_tangents,
                 }),

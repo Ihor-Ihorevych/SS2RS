@@ -17,26 +17,28 @@ fn a_whole_campaign_level_spawns_through_the_game_s_own_class_registry() {
     let mut world = GameplayWorld::new();
     let report = world.spawn_level(&bytes).unwrap();
 
-    println!("{BRANCHESTER}: {} records", report.entities.len());
-    for (class, n) in &report.per_class {
-        let unknown = if report.unknown.contains_key(class) {
-            "  (placeholder: not registered by T09-001)"
+    // The counts themselves are what `asset-export levels` prints (`ss2_game::census`).
+    let counts = ss2_game::census::ClassCounts::from(&report);
+    println!("{BRANCHESTER}: {} records", counts.records);
+    for (class, n) in &counts.per_class {
+        let unknown = if counts.unknown.contains_key(class) {
+            "  (placeholder: not registered)"
         } else {
             ""
         };
         println!("  {n:6}  {class}{unknown}");
     }
-    let known: usize = report
+    let known: usize = counts
         .per_class
         .iter()
-        .filter(|(c, _)| !report.unknown.contains_key(*c))
+        .filter(|(c, _)| !counts.unknown.contains_key(*c))
         .map(|(_, n)| n)
         .sum();
     println!(
         "  known: {known} records of {} registered classes; unknown: {} records of {} classes",
-        report.per_class.len() - report.unknown.len(),
-        report.unknown.values().sum::<usize>(),
-        report.unknown.len()
+        counts.per_class.len() - counts.unknown.len(),
+        counts.unknown.values().sum::<usize>(),
+        counts.unknown.len()
     );
     println!(
         "  puppets spawned with a damage roster entry: {}",

@@ -459,6 +459,31 @@ pub fn mount_mods(
     })
 }
 
+/// A thumbnail over this size is not read.
+const MAX_THUMBNAIL: u64 = 8 << 20;
+
+/// The picture of the mod `id` (the `THUMBNAIL` of its `.nfo`), mounted or not: from its own archives (the last mounted
+/// first), else loose in the install folder. `None` when the mod names none, or it is in neither place (a base file) or
+/// cannot be read.
+pub fn read_mod_thumbnail(
+    dir: impl AsRef<Path>,
+    installed: &InstalledMods,
+    id: &str,
+) -> Option<Vec<u8>> {
+    let dir = dir.as_ref();
+    let path = installed.get(id)?.info.thumbnail.clone()?;
+    let read = |vfs: &dyn Vfs| {
+        let meta = vfs.stat(&path).ok()?;
+        (meta.size <= MAX_THUMBNAIL).then(|| vfs.read(&path).ok())?
+    };
+    let archives = open_mod_archives(dir, installed, id).unwrap_or_default();
+    archives
+        .iter()
+        .rev()
+        .find_map(|(_, a)| read(a))
+        .or_else(|| read(&DirectoryVfs::new(dir).ok()?))
+}
+
 /// The archives of the planned mod `id`, opened, in mount order.
 pub(crate) fn open_mod_archives(
     dir: &Path,

@@ -907,6 +907,7 @@ mod tests {
         ModelData {
             lods: Default::default(),
             cull: None,
+            fade_distance: 0.0,
             name: "triangle".into(),
             parts: vec![ss2_world::scene::ModelPart {
                 mesh: MeshData {
@@ -933,6 +934,7 @@ mod tests {
         let nothing = ModelData {
             lods: Default::default(),
             cull: None,
+            fade_distance: 0.0,
             parts: Vec::new(),
             ..model
         };

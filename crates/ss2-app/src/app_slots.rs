@@ -173,11 +173,17 @@ impl App {
             .map(|dir| list_saves(dir, SystemTime::now()))
             .unwrap_or_default()
             .into_iter()
-            .map(|(entry, _)| entry)
+            .map(|(mut entry, _)| {
+                // The save keeps the name it was made with; the list shows the language in force.
+                if let Some(name) = self.levels.shown_name_if_known(&entry.level_id) {
+                    entry.level = name;
+                }
+                entry
+            })
             .collect();
         let mut screen = SlotScreen::new(mode, entries);
         if let Some(Phase::Playing(playing)) = &self.phase {
-            screen.set_default_name(&playing.name);
+            screen.set_default_name(&self.levels.shown_name(&playing.level_id));
         }
         if mode == SlotMode::Save && !self.can_save_now() {
             screen.set_message("The game cannot be saved now.");
@@ -217,7 +223,16 @@ impl App {
     /// What the list asked for.
     fn slots_command(&mut self, command: SlotCommand) {
         match command {
+            SlotCommand::Back
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Mods) =>
+            {
+                self.leave_mods();
+            }
             SlotCommand::Back => self.close_slots(),
+            SlotCommand::Move(id, later) => self.move_mod(&id, later),
             SlotCommand::Load(id)
                 if self
                     .slots
@@ -319,9 +334,10 @@ impl App {
         if wanted != self.slots_picture
             && let Some(renderer) = self.renderer.as_mut()
         {
-            let picture = wanted
-                .as_deref()
-                .and_then(|id| level_picture(renderer, &self.levels, id));
+            let picture = wanted.as_deref().and_then(|id| match screen.mode() {
+                SlotMode::Mods => self.mods_page.picture(renderer, &self.levels, id),
+                _ => level_picture(renderer, &self.levels, id),
+            });
             self.menu_view.set_level_picture(renderer, picture);
             self.slots_picture = wanted;
         }

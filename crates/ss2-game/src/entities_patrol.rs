@@ -539,6 +539,7 @@ impl PuppetRuntime {
         let mut command = None;
         // T09-268: a flier the app moves in three dimensions is there only at the marker's
         // height (a walker's report is horizontal, as the original's).
+        run.pass_reach = self.motion.map_or(0.0, |m| m.pass_speed) * env.dt;
         if run.take_arrival(self.position, self.flies_free()) {
             let out = run.on_goal_point_reached(&mover_env, &mut markers, &mut rng);
             tick.events.extend(out.events);
@@ -645,6 +646,7 @@ impl PuppetRuntime {
                     goal.point,
                     self.position,
                     in_3d,
+                    self.motion.map_or(0.0, |m| m.pass_speed) * env.dt,
                 ));
         let goal: Option<PatrolGoal> = if reached {
             self.patrol.run_through = None;

@@ -21,6 +21,7 @@ path = "src/main.rs"
 
 [dependencies]
 ss2-core = { path = "../../crates/ss2-core" }
+ss2-game = { path = "../../crates/ss2-game" }
 ss2-meta = { path = "../../crates/ss2-meta" }
 ss2-vfs = { path = "../../crates/ss2-vfs" }
 ss2-format-tex = { path = "../../crates/ss2-format-tex" }
@@ -37,6 +38,8 @@ ss2-format-mat = { path = "../../crates/ss2-format-mat" }
 ss2-format-mdl = { path = "../../crates/ss2-format-mdl" }
 ss2-format-rsc = { path = "../../crates/ss2-format-rsc" }
 ss2-format-skl = { path = "../../crates/ss2-format-skl" }
+ss2-render-api = { path = "../../crates/ss2-render-api" }
+ss2-world = { path = "../../crates/ss2-world" }
 ss2-format-wld = { path = "../../crates/ss2-format-wld" }
 ss2-video = { path = "../../crates/ss2-video" }
 anyhow.workspace = true

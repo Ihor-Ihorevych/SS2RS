@@ -103,7 +103,7 @@ The level, episode and movie tables are built by **reading `.nfo` text files** u
 - **Episode file:** `NAME=` and `THUMBNAIL=` (a missing one is logged; the default is `Textures/Thumbnails/Default.tex`).
 - **Level file:** `MAP_TYPE=` (the words `DM`, `CTF`, `COOP`), `NAME=` (translated), `THUMBNAIL=`, `ETA=` (`hh:mm:ss`, the par time), `LOCKED=no`, `LOADING_SCREEN=`, `LOADING_MODEL=`, `MODEL_NAME=` (translated), `MODEL_ANIMATION=` (may repeat), `MODEL_DISTANCE=`, `MODEL_ROTATE=yes`, `EPISODE_MOVIE=`, `INTRO_MOVIE=`, `OUTRO_MOVIE=` (each may repeat). The world is the file of the same name with `.wld`; the description shown on the loading screen is the one with `.dsc`.
 - **A `.wld` without `.nfo`** still gets an entry: episode `Custom`, `ETA` `00:00:00`, the default thumbnail.
-- **Level list (single player):** sorted by the world's file path; it holds the levels whose `MAP_TYPE` has `COOP`, or that have none. An entry is **locked** unless its file says `LOCKED=no` or the profile's played list (`pp_apliLevelsPlayed`) holds it. A console variable of the range 0 to 2 (name not read) overrides this at 2; a second flag of the record, whose source was not read, hides a level below that value. The session level list takes the levels whose map type matches the game type.
+- **Level list (single player):** sorted by the world's file path; it holds the levels whose `MAP_TYPE` has `COOP`, or that have none. An entry is **locked** unless its file says `LOCKED=no` or the profile's played list (`pp_apliLevelsPlayed`) holds it. A console variable of the range 0 to 2 (most probably `sam_iShowAllLevels`, by its name; the link was not read) overrides this at 2. Below 2, a level made for a `.wld` without `.nfo` is not listed at all (T01-342; which paths the played list accepts: `chapter-restore-players.md` section 5b). The session level list takes the levels whose map type matches the game type.
 - **Movie list:** the levels of the chosen episode in table order; for each, its episode, intro and outro movies, captioned with the level name and a number, and locked unless the level was played (or the variable is 2). The episode named `SIRIUS` adds **`The End`** (`Movies/NTSC/End.ogv`) once the profile has finished the game.
 - **Loading screen:** the picture is `LOADING_SCREEN` when the file exists, else `Textures/LoadingScreens/Default.tex`; the two captions are the level's and the episode's names; the rotating model is `LOADING_MODEL` with the `MODEL_*` settings and `MODEL_NAME` under it.
 
@@ -120,7 +120,7 @@ Nine screens export `GetBOOLValue(gadget id)` and `SetBOOLValue(gadget id, flag)
 
 ## Open questions
 
-1. The name of the 0 to 2 unlock variable and the source of the second flag of a level record (T01-342).
+1. Whether the 0 to 2 level list variable is `sam_iShowAllLevels` (the name fits; the binding was not read).
 2. The difficulty storage in the profile (`player-rules.md`) and what exactly the continue button restores (`save-game.md`, T01-091).
 3. What calls the statistics screen at the level end (the pairing with the level end).
 5. The three `Proceed` branches' exact conditions: T01-197.

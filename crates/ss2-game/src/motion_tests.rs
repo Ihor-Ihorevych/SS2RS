@@ -54,6 +54,8 @@ pub(crate) fn walker() -> Motion {
         jump_speed: 10.0,
         jump_slope: 60.0,
         patrol_thrust: None,
+        pass_speed: 0.0,
+        steer_radius: 0.0,
     }
 }
 
@@ -766,4 +768,17 @@ fn data_gated_the_kleer_holds_its_breath_five_seconds_and_the_player_sixty() {
     };
     assert_eq!(read("Puppets/Enemies/Kleer.ep"), Some(5.0));
     assert_eq!(read("EntityParams/PlayerPuppet.ep"), Some(60.0));
+}
+
+#[test]
+fn the_retail_records_name_the_size_step_and_the_steering_radius() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let read = |path: &str| Motion::read(&vfs, path).expect(path);
+    let big = read("content/seriousSam2/databases/puppets/enemies/tank_general_big.ep");
+    assert_eq!((big.pass_speed, big.steer_radius), (25.0, 0.0));
+    let kleer = read("content/seriousSam2/databases/puppets/enemies/kleer.ep");
+    assert_eq!((kleer.pass_speed, kleer.steer_radius), (1.0, 0.0));
+    let bomber = read("content/seriousSam2/databases/puppets/vehicles/simba_bomber.ep");
+    assert_eq!((bomber.pass_speed, bomber.steer_radius), (1.0, 10.0));
 }

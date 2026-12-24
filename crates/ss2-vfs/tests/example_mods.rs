@@ -528,8 +528,8 @@ fn the_troubleshooting_table_has_every_lint_with_its_real_severity() {
             assert!(known.contains(&row[0].as_str()), "{} is not a lint", row[0]);
         }
     }
-    assert_eq!(Lint::ALL.len(), 37);
-    assert!(doc.contains("all 37 of them"));
+    assert_eq!(Lint::ALL.len(), 40);
+    assert!(doc.contains("all 40 of them"));
 }
 
 #[test]

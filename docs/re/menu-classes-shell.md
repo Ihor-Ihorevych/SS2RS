@@ -169,3 +169,7 @@ The variable behind the global level is not established by a binding (`sam_iEnab
 2. **In-game menu back key** (read): `OnSetCurrent` clears the flag; command 12 pressed sets it; command 12 released with the flag set closes the menu. A release of 12 without a press on this screen (the key that opened the menu) therefore does not close it.
 3. **Cheats enable** (read): cheat level 1 enables the five level-1 gadgets and disables `lnkChapters`, `btnTurboMode`, `btnKillAllEnemies`, `btnToggleHud`, `btnToggleGhost`; level 2 enables all ten; level 0 none (and the screen is not opened by command 21).
 4. **Mod list** (read): with `Content/Foo.mod` present the list is `SeriousSam2`, `InSamnity2`, `Sam2Renovation`, `Foo`; the description of `Foo` is read from `Content/Foo.nfo`.
+
+## The menu's smoke (T10-053)
+
+The menu's start-up loads `Textures/Menu/smoke.tex` with the background pictures (`Upper_background_bar`, `Bottom_background_bar`, `background_gradient`, `Background_Blue_PC`). No code that draws it, and none that animates a screen change, was found in the decompiled modules: how the smoke moves and what the transitions do is unknown.

@@ -602,6 +602,9 @@ pub struct TacticRun {
     /// The goal point it runs through, from where it was given (T09-133).
     #[serde(default)]
     run_through: Option<RunThrough>,
+    /// The size class's step for a point run through, metres ([`RunThrough::look`]).
+    #[serde(default)]
+    pub pass_reach: f32,
     /// The goal point of [`Self::order`] was reported reached.
     reported: bool,
     /// A circling mover's own turning clock.
@@ -659,6 +662,7 @@ impl TacticRun {
             order: Order::Stop,
             last_reached_point: None,
             run_through: None,
+            pass_reach: 0.0,
             reported: false,
             circle: CircleClock::default(),
         }
@@ -703,8 +707,14 @@ impl TacticRun {
         else {
             return false;
         };
-        let passed =
-            pass_through && RunThrough::look(&mut self.run_through, point, position, in_3d);
+        let passed = pass_through
+            && RunThrough::look(
+                &mut self.run_through,
+                point,
+                position,
+                in_3d,
+                self.pass_reach,
+            );
         let (dx, dz) = (position.x - point.x, position.z - point.z);
         let dy = if in_3d { position.y - point.y } else { 0.0 };
         let on_it = dx.hypot(dz).hypot(dy) <= GOAL_REACHED_RADIUS;
