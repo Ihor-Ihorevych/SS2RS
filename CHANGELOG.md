@@ -87,8 +87,8 @@ mod author.
 
 ### Fixed
 
-- Options: a long (translated) name of a slider row is shrunk so that it no longer runs under the slider.
-- Menus on wide windows: the overwrite / throw-out question of the lists and the "Keep these settings?" question now darken the whole window, not only its 4:3 middle.
+- Options: a long name of a slider row (a larger text size or a translation) is shrunk so that it no longer runs under the slider.
+- Menus on wide windows: the overwrite / throw-out question of the lists and the "Keep these settings?" question now darken the whole window: the sides of a window wider than 16:9 and the top and bottom of a 4:3 one stayed bright.
 - Options: the "Keep these settings?" question after changing the display mode or resolution now has YES and NO buttons, so it can be answered with the mouse or by touch instead of only running out.
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
