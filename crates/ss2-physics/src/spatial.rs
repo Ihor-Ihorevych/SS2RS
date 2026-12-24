@@ -1517,6 +1517,12 @@ impl TriMesh {
         });
     }
 
+    /// [`TriMesh::query_box`] without the exact test: every triangle whose own box touches `region`, for a caller that
+    /// tests them itself.
+    pub fn query_bounds(&self, region: &Aabb, mask: Layers, visit: &mut impl FnMut(u32)) {
+        self.bvh.query_aabb(region, mask, &mut |i| visit(*i));
+    }
+
     /// Call `visit` with every triangle (by index) within `radius` of `center`, among triangles on
     /// a layer of `mask`, in tree order.
     pub fn query_sphere(
