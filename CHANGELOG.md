@@ -77,6 +77,8 @@ mod author.
 
 ### Fixed
 
+- Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
+- An enemy's melee blow that the game's data marks "first pass only" lands again (T09-843).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
