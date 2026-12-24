@@ -10,6 +10,7 @@ mod data_wizard_tests;
 pub mod devconsole;
 pub mod draw;
 pub mod geometry;
+pub mod high_contrast;
 pub mod hud;
 pub mod import_screen;
 pub mod l10n;

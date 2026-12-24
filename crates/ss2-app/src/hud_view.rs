@@ -20,6 +20,8 @@ use ss2_game::weapon_switch::strength_rank;
 use ss2_render::{ImageHandle, Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
+use ss2_ui::accessibility::{AccessibilitySettings, ColorblindMode, StatusPalette};
+use ss2_ui::high_contrast;
 use ss2_ui::hud::{
     AmmoIcon, BossShown, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState,
     Insets, ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, RadarDot,
@@ -45,6 +47,8 @@ pub(crate) struct HudView {
     narrow: bool,
     /// The player's UI size (T10-080).
     user_scale: f32,
+    /// The player's accessibility options, as far as the HUD draws them (T10-010b).
+    access: AccessibilitySettings,
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
@@ -178,7 +182,7 @@ pub(crate) fn world_bars(camera: &Camera, aspect: f32, bars: &[MiniBossBar]) -> 
 
 /// A mini-boss bar: a dark back and the health left, a tenth as high as wide. **Stand-in:** the
 /// original draws its own edge and tile textures.
-fn world_bar(frame: &mut HudFrame, m: &HudMetrics, bar: &WorldBar) {
+fn world_bar(frame: &mut HudFrame, m: &HudMetrics, bar: &WorldBar, palette: Option<StatusPalette>) {
     let w = bar.width * m.window.0;
     let h = w * 0.1;
     let mut rect = Rect {
@@ -189,7 +193,7 @@ fn world_bar(frame: &mut HudFrame, m: &HudMetrics, bar: &WorldBar) {
     };
     frame.quad(rect, Color([0.0, 0.0, 0.0, 0.6]));
     rect.w = w * bar.ratio;
-    frame.quad(rect, health_color(bar.ratio));
+    frame.quad(rect, status_color(health_color(bar.ratio), palette));
 }
 
 /// The game's radar as the HUD draws it, its dial's corner at `corner` on the HUD canvas (T09-291).
@@ -212,6 +216,30 @@ pub(crate) fn radar_shown(corner: (f32, f32), radar: &Radar) -> RadarShown {
 
 /// The marker's picture at the top of its pulse, window pixels (`ggp_pixNavBeaconCrosshairSize`).
 const WAY_MARK_PIXELS: f32 = 100.0;
+
+/// The status colours of the options, `None` for a player who keeps the original's.
+pub(crate) fn status_palette(access: &AccessibilitySettings) -> Option<StatusPalette> {
+    (access.colorblind != ColorblindMode::None).then(|| access.status_palette())
+}
+
+/// One of [`health_color`]'s three in `palette`'s colour of the same meaning.
+pub(crate) fn status_color(color: Color, palette: Option<StatusPalette>) -> Color {
+    let Some(p) = palette else {
+        return color;
+    };
+    let [r, g, b] = match color.0 {
+        [1.0, 0.0, 0.0, _] => p.danger,
+        [1.0, 1.0, 0.0, _] => p.caution,
+        [0.0, 1.0, 0.0, _] => p.good,
+        _ => return color,
+    };
+    Color([r, g, b, color.0[3]])
+}
+
+/// The bomb's white-out with the flashes at `strength`.
+fn soft_glare([r, g, b, a]: [f32; 4], strength: f32) -> [f32; 4] {
+    [r, g, b, a * strength]
+}
 
 /// The colour of an enemy's health: red under a quarter, green from three quarters, else yellow.
 pub(crate) fn health_color(ratio: f32) -> Color {
@@ -260,6 +288,7 @@ impl HudView {
             insets: Insets::default(),
             narrow: false,
             user_scale: 1.0,
+            access: AccessibilitySettings::default(),
             ui: UiFrame::new(),
             boss: None,
             boss_invulnerable: false,
@@ -564,6 +593,14 @@ impl HudView {
         self.hud.damage.hit(edge, amount);
     }
 
+    /// The accessibility options the HUD follows: flashes, subtitles, text size, contrast and status colours.
+    pub(crate) fn set_accessibility(&mut self, access: &AccessibilitySettings) {
+        self.access = *access;
+        self.set_reduce_flashing(access.flash_strength(), access.reduce_flashing);
+        self.set_subtitle_style(access.subtitle_style([1.0; 3]));
+        self.hud.set_status_palette(status_palette(access));
+    }
+
     /// The reduce-flashing option: how strong the damage flashes are, 0 to 1, and whether only a few a second start.
     pub(crate) fn set_reduce_flashing(&mut self, strength: f32, limit: bool) {
         self.hud.damage.set_strength(strength);
@@ -642,7 +679,10 @@ impl HudView {
                 ss2_ui::hud::MAX_ASPECT
             },
         )
-        .map(|m| m.with_user_scale(self.user_scale));
+        .map(|m| {
+            m.with_user_scale(self.user_scale)
+                .with_text_scale(self.access.text_scale)
+        });
         if let Some(m) = &metrics {
             // T10-162: the boss's bar and the power-ups stack with the state's own elements.
             let name = self
@@ -669,7 +709,7 @@ impl HudView {
             && let Some(m) = &metrics
         {
             for bar in &self.world_bars {
-                world_bar(&mut self.frame, m, bar);
+                world_bar(&mut self.frame, m, bar, status_palette(&self.access));
             }
             if let Some(radar) = &self.radar {
                 ss2_ui::hud::radar::radar(m, &res, &mut self.frame, radar);
@@ -715,7 +755,8 @@ impl HudView {
                 w: side,
                 h: side,
             };
-            self.frame.image(HudImage::AutoAimTarget, rect, t.color);
+            let color = status_color(t.color, status_palette(&self.access));
+            self.frame.image(HudImage::AutoAimTarget, rect, color);
         }
         if let (Some(page), Some(m)) = (&mut self.page, &metrics) {
             page.draw(m, &res, &mut self.frame);
@@ -738,12 +779,21 @@ impl HudView {
                 overlays::the_end(m, &res, &mut self.frame, THE_END);
             }
         }
+        // T10-010b: before the glare and the fade, which cover the view and are no boxes.
+        if self.access.high_contrast {
+            high_contrast::frame(&mut self.frame);
+        }
         // T09-015m: the scope is part of the weapon's drawing, so it lies under the HUD's elements.
         self.scope_frame.clear();
         if state.visible
             && let (Some(scope), Some(m)) = (&self.scope, &metrics)
         {
-            scope::sniper_scope(m, &res, &mut self.scope_frame, scope);
+            let palette = status_palette(&self.access);
+            let scope = ScopeShown {
+                aimed_color: scope.aimed_color.map(|c| status_color(c, palette)),
+                ..scope.clone()
+            };
+            scope::sniper_scope(m, &res, &mut self.scope_frame, &scope);
             self.frame
                 .cmds
                 .splice(0..0, self.scope_frame.cmds.drain(..));
@@ -757,7 +807,7 @@ impl HudView {
                     w: window.0 as f32,
                     h: window.1 as f32,
                 },
-                color: Color(rgba),
+                color: Color(soft_glare(rgba, self.access.flash_strength())),
             };
             self.frame.cmds.insert(0, cover);
         }
@@ -1486,5 +1536,27 @@ mod tests {
             HudView::boss_text(&view.strings, view.boss_own_name.as_deref(), ""),
             "Kwongo the Great"
         );
+    }
+}
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn the_status_colours_and_the_glare_follow_the_options() {
+        let mut access = AccessibilitySettings::default();
+        assert_eq!(status_palette(&access), None, "the original's colours");
+        assert_eq!(status_color(health_color(0.1), None), health_color(0.1));
+        access.colorblind = ColorblindMode::Protanopia;
+        let palette = status_palette(&access);
+        let p = access.status_palette();
+        for (ratio, want) in [(0.1, p.danger), (0.5, p.caution), (1.0, p.good)] {
+            let c = status_color(health_color(ratio), palette);
+            assert_eq!(c.0, [want[0], want[1], want[2], 1.0]);
+        }
+        let own = Color([0.2, 0.4, 0.6, 1.0]);
+        assert_eq!(status_color(own, palette), own);
+        assert_eq!(soft_glare([1.0, 1.0, 1.0, 0.8], 1.0), [1.0, 1.0, 1.0, 0.8]);
+        assert_eq!(soft_glare([1.0, 1.0, 1.0, 0.8], 0.25), [1.0, 1.0, 1.0, 0.2]);
     }
 }

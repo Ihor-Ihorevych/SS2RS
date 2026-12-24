@@ -1170,3 +1170,43 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod corrected_palette_tests {
+    use super::*;
+
+    /// The colour-blind correction of the whole picture runs over the HUD too (T10-010b): the safe palette has to stay
+    /// apart after it, and further than the original's colours. For deuteranopia it lands a little under
+    /// [`MIN_DISTINGUISHABLE`] (194 of 200).
+    #[test]
+    fn the_safe_palette_stays_apart_under_the_picture_correction() {
+        for mode in [
+            ColorblindMode::Protanopia,
+            ColorblindMode::Deuteranopia,
+            ColorblindMode::Tritanopia,
+        ] {
+            let m = correction(mode).expect("a correction");
+            let seen =
+                |c: [f32; 3]| m.map(|row| clamp01(row[0] * c[0] + row[1] * c[1] + row[2] * c[2]));
+            let p = StatusPalette::safe();
+            let corrected = StatusPalette {
+                good: seen(p.good),
+                caution: seen(p.caution),
+                danger: seen(p.danger),
+            };
+            let original = StatusPalette {
+                good: seen([0.0, 1.0, 0.0]),
+                caution: seen([1.0, 1.0, 0.0]),
+                danger: seen([1.0, 0.0, 0.0]),
+            };
+            let (safe, was) = (
+                corrected.min_difference(mode),
+                original.min_difference(mode),
+            );
+            assert!(
+                safe > 0.95 * MIN_DISTINGUISHABLE && safe > was,
+                "{mode:?}: safe {safe}, the original's {was}"
+            );
+        }
+    }
+}

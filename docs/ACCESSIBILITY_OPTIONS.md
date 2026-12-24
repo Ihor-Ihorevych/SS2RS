@@ -52,7 +52,12 @@ Twenty unit tests and two doctests: greys staying grey under every simulation, r
 
 ## Not covered (follow-up T10-010b)
 
-- **What consumes them:** the options screen and file, subtitles, the colour-blind correction of the whole picture, camera shake, hold or toggle, and the damage flashes (dimmed, at most three a second). **Not yet:** `scaled_text` outside subtitles, the status palette in the HUD, high contrast outside subtitles, other flashes, and an underwater warp (`ScreenEffects` is not wired).
+- **What consumes them:** the options screen and file, subtitles, the colour-blind correction of the whole picture, camera shake, hold or toggle, and:
+  - `reduce_flashing`: the damage flashes (dimmed, at most three a second), the Serious Bomb's white-out and a cutscene's fade to white (both a quarter as strong). Fades to and from black stay: they hide cuts and are no flash.
+  - `text_scale`: the HUD's lines and prompts; the HUD's counters and the original look's menu letters by at most a quarter, since they stand at fixed places. Netricsa's page and the placeholder menus keep their size.
+  - `high_contrast` (`ss2_ui::high_contrast`): letters are raised to a contrast of 7 against black and edged in black, boxes are twice as solid, bars are solid, the menus' blue picture is dimmed; the placeholder screens get black boxes and a yellow focus.
+  - `colorblind` also picks the status palette for the health and ride bars, the air bar, the health colour of the crosshair, scope, target ring and mini-boss bars. The whole-picture correction runs over it; for deuteranopia the corrected palette is 194 of the 200 wanted apart (the original's colours: 138).
+- **Not yet:** an underwater warp (`ScreenEffects` is not wired).
 - **Matrices not checked against the paper:** they match a recall of the published Machado et al. 2009 severity 1.0 tables and keep greys grey; **severity below 1.0** (partial colour deficiency) is not offered.
 - **No screen-reader or narration support**, no full controller remapping, no one-handed layouts.
 - **The 200 threshold is mine**: it separates my two palettes well, but it is not a standard.
