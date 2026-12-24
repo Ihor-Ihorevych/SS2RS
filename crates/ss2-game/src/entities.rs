@@ -6615,6 +6615,8 @@ impl GameplayWorld {
             );
             // The marker's `Die` or `Disappear`: its events are told, nothing else is done.
             if !puppet.alive || puppet.hidden {
+                puppet.moments.discard_hits();
+                puppet.actions.interrupt();
                 path_budget.cancel(puppet.entity.to_u64());
                 puppet.nav.reset();
                 continue;

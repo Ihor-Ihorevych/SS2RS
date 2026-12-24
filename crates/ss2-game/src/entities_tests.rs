@@ -7370,41 +7370,44 @@ fn a_patrol_that_ends_in_die_does_not_kill_the_boss() {
     }
 }
 
-/// A puppet a patrol's `Die` kills is dead from that tick: the blow that was due then is not struck.
+/// A puppet a patrol's `Die` or `Disappear` ends is gone from that tick: the blow that was due then
+/// is not struck.
 #[test]
 fn a_puppet_a_patrol_kills_does_not_strike_in_the_same_tick() {
-    let physics = QueryWorld::new();
-    let profile = AiProfile::default();
-    let marker = Vec3::new(0.0, 0.0, -20.0);
-    let player = [marker + Vec3::new(0.0, 0.0, -1.0)];
-    let at_marker = || {
-        let (mut world, puppet, tactics) =
-            patrol_world(1, &[patrol_tactic(crate::tactics::OnLastMarker::Die)]);
-        world.puppet_mut(puppet).unwrap().position = marker;
-        (world, puppet, tactics[0])
-    };
-    let (mut world, ..) = at_marker();
-    let due = (0..600)
-        .find(|_| {
-            !world
-                .think_ai(&physics, &player, &profile, 1.0 / 60.0)
-                .is_empty()
-        })
-        .expect("a puppet beside the player strikes");
-    let (mut world, puppet, tactic) = at_marker();
-    for _ in 1..due {
+    use crate::tactics::OnLastMarker;
+    for on_last in [OnLastMarker::Die, OnLastMarker::Disappear] {
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let marker = Vec3::new(0.0, 0.0, -20.0);
+        let player = [marker + Vec3::new(0.0, 0.0, -1.0)];
+        let at_marker = || {
+            let (mut world, puppet, tactics) = patrol_world(1, &[patrol_tactic(on_last)]);
+            world.puppet_mut(puppet).unwrap().position = marker;
+            (world, puppet, tactics[0])
+        };
+        let (mut world, ..) = at_marker();
+        let due = (0..600)
+            .find(|_| {
+                !world
+                    .think_ai(&physics, &player, &profile, 1.0 / 60.0)
+                    .is_empty()
+            })
+            .expect("a puppet beside the player strikes");
+        let (mut world, puppet, tactic) = at_marker();
+        for _ in 1..due {
+            world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+        }
+        // The tactic is taken a tick early, a step off its only marker: the mover orders the walk.
+        let p = world.puppet_mut(puppet).unwrap();
+        p.position = marker + Vec3::X;
+        p.patrol.desired_tactic = Some(tactic);
         world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+        // The blow is due in the tick the puppet arrives, and the chain ends in `Die`.
+        world.puppet_mut(puppet).expect("still walking").position = marker;
+        let events = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+        assert!(world.puppet(puppet).is_none(), "{on_last:?}");
+        assert!(events.is_empty(), "{events:?}");
     }
-    // The tactic is taken a tick early, a step off its only marker: the mover orders the walk.
-    let p = world.puppet_mut(puppet).unwrap();
-    p.position = marker + Vec3::X;
-    p.patrol.desired_tactic = Some(tactic);
-    world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
-    // The blow is due in the tick the puppet arrives, and the chain ends in `Die`.
-    world.puppet_mut(puppet).expect("still walking").position = marker;
-    let events = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
-    assert!(world.puppet(puppet).is_none(), "the marker's Die");
-    assert!(events.is_empty(), "{events:?}");
 }
 
 /// T09-807: a sitting, crouching, swimming or diving puppet has its eyes where that pose puts them.
