@@ -118,6 +118,8 @@ struct VertexOut {
     // Below 0 for a mirrored placement.
     @location(10) @interpolate(flat) turned: f32,
     @location(11) lightmap_uv: vec2<f32>,
+    // As `world.wgsl`'s: how much of the placement is faded away at its cull distance.
+    @location(12) @interpolate(flat) faded: f32,
 };
 
 // Whether this side of a one-sided surface is hidden: the game draws the front (counter-clockwise) side alone, and a
@@ -149,6 +151,7 @@ fn placed(v: VertexIn) -> VertexOut {
     out.to_world_2 = vec3<f32>(0.0, 0.0, 1.0);
     out.tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
     out.lightmap_uv = vec2<f32>(0.0);
+    out.faded = v.sh_6.w;
     return out;
 }
 
@@ -212,6 +215,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.to_world_2 = skinned_lighting.to_world[2].xyz;
     out.tangent = vec4<f32>((model * (skin * vec4<f32>(v.tangent.xyz, 0.0))).xyz, v.tangent.w);
     out.lightmap_uv = v.lightmap_uv;
+    out.faded = skinned_lighting.c[6].w;
     return out;
 }
 
@@ -385,6 +389,13 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if params.c.z > 0.5 && hidden(front, f.turned) {
         discard;
     }
+    // A fading placement leaves out the same pixels as its first config (`world.wgsl`, the ordered dither).
+    var thresholds = array<f32, 16>(
+        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+    );
+    let cell = vec2<u32>(f.clip.xy) % vec2<u32>(4u);
+    let dithered = (thresholds[cell.y * 4u + cell.x] + 0.5) / 16.0;
+    let gone = f.faded > 0.0 && 1.0 - f.faded < dithered;
     var out: vec4<f32>;
     if params.kind.x < 0.5 {
         out = specular(f);
@@ -393,7 +404,8 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     } else {
         out = reflection(f);
     }
-    if out.a < params.kind.w {
+    // Discarded here, after every texture is sampled (uniform control flow).
+    if gone || out.a < params.kind.w {
         discard;
     }
     var colour = min(out.rgb, vec3<f32>(1.0));

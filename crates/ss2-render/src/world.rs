@@ -39,6 +39,7 @@ use crate::world::passes::{GpuPass, PassLook};
 mod bits;
 pub(crate) mod crumbs;
 mod kept;
+mod kept_list;
 pub(crate) mod layered;
 pub(crate) mod lighting;
 mod model_lod;
@@ -706,6 +707,13 @@ pub(crate) struct WorldGpu {
     /// The static instances' coefficients and average light of the last [`WorldGpu::set_world`], by placement and model
     /// box: a level redrawn with a moved attachment does not relight the rest.
     sh_cache: BitsMap<([u32; 16], [u32; 6]), [f32; INSTANCE_FLOATS - 16]>,
+    /// The same for what the last [`WorldGpu::set_world`] made after the start it kept.
+    moving_sh_cache: BitsMap<([u32; 16], [u32; 6]), [f32; INSTANCE_FLOATS - 16]>,
+    /// The list `batches` was made from; empty when nothing of it may be kept.
+    kept_list: kept_list::KeptList,
+    /// How many instances [`WorldGpu::set_world`] has made.
+    #[cfg(test)]
+    pub(crate) instances_made: u64,
     /// The clock materials' modifiers run at, in seconds ([`WorldGpu::set_animation_time`], RFC 0013 amendment 22).
     animation_time: f64,
     /// The world camera of the last frame: the viewmodel is lit where it is in the world.
@@ -1016,7 +1024,11 @@ impl WorldGpu {
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend,
-                        write_mask: if coverage {
+                        // A blended surface leaves the frame's alpha alone, as the particles do: what it
+                        // wrote there darkened it in the render-scale upscale and made a capture see-through.
+                        write_mask: if blend.is_some() {
+                            wgpu::ColorWrites::COLOR
+                        } else if coverage {
                             coverage_write_mask(samples)
                         } else {
                             wgpu::ColorWrites::ALL
@@ -1263,6 +1275,10 @@ impl WorldGpu {
             #[cfg(test)]
             batch_looks_built: 0,
             sh_cache: BitsMap::default(),
+            moving_sh_cache: BitsMap::default(),
+            kept_list: kept_list::KeptList::default(),
+            #[cfg(test)]
+            instances_made: 0,
             animation_time: 0.0,
             last_camera: None,
             passes,
@@ -1320,6 +1336,8 @@ impl WorldGpu {
         self.lights = None;
         self.lights_generation += 1;
         self.sh_cache.clear();
+        self.moving_sh_cache.clear();
+        self.kept_list.clear();
         self.generation += 1;
     }
 
@@ -1535,26 +1553,44 @@ impl WorldGpu {
             .ok_or_else(|| RenderError::World(format!("texture {h:?} is unknown")))
     }
 
-    /// Replace what is drawn. Nothing changes if it returns an error.
+    /// Replace what is drawn. Nothing changes if it returns an error. What was made for the start of the last list is
+    /// kept when `batches` starts the same ([`kept_list`]).
     pub(crate) fn set_world(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         batches: Vec<WorldBatch>,
     ) -> Result<(), RenderError> {
-        let mut matrices: Vec<f32> = Vec::new();
-        let mut planned = Vec::with_capacity(batches.len());
-        let boxes = self.model_boxes(&batches);
+        let instance_count: usize = batches.iter().map(|b| b.instances.len()).sum();
+        let bytes_of = |instances: usize| (instances * INSTANCE_FLOATS * 4) as u64;
+        // The start stays where it is in the buffer, so the whole list has to fit in it.
+        let fits = self
+            .instances
+            .as_ref()
+            .is_some_and(|b| bytes_of(instance_count) <= b.size());
+        let start = if fits {
+            self.kept_list.start_of(&batches)
+        } else {
+            kept_list::Start::default()
+        };
+        let rest = &batches[start.batches..];
+        let mut matrices: Vec<f32> =
+            Vec::with_capacity((instance_count - start.instances) * INSTANCE_FLOATS);
+        let mut planned = Vec::with_capacity(rest.len());
+        let boxes = self.model_boxes(rest);
         // Every placement's box, made when a batch is sorted (RFC 0013 amendment 29).
         let mut placements: Option<BitsMap<[u32; 16], Aabb>> = None;
-        let mut cache = BitsMap::with_capacity_and_hasher(self.sh_cache.len(), Default::default());
+        let mut cache = BitsMap::default();
         // The looks of the batches held: a list that repeats them builds nothing for them (T09-280).
         let mut looks = kept::KeptLooks::default();
-        for b in &self.batches {
+        for b in &self.batches[start.drawn..] {
             looks.hold(&b.look);
         }
+        // Those of the start are looked through only for one that is not among the others.
+        let mut all_held = start.drawn == 0;
         #[cfg(test)]
         let mut built = 0;
-        for (i, b) in batches.iter().enumerate() {
+        for (i, b) in batches.iter().enumerate().skip(start.batches) {
             let mesh = self.mesh_index(b.mesh)?;
             let texture = b.texture.map(|t| self.texture(t)).transpose()?;
             let lightmap = b.lightmap.map(|t| self.texture(t)).transpose()?;
@@ -1569,7 +1605,7 @@ impl WorldGpu {
                     "batch {i} has a non-finite matrix"
                 )));
             }
-            let first = u32::try_from(matrices.len() / INSTANCE_FLOATS)
+            let first = u32::try_from(start.instances + matrices.len() / INSTANCE_FLOATS)
                 .map_err(|_| RenderError::World("too many instances".into()))?;
             for m in &b.instances {
                 matrices.extend_from_slice(&m.to_cols_array());
@@ -1582,7 +1618,11 @@ impl WorldGpu {
                             .unwrap_or(self.meshes[mesh as usize].bounds);
                         let key = (matrix_key(m), aabb_key(bounds));
                         *cache.entry(key).or_insert_with(|| {
-                            self.sh_cache.get(&key).copied().unwrap_or_else(|| {
+                            let held = self
+                                .moving_sh_cache
+                                .get(&key)
+                                .or_else(|| self.sh_cache.get(&key));
+                            held.copied().unwrap_or_else(|| {
                                 lit_floats(lights.light(*m, bounds, Quat::IDENTITY))
                             })
                         })
@@ -1591,7 +1631,7 @@ impl WorldGpu {
                 };
                 matrices.extend_from_slice(&lit);
             }
-            let last = u32::try_from(matrices.len() / INSTANCE_FLOATS)
+            let last = u32::try_from(start.instances + matrices.len() / INSTANCE_FLOATS)
                 .map_err(|_| RenderError::World("too many instances".into()))?;
             if first == last {
                 continue;
@@ -1609,7 +1649,15 @@ impl WorldGpu {
                     )));
                 }
             }
-            let look = match looks.find(b) {
+            let mut found = looks.find(b);
+            if found.is_none() && !all_held {
+                all_held = true;
+                for b in &self.batches[..start.drawn] {
+                    looks.hold(&b.look);
+                }
+                found = looks.find(b);
+            }
+            let look = match found {
                 Some(look) => look,
                 None => {
                     let (view, sampler) = match texture {
@@ -1649,7 +1697,7 @@ impl WorldGpu {
             };
             let boxes = if order_dependent(look.blend) {
                 let placements =
-                    placements.get_or_insert_with(|| self.placement_boxes(batches.iter()));
+                    placements.get_or_insert_with(|| self.placement_boxes(rest.iter()));
                 let own = self.meshes[mesh as usize].bounds;
                 b.instances
                     .iter()
@@ -1669,16 +1717,42 @@ impl WorldGpu {
                 lod: self.lod.batch_of(mesh, &b.instances),
             });
         }
-        self.instances = (!matrices.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        #[cfg(test)]
+        {
+            self.instances_made += (matrices.len() / INSTANCE_FLOATS) as u64;
+        }
+        if instance_count == 0 {
+            self.instances = None;
+        } else if !fits {
+            // Some room for what comes and goes with the frames, so that the start can stay.
+            let room = instance_count + (instance_count / 4).max(64);
+            self.instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("world instances"),
-                contents: bytemuck::cast_slice(&matrices),
-                // COPY_DST: a placement that fades out is written its faded share every frame it changes (T04-024c).
+                size: bytes_of(room),
+                // COPY_DST: a list that starts the same writes its rest here, and a placement that fades out is written
+                // its faded share every frame it changes (T04-024c).
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            })
-        });
-        self.batches = planned;
-        self.sh_cache = cache;
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.instances
+            && !matrices.is_empty()
+        {
+            queue.write_buffer(
+                buffer,
+                bytes_of(start.instances),
+                bytemuck::cast_slice(&matrices),
+            );
+        }
+        self.batches.truncate(start.drawn);
+        self.batches.append(&mut planned);
+        if start.batches == 0 {
+            self.sh_cache = cache;
+            self.moving_sh_cache.clear();
+        } else {
+            self.moving_sh_cache = cache;
+        }
+        self.kept_list.replace(start.batches, batches);
         #[cfg(test)]
         {
             self.batch_looks_built += built;
@@ -1744,6 +1818,8 @@ impl WorldGpu {
         self.lights = lights.map(lighting::LevelLights::new);
         self.lights_generation += 1;
         self.sh_cache.clear();
+        self.moving_sh_cache.clear();
+        self.kept_list.clear();
         Ok(())
     }
 
@@ -2452,6 +2528,11 @@ impl WorldGpu {
         }
         self.fog = fog;
         Ok(())
+    }
+
+    /// What [`WorldGpu::set_sky_fog`] was last given.
+    pub(crate) fn sky_fog(&self) -> bool {
+        self.sky_fog
     }
 
     /// Draw the sky as the flat fog colour while there is fog (the original's behaviour, T01-429), or keep it clear.

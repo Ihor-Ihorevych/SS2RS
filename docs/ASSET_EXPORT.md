@@ -51,7 +51,7 @@ A `*` (or `"registered": false`) means the record is spawned as a placeholder. S
 asset-export numbers --install DIR --date YYYY-MM-DD
 ```
 
-Runs `coverage` and `levels` and prints the header and one row of `docs/progress-game.tsv`: counts only. Append the row by hand; `cargo xtask progress` shows the last one (`docs/PROGRESS.md`).
+Runs `coverage` and `levels`, counts the weapons and enemies the engine can work (`docs/PROGRESS.md`), and prints the header and one row of `docs/progress-game.tsv`: counts only. Append the row by hand; `cargo xtask progress` shows the last one (`docs/PROGRESS.md`).
 
 ## Textures: `tex`
 

@@ -11,7 +11,9 @@
 //! sound: the foe manager's own sleep is longer than that beyond the distance where the slowest rate applies.
 //!
 //! **Stand-in:** "visible" is a clear line from the nearest player's eye to the puppet's eye, whichever way the player faces (a puppet behind the player counts as seen, which only makes it
-//! think more often than it needs to). The rates are [`RatePolicy::default`]'s, which are not the original's (it has none by distance); the per-tick cap is [`THOUGHT_CAP`].
+//! think more often than it needs to). Counting it as unseen would halve its rate, so that an enemy at the player's back noticed him later than one in front of him:
+//! the view is left out on purpose (T09-327). The rates are [`RatePolicy::default`]'s, which are not the original's (it has none by distance); the per-tick cap is [`THOUGHT_CAP`].
+//! What a step costs, and why the numbers stay: `docs/PROFILING.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

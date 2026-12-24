@@ -11,6 +11,7 @@
 //! text, below which the UI will not go ([`ScreenMetrics::text_px`]).
 
 use crate::geometry::{CANVAS_H, CANVAS_W, Canvas, Rect, Vec2};
+use crate::hud::Insets;
 
 /// The smallest text the UI draws, in physical pixels at an operating-system scale of 100 %.
 pub const MIN_TEXT_PX: f32 = 12.0;
@@ -82,6 +83,8 @@ pub struct ScreenMetrics {
     pub window_px: (u32, u32),
     /// The operating system's display scale factor (1.0 for 100 %).
     pub dpi_scale: f32,
+    /// What the system covers along the window's edges, in pixels ([`ScreenMetrics::scaled_in`]).
+    pub insets: Insets,
 }
 
 impl ScreenMetrics {
@@ -156,6 +159,7 @@ impl ScreenMetrics {
             safe_area,
             window_px: (width_px, height_px),
             dpi_scale,
+            insets: Insets::default(),
         })
     }
 
@@ -176,6 +180,32 @@ impl ScreenMetrics {
         Self::new(width_px, height_px, 1.0, &settings)
     }
 
+    /// [`ScreenMetrics::scaled`] in a window whose edges the system covers `insets` pixels deep (a notch, rounded
+    /// corners; T03-071): the one call of the renderer and of the app's pointer map for the screens.
+    pub fn scaled_in(
+        width_px: u32,
+        height_px: u32,
+        user_scale: f32,
+        insets: Insets,
+    ) -> Option<Self> {
+        let mut metrics = Self::scaled(width_px, height_px, user_scale)?;
+        // A wrong answer never takes more than a third of an axis, and never leaves no room.
+        let side = |value: f32, axis: u32| {
+            if value.is_finite() && value > 0.0 {
+                value.min(axis as f32 / 3.0)
+            } else {
+                0.0
+            }
+        };
+        metrics.insets = Insets {
+            left: side(insets.left, width_px),
+            top: side(insets.top, height_px),
+            right: side(insets.right, width_px),
+            bottom: side(insets.bottom, height_px),
+        };
+        Some(metrics)
+    }
+
     /// The 1920 by 1080 area that is always fully visible, centred in the canvas.
     pub fn reference_area(&self) -> Rect {
         Rect {
@@ -193,13 +223,39 @@ impl ScreenMetrics {
     pub fn screen_canvas(&self) -> Canvas {
         // Straight from the window's size, as `Canvas::fit` does: by way of the canvas units a 4:3 window's offset came out
         // a hair under a whole pixel, and every edge on it moved.
-        let scale = self.canvas.scale;
-        Canvas {
-            scale,
-            offset: Vec2 {
-                x: (self.window_px.0 as f32 - CANVAS_W * scale) / 2.0,
-                y: (self.window_px.1 as f32 - CANVAS_H * scale) / 2.0,
-            },
+        let (w, h) = (self.window_px.0 as f32, self.window_px.1 as f32);
+        let i = self.insets;
+        let covered = i != Insets::default();
+        // T03-071: smaller only when the safe area cannot hold the screen at its size.
+        let scale = if covered {
+            self.canvas
+                .scale
+                .min((w - i.left - i.right) / CANVAS_W)
+                .min((h - i.top - i.bottom) / CANVAS_H)
+        } else {
+            self.canvas.scale
+        };
+        let mut offset = Vec2 {
+            x: (w - CANVAS_W * scale) / 2.0,
+            y: (h - CANVAS_H * scale) / 2.0,
+        };
+        if covered {
+            // Centred in the window where that is clear, moved only as far as a covered side asks.
+            offset.x = offset.x.min(w - i.right - CANVAS_W * scale).max(i.left);
+            offset.y = offset.y.min(h - i.bottom - CANVAS_H * scale).max(i.top);
+        }
+        Canvas { scale, offset }
+    }
+
+    /// [`ScreenMetrics::visible_area`] less what the system covers: where keys and buttons at the window's edges
+    /// go (T03-071).
+    pub fn clear_area(&self) -> Rect {
+        let (all, scale, i) = (self.visible_area(), self.screen_canvas().scale, self.insets);
+        Rect {
+            x: all.x + i.left / scale,
+            y: all.y + i.top / scale,
+            w: all.w - (i.left + i.right) / scale,
+            h: all.h - (i.top + i.bottom) / scale,
         }
     }
 
@@ -207,6 +263,15 @@ impl ScreenMetrics {
     /// when letterboxed, and when expanded the whole window (negative `x` or `y` on a wide or tall
     /// window), so a background can fill the screen with no bars.
     pub fn visible_area(&self) -> Rect {
+        if self.insets != Insets::default() {
+            let canvas = self.screen_canvas();
+            return Rect {
+                x: -canvas.offset.x / canvas.scale,
+                y: -canvas.offset.y / canvas.scale,
+                w: self.window_px.0 as f32 / canvas.scale,
+                h: self.window_px.1 as f32 / canvas.scale,
+            };
+        }
         let r = self.reference_area();
         Rect {
             x: -r.x,
@@ -773,5 +838,72 @@ mod tests {
         // A tall window grows downwards and upwards instead.
         let t = metrics(1024, 768, AspectMode::Expand).visible_area();
         assert!(t.y < -50.0 && approx(t.x, 0.0), "{t:?}");
+    }
+
+    // T03-071: a notch or rounded corners push and shrink the screens' canvas only as far as they must.
+    #[test]
+    fn the_screens_canvas_keeps_clear_of_covered_edges() {
+        use crate::hud::Insets;
+        let inset = |left, top, right, bottom| Insets {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let canvas = |w, h, insets| {
+            ScreenMetrics::scaled_in(w, h, 1.0, insets)
+                .unwrap()
+                .screen_canvas()
+        };
+        // Without insets nothing changes, not by a bit, and neither does what the window shows.
+        for (w, h) in [
+            (1920, 1080),
+            (1280, 1024),
+            (2400, 1080),
+            (1366, 768),
+            (1, 1),
+        ] {
+            let plain = ScreenMetrics::scaled(w, h, 1.0).unwrap();
+            let none = ScreenMetrics::scaled_in(w, h, 1.0, Insets::default()).unwrap();
+            assert_eq!(none, plain);
+            assert_eq!(none.screen_canvas(), plain.screen_canvas());
+            assert_eq!(none.visible_area(), plain.visible_area());
+        }
+        // A notch the side bar holds: the menus stay where they are.
+        assert_eq!(
+            canvas(2400, 1080, inset(90.0, 0.0, 0.0, 0.0)),
+            canvas(2400, 1080, Insets::default())
+        );
+        // A notch wider than the bar (240 px): moved right by the rest, as large as before.
+        let c = canvas(2400, 1080, inset(300.0, 0.0, 0.0, 0.0));
+        assert_eq!((c.scale, c.offset.x, c.offset.y), (1.0, 300.0, 0.0));
+        // 16:9 with a notch: smaller, right of it, centred the other way.
+        let c = canvas(1920, 1080, inset(96.0, 0.0, 0.0, 0.0));
+        assert_eq!((c.scale, c.offset.x, c.offset.y), (0.95, 96.0, 27.0));
+        // A gesture bar below.
+        let c = canvas(1920, 1080, inset(0.0, 0.0, 0.0, 108.0));
+        assert_eq!((c.scale, c.offset.y), (0.9, 0.0));
+        // Keys at the window's edges go where nothing covers them.
+        let m = ScreenMetrics::scaled_in(2400, 1080, 1.0, inset(90.0, 0.0, 0.0, 0.0)).unwrap();
+        let clear = m.clear_area();
+        assert_eq!((clear.x, clear.w), (-150.0, 2310.0));
+        let plain = ScreenMetrics::scaled(2400, 1080, 1.0).unwrap();
+        assert_eq!(plain.clear_area(), plain.visible_area());
+        // The background still covers the whole window.
+        let m = ScreenMetrics::scaled_in(1920, 1080, 1.0, inset(96.0, 0.0, 0.0, 0.0)).unwrap();
+        let (shown, c) = (m.visible_area(), m.screen_canvas());
+        let from = c.to_screen(Vec2 {
+            x: shown.x,
+            y: shown.y,
+        });
+        let to = c.to_screen(Vec2 {
+            x: shown.x + shown.w,
+            y: shown.y + shown.h,
+        });
+        assert!(from.x.abs() < 0.01 && from.y.abs() < 0.01, "{from:?}");
+        assert!((to.x - 1920.0).abs() < 0.01 && (to.y - 1080.0).abs() < 0.01);
+        // Nonsense never leaves no room.
+        let c = canvas(1920, 1080, inset(1.0e9, f32::NAN, -5.0, 0.0));
+        assert_eq!((c.offset.x, c.scale), (640.0, 1280.0 / 1920.0));
     }
 }

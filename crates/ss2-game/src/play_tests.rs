@@ -4505,3 +4505,40 @@ fn a_lob_leaves_through_the_raised_barrel_window() {
     let raised = climb(std::f32::consts::FRAC_PI_4);
     assert!(raised > 35.0, "{raised}");
 }
+
+/// T04-146: the friction of the floor reaches the player's walk. Hardwood, the floor the walker's
+/// rates were measured on, gives exactly those; ice starts and stops far slower.
+#[test]
+fn the_floor_s_friction_reaches_the_player_s_walk() {
+    // The speed a fifth of a second after the push, in a room of friction `friction`.
+    let started = |friction: Option<f32>| {
+        let mut room = LevelScene::test_room();
+        for model in &mut room.models {
+            if let Some(c) = &mut model.collision {
+                c.surfaces.materials = vec!["Content/Test/Floor.mat".into()];
+                c.surfaces.triangles = vec![1; c.indices.len() / 3];
+            }
+        }
+        let room = Arc::new(room);
+        let physics = build_static(&room).unwrap();
+        let mut s = PlaySession::new(room, physics);
+        if let Some(friction) = friction {
+            s.gameplay.surfaces =
+                crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface {
+                    friction,
+                    ..crate::free_body::Surface::DEFAULT
+                }]);
+        }
+        run(&mut s, &PlayInput::default(), 0.5);
+        run(&mut s, &forward(), 0.1);
+        let from = s.feet();
+        run(&mut s, &forward(), 0.05);
+        (s.feet() - from).length()
+    };
+    let unread = started(None);
+    let hardwood = started(Some(0.447_21));
+    assert_eq!(unread, hardwood);
+    let ice = started(Some(0.173));
+    assert!(ice < hardwood * 0.6, "{ice} of {hardwood}");
+    assert_eq!(started(Some(0.775)), hardwood, "stone stays as it was");
+}

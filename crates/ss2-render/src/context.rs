@@ -192,6 +192,8 @@ pub struct Renderer {
     render_scale: f32,
     /// The player's UI size ([`Renderer::set_ui_scale`]).
     ui_scale: f32,
+    /// What the system covers along the window's edges ([`Renderer::set_ui_insets`]).
+    ui_insets: ss2_ui::hud::Insets,
     /// How long the last frame waited for the window's next picture ([`Renderer::picture_wait`]).
     picture_wait: std::time::Duration,
     /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
@@ -453,6 +455,7 @@ impl Renderer {
             color_correction: None,
             render_scale: 1.0,
             ui_scale: 1.0,
+            ui_insets: ss2_ui::hud::Insets::default(),
             picture_wait: std::time::Duration::ZERO,
             scaled_target: None,
             fxaa: false,
@@ -581,6 +584,7 @@ impl Renderer {
         fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.set_fxaa(self.fxaa);
         fresh.ui_scale = self.ui_scale;
+        fresh.ui_insets = self.ui_insets;
         fresh.text.min_px = self.text.min_px;
         fresh.world = WorldGpu::new(
             &fresh.device,
@@ -593,6 +597,8 @@ impl Renderer {
         fresh.world.set_refraction_mip(self.world.refraction_mip());
         fresh.world.set_view_distance(self.world.view_distance());
         fresh.world.set_lod_bias(self.world.lod_bias());
+        fresh.world.set_sky_fog(self.world.sky_fog());
+        fresh.sampling = self.sampling;
         *self = fresh;
         Ok(())
     }
@@ -736,6 +742,13 @@ impl Renderer {
         }
     }
 
+    /// What the system covers along the window's edges, in pixels (a notch, rounded corners; none by default): the
+    /// canvas of the draw lists and UI frames keeps clear of it (T03-071), `ScreenMetrics::scaled_in`, as the app's
+    /// pointer map must.
+    pub fn set_ui_insets(&mut self, insets: ss2_ui::hud::Insets) {
+        self.ui_insets = insets;
+    }
+
     /// The display's system scale factor (1.0 for 100 %, the default): above it no line of the embedded font is drawn
     /// smaller than `ss2_ui::scale::min_text_px` (T10-057b).
     pub fn set_system_scale(&mut self, scale: f32) {
@@ -744,7 +757,7 @@ impl Renderer {
 
     /// The canvas the UI is drawn on in a window of `size` pixels (neither side 0).
     fn ui_canvas(&self, size: (u32, u32)) -> Canvas {
-        ScreenMetrics::scaled(size.0, size.1, self.ui_scale)
+        ScreenMetrics::scaled_in(size.0, size.1, self.ui_scale, self.ui_insets)
             .expect("size is non-zero")
             .screen_canvas()
     }
@@ -816,6 +829,7 @@ impl Renderer {
         world.set_refraction_mip(self.world.refraction_mip());
         world.set_view_distance(self.world.view_distance());
         world.set_lod_bias(self.world.lod_bias());
+        world.set_sky_fog(self.world.sky_fog());
         world
     }
 
@@ -1029,14 +1043,17 @@ impl Renderer {
         let asked = Instant::now();
         let picture = surface.get_current_texture();
         self.picture_wait = asked.elapsed();
+        // A suboptimal picture is drawn and presented, and the surface configured after: configuring while
+        // the picture is held panics.
+        let mut suboptimal = false;
         let frame = match picture {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(false);
             }
-            wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
-                self.reconfigure_surface();
-                return Ok(false);
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                suboptimal = true;
+                frame
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 return self.surface_unusable().map(|()| false);
@@ -1087,6 +1104,11 @@ impl Renderer {
         }
         drop(timed);
         self.queue.present(frame);
+        if suboptimal {
+            // Nothing of the old picture may be held.
+            drop((view, drawn));
+            self.reconfigure_surface();
+        }
         self.text.trim();
         self.tracker.frame_ok();
         Ok(true)
@@ -1785,7 +1807,7 @@ impl Renderer {
     /// Replace what the world draws. Nothing changes if it returns an error (a stale or unknown handle, a
     /// non-finite matrix, tint or cutoff).
     pub fn set_world(&mut self, batches: Vec<WorldBatch>) -> Result<(), RenderError> {
-        self.world.set_world(&self.device, batches)
+        self.world.set_world(&self.device, &self.queue, batches)
     }
 
     /// Replace the ground crumbs the world draws (RFC 0013 amendment 14, T04-064): fields of small instanced meshes,
@@ -2138,6 +2160,12 @@ impl Renderer {
         self.world.batch_looks_built
     }
 
+    /// How many static instances [`Self::set_world`] has made.
+    #[cfg(test)]
+    pub(crate) fn instances_made(&self) -> u64 {
+        self.world.instances_made
+    }
+
     /// How many skinned draws GPU objects have been made for, for the tests.
     #[cfg(test)]
     pub(crate) fn skinned_built(&self) -> u64 {
@@ -2288,6 +2316,11 @@ impl Renderer {
     fn active_ramp(&self) -> Option<GammaRamp> {
         (!self.gamma_ramp.is_identity() || self.color_correction.is_some())
             .then_some(self.gamma_ramp)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sky_fog_for_tests(&self) -> bool {
+        self.world.sky_fog()
     }
 
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.

@@ -2848,3 +2848,316 @@ fn the_cheat_panel_does_not_open_under_a_page() {
     a.coop_screen = None;
     assert!(a.open_cheats_page());
 }
+
+/// T09-855: the host is done with the campaign's end first and leaves. The client's own automatic save is not removed
+/// with that game's end.
+#[test]
+fn a_client_whose_host_left_the_campaigns_end_keeps_its_own_autosave() {
+    use ss2_game::coop::{CoopReplica, PlayerSlot};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot, queue_event, take_events,
+    };
+    let (mut a, dir) = playing_with_saves("client-end");
+    let (mut host, host_dir) = playing_with_saves("client-end-host");
+    let file = dir.join(saves::AUTO_SAVE);
+    crate::save_writer::flush();
+    assert!(file.exists());
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.seat_player(PlayerSlot(1), "Ann");
+    queue_event(&mut theirs.session, &NetEvent::CampaignEnd(String::new()));
+    let events = take_events(&mut theirs.session);
+    let snapshot = encode_snapshot(&theirs.session, PlayerSlot(1));
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays");
+    };
+    mine.session.become_replica(PlayerSlot(1));
+    apply_snapshot(&mut mine.session, 1, 0, &snapshot);
+    for event in &events {
+        apply_event(&mut mine.session, event);
+    }
+    a.pause();
+    a.advance(1.0 / 60.0);
+    assert!(a.level_end.is_some() && a.campaign_ending);
+    a.coop_leave = Some("the host is gone".to_owned());
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.is_none());
+    a.leave_statistics();
+    assert!(a.phase.is_none(), "the sequence went on to the menu");
+    crate::save_writer::flush();
+    assert!(file.exists(), "the client's own save stays");
+    drop_saves(&dir);
+    drop_saves(&host_dir);
+}
+
+/// T09-855: the other players' weapons are the host's to step, with its pause menu up too.
+#[test]
+fn the_other_seats_weapons_go_on_behind_the_hosts_pause_menu() {
+    use ss2_game::coop::{NetInput, PlayerSlot};
+    let (mut a, dir) = playing_with_saves("seats-behind-menu");
+    let game = crate::level_session::GameData::from_vfs(Arc::new(ss2_vfs::MemoryVfs::new()));
+    a.levels = Arc::new(Levels::new(Some(game.unwrap())));
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Host { port: 0 },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    let slot = PlayerSlot(1);
+    assert!(playing.session.seat_player(slot, "Bob"));
+    playing
+        .session
+        .step_seats(&[(slot, NetInput::default())], 0.01);
+    a.pause();
+    a.advance(1.0 / 60.0);
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("the host plays on");
+    };
+    assert_eq!(playing.seat_weapons.here().len(), 1, "Bob has his weapons");
+    drop_saves(&dir);
+}
+
+/// T09-855: Escape on a joined player's loading screen leaves the game, not for a level list with the session alive.
+#[test]
+fn a_co_op_client_that_backs_out_of_a_loading_level_leaves_the_game() {
+    let mut a = app();
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.start_loading(TEST_ROOM_ID);
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.is_none(), "the session is left");
+    assert!(a.phase.is_none());
+}
+
+/// T09-855: a D-pad direction let go while a movie plays is not held for the menu after it.
+#[test]
+fn a_direction_let_go_under_a_movie_is_let_go() {
+    let mut a = app();
+    let up = |pressed| {
+        PlatformEvent::Input(InputEvent::GamepadButton {
+            pad: GamepadId(0),
+            button: GamepadButton::DPadUp,
+            pressed,
+        })
+    };
+    a.event(up(true));
+    a.movie = Some(crate::movie_screen::MovieScreen::new(Vec::new()));
+    a.event(up(false));
+    assert_eq!(a.dpad_xy.1, 0.0);
+}
+
+/// T09-855: the quick load from over the save list closes it, whether there is a quick save or not.
+#[test]
+fn a_quick_load_over_the_save_list_closes_it() {
+    let (mut a, dir) = playing_with_saves("quickload-over-list");
+    a.pause();
+    a.open_slots(ss2_ui::slot_screen::SlotMode::Load);
+    a.key_pressed(KeyCode::F9, false);
+    assert!(a.slots.is_none() && a.is_playing());
+    drop_saves(&dir);
+}
+
+/// T09-855: what was carried to a level that was backed out of, or could not be read, goes with it.
+#[test]
+fn a_level_that_is_not_coming_takes_its_carried_inventory_along() {
+    let mut a = app();
+    a.pending_carry = Some(PlayerCarry::default());
+    a.start_loading(TEST_ROOM_ID);
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.pending_carry.is_none(), "backed out of");
+    a.pending_carry = Some(PlayerCarry::default());
+    a.start_loading("no-such-level");
+    until_picking(&mut a);
+    assert!(a.pending_carry.is_none(), "failed");
+}
+
+/// T09-855: a joined player whose level cannot be read leaves the game.
+#[test]
+fn a_co_op_client_that_cannot_load_the_level_leaves_the_game() {
+    let mut a = app();
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.start_loading("no-such-level");
+    until_picking(&mut a);
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.is_none() && a.phase.is_none());
+}
+
+fn until_picking(a: &mut App) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !matches!(a.phase, Some(Phase::Picking(_))) {
+        assert!(Instant::now() < until, "the load never failed");
+        a.advance(0.01);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// T09-855: a host back at the level list still services its connection.
+#[test]
+fn a_host_at_the_level_list_keeps_its_connection_going() {
+    let mut a = app();
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Host { port: 0 },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+    a.state.scene = Scene::Playing;
+    a.phase = Some(Phase::Picking(a.new_picker()));
+    let before = a.coop.as_ref().unwrap().idled_at();
+    std::thread::sleep(Duration::from_millis(5));
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.as_ref().unwrap().idled_at() > before);
+}
+
+/// A test room not yet on its GPU, an offscreen one, so that it can be entered; `None` on a machine without any.
+fn entering_room(a: &mut App) -> Option<std::sync::MutexGuard<'static, ()>> {
+    let gpu = crate::test_frames::gpu_guard();
+    let renderer = ss2_render::Renderer::new_offscreen((64, 64)).ok()?;
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(a);
+    a.renderer = Some(renderer);
+    Some(gpu)
+}
+
+/// T09-855: with the pause menu up over a level that waits for a press (a phone's notification shade), a touch is the
+/// menu's and does not start the level behind it.
+#[test]
+fn a_press_on_the_pause_menu_does_not_start_the_level_behind_it() {
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Wanted;
+    assert!(a.enter_step(None).unwrap() && a.entering());
+    a.start_key = entry::StartKey::Asked;
+    a.pause();
+    let tap = PlatformEvent::Input(InputEvent::Touch {
+        id: 1,
+        phase: ss2_platform_api::TouchPhase::Started,
+        x: 1.0,
+        y: 1.0,
+    });
+    assert!(!a.start_event(&tap));
+    assert!(a.start_key == entry::StartKey::Asked);
+}
+
+/// T09-855: the mouse moved over the loading screen does not turn the view in the level's first frame.
+#[test]
+fn what_gathered_while_a_level_was_entered_is_dropped() {
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Off;
+    a.event(PlatformEvent::Input(InputEvent::MouseMotion {
+        dx: 50.0,
+        dy: 20.0,
+    }));
+    let until = Instant::now() + Duration::from_secs(60);
+    while a.enter_step(None).unwrap() {
+        assert!(Instant::now() < until, "the level is never entered");
+    }
+    assert_eq!(a.controls.frame(0.016).look, ss2_core::math::Vec2::ZERO);
+}
+
+/// T09-855: a loading screen's arrow let go under the pause menu (the releases of a lost focus) is let go.
+#[test]
+fn an_arrow_of_the_loading_screen_let_go_under_the_menu_is_let_go() {
+    let mut a = app();
+    a.start_loading(TEST_ROOM_ID);
+    a.loading_screen.overflow();
+    let arrow = |pressed| {
+        PlatformEvent::Input(InputEvent::Key {
+            key: KeyCode::ArrowDown,
+            pressed,
+            repeat: false,
+        })
+    };
+    assert!(a.start_event(&arrow(true)) && a.loading_screen.arrow_held());
+    a.state.scene = Scene::Menu;
+    assert!(!a.start_event(&arrow(true)), "a press is the menu's");
+    a.start_event(&arrow(false));
+    assert!(!a.loading_screen.arrow_held());
+}
+
+/// T09-855: a weapon key pressed on the loading screen is not the game's, so its release later switches nothing.
+#[test]
+fn a_weapon_key_pressed_on_the_loading_screen_is_not_the_games() {
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Wanted;
+    assert!(a.enter_step(None).unwrap() && a.entering());
+    a.start_key = entry::StartKey::Off;
+    a.event(PlatformEvent::Input(InputEvent::Key {
+        key: KeyCode::B,
+        pressed: true,
+        repeat: false,
+    }));
+    let next = ss2_platform_api::Binding::Key(KeyCode::B);
+    assert!(a.controls.is_weapon_key(next) && a.is_playing());
+    assert!(a.controls.weapon_event(next, false, false).is_none());
+}
+
+/// T09-855: Alt+Tab with the button held over a menu's row does not choose it.
+#[test]
+fn a_press_on_a_menu_ended_by_a_lost_focus_chooses_nothing() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.pause();
+    let click = |a: &mut App, at| {
+        a.dispatch(UiInput::PointerPressed(at));
+        a.dispatch(UiInput::PointerReleased(at));
+    };
+    // The first thing from the top that a click chooses: "Resume".
+    let resume = (0..96)
+        .map(|i| ss2_ui::Vec2 {
+            x: ss2_ui::geometry::CANVAS_W / 2.0,
+            y: ss2_ui::geometry::CANVAS_H * i as f32 / 96.0,
+        })
+        .find(|&at| {
+            click(&mut a, at);
+            a.state.scene == Scene::Playing
+        })
+        .expect("the pause menu has a row that resumes");
+    a.pause();
+    a.dispatch(UiInput::PointerPressed(resume));
+    a.event(PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(
+        false,
+    )));
+    a.dispatch(UiInput::PointerReleased(resume));
+    assert_eq!(a.state.scene, Scene::Menu);
+}

@@ -714,6 +714,15 @@ impl BodyAnimation {
         self.draw_wanted();
     }
 
+    /// How the body goes limp in the clip it is falling with (T09-783), when its model says so.
+    pub(crate) fn limp_way(
+        &self,
+    ) -> Option<(&crate::limp_body::LimpBody, &crate::limp_body::LimpFall)> {
+        let (clip, _) = self.fall.as_ref()?.clip.as_ref()?;
+        let body = self.clips.limp_body()?;
+        Some((body, body.fall(clip)?))
+    }
+
     /// The seconds one clip of the body is cross-faded into the next over (`pbp_fDefaultAnimationLerpTime`).
     #[must_use]
     pub fn lerp(&self) -> f32 {

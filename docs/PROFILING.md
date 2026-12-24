@@ -125,6 +125,73 @@ five-second windows after the first, then the highest 99th percentile of them.
 Another machine, size and quality than the table above, so the two do not compare. One run each. Not measured: a
 fight, full screen, and the original on the same machine (T12-021).
 
+## Measured 2026-12-24: load, step and think costs (T09-327)
+
+`crates/ss2-game/tests/horde_cost.rs`, a release build with the install's data, no window:
+
+```
+cargo test --release -p ss2-game --test horde_cost -- --ignored --nocapture --test-threads 1
+```
+
+A laptop (22 logical processors, 32 GB, on Windows) that was busy with other builds. Read the milliseconds as
+rough: runs of one build differ by up to about 40 %.
+
+### Before and after two days of work
+
+The same harness at commit `0e37a14f` and at the merge of about 1,000 commits later (`d02c7990`), six runs of each
+in turns, the median of the runs.
+
+| Scene | Measure | `0e37a14f` | `d02c7990` |
+|---|---|---|---|
+| `1_1` load, all stages | ms | 2931 | 2371 |
+| `1_1` load, scene / collision / spawn / resolve | ms | 1010 / 287 / 757 / 932 | 812 / 107 / 573 / 921 |
+| `7_7` load, all stages | ms | 3462 | 2665 |
+| `7_7` load, scene / collision / spawn / resolve | ms | 1154 / 152 / 972 / 1173 | 846 / 60 / 543 / 1209 |
+| `1_1` start, one tick | median ms | 0.49 | 0.36 |
+| `7_7` start, one tick | median ms | 0.86 | 0.83 |
+| 30 more enemies at the start of `1_1`, one tick | median ms | 1.48 | 1.28 |
+| 200 more enemies, one tick | median ms | 9.34 | 7.45 |
+| 200 more props, their first 3 s, one tick | median ms | 0.72 | 0.51 |
+| 200 more props, the 7 s after, one tick | median ms | 0.82 | 0.61 |
+
+No scene's median is slower by more than 10 %. The best runs agree except in two places where the new build's best
+is 24 % higher: the resolve stage of the `7_7` load (810 ms against 1008; one run of the old build was that fast,
+its other five took 1153 to 1561 ms, the new build's six 1008 to 1224) and the 99th percentile of the 30-enemy
+fight (2.7 ms against 3.3; the runs of the two builds overlap, 2.7 to 8.3 and 3.3 to 8.2). The best whole loads and
+median ticks are equal or lower. The fights of the two builds are not the same fight (behaviour changed between
+them): 16 and 17 of the enemies had a foe with 30, 95 and 93 with 200. A tick here is
+`PlaySession::update` with the player standing, not shooting and kept alive. The load is the game's stages up to
+the first tick, without the models and textures the app uploads.
+
+### What a think step costs
+
+`GameplayWorld::think_ai` alone, 8 kinds of enemy of `1_1` within 35 m of the start, no scripts, the mean of 240
+ticks (two runs).
+
+| Horde | 50 | 150 | 300 | 600 |
+|---|---|---|---|---|
+| quiet, a player within 15 m of each (all stepped), ms | | 0.6 to 0.9 | | 10.1 to 12.4 |
+| quiet, the player 10 km off (stepped every 32nd tick), ms | | 0.5 | | 4.2 to 5.5 |
+| enemies, one player at the start, ms | 1.0 to 1.1 | 2.9 to 3.9 | 7.2 to 9.9 | 16.2 to 18.9 |
+| of those, with a foe | 17 | 53 | 89 | 128 |
+
+The quiet rows are friendly characters, which have no foe. "Near" has 11 or 12 players standing among them, and the
+cost per character rises with the size of the horde, as they stand closer together.
+
+A path search to the player (`NavGraph::find_waypoints`) took 0.002 to 0.008 ms on average in `1_1` and `7_7`, under
+0.025 ms at the 99th percentile.
+
+What follows for the AI budget (the constants stay):
+
+- The cap of 150 thoughts (`think_rate::THOUGHT_CAP`) limits only quiet puppets that are held back, and coasting is
+  not free: such a puppet still animates and keeps its floor. A step costs about 2 to 12 microseconds more than a
+  coast here, so 150 thoughts are at most about 2 ms of a 16.7 ms tick.
+- The bands and the cap do not touch puppets that are busy. 600 enemies around the player cost about a whole tick
+  whatever these constants are.
+- The path budget (8 requests a tick) is under 0.2 ms at the 99th percentile search.
+
+Not measured: a phone, the draw and upload of these hordes, and a horde that the player shoots.
+
 ## Settings
 
 | `SS2_PROFILE` | Effect |

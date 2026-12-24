@@ -322,3 +322,16 @@ fn the_page_of_settings_by_itself_leaves_on_back_and_keeps_the_profiles() {
     assert_eq!(nav(&mut screen, NavInput::Back), Some(ProfileCommand::Back));
     assert!(screen.in_settings(), "the list never comes up");
 }
+
+// T03-072: a tap just beside a profile's row counts for it.
+#[test]
+fn a_tap_just_off_a_profile_counts_for_it() {
+    let screen = ProfileScreen::new(names(&["Serious Sam", "Mia"]), 0);
+    let row = row_rect(1);
+    let near = Vec2 {
+        x: row.x + row.w + 3.0,
+        y: row.y + row.h / 2.0,
+    };
+    assert_eq!(screen.row_at(near), None);
+    assert_eq!(screen.row_at(screen.snap_tap(near, 100.0)), Some(1));
+}

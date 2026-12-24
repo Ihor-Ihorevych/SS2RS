@@ -316,6 +316,41 @@ fn client_events(
     end
 }
 
+/// A frame of the weapons of the other seats of a hosted session, with what is heard and seen of their shots.
+fn seats_fire(
+    sound: &mut AppAudio,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    playing: &mut Playing,
+    dt: f32,
+) {
+    // T08-041: the other seats of a hosted session fire from their own inputs.
+    if playing.session.has_remote_seats()
+        && let Some(vfs) = vfs
+    {
+        playing
+            .seat_weapons
+            .step(&mut playing.session, &mut playing.weapon_cache, vfs, dt);
+        // T08-043: the host hears the shots of the other seats where they stand.
+        // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
+        if !playing.seat_weapons.take_bombed().is_empty() {
+            playing.bomb_glare =
+                Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
+        }
+        for (slot, weapon, _) in playing.seat_weapons.take_fired() {
+            if let Some(info) = playing.session.player_info(slot) {
+                let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                sound.weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+            }
+            // T08-048: and the flash at their muzzle.
+            if let Some(body) = playing.seat_bodies.get_mut(&slot) {
+                let now = playing.animation_time as f32;
+                body.remote_fired(now);
+                body.remote_beam(weapon, now, 0.0);
+            }
+        }
+    }
+}
+
 /// Whether the combo wielding switch is refused now: while riding, with the hands full or
 /// through the sniper's scope.
 fn dual_barred(session: &PlaySession, zoom: Option<&SniperZoom>) -> bool {
@@ -830,6 +865,8 @@ struct App {
     pending_end_movie: Option<String>,
     /// T09-269: the campaign's end sequence runs (outro, statistics, ending movie); it ends in the main menu.
     campaign_ending: bool,
+    /// The end sequence being played is the one a co-op host ended: the saves here are none of that game's.
+    campaign_of_host: bool,
     /// The level being loaded is a campaign start or a level change: its episode and intro movies play once it is in.
     entry_movies: bool,
     /// The finger that stands for the mouse in the menus, scrolls a list and long-presses (T03-004, T03-051, `app_touch`).
@@ -1251,6 +1288,7 @@ impl App {
             boot_movies: false,
             pending_end_movie: None,
             campaign_ending: false,
+            campaign_of_host: false,
             entry_movies: false,
             touch_path: settings_path
                 .as_deref()
@@ -1577,6 +1615,12 @@ impl App {
             id,
             self.game.gameplay.difficulty,
         )));
+    }
+
+    /// A level that is not coming takes what was carried to it along (T09-855): another one must not start with it.
+    fn drop_pending_carry(&mut self) {
+        self.pending_carry = None;
+        self.pending_team.clear();
     }
 
     /// T10-164: the profile's last level, which the level list opens on. A co-op level is not the profile's own.
@@ -1971,6 +2015,11 @@ impl App {
             self.controls.release_all();
             self.release_touch();
             self.release_play_touch();
+            // T09-855: the release that follows a lost focus clicks nothing: the press is taken back.
+            self.dispatch(UiInput::PointerReleased(ss2_ui::Vec2 {
+                x: -1.0e5,
+                y: -1.0e5,
+            }));
         }
     }
 
@@ -2188,8 +2237,14 @@ impl App {
                     None => {}
                 },
                 // The worker finishes on its own; its result is dropped.
+                // T09-855: a joined player has no level list to go back to: it leaves the game.
                 Some(Phase::Loading(_)) if input == UiInput::Nav(NavInput::Back) => {
-                    self.phase = Some(Phase::Picking(self.new_picker()));
+                    self.drop_pending_carry();
+                    if self.coop.as_ref().is_some_and(|c| c.is_client()) {
+                        self.coop_leave = Some("Left the co-op game".to_owned());
+                    } else {
+                        self.phase = Some(Phase::Picking(self.new_picker()));
+                    }
                 }
                 Some(Phase::Playing(_)) if input == UiInput::Nav(NavInput::Back) => self.pause(),
                 _ => {}
@@ -2657,6 +2712,7 @@ impl App {
         {
             // T10-045: the quick load also works from the pause and game-over screens.
             if !repeat {
+                self.close_slots();
                 self.state.scene = Scene::Playing;
                 self.quick_load();
             }
@@ -2811,7 +2867,9 @@ impl App {
         }
         // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
         // next and previous on the release; a held key asks once.
+        // T09-855: and none while the level is still being entered: it would act at its start.
         if !cutscene
+            && !self.entering()
             && self.controls.is_weapon_key(binding)
             && let Some(req) = self.controls.weapon_event(binding, pressed, repeat)
         {
@@ -3097,9 +3155,19 @@ impl App {
                         Ok(level) => self.enter_play(level, id, name),
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
+                            if self.coop.as_ref().is_some_and(|c| c.is_client()) {
+                                self.coop_leave = Some(format!("Cannot load {name}: {e}"));
+                            }
+                            self.drop_pending_carry();
                             self.phase = Some(Phase::Picking(self.new_picker()));
                         }
                     }
+                }
+            }
+            // T09-855: a host back at the level list keeps its players while it chooses.
+            Some(Phase::Picking(_)) => {
+                if let Some(coop) = &mut self.coop {
+                    coop.idle();
                 }
             }
             // T03-095: the world stands until the level is on the GPU.
@@ -3137,6 +3205,8 @@ impl App {
                         coop,
                     );
                 }
+                // T09-855: the others go on shooting and picking up while this player reads.
+                seats_fire(&mut self.sound, self.levels.vfs(), playing, dt);
                 level_sounds(
                     &mut self.sound,
                     &mut self.hud,
@@ -3628,36 +3698,7 @@ impl App {
                     }
                 }
 
-                // T08-041: the other seats of a hosted session fire from their own inputs.
-                if playing.session.has_remote_seats()
-                    && let Some(vfs) = self.levels.vfs()
-                {
-                    playing.seat_weapons.step(
-                        &mut playing.session,
-                        &mut playing.weapon_cache,
-                        vfs,
-                        dt,
-                    );
-                    // T08-043: the host hears the shots of the other seats where they stand.
-                    // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
-                    if !playing.seat_weapons.take_bombed().is_empty() {
-                        playing.bomb_glare =
-                            Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
-                    }
-                    for (slot, weapon, _) in playing.seat_weapons.take_fired() {
-                        if let Some(info) = playing.session.player_info(slot) {
-                            let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
-                            self.sound
-                                .weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
-                        }
-                        // T08-048: and the flash at their muzzle.
-                        if let Some(body) = playing.seat_bodies.get_mut(&slot) {
-                            let now = playing.animation_time as f32;
-                            body.remote_fired(now);
-                            body.remote_beam(weapon, now, 0.0);
-                        }
-                    }
-                }
+                seats_fire(&mut self.sound, self.levels.vfs(), playing, dt);
 
                 // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even
                 // when nothing can be thrown, so that a press is not kept for later.
@@ -3958,6 +3999,7 @@ impl App {
             self.hud.close_netricsa();
             self.close_slots();
             self.leave_level(None);
+            self.campaign_of_host = true;
             self.level_over(None, Some(movie));
         }
     }
@@ -3987,6 +4029,21 @@ impl App {
             self.menu.set_original(self.menu_view.ready());
         }
         let window_now = self.window.as_ref().map_or((1280, 720), |w| w.size());
+        // T03-071: the screens keep clear of a notch (the HUD has its own insets, in pixels).
+        let covered = self
+            .window
+            .as_ref()
+            .map_or_else(SafeInsets::default, PlatformWindow::safe_insets);
+        let covered = ss2_ui::hud::Insets {
+            left: covered.left,
+            top: covered.top,
+            right: covered.right,
+            bottom: covered.bottom,
+        };
+        crate::set_ui_insets(covered);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_ui_insets(covered);
+        }
         self.menu_view.set_window(window_now);
         self.menu_view.set_accessibility(&self.game.accessibility);
         // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
@@ -5395,15 +5452,8 @@ impl AppHandler for App {
         if self.mouse_as_finger(&event) {
             return self.control();
         }
-        // T10-165: a demo takes the keys and the mouse.
-        if self.demo.is_some() && self.demo_event(&event) {
-            return self.control();
-        }
-        // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
-        if self.movie.is_some() && self.movie_event(&event) {
-            return self.control();
-        }
-        // T10-005b: the D-pad is followed in play too, so that a direction let go in a level does not stay held for the next menu.
+        // T10-005b: the D-pad is followed in play too (and under a movie or a demo, T09-855), so that a direction let go
+        // there does not stay held for the next menu.
         if let PlatformEvent::Input(InputEvent::GamepadButton {
             button, pressed, ..
         }) = &event
@@ -5424,6 +5474,14 @@ impl AppHandler for App {
                 GamepadAxis::LeftStickY => self.stick_xy.1 = *value,
                 _ => {}
             }
+        }
+        // T10-165: a demo takes the keys and the mouse.
+        if self.demo.is_some() && self.demo_event(&event) {
+            return self.control();
+        }
+        // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
+        if self.movie.is_some() && self.movie_event(&event) {
+            return self.control();
         }
         if let PlatformEvent::Input(InputEvent::Key {
             key,
@@ -5532,7 +5590,9 @@ impl AppHandler for App {
                 repeat,
             }) => self.key_pressed(key, repeat),
             PlatformEvent::Input(InputEvent::Scroll { dy, .. }) => {
-                if let Some(profiles) = &mut self.profile_screen {
+                if let Some(wizard) = &mut self.wizard {
+                    wizard.wheel(dy);
+                } else if let Some(profiles) = &mut self.profile_screen {
                     profiles.wheel(dy);
                 } else if let Some(slots) = &mut self.slots {
                     slots.wheel(dy);

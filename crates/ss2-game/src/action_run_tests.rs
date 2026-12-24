@@ -1102,6 +1102,8 @@ fn an_ordered_attack_takes_the_place_of_the_running_one_and_makes_that_many_shot
     let ticks = run_for(&mut r, &brain, &c, 10.0);
     // The puppet's own mover goes on steering it.
     assert!(ticks.iter().all(|t| t.movement == Movement::Free));
+    // No behaviour ended with it, so no change of foe is drawn.
+    assert!(ticks.iter().all(|t| !t.attack_ended));
     let shots = r
         .take_started()
         .iter()

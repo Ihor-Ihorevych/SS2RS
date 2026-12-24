@@ -135,6 +135,17 @@ pub(crate) fn mouse_events(action: &MenuAction) -> Vec<InputEvent> {
     }
 }
 
+/// How far a tap may miss a row: 4 mm in canvas units, on a display with the system scale factor `scale_factor` and
+/// a canvas of `canvas_scale` pixels a unit. A factor of 1 is 160 pixels an inch on Android and 96 elsewhere.
+fn tap_reach(scale_factor: f32, canvas_scale: f32) -> f32 {
+    let per_inch = if cfg!(target_os = "android") {
+        160.0
+    } else {
+        96.0
+    };
+    4.0 / 25.4 * per_inch * scale_factor / canvas_scale
+}
+
 /// A line of Netricsa's page in window heights: the page's text is about this tall, so a finger that travels this far moves
 /// the page one line (**chosen**: the page lays its lines 20 of 480 units apart, and its panel fills the height).
 const PAGE_LINE: f32 = 1.0 / 24.0;
@@ -196,7 +207,8 @@ impl App {
     fn menu_context(&self) -> MenuContext {
         let picker = self.picker_shown();
         MenuContext {
-            scrollable: self.profile_screen.is_some()
+            scrollable: self.wizard.as_ref().is_some_and(|w| w.scrollable())
+                || self.profile_screen.is_some()
                 || self.slots.is_some()
                 || picker.is_some()
                 || self
@@ -233,7 +245,11 @@ impl App {
                 self.pan_menu_list(dy);
                 continue;
             }
-            for event in mouse_events(action) {
+            let action = match *action {
+                MenuAction::Cursor(p) => MenuAction::Cursor(self.snapped_tap(p)),
+                other => other,
+            };
+            for event in mouse_events(&action) {
                 if self.event(PlatformEvent::Input(event)) == AppControl::Exit {
                     return AppControl::Exit;
                 }
@@ -242,12 +258,37 @@ impl App {
         self.control()
     }
 
+    /// Where a finger at `p` (window pixels) points (T03-072): on a list's screen a near miss counts for the row.
+    fn snapped_tap(&self, p: Point) -> Point {
+        let (Some(canvas), Some(window)) = (self.canvas(), self.window.as_ref()) else {
+            return p;
+        };
+        let at = canvas.to_canvas(ss2_ui::Vec2 { x: p.x, y: p.y });
+        let reach = tap_reach(window.scale_factor(), canvas.scale);
+        let to = if let Some(profiles) = &self.profile_screen {
+            profiles.snap_tap(at, reach)
+        } else if let Some(slots) = &self.slots {
+            slots.snap_tap(at, reach)
+        } else if let Some(picker) = self.picker_shown() {
+            picker.snap_tap(at, reach)
+        } else {
+            at
+        };
+        if to == at {
+            return p;
+        }
+        let to = canvas.to_screen(to);
+        Point::new(to.x, to.y)
+    }
+
     /// Drag the list on screen `dy` window pixels down (negative: up), the profile and save lists first, then the level list:
     /// the order the wheel has.
     fn pan_menu_list(&mut self, dy: f32) {
         // (Without a window, as in a test, a pixel is a canvas unit.)
         let dy = dy / self.canvas().map_or(1.0, |canvas| canvas.scale);
-        if let Some(profiles) = &mut self.profile_screen {
+        if let Some(wizard) = &mut self.wizard {
+            wizard.pan(dy);
+        } else if let Some(profiles) = &mut self.profile_screen {
             profiles.pan(dy);
         } else if let Some(slots) = &mut self.slots {
             slots.pan(dy);
@@ -590,6 +631,20 @@ mod tests {
 
     use ss2_platform::touch_menu::MenuTouch;
 
+    #[test]
+    fn a_tap_reaches_four_millimetres_of_the_display() {
+        let one = super::tap_reach(1.0, 1.0);
+        let inch = if cfg!(target_os = "android") {
+            160.0
+        } else {
+            96.0
+        };
+        assert!((one - inch * 4.0 / 25.4).abs() < 1e-3);
+        // A denser display takes more pixels, a larger canvas fewer units.
+        assert!((super::tap_reach(2.5, 1.0) - 2.5 * one).abs() < 1e-3);
+        assert!((super::tap_reach(1.0, 2.0) - one / 2.0).abs() < 1e-3);
+    }
+
     const LIST: MenuContext = MenuContext {
         scrollable: true,
         bar_grabbed: false,
@@ -647,7 +702,8 @@ mod tests {
         feed(&mut t, 1, TouchPhase::Started, 100.0, 50.0);
         assert_eq!(
             feed(&mut t, 1, TouchPhase::Cancelled, 0.0, 0.0),
-            vec![button(MouseButton::Left, false)]
+            // Away from everything first, so that nothing is clicked.
+            vec![moved(NOWHERE, NOWHERE), button(MouseButton::Left, false)]
         );
     }
 

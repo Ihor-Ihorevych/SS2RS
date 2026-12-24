@@ -519,7 +519,8 @@ impl PuppetEffectsView {
         if !now.alive || distance > SIGHT || self.living.len() >= MAX_ALIVE {
             return;
         }
-        let Some(set) = self.alive.get(now.ep_path) else {
+        // T09-855: a model that keeps no effects takes none of the places.
+        let Some(set) = self.alive.get(now.ep_path).filter(|s| !s.cues.is_empty()) else {
             return;
         };
         let mut living = Living {

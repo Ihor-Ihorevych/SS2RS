@@ -467,6 +467,73 @@ fn alpha_blended_shade_surfaces_are_drawn_back_to_front() {
     assert!(close(seen[0], seen[1], 1), "{seen:?}");
 }
 
+/// T09-855: a see-through surface leaves the frame's alpha below 1; drawn at a lower render scale it must not come
+/// out darker for that when the picture is scaled up to the window.
+#[test]
+fn a_see_through_surface_keeps_its_colour_when_upscaled() {
+    use ss2_render_api::particles::ParticleBlend;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let pane = WorldBatch {
+        shade: Some(crate::ShadeLook {
+            colour: [0.5, 0.0, 0.0, 0.5],
+            full_bright: true,
+            one_sided: false,
+            blend: ParticleBlend::Alpha,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            shades: [None; 3],
+            add: None,
+            second_uv: [false; 4],
+            third_uv: [false; 4],
+            layers: None,
+            animation: None,
+        }),
+        ..batch(mesh, [1.0; 4], -3.0)
+    };
+    r.set_world(vec![pane]).unwrap();
+    let full = px(
+        &r.render_world_to_image(&camera(), None, SKY).unwrap(),
+        32,
+        32,
+    );
+    r.set_render_scale(0.5);
+    let scaled = px(
+        &r.render_world_to_image(&camera(), None, SKY).unwrap(),
+        32,
+        32,
+    );
+    assert!(close(scaled, full, 3), "{scaled:?} against {full:?}");
+    assert_eq!(full[3], 255, "a captured picture is not see-through");
+}
+
+/// T09-855: the options that make the world anew (and a lost device) keep what was set of it.
+#[test]
+fn a_world_made_anew_keeps_the_sky_fog_and_the_sampling() {
+    use ss2_render_api::texture_sampling::WorldSampling;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((32, 32)) else {
+        return;
+    };
+    r.set_sky_fog(true);
+    let low = WorldSampling {
+        anisotropy: 2,
+        skipped_mips: 1,
+    };
+    r.set_world_sampling(low);
+    assert!(r.sky_fog_for_tests(), "after a change of sampling");
+    r.destroy_device_for_tests();
+    r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert_eq!(r.stats().device_rebuilds, 1);
+    assert!(r.sky_fog_for_tests(), "after a lost device");
+    // The renderer still knows the sampling it draws with, so going back to the default is a change.
+    let generation = r.world_generation();
+    r.set_world_sampling(WorldSampling::default());
+    assert_ne!(r.world_generation(), generation);
+}
+
 /// A shade look's modifiers (RFC 0013 amendment 22) run at the clock `set_animation_time` gives: a gradient on the
 /// colour turns the additive square in front of red from green at 0 s to blue at 1 s, half its 2 s cycle.
 #[test]
@@ -2959,4 +3026,121 @@ fn the_same_texture_is_uploaded_once() {
     r.clear_world();
     assert_ne!(r.create_texture(&red).unwrap(), first, "a new world");
     assert_eq!(r.texture_memory().textures, 1);
+}
+
+/// T03-046: a list that starts as the last one did keeps what was made for that start, and draws what a renderer draws
+/// that is given the list for the first time: with lights, a pane among the kept, one of the kept half faded out, and
+/// a part that joins a kept model and leaves it.
+#[test]
+fn a_list_that_starts_the_same_keeps_its_start_and_draws_as_a_new_one() {
+    use ss2_render_api::Aabb;
+    use ss2_render_api::model_cull::MeshCull;
+    use ss2_render_api::scene_data::{SceneLight, SceneLightKind};
+    let _gpu = gpu_test_guard();
+    let size = (160, 120);
+    let Some(mut kept) = offscreen(size) else {
+        return;
+    };
+    let resources = |r: &mut Renderer| {
+        r.set_lights(Some(vec![SceneLight {
+            colour: 0x00C0_C0C0,
+            ambient: 0x0020_2020,
+            dark: false,
+            intensity: 1.0,
+            rotation: Quat::IDENTITY,
+            position: Vec3::new(-2.0, 1.0, -5.0),
+            kind: SceneLightKind::Point {
+                hot_spot: 1.0,
+                fall_off: 9.0,
+                cone: 7.0,
+                soft: 7.0,
+            },
+        }]))
+        .unwrap();
+        let plain = r.create_mesh(&square()).unwrap();
+        let mut far = square();
+        for v in &mut far.vertices {
+            v.position[0] += 3.0;
+        }
+        let far = r.create_mesh(&far).unwrap();
+        let fading = r.create_mesh(&square()).unwrap();
+        let cull = MeshCull {
+            cull: 10.0,
+            fade_length: 4.0,
+            object_cull: 100.0,
+            bounds: Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+        };
+        r.set_mesh_cull(fading, cull).unwrap();
+        (plain, far, fading)
+    };
+    let (mesh, far, fading) = resources(&mut kept);
+    let place = |mesh, tint, x: f32, y: f32| WorldBatch {
+        instances: vec![Mat4::from_translation(Vec3::new(x, y, -8.0))],
+        ..batch(mesh, tint, 0.0)
+    };
+    let mut pane = place(mesh, [1.0; 4], 0.5, 0.3);
+    pane.shade = Some(crate::ShadeLook {
+        colour: [0.0, 0.4, 0.0, 0.5],
+        full_bright: true,
+        blend: ss2_render_api::particles::ParticleBlend::Alpha,
+        base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+        shades: [None; 3],
+        add: None,
+        second_uv: [false; 4],
+        third_uv: [false; 4],
+        one_sided: false,
+        layers: None,
+        animation: None,
+    });
+    let level = vec![
+        place(mesh, RED, -2.0, 1.5),
+        place(fading, [1.0; 4], 0.0, 1.5),
+        WorldBatch {
+            instances: Vec::new(),
+            ..place(mesh, RED, 0.0, 0.0)
+        },
+        pane,
+        place(mesh, [1.0; 4], -2.0, -1.5),
+    ];
+    let with = |rest: Vec<WorldBatch>| {
+        let mut all = level.clone();
+        all.extend(rest);
+        all
+    };
+    let crowd = (0..200)
+        .map(|i| place(mesh, GREEN, i as f32 * 0.01, -2.0))
+        .collect();
+    // What follows the level in each frame, and how many instances are made for it.
+    let frames: Vec<(Vec<WorldBatch>, u64)> = vec![
+        (Vec::new(), 4),
+        (vec![place(mesh, GREEN, 1.0, -1.0)], 1),
+        (vec![place(mesh, GREEN, 1.2, -1.0)], 1),
+        // A part of the last kept model: that one is made again with it, and again when it is gone.
+        (vec![place(far, GREEN, -2.0, -1.5)], 2),
+        (vec![place(mesh, GREEN, 1.4, -1.0)], 2),
+        (
+            vec![place(mesh, GREEN, 1.4, -1.0), place(far, RED, -1.0, 0.0)],
+            1,
+        ),
+        // More than there is room for: everything is made.
+        (crowd, 204),
+        (vec![place(mesh, GREEN, 1.0, -1.0)], 1),
+        (Vec::new(), 0),
+    ];
+    let mut pictures = Vec::new();
+    for (i, (rest, made)) in frames.into_iter().enumerate() {
+        let list = with(rest);
+        let before = kept.instances_made();
+        kept.set_world(list.clone()).unwrap();
+        assert_eq!(kept.instances_made() - before, made, "frame {i}");
+        let mut fresh = offscreen(size).unwrap();
+        assert_eq!(resources(&mut fresh), (mesh, far, fading));
+        fresh.set_world(list).unwrap();
+        let a = kept.render_world_to_image(&camera(), None, SKY).unwrap();
+        let b = fresh.render_world_to_image(&camera(), None, SKY).unwrap();
+        assert!(a.pixels == b.pixels, "frame {i} as a new renderer draws it");
+        pictures.push(a.pixels);
+    }
+    assert!(pictures[1] != pictures[2] && pictures[2] != pictures[3]);
+    assert!(pictures[0] == pictures[8]);
 }

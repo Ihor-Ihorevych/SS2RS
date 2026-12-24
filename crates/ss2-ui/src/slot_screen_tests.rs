@@ -270,3 +270,22 @@ fn a_redone_list_keeps_its_scroll_and_its_focus() {
     assert_eq!(screen.focused().unwrap().file, "save_0002.ss2save");
     assert_eq!(screen.scroll, screen.max_scroll());
 }
+
+// T03-072: a tap just beside the list counts for the row, one by "back" does not.
+#[test]
+fn a_tap_just_off_a_save_counts_for_it() {
+    let screen = SlotScreen::new(SlotMode::Save, Vec::new());
+    let row = row_rect(0);
+    let near = Vec2 {
+        x: row.x - 2.0,
+        y: row.y + 5.0,
+    };
+    assert_eq!(screen.row_at(near), None);
+    assert_eq!(screen.row_at(screen.snap_tap(near, 100.0)), Some(0));
+    let back = SlotScreen::back_rect();
+    let on_back = Vec2 {
+        x: back.x + 1.0,
+        y: back.y + 1.0,
+    };
+    assert_eq!(screen.snap_tap(on_back, 100.0), on_back);
+}

@@ -192,27 +192,41 @@ impl GamepadTranslator {
         }
     }
 
+    /// Releases of everything the pads hold, forgetting it: a button or a stick still held is news again when the pad
+    /// next reports it. The pads stay connected.
+    pub fn release_all(&mut self) -> Vec<InputEvent> {
+        let mut out = Vec::new();
+        for (&id, state) in &mut self.pads {
+            Self::release(GamepadId(id), state, &mut out);
+        }
+        out
+    }
+
+    fn release(pad: GamepadId, state: &mut PadState, out: &mut Vec<InputEvent>) {
+        for button in std::mem::take(&mut state.buttons) {
+            out.push(InputEvent::GamepadButton {
+                pad,
+                button,
+                pressed: false,
+            });
+        }
+        for (axis, value) in std::mem::take(&mut state.sent) {
+            if value != 0.0 {
+                out.push(InputEvent::GamepadAxis {
+                    pad,
+                    axis,
+                    value: 0.0,
+                });
+            }
+        }
+    }
+
     /// Translate one event from `pad`. A pad that was not announced is announced first.
     pub fn translate(&mut self, pad: GamepadId, event: PadEvent) -> Vec<InputEvent> {
         let mut out = Vec::new();
         if event == PadEvent::Disconnected {
             if let Some(mut state) = self.pads.remove(&pad.0) {
-                for button in std::mem::take(&mut state.buttons) {
-                    out.push(InputEvent::GamepadButton {
-                        pad,
-                        button,
-                        pressed: false,
-                    });
-                }
-                for (axis, value) in std::mem::take(&mut state.sent) {
-                    if value != 0.0 {
-                        out.push(InputEvent::GamepadAxis {
-                            pad,
-                            axis,
-                            value: 0.0,
-                        });
-                    }
-                }
+                Self::release(pad, &mut state, &mut out);
                 out.push(InputEvent::GamepadDisconnected(pad));
             }
             return out;
@@ -362,6 +376,25 @@ impl GamepadSource {
         }
     }
 
+    /// [`Self::poll`] while the window does not have the focus: the pads are read, so that nothing piles up, and only
+    /// their coming and going is told (the original reads no device without the focus).
+    pub fn poll_unfocused(&mut self, out: &mut Vec<InputEvent>) {
+        let mut all = Vec::new();
+        self.poll(&mut all);
+        self.translator.release_all();
+        out.extend(all.into_iter().filter(|event| {
+            matches!(
+                event,
+                InputEvent::GamepadConnected(_) | InputEvent::GamepadDisconnected(_)
+            )
+        }));
+    }
+
+    /// Releases of everything the pads hold ([`GamepadTranslator::release_all`]).
+    pub fn release_all(&mut self, out: &mut Vec<InputEvent>) {
+        out.extend(self.translator.release_all());
+    }
+
     /// The pad's name as the system reports it.
     pub fn name(&self, pad: GamepadId) -> Option<String> {
         let id = *self.ids.get(&pad.0)?;
@@ -446,6 +479,39 @@ mod tests {
     }
 
     // ---- the standard layout ---------------------------------------------------------------
+
+    #[test]
+    fn releasing_all_lets_go_and_a_stick_still_pushed_is_news_again() {
+        let mut t = GamepadTranslator::new(GamepadConfig::default());
+        let pad = GamepadId(0);
+        let push = PadEvent::Axis {
+            axis: Axis::LeftStickX,
+            value: 1.0,
+        };
+        let press = PadEvent::Button {
+            button: Button::South,
+            pressed: true,
+        };
+        t.translate(pad, push);
+        t.translate(pad, press);
+        assert_eq!(
+            t.release_all(),
+            [
+                InputEvent::GamepadButton {
+                    pad,
+                    button: GamepadButton::South,
+                    pressed: false,
+                },
+                InputEvent::GamepadAxis {
+                    pad,
+                    axis: GamepadAxis::LeftStickX,
+                    value: 0.0,
+                },
+            ]
+        );
+        assert_eq!(t.connected(), 1);
+        assert_eq!(t.translate(pad, push).len(), 1);
+    }
 
     #[test]
     fn every_gilrs_button_maps_to_the_standard_layout_or_to_nothing() {

@@ -20,7 +20,7 @@ use ss2_render::Outline;
 use ss2_render_api::particles::ParticleVertex;
 use ss2_render_api::quality::ShadowQuality;
 
-use crate::blob_shadow::{Light, vertex_byte};
+use crate::blob_shadow::{Light, vertex_bytes};
 
 /// How outline shadows are drawn at a quality.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -176,21 +176,55 @@ pub(crate) fn surfaces(world: &QueryWorld, view: &View) -> Vec<[Vec3; 3]> {
     out
 }
 
-/// The part of `polygon` on the side of the plane `axis` = `at` where `sign` times the axis is larger.
-fn cut(polygon: &[Vec3], axis: usize, at: f32, sign: f32) -> Vec<Vec3> {
-    let inside = |p: Vec3| (p[axis] - at) * sign;
-    let mut out = Vec::with_capacity(polygon.len() + 1);
-    for (i, &a) in polygon.iter().enumerate() {
-        let b = polygon[(i + 1) % polygon.len()];
-        let (da, db) = (inside(a), inside(b));
-        if da >= 0.0 {
-            out.push(a);
-        }
-        if (da >= 0.0) != (db >= 0.0) {
-            out.push(a + (b - a) * (da / (da - db)));
+/// The most corners a triangle has after the six sides and the line where the fading starts: each adds at most one.
+const MAX_CORNERS: usize = 3 + 6 + 1;
+
+/// What is left of a triangle, on the stack: thousands are cut in a frame.
+#[derive(Clone, Copy)]
+struct Polygon {
+    corners: [Vec3; MAX_CORNERS],
+    len: usize,
+}
+
+impl Polygon {
+    fn new(points: &[Vec3]) -> Self {
+        let mut polygon = Self {
+            corners: [Vec3::ZERO; MAX_CORNERS],
+            len: 0,
+        };
+        points.iter().for_each(|p| polygon.push(*p));
+        polygon
+    }
+
+    fn push(&mut self, p: Vec3) {
+        // Rounding could cross a side of a sliver more often than a convex polygon can: the corner is left out.
+        if let Some(corner) = self.corners.get_mut(self.len) {
+            *corner = p;
+            self.len += 1;
         }
     }
-    out
+
+    fn corners(&self) -> &[Vec3] {
+        &self.corners[..self.len]
+    }
+
+    /// The part on the side of the plane `axis` = `at` where `sign` times the axis is larger.
+    fn cut(&self, axis: usize, at: f32, sign: f32) -> Self {
+        let inside = |p: Vec3| (p[axis] - at) * sign;
+        let mut out = Self::new(&[]);
+        let polygon = self.corners();
+        for (i, &a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let (da, db) = (inside(a), inside(b));
+            if da >= 0.0 {
+                out.push(a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                out.push(a + (b - a) * (da / (da - db)));
+            }
+        }
+        out
+    }
 }
 
 /// The picture laid on `surfaces`: tile `tile` of a picture with `tiles` a side, darkening by `colour` (stored values 0
@@ -208,6 +242,7 @@ pub(crate) fn project(
     let size = view.max - view.min;
     let corner = |axis: u32| axis as f32 / tiles as f32;
     let (left, top) = (corner(tile % tiles), corner(tile / tiles));
+    let bytes = vertex_bytes(srgb);
     for triangle in surfaces {
         let points = triangle.map(|p| view.to_light.transform_point3(p));
         let (low, high) = bounds(points);
@@ -222,7 +257,8 @@ pub(crate) fn project(
         if normal.z < GRAZING {
             continue;
         }
-        let mut polygon = points.to_vec();
+        let up = back.transform_vector3(normal);
+        let mut polygon = Polygon::new(&points);
         for (axis, at, sign) in [
             (0, view.min.x, 1.0),
             (0, view.max.x, -1.0),
@@ -234,36 +270,36 @@ pub(crate) fn project(
             // A side the whole triangle is on the right side of cuts nothing.
             let farthest = if sign > 0.0 { low[axis] } else { high[axis] };
             if (farthest - at) * sign < 0.0 {
-                polygon = cut(&polygon, axis, at, sign);
+                polygon = polygon.cut(axis, at, sign);
             }
         }
         // Whole beside the character, fading below it: two parts, so that each fades evenly over its corners.
         for part in [
-            cut(&polygon, 2, view.min.z, 1.0),
-            cut(&polygon, 2, view.min.z, -1.0),
+            polygon.cut(2, view.min.z, 1.0),
+            polygon.cut(2, view.min.z, -1.0),
         ] {
+            let part = part.corners();
             if part.len() < 3 {
                 continue;
             }
-            let corners: Vec<ParticleVertex> = part
-                .iter()
-                .map(|p| {
+            let mut corners = [ParticleVertex::default(); MAX_CORNERS];
+            for (corner, p) in corners.iter_mut().zip(part) {
+                *corner = {
                     let strength = (1.0 - (view.min.z - p.z) / view.reach).clamp(0.0, 1.0);
                     let u = (p.x - view.min.x) / size.x;
                     let v = (view.max.y - p.y) / size.y;
                     let at = back.transform_point3(*p);
                     let lift = 0.01 + at.distance(eye) * 0.0015;
-                    let [r, g, b] = colour.map(|c| {
-                        vertex_byte(((c * strength).clamp(0.0, 1.0) * 255.0).round() as u8, srgb)
-                    });
+                    let [r, g, b] = colour
+                        .map(|c| bytes[((c * strength).clamp(0.0, 1.0) * 255.0).round() as usize]);
                     ParticleVertex {
-                        position: (at + back.transform_vector3(normal) * lift).to_array(),
+                        position: (at + up * lift).to_array(),
                         uv: [left + u / tiles as f32, top + v / tiles as f32],
                         color: [r, g, b, 255],
                     }
-                })
-                .collect();
-            for i in 1..corners.len() - 1 {
+                };
+            }
+            for i in 1..part.len() - 1 {
                 out.extend([corners[0], corners[i], corners[i + 1]]);
             }
         }

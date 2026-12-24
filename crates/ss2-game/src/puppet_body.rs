@@ -511,6 +511,19 @@ impl PuppetRuntime {
     /// puppet whose model gave no hulls.
     #[must_use]
     pub fn part_at(&self, point: Vec3) -> Option<u64> {
+        self.nearest_part(point)
+            .filter(|(d, _)| *d <= PART_REACH)
+            .map(|(_, part)| part)
+    }
+
+    /// The part a blast from `centre` meets the body by (T09-270): the nearest, however far. The
+    /// original's range damage hands its victim the hull its rays reached first.
+    #[must_use]
+    pub(crate) fn part_nearest(&self, centre: Vec3) -> Option<u64> {
+        self.nearest_part(centre).map(|(_, part)| part)
+    }
+
+    fn nearest_part(&self, point: Vec3) -> Option<(f32, u64)> {
         let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
         let stretch = self.puppet_stretch();
         let mut best: Option<(f32, u64)> = None;
@@ -531,7 +544,7 @@ impl PuppetRuntime {
                 }
             }
         }
-        best.filter(|(d, _)| *d <= PART_REACH).map(|(_, part)| part)
+        best
     }
 
     /// The box the player's auto-aim grows its margin around (T09-240,
