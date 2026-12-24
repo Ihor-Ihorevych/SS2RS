@@ -43,9 +43,7 @@ use ss2_platform_api::{
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, WindowMode,
 };
 use ss2_render::{Renderer, WorldBatch};
-use ss2_render_api::quality::{
-    DynamicResolution, DynamicResolutionConfig, QualitySettings, ShadowQuality,
-};
+use ss2_render_api::quality::{DynamicResolution, QualitySettings, ShadowQuality};
 use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
@@ -1403,7 +1401,7 @@ impl App {
             quality_chosen: loaded.quality_chosen,
             resolution_chosen: loaded.resolution_chosen,
             install_ramp,
-            dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
+            dynres: DynamicResolution::new(crate::gpu_scale::config(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             pending_team: Vec::new(),
@@ -1432,14 +1430,11 @@ impl App {
 
     /// A new dynamic-resolution controller for the ceiling `self.quality` sets (a fresh one starts at the ceiling).
     fn rebuild_dynamic_resolution(&mut self) {
-        self.dynres = DynamicResolution::new(
-            DynamicResolutionConfig::default(),
-            self.quality.render_scale,
-        )
-        .unwrap_or_else(|_| {
-            DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
-                .expect("the default config and a ceiling of 1.0 are always valid")
-        });
+        self.dynres = DynamicResolution::new(crate::gpu_scale::config(), self.quality.render_scale)
+            .unwrap_or_else(|_| {
+                DynamicResolution::new(crate::gpu_scale::config(), 1.0)
+                    .expect("the default config and a ceiling of 1.0 are always valid")
+            });
     }
 
     /// Keep this frame's stage times if it was one of play from start to end, and log the report when one is due.
@@ -5464,7 +5459,9 @@ impl App {
             let on = self.dev.gpu_times_on();
             // `SS2_FRAME_STATS=1` logs the pass times with each report.
             let logged = self.stats.as_ref().is_some_and(FrameStats::reports);
-            let supported = renderer.set_gpu_timing(on || logged);
+            // T04-151: the render scale follows the GPU's time, so a game that has it on times its passes.
+            let supported =
+                renderer.set_gpu_timing(on || logged || self.quality.dynamic_resolution);
             let times = renderer.gpu_pass_times();
             self.dev.set_gpu_lines(match (on, supported, times) {
                 (false, ..) => Vec::new(),
@@ -5925,12 +5922,24 @@ impl AppHandler for App {
             self.run_menu_commands(commands);
         }
         self.profile_trip_return();
-        // T04-020b: feed this frame's real wall-clock time (not a fixed-step or simulation time) into the
-        // dynamic-resolution controller and apply whatever render scale it (or the quality setting, when
-        // dynamic resolution is off) decides on, before `self.redraw()` below draws this frame.
+        // T04-020b: feed the dynamic-resolution controller and apply whatever render scale it (or the quality
+        // setting, when dynamic resolution is off) decides on, before `self.redraw()` below draws this frame. T04-151: it is
+        // fed the time the GPU took for the last pictures when the device gives it (`gpu_scale`), else this frame's real
+        // wall-clock time (not a fixed-step or simulation time).
         if let Some(renderer) = &mut self.renderer {
             let scale = if self.quality.dynamic_resolution {
-                self.dynres.frame(dt * 1000.0)
+                let playing = self.state.scene == Scene::Playing;
+                // Asked for here as well, so that the first frame to ask has times to wait for.
+                let timed = renderer.set_gpu_timing(true);
+                match crate::gpu_scale::controller_input(
+                    timed.then(|| renderer.gpu_pass_times()),
+                    dt * 1000.0,
+                    playing,
+                    crate::gpu_scale::config().target_ms,
+                ) {
+                    Some(ms) => self.dynres.frame(ms),
+                    None => self.dynres.scale(),
+                }
             } else {
                 self.quality.render_scale
             };
@@ -6162,7 +6171,7 @@ pub(crate) const PHONE_RENDER_SCALE: f32 = 0.75;
 
 /// The bias the models' levels are chosen by: the quality's own on top of the install's `ren_fLODBias`
 /// ([`crate::level_session::install_lod_bias`]), as the particle amount of the install is kept under the quality's.
-fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
+pub(crate) fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
     with_install_bias(
         quality.lod_bias,
         vfs.map_or(0.0, crate::level_session::install_lod_bias),
