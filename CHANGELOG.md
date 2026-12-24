@@ -90,6 +90,7 @@ mod author.
 
 ### Fixed
 
+- Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
 - Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).

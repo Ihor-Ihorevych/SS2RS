@@ -711,6 +711,25 @@ pub fn save_interactive(dir: &Path, image: &ImageRgba8) -> Result<PathBuf, Strin
     save_interactive_at(dir, image, timestamp)
 }
 
+/// [`save_interactive`] on a thread of its own, which says in the log what became of it (T03-098): encoding and writing
+/// a picture of the window held the frame of the key for a few hundred milliseconds. `None` when the thread cannot start
+/// (the picture is lost, with a line in the log).
+pub fn save_interactive_later(
+    dir: PathBuf,
+    image: ImageRgba8,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("ss2-screenshot".into())
+        .spawn(move || match save_interactive(&dir, &image) {
+            Ok(path) => tracing::info!(path = %path.display(), "saved screenshot"),
+            Err(error) => tracing::warn!(%error, "cannot save screenshot"),
+        })
+        .inspect_err(
+            |error| tracing::warn!(%error, "cannot start the thread that saves a screenshot"),
+        )
+        .ok()
+}
+
 fn save_interactive_at(dir: &Path, image: &ImageRgba8, timestamp: u128) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     for sequence in 1..=u32::MAX {
@@ -746,6 +765,26 @@ fn write_png(file: File, image: &ImageRgba8, out: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T03-098: the picture is written by a thread, whole.
+    #[test]
+    fn a_screenshot_is_written_by_a_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("screenshots");
+        let image = ImageRgba8 {
+            width: 2,
+            height: 1,
+            pixels: vec![1, 2, 3, 255, 4, 5, 6, 255],
+        };
+        save_interactive_later(folder.clone(), image)
+            .expect("a thread")
+            .join()
+            .unwrap();
+        let files: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let png = std::fs::read(files[0].as_ref().unwrap().path()).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
 
     #[test]
     fn same_time_captures_get_distinct_pngs_without_overwriting() {

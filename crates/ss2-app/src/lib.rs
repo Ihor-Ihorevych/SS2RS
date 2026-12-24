@@ -52,6 +52,7 @@ mod door_sound;
 mod enemy_sound;
 mod failure;
 mod frame_limit;
+mod frame_reads;
 mod frame_stats;
 mod game_sound;
 mod hud_assets;

@@ -27,6 +27,26 @@ pub(crate) enum PlayStep {
     Body,
     /// A weapon in the hands of such a body.
     Held(u16),
+    /// The body of a character other than Sam, by its model (T03-098).
+    Look(String),
+}
+
+/// The models of the characters the players of `session` look like, other than Sam's own, each once (T03-098): the
+/// bodies they are seen with. A player who is not at the table yet and takes a look after the level began is read by a
+/// thread in play ([`crate::puppet_render::PuppetModelCache::read_in_background`]).
+pub(crate) fn look_models(vfs: &dyn Vfs, session: &ss2_game::play::PlaySession) -> Vec<String> {
+    let mut seats = session.seated();
+    seats.push(session.local_player());
+    let mut models: Vec<String> = Vec::new();
+    for seat in seats {
+        let Some(look) = ss2_game::player_look::find(vfs, session.player_look(seat)) else {
+            continue;
+        };
+        if !look.id.is_empty() && !models.contains(&look.model) {
+            models.push(look.model);
+        }
+    }
+    models
 }
 
 /// What to read for the level of `gameplay`. `combo` is the session's combo weapons option: with it any weapon may be
@@ -37,6 +57,7 @@ pub(crate) fn steps(
     inventory: Option<&PlayerWeapons>,
     combo: bool,
     bodies: bool,
+    looks: &[String],
 ) -> Vec<PlayStep> {
     let kinds = gameplay.puppet_kinds();
     let mut out: Vec<PlayStep> = kinds
@@ -46,6 +67,7 @@ pub(crate) fn steps(
     out.extend(gameplay.tool_paths().into_iter().map(PlayStep::Tool));
     if bodies {
         out.push(PlayStep::Body);
+        out.extend(looks.iter().cloned().map(PlayStep::Look));
     }
     let found = gameplay.level_weapons();
     let owned = inventory.map(PlayerWeapons::owned);
@@ -87,6 +109,7 @@ impl PlayStep {
             Self::Held(weapon) => {
                 crate::puppet_render::preload_held(renderer, vfs, puppets, *weapon);
             }
+            Self::Look(model) => crate::puppet_render::preload_look(renderer, vfs, puppets, model),
         }
     }
 
@@ -98,6 +121,7 @@ impl PlayStep {
             Self::Weapon(..) => "weapon",
             Self::Body => "player",
             Self::Held(_) => "held weapon",
+            Self::Look(_) => "character",
         }
     }
 }
@@ -109,6 +133,53 @@ mod tests {
     /// The Uzi's and the Colt's `WeaponIndex`, and the auto shotgun's.
     const COLT: u16 = 12;
     const AUTO_SHOTGUN: u16 = 2;
+
+    /// T03-098: the characters the players chose are among the things read before play, each once, Sam not.
+    #[test]
+    fn the_bodies_of_the_characters_the_players_chose_are_listed_once() {
+        use ss2_game::coop::PlayerSlot;
+        use ss2_world::collision::build_static;
+        use ss2_world::scene::LevelScene;
+        let mut vfs = ss2_vfs::MemoryVfs::new();
+        for (file, text) in [
+            (
+                "SeriousSam.nfo",
+                "NAME=\"Serious Sam\"\nMODEL=\"m/sam.mdl\"",
+            ),
+            ("Bob.nfo", "NAME=\"Bob\"\nMODEL=\"m/bob.mdl\""),
+            ("Zed.nfo", "NAME=\"Zed\"\nMODEL=\"m/zed.mdl\""),
+        ] {
+            vfs.insert(
+                &format!("Content/SeriousSam2/Models/Player/{file}"),
+                text.into(),
+            )
+            .unwrap();
+        }
+        for model in ["m/sam.mdl", "m/bob.mdl", "m/zed.mdl"] {
+            vfs.insert(model, Vec::new()).unwrap();
+        }
+        let room = std::sync::Arc::new(LevelScene::test_room());
+        let physics = build_static(&room).unwrap();
+        let mut session = ss2_game::play::PlaySession::new(room, physics);
+        assert!(
+            look_models(&vfs, &session).is_empty(),
+            "Sam is read as it is"
+        );
+        session.set_player_look(PlayerSlot::HOST, "bob");
+        assert_eq!(look_models(&vfs, &session), ["m/bob.mdl"]);
+        assert!(session.seat_player(PlayerSlot(1), "Ann"));
+        session.set_player_look(PlayerSlot(1), "bob");
+        assert_eq!(look_models(&vfs, &session), ["m/bob.mdl"], "once");
+        session.set_player_look(PlayerSlot(1), "zed");
+        assert_eq!(look_models(&vfs, &session), ["m/bob.mdl", "m/zed.mdl"]);
+        // Asked for as steps of the entry, after the body of Sam, only where bodies are shown.
+        let looks = look_models(&vfs, &session);
+        let gameplay = GameplayWorld::new();
+        let with = steps(&gameplay, None, false, true, &looks);
+        let named = |s: &PlayStep| matches!(s, PlayStep::Look(_));
+        assert_eq!(with.iter().filter(|s| named(s)).count(), 2);
+        assert_eq!(steps(&gameplay, None, false, false, &looks).len(), 0);
+    }
 
     #[test]
     fn the_jungle_s_enemies_and_weapons_are_read_before_play() {
@@ -130,7 +201,7 @@ mod tests {
         let mut puppets = PuppetModelCache::new();
         let mut weapons = WeaponDataCache::new(false);
         let mut views = ViewModelCache::default();
-        for step in steps(&gameplay, None, false, true) {
+        for step in steps(&gameplay, None, false, true, &[]) {
             step.run(&mut renderer, &vfs, &mut puppets, &mut weapons, &mut views);
         }
         let kinds = gameplay.puppet_kinds();
@@ -146,7 +217,7 @@ mod tests {
         assert!(!views.holds(COLT, false));
         // The bodies of the players of a co-op game, only when there may be some.
         let count = |bodies| {
-            let all = steps(&gameplay, None, false, bodies);
+            let all = steps(&gameplay, None, false, bodies, &[]);
             let of = |s: &&PlayStep| matches!(s, PlayStep::Body | PlayStep::Held(_));
             all.iter().filter(of).count()
         };

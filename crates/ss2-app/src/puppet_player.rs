@@ -18,6 +18,7 @@
 //! model, as in the original.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use ss2_core::math::Quat;
 use ss2_format_mdl::{AttachedModel, Model, SlotParent};
@@ -114,9 +115,35 @@ pub(crate) struct PlayerParts {
     animations: BTreeMap<String, Option<BodyAnimation>>,
     /// The flashing slots of each weapon model, by the tool's path in lower case (`None`: the model has none).
     flash_slots: BTreeMap<String, Option<Vec<FlashSlot>>>,
+    /// Where a character that was chosen after the level began is read from, on a thread of its own (T03-098).
+    background: Option<Arc<dyn Vfs>>,
+    /// The bodies being read that way, by the model's path.
+    building: BTreeMap<String, Building>,
+}
+
+/// A body read and built on a thread: the model, and the animation at rest that [`PlayerBody::update`] asks for.
+type BuiltBody = (Option<StandaloneModel>, Option<BodyAnimation>);
+
+/// The place a thread leaves its [`BuiltBody`] in.
+type Building = Arc<Mutex<Option<BuiltBody>>>;
+
+/// How a body's model stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyState {
+    /// Read and on the GPU.
+    Ready,
+    /// A thread is reading it.
+    Building,
+    /// It cannot be drawn.
+    Failed,
 }
 
 impl PlayerParts {
+    /// Read bodies that are first asked for in play on a thread of their own, from `vfs`.
+    pub(crate) fn read_in_background(&mut self, vfs: Arc<dyn Vfs>) {
+        self.background.get_or_insert(vfs);
+    }
+
     /// The animation of the player model at `path`, at rest.
     fn animation(&mut self, vfs: &dyn Vfs, path: &str) -> Option<BodyAnimation> {
         self.animations
@@ -144,8 +171,78 @@ const SLOW_READ_MS: u128 = 5;
 
 /// Read what the body of a player who looks like Sam needs, before one is in the game.
 pub(crate) fn preload_body(renderer: &mut Renderer, vfs: &dyn Vfs, cache: &mut PuppetModelCache) {
-    load_body(renderer, vfs, cache, PLAYER_MODEL);
-    cache.players.animation(vfs, PLAYER_MODEL);
+    preload_look(renderer, vfs, cache, PLAYER_MODEL);
+}
+
+/// Read what the body of a player whose model is `model` needs (T03-098: a character other than Sam took 40 to 120 ms of
+/// the frame in which his body first came up).
+pub(crate) fn preload_look(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    cache: &mut PuppetModelCache,
+    model: &str,
+) {
+    load_body(renderer, vfs, cache, model);
+    cache.players.animation(vfs, model);
+}
+
+/// The body of the model at `path`, for a frame of play: what is read is used, and what is not yet is read by a thread
+/// while the frame goes on, so that the frame does not wait for it (T03-098).
+fn body_at(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    cache: &mut PuppetModelCache,
+    path: &str,
+) -> BodyState {
+    let state = |cache: &PuppetModelCache| match cache.models.get(path) {
+        Some(Some(_)) => BodyState::Ready,
+        _ => BodyState::Failed,
+    };
+    if cache.models.contains_key(path) {
+        return state(cache);
+    }
+    let Some(shared) = cache.players.background.clone() else {
+        load_body(renderer, vfs, cache, path);
+        return state(cache);
+    };
+    let Some(place) = cache.players.building.get(path).cloned() else {
+        let place: Building = Arc::default();
+        let (to, name) = (place.clone(), path.to_owned());
+        let spawned = std::thread::Builder::new()
+            .name("ss2-body-read".into())
+            .spawn(move || {
+                let model = read_puppet_model(shared.as_ref(), &name);
+                let animation = BodyAnimation::load(shared.as_ref(), &name, PLAYER_PARAMS);
+                *to.lock().unwrap_or_else(PoisonError::into_inner) = Some((model, animation));
+            });
+        if spawned.is_err() {
+            load_body(renderer, vfs, cache, path);
+            return state(cache);
+        }
+        cache.players.building.insert(path.to_owned(), place);
+        return BodyState::Building;
+    };
+    let arrived = place.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some((built, animation)) = arrived else {
+        return BodyState::Building;
+    };
+    cache.players.building.remove(path);
+    cache.players.animations.insert(path.to_owned(), animation);
+    let model = built.and_then(|built| upload_puppet_model(renderer, path, built, &[]));
+    cache.models.insert(path.to_owned(), model);
+    state(cache)
+}
+
+impl PuppetModelCache {
+    /// Whether a body that was asked for in play is read, and now only waits to be drawn (or has failed).
+    fn body_arrived(&self, path: &str) -> bool {
+        self.players.building.get(path).is_some_and(|place| {
+            place
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        })
+    }
 }
 
 /// Read what a body that holds `weapon` needs: its model in the right and the left hand and their flares.
@@ -164,7 +261,7 @@ pub(crate) fn preload_held(
 }
 
 /// Read and upload the player model at `path` if it is not yet; whether it can be drawn.
-fn load_body(
+pub(crate) fn load_body(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     cache: &mut PuppetModelCache,
@@ -194,6 +291,8 @@ pub(crate) struct PlayerBody {
     /// The first of his draws in the skinned pool and how many; `None` before [`Self::add`] or without a model.
     slot: Option<(usize, usize)>,
     shown: bool,
+    /// His model is being read by a thread ([`body_at`]) and he is not in the pool yet.
+    waiting: bool,
     animation: Option<BodyAnimation>,
     /// The animation was looked for (it is not looked for again when the model has none).
     looked: bool,
@@ -338,6 +437,12 @@ impl PlayerBody {
         self.forget_pose();
     }
 
+    /// Whether the body was left out because its model was being read, and has been read now: the puppets' part of the
+    /// pool is to be rebuilt to put it in.
+    pub(crate) fn arrived(&self, cache: &PuppetModelCache) -> bool {
+        self.waiting && cache.body_arrived(self.model())
+    }
+
     /// Who the player chose to look like.
     pub(crate) fn look_id(&self) -> &str {
         &self.look_id
@@ -385,11 +490,23 @@ impl PlayerBody {
     ) {
         self.shown = false;
         self.slot = None;
-        if !load_body(renderer, vfs, cache, self.model()) && self.look.is_some() {
-            tracing::warn!(look = %self.look_id, "the character's model cannot be drawn: Sam instead");
-            self.look = None;
-            self.forget_pose();
-            load_body(renderer, vfs, cache, PLAYER_MODEL);
+        self.waiting = false;
+        match body_at(renderer, vfs, cache, self.model()) {
+            BodyState::Ready => {}
+            // T03-098: a character chosen after the level began is read by a thread; his body stays out of the picture
+            // (it is hidden at first anyway) until the frame in which it is there ([`Self::arrived`]).
+            BodyState::Building => {
+                self.waiting = true;
+                return;
+            }
+            BodyState::Failed => {
+                if self.look.is_some() {
+                    tracing::warn!(look = %self.look_id, "the character's model cannot be drawn: Sam instead");
+                    self.look = None;
+                    self.forget_pose();
+                    load_body(renderer, vfs, cache, PLAYER_MODEL);
+                }
+            }
         }
         let Some(Some(model)) = cache.models.get(self.model()) else {
             return;
@@ -956,6 +1073,51 @@ mod remote_flash_tests {
 #[cfg(test)]
 mod held_tests {
     use super::*;
+
+    /// T03-098: the body of a character chosen after the level began is built by a thread: the frame that asks for it gets
+    /// nothing to wait for, a frame after it is built shows it, and it is the same body as one read in the frame itself.
+    #[test]
+    fn a_character_chosen_in_play_is_read_by_a_thread() {
+        let dir = ss2_testkit::require_game_data!();
+        let _guard = crate::test_frames::gpu_guard();
+        let Ok(mut renderer) = Renderer::new_offscreen((64, 64)) else {
+            return;
+        };
+        let vfs = Arc::new(ss2_vfs::mount_install(&dir).unwrap());
+        let look = player_look::all(vfs.as_ref())
+            .into_iter()
+            .find(|l| !l.id.is_empty())
+            .expect("the install has characters");
+        let mut cache = PuppetModelCache::new();
+        cache.read_in_background(vfs.clone());
+        let mut body = PlayerBody::for_other_player();
+        body.wear(vfs.as_ref(), &look.id);
+        let mut draws = Vec::new();
+        let started = std::time::Instant::now();
+        body.add(&mut renderer, vfs.as_ref(), &mut cache, &mut draws);
+        let asked = started.elapsed();
+        assert!(draws.is_empty() && body.slot.is_none(), "not there yet");
+        assert!(
+            asked < std::time::Duration::from_millis(30),
+            "the frame did not wait: {asked:?}"
+        );
+        let waited = std::time::Instant::now();
+        while !body.arrived(&cache) {
+            assert!(waited.elapsed().as_secs() < 60, "never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let shown = std::time::Instant::now();
+        body.add(&mut renderer, vfs.as_ref(), &mut cache, &mut draws);
+        eprintln!(
+            "{}: asked in {asked:?}, shown in {:?}",
+            look.id,
+            shown.elapsed()
+        );
+        assert!(!draws.is_empty() && body.slot.is_some());
+        assert!(!body.arrived(&cache), "nothing is waited for any more");
+        // The animation came with it: showing him reads nothing more.
+        assert!(cache.players.animations.contains_key(&look.model));
+    }
 
     /// T03-046: the two hands' tools of a weapon name one model: it is read once and shared, and its flashes come from
     /// the same reading.
