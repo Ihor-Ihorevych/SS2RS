@@ -206,12 +206,10 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
 fn preload_measure() {
     let dir = ss2_testkit::require_game_data!();
     let _gpu = crate::test_frames::gpu_guard();
-    // `SS2_MEASURE_LEVEL` measures one level only.
+    // `SS2_MEASURE_LEVEL` measures that level instead.
     let only = std::env::var("SS2_MEASURE_LEVEL").ok();
-    for level in ["1_1_jungle", "1_2_approachingvillage", "1_5_city_suburbs"] {
-        if only.as_deref().is_some_and(|o| o != level) {
-            continue;
-        }
+    let usual = ["1_1_jungle", "1_2_approachingvillage", "1_5_city_suburbs"];
+    for level in only.as_deref().map_or(usual.to_vec(), |o| vec![o]) {
         // Once unreported, so that the operating system's cache is as warm for every run that is compared.
         measure(&dir, level, false);
         measure(&dir, level, true);
