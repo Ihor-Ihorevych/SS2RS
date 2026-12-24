@@ -268,6 +268,31 @@ impl GameplayWorld {
         Some(body)
     }
 
+    /// Wake every free prop, asleep in the air or not, and say which: how the data-gated census
+    /// `prop_rest` asks what the level's props do when something wakes them.
+    #[doc(hidden)]
+    pub fn wake_free_props(&mut self) -> Vec<EntityId> {
+        let free: Vec<EntityId> = self
+            .props
+            .values()
+            .filter(|p| p.present() && self.prop_is_free(p))
+            .map(|p| p.entity)
+            .collect();
+        free.into_iter()
+            .filter(|&id| self.wake_prop(id).is_some())
+            .collect()
+    }
+
+    /// Whether the loose body of prop `id` still moves (the same census).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn prop_is_awake(&self, id: EntityId) -> bool {
+        self.props
+            .get(&id)
+            .and_then(|p| p.loose)
+            .is_some_and(|b| b.is_awake())
+    }
+
     /// Wake the free props that lie on one of `boxes` (something under them moved or broke), so that
     /// they fall if nothing holds them now.
     pub(super) fn wake_props_on(&mut self, boxes: &[Aabb]) {
