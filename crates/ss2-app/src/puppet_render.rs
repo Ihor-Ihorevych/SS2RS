@@ -339,6 +339,10 @@ struct HeldPart {
 /// A visible, filled attachment slot of a puppet's model: the bone it follows (an index into the
 /// model's skeleton), its bone-space offset and its held model's parts.
 struct HeldModel {
+    /// The slot's name, and whether it is drawn while no clip event of the puppet has said
+    /// otherwise (T09-850).
+    name: String,
+    shown: bool,
     bone: usize,
     offset: Mat4,
     parts: Vec<HeldPart>,
@@ -482,7 +486,16 @@ fn idle_bounds(skinned: &SkinnedModelData) -> Option<Aabb> {
     Aabb::from_points(points).filter(|b| b.min.is_finite() && b.max.is_finite())
 }
 
-/// Upload the held models of `skinned`'s visible, filled attachment slots (module docs, "Held
+/// Whether a slot is drawn: what the puppet's clips' events last said of it, else its own.
+fn slot_shown(name: &str, shown: bool, events: &BTreeMap<String, bool>) -> bool {
+    events
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map_or(shown, |(_, s)| *s)
+}
+
+/// Upload the held models of `skinned`'s filled attachment slots, hidden ones too (a clip may
+/// show one) (module docs, "Held
 /// models"). A part that cannot be uploaded is left out with a warning; it never stops the puppet.
 fn upload_held(
     renderer: &mut Renderer,
@@ -493,7 +506,7 @@ fn upload_held(
 ) -> Vec<HeldModel> {
     let mut held = Vec::new();
     for attachment in &skinned.attachments {
-        let Some(model) = attachment.model.as_ref().filter(|_| !attachment.hidden) else {
+        let Some(model) = attachment.model.as_ref() else {
             continue;
         };
         let mut parts = Vec::with_capacity(model.parts.len());
@@ -522,6 +535,8 @@ fn upload_held(
         }
         if !parts.is_empty() {
             held.push(HeldModel {
+                name: attachment.name.clone(),
+                shown: !attachment.hidden,
                 bone: attachment.bone,
                 offset: attachment.local_matrix(),
                 parts,
@@ -743,6 +758,9 @@ struct Slot {
     /// (module docs on [`rebuild`]'s own corpse pass): its player is fixed once at creation and
     /// never revisited, since a corpse has only ever the one, permanent, death intent.
     living_intent: Option<AnimIntent>,
+    /// The slots its clips' events have hidden or shown, kept for its body (T09-850). A co-op
+    /// client has none: it draws every slot as the model and the parameter file have it.
+    shown: BTreeMap<String, bool>,
     /// The `.cb` animation id `action` plays while the intent is [`AnimIntent::Scripted`], and
     /// which start of it.
     scripted: Option<(String, u64)>,
@@ -777,6 +795,7 @@ impl Slot {
     /// corpse that was alive in `old`.
     fn go_on_from(&mut self, old: &Slot, died: f32) {
         self.fades = old.fades.clone();
+        self.shown.clone_from(&old.shown);
         match (self.living_intent, old.living_intent) {
             (Some(_), Some(intent)) => {
                 self.player = old.player;
@@ -989,6 +1008,7 @@ pub(crate) fn rebuild(
                 player,
                 action: None,
                 living_intent: Some(AnimIntent::Idle),
+                shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
                 body: None,
@@ -1025,6 +1045,7 @@ pub(crate) fn rebuild(
                 player,
                 action: None,
                 living_intent: None,
+                shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
                 body: None,
@@ -1160,6 +1181,11 @@ pub(crate) fn pose(
                     .map_err(|e| e.to_string())?;
             }
             slot.transform = moved;
+        }
+        if let Some(puppet) = world.puppet(id)
+            && slot.shown != puppet.slot_shows.shown
+        {
+            slot.shown.clone_from(&puppet.slot_shows.shown);
         }
         let fade_seconds = world.macro_blend_seconds(id);
         if let Some(clip) = seat_clip {
@@ -1657,6 +1683,9 @@ pub(crate) fn attachment_batches(
             }
         };
         for held in &model.held {
+            if !slot_shown(&held.name, held.shown, &slot.shown) {
+                continue;
+            }
             let Some(world) = attachment_transform(slot.transform, palette, held.bone, held.offset)
             else {
                 continue;
@@ -1793,6 +1822,15 @@ mod tests {
             .find(|a| a.name == "Ball")
             .unwrap();
         assert!(!ball.hidden && ball.model.is_some());
+    }
+
+    /// T09-850: a clip event hides a slot that is drawn and shows one that is not.
+    #[test]
+    fn a_clip_event_overrides_the_slot_s_own_visibility() {
+        let events = std::collections::BTreeMap::from([("Ball".to_string(), false)]);
+        assert!(!super::slot_shown("ball", true, &events));
+        assert!(super::slot_shown("Bat", true, &events));
+        assert!(!super::slot_shown("Bat", false, &events));
     }
 
     /// T09-849: the parameter file's default attachments are drawn though the model hides them.
@@ -2009,6 +2047,7 @@ mod tests {
             player: model.default_player(),
             action: None,
             living_intent: living.then_some(AnimIntent::Idle),
+            shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
             body: None,
@@ -2073,6 +2112,7 @@ mod tests {
             player: model.default_player(),
             action: None,
             living_intent: living.then_some(AnimIntent::Idle),
+            shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
             body: None,
@@ -2281,6 +2321,7 @@ mod tests {
                 player,
                 action: None,
                 living_intent: None,
+                shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
                 body: None,
@@ -2383,6 +2424,7 @@ mod tests {
             player,
             action: None,
             living_intent: living,
+            shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
             body: None,

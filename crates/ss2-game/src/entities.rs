@@ -790,6 +790,9 @@ pub struct PuppetRuntime {
     /// it over the puppet's drawn pose.
     #[serde(default)]
     pub opening_clip: Option<String>,
+    /// T09-850: the attachment slots its clips' events have hidden or shown; the app draws by it.
+    #[serde(default)]
+    pub slot_shows: puppet_anim::SlotShows,
     /// T09-440: the mechanism parts the clips it shows now have moved from their rest pose, for a
     /// puppet whose hulls follow its bones (`pbp_bBonesMoveHulls`): a shot meets their hulls where
     /// they are drawn. T09-450: the simulation works it out from the puppet's own clips
@@ -3438,6 +3441,7 @@ impl GameplayWorld {
             drawn_parts: Vec::new(),
             action_clock: crate::bone_pose::ActionClock::default(),
             opening_clip: None,
+            slot_shows: puppet_anim::SlotShows::default(),
             death_motion: Default::default(),
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
@@ -7586,8 +7590,16 @@ impl GameplayWorld {
                 ),
                 turned,
             );
-            if puppet.actions.animation().is_some() {
+            if let Some(clip) = puppet.actions.animation() {
                 puppet.anim = AnimIntent::Scripted;
+                puppet.slot_shows.advance(
+                    clip,
+                    puppet.actions.animation_play(),
+                    puppet.actions.animation_events(),
+                    dt,
+                );
+            } else {
+                puppet.slot_shows.stop();
             }
             if puppet.fixed_mount {
                 // T09-225: the gun speeds up and slows down at its record's acceleration, and

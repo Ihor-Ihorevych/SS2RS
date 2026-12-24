@@ -511,6 +511,14 @@ impl ActionRunner {
         self.latent.as_ref().and_then(find)
     }
 
+    /// The events of the clip [`Self::animation`] names; empty without one.
+    pub(crate) fn animation_events(&self) -> &[crate::model_clips::BlastEvent] {
+        match (self.animation(), self.clips.as_ref()) {
+            (Some(name), Some(table)) => table.events_of(name),
+            _ => &[],
+        }
+    }
+
     /// The clip called `clip` among those resolved for the puppet's model, and the blend time.
     pub(crate) fn clip_called(&self, clip: &str) -> Option<(PickedClip, f32)> {
         let table = self.clips.as_ref()?;
