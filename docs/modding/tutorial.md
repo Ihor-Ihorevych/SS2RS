@@ -54,7 +54,7 @@ byte, so nobody has to wonder where it came from; the test also decodes it with 
 You need a Rust toolchain (see [developer tools](../DEV_TOOLS.md)) and a clone of the repository. Then, from its root:
 
 ```
-cargo build -p ss2-vfs --bin ss2-doctor -p meta-dump -p asset-export -p gro-tool -p ss2-app
+cargo build -p ss2-vfs -p meta-dump -p asset-export -p gro-tool -p ss2-app
 ```
 
 The programs are in `target/debug/`. The commands below call them by name; from a checkout you can also write
