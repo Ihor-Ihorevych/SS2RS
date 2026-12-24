@@ -452,6 +452,47 @@ impl CorpseFall {
     }
 }
 
+/// The body of a dead player, carried as a puppet's is (T09-783): it goes limp where the clip
+/// he falls with says so.
+///
+/// **Stand-in:** it starts with the speed his feet had; the blow that killed him gives it none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerCorpse {
+    fall: CorpseFall,
+    model: Mat4,
+    foot: Vec3,
+    rests: bool,
+}
+
+impl PlayerCorpse {
+    /// The body whose model stands at `model` (no stretch in it), moving at `velocity`.
+    #[must_use]
+    pub fn new(model: Mat4, velocity: Vec3) -> Self {
+        Self {
+            fall: CorpseFall::new(velocity.clamp_length_max(MAX_SPEED), Hull::STAND_IN),
+            model,
+            foot: model.w_axis.truncate(),
+            rests: false,
+        }
+    }
+
+    /// One tick of it: where its model stands after it.
+    pub(crate) fn step<S: SpatialQuery + ?Sized>(
+        &mut self,
+        env: &GroundEnv<'_, S>,
+        way: Option<(&LimpBody, &LimpFall)>,
+        stretch: f32,
+        dt: f32,
+    ) -> Mat4 {
+        if !self.rests && dt > 0.0 {
+            self.rests = !self
+                .fall
+                .carry(env, way, &mut self.model, &mut self.foot, stretch, dt);
+        }
+        self.model
+    }
+}
+
 /// Where a corpse's model stands.
 #[derive(Clone, Copy, Debug)]
 struct Placed {

@@ -126,6 +126,7 @@ mod purge_glue;
 mod corpse_body;
 #[path = "entities_corpse_fall.rs"]
 mod corpse_fall;
+pub use corpse_fall::PlayerCorpse;
 #[path = "entities_knock_out.rs"]
 mod knock_out;
 

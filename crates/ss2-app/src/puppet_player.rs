@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::Quat;
 use ss2_format_mdl::{AttachedModel, Model, SlotParent};
+use ss2_game::entities::PlayerCorpse;
 use ss2_game::play::PlaySession;
 use ss2_game::player_look::{self, PlayerLook};
 use ss2_game::third_person::{self, BodyAnimation, DrawnTool, PLAYER_MODEL, PLAYER_PARAMS};
@@ -213,6 +214,8 @@ pub(crate) struct PlayerBody {
     /// Seconds another player's body has been dead (T08-065): it falls over back first and stays until the
     /// respawn.
     dead_for: f32,
+    /// Another player's dead body, carried until it lies still (T09-783).
+    corpse: Option<PlayerCorpse>,
     /// The clock of the last flash another player's shot was given (T08-048), for the rate limit.
     last_remote_flash: Option<f32>,
     /// The next flash of another player's shot is on the left-hand weapon (dual weapons alternate; T08-048).
@@ -513,8 +516,9 @@ impl PlayerBody {
             (&self.shown_pose, self.shown_clips, &mut self.fading);
         let mut clips = (None, None);
         let mut lerp = 0.0;
+        let motion = session.body_motion(held);
         let pose = self.animation.as_mut().and_then(|a| {
-            a.update(&session.body_motion(held), dt);
+            a.update(&motion, dt);
             lerp = a.lerp();
             let (name, at) = a.clip()?;
             let legs = index(name)?;
@@ -549,6 +553,19 @@ impl PlayerBody {
             fallen_transform(feet, yaw, self.dead_for)
         } else {
             Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet)
+        };
+        let at = match &self.animation {
+            Some(body) if self.other_player && falls => {
+                let corpse = self
+                    .corpse
+                    .get_or_insert_with(|| PlayerCorpse::new(at, motion.velocity));
+                let stretch = self.look.as_ref().map_or(1.0, |l| l.stretch);
+                session.step_player_corpse(corpse, body, stretch, dt)
+            }
+            _ => {
+                self.corpse = None;
+                at
+            }
         };
         self.transform = self.sized(at);
         for i in 0..parts {
