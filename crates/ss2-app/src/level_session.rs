@@ -941,6 +941,22 @@ pub(crate) fn particle_bias(vfs: &dyn Vfs) -> f32 {
         .unwrap_or(1.0)
 }
 
+/// The model detail the original runs with, as a `lod_bias` to add to the quality's: `ren_fLODBias` in the install's options
+/// file multiplies every switch distance's judged number (its video options write 1.5, 1, 0.75, 0.5 or 0.25 there; the
+/// engine keeps it within 0 to 4), so it is the base-2 logarithm of that; 0 when the file or the line is missing. A
+/// phone does not follow it: the install's value is a PC's choice.
+pub(crate) fn install_lod_bias(vfs: &dyn Vfs) -> f32 {
+    if cfg!(target_os = "android") {
+        return 0.0;
+    }
+    ss2_vfs::VfsPath::new(OPTIONS_FILE)
+        .ok()
+        .and_then(|path| vfs.read(&path).ok())
+        .and_then(|bytes| ini_number(&String::from_utf8_lossy(&bytes), "ren_fLODBias"))
+        .filter(|v| v.is_finite())
+        .map_or(0.0, |v| v.clamp(1.0 / 16.0, 4.0).log2())
+}
+
 /// The anti-aliasing level the original runs with: `gfx_iAntiAliasing` in the install's options file, clamped to 0 to
 /// 4 as the original clamps it, or its shipped 2 when the file or the line is missing. `SS2_ANTI_ALIASING` overrides it
 /// (a diagnostic, to compare pictures).
@@ -2608,6 +2624,20 @@ mod tests {
     use super::*;
     use ss2_render::RenderError;
     use ss2_vfs::MemoryVfs;
+
+    #[test]
+    fn the_model_detail_is_the_install_s_ren_f_lod_bias_as_a_logarithm() {
+        let mut vfs = MemoryVfs::new();
+        assert_eq!(install_lod_bias(&vfs), 0.0);
+        for (text, bias) in [("0.25", -2.0), ("1", 0.0), ("0", -4.0), ("100", 2.0)] {
+            vfs.insert(
+                OPTIONS_FILE,
+                format!("ren_fLODBias = {text};\r\n").into_bytes(),
+            )
+            .unwrap();
+            assert_eq!(install_lod_bias(&vfs), bias, "{text}");
+        }
+    }
 
     /// The bloom bias comes from the original's own options file, else the engine's default.
     #[test]

@@ -1999,7 +1999,7 @@ impl Renderer {
         self.world.set_placement_culls(placements);
     }
 
-    /// Set the quality's `lod_bias` (-1 to 3; [`ss2_render_api::quality::QualitySettings::lod_bias`]): every model is
+    /// Set the quality's `lod_bias` (-4 to 4; [`ss2_render_api::quality::QualitySettings::lod_bias`]): every model is
     /// judged at 2 to the power of it times its distance, so a higher bias draws coarser levels sooner and 0 is the
     /// original's own distances. It takes effect on the next frame. A caller that has the original's multiplier
     /// (`ren_fLODBias`) passes its base-2 logarithm.

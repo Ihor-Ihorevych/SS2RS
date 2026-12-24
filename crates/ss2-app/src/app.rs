@@ -2190,7 +2190,7 @@ impl App {
             if let Some(r) = self.renderer.as_mut() {
                 r.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
                 r.set_view_distance(self.quality.view_distance);
-                r.set_lod_bias(self.quality.lod_bias);
+                r.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
             }
         }
         if (old.audio.voice, old.audio.ui) != (self.game.audio.voice, self.game.audio.ui) {
@@ -5590,7 +5590,7 @@ impl PlatformApp for App {
             self.rebuild_dynamic_resolution();
             renderer.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
             renderer.set_view_distance(self.quality.view_distance);
-            renderer.set_lod_bias(self.quality.lod_bias);
+            renderer.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
             renderer.set_render_scale(if self.quality.dynamic_resolution {
                 self.dynres.scale()
             } else {
@@ -5663,6 +5663,12 @@ mod campaign_tests;
 /// scale is the cheapest thing to give up (the UI is drawn at the screen's own resolution either way). Dynamic resolution may still
 /// go lower. Any other platform keeps the tier's own scale.
 pub(crate) const PHONE_RENDER_SCALE: f32 = 0.75;
+
+/// The bias the models' levels are chosen by: the quality's own on top of the install's `ren_fLODBias`
+/// ([`crate::level_session::install_lod_bias`]), as the particle amount of the install is kept under the quality's.
+fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
+    quality.lod_bias + vfs.map_or(0.0, crate::level_session::install_lod_bias)
+}
 
 /// `tier` as a player on a phone starts with it: the render scale no higher than [`PHONE_RENDER_SCALE`].
 pub(crate) fn phone_default_quality(mut tier: QualitySettings) -> QualitySettings {
