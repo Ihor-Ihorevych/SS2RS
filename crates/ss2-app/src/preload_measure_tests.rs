@@ -1,15 +1,18 @@
 //! What a level still reads from the archives once it is being played (roadmap T06-009): a measurement, run by name:
 //! `SS2_DATA_DIR=... cargo test -p ss2-app --lib preload_measure -- --ignored --nocapture`. It enters three levels with
-//! a renderer and the headless audio device, starts every spawner, fires and changes weapons for half a minute of game
-//! time and reports every file opened after the level had started, by the thread that waited for it.
+//! a renderer and the headless audio device, starts every spawner, puts enemies in front of the player, fires, changes
+//! weapons and kills them all in waves for a minute of game time, and reports every file opened after the level had
+//! started, by the thread that waited for it, with how long the frames took. `SS2_MEASURE_WHO=1` also names the
+//! functions that asked for each file (that slows the frames that read; a build without line tables names none).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ss2_game::triggers::GameEvent;
-use ss2_platform_api::{ScriptStep, run_script};
+use ss2_platform_api::{FrameInfo, ScriptStep, run_script};
 use ss2_vfs::{DirEntry, ReadSeek, Stat, Vfs, VfsPath, read_preload};
 
 use super::*;
@@ -20,8 +23,37 @@ use crate::level_session::GameData;
 struct Access {
     path: VfsPath,
     thread: String,
+    /// The frame of the fight it happened in ([`FRAME`]).
+    frame: usize,
+    /// The functions that asked for it ([`who`]), empty unless wanted.
+    who: String,
     /// Opening and every read of it.
     took: Arc<Mutex<Duration>>,
+}
+
+/// The frame of the fight that runs now.
+static FRAME: AtomicUsize = AtomicUsize::new(0);
+/// How many of the longest frames the report describes.
+const LONGEST: usize = 12;
+
+/// The functions of the game this was called from, the nearest first; empty before the fight and unless
+/// `SS2_MEASURE_WHO` is set.
+fn who() -> String {
+    if FRAME.load(Ordering::Relaxed) == 0 || std::env::var_os("SS2_MEASURE_WHO").is_none() {
+        return String::new();
+    }
+    let all = std::backtrace::Backtrace::force_capture().to_string();
+    all.lines()
+        .filter(|l| l.contains("ss2_") && !l.contains(" at "))
+        .filter(|l| {
+            !["preload_measure", "Vfs", "vfs"]
+                .iter()
+                .any(|own| l.contains(own))
+        })
+        .map(|l| l.trim().split_once(": ").map_or(l, |(_, name)| name))
+        .take(7)
+        .collect::<Vec<_>>()
+        .join(" < ")
 }
 
 type Log = Arc<Mutex<Vec<Access>>>;
@@ -38,6 +70,8 @@ impl Recording {
         self.log.lock().unwrap().push(Access {
             path: path.clone(),
             thread: std::thread::current().name().unwrap_or("?").to_owned(),
+            frame: FRAME.load(Ordering::Relaxed),
+            who: who(),
             took: took.clone(),
         });
         took
@@ -88,7 +122,61 @@ impl Vfs for Recording {
     }
 }
 
-const FRAMES: usize = 1800;
+const FRAMES: usize = 3600;
+/// A wave of enemies comes every so many frames and dies [`WAVE_DIES`] frames later.
+const WAVE: usize = 600;
+const WAVE_DIES: usize = 500;
+/// How many of one kind a wave puts in front of the player.
+const WAVE_OF: u32 = 6;
+
+/// A frame of a sixtieth of a second. Not `run_script` with one frame: the first frame of a script has no delta, so a
+/// fight driven that way stands still (T03-099).
+fn play_frame(app: &mut App, index: usize) {
+    app.frame(&FrameInfo {
+        index: index as u64 + 1,
+        delta: Duration::from_nanos(16_666_667),
+    });
+}
+
+/// The waves of the fight: what `frame` starts or ends. Returns how many enemies died.
+fn waves(app: &mut App, frame: usize) -> usize {
+    let Some(Phase::Playing(playing)) = &mut app.phase else {
+        panic!("the level was left in frame {frame}")
+    };
+    let session = &mut playing.session;
+    assert!(
+        session.vitals().is_alive(),
+        "the player died in frame {frame}"
+    );
+    if frame % WAVE == WAVE_DIES {
+        return session.cheat_kill_all();
+    }
+    if frame.is_multiple_of(WAVE) {
+        let gameplay = session.gameplay_mut();
+        for target in gameplay.spawner_ids().collect::<Vec<_>>() {
+            gameplay.send_event_after(
+                GameEvent::Trigger {
+                    target,
+                    source: None,
+                },
+                0.0,
+            );
+        }
+        let names = session.gameplay().cheat_spawn_names();
+        if let Some(name) = names.get(frame / WAVE % names.len().max(1)) {
+            let _ = session.cheat_spawn(name, WAVE_OF);
+        }
+    }
+    0
+}
+
+/// Seconds of play of the level so far.
+fn seconds_played(app: &App) -> u32 {
+    match &app.phase {
+        Some(Phase::Playing(p)) => p.session.level_statistics(0).playing_seconds,
+        _ => 0,
+    }
+}
 
 fn measure(dir: &std::path::Path, level: &str, report: bool) {
     let log: Log = Arc::default();
@@ -115,6 +203,7 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
         return;
     };
     app.renderer = Some(renderer);
+    app.stats = Some(FrameStats::new());
     app.start_level = Some(level.to_owned());
     let loading = Instant::now();
     while !app.is_playing() || app.entering() {
@@ -122,22 +211,11 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
         run_script(&mut app, [ScriptStep::Frame]);
         std::thread::sleep(Duration::from_millis(2));
     }
+    // The player must live through it: a dead one waits at the respawn, and the chapter starts over.
+    app.dev.run("sv_cheats 1");
+    app.dev.run("god");
     let loading = loading.elapsed();
     let started = log.lock().unwrap().len();
-    let Some(Phase::Playing(playing)) = &mut app.phase else {
-        panic!("not playing")
-    };
-    let gameplay = playing.session.gameplay_mut();
-    let spawners: Vec<_> = gameplay.spawner_ids().collect();
-    for &target in &spawners {
-        gameplay.send_event_after(
-            GameEvent::Trigger {
-                target,
-                source: None,
-            },
-            0.0,
-        );
-    }
     let key = |key, pressed| {
         ScriptStep::from(InputEvent::Key {
             key,
@@ -146,8 +224,11 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
         })
     };
     let digits = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3];
-    let mut longest_frame = Duration::ZERO;
+    let mut killed = 0;
+    let mut times = Vec::with_capacity(FRAMES);
     for frame in 0..FRAMES {
+        FRAME.store(frame, Ordering::Relaxed);
+        killed += waves(&mut app, frame);
         if frame % 200 == 100 {
             let k = digits[(frame / 200) % digits.len()];
             run_script(&mut app, [key(k, true), key(k, false)]);
@@ -162,9 +243,14 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
             run_script(&mut app, [fire((frame / 60) % 2 == 0)]);
         }
         let at = Instant::now();
-        run_script(&mut app, [ScriptStep::Frame]);
-        longest_frame = longest_frame.max(at.elapsed());
+        play_frame(&mut app, frame);
+        times.push(at.elapsed().as_secs_f64() * 1e3);
     }
+    let played = seconds_played(&app);
+    assert!(
+        played > 0 && killed > 0,
+        "no fight: {played} s, {killed} killed"
+    );
     std::thread::sleep(Duration::from_millis(500));
     if !report {
         return;
@@ -194,20 +280,65 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
     let _ = std::fs::remove_dir_all(&saves);
     let log = log.lock().unwrap();
     let after = &log[started..];
+    let ms = |a: &Access| a.took.lock().unwrap().as_secs_f64() * 1e3;
+    let mut slowest: Vec<usize> = (0..times.len()).collect();
+    slowest.sort_by(|a, b| times[*b].total_cmp(&times[*a]));
+    let this = std::thread::current().name().unwrap_or("?").to_owned();
+    for &frame in slowest.iter().take(LONGEST) {
+        let of: Vec<&Access> = after
+            .iter()
+            .filter(|a| a.frame == frame && a.thread == this)
+            .collect();
+        println!(
+            "  frame {frame} ({} after a wave): {:.1} ms, {} reads of {:.1} ms: {}",
+            frame % WAVE,
+            times[frame],
+            of.len(),
+            of.iter().map(|a| ms(a)).sum::<f64>(),
+            of.iter()
+                .map(|a| a.path.to_string())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+    }
+    let mut askers: BTreeMap<&str, Vec<&Access>> = BTreeMap::new();
+    for a in after
+        .iter()
+        .filter(|a| a.thread == this && !a.who.is_empty())
+    {
+        askers.entry(&a.who).or_default().push(a);
+    }
+    for (who, all) in askers {
+        println!(
+            "  asked {} times, {:.1} ms, the first for {}: {who}",
+            all.len(),
+            all.iter().map(|a| ms(a)).sum::<f64>(),
+            all[0].path
+        );
+    }
     let mut threads: BTreeMap<&str, Vec<&Access>> = BTreeMap::new();
     for access in after {
         threads.entry(&access.thread).or_default().push(access);
     }
+    let mut sorted = times.clone();
+    sorted.sort_by(f64::total_cmp);
+    let longest = (0..times.len())
+        .max_by(|a, b| times[*a].total_cmp(&times[*b]))
+        .unwrap_or(0);
     println!(
-        "== {level}: {} spawners, load {} ms, longest frame {:.1} ms, {} files listed, {} opened in play",
-        spawners.len(),
+        "== {level}: load {} ms, {played} s played, {killed} killed; a frame {:.2} ms, median {:.2}, 99th {:.2}, \
+         longest {:.1} (frame {longest}); {} files listed, {} opened in play",
         loading.as_millis(),
-        longest_frame.as_secs_f64() * 1e3,
+        times.iter().sum::<f64>() / times.len() as f64,
+        sorted[sorted.len() / 2],
+        sorted[sorted.len() * 99 / 100],
+        times[longest],
         listed.len(),
         after.len()
     );
     for (thread, all) in threads {
-        let ms = |a: &Access| a.took.lock().unwrap().as_secs_f64() * 1e3;
         let worst = all.iter().max_by(|a, b| ms(a).total_cmp(&ms(b))).unwrap();
         println!(
             "  {thread}: {} ({} on the list), longest {:.1} ms {}, total {:.1} ms",
@@ -219,7 +350,7 @@ fn measure(dir: &std::path::Path, level: &str, report: bool) {
         );
         for a in all {
             let mark = if listed.contains(&a.path) { '*' } else { ' ' };
-            println!("    {mark} {:.1} ms {}", ms(a), a.path);
+            println!("    {mark} {:.1} ms frame {} {}", ms(a), a.frame, a.path);
         }
     }
 }

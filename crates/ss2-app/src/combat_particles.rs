@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
-use ss2_format_mdl::DestructionParticles;
+use ss2_format_mdl::{DestructionConfig, DestructionParticles};
 use ss2_game::combat_fx::{
     BurningPuppet, CombatFx, DeathBurst, PROP_LAND_EVENT, ProjectileBurst, ProjectileSource,
     ProjectileView, Surface, SurfaceImpact,
@@ -691,8 +691,18 @@ impl CombatParticles {
             .or_insert_with(|| destruction_of(vfs, model).map_or_else(Vec::new, |c| c.particles))
     }
 
-    /// Read the effect files of [`Self::break_effects`] now, not in the frame it breaks (T03-046).
-    pub(crate) fn prepare_break(&mut self, vfs: &dyn Vfs, model: &str, files: &mut EffectFiles) {
+    /// Read the effect files of the model at `model` now, not in the frame it breaks (T03-046). `config` is its
+    /// destruction configuration, `None` for a model without one.
+    pub(crate) fn prepare_break(
+        &mut self,
+        vfs: &dyn Vfs,
+        model: &str,
+        config: Option<&DestructionConfig>,
+        files: &mut EffectFiles,
+    ) {
+        self.broken
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| config.map_or_else(Vec::new, |c| c.particles.clone()));
         for alternative in self
             .break_effects(vfs, model)
             .iter()

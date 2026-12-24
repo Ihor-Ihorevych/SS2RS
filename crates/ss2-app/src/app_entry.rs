@@ -3,10 +3,11 @@
 //! answered, and Android put up "isn't responding" every five seconds. Here every frame does a [`FRAME_BUDGET`] of it
 //! behind the loading screen and the event loop runs in between.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use ss2_game::combat_fx::ProjectileSource;
+use ss2_game::debris::destruction_of;
 use ss2_platform_api::{InputEvent, KeyCode, PlatformEvent, TouchPhase};
 use ss2_render::Renderer;
 use ss2_render_api::scene_data::TextureData;
@@ -65,9 +66,9 @@ fn is_press(input: &InputEvent) -> bool {
 /// One thing to read and upload.
 enum Step {
     Projectile(ProjectileSource),
-    /// Find the pieces a model breaks into: they become steps of their own.
+    /// Read what a model plays and throws as it breaks; its pieces become steps of their own.
     Breaking(String),
-    /// The same for the model of a kind of enemy, by its parameter file.
+    /// The same for the model of a kind of enemy, by its parameter file, and what it sounds like.
     BreakingKind(String),
     Piece(String),
     Item(String),
@@ -114,6 +115,8 @@ pub(super) struct Entry {
     textures: Vec<TextureData>,
     upload: Option<TextureUpload>,
     steps: VecDeque<Step>,
+    /// The models, in lower case, whose breaking has been read: a piece may break into itself.
+    broken: BTreeSet<String>,
     done: usize,
     /// Since when only the sounds are waited for.
     waiting: Option<Instant>,
@@ -136,6 +139,7 @@ impl Entry {
             textures,
             upload: Some(upload),
             steps: VecDeque::new(),
+            broken: BTreeSet::new(),
             done: 0,
             waiting: None,
             started: Instant::now(),
@@ -195,7 +199,7 @@ impl Entry {
             } else if let Some(next) = self.steps.pop_front() {
                 self.done += 1;
                 match vfs {
-                    Some(vfs) => self.run(next, renderer, vfs, playing),
+                    Some(vfs) => self.run(next, renderer, vfs, playing, sound),
                     None => "nothing",
                 }
             } else {
@@ -292,10 +296,13 @@ impl Entry {
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         playing: &mut Playing,
+        sound: &mut AppAudio,
     ) -> &'static str {
         match step {
             Step::Projectile(source) => {
-                playing.projectile_models.load(renderer, vfs, source);
+                if let Some(model) = playing.projectile_models.load(renderer, vfs, source) {
+                    self.breaks(&model, vfs, playing, sound);
+                }
                 "projectile"
             }
             Step::Pictures => {
@@ -313,25 +320,20 @@ impl Entry {
                 "effect picture"
             }
             Step::Breaking(model) => {
-                if let Some(particles) = playing.particles.as_mut() {
-                    particles.prepare_break(vfs, &model);
-                }
-                let pieces = playing.debris.pieces_of(vfs, &model);
-                self.steps.extend(pieces.into_iter().map(Step::Piece));
+                self.breaks(&model, vfs, playing, sound);
                 "destruction"
             }
             Step::BreakingKind(params) => {
-                if let Some(model) = playing.debris.model_of(vfs, &params)
-                    && let Some(particles) = playing.particles.as_mut()
-                {
-                    particles.prepare_break(vfs, &model);
+                sound.prepare_kind(&mut playing.sounds, vfs, &params);
+                if let Some(model) = playing.debris.model_of(vfs, &params) {
+                    self.breaks(&model, vfs, playing, sound);
                 }
-                let pieces = playing.debris.pieces_of_kind(vfs, &params);
-                self.steps.extend(pieces.into_iter().map(Step::Piece));
                 "destruction"
             }
             Step::Piece(model) => {
                 playing.debris.load_piece(renderer, vfs, &model);
+                // A piece breaks in its turn as it lands (T09-201).
+                self.breaks(&model, vfs, playing, sound);
                 "piece"
             }
             Step::Item(model) => {
@@ -355,6 +357,23 @@ impl Entry {
                 step.name()
             }
         }
+    }
+}
+
+impl Entry {
+    /// Read what the model at `model` plays and throws as it breaks (T03-099): its file is opened once for all of it,
+    /// and in play not at all. The models of its pieces become steps.
+    fn breaks(&mut self, model: &str, vfs: &dyn Vfs, playing: &mut Playing, sound: &mut AppAudio) {
+        if !self.broken.insert(model.to_ascii_lowercase()) {
+            return;
+        }
+        let config = destruction_of(vfs, model);
+        if let Some(particles) = playing.particles.as_mut() {
+            particles.prepare_break(vfs, model, config.as_ref());
+        }
+        sound.prepare_break(&mut playing.sounds, model, config.as_ref());
+        let pieces = playing.debris.prepare_break(model, config);
+        self.steps.extend(pieces.into_iter().map(Step::Piece));
     }
 }
 

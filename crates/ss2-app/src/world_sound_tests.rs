@@ -22,6 +22,38 @@ fn a_further_sound_cuts_the_oldest() {
     assert_eq!(audio.playing_count(), 2);
 }
 
+/// T03-099: what was read behind the loading screen is not read again as the model breaks. There is no file here.
+#[test]
+fn a_model_prepared_ahead_is_heard_breaking_without_its_file() {
+    let sound = DestructionSound {
+        sound: "Sounds/crash.wav".into(),
+        volume: 1.0,
+        pitch: 1.0,
+        variation: 0.0,
+        hot_spot: 5.0,
+        fall_off: 50.0,
+    };
+    let config = DestructionConfig {
+        platform_mask: 1,
+        particles: Vec::new(),
+        sounds: vec![sound],
+        debris: Vec::new(),
+        shakers: Vec::new(),
+    };
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut audio = NullAudio::new();
+    let mut fight = FightAudio::new(Vec::new());
+    fight.prepare_break(&mut audio, "Models/Crate.mdl", Some(&config));
+    for (model, heard) in [("models/other.mdl", 0), ("models/crate.mdl", 1)] {
+        let broke = WorldSound::Broke {
+            model: model.into(),
+            position: Vec3::X,
+        };
+        fight.world(&mut audio, &vfs, &[broke]);
+        assert_eq!(audio.playing_count(), heard, "{model}");
+    }
+}
+
 /// The projectile file weapon `index` shoots.
 fn projectile_of(vfs: &dyn Vfs, index: u16) -> ProjectileSource {
     let (path, _) = weapon_paths(index).unwrap();
