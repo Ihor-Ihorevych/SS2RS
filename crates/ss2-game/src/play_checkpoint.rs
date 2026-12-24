@@ -194,13 +194,17 @@ impl PlaySession {
     /// the world goes back to the current chapter as on a death, but the secrets and the treasure
     /// come back too, and every seated player is rebuilt as the chapter began: health, armour,
     /// ammunition and weapons (the owner of the inventory takes them from [`Self::boot_inventory`]),
-    /// lives, score and kills. A replica never restarts (the host decides); `false` then, and for a
+    /// lives, score, kills and the playing time. A replica never restarts (the host decides); `false` then, and for a
     /// level without a chapter chain.
     pub fn restart_chapter(&mut self) -> bool {
         if self.is_replica() || self.checkpoint.is_none() || self.level_boot.is_none() {
             return false;
         }
         self.return_to_chapter(ResetKind::Restart);
+        // The playing time goes back with the chapter's saved statistics (boot type 3); a death keeps it.
+        if let Some(seconds) = self.checkpoint.as_ref().and_then(|c| c.seconds) {
+            self.play_time = seconds;
+        }
         self.rebuild_player();
         if self.is_coop() {
             let lives = self.checkpoint.as_ref().and_then(|c| c.lives);

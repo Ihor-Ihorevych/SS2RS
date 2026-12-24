@@ -411,8 +411,17 @@ pub(super) fn try_other_foe<S: SpatialQuery>(
     }
 }
 
-/// Add a puppet to the world, and tell everybody whose hits are not an evil character's
-/// ([`PuppetRuntime::friends`]).
+/// The character class of `puppet`: its parameter file's name. `None` for one without a file,
+/// which is nobody's kin.
+fn class_of(puppet: &PuppetRuntime) -> Option<String> {
+    let path = puppet.params_path.as_deref()?;
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    (!stem.is_empty()).then(|| stem.to_ascii_lowercase())
+}
+
+/// Add a puppet to the world, tell everybody whose hits are not an evil character's
+/// ([`PuppetRuntime::friends`]), and tell its kind about it ([`PuppetRuntime::kin`]).
 pub(super) fn insert_puppet(
     friends: &mut Arc<BTreeSet<TargetId>>,
     puppets: &mut BTreeMap<EntityId, PuppetRuntime>,
@@ -426,6 +435,20 @@ pub(super) fn insert_puppet(
         }
     }
     puppet.friends = friends.clone();
+    if let Some(class) = class_of(&puppet) {
+        let is_kin = |other: &PuppetRuntime| class_of(other).as_ref() == Some(&class);
+        let mut kin: BTreeSet<TargetId> = puppets
+            .values()
+            .filter(|p| is_kin(p))
+            .map(|p| p.target_id())
+            .collect();
+        kin.insert(puppet.target_id());
+        let kin = Arc::new(kin);
+        for other in puppets.values_mut().filter(|p| is_kin(p)) {
+            other.kin = kin.clone();
+        }
+        puppet.kin = kin;
+    }
     puppets.insert(id, puppet);
 }
 

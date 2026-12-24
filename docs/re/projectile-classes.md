@@ -131,11 +131,11 @@ All 94 files of `Databases/GenericProjectiles` (and the two world-embedded defin
 | 11 | named | `bp_dtDirectDamageType` | `EDamageType` of the direct hit | 8 (85), 18 (7), 14 (2) | high (type) |
 | 12 | `2` | `bp_slDirectDamage` | damage to the thing the projectile hits, at fire power 0 | 0 to 6000, commonest 10 (24), 0 (12) | medium |
 | 13 | `11` | `bp_slDirectDamageMax` | at fire power 1 (0 in 47 files) | 0 to 6000 | medium |
-| 14 | named | `bp_fImpactForceImpulse` | impulse given to the body that is hit; **-1 = the engine default** (read: a value below 0 is not applied) | -1 (49), 200, 100, 1500, 1000, up to 1700 | medium |
+| 14 | named | `bp_fImpactForceImpulse` | impulse given to the body that is hit; **-1 = no impulse** (read: applied only when above 0, no default takes its place) | -1 (49), 200, 100, 1500, 1000, up to 1700 | medium |
 | 15 | named | `bp_fImpactForceImpulseUpRatio` | the share of that impulse pointing up | 0.5 (90), 0.3 (3), 0.4 (1) | medium |
 | 16 | `3` | `bp_slAreaDamage` | area (range) damage at the centre, fire power 0 | 0 to 300, 0 in 48 | medium (read) |
 | 17 | `12` | `bp_slAreaDamageMax` | at fire power 1 (0 in 79 files) | 0 to 300 | medium (read) |
-| 18 | named | `bp_fRangeForceImpulse` | impulse of the explosion on bodies in range; -1 = the default | -1 (53), 1500 (12), 1000, 2000, up to 4000 | medium |
+| 18 | named | `bp_fRangeForceImpulse` | impulse of the explosion on bodies in range; -1 = no impulse (applied only when above 0, read in `OnExplode`) | -1 (53), 1500 (12), 1000, 2000, up to 4000 | medium |
 | 19 | named | `bp_fRangeForceImpulseUpRatio` | the up share of that impulse | 0.5 (91), 0.2 (2), 0.3 (1) | medium |
 | 20 | `7` | `bp_fDamageHotspot` | radius of full area damage, fire power 0 (read) | 0 to 8, commonest 0 (28), 8 (22) | medium |
 | 21 | `13` | `bp_fDamageHotspotMax` | at fire power 1 | 0 to 8 | medium |
@@ -154,8 +154,8 @@ All 94 files of `Databases/GenericProjectiles` (and the two world-embedded defin
 | 34 | `27` | `bp_fSeekingMaxDistance` | candidates farther than this are ignored (read) | 0 to 1000, 100 (55), 40 (13) | medium |
 | 35 | named | `bp_fStopSeekingDistance` | closer than this the projectile stops steering (read) | 0 (77), 5, 10, 20, 50, 100 | medium |
 | 36 | `23` | `bp_fSeekingAngularVelocity` | the turn rate, degrees per second (read: multiplied by the step time) | 0 to 240, 30 (52), 2 (10) | medium |
-| 37 | named | `bp_fSeekMovedCheckPeriod` | the "has the target moved" check period (read) | 0.25 (91) | medium |
-| 38 | named | `bp_fSeekMovedCheckDistanceRatio` | the distance share that counts as "moved" (read) | 0.25 (91) | medium |
+| 37 | named | `bp_fSeekMovedCheckPeriod` | **T09-846 (read in `OnStep`; the event name from the machine code):** the "has the projectile moved" check of a seeking projectile: once **more than** this has passed since the last checkpoint (the first is the launch), a projectile that is nearer to the checkpoint than ratio x period x **launch speed** (member 2 when the launcher gave none) **explodes** (`Explode`), whatever it is steering at; else the checkpoint moves to where it is | 0.25 (91) | medium |
+| 38 | named | `bp_fSeekMovedCheckDistanceRatio` | the share of one period's flight that counts as "moved" (see member 37) | 0.25 (91) | medium |
 | 39 | named | `bp_bSeekMoreTimes` | acquire a new target again after losing one | 0 (93), 1 (1) | medium |
 | 40 | `24` | `bp_fMinPowerSeekingRatio` | the turn rate at fire power 0 as a share of the full one: the rate is `(1 - ratio) x firepower + ratio` (read) | 1 (89), 0.5 (4), 0.25 (1) | medium |
 | 41 | named | `bp_idEffectType` | **Corrected by T04-054 (medium):** the event of the **touched surface's material** that a bursting projectile also plays (`CollisionCheck`). It does **not** choose the explosion and trail effects: `SpawnExplosion` looks up the fixed event `Explosion` and `GetTrailEffect` the fixed event `Flying` in the model's particle and sound schemes (the names read as machine code; the 94 files' models name exactly these) | values 0 (91), 1 (3) (`empty`, `Dust` in `ep-schema.md`) | medium |
@@ -335,7 +335,25 @@ Confidence **medium**: the rule is the one our renderer ports from the original'
 - **Settings.** `crm_bAllowRendering` switches crumbs off; `crm_fDensityBias` divides the gap; `crm_fDistanceBias` multiplies the draw distance and fade length (both biases kept in 0.2 to 5).
 - **Baking.** The renderable can bake a layout again through the layout's map baker; the worlds store the baked cells, so a player's game needs no baker.
 - **The instance record** (`CCrumbInstance`, T01-137; **high** for the numbers, **medium** for the meanings, as our loader reads it from the worlds). It is what the renderable's member `.1` points at and has 8 members: `.1` gap, `.2` random margin, `.3` draw distance, `.10` fade length (numbers), `.4` the configuration, `.5` the layout, `.8` the target renderable, `.9` the light (references).
-- **Editor records.** `CCrumbMapBaker` (7 members) and `CCrumbMapMask` (6 members) have no code in any of the decompiled modules; their members are described only by the type tables of the world files, which were not opened for this.
+- **Editor records** (T01-137). One `CCrumbMapBaker` per layout (the layout's member `.7`) holding one `CCrumbMapMask`: 186 of each. The member names are the ones `ProcRender.dll` declares (the module that also has `CCrumbsRenderable::Bake`); their order and types match the data's numbered members one for one (**high**). What each does in a bake is read from the name only (**low**): the baking itself was not read. Values from all worlds (script).
+
+| `CCrumbMapBaker` | Data member, type | Values |
+|---|---|---|
+| `cmb_slWidth` | `1`, integer | 64, 128, 256, 512 (128 in 150) |
+| `cmb_slHeight` | `2`, integer | 64, 128, 256, 512 (128 in 161) |
+| `cmb_idBaseBag` | `3`, identifier | named in 152, empty in 34 |
+| `cmm_fBrightness` | `8`, number | 0 to 0.25 (0 in 69, 0.15 in 53, 0.1 in 46) |
+| `cmm_fContrast` | `9`, number | 1 to 1.5 (1 in 162) |
+| `cmb_acmmMasks` | `4`, array of masks | exactly 1 in all 186 |
+| `cmb_bPreview` | `5`, boolean | 1 in 183, 0 in 3 |
+
+| `CCrumbMapMask` | Data member, type | Values |
+|---|---|---|
+| `cmm_idUVMap` | `1`, identifier | named in all 186 |
+| `cmm_ptexMask` | `2`, texture reference | a reference (not tallied) |
+| `cmm_idAMaskBag`, `cmm_idRMaskBag`, `cmm_idGMaskBag`, `cmm_idBMaskBag` | `3` to `6`, identifiers: the bag each channel of the mask paints (**low**, by name) | named in 29, 47, 1 and 5 of 186 |
+
+  Declared but not stored: `cmb_ptxHeight` and `cmb_ptxShadow` of the baker and `cmb_ptxMask` of the mask (textures, by name).
 
 ### 8. Launchers, launch velocities and the puppet's projectile parameters
 
@@ -349,10 +367,10 @@ A launcher is the `Handle<CLauncher>` member of a spawner (`SSpawnerEntity.32`, 
 
 | Class | Members | Meaning |
 |---|---|---|
-| `SMarkersLauncher` | `ml_wfmWeightedFormationMarkers` (`1`), `ml_fLaunchPower` (`2`), `ml_bClosestToPlayer` (`3`), `ml_bCTPFlagConverted` (named), `ml_pgrSpawnSourceLaunchPitchOverDistance` (a graph) | `GetLaunchVelocity` (read): picks the **closest player** to the spawn point (when `ml_bClosestToPlayer`) as the destination, asks the engine for the **free-falling launch** that reaches it at a **fixed pitch** (the pitch from the graph over the distance), and returns that velocity scaled by `ml_fLaunchPower`; when no solution exists it returns a zero velocity. **In the data the pitch graph is empty in all 166 instances**, so the pitch comes from the caller (the spawner), not from a graph; the per-instance values of the number-only members (`ml_fLaunchPower`, `ml_bClosestToPlayer`) were not tallied (the script's flat listing mixes them with the nested formation-marker struct). `SetupPreview`, `UpdateLinks`, `BreakPropertiesLinks` are editor functions (name) |
-| `SRelativeRandomConeLauncher` | `rcl_fMinPitch` (`1`), `rcl_fMaxPitch` (`2`), `rcl_fAngleH` (`3`), `rcl_fMinVelocity` (`4`), `rcl_fMaxVelocity` (`5`) | `GetLaunchVelocity` (read): a random pitch between the two pitch limits, a random heading within +-`rcl_fAngleH`, and a random speed between the two velocities (degrees converted to radians), turned into a velocity vector and **rotated by the spawner's placement**. Data (524 instances in 24 worlds, script, member order as above): both pitch limits are 90 in 432 and 437 instances (the angle's zero direction was not resolved, so whether 90 means straight up is not claimed), `rcl_fAngleH` is 0 in 464, the minimum speed is 5 in 358 and the maximum 10 in 242 and 15 in 194 |
+| `SMarkersLauncher` | `ml_wfmWeightedFormationMarkers` (`1`), `ml_fLaunchPower` (`2`), `ml_bClosestToPlayer` (`3`), `ml_bCTPFlagConverted` (named), `ml_pgrSpawnSourceLaunchPitchOverDistance` (a graph) | `GetLaunchVelocity` (read): picks the **closest player** to the spawn point (when `ml_bClosestToPlayer`) as the destination, asks the engine for the **free-falling launch** that reaches it at a **fixed pitch** (the pitch from the graph over the distance), and returns that velocity scaled by `ml_fLaunchPower`; when no solution exists it returns a zero velocity. **In the data the pitch graph is empty in all 166 instances**, so the pitch comes from the caller (the spawner), not from a graph; **Values in all 166 instances** (script, T01-136; **high**): `ml_fLaunchPower` is 1 in 149, 0.5 in 9, 0.75 in 2, 0.3 in 2 and one of four other values up to 1.3 in the rest; `ml_bClosestToPlayer` is **0 in all 166**, so the launcher's own player pick never runs on the shipped data. `SetupPreview`, `UpdateLinks`, `BreakPropertiesLinks` are editor functions (name) |
+| `SRelativeRandomConeLauncher` | `rcl_fMinPitch` (`1`), `rcl_fMaxPitch` (`2`), `rcl_fAngleH` (`3`), `rcl_fMinVelocity` (`4`), `rcl_fMaxVelocity` (`5`) | `GetLaunchVelocity` (read): a random pitch between the two pitch limits, a random heading within plus or minus **half** of `rcl_fAngleH` (a uniform number minus 0.5, times the angle; T01-136, read with the constant from the module, **high**), and a random speed between the two velocities (degrees converted to radians), turned into a velocity vector and **rotated by the spawner's placement**. Data (524 instances in 24 worlds, script, member order as above): both pitch limits are 90 in 432 and 437 instances (the angle's zero direction was not resolved, so whether 90 means straight up is not claimed), `rcl_fAngleH` is 0 in 464, the minimum speed is 5 in 358 and 10 in 94, and the maximum is 10 in 242 and 15 in 194; the five members together take 61 combinations, of which `(90, 90, 0, 5, 10)` in 221, `(90, 90, 0, 5, 15)` in 115 and `(90, 90, 0, 10, 15)` in 65 (the order of the table's members); 18, 23, 14, 14 and 17 distinct values per member |
 
-**Call sites and the base class (T01-136; medium).** `CLauncher` is only the base: its `GetLaunchVelocity` returns the zero vector. The two derived launchers are asked from `CSpawnerEntity::SpawnSourceAndSpawnEffect`, with the spawner's handle and the spawn placement, and the answer is kept on the spawner as the velocity of what it spawns; just before the call the spawner sets one of its angles to 45 degrees, which is probably the fixed pitch a markers launcher gets when its graph is empty (**low**: the argument list was lost). With a graph, the pitch is the graph's value at the distance, read as degrees. The free-fall solution is `puppet-attacks.md` section 9.1. A dropped tool does not use a launcher: `CPuppetEntity::LaunchTool` calls `CLaunchVelocities::CalculateLaunchVelocities` (8.1), its only caller. Markers launchers in the worlds (T09-811): `ml_fLaunchPower` is 1 in most and 0.3 to 1.3 in some (`3_2_chifang_city`, `4_2_canyon`, `5_4_town_sewers`, `6_4_alliance_headquarters` and others); every one has `ml_bCTPFlagConverted` set, so the closest-to-player rule is the marker list's own `wfm_bClosestToPlayer` (set in 26). **Still open:** the values of the cone members per instance.
+**Call sites and the base class (T01-136; medium).** `CLauncher` is only the base: its `GetLaunchVelocity` returns the zero vector. The two derived launchers are asked from `CSpawnerEntity::SpawnSourceAndSpawnEffect`, with the spawner's handle and the spawn placement, and the answer is kept on the spawner as the velocity of what it spawns; just before the call the spawner sets one of its angles to 45 degrees, which is probably the fixed pitch a markers launcher gets when its graph is empty (**low**: the argument list was lost). With a graph, the pitch is the graph's value at the distance, read as degrees. The free-fall solution is `puppet-attacks.md` section 9.1. A dropped tool does not use a launcher: `CPuppetEntity::LaunchTool` calls `CLaunchVelocities::CalculateLaunchVelocities` (8.1), its only caller. Markers launchers in the worlds (T09-811): every one has `ml_bCTPFlagConverted` set, so the closest-to-player rule is the marker list's own `wfm_bClosestToPlayer` (set in 26), and `ml_bClosestToPlayer` is off everywhere (above). The counts are those of the launchers among a world's live objects; the spawners' stored property records hold as many copies again (332 and 1,048 launchers in all, the value counts exactly double those above; counted once with a throwaway script; `spawner-spawn-side.md` section 4's counts are of all of them).
 
 #### 8.3 `CPuppetProjectileParams` (data `SPuppetProjectileParams`: member `pp_pppProjectileParams` of the puppet parameters, 126 `.ep` files; 9 members)
 
@@ -371,7 +389,7 @@ Consequences (**medium**): a client never spawns a projectile (`FireProjectile` 
 
 ### 10. The bullets ammunition pickup
 
-`CBulletsItemEntity` (`SBulletsItemEntity`, no member, 38 worlds) is the **bullets** ammunition pickup: `CAmmoItemEntity` supplies `IsNeeded`, `OnPicked`, `OnlyFirstPlayerPicks` and `GetPickupScore`; this class overrides only `GetName` (the translated string `ETRSBulletsItem.Name`, "Bullets") and `GetPickupAmount` (a constant, **value not resolved**: the decompiler shows a shared function returning 100, which is not trusted). The other ammunition pickups and the rule table of the ammunition items are T01-108.
+`CBulletsItemEntity` (`SBulletsItemEntity`, no member, 38 worlds) is the **bullets** ammunition pickup: `CAmmoItemEntity` supplies `IsNeeded`, `OnPicked`, `OnlyFirstPlayerPicks` and `GetPickupScore`; this class overrides only `GetName` (the translated string `ETRSBulletsItem.Name`, "Bullets") and `GetPickupAmount` (the constant 100, `item-classes-ammo-weapons.md`). The other ammunition pickups and the rule table of the ammunition items are T01-108.
 
 ### 11. Which `.ep` file has which class
 
@@ -382,7 +400,7 @@ Consequences (**medium**): a client never spawns a projectile (`FireProjectile` 
 1. Every projectile file has **the same 48 + 2 members in the same order**; a reader assigns the binary's names of section 4 by position (checked on all 94 files; 13 of 13 data classes pass the three order checks).
 2. `bp_ulFlags` is 0, 1 or 2 (never 3): 38 + 32 + 24 files; `PF_SEEK_TARGET` files **all** have `bp_fSeekFrequency` above 0 (24 of 24); `gpp_pnProjectileNature` is 0 (50) or 1 (44).
 3. No projectile file has a direct damage max, an area damage max, a hot spot max or a fall-off max **below its min unless it is 0** (94 of 94).
-4. `bp_fImpactForceImpulse`, `bp_fRangeForceImpulse` and the four sound members are **-1 or non-negative**; 49, 53, 32, 32, 58 and 58 files use -1 (the global default).
+4. `bp_fImpactForceImpulse`, `bp_fRangeForceImpulse` and the four sound members are **-1 or non-negative**; 49, 53, 32, 32, 58 and 58 files use -1 (for the two impulses: none; for the four sound members: the global default).
 5. `SPuppetProjectileParams`: `ppp_fProjectileDamageMultiplier` is 1.0 and the two undershoot members are 0 in all 126 files; the throw pitch members have 2 distinct values each.
 6. `CLaunchVelocities`: minimum is never above maximum for speed, heading, pitch or rotation (68 of 68).
 7. The global bullet parameters are one object (80, 160, 250, 0.5, 1.0; trails 0.25 / 10 and 30); the flame parameters one object with the 11 values of 5.4.
@@ -398,10 +416,10 @@ Ranked by what blocks an implementer. Task IDs are **new** (appended to `docs/ro
 3. **The hitscan shot.** The pellet pattern list and the "shooting from a wall" origin shift were already answered by `hitscan-shot.md` (T01-118, see 6.2). **T01-133 answers the rest except the random sequence**: the owner's damage multiplier call is `CPuppetEntity::GetApplyDamageMultiplier` (see 6.1/6.2); the use of `BT_PHYSICAL` is traced to exactly one enemy attack, in `helicopter.ep` (see 6.4). **Still open**: the engine's global random generator's exact bit formula and a distribution test (two sightings of the same two-word generator did not visibly agree when read quickly; reconciling them needs another pass) and the ray radius' use beyond the two named defaults (0.5 default, 1.0 global diameter, already in the data tables above — no further code reading was done on it).
 4. ~~Flames.~~ **Answered (T01-134)**, see 5.4.
 5. ~~Debris: who creates it, `CDebrisLaunchParams`, the toughness rules.~~ **Answered (T01-135)**, see 7.1: the toughness/break-velocity formula is now exact, and `CreateEffectEntity`/`CDebrisLaunchParams` is confirmed to be the same generic effect-creation mechanism particles and sound use. `CDFXDebris` of the models stays `destruction.md`'s own coverage. **Still open**: the sound events on debris.
-6. **Launchers and launch velocities**: call sites, the base class and the free-fall solution are answered in section 8.2 (T01-136). Open: the per-instance values of the 166 + 524 launchers in the worlds (the script reports counts only). **T01-136.**
-7. **Crumbs**: the scatter and the instance record are in section 7.3; the members of the map-baker and map-mask records (editor side, **T01-137**) are not read.
+6. ~~Launchers and launch velocities.~~ **Answered (T01-136)**, see 8.2: call sites, base class, free-fall solution and the stored values of the 166 + 524 launchers.
+7. **Crumbs**: the scatter, the instance record and the map-baker and map-mask records are in section 7.3 (T01-137). Not read: the bake itself (only the editor needs it).
 8. **Run-time checks on the original** of the numbers of this page (speed, life time, explosion radius and damage, homing turn rate, flame ticks, scatter distribution, debris lifetime; needs T01-038/T01-039). **T01-138.**
-9. Smaller: the value of `CBulletsItemEntity::GetPickupAmount` (T01-108); the exact identifier of the collision category of the flamer projectile (T01-131: `CFlamerProjectileParams::GetCollisionCategory` returns a pre-resolved global `IDENT`, read in full, but the string literal behind it could not be traced to its initializer in this reading); `en_pmcBody` of the bullet and the one remaining editor-only member. ~~The meaning of `PF_FALLING`~~ and ~~`IsAimable`~~ are **answered** (T01-131, see "Enumerations" and 5.2 above).
+9. Smaller: the exact identifier of the collision category of the flamer projectile (T01-131: `CFlamerProjectileParams::GetCollisionCategory` returns a pre-resolved global `IDENT`, read in full, but the string literal behind it could not be traced to its initializer in this reading); `en_pmcBody` of the bullet and the one remaining editor-only member. ~~The meaning of `PF_FALLING`~~ and ~~`IsAimable`~~ are **answered** (T01-131, see "Enumerations" and 5.2 above).
 
 ## Test vectors
 

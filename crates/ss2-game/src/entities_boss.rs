@@ -197,7 +197,7 @@ enum Due {
     Event(EntityId, String),
     /// A clip's macro event, with where the model's attachments are (world space) then.
     ClipEvent(EntityId, String, Vec<(String, Vec3)>),
-    Throw(ToolThrow),
+    Throw(Box<ToolThrow>),
     /// A blow of a swing a script ordered (T09-198).
     Swing(ScriptBlow),
 }
@@ -301,6 +301,15 @@ fn handler_ref(record: &Record) -> Option<u32> {
         })
 }
 
+/// `look` (heading and pitch) raised by `added` radians; a puppet that looks at nothing raises it straight `ahead`.
+fn with_added_pitch(look: Option<(f32, f32)>, added: f32, ahead: f32) -> Option<(f32, f32)> {
+    if added == 0.0 {
+        return look;
+    }
+    let (heading, pitch) = look.unwrap_or((ahead, 0.0));
+    Some((heading, pitch + added))
+}
+
 impl GameplayWorld {
     /// The slot of the player `puppet` looks at. The brain numbers the players it was given, which leaves out the dead
     /// and the unseen; the slots are the session's.
@@ -340,9 +349,13 @@ impl GameplayWorld {
                 at(other)
             }
             (None, _) => None,
-        }?;
+        };
         let eye = puppet.eye_point(crate::ai::AiProfile::default().eye_height);
-        crate::spine_look::direction_to(eye, point)
+        let look = point.and_then(|point| crate::spine_look::direction_to(eye, point));
+        // T09-823: a puppet about to lob raises its look by the throw's pitch.
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let ahead = crate::facing::heading_of(rotation * Vec3::NEG_Z);
+        with_added_pitch(look, puppet.actions.added_pitch(), ahead)
     }
 
     /// Read the level's moment handlers and give the placed puppets theirs (part of
@@ -863,7 +876,7 @@ impl GameplayWorld {
                 Due::Throw(throw) => {
                     if self.puppets.get(&throw.from).is_some_and(|p| p.alive) {
                         let from = throw.from;
-                        self.boss.throws.push(throw);
+                        self.boss.throws.push(*throw);
                         self.boss_send(from, "ToolThrown");
                     }
                 }
@@ -1153,7 +1166,7 @@ impl GameplayWorld {
                         origin: None,
                         stretch: 1.0,
                     };
-                    self.owe(TOOL_SECONDS, Due::Throw(throw));
+                    self.owe(TOOL_SECONDS, Due::Throw(Box::new(throw)));
                 }
                 _ => {}
             }
@@ -1377,3 +1390,19 @@ impl ThrowDescription {
 #[cfg(test)]
 #[path = "entities_boss_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod look_tests {
+    use super::with_added_pitch;
+
+    /// T09-823: a puppet about to lob looks up by the throw's pitch, at its mark or straight ahead.
+    #[test]
+    fn a_throw_raises_the_look() {
+        assert_eq!(with_added_pitch(None, 0.0, 1.0), None);
+        assert_eq!(
+            with_added_pitch(Some((0.5, 0.25)), 0.5, 1.0),
+            Some((0.5, 0.75))
+        );
+        assert_eq!(with_added_pitch(None, 0.5, 1.0), Some((1.0, 0.5)));
+    }
+}

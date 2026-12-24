@@ -3,7 +3,7 @@ use ss2_physics::query::PhysMaterialId;
 use ss2_sim::{Record, RecordValue, Transform};
 
 use super::*;
-use crate::free_body::{Surface, SurfaceTable};
+use crate::free_body::{MaterialSpeed, Surface, SurfaceTable};
 
 fn puppet(id: u32, at: [f32; 3], health: i64) -> Record {
     Record {
@@ -98,12 +98,15 @@ fn a_puppet_lava_kills_is_counted() {
 }
 
 #[test]
-fn stepping_off_the_material_gives_the_next_touch_a_fresh_clock() {
+fn stepping_off_the_material_does_not_restart_its_clock() {
     let mut world = world_with_materials([500.0, 0.0, 0.0]);
     let feet = [(0, Vec3::ZERO)];
     assert_eq!(world.step_material_damage(&feet, 0.1, &on(2)).0.len(), 1);
     assert!(world.step_material_damage(&feet, 0.1, &on(2)).0.is_empty());
     world.step_material_damage(&feet, 0.1, &on(1));
+    assert!(world.step_material_damage(&feet, 0.1, &on(2)).0.is_empty());
+    // A period after the last blow it burns again, at once.
+    world.step_material_damage(&feet, 1.0, &on(1));
     assert_eq!(world.step_material_damage(&feet, 0.1, &on(2)).0.len(), 1);
 }
 
@@ -119,4 +122,29 @@ fn a_swamp_ticks_every_half_second_for_two_seats_independently() {
     // 1.1 s: at 0, 0.5 and 1.0 s for each of the two seats.
     assert_eq!(taken.len(), 6);
     assert!(taken.iter().all(|&(_, a, _)| a == 5.0));
+}
+
+#[test]
+fn a_floor_slows_who_stands_on_it_and_some_floors_players_only() {
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    let slow = |multiplier, players_only| MaterialSpeed {
+        multiplier,
+        players_only,
+    };
+    // Plain ground, a swamp that slows everyone and lava that slows the players.
+    world.surfaces = SurfaceTable::new(vec![Surface::DEFAULT; 3]).with_speeds(vec![
+        MaterialSpeed::NONE,
+        slow(0.7, false),
+        slow(0.75, true),
+    ]);
+    let material = |m| Some(PhysMaterialId(m));
+    assert_eq!(world.player_floor_speed(None), 1.0);
+    assert_eq!(world.player_floor_speed(material(1)), 1.0);
+    assert_eq!(world.player_floor_speed(material(2)), 0.7);
+    assert_eq!(world.player_floor_speed(material(3)), 0.75);
+    let id = world.puppets.values().next().unwrap().entity;
+    for (ground, factor) in [(2, Some(0.7)), (3, None), (1, None)] {
+        world.step_material_damage(&[], 0.01, &on(ground));
+        assert_eq!(world.material_slow.get(&id).copied(), factor, "{ground}");
+    }
 }

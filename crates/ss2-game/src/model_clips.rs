@@ -139,6 +139,9 @@ pub struct BlastEvent {
     /// event's frame (T09-113, [`crate::model_attach`]): by attachment name. Empty for a model
     /// with no attachments or one whose clips were not posed.
     pub places: Vec<(String, Placement)>,
+    /// `AnimEventFlags` bit 1: in a looping play it comes in the first round only.
+    #[serde(default)]
+    pub first_pass_only: bool,
 }
 
 impl BlastEvent {
@@ -217,7 +220,7 @@ pub struct PickedClip {
 #[serde(default)]
 pub struct ModelClips {
     /// Every clip of the animation host in the host's order (the first of a name wins).
-    clips: Vec<Clip>,
+    pub(crate) clips: Vec<Clip>,
     /// The scheme chain, the model's own scheme first, then its bases.
     schemes: Vec<AnimationScheme>,
     /// The moving-animation scheme chain ([`crate::moving_anim`]), the model's own first.
@@ -327,10 +330,11 @@ fn set_lengths(set: &AnimSet, rig: &AttachmentRig, names: &[String]) -> Vec<Clip
 }
 
 /// The `Melee blast` and `Shoot blast` events of an animation, by time, with its macro events
-/// and its tool events (T09-215). An event flagged "only when the animation wraps"
-/// (`AnimEventFlags` bit 1, `docs/re/helper-classes-events.md` section 1) never fires in a clip
-/// that plays once, which is how both attacks play it, so it is left out. A tool event flagged for
-/// the other way of playing (bit 4) is left out too, but for the store events of a draw clip, kept
+/// and its tool events (T09-215). `AnimEventFlags` bit 1 holds an event back only in the later
+/// passes of a looping play (`docs/re/helper-classes-events.md` section 1), so it is kept
+/// with [`BlastEvent::first_pass_only`] for the clips that are looped. A tool event flagged for
+/// the other way of playing
+/// (bit 4) is left out, but for the store events of a draw clip, kept
 /// as [`BlastKind::StoreToolBackwards`] for the clip played backwards.
 fn blast_events(
     a: &ss2_format_ans::Animation,
@@ -340,9 +344,6 @@ fn blast_events(
     let mut out: Vec<BlastEvent> = a
         .events
         .iter()
-        // A spawn source's release event is kept whatever its flags: without it the source's
-        // spawner would wait for the end of the clip.
-        .filter(|e| e.flags & 1 == 0 || e.class.ends_with("ReleaseSpawneeAnimEvent"))
         .filter_map(|e| {
             let (kind, member) = match e.class.as_str() {
                 "SMeleeDamageAnimEvent" | "CMeleeDamageAnimEvent" => {
@@ -366,6 +367,7 @@ fn blast_events(
             };
             if matches!(kind, BlastKind::PuppetDisappear | BlastKind::PuppetAppear) {
                 return Some(BlastEvent {
+                    first_pass_only: e.flags & 1 != 0,
                     kind,
                     id: String::new(),
                     seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
@@ -394,6 +396,7 @@ fn blast_events(
                 (e.name_param(member)?.to_string(), 0.0)
             };
             Some(BlastEvent {
+                first_pass_only: e.flags & 1 != 0,
                 kind,
                 id,
                 seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
@@ -959,10 +962,10 @@ pub type SharedClips = Arc<ClipTable>;
 mod tests {
     use super::*;
 
-    /// T09-114: a spawn source's release events are kept with the flag that drops an attack's
-    /// events (the spawner puppet's and the gun turret's carry it).
+    /// T09-114, T09-843: flag 1 (first pass of a loop only) drops nothing of a clip played once,
+    /// neither a spawn source's release nor an attack's blast.
     #[test]
-    fn a_release_event_is_kept_whatever_its_flags() {
+    fn a_first_loop_only_event_fires_in_a_clip_played_once() {
         let event = |class: &str, member: &str, flags| ss2_format_ans::AnimEvent {
             class: class.into(),
             frame: 20.0,
@@ -985,11 +988,12 @@ mod tests {
             scalars: Vec::new(),
             events: vec![
                 event("SPuppetReleaseSpawneeAnimEvent", "psae_idAttachment", 1),
-                event("SPuppetFireAnimEvent", "pfae_idBlast", 1),
+                event("SMeleeDamageAnimEvent", "mdae_idBlast", 1),
             ],
         };
         let events = blast_events(&animation, &AttachmentRig::default(), &[]);
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.first_pass_only));
         assert_eq!(events[0].kind, BlastKind::ReleaseSpawnee);
         assert_eq!(events[0].id, "Barrel01");
         assert!((events[0].seconds - 1.0).abs() < 1e-6);

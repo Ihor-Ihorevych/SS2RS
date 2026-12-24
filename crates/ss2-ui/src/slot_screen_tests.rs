@@ -97,11 +97,10 @@ fn a_save_is_overwritten_only_after_a_yes() {
     nav(&mut screen, NavInput::Down);
     assert_eq!(nav(&mut screen, NavInput::Activate), None);
     assert!(screen.asking());
-    // The question starts on "no".
-    assert_eq!(nav(&mut screen, NavInput::Activate), None);
-    assert!(!screen.asking());
-    nav(&mut screen, NavInput::Activate);
-    nav(&mut screen, NavInput::Left);
+    // The question starts on "yes" and swallows "back".
+    assert_eq!(nav(&mut screen, NavInput::Back), None);
+    assert!(screen.asking());
+    assert!(screen.view().confirm.expect("asks").yes_focused);
     // A yes asks for the name, with the old one in the field.
     assert_eq!(nav(&mut screen, NavInput::Activate), None);
     assert!(!screen.asking());
@@ -114,9 +113,10 @@ fn a_save_is_overwritten_only_after_a_yes() {
             "SAVE 0000!".to_string()
         ))
     );
-    // Back closes the question, not the screen.
+    // "No" closes the question, not the screen.
     nav(&mut screen, NavInput::Activate);
-    assert_eq!(nav(&mut screen, NavInput::Back), None);
+    nav(&mut screen, NavInput::Right);
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
     assert!(!screen.asking());
 }
 

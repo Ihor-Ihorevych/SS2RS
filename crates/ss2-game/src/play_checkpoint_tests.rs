@@ -303,6 +303,8 @@ fn restarting_the_chapter_rebuilds_the_player_and_brings_everything_back() {
     let score = s.game_mode().score();
 
     // Since: the enemy dies, both items are taken, points are made and the health is down.
+    let started = s.chapter_statistics().0;
+    s.play_time += 100.0;
     kill(&mut s, enemy);
     s.teleport(s.scene().start().position);
     assert_eq!(s.collect_pickups(None).len(), 2);
@@ -325,6 +327,7 @@ fn restarting_the_chapter_rebuilds_the_player_and_brings_everything_back() {
     assert_eq!((s.health(), s.armor()), (55.0, 20.0), "the saved player");
     assert_eq!(s.game_mode().lives_state(), lives);
     assert_eq!(s.game_mode().score(), score);
+    assert_eq!(s.level_statistics(0).playing_seconds, started);
     assert_eq!(s.deaths(), 0, "no death was counted");
     assert_eq!(s.take_boot(), Some(PlayerBoot::Restart));
     let given = s.boot_inventory(PlayerBoot::Restart, &carry("9")).unwrap();

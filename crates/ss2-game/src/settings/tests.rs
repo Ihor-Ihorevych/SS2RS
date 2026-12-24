@@ -491,8 +491,13 @@ fn every_range_row_walks_its_whole_grid_with_short_numbers() {
             continue;
         };
         let mut walk = screen.clone();
-        for _ in 0..200 {
-            walk.step(&id, Step::Decrease).unwrap();
+        // A wrapping row never stays at an end, so it is put there.
+        if screen.row(&id).unwrap().wraps {
+            walk.set_text(&id, &min.to_string()).unwrap();
+        } else {
+            for _ in 0..200 {
+                walk.step(&id, Step::Decrease).unwrap();
+            }
         }
         assert_eq!(
             walk.pending(&id),
@@ -502,6 +507,10 @@ fn every_range_row_walks_its_whole_grid_with_short_numbers() {
         let mut texts = vec![walk.pending(&id).unwrap().to_owned()];
         for _ in 0..200 {
             let t = walk.step(&id, Step::Increase).unwrap();
+            // A wrapping row comes back to the floor: that is the end of the grid.
+            if texts.first() == Some(&t) && texts.len() > 1 {
+                break;
+            }
             if texts.last() != Some(&t) {
                 texts.push(t);
             }
@@ -2305,4 +2314,21 @@ fn the_connection_limits_follow_the_connection_type() {
     let old = "connection_type = \"ISDN\"\nmax_bps_down = \"100000\"\nmax_bps_up = \"7500\"\n";
     let n = GameSettings::default().with_options_text(old).network;
     assert_eq!((n.connection, n.limits()), (1, (5_000, 65_536)));
+}
+
+/// T10-163: the original's integer boxes wrap from one end to the other, its sliders stop.
+#[test]
+fn a_number_box_wraps_at_its_ends() {
+    let mut screen = build_screen(&GameSettings::default(), &SIZES, 15.0).unwrap();
+    for (id, low, high) in [
+        ("max_bps_up", "2000", "10000"),
+        ("max_bps_down", "10000", "200000"),
+        ("puppet_radar_offset", "-200", "200"),
+    ] {
+        screen.set_text(id, high).unwrap();
+        assert_eq!(screen.step(id, Step::Increase).unwrap(), low, "{id}");
+        assert_eq!(screen.step(id, Step::Decrease).unwrap(), high, "{id}");
+    }
+    screen.set_text("gamma", "100").unwrap();
+    assert_eq!(screen.step("gamma", Step::Increase).unwrap(), "100");
 }

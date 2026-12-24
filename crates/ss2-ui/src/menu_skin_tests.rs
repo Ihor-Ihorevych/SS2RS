@@ -572,12 +572,13 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         })
         .collect();
     assert_eq!(
-        &labels[..5],
+        &labels[..6],
         [
             "SINGLE PLAYER",
             "MULTIPLAYER",
             "OPTIONS",
             "PROFILE SETTINGS",
+            "SELECT MOD",
             "EXTRAS"
         ]
     );
@@ -589,7 +590,7 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         vec![MenuCommand::OpenProfileSettings]
     );
     assert_eq!(menu.screen(), ScreenId::Title, "the host shows the list");
-    // The rows stand 25 units apart from 185, Quit at 360 as in the original's layout; the MODS row (T13-007) is one more.
+    // The rows stand 25 units apart from 185, Quit at 360 as in the original's layout; our two rows push it down by one.
     let rects = menu.item_rects();
     let quit = rects.last().expect("rows");
     assert!((quit.y / SY - (385.0 - 16.0)).abs() < 1e-3);

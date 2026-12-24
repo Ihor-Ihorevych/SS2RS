@@ -26,7 +26,7 @@ use ss2_physics::spatial::Layers;
 use crate::projectile::{DamageHit, DamageTarget, ProjectileId, TargetId};
 
 /// What it takes to shoot a class of projectile down; the default one cannot be.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShotDown {
     /// `gpp_slHealth` of a solid projectile; 0 for one that ignores damage.
     pub health: f32,
@@ -39,7 +39,7 @@ pub struct ShotDown {
 
 /// The hull of a projectile's mechanism, at stretch 1 (T09-814). The default is unknown: the
 /// flight is then the ball of [`crate::projectile::PROBE_RADIUS`].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlightHull {
     /// The radius of the ball or of the capsule, metres; 0 when unknown.
     pub radius: f32,
