@@ -34,10 +34,19 @@ reports each reason. Sound: attenuation and the exact boundary; closed doors and
 in two orders. **Eighteen deliberate breakages**; fifteen failed a test at once, **three survived** (a zero-length line, the exact range of a looker, and keeping the first way found instead of the shortest), and I added tests for them; the
 eighteenth (a self-portal listed twice) is equivalent. The first cone test was wrong (a direction 0.001 off the line has a cosine that rounds to exactly 1 in 32-bit floats) and was fixed.
 
-## Not covered (follow-up T07-024b)
+## What sight costs a level (T07-024b)
 
-- **Where sectors and portals come from.** Level data (T07-015) does not exist, so the graph is built by hand in tests. Doors that open and close must call `set_open`; nothing does.
+One look of the foe manager at a player is one `line_of_sight` ray (range and cone are a few multiplications before it). Measured 2026-12-24 with `crates/ss2-game/tests/sight_cost.rs` (data-gated, `#[ignore]`d; `cargo test --release -p ss2-game --test sight_cost -- --ignored --nocapture`), a release build on an Intel Core Ultra 9 185H, Windows 11 Pro, while other builds ran on the machine (so the numbers lean high):
+
+- the level with the most enemies over its whole run: `7_7_mental`, 920 (placed ones and what its spawners bring out, not all at once);
+- 3,429 lines through its collision, from where an enemy or its spawner stands to nav nodes within 100 m (20 % clear): **mean 3.0 µs, median 2.2 µs, 99th percentile 14.3 µs**;
+- **100 alive at once: 0.30 ms if all look on one tick, 0.05 ms a tick** when each looks every 0.1 s at 60 ticks a second; **500 alive: 1.5 ms and 0.25 ms**.
+
+So sight needs no scheduling beyond what there is (the foe manager's sleep, `ThinkGate`). Not measured: moving colliders (doors, props) add to a ray's cost.
+
+## Not covered
+
+- **Sectors and portals.** `SoundGraph` has no user in the game (sounds reach enemies by radius and a ray, `ss2_game::senses`), and no level data builds it. It is a tested library piece and nothing more.
 - **AI behaviour**: what a looker does with `Seen`, memory of a last known position, reaction time, noticing over several ticks. That is gameplay (T09).
 - **Sound categories and occlusion by geometry**: every sound is one number; a thin wall between two sectors with no portal blocks it completely and a thick one is no different from a thin one, and the distance inside a sector is not modelled.
-- **Cost**: `exposure` is one ray per point per looker; the speed of a level full of enemies looking every tick is not measured (a ray costs about 1 to 1.6 microseconds, `docs/rfcs/0008-physics-engine.md`), and no look-at-most-every-N-ticks scheduling exists.
 - **Sight through moving platforms and rotated or scaled shapes** is whatever `QueryWorld` does; capsule and box colliders are only as exact as its ray tests.
