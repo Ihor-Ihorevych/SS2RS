@@ -3857,7 +3857,11 @@ impl App {
         self.menu_view.set_window(window_now);
         self.menu_view.set_accessibility(&self.game.accessibility);
         // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
-        let dpi = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        // Not on a phone: it reports 2.5 to 3.5, and nobody has looked at lines that tall on its small canvas.
+        let dpi = match &self.window {
+            Some(window) if !cfg!(target_os = "android") => window.scale_factor(),
+            _ => 1.0,
+        };
         self.menu_view.set_system_scale(dpi, window_now);
         self.hud.set_system_scale(dpi);
         if let Some(renderer) = self.renderer.as_mut() {
