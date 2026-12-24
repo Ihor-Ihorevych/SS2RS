@@ -6785,6 +6785,7 @@ impl GameplayWorld {
             // T09-831: a puppet tied to a place does not leave it after its foe. The marker
             // movers, a patrol and a path are not held (`ValidateAndSetGoalPoint`).
             let range = puppet.senses.allowed_moving_range;
+            let mut tied = false;
             if range >= 0.0 {
                 let centre = puppet
                     .moving_range
@@ -6796,7 +6797,7 @@ impl GameplayWorld {
                         patrol_glue::Drive::Stand => false,
                     };
                 if held {
-                    steering.confine(
+                    tied = steering.confine(
                         puppet.position,
                         target,
                         engagement.chase_speed,
@@ -7150,6 +7151,11 @@ impl GameplayWorld {
                 // T09-020d: a scripted patrol flies its markers even with the AI off (Kleerofski
                 // to his diamond), as the brain's patrol does not need the AI.
                 let goal = match (steering.mover, steering.movement_goal_override) {
+                    // T09-855: a clipped goal keeps the mover's altitude.
+                    (_, Some(point)) if tied => Some((
+                        aloft.map_or(point, |(feet, h)| adjust(point, feet, h)),
+                        false,
+                    )),
                     (_, Some(marker)) => Some((marker, puppet.patrol.air.is_some())),
                     (MoverKind::DontMove, _) => None,
                     // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
@@ -7185,7 +7191,8 @@ impl GameplayWorld {
                     None => puppet.vigour.coast(puppet.position, thrust.1, dt),
                 };
                 // A scripted flight to a marker goes where it is sent.
-                if steering.movement_goal_override.is_some() && puppet.patrol.air.is_none() {
+                if steering.movement_goal_override.is_some() && !tied && puppet.patrol.air.is_none()
+                {
                     to
                 } else {
                     let floor = aloft.map_or(to.y, |(feet, _)| feet.y - puppet.hull.bottom);
@@ -7457,7 +7464,10 @@ impl GameplayWorld {
                     let flight = crate::air_flight::Flight {
                         from,
                         step: new_position - from,
-                        marker: pass.or(steering.movement_goal_override),
+                        marker: pass.or(steering.movement_goal_override.map(|p| match altitude {
+                            Some(y) if tied => Vec3::new(p.x, y, p.z),
+                            _ => p,
+                        })),
                         foe: target,
                         towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
                         altitude,
@@ -7530,6 +7540,7 @@ impl GameplayWorld {
                     // flying boss. T09-789: and as his, its scripted flight to a marker goes
                     // where it is sent.
                     let sent = steering.movement_goal_override.is_some()
+                        && !tied
                         && pass.is_none()
                         && puppet.patrol.air.is_none();
                     let kept = if sent {
