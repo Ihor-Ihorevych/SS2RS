@@ -87,6 +87,9 @@ pub struct Surface {
     pub uv_sets: Vec<Vec<[f32; 2]>>,
     /// The UV map id of each stream of [`Surface::uv_sets`].
     pub uv_map_ids: Vec<u32>,
+    /// The name of each stream's UV map: its id is an index into the identifier table of the file the mesh was
+    /// read from. Empty where the table has no entry. Ids of different files cannot be compared, names can.
+    pub uv_map_names: Vec<String>,
     /// Four bone weights per vertex (sum about 255; all zero = not skinned), skinned surfaces only.
     pub bone_weights: Option<Vec<[u8; 4]>>,
     /// Four bone indices per vertex into [`Surface::bone_palette`], skinned surfaces only.
@@ -594,6 +597,7 @@ impl Mesh {
             normals,
             tangents,
             uv_sets,
+            uv_map_names: uv_map_ids.iter().map(|&id| ident(container, id)).collect(),
             uv_map_ids,
             bone_weights,
             bone_indices,

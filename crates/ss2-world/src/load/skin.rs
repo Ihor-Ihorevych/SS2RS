@@ -318,7 +318,7 @@ pub(super) fn append_skinned_surface(
 
 /// The skinned parts of one level of detail's `surfaces`, one per material: `material_of(i)` gives surface `i`'s scene
 /// material, base-colour UV map and the UV maps of the part's second and third coordinates, if it needs them
-/// ([`SkinnedPart::mask_uvs`], [`SkinnedPart::third_uvs`]). With `lightmap_stream`, every part also gets lightmap UVs from that position
+/// ([`SkinnedPart::mask_uvs`], [`SkinnedPart::third_uvs`]). With `lightmap_stream`, every part also gets lightmap UVs from that stream
 /// (the loader's module docs, "Lightmaps"; chosen by `lightmap::choose`, the same rule as a static mesh's). Parts
 /// that are empty or fail validation are left out (their errors returned). `idents` is the identifier table of the
 /// file `surfaces` were read from: palette entries name their bones through it ([`palette_joints`]).
@@ -326,7 +326,7 @@ pub(super) fn skinned_parts(
     surfaces: &[Surface],
     skeleton: &SkeletonData,
     idents: &[String],
-    lightmap_stream: Option<usize>,
+    lightmap_stream: Option<&super::LightStream>,
     mut material_of: impl FnMut(usize) -> (u32, Option<u32>, Option<u32>, Option<u32>),
 ) -> (Vec<SkinnedPart>, Vec<String>, usize) {
     let mut parts: Vec<SkinnedPart> = Vec::new();
@@ -363,7 +363,8 @@ pub(super) fn skinned_parts(
             &mut parts[p].mesh,
             surface,
             uv_map,
-            lightmap_stream,
+            // A surface without the stream still gets lightmap UVs (zeros), in step with the vertices.
+            lightmap_stream.map(|s| s.of(surface).unwrap_or(usize::MAX)),
             skeleton,
             idents,
         );
@@ -524,6 +525,7 @@ mod tests {
             tangents: None,
             uv_sets: vec![vec![[0.0; 2]; 3]],
             uv_map_ids: vec![0],
+            uv_map_names: Vec::new(),
             bone_weights: Some(vec![[255, 0, 0, 0], [128, 127, 0, 0], [0, 0, 0, 0]]),
             bone_indices: Some(vec![[0, 0, 0, 0], [0, 1, 0, 0], [1, 0, 0, 0]]),
             bone_palette: palette,
@@ -607,9 +609,13 @@ mod tests {
         });
         assert_eq!(parts[0].mesh.lightmap_uvs, None);
         // With one, every vertex gets slot 1's coordinates, independent of the base-colour UV map.
-        let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], Some(1), |_| {
-            (0, Some(0), None, None)
-        });
+        let (parts, _, _) = skinned_parts(
+            &[two_streams],
+            &s,
+            &[],
+            Some(&super::super::LightStream::At(1)),
+            |_| (0, Some(0), None, None),
+        );
         assert_eq!(
             parts[0].mesh.lightmap_uvs,
             Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])

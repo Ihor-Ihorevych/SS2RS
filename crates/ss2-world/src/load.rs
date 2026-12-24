@@ -60,44 +60,23 @@
 //!
 //! A static model whose model instance carries an oven modifier (`wld-lighting.md`, "Baked
 //! lightmaps", read by [`ss2_format_wld::Lightmap`]) is lit by its own baked texture
-//! (T07-035). The modifier's UV map id names none of the mesh's streams, so the lightmap's UVs
-//! are chosen from the mesh data by the spec's rule (reader invariant 3, T01-407 and T01-420):
-//! of the UV streams of the drawn level of detail, the one whose coordinates all lie in [0, 1]
-//! and whose triangles, over all surfaces together, do not overlap (at most 2 % of the rasterized
-//! area covered twice). With no such stream, the least-overlapping stream that still lies in
-//! [0, 1] is taken; equal overlaps go to a stream no surface's material uses (the UV map of a
-//! non-empty texture group of any config), then to the lowest position. Every part of the model
-//! gets [`MeshData::lightmap_uvs`] from the chosen stream. With several such streams, the one
-//! with the least overlap is taken (T01-420 stage 1); when several tie on it (usually at 0 %; overlaps within 0.1 % of the least tie with it, T04-113),
-//! **each lit placement chooses for itself** (T07-045): of the tied streams, the one whose
-//! footprint is the most lit in the placement's own lightmap (decoded at mip 0; T01-420 stage 2
-//! with T01-421's lit-texel test), and on a further tie a stream no material uses, then the
-//! lowest position (stage 3). The model as built carries the stage-3 stream; a placement that
-//! chooses another one is pointed at a **variant** of the model: a copy of its [`ModelData`]
-//! (same name, parts, materials and collision) whose lightmap UVs come from that stream, added
-//! after the other models once per (model, stream). So [`MeshData::lightmap_uvs`] stays one
-//! stream per model (RFC 0013), and only the lightmaps of these placements are decoded. A model
-//! with no stream in [0, 1] at all gets no lightmap UVs and its lit placements stay unlit with
-//! one skipped line (**a departure from the spec**, whose slot-0 fallback samples the lightmap
-//! through a tiling channel there: dark bands). This is done only for models that some
-//! lit placement uses. A placement then gets [`Instance::lightmap`]: its texture,
+//! (T07-035). Its UVs are the mesh's stream of the **name** the modifier gives its UV map: the world's identifier
+//! table names it, the mesh file's table names the streams, and the two ids cannot be compared (T01-419). A mesh
+//! without that name has its stream guessed from the layout, and one with no stream to guess is drawn unlit with one
+//! skipped line (the `lightmap` module). There is one stream per model: every part gets [`MeshData::lightmap_uvs`]
+//! from it, and only the models that some lit placement uses get any. The name is that of the model's first lit
+//! placement (in every retail level all placements of a model agree on the stream).
+//! A placement then gets [`Instance::lightmap`]: its texture,
 //! converted by the same texture path as the others (the size limit, BC kept, RGBA8 from
 //! BGR/BGRA, appended after the file textures); a lightmap that cannot be read or converted
 //! leaves the placement unlit with a skipped line. Of several oven modifiers only the first is
 //! used (the spec does not say how they combine). The UVs are kept as authored, like the base UVs.
 //! [`load_level_with_report`] also returns how often each case happened ([`LightmapReport`]).
 //!
-//! An **animated** model's chosen stream (the one `lightmap::choose` picks for its drawn level of detail; T04-047,
-//! RFC 0013 amendment 10) is the same as the static build's: every [`crate::scene::SkinnedPart`]'s mesh gets
-//! lightmap UVs from that position too, so a lit placement of an animated model gets
+//! An **animated** model takes the same stream as the static build (T04-047, RFC 0013 amendment 10): every
+//! [`crate::scene::SkinnedPart`]'s mesh gets lightmap UVs from it, so a lit placement of an animated model gets
 //! [`crate::scene::SkinnedInstance::lightmap`] exactly when a lit static placement of the same model would get
-//! [`Instance::lightmap`] Ã¢â‚¬â€ through [`LightmapReport::lightmapped`], `unlit_no_uvs` and `unlit_texture`, shared
-//! with the static placements. The one piece of the static rule an animated model does not get is the
-//! **per-placement** tie-break of stage 2 (several candidate streams tied on overlap): a static model can
-//! duplicate itself into a stream-specific variant per placement, but an animated model's mesh is bound to one
-//! skeleton and bone palette, so duplicating it for a tie is left for a future task if retail data ever needs it
-//! (none measured so far ties for an animated model); every placement of such a model gets the model's one
-//! stage-3 stream instead.
+//! [`Instance::lightmap`], and both count in the same [`LightmapReport`] fields.
 //!
 //! ## Layered ground
 //!
@@ -377,6 +356,7 @@ use crate::scene::{
     SkinnedModelData, SkyData, SpawnPoint,
 };
 use frame::Frame;
+use lightmap::LightStream;
 
 /// How to load a level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,8 +398,8 @@ pub struct LightmapReport {
     pub lit_placements: usize,
     /// Placements that got a lightmap ([`Instance::lightmap`] or [`crate::scene::SkinnedInstance::lightmap`]).
     pub lightmapped: usize,
-    /// Lit placements left unlit because their model has no lightmap UVs (no UV stream in
-    /// [0, 1]): static or animated alike, since both get lightmap UVs from the same chosen stream (T04-047).
+    /// Lit placements left unlit because their model has no lightmap UVs (neither the
+    /// name nor a stream in [0, 1]): static or animated alike, since both get lightmap UVs from the same chosen stream (T04-047).
     pub unlit_no_uvs: usize,
     /// Lit placements left unlit because their lightmap could not be read or converted: static or animated alike.
     pub unlit_texture: usize,
@@ -434,28 +414,11 @@ pub struct LightmapReport {
     pub dropped: usize,
     /// Distinct loaded models that some lit placement uses.
     pub lit_models: usize,
-    /// Of those, models with exactly one candidate stream, by the stream's position in the
-    /// surfaces' UV streams (slot order).
-    pub one_candidate: BTreeMap<usize, usize>,
-    /// Lit models with several candidate streams.
-    pub several: usize,
-    /// Of those, models whose candidates tie on the least overlap: each placement chooses.
-    pub several_tied: usize,
-    /// Lightmapped placements of models with several candidate streams whose stream the
-    /// overlap decided (T01-420 stage 1, the same for the whole model).
-    pub several_by_overlap: usize,
-    /// Lightmapped placements whose stream their own lightmap's lit fraction decided (stage 2).
-    pub several_by_lit_fraction: usize,
-    /// Lightmapped placements whose tied streams tie on the lit fraction too: the first in
-    /// stage-3 order (a stream no material uses, then the lowest position).
-    pub several_by_order: usize,
-    /// Model variants added for placements that chose another stream than their model's.
-    pub variant_models: usize,
-    /// Lit models without a candidate, given the least-overlapping stream in [0, 1].
-    pub near_miss: usize,
-    /// Of those, models whose stream is not slot 0.
-    pub near_miss_not_slot_zero: usize,
-    /// Lit models without any UV stream in [0, 1]: no lightmap UVs.
+    /// Of those, models whose lightmap stream has the oven modifier's UV map name.
+    pub by_name: usize,
+    /// Lit models without that name, by the position of the stream guessed from the layout.
+    pub guessed: BTreeMap<usize, usize>,
+    /// Lit models without the name or a stream to guess: no lightmap UVs.
     pub none_in_range: usize,
 }
 
@@ -558,7 +521,7 @@ pub fn load_standalone_model(
         report: LightmapReport::default(),
     };
     let built = loader
-        .model(path, false, 0)
+        .model(path, false, UNLIT)
         .map_err(|e| Error::invalid("standalone model", format!("{}: {e}", path.as_str())))?;
     let paths = std::mem::take(&mut loader.texture_paths);
     let textures = paths
@@ -611,7 +574,7 @@ pub fn load_world_models(
         let Ok(model) = ss2_format_mdl::Model::from_object(&container, &decoded, object) else {
             continue;
         };
-        let Ok(built) = loader.model_parts(&name, &model, &[], false, 0, false) else {
+        let Ok(built) = loader.model_parts(&name, &model, &[], false, UNLIT, false) else {
             continue;
         };
         let paths = std::mem::take(&mut loader.texture_paths);
@@ -695,9 +658,12 @@ impl LevelScene {
         let built: Vec<Result<ModelData>> = paths
             .iter()
             .map(|path| {
-                loader.model(path, true, 0).map(|b| b.model).map_err(|e| {
-                    Error::invalid("substitute model", format!("{}: {e}", path.as_str()))
-                })
+                loader
+                    .model(path, true, UNLIT)
+                    .map(|b| b.model)
+                    .map_err(|e| {
+                        Error::invalid("substitute model", format!("{}: {e}", path.as_str()))
+                    })
             })
             .collect();
         let textures = std::mem::take(&mut loader.texture_paths);
@@ -867,28 +833,13 @@ fn scene_of_world(
             total: n(total),
         });
     };
-    let mut loader = Loader {
-        vfs,
-        skipped: Vec::new(),
-        materials: Vec::new(),
-        material_ids: BTreeMap::new(),
-        material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
-        texture_paths: Vec::new(),
-        texture_ids: BTreeMap::new(),
-        mtr_cache: BTreeMap::new(),
-        skeleton_cache: BTreeMap::new(),
-        anim_cache: BTreeMap::new(),
-        report: LightmapReport::default(),
-    };
-    // Lit models with several candidate streams, by scene index: their streams tied on overlap
-    // (`None`: overlap decided).
-    let mut several: BTreeMap<u32, Option<Tie>> = BTreeMap::new();
-
+    let mut loader = Loader::new(vfs);
     // The distinct models in order of first use, with how many placements use each, whether any
     // of them has a hull and how many of them are lit.
     let mut model_order: Vec<ModelKey> = Vec::new();
     let mut model_use: BTreeMap<ModelKey, (usize, bool, usize)> = BTreeMap::new();
+    // The UV map name of each lit model's first lit placement.
+    let mut uv_map_names: BTreeMap<ModelKey, &str> = BTreeMap::new();
     let mut placement_model: Vec<Option<ModelKey>> = Vec::with_capacity(world.static_models.len());
     for m in &world.static_models {
         let path = match &m.model {
@@ -912,6 +863,9 @@ fn scene_of_world(
             entry.0 += 1;
             entry.1 |= m.has_hull;
             entry.2 += usize::from(m.lightmap.is_some());
+            if let Some(lm) = &m.lightmap {
+                uv_map_names.entry(p.clone()).or_insert(&lm.uv_map.name);
+            }
         }
         placement_model.push(path);
     }
@@ -922,7 +876,11 @@ fn scene_of_world(
     let mut skinned_index: BTreeMap<ModelKey, u32> = BTreeMap::new();
     report(progress, LoadStage::Models, 0, model_order.len());
     for (i, key) in model_order.iter().enumerate() {
-        let (uses, collide, lit) = model_use[key];
+        let (uses, collide, placements) = model_use[key];
+        let lit = Lit {
+            placements,
+            uv_map: uv_map_names.get(key).copied().unwrap_or_default(),
+        };
         let (label, built) = match key {
             ModelKey::File(path) => (
                 format!("`{}`", path.as_str()),
@@ -948,15 +906,9 @@ fn scene_of_world(
                 skinned_index.insert(key.clone(), index_u32(skinned_models.len()));
                 skinned_models.push(skinned);
             }
-            Ok(Built {
-                model, several: s, ..
-            }) => {
-                let index = index_u32(models.len());
-                model_index.insert(key.clone(), index);
+            Ok(Built { model, .. }) => {
+                model_index.insert(key.clone(), index_u32(models.len()));
                 models.push(model);
-                if let Some(tie) = s {
-                    several.insert(index, tie);
-                }
             }
             Err(why) => loader.skip(format!(
                 "model {label}: {why} ({uses} placement{} left out)",
@@ -1106,7 +1058,7 @@ fn scene_of_world(
                             &model,
                             &file_idents(&bytes),
                             false,
-                            0,
+                            UNLIT,
                             false,
                         )
                     });
@@ -1198,36 +1150,12 @@ fn scene_of_world(
             .texture
             .as_ref()
             .map_err(String::clone)
-            .and_then(|t| texture_data(t, options.max_texture_size).map(|d| (t, d)))
+            .and_then(|t| texture_data(t, options.max_texture_size))
         {
-            Ok((t, data)) => {
+            Ok(data) => {
                 textures.push(data);
                 instance.lightmap = Some(index_u32(textures.len() - 1));
                 loader.report.lightmapped += 1;
-                match several.get_mut(&instance.model) {
-                    None => {}
-                    Some(None) => loader.report.several_by_overlap += 1,
-                    Some(Some(tie)) => {
-                        let label = format!("static model {} ({})", m.serial, m.name);
-                        let chosen = loader.choose_stream(tie, t, &label);
-                        if let Some((parts, index)) =
-                            chosen.checked_sub(1).map(|i| &mut tie.variants[i])
-                        {
-                            let base = instance.model as usize;
-                            instance.model = *index.get_or_insert_with(|| {
-                                models.push(ModelData {
-                                    lods: Default::default(),
-                                    cull: models[base].cull,
-                                    name: models[base].name.clone(),
-                                    parts: std::mem::take(parts),
-                                    collision: models[base].collision.clone(),
-                                });
-                                loader.report.variant_models += 1;
-                                index_u32(models.len() - 1)
-                            });
-                        }
-                    }
-                }
             }
             Err(why) => {
                 loader.report.unlit_texture += 1;
@@ -1238,13 +1166,7 @@ fn scene_of_world(
             }
         }
     }
-    // An animated placement's own lightmap (T04-047): the same rule as a static placement's, since its model's
-    // parts got lightmap UVs from the same stream (`Loader::skinned`'s `lightmap_stream`). Ties among several
-    // candidate streams are not re-chosen per placement here (`Built::lightmap_stream`'s doc): every instance of a
-    // tied model gets the model's one stream, so `unlit_animated` only still counts a placement whose model (and so
-    // every placement of it, static or animated alike) has no lightmap UVs or texture at all Ã¢â‚¬â€ a case already
-    // covered by `unlit_no_uvs`/`unlit_texture` below, leaving nothing left for it to count in the retail data
-    // measured so far.
+    // An animated placement's own lightmap (T04-047): the same rule as a static placement's.
     for (instance, m) in skinned_instances.iter_mut().zip(&skinned_instance_source) {
         let Some(lm) = &m.lightmap else { continue };
         let model = &skinned_models[instance.model as usize];
@@ -1256,9 +1178,9 @@ fn scene_of_world(
             .texture
             .as_ref()
             .map_err(String::clone)
-            .and_then(|t| texture_data(t, options.max_texture_size).map(|d| (t, d)))
+            .and_then(|t| texture_data(t, options.max_texture_size))
         {
-            Ok((_, data)) => {
+            Ok(data) => {
                 textures.push(data);
                 instance.lightmap = Some(index_u32(textures.len() - 1));
                 loader.report.lightmapped += 1;
@@ -1668,34 +1590,31 @@ fn material_key(m: &MaterialData) -> MaterialKey {
     )
 }
 
-/// A built model and, when it is lit with several candidate streams, `Some` with the streams
-/// tied on overlap (`Some(None)`: the overlap decided).
+/// A built model.
 struct Built {
     model: ModelData,
-    several: Option<Option<Tie>>,
     /// The model drawn animated, when it is one (module docs, "Animated models"); its placements
     /// then become skinned instances and `model` is not used.
     skinned: Option<SkinnedModelData>,
-    /// The lightmap stream chosen for `model.parts` (`None` without a lit placement or no stream in [0, 1]); given
-    /// to the skinned build too, so a part of `skinned` gets lightmap UVs from the same position (T04-047). Ties
-    /// (`several`) are not re-chosen per placement for an animated model: every instance gets this stream, the
-    /// model's stage-3 default, rather than `ss2_world::load`'s per-placement `Tie` mechanism (a minimal boundary
-    /// choice; `docs/rfcs/0013-level-scene-boundary.md` amendment 10).
-    lightmap_stream: Option<usize>,
+    /// The lightmap stream chosen for `model.parts` (`None` without a lit placement or a stream to take); given to
+    /// the skinned build too, so a part of `skinned` gets lightmap UVs from the same stream (T04-047).
+    lightmap_stream: Option<LightStream>,
 }
 
-/// A lit model whose candidate streams tie on overlap: each lit placement chooses among them by
-/// its own lightmap (module docs, "Lightmaps").
-struct Tie {
-    /// The tied streams' positions in stage-3 order; the model as built uses the first.
-    streams: Vec<usize>,
-    /// The surfaces of the drawn level of detail, for the lit fractions.
-    surfaces: Vec<Surface>,
-    /// For each later stream (`variants[i]` for `streams[i + 1]`), the model's parts with that
-    /// stream's lightmap UVs, and the scene index of the variant once a placement chose it
-    /// (the parts are then moved into it).
-    variants: Vec<(Vec<ModelPart>, Option<u32>)>,
+/// What the lit placements of a model ask of its build.
+#[derive(Clone, Copy, Debug)]
+struct Lit<'a> {
+    /// How many there are.
+    placements: usize,
+    /// The UV map name of their oven modifier.
+    uv_map: &'a str,
 }
+
+/// No lit placement: no lightmap UVs.
+const UNLIT: Lit<'static> = Lit {
+    placements: 0,
+    uv_map: "",
+};
 
 /// The state of one load: what was skipped and the de-duplicated materials and textures.
 struct Loader<'a> {
@@ -1722,7 +1641,24 @@ struct Loader<'a> {
     report: LightmapReport,
 }
 
-impl Loader<'_> {
+impl<'a> Loader<'a> {
+    fn new(vfs: &'a dyn Vfs) -> Self {
+        Loader {
+            vfs,
+            skipped: Vec::new(),
+            materials: Vec::new(),
+            material_ids: BTreeMap::new(),
+            material_presets: BTreeMap::new(),
+            third_maps: BTreeMap::new(),
+            texture_paths: Vec::new(),
+            texture_ids: BTreeMap::new(),
+            mtr_cache: BTreeMap::new(),
+            skeleton_cache: BTreeMap::new(),
+            anim_cache: BTreeMap::new(),
+            report: LightmapReport::default(),
+        }
+    }
+
     fn skip(&mut self, line: String) {
         self.skipped.push(line);
     }
@@ -1733,7 +1669,7 @@ impl Loader<'_> {
         &mut self,
         path: &VfsPath,
         collide: bool,
-        lit: usize,
+        lit: Lit<'_>,
     ) -> std::result::Result<Built, String> {
         let bytes = self.vfs.read(path).map_err(|e| e.to_string())?;
         let model = Model::from_bytes(&bytes).map_err(|e| e.to_string())?;
@@ -1754,7 +1690,7 @@ impl Loader<'_> {
         model: &Model,
         idents: &[String],
         collide: bool,
-        lit: usize,
+        lit: Lit<'_>,
         animate: bool,
     ) -> std::result::Result<Built, String> {
         match model.mesh() {
@@ -1769,7 +1705,7 @@ impl Loader<'_> {
                         idents,
                         &lookup,
                         &built.model,
-                        built.lightmap_stream,
+                        built.lightmap_stream.as_ref(),
                     );
                 }
                 Ok(built)
@@ -1803,7 +1739,7 @@ impl Loader<'_> {
                         &mesh_idents,
                         &lookup,
                         &built.model,
-                        built.lightmap_stream,
+                        built.lightmap_stream.as_ref(),
                     );
                 }
                 Ok(built)
@@ -1948,7 +1884,7 @@ impl Loader<'_> {
         model: &Model,
         mesh: &Mesh,
         collide: bool,
-        lit: usize,
+        lit: Lit<'_>,
         embedded: &dyn Fn(u32) -> Option<&'m Material>,
     ) -> std::result::Result<Built, String> {
         let lod = mesh
@@ -1957,17 +1893,8 @@ impl Loader<'_> {
             .find(|l| l.is_for_pc())
             .ok_or("no level of detail is for the PC")?;
         let materials = self.surface_materials(name, model, 0, lod, embedded);
-        let lightmap_choice = (lit > 0).then(|| {
-            let uv_ids: Vec<Vec<u32>> = materials
-                .iter()
-                .map(|m| m.as_ref().map(material_uv_ids).unwrap_or_default())
-                .collect();
-            lightmap::choose(&lod.surfaces, &uv_ids)
-        });
-        let lightmap_stream = lightmap_choice
-            .as_ref()
-            .and_then(lightmap::StreamChoice::stream);
-        let (kept, left_out) = self.parts(&lod.surfaces, &materials, lightmap_stream);
+        let lightmap_stream = self.lightmap_stream(&lod.surfaces, &materials, lit);
+        let (kept, left_out) = self.parts(&lod.surfaces, &materials, lightmap_stream.as_ref());
         for e in left_out {
             self.skip(format!("model `{name}`: a part is left out: {e}"));
         }
@@ -1976,21 +1903,8 @@ impl Loader<'_> {
         }
         // Only a level's own placements are drawn with the coarser levels (a model with a second mesh instance is not).
         let collide_lods = model.meshes.len() == 1;
-        let mut several = None;
-        if let Some(choice) = &lightmap_choice {
-            self.count_lightmap_choice(name, choice, lit);
-            if let lightmap::StreamChoice::Several { .. } = choice {
-                several = Some(choice.ties().map(|tied| {
-                    Tie {
-                        streams: tied.to_vec(),
-                        surfaces: lod.surfaces.clone(),
-                        variants: tied[1..]
-                            .iter()
-                            .map(|&k| (self.parts(&lod.surfaces, &materials, Some(k)).0, None))
-                            .collect(),
-                    }
-                }));
-            }
+        if lit.placements > 0 {
+            self.count_lightmap_choice(name, lightmap_stream.as_ref(), lit.placements);
         }
         let collision = if collide {
             let coarsest = mesh
@@ -2027,7 +1941,6 @@ impl Loader<'_> {
                 parts: kept,
                 collision,
             },
-            several,
             skinned: None,
             lightmap_stream,
         })
@@ -2043,7 +1956,7 @@ impl Loader<'_> {
         model: &Model,
         mesh: &Mesh,
         first: &[ModelPart],
-        lit: usize,
+        lit: Lit<'_>,
         embedded: &dyn Fn(u32) -> Option<&'m Material>,
     ) -> Lods<ModelPart> {
         let levels: Vec<&Lod> = mesh.lods.iter().filter(|l| l.is_for_pc()).collect();
@@ -2054,17 +1967,9 @@ impl Loader<'_> {
         let mut coarser = Vec::new();
         for lod in &levels[1..] {
             let materials = self.surface_materials(name, model, 0, lod, embedded);
-            // Each level's own lightmap stream (the unwrap's position among its UV streams).
-            let stream = (lit > 0)
-                .then(|| {
-                    let uv_ids: Vec<Vec<u32>> = materials
-                        .iter()
-                        .map(|m| m.as_ref().map(material_uv_ids).unwrap_or_default())
-                        .collect();
-                    lightmap::choose(&lod.surfaces, &uv_ids)
-                })
-                .and_then(|choice| choice.stream());
-            let (kept, left_out) = self.parts(&lod.surfaces, &materials, stream);
+            // Each level's own lightmap stream.
+            let stream = self.lightmap_stream(&lod.surfaces, &materials, lit);
+            let (kept, left_out) = self.parts(&lod.surfaces, &materials, stream.as_ref());
             for e in left_out {
                 self.skip(format!(
                     "model `{name}`: a part of a coarser level is left out: {e}"
@@ -2104,7 +2009,7 @@ impl Loader<'_> {
         skeleton: &SkeletonData,
         first: &[crate::scene::SkinnedPart],
         idents: &[String],
-        lightmap_stream: Option<usize>,
+        lightmap_stream: Option<&LightStream>,
         embedded: &dyn Fn(u32) -> Option<&'m Material>,
     ) -> Lods<crate::scene::SkinnedPart> {
         let levels: Vec<&Lod> = mesh.lods.iter().filter(|l| l.is_for_pc()).collect();
@@ -2148,7 +2053,7 @@ impl Loader<'_> {
     /// needs a skinned surface in its drawn level of detail, a readable skeleton and an animation
     /// that binds to it. `stat` is the static build (its collision is reused). `lightmap_stream` is
     /// `stat`'s chosen lightmap stream (`build`'s `lightmap_stream`, T04-047): every animated part gets lightmap
-    /// UVs from the same position, so a lit placement of this model gets its lightmap exactly when a static
+    /// UVs from the same stream, so a lit placement of this model gets its lightmap exactly when a static
     /// placement of it would. A model that has what it takes but whose skeleton or animations cannot be used gets
     /// a skipped line. `idents` is the identifier table of the file `mesh` was read from: the
     /// palette entries of its surfaces name their bones through it (`skin::skinned_parts`).
@@ -2161,7 +2066,7 @@ impl Loader<'_> {
         idents: &[String],
         embedded: &dyn Fn(u32) -> Option<&'m Material>,
         stat: &ModelData,
-        lightmap_stream: Option<usize>,
+        lightmap_stream: Option<&LightStream>,
     ) -> Option<SkinnedModelData> {
         let lod = mesh.lods.iter().find(|l| l.is_for_pc())?;
         if !lod.surfaces.iter().any(skin::is_skinned) || model.anim_sets.is_empty() {
@@ -2435,7 +2340,7 @@ impl Loader<'_> {
                 return None;
             }
         };
-        match self.model_parts(raw, &model, &[], false, 0, false) {
+        match self.model_parts(raw, &model, &[], false, UNLIT, false) {
             Ok(built) => Some(built.model),
             Err(e) => {
                 self.skip(format!("attachment `{raw}` (used by `{user}`): {e}"));
@@ -2503,12 +2408,12 @@ impl Loader<'_> {
     }
 
     /// The parts of the surfaces of one level of detail (their `materials`), with lightmap UVs
-    /// from the stream at position `lightmap_stream`; and why parts were left out.
+    /// from `lightmap_stream`; and why parts were left out.
     fn parts(
         &mut self,
         surfaces: &[Surface],
         materials: &[Option<Material>],
-        lightmap_stream: Option<usize>,
+        lightmap_stream: Option<&LightStream>,
     ) -> (Vec<ModelPart>, Vec<String>) {
         let mut parts: Vec<ModelPart> = Vec::new();
         let mut part_of: BTreeMap<u32, usize> = BTreeMap::new();
@@ -2534,7 +2439,9 @@ impl Loader<'_> {
                     let uvs = parts[i].third_uvs.get_or_insert_with(Vec::new);
                     append_uv_stream(uvs, surface, Some(map));
                 }
-                append_surface(&mut parts[i].mesh, surface, uv_map, lightmap_stream);
+                // A surface without the stream still gets lightmap UVs (zeros), in step with the vertices.
+                let lightmap = lightmap_stream.map(|s| s.of(surface).unwrap_or(usize::MAX));
+                append_surface(&mut parts[i].mesh, surface, uv_map, lightmap);
                 append_tangents(&mut parts[i].mesh, surface);
             };
         for (surface, material) in surfaces.iter().zip(materials) {
@@ -2580,54 +2487,37 @@ impl Loader<'_> {
         (kept, left_out)
     }
 
-    /// Which of `tie`'s streams a placement takes, by its own lightmap `texture` (module docs,
-    /// "Lightmaps"): the index into [`Tie::streams`]. `label` names the placement in a skipped
-    /// line when the lightmap cannot be decoded (it then keeps the model's stream).
-    fn choose_stream(&mut self, tie: &Tie, texture: &Texture, label: &str) -> usize {
-        let image = match texture.decode_level(0) {
-            Ok(image) => image,
-            Err(e) => {
-                self.report.several_by_order += 1;
-                self.skip(format!(
-                    "{label}: lightmap cannot be decoded to choose its stream: {e} (the \
-                     model's stream is kept)"
-                ));
-                return 0;
-            }
-        };
-        let fractions: Vec<lightmap::LitFraction> = tie
-            .streams
-            .iter()
-            .map(|&k| lightmap::lit_fraction(&tie.surfaces, k, &image))
-            .collect();
-        let (chosen, stage) = lightmap::choose_tied(&fractions);
-        match stage {
-            lightmap::Stage::LitFraction => self.report.several_by_lit_fraction += 1,
-            lightmap::Stage::Order => self.report.several_by_order += 1,
+    /// The lightmap stream of one level of detail's `surfaces` (their `materials`), when lit placements use the
+    /// model.
+    fn lightmap_stream(
+        &self,
+        surfaces: &[Surface],
+        materials: &[Option<Material>],
+        lit: Lit<'_>,
+    ) -> Option<LightStream> {
+        if lit.placements == 0 {
+            return None;
         }
-        chosen
+        let uv_ids: Vec<Vec<u32>> = materials
+            .iter()
+            .map(|m| m.as_ref().map(material_uv_ids).unwrap_or_default())
+            .collect();
+        lightmap::choose(surfaces, lit.uv_map, &uv_ids)
     }
 
     /// Count which rule chose the lightmap stream of a lit model; a model left without one gets a
     /// skipped line.
-    fn count_lightmap_choice(&mut self, name: &str, choice: &lightmap::StreamChoice, lit: usize) {
+    fn count_lightmap_choice(&mut self, name: &str, choice: Option<&LightStream>, lit: usize) {
         let report = &mut self.report;
         report.lit_models += 1;
         match choice {
-            lightmap::StreamChoice::One(k) => *report.one_candidate.entry(*k).or_default() += 1,
-            lightmap::StreamChoice::Several { .. } => {
-                report.several += 1;
-                report.several_tied += usize::from(choice.ties().is_some());
-            }
-            lightmap::StreamChoice::NearMiss { stream } => {
-                report.near_miss += 1;
-                report.near_miss_not_slot_zero += usize::from(*stream != 0);
-            }
-            lightmap::StreamChoice::NoneInRange => {
+            Some(LightStream::Named(_)) => report.by_name += 1,
+            Some(LightStream::At(k)) => *report.guessed.entry(*k).or_default() += 1,
+            None => {
                 report.none_in_range += 1;
                 let placements = if lit == 1 { "placement" } else { "placements" };
                 self.skip(format!(
-                    "model `{name}`: no UV stream lies in [0, 1], so no lightmap UVs \
+                    "model `{name}`: no UV stream of the lightmap's name and none in [0, 1], so no lightmap UVs \
                      ({lit} lit {placements} drawn unlit)"
                 ));
             }
@@ -4385,6 +4275,8 @@ mod crumbs;
 mod flares;
 mod frame;
 mod lightmap;
+#[cfg(test)]
+mod lightmap_names;
 mod skin;
 pub use skin::retarget_scale;
 mod sky;
