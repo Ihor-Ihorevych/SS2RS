@@ -77,6 +77,19 @@ fn god_holds_in_the_next_level_and_ends_with_sv_cheats() {
     assert!(!session(&a).level_statistics(0).cheated);
 }
 
+/// T09-817: the time commands set how fast the world runs, only with cheats on.
+#[test]
+fn the_time_commands_set_the_speed_of_the_world_while_cheats_are_on() {
+    let mut a = in_the_room();
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "slowmotion");
+    assert_eq!(a.time_factor(), 0.125);
+    frame(&mut a);
+    assert!(session(&a).level_statistics(0).cheated);
+    type_line(&mut a, "sv_cheats 0");
+    assert_eq!(a.time_factor(), 1.0);
+}
+
 #[test]
 fn a_co_op_session_refuses_the_cheats() {
     let mut a = in_the_room();

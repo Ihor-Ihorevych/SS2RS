@@ -7,7 +7,9 @@
 //! `UiFrame` the renderer draws over the world. Events reach the HUD through [`HudView::say`],
 //! [`HudView::picked`] and [`HudView::hit`].
 
+use ss2_core::math::Vec3;
 use ss2_game::entities::AimedPuppet;
+use ss2_game::entities::MiniBossBar;
 use ss2_game::items::{ItemEffect, PowerUpIndex};
 use ss2_game::power_ups::duration_seconds;
 use ss2_game::radar::Radar;
@@ -67,6 +69,7 @@ pub(crate) struct HudView {
     target_age: f32,
     /// The way point markers of this frame and their pulse, 0 to 1 (T09-092).
     way_marks: Vec<WayMark>,
+    world_bars: Vec<WorldBar>,
     way_pulse: f32,
     /// The radar, while the game option puts it on the screen (T09-291).
     radar: Option<RadarShown>,
@@ -141,6 +144,51 @@ pub(crate) fn way_marks(
             })
         })
         .collect()
+}
+
+/// A mini-boss bar as the HUD draws it: its middle and its width as shares of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WorldBar {
+    at: (f32, f32),
+    width: f32,
+    ratio: f32,
+}
+
+/// The mini-boss bars put on the screen (T09-817): each is as wide as its metres look from here.
+pub(crate) fn world_bars(camera: &Camera, aspect: f32, bars: &[MiniBossBar]) -> Vec<WorldBar> {
+    let view_projection = camera.view_projection(aspect);
+    let right = camera.forward().cross(Vec3::Y).normalize_or(Vec3::X);
+    let on_screen = |point: Vec3| {
+        let clip = view_projection * point.extend(1.0);
+        (clip.w > 0.0).then(|| (0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w))
+    };
+    bars.iter()
+        .filter_map(|bar| {
+            let at = on_screen(bar.centre)?;
+            let side = on_screen(bar.centre + right * (bar.width * 0.5))?;
+            Some(WorldBar {
+                at,
+                width: 2.0 * (side.0 - at.0).abs(),
+                ratio: bar.ratio,
+            })
+        })
+        .collect()
+}
+
+/// A mini-boss bar: a dark back and the health left, a tenth as high as wide. **Stand-in:** the
+/// original draws its own edge and tile textures.
+fn world_bar(frame: &mut HudFrame, m: &HudMetrics, bar: &WorldBar) {
+    let w = bar.width * m.window.0;
+    let h = w * 0.1;
+    let mut rect = Rect {
+        x: bar.at.0 * m.window.0 - w * 0.5,
+        y: bar.at.1 * m.window.1 - h * 0.5,
+        w,
+        h,
+    };
+    frame.quad(rect, Color([0.0, 0.0, 0.0, 0.6]));
+    rect.w = w * bar.ratio;
+    frame.quad(rect, health_color(bar.ratio));
 }
 
 /// The game's radar as the HUD draws it, its dial's corner at `corner` on the HUD canvas (T09-291).
@@ -226,6 +274,7 @@ impl HudView {
             target: None,
             target_age: 0.0,
             way_marks: Vec::new(),
+            world_bars: Vec::new(),
             way_pulse: 0.0,
             radar: None,
             netricsa: false,
@@ -260,6 +309,7 @@ impl HudView {
         self.power_ups.clear();
         self.target = None;
         self.way_marks.clear();
+        self.world_bars.clear();
         self.radar = None;
         self.netricsa = false;
         self.netricsa_left = 0.0;
@@ -345,6 +395,11 @@ impl HudView {
     pub(crate) fn set_way_marks(&mut self, marks: Vec<WayMark>, pulse: f32) {
         self.way_marks = marks;
         self.way_pulse = pulse;
+    }
+
+    /// The mini-boss bars of this frame.
+    pub(crate) fn set_world_bars(&mut self, bars: Vec<WorldBar>) {
+        self.world_bars = bars;
     }
 
     /// The radar of this frame; `None` draws none.
@@ -597,6 +652,9 @@ impl HudView {
                 let icon = self.boss_icon.as_ref().and_then(|(_, icon)| *icon);
                 let flash = self.hud.boss_flash(self.boss_invulnerable);
                 overlays::boss(m, &res, &mut self.frame, &name, ratio, icon, flash);
+            }
+            for bar in &self.world_bars {
+                world_bar(&mut self.frame, m, bar);
             }
             overlays::power_ups(m, &res, &mut self.frame, &self.power_ups);
             if let Some(radar) = &self.radar {
@@ -984,6 +1042,25 @@ mod tests {
     fn pair(value: &ParamValue) -> Option<(f32, f32)> {
         let o = value.as_object()?;
         Some((o.find("1")?.as_f64()? as f32, o.find("2")?.as_f64()? as f32))
+    }
+
+    #[test]
+    fn a_mini_boss_bar_looks_smaller_the_farther_it_is() {
+        let camera = Camera::default();
+        let at = |metres: f32| {
+            let bar = MiniBossBar {
+                entity: ss2_game::entities::player_entity_id(0),
+                centre: camera.position + camera.forward() * metres,
+                width: 2.0,
+                cull: 1000.0,
+                ratio: 0.5,
+            };
+            world_bars(&camera, 1.5, &[bar])
+        };
+        let (near, far) = (at(10.0), at(40.0));
+        assert!((near[0].width / far[0].width - 4.0).abs() < 1e-3);
+        assert!((near[0].at.0 - 0.5).abs() < 1e-3 && near[0].ratio == 0.5);
+        assert!(at(-10.0).is_empty(), "behind the viewer");
     }
 
     #[test]

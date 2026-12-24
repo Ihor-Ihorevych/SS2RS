@@ -23,9 +23,7 @@ use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
 use crate::prop_hulls::bounds_of;
-use crate::weights::{
-    MotorAxis, ObjectManipulation, PLAYER_MASS, SLIDER_STEP, Slider, carry_speed,
-};
+use crate::weights::{MotorAxis, ObjectManipulation, PLAYER_MASS, SLIDER_STEP, Slider};
 
 /// How far under the top of a hull a thing's foot may be to stand on it, metres.
 const STAND_UNDER: f32 = 0.15;
@@ -41,8 +39,8 @@ const MAX_STEPS: u32 = 30;
 /// The most force the player's grip holds up, newtons (`max carrying mass × 60`,
 /// `docs/re/puppet-carry-rides.md` 1.4): a prop heavier than this over the level's gravity cannot
 /// be lifted.
-fn lift_force() -> f32 {
-    ObjectManipulation::PLAYER.max_carrying_mass * 60.0
+fn lift_force(set: ObjectManipulation) -> f32 {
+    set.max_carrying_mass * 60.0
 }
 
 /// The vertical move that keeps a dragged prop, whose hulls are `bounds` and which is moved `by`,
@@ -70,11 +68,15 @@ fn floor_follow<S: SpatialQuery + ?Sized>(
 /// impulse of a thing the grip cannot carry is applied at the grip, off its middle
 /// (`docs/re/puppet-carry-rides.md` 1.7), and that of one whose flags say so. Another prop is struck
 /// at its middle and does not turn.
-fn off_centre_spin(prop: &super::props_glue::PropRuntime, velocity: Vec3) -> Vec3 {
+fn off_centre_spin(
+    prop: &super::props_glue::PropRuntime,
+    velocity: Vec3,
+    set: ObjectManipulation,
+) -> Vec3 {
     let Some(half) = bounds_of(prop.hulls()).map(|b| b.half_extents()) else {
         return Vec3::ZERO;
     };
-    let centred = prop.mass < ObjectManipulation::PLAYER.max_carrying_mass && !prop.by_grip;
+    let centred = prop.mass < set.max_carrying_mass && !prop.by_grip;
     if centred || velocity.length() < 1.0e-3 {
         return Vec3::ZERO;
     }
@@ -336,6 +338,21 @@ impl GameplayWorld {
         }
     }
 
+    /// Say whether the player who holds (or may take) a prop is on proteins.
+    pub fn set_carrier_proteins(&mut self, on: bool) {
+        self.carrier_proteins = on;
+    }
+
+    /// The carrier's limits: the proteins set while that power-up runs.
+    #[must_use]
+    pub fn carry_limits(&self) -> ObjectManipulation {
+        if self.carrier_proteins {
+            ObjectManipulation::PROTEINS
+        } else {
+            ObjectManipulation::PLAYER
+        }
+    }
+
     /// The mass of what the player has in its hands, kilograms.
     fn carried_mass(&self) -> f32 {
         self.carried
@@ -568,6 +585,7 @@ impl GameplayWorld {
         let Some(id) = self.carried.take() else {
             return false;
         };
+        let limits = self.carry_limits();
         if let Some(prop) = self.props.get_mut(&id) {
             prop.carried = false;
             prop.tumbling = true;
@@ -576,7 +594,7 @@ impl GameplayWorld {
             // A body at rest in mid-air would be left there: give it a push downwards.
             body.launch(velocity + Vec3::NEG_Y * 0.1, false);
             prop.loose = Some(body);
-            prop.spin = off_centre_spin(prop, velocity);
+            prop.spin = off_centre_spin(prop, velocity, limits);
             self.items_revision += 1;
         }
         self.raise_spawner_event("BeenThrown", id);
@@ -594,6 +612,7 @@ impl GameplayWorld {
         dt: f32,
     ) {
         let Some(id) = self.carried else { return };
+        let limits = self.carry_limits();
         let gravity = self.gravity;
         let Some((prop, bounds)) = self
             .props
@@ -612,7 +631,7 @@ impl GameplayWorld {
             return;
         };
         let room = bounds.half_extents().min_element();
-        let dragged = prop.mass * gravity > lift_force();
+        let dragged = prop.mass * gravity > lift_force(limits);
         let forward = if dragged {
             Vec3::new(forward.x, 0.0, forward.z).normalize_or(forward)
         } else {
@@ -622,11 +641,11 @@ impl GameplayWorld {
             .and_then(|ray| physics.raycast(&ray, distance + room, &solid_filter()))
             .map_or(distance, |hit| (hit.distance - room).clamp(0.0, distance));
         let mut to = eye + forward * distance - bounds.center();
-        let mut speed = carry_speed(prop.mass);
+        let mut speed = limits.carry_speed(prop.mass);
         if dragged {
             // Too heavy to lift: it goes along the floor, the slower the heavier, and stays on
             // it (a stand-in for the joint's force limit against the weight and the friction).
-            speed *= (lift_force() / (prop.mass * gravity)).clamp(0.25, 1.0);
+            speed *= (lift_force(limits) / (prop.mass * gravity)).clamp(0.25, 1.0);
             to.y = 0.0;
         }
         let mut by = to.clamp_length_max(speed * dt.max(0.0));

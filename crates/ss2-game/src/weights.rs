@@ -158,6 +158,16 @@ impl ObjectManipulation {
         max_throw_velocity: 50.0,
     };
 
+    /// The player's set while the proteins power-up runs (serious strength, T09-817): both mass
+    /// limits are 1000 kg and the grip's slowest speed 5 m/s. The original copies it over the
+    /// shared normal set and never puts that back (its bug); here it lasts as long as the power-up.
+    pub const PROTEINS: Self = Self {
+        max_carrying_mass: 1000.0,
+        min_grab_velocity: 5.0,
+        max_throw_velocity_mass: 1000.0,
+        ..Self::PLAYER
+    };
+
     /// The normal set of the puppet file `path` (the first `CThrowingParams` it holds).
     ///
     /// # Errors

@@ -68,6 +68,7 @@ fn ball_and_foe(health: i64) -> (GameplayWorld, EntityId, EntityId) {
     let puppet = world.puppets.get_mut(&ball).unwrap();
     puppet.hull = BALL;
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -236,6 +237,7 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
     puppet.hull = BALL;
     puppet.alignment = Alignment::Evil;
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -285,6 +287,7 @@ fn a_ball_stops_against_the_player_and_goes_on_kicking_him() {
     puppet.hull = BALL;
     puppet.alignment = Alignment::Evil;
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -544,6 +547,7 @@ fn walker_kick() -> Kick {
 
 fn kicking_body(kick: Kick) -> PuppetBody {
     PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,

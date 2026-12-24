@@ -187,3 +187,26 @@ fn a_particle_of_an_effect_with_collision_bounces_on_the_floor_by_the_restitutio
         "an effect that does not ask for it falls through"
     );
 }
+
+/// T09-817: `.14` is where the shafts of light come from, not where the puffs stand.
+#[test]
+fn the_vector_of_a_clouds_effect_does_not_move_its_puffs() {
+    let place = |vector: [f32; 3]| {
+        let mut effect = clouds(true);
+        effect.member_14 = vector;
+        let mut sys = ParticleSystem::new(SystemConfig::default());
+        let h = sys.spawn(
+            special(ParticleKind::Clouds(Box::new(effect))),
+            owner_at(Vec3::new(0.0, 10.0, 0.0)),
+            1.0,
+            3,
+            true,
+            false,
+        );
+        sys.update(0.1, Vec3::ZERO);
+        positions(&sys, h)
+    };
+    let still = place([0.0; 3]);
+    assert!(!still.is_empty());
+    assert_eq!(place([422.7, 967.6, 91.9]), still);
+}

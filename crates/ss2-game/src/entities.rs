@@ -159,6 +159,9 @@ mod pick;
 
 #[path = "entities_aimed.rs"]
 mod aimed;
+#[path = "entities_health_bar.rs"]
+mod health_bar;
+pub use health_bar::MiniBossBar;
 #[path = "entities_breakables.rs"]
 mod breakables;
 #[path = "entities_replica.rs"]
@@ -2927,6 +2930,9 @@ pub struct GameplayWorld {
     /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
     hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
     carried: Option<EntityId>,
+    /// Whether the carrier is on proteins (T09-817); the session says so every step.
+    #[serde(skip)]
+    carrier_proteins: bool,
     /// The slot of the player who carries [`Self::carried`] (T08-052).
     carrier_slot: u32,
     /// The slot of each player the AI was given, by index (T08-052).
@@ -3211,6 +3217,7 @@ impl GameplayWorld {
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
             carried: None,
+            carrier_proteins: false,
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),

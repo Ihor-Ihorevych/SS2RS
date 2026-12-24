@@ -65,19 +65,21 @@ fn a_ride_is_fixed_up_to_eighty_degrees_of_pitch_and_bank() {
     assert!(is_fixed(Quat::from_rotation_y(2.0) * pitch(60.0)));
 }
 
-/// The ride on its side is not fixed; it is righted by the use key at 30 degrees a second, over
+/// The ride on its side is not fixed; it is righted by the use key at 60 degrees a second, over
 /// when the doubled tilt is within the limit, and then it stands upright.
 #[test]
-fn a_tilted_ride_rights_itself_at_thirty_degrees_a_second() {
+fn a_tilted_ride_rights_itself_at_sixty_degrees_a_second() {
     let heading = Quat::from_rotation_y(1.0);
     let (mut world, ride) = tilted_ride(heading * Quat::from_rotation_z(100f32.to_radians()));
     let physics = QueryWorld::new();
     assert!(!world.ride_is_fixed(ride));
     assert!(!world.ride_is_fixing(ride));
-    assert!(world.fix_ride(ride));
-    assert!(!world.fix_ride(ride), "already at it");
-    // A second of it: 30 degrees less.
-    for _ in 0..20 {
+    // The fixer stands behind it: there is nothing across its heading to lean to.
+    let behind = Vec3::new(0.0, 0.0, -3.0) - heading * Vec3::NEG_Z * 3.0;
+    assert!(world.fix_ride(ride, behind));
+    assert!(!world.fix_ride(ride, behind), "already at it");
+    // Half a second of it: 30 degrees less.
+    for _ in 0..10 {
         world.think_rides(&physics, DT);
     }
     let tilt = |w: &GameplayWorld| {
@@ -90,8 +92,8 @@ fn a_tilted_ride_rights_itself_at_thirty_degrees_a_second() {
     };
     assert!((tilt(&world) - 70.0).abs() < 1.5, "{}", tilt(&world));
     assert!(world.ride_is_fixed(ride) && world.ride_is_fixing(ride));
-    // Within 40 degrees (three seconds in) it is done and upright, as it was headed.
-    for _ in 0..40 {
+    // Within 40 degrees (a second in) it is done and upright, as it was headed.
+    for _ in 0..20 {
         world.think_rides(&physics, DT);
     }
     assert!(!world.ride_is_fixing(ride));
@@ -108,5 +110,16 @@ fn a_tilted_ride_rights_itself_at_thirty_degrees_a_second() {
 fn a_ride_that_is_fixed_has_nothing_to_fix() {
     let (mut world, ride) = tilted_ride(Quat::from_rotation_x(30f32.to_radians()));
     assert!(world.ride_is_fixed(ride));
-    assert!(!world.fix_ride(ride));
+    assert!(!world.fix_ride(ride, Vec3::ZERO));
+}
+
+/// T09-817: the target leans towards the player who rights the ride, by atan 0.5 when he stands
+/// at its side.
+#[test]
+fn a_righted_ride_is_turned_towards_its_fixer() {
+    let at = Vec3::new(0.0, 0.0, -3.0);
+    let target = righting_target(Quat::from_rotation_z(2.0), at, at + Vec3::X * 4.0);
+    let up = target * Vec3::Y;
+    assert!((up.x - 0.5 / 1.25f32.sqrt()).abs() < 1e-3, "{up}");
+    assert!((target * Vec3::NEG_Z - Vec3::NEG_Z).length() < 1e-3);
 }

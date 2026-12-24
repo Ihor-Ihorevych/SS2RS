@@ -71,7 +71,12 @@ struct Shared {
     locked: bool,
     /// The game cannot create what `spawn` asks for.
     no_spawn: bool,
+    /// What the time commands made of the speed of the world; `None`: 1.
+    time_factor: Option<f32>,
 }
+
+/// The factor the original's slow-motion key toggles to.
+pub const SLOW_MOTION: f32 = 0.125;
 
 /// The cheat commands registered on a console, and what they asked for.
 ///
@@ -270,7 +275,34 @@ impl Cheats {
             shared.borrow_mut().queue.push(CheatRequest::SkipLevel);
             Ok("skip to the next level".to_owned())
         })?;
+        // T09-817: the original's three time keys (`main-loop.md` section 9), as commands.
+        type Change = fn(f32) -> f32;
+        let times: [(&str, &str, Change); 3] = [
+            (
+                "slowmotion",
+                "toggle slow motion: the world at an eighth of its speed, or back at 1",
+                |f| if f >= 1.0 { SLOW_MOTION } else { 1.0 },
+            ),
+            ("timeslower", "halve the speed of the world", |f| f * 0.5),
+            ("timefaster", "double the speed of the world", |f| f * 2.0),
+        ];
+        for (name, help, change) in times {
+            let shared = Rc::clone(&cheats.shared);
+            console.register_command(name, help, move |cvars, args| {
+                require_cheats(cvars, &shared)?;
+                no_arguments(name, args)?;
+                let mut state = shared.borrow_mut();
+                let factor = change(state.time_factor.unwrap_or(1.0));
+                state.time_factor = Some(factor);
+                Ok(format!("Real time factor {factor}"))
+            })?;
+        }
         Ok(cheats)
+    }
+
+    /// How fast the world runs, times real time: 1 until `slowmotion`, `timeslower` or `timefaster`.
+    pub fn time_factor(&self) -> f32 {
+        self.shared.borrow().time_factor.unwrap_or(1.0)
     }
 
     /// Refuse every command (`true`) while the session allows no cheats, such as a co-op game; the
@@ -281,6 +313,7 @@ impl Cheats {
         if locked {
             state.flags = CheatFlags::default();
             state.queue.clear();
+            state.time_factor = None;
         }
     }
 
@@ -324,9 +357,30 @@ mod tests {
     }
 
     #[test]
+    fn the_time_commands_toggle_halve_and_double_the_speed_of_the_world() {
+        let (mut console, cheats) = enabled();
+        let mut run = |line: &str| {
+            console.execute(line).unwrap();
+            cheats.time_factor()
+        };
+        assert_eq!(run("slowmotion"), 0.125);
+        assert_eq!(run("slowmotion"), 1.0);
+        assert_eq!(run("timefaster"), 2.0);
+        assert_eq!(run("slowmotion"), 0.125, "any factor of 1 or more slows");
+        assert_eq!(run("timeslower"), 0.0625);
+        assert_eq!(run("slowmotion"), 1.0);
+        cheats.set_locked(true);
+        assert!(console.execute("slowmotion").is_err());
+        assert_eq!(cheats.time_factor(), 1.0);
+    }
+
+    #[test]
     fn every_command_is_refused_while_sv_cheats_is_off() {
         let (mut console, cheats) = console();
         for line in [
+            "slowmotion",
+            "timeslower",
+            "timefaster",
             "god",
             "noclip",
             "notarget",

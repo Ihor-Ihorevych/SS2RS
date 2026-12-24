@@ -2758,6 +2758,7 @@ impl App {
             self.coop_wait_step();
             return;
         }
+        let time_factor = self.time_factor();
         // A story movie stands over everything, the world included.
         if self.movie.is_some() {
             if let Some(coop) = &mut self.coop {
@@ -2852,6 +2853,14 @@ impl App {
             // simulation then); T10-052: the page's own clock goes on, for its ring.
             Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
+                // T09-817: the world's clock runs by the time commands' factor, the screen's own by the real
+                // one; a step stays at most 0.1 s, as in the original.
+                let real_dt = dt;
+                let dt = if time_factor == 1.0 {
+                    dt
+                } else {
+                    (dt * time_factor).min(0.1)
+                };
                 // T10-097: the options' mouse smoothing.
                 self.controls
                     .set_mouse_smoothing(self.game.gameplay.mouse_smoothing);
@@ -3551,7 +3560,7 @@ impl App {
                     }
                 }
                 self.chat.set_touch(self.touch_prefs.enabled);
-                self.chat.update(dt);
+                self.chat.update(real_dt);
                 // T09-012: the places the team marked, on a host.
                 for ping in playing.session.take_pings() {
                     let name = playing.session.player_name(ping.slot).unwrap_or("");
@@ -3571,7 +3580,7 @@ impl App {
                         })
                         .collect();
                     // T10-077: a client is told of each death with its cause (`NetEvent::PlayerDied`).
-                    for slot in playing.team_notes.update(dt, seats) {
+                    for slot in playing.team_notes.update(real_dt, seats) {
                         if !coop.is_client() {
                             let cause = session.death_cause(slot);
                             let name = |s| session.player_name(s);
@@ -3653,6 +3662,10 @@ impl App {
                 let way_marks = hud_view::way_marks(&camera, aspect, since_use, &way_markers);
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
+                // T09-817: the bars over the mini-bosses, where no wall hides them.
+                let bars = playing.session.mini_boss_bars(camera.position);
+                self.hud
+                    .set_world_bars(hud_view::world_bars(&camera, aspect, &bars));
                 // T09-291: the radar, where the game option puts it (off unless chosen).
                 let gameplay = &self.game.gameplay;
                 let radar = radar_of(
@@ -3680,7 +3693,7 @@ impl App {
                 // T06-012b: the subtitle size and box of the options.
                 self.hud
                     .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
-                self.hud.update(dt, &state);
+                self.hud.update(real_dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
                     gameplay.boss_bar(),

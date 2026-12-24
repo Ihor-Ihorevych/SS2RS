@@ -55,7 +55,7 @@ closes it too. While it is open it takes every key, typed character, mouse movem
 the game behind it; the level goes on running underneath. Where a menu text field is open (the first-run wizard, a save or profile name, a key waiting to be bound) the back
 quote is typed, not taken. The text the opening key makes is dropped.
 
-- **Cheats (T10-134, `docs/CHEATS.md`):** `sv_cheats 1` first, then `god`, `noclip`, `notarget`, `give <item> [amount]`, `killall`, `skip`, applied by
+- **Cheats (T10-134, `docs/CHEATS.md`):** `sv_cheats 1` first, then `god`, `noclip`, `notarget`, `give <item> [amount]`, `killall`, `skip`, `slowmotion`, `timeslower`, `timefaster`, applied by
   `app_cheats.rs` to the level. Single player only: in a co-op game (hosted or joined) and on a dedicated server every command is refused. Each marks the level as
   cheated (no medal or bonus). `spawn` says it is not available.
 - **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on. **Only that

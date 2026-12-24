@@ -22,7 +22,6 @@ use crate::combat_fx::{PropLanding, Surface};
 use crate::free_body::{Motion, solid_filter};
 use crate::hull::{PUPPET_LAYER, SKIN};
 use crate::prop_hulls::bounds_of;
-use crate::weights::ObjectManipulation;
 
 /// The fastest a prop turns, radians per second.
 pub(super) const TURN_SPEED: f32 = 4.0 * PI;
@@ -97,10 +96,11 @@ impl GameplayWorld {
     /// Turn the carried prop with the view that looks along `forward`.
     pub(super) fn turn_carried(&mut self, id: EntityId, forward: Vec3, dt: f32) {
         let view = view_turn(forward);
+        let limit = self.carry_limits().max_carrying_mass;
         let Some(prop) = self.props.get_mut(&id) else {
             return;
         };
-        if prop.mass >= ObjectManipulation::PLAYER.max_carrying_mass {
+        if prop.mass >= limit {
             return;
         }
         let grip = *prop.grip.get_or_insert(view.inverse() * prop.rotation);
