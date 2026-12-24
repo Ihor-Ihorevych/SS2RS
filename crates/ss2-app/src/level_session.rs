@@ -2592,7 +2592,8 @@ pub(crate) fn take_level_screenshot(
     .map_err(|e| e.to_string())?;
     crate::screenshot::save_png(out, &image)?;
     // A diagnostic: `SS2_SHOT_TIMING=N` draws the same shot N more times and prints the mean and worst time of one
-    // frame with its read-back (T04-064's before/after cost of a feature).
+    // frame with its read-back (T04-064's before/after cost of a feature), and the time of each pass on the
+    // GPU (its fastest tenth: a card that idles between frames keeps changing its clock).
     if let Some(n) = std::env::var("SS2_SHOT_TIMING")
         .ok()
         .and_then(|v| v.parse::<u32>().ok())
@@ -2600,6 +2601,8 @@ pub(crate) fn take_level_screenshot(
     {
         let mut total = 0.0f64;
         let mut worst = 0.0f64;
+        let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        renderer.set_gpu_timing(true);
         for _ in 0..n {
             let started = std::time::Instant::now();
             renderer
@@ -2608,6 +2611,17 @@ pub(crate) fn take_level_screenshot(
             let ms = started.elapsed().as_secs_f64() * 1e3;
             total += ms;
             worst = worst.max(ms);
+            for pass in renderer.gpu_pass_times().unwrap_or_default() {
+                let Some(ms) = pass.ms else { continue };
+                match passes.iter_mut().find(|(name, _)| *name == pass.name) {
+                    Some((_, times)) => times.push(ms),
+                    None => passes.push((pass.name.clone(), vec![ms])),
+                }
+            }
+        }
+        for (name, times) in &mut passes {
+            times.sort_by(f64::total_cmp);
+            eprintln!("gpu {name}: {:.3} ms", times[times.len() / 10]);
         }
         eprintln!(
             "shot timing: {n} frames at {}x{}, {:.3} ms mean, {worst:.3} ms worst (with read-back)",
