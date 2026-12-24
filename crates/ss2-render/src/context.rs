@@ -956,6 +956,15 @@ impl Renderer {
         self.scaled_target.as_ref().map(|(_, _, _, s)| *s)
     }
 
+    /// The size of the texture FXAA smooths: the picture's own size, which is the scaled size when the render scale is below 1
+    /// (T04-151), or `None` before a picture was smoothed (test only).
+    #[cfg(test)]
+    pub(crate) fn fxaa_scene_size_for_tests(&self) -> Option<(u32, u32)> {
+        self.fxaa_gpu
+            .as_ref()
+            .and_then(FxaaGpu::scene_size_for_tests)
+    }
+
     /// Switch vsync on or off (windowed only).
     pub fn set_vsync(&mut self, vsync: bool) {
         match &mut self.target {
@@ -1447,17 +1456,18 @@ impl Renderer {
                 .expect("made just above")
                 .1
                 .clone();
-            self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
             if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
-                // Upscaled to the window's size first, then smoothed there.
-                let scene = fxaa.scene(&self.device, size);
-                self.blit_scaled_target(encoder, &scene, size);
+                // Smoothed at the size it was drawn at (T04-151): the pass reads and writes the pixels of the picture
+                // that exist, a share of the window's own (a third of them at 0.6), and the upscale carries the result.
+                let scene = fxaa.scene(&self.device, world_size);
+                self.encode_world_pass(encoder, &scene, world_size, camera, clear);
                 if let Some(fxaa) = &self.fxaa_gpu {
-                    fxaa.encode(&self.device, &self.queue, encoder, view);
+                    fxaa.encode(&self.device, &self.queue, encoder, &target_view);
                 }
             } else {
-                self.blit_scaled_target(encoder, view, size);
+                self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
             }
+            self.blit_scaled_target(encoder, view, size);
         } else if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
             let scene = fxaa.scene(&self.device, size);
             self.encode_world_pass(encoder, &scene, size, camera, clear);

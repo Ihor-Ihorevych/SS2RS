@@ -4206,7 +4206,7 @@ pub use seats::{DeathCause, PlayerInfo, PlayerStats};
 
 #[path = "play_save.rs"]
 mod save;
-pub use save::StateError;
+pub use save::{FrozenState, StateError};
 
 #[path = "play_grenade.rs"]
 mod grenade;

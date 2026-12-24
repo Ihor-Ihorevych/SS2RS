@@ -1047,6 +1047,48 @@ pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs, chosen
     }
 }
 
+/// A diagnostic for a still (T04-151): `SS2_SHOT_QUALITY` draws it with the graphics settings of a tier, as the game does when
+/// the player has chosen none, to see what each setting costs on a chip. The value is `tier` (`auto` for the one this adapter
+/// gets at the start), then any `name=value` of the settings, comma between: `medium,render_scale=0.7,bloom=off`. Without the
+/// variable a still is drawn with the renderer's own values, as it always was.
+fn shot_quality(renderer: &Renderer) -> Option<ss2_render_api::quality::QualitySettings> {
+    use ss2_render_api::quality::QualitySettings;
+    let text = std::env::var("SS2_SHOT_QUALITY").ok()?;
+    let mut parts = text.split(',').map(str::trim).filter(|p| !p.is_empty());
+    let first = parts.next()?;
+    let tier = if first.eq_ignore_ascii_case("auto") {
+        renderer.report().default_quality_tier()
+    } else {
+        QualityTier::from_name(first)?
+    };
+    let mut quality = QualitySettings::preset(tier);
+    for part in parts {
+        let Some((name, value)) = part.split_once('=') else {
+            eprintln!("SS2_SHOT_QUALITY: {part:?} is not name=value");
+            continue;
+        };
+        if let Err(e) = quality.set(name.trim(), value) {
+            eprintln!("SS2_SHOT_QUALITY: {e}");
+        }
+    }
+    eprintln!("shot quality: {quality:?}");
+    Some(quality)
+}
+
+/// What of a quality the renderer holds (the rest, shadows and bloom, is the still's own): as `App` puts it to work.
+fn apply_shot_quality(
+    renderer: &mut Renderer,
+    quality: &ss2_render_api::quality::QualitySettings,
+    vfs: &dyn Vfs,
+) {
+    renderer.set_world_sampling(
+        ss2_render_api::texture_sampling::WorldSampling::from_quality(quality, 16),
+    );
+    renderer.set_view_distance(quality.view_distance);
+    renderer.set_lod_bias(crate::app::model_lod_bias(quality, Some(vfs)));
+    renderer.set_render_scale(quality.render_scale);
+}
+
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
 /// with every placement of its model.
 ///
@@ -2268,6 +2310,10 @@ pub(crate) fn take_level_screenshot(
     tracing::info!(level = %info.id, ?stages, "load stages began at (ms)");
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
     apply_anti_aliasing(&mut renderer, game.vfs(), None);
+    let shot_quality = shot_quality(&renderer);
+    if let Some(quality) = &shot_quality {
+        apply_shot_quality(&mut renderer, quality, game.vfs());
+    }
     let upload_started = std::time::Instant::now();
     // As the app does (T02-021): the texels go to the GPU and are dropped there.
     let textures = scene.take_textures();
@@ -2520,6 +2566,9 @@ pub(crate) fn take_level_screenshot(
         let particles = particles.get_or_insert_with(|| {
             crate::particles_view::LevelParticles::load(&gameplay, game.vfs())
         });
+        if let Some(quality) = &shot_quality {
+            particles.set_density(quality.particle_density);
+        }
         let started = std::time::Instant::now();
         let settle = particles.settle_time().clamp(2.0, SHOT_SETTLE_MAX);
         let steps = if particles_ran > 0.0 {
@@ -2545,7 +2594,11 @@ pub(crate) fn take_level_screenshot(
         }
         // T05-100: the blob shadows under the puppets (`SS2_NO_SHADOWS` leaves them out to compare,
         // `SS2_BLOB_SHADOWS` gives the puppets the low setting's disc).
+        let shadows_off = shot_quality
+            .as_ref()
+            .is_some_and(|q| q.shadows == ss2_render_api::quality::ShadowQuality::Off);
         if std::env::var_os("SS2_NO_SHADOWS").is_none()
+            && !shadows_off
             && let Ok(physics) = ss2_world::collision::build_static(&scene)
         {
             let ground = crate::blob_shadow::ground_in(&physics);
@@ -2557,7 +2610,13 @@ pub(crate) fn take_level_screenshot(
             let outlines = std::env::var_os("SS2_BLOB_SHADOWS")
                 .is_none()
                 .then(|| {
-                    crate::outline_shadow::style(ss2_render_api::quality::ShadowQuality::Medium)
+                    crate::outline_shadow::style(
+                        shot_quality
+                            .as_ref()
+                            .map_or(ss2_render_api::quality::ShadowQuality::Medium, |q| {
+                                q.shadows
+                            }),
+                    )
                 })
                 .flatten()
                 .map(|style| crate::blob_shadow::Outlines {
@@ -2580,7 +2639,10 @@ pub(crate) fn take_level_screenshot(
     }
     let fog = scene.fog_at(camera.position);
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
-    let blooms = scene.blooms_at(camera.position);
+    let mut blooms = scene.blooms_at(camera.position);
+    if shot_quality.as_ref().is_some_and(|q| !q.bloom) {
+        blooms.clear();
+    }
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
     renderer.set_bloom_bias(bloom_bias(game.vfs()));
     // T04-107: the install's display gamma ramp (`SS2_GAMMA`, `SS2_BRIGHTNESS` and `SS2_CONTRAST` replace one value for a comparison).

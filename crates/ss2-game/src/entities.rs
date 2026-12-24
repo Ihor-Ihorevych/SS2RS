@@ -5601,13 +5601,14 @@ impl GameplayWorld {
         self.items.values().map(|i| i.effect)
     }
 
-    /// The `WeaponIndex` of every weapon the level can put before the player: those lying in it and those a spawner
-    /// makes copies of. One may be named more than once.
+    /// The `WeaponIndex` of every weapon the level can put before the player: those lying in it, those a spawner
+    /// makes copies of and those its chapters give (T08-112). One may be named more than once.
     #[must_use]
     pub fn level_weapons(&self) -> Vec<u16> {
         let made = self
             .spawner_templates()
             .filter_map(|template| items::effect_for_class(&template.class));
+        let chapters = self.all_chapter_weapons();
         self.item_effects()
             .chain(made)
             .flat_map(|effect| match effect {
@@ -5615,6 +5616,8 @@ impl GameplayWorld {
                 ItemEffect::ComboWeapons { weapons, .. } => weapons.to_vec(),
                 _ => Vec::new(),
             })
+            // T08-112: and what the chapters hand out (the player has the first chapter's already).
+            .chain((0..u32::BITS as u16).filter(|i| chapters & (1 << i) != 0))
             .collect()
     }
 

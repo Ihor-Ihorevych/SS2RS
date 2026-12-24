@@ -5472,6 +5472,26 @@ fn the_current_chapter_gives_its_gear_and_counts_the_earlier_weapons() {
     );
 }
 
+/// T08-112: what a later chapter gives is read behind the loading screen too, not in the frame the chapter starts (the
+/// weapon's data, its view model and the body's copy of it); for a client that joins or follows later, as for the host.
+#[test]
+fn the_weapons_of_every_chapter_are_among_the_level_s_weapons() {
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    for (k, record) in records[1..4].iter_mut().enumerate() {
+        *record = record.clone().member(
+            "CChapterInfoEntity",
+            "en_ulWeaponsAddedToPlayer",
+            RecordValue::Int(1 << (k + 2)),
+        );
+    }
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&records);
+    let mut found = world.level_weapons();
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found, [2, 3, 4], "the first chapter's and the two after it");
+}
+
 #[test]
 fn a_chosen_start_chapter_places_the_player_before_the_scripts_boot() {
     let mut world = GameplayWorld::new();

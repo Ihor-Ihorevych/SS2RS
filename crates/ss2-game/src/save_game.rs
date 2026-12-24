@@ -15,18 +15,35 @@ use serde::{Deserialize, Serialize};
 
 use crate::campaign::PlayerCarry;
 use crate::difficulty::Difficulty;
-use crate::play::{PlaySession, StateError};
+use crate::play::{FrozenState, PlaySession, StateError};
 use crate::weapon_switch::PlayerWeapons;
 
 const MAGIC: &[u8; 8] = b"SS2RSAVE";
+
+/// The layout a save is written in (T08-022c). **Raise it when a change to what a save holds cannot be read by the
+/// build before it** (a field or variant renamed, removed or retyped, a meaning changed): a newer save is then
+/// refused by an older build with "made by a newer version" instead of being misread. A field that is only added
+/// needs nothing (`docs/SAVES.md`, "When you change a saved type").
+pub const FORMAT: u32 = 1;
+/// The oldest layout this build still reads. Raise it to [`FORMAT`] together with it when an older save cannot be
+/// read any more; such a save is refused with "made by an older version".
+pub const OLDEST_FORMAT: u32 = 0;
+/// The version of the game that writes saves.
+const BUILD: &str = env!("CARGO_PKG_VERSION");
 /// The largest state a save may unpack to: far above a level's, so that a damaged file cannot
 /// make the reader allocate without bound.
 const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
 
 /// What a save says about itself.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SaveInfo {
+    /// The layout the file was written in ([`FORMAT`]); 0 in a save from before the layout was stamped.
+    #[serde(default = "unstamped")]
+    pub format: u32,
+    /// The version of the game that wrote the file (empty in a save from before it was stamped).
+    #[serde(default)]
+    pub build: String,
     /// The level's id, what `--level` takes.
     pub level_id: String,
     /// The level's name for the player.
@@ -56,6 +73,64 @@ pub struct SaveInfo {
     /// The pieces of broken models in the air or lying, at most as many as the options keep; empty in a save of an
     /// older build.
     pub debris: Vec<crate::debris::Piece>,
+}
+
+/// What a header without the stamp says its layout is.
+fn unstamped() -> u32 {
+    0
+}
+
+impl Default for SaveInfo {
+    /// An empty header, stamped as this build writes it.
+    fn default() -> Self {
+        Self {
+            format: FORMAT,
+            build: BUILD.to_string(),
+            level_id: String::new(),
+            level_name: String::new(),
+            name: String::new(),
+            carry: None,
+            team: Vec::new(),
+            difficulty: None,
+            progress: None,
+            mods: Vec::new(),
+            totals: None,
+            debris: Vec::new(),
+        }
+    }
+}
+
+/// Only the stamp of a header, read from a header whose other parts this build does not know.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Stamp {
+    format: u32,
+    build: String,
+}
+
+/// Whether `build` is a version of the game later than this one's (dotted numbers, a suffix such as `-beta` ignored).
+fn build_is_newer(build: &str) -> bool {
+    let numbers = |text: &str| -> Vec<u64> {
+        text.split('-')
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map_while(|part| part.parse().ok())
+            .collect()
+    };
+    numbers(build) > numbers(BUILD)
+}
+
+/// Why a save written in `format` by the version `build` cannot be read: it is of a newer game, or of an older one, or
+/// (the same layout and version) there is no telling.
+fn refusal(format: u32, build: &str) -> SaveGameError {
+    if format > FORMAT || (format == FORMAT && build_is_newer(build)) {
+        SaveGameError::Newer
+    } else if format < FORMAT || build != BUILD {
+        SaveGameError::Older
+    } else {
+        SaveGameError::Unreadable
+    }
 }
 
 /// A playing time and a score: of one level, or over all of them (T10-155).
@@ -119,8 +194,21 @@ impl SaveInfo {
         rmp_serde::decode::from_read(GzDecoder::new(file)).map_err(|e| match e {
             // The stream broke off or does not unpack.
             Decode::InvalidMarkerRead(_) | Decode::InvalidDataRead(_) => SaveGameError::Damaged,
-            e => StateError::Decode(e).into(),
+            // A header of a build this one cannot place: the load of the whole file says more.
+            _ => SaveGameError::Unreadable,
         })
+    }
+
+    /// Whether this build reads a file of the layout this header says (the lists show a header either way).
+    ///
+    /// # Errors
+    /// [`SaveGameError::Newer`] or [`SaveGameError::Older`].
+    #[allow(clippy::absurd_extreme_comparisons)] // `OLDEST_FORMAT` is 0 until a layout is dropped
+    pub fn check_format(&self) -> Result<(), SaveGameError> {
+        if self.format > FORMAT || self.format < OLDEST_FORMAT {
+            return Err(refusal(self.format, &self.build));
+        }
+        Ok(())
     }
 }
 
@@ -129,6 +217,7 @@ fn io_text(error: &std::io::Error) -> String {
     match error.kind() {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "the disk is full".to_string(),
         ErrorKind::PermissionDenied => "the system denied access to the save file".to_string(),
+        ErrorKind::ReadOnlyFilesystem => "the save folder is read-only".to_string(),
         _ => error.to_string(),
     }
 }
@@ -148,6 +237,15 @@ pub enum SaveGameError {
     /// The state in it cannot be written or read back.
     #[error(transparent)]
     State(#[from] StateError),
+    /// A later version of the game wrote it, in a layout this one does not know (T08-022c).
+    #[error("this save was made by a newer version of the game")]
+    Newer,
+    /// An older version wrote it, and this one can no longer read what that wrote.
+    #[error("this save was made by an older version of the game that can no longer be read")]
+    Older,
+    /// A whole save that this version cannot read, and nothing says which version wrote it.
+    #[error("this save cannot be read by this version of the game")]
+    Unreadable,
 }
 
 impl SaveGameError {
@@ -219,6 +317,60 @@ fn replace_save(
     replaced
 }
 
+/// A save whose state is not encoded yet (T08-022c): the frame takes a copy of the state
+/// ([`PlaySession::freeze_state`], about a fifth of the time of encoding it on the levels measured) and the thread
+/// that writes the file encodes it ([`Self::finish`]).
+pub struct SaveDraft {
+    /// What it is a save of.
+    pub info: SaveInfo,
+    /// The player's weapons and ammunition.
+    pub weapons: Option<PlayerWeapons>,
+    state: DraftState,
+}
+
+enum DraftState {
+    Frozen(FrozenState),
+    Encoded(Vec<u8>),
+}
+
+impl SaveDraft {
+    /// The game being played by `session`, as it is now.
+    #[must_use]
+    pub fn of(info: SaveInfo, session: &PlaySession, weapons: Option<&PlayerWeapons>) -> Self {
+        Self {
+            info,
+            weapons: weapons.cloned(),
+            state: DraftState::Frozen(session.freeze_state()),
+        }
+    }
+
+    /// Encode the state: the save as [`SaveGame::of`] would have made it.
+    ///
+    /// # Errors
+    /// When the state cannot be encoded.
+    pub fn finish(self) -> Result<SaveGame, SaveGameError> {
+        let state = match self.state {
+            DraftState::Frozen(frozen) => frozen.encode()?,
+            DraftState::Encoded(bytes) => bytes,
+        };
+        Ok(SaveGame {
+            info: self.info,
+            weapons: self.weapons,
+            state,
+        })
+    }
+}
+
+impl From<SaveGame> for SaveDraft {
+    fn from(save: SaveGame) -> Self {
+        Self {
+            info: save.info,
+            weapons: save.weapons,
+            state: DraftState::Encoded(save.state),
+        }
+    }
+}
+
 /// A saved game in memory.
 #[derive(Clone, Debug)]
 pub struct SaveGame {
@@ -247,6 +399,27 @@ impl SaveGame {
         })
     }
 
+    /// What to tell the player of a state that [`PlaySession::check_state`] or [`PlaySession::load_state`] refused:
+    /// a state that does not read, or has other entity classes, is of another version of the game, and the stamp says
+    /// whether a newer or an older one.
+    #[must_use]
+    pub fn explain(&self, error: StateError) -> SaveGameError {
+        match error {
+            StateError::Decode(_) | StateError::Schema => {
+                refusal(self.info.format, &self.info.build)
+            }
+            error => error.into(),
+        }
+    }
+
+    /// Whether the state of this save reads as one of this build, before a level is given up for it.
+    ///
+    /// # Errors
+    /// What [`Self::explain`] says.
+    pub fn check_state(&self) -> Result<(), SaveGameError> {
+        PlaySession::check_state(&self.state).map_err(|e| self.explain(e))
+    }
+
     /// The bytes of the file.
     ///
     /// # Errors
@@ -271,8 +444,19 @@ impl SaveGame {
             .read_to_end(&mut unpacked)
             .map_err(|_| SaveGameError::Damaged)?;
         let mut rest = unpacked.as_slice();
-        let info = rmp_serde::decode::from_read(&mut rest).map_err(StateError::Decode)?;
-        let weapons = rmp_serde::decode::from_read(&mut rest).map_err(StateError::Decode)?;
+        let info: SaveInfo = match rmp_serde::decode::from_read(&mut rest) {
+            Ok(info) => info,
+            // A header this build cannot read: its stamp, if it has one, says why.
+            Err(_) => {
+                return Err(match rmp_serde::from_slice::<Stamp>(&unpacked) {
+                    Ok(stamp) => refusal(stamp.format, &stamp.build),
+                    Err(_) => SaveGameError::Unreadable,
+                });
+            }
+        };
+        info.check_format()?;
+        let weapons = rmp_serde::decode::from_read(&mut rest)
+            .map_err(|_| refusal(info.format, &info.build))?;
         Ok(Self {
             info,
             weapons,

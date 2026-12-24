@@ -155,6 +155,12 @@ impl FxaaGpu {
         self.scene.as_ref().expect("made above").framed.clone()
     }
 
+    /// The size of the texture the world was last drawn into (test only).
+    #[cfg(test)]
+    pub(crate) fn scene_size_for_tests(&self) -> Option<(u32, u32)> {
+        self.scene.as_ref().map(|s| s.size)
+    }
+
     /// Smooth the picture drawn into [`FxaaGpu::scene`] and write it to `frame`.
     pub(crate) fn encode(
         &self,
