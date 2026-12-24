@@ -45,7 +45,7 @@ use ss2_sim::record::{MemberKey, Record, RecordValue};
 use crate::ai::CircleClock;
 use crate::goal_point::RunThrough;
 use crate::markers::Markers;
-use crate::movers::MoverKind;
+use crate::movers::{MoverKind, WeaveGraph};
 
 /// How near, horizontally, a puppet has to be to a goal point to have reached it (module docs).
 /// The engine's step lands exactly on a goal it is a step away from.
@@ -228,6 +228,48 @@ fn float(record: &Record, owner: &str, name: &str, default: f32) -> f32 {
     }
 }
 
+/// The graph the pattern mover `record` names in its member `name`, among the objects `graphs`
+/// (T09-832).
+fn weave_graph(
+    record: &Record,
+    name: &str,
+    graphs: &std::collections::BTreeMap<u32, Record>,
+) -> Option<WeaveGraph> {
+    let RecordValue::Ref(Some(id)) = find(record, "CMCPatternMoving", name)? else {
+        return None;
+    };
+    let graph = graphs.get(id)?;
+    let class = graph.class.as_str();
+    let inside = |value: &RecordValue, name: &str| match value {
+        RecordValue::Struct(members) => members
+            .iter()
+            .find(|m| m.name == name)
+            .map(|m| m.value.clone()),
+        _ => None,
+    };
+    let number = |value: Option<RecordValue>| match value {
+        Some(RecordValue::Float(v)) => Some(v as f32),
+        Some(RecordValue::Int(v)) => Some(v as f32),
+        _ => None,
+    };
+    let point = |value: &RecordValue| {
+        let at = inside(value, "3")?;
+        Some((number(inside(&at, "1"))?, number(inside(&at, "2"))?))
+    };
+    let (list, x_scale) = match class {
+        "CLinearGraph" => (
+            find(graph, class, "2"),
+            float(graph, class, "1", 1.0),
+        ),
+        _ => (find(graph, class, "1"), 1.0),
+    };
+    let points: Vec<(f32, f32)> = match list? {
+        RecordValue::List(list) => list.iter().filter_map(point).collect(),
+        one => point(one).into_iter().collect(),
+    };
+    WeaveGraph::new(class, &points, x_scale, float(graph, "CGraph", "7", 1.0))
+}
+
 fn int(record: &Record, owner: &str, name: &str, default: i64) -> i64 {
     match find(record, owner, name) {
         Some(RecordValue::Int(v)) => *v,
@@ -348,19 +390,14 @@ impl MoverSpec {
                 random_direction: false,
             }),
             "CMCPatternMoving" => {
-                // The weave is `scale x sin(2 pi phase)`: the sine graph's own scale
-                // (`crate::behavior::mover_kind_of`).
-                let scale = match find(record, class, "pm_pgrHAngleMin") {
-                    Some(RecordValue::Ref(Some(id))) => {
-                        graphs.get(id).map_or(0.0, |g| float(g, "CGraph", "7", 0.0))
-                    }
-                    _ => 0.0,
-                };
                 TacticMoverKind::Steer(SteerSpec {
                     mover: MoverKind::PatternMoving {
                         period_min: own("pm_fPatternPeriod", 5.0),
                         period_max: own("pm_fPatternPeriodMax", 5.0),
-                        scale_degrees: scale,
+                        angle_min: weave_graph(record, "pm_pgrHAngleMin", graphs),
+                        angle_max: weave_graph(record, "pm_pgrHAngleMax", graphs),
+                        multiplier: weave_graph(record, "pm_pgrPatternMultiplier", graphs),
+                        from: None,
                     },
                     ranges: None,
                     air: None,
@@ -843,6 +880,10 @@ impl TacticRun {
                         &mut || rng.next_unit(),
                     );
                     self.state = RunState::Steer(spec);
+                }
+                // T09-832: a tactic's weave shrinks with the way left from where it started.
+                if let MoverKind::PatternMoving { from, .. } = &mut spec.mover {
+                    *from = Some(self.start_position);
                 }
                 out.steer = Steer::Mover(spec);
             }

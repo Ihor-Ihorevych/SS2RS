@@ -38,9 +38,8 @@
 //! `circle_around_foe` itself never changes `circle_right`; the turn round on a clock
 //! (`en_fChangeDirectionTimeMin`/`Max`) and on a wall hit (`OnWallHit`) are
 //! [`crate::ai::CircleClock`]'s, kept by the blackboard for a band's mover (T09-064) and by the
-//! tactic's run for a tactic's own (T09-485). `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
-//! `pm_pgrPatternMultiplier`) are a plain sine of one fixed scale given by the caller
-//! ([`MoverKind::PatternMoving::scale_degrees`]), with no area-ratio/distance multiplier term.
+//! tactic's run for a tactic's own (T09-485). `CMCPatternMoving` weaves by its three graphs
+//! ([`WeaveGraph`], T09-832).
 //!
 //! ## Selection and the keep rule
 //!
@@ -76,6 +75,94 @@ pub const STAY_IN_AREA_CORE_RATIO: f32 = 0.5;
 /// area-ratio fraction.
 pub const STAY_IN_AREA_SHELL_RATIO: f32 = 0.25;
 
+/// The most control points of a weave graph that are kept.
+const WEAVE_POINTS: usize = 8;
+
+/// A graph of a pattern mover (T09-832): a constant, a linear or ramp graph held outside its
+/// points, or a sine of one period between its two points (`CSineGraph`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WeaveGraph {
+    points: [(f32, f32); WEAVE_POINTS],
+    count: u8,
+    sine: bool,
+    x_scale: f32,
+    y_scale: f32,
+}
+
+impl WeaveGraph {
+    /// The graph of the saved class `class` with its control points and stretches; `None` for a
+    /// class this does not know.
+    #[must_use]
+    pub fn new(class: &str, points: &[(f32, f32)], x_scale: f32, y_scale: f32) -> Option<Self> {
+        let known = matches!(
+            class,
+            "CValueGraph" | "CLinearGraph" | "CStepUpGraph" | "CStepDownGraph" | "CSineGraph"
+        );
+        if !known || points.is_empty() {
+            return None;
+        }
+        let count = points.len().min(WEAVE_POINTS);
+        let mut kept = [(0.0, 0.0); WEAVE_POINTS];
+        kept[..count].copy_from_slice(&points[..count]);
+        Some(Self {
+            points: kept,
+            count: count as u8,
+            sine: class == "CSineGraph",
+            x_scale,
+            y_scale,
+        })
+    }
+
+    /// The graph of a `.cb` file's record.
+    #[must_use]
+    pub fn from_cb(graph: &ss2_format_cb::Graph) -> Option<Self> {
+        use ss2_format_cb::Graph;
+        match graph {
+            Graph::Constant(y) => Self::new("CValueGraph", &[(0.0, *y)], 1.0, 1.0),
+            Graph::Linear {
+                x_scale,
+                y_scale,
+                points,
+            } => Self::new("CLinearGraph", points, *x_scale, *y_scale),
+            Graph::Other {
+                class,
+                scale,
+                points,
+            } => Self::new(class, points, 1.0, *scale),
+        }
+    }
+
+    /// The value at `x`.
+    #[must_use]
+    pub fn value(&self, x: f32) -> f32 {
+        let points = &self.points[..usize::from(self.count).min(WEAVE_POINTS)];
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+            return 0.0;
+        };
+        let x = x * self.x_scale;
+        let y = if self.sine && points.len() > 1 && last.0 != first.0 {
+            let turn = std::f32::consts::TAU * (x - first.0) / (last.0 - first.0);
+            first.1 + (last.1 - first.1) * turn.sin()
+        } else if x <= first.0 {
+            first.1
+        } else {
+            points
+                .windows(2)
+                .find(|pair| x <= pair[1].0)
+                .map_or(last.1, |pair| {
+                    let (a, b) = (pair[0], pair[1]);
+                    if b.0 <= a.0 {
+                        b.1
+                    } else {
+                        a.1 + (b.1 - a.1) * ((x - a.0) / (b.0 - a.0))
+                    }
+                })
+        };
+        y * self.y_scale
+    }
+}
+
 /// One of the six movers this crate supports (module docs: "Scope").
 #[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MoverKind {
@@ -100,9 +187,19 @@ pub enum MoverKind {
         period_min: f32,
         /// `pm_fPatternPeriodMax`: the maximum, seconds.
         period_max: f32,
-        /// The sine's amplitude in degrees (module docs: "a plain sine", no graph; a negative
-        /// value starts the weave the other way, matching the data's own negative-scale graphs).
-        scale_degrees: f32,
+        /// `pm_pgrHAngleMin`: the heading offset in degrees over the phase.
+        #[serde(default)]
+        angle_min: Option<WeaveGraph>,
+        /// `pm_pgrHAngleMax`: the puppet's random draw blends it with the minimum.
+        #[serde(default)]
+        angle_max: Option<WeaveGraph>,
+        /// `pm_pgrPatternMultiplier`: what the offset is multiplied by, over the distance or
+        /// area ratio (T09-832).
+        #[serde(default)]
+        multiplier: Option<WeaveGraph>,
+        /// Where a tactic's mover started; `None` for a band's own mover.
+        #[serde(default)]
+        from: Option<Vec3>,
     },
     /// `CMCStayInArea`: hold position inside the band, correcting only once outside a middle
     /// "shell" (section 4).
@@ -248,8 +345,16 @@ pub fn steer(mover: &MoverKind, ctx: &MoverContext) -> SteerOutput {
         MoverKind::PatternMoving {
             period_min,
             period_max,
-            scale_degrees,
-        } => pattern_moving(ctx, period_min, period_max, scale_degrees),
+            angle_min,
+            angle_max,
+            multiplier,
+            from,
+        } => pattern_moving(
+            ctx,
+            (period_min, period_max),
+            (angle_min, angle_max),
+            multiplier.map(|graph| (graph, from)),
+        ),
         MoverKind::StayInArea => stay_in_area(ctx),
     }
 }
@@ -378,19 +483,38 @@ fn stay_in_area(ctx: &MoverContext) -> SteerOutput {
 }
 
 /// `CMCPatternMoving` (section 5): period `P = period_min + (period_max - period_min) * rnd`,
-/// phase `x = (t mod P) / P`, heading offset `A = scale_degrees * sin(2*pi*x)` degrees, goal =
-/// position + (direction to the destination, rotated by `A`) * `max(v, 0.1) * max(T, 0.1)`.
-/// Always a run-through point. Test vectors: `P0 = P1 = 3`, `scale = 30`: `t = 0.75` (`x = 0.25`)
-/// -> `A = 30`; `t = 1.5` (`x = 0.5`) -> `A = 0`.
+/// phase `x = (t mod P) / P`, heading offset `A` = the angle graphs at `x` (both: blended by the
+/// puppet's draw), times the multiplier graph at `q`; goal = position + (direction to the
+/// destination, rotated by `A`) * `max(v, 0.1) * max(T, 0.1)`. `q` is, for a tactic's mover, the
+/// horizontal distance to the destination over the distance from where the mover started to it
+/// (at most 1), else the band's area ratio. Always a run-through point.
 fn pattern_moving(
     ctx: &MoverContext,
-    period_min: f32,
-    period_max: f32,
-    scale_degrees: f32,
+    (period_min, period_max): (f32, f32),
+    (angle_min, angle_max): (Option<WeaveGraph>, Option<WeaveGraph>),
+    multiplier: Option<(WeaveGraph, Option<Vec3>)>,
 ) -> SteerOutput {
     let period = blend(period_min, period_max, ctx.puppet_rnd).max(1e-3);
     let phase = (ctx.time_since_start.rem_euclid(period)) / period;
-    let angle_deg = scale_degrees * (2.0 * std::f32::consts::PI * phase).sin();
+    let mut angle_deg = match (angle_min, angle_max) {
+        (Some(low), Some(high)) => blend(low.value(phase), high.value(phase), ctx.puppet_rnd),
+        (Some(graph), None) | (None, Some(graph)) => graph.value(phase),
+        (None, None) => 0.0,
+    };
+    if let Some((graph, from)) = multiplier {
+        let q = match from {
+            Some(start) => {
+                let flat = horizontal(ctx.destination - ctx.position).length();
+                if flat <= 0.0 {
+                    0.0
+                } else {
+                    (flat / (ctx.destination - start).length()).min(1.0)
+                }
+            }
+            None => ctx.area_ratio,
+        };
+        angle_deg *= graph.value(q);
+    }
     let direction = unit_or(ctx.destination - ctx.position, Vec3::NEG_Z);
     let rotated = rotate_y(direction, angle_deg.to_radians());
     let step_len = ctx.speed.max(0.1) * ctx.period.max(0.1);
@@ -556,13 +680,46 @@ mod tests {
 
     // ---- CMCPatternMoving -----------------------------------------------------------------------
 
+    fn sine(scale: f32) -> Option<WeaveGraph> {
+        WeaveGraph::new("CSineGraph", &[(0.0, 0.0), (1.0, 1.0)], 1.0, scale)
+    }
+
+    fn weave(ctx: &MoverContext, period_max: f32, scale: f32) -> SteerOutput {
+        pattern_moving(ctx, (3.0, period_max), (sine(scale), None), None)
+    }
+
+    /// The heading offset of a goal, degrees to the left of -Z.
+    fn offset(out: SteerOutput) -> f32 {
+        (-out.goal.x).atan2(-out.goal.z).to_degrees()
+    }
+
+    /// T09-832: the maximum graph is blended by the puppet's draw, and the multiplier graph is
+    /// read at the area ratio, or for a tactic's mover at the share of the way left.
+    #[test]
+    fn the_weave_blends_its_graphs_and_scales_with_the_way_left() {
+        let mut c = ctx(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0));
+        c.time_since_start = 0.75;
+        c.puppet_rnd = 0.5;
+        let angles = (sine(30.0), sine(70.0));
+        let out = pattern_moving(&c, (3.0, 3.0), angles, None);
+        assert!((offset(out) - 50.0).abs() < 1e-3, "{}", offset(out));
+        let grows = WeaveGraph::new("CStepUpGraph", &[(0.0, 0.5), (1.0, 1.0)], 1.0, 1.0).unwrap();
+        c.area_ratio = 0.5;
+        let out = pattern_moving(&c, (3.0, 3.0), angles, Some((grows, None)));
+        assert!((offset(out) - 37.5).abs() < 1e-3, "{}", offset(out));
+        // Started 40 m from the foe, 10 m left: a quarter of the way.
+        let from = Some(Vec3::new(0.0, 0.0, 30.0));
+        let out = pattern_moving(&c, (3.0, 3.0), angles, Some((grows, from)));
+        assert!((offset(out) - 50.0 * 0.625).abs() < 1e-3, "{}", offset(out));
+    }
+
     #[test]
     fn pattern_moving_s_heading_offset_matches_the_spec_s_worked_example() {
         let mut c = ctx(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0));
         c.speed = 1.0;
         c.period = 1.0;
         c.time_since_start = 0.75; // phase 0.25 of a period-3 cycle
-        let out = pattern_moving(&c, 3.0, 3.0, 30.0);
+        let out = weave(&c, 3.0, 30.0);
         // Direction straight at the foe is -Z; rotated by +30 degrees about Y.
         let straight = steer(&MoverKind::TowardsFoe, &{
             let mut t = c;
@@ -577,7 +734,7 @@ mod tests {
 
         let mut c2 = c;
         c2.time_since_start = 1.5; // phase 0.5: sin(pi) = 0, no offset
-        let out2 = pattern_moving(&c2, 3.0, 3.0, 30.0);
+        let out2 = weave(&c2, 3.0, 30.0);
         assert!(
             (out2.goal.x - 0.0).abs() < 1e-3,
             "zero heading offset: goal stays on the straight line (x = 0): {out2:?}"
@@ -588,7 +745,7 @@ mod tests {
     #[test]
     fn pattern_moving_is_always_a_run_through_point() {
         let c = ctx(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0));
-        assert!(pattern_moving(&c, 3.0, 6.0, 20.0).pass_through);
+        assert!(weave(&c, 6.0, 20.0).pass_through);
     }
 
     // ---- the allowed moving range ---------------------------------------------------------------
@@ -651,7 +808,10 @@ mod tests {
             MoverKind::PatternMoving {
                 period_min: 2.0,
                 period_max: 5.0,
-                scale_degrees: 40.0,
+                angle_min: sine(40.0),
+                angle_max: None,
+                multiplier: None,
+                from: None,
             },
             MoverKind::StayInArea,
         ];
