@@ -2873,3 +2873,34 @@ fn a_client_whose_host_left_the_campaigns_end_keeps_its_own_autosave() {
     drop_saves(&dir);
     drop_saves(&host_dir);
 }
+
+/// T09-855: the other players' weapons are the host's to step, with its pause menu up too.
+#[test]
+fn the_other_seats_weapons_go_on_behind_the_hosts_pause_menu() {
+    use ss2_game::coop::{NetInput, PlayerSlot};
+    let (mut a, dir) = playing_with_saves("seats-behind-menu");
+    let game = crate::level_session::GameData::from_vfs(Arc::new(ss2_vfs::MemoryVfs::new()));
+    a.levels = Arc::new(Levels::new(Some(game.unwrap())));
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Host { port: 0 },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    let slot = PlayerSlot(1);
+    assert!(playing.session.seat_player(slot, "Bob"));
+    playing
+        .session
+        .step_seats(&[(slot, NetInput::default())], 0.01);
+    a.pause();
+    a.advance(1.0 / 60.0);
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("the host plays on");
+    };
+    assert_eq!(playing.seat_weapons.here().len(), 1, "Bob has his weapons");
+    drop_saves(&dir);
+}

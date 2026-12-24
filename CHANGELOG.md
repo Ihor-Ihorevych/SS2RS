@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: the other players can shoot, throw grenades and pick things up while the host has the pause menu, Netricsa or the console open (T09-855).
 - Co-op: a joined player whose host leaves during the campaign's ending no longer loses the single-player automatic save (T09-855).
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).

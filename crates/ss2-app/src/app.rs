@@ -316,6 +316,41 @@ fn client_events(
     end
 }
 
+/// A frame of the weapons of the other seats of a hosted session, with what is heard and seen of their shots.
+fn seats_fire(
+    sound: &mut AppAudio,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    playing: &mut Playing,
+    dt: f32,
+) {
+    // T08-041: the other seats of a hosted session fire from their own inputs.
+    if playing.session.has_remote_seats()
+        && let Some(vfs) = vfs
+    {
+        playing
+            .seat_weapons
+            .step(&mut playing.session, &mut playing.weapon_cache, vfs, dt);
+        // T08-043: the host hears the shots of the other seats where they stand.
+        // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
+        if !playing.seat_weapons.take_bombed().is_empty() {
+            playing.bomb_glare =
+                Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
+        }
+        for (slot, weapon, _) in playing.seat_weapons.take_fired() {
+            if let Some(info) = playing.session.player_info(slot) {
+                let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                sound.weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+            }
+            // T08-048: and the flash at their muzzle.
+            if let Some(body) = playing.seat_bodies.get_mut(&slot) {
+                let now = playing.animation_time as f32;
+                body.remote_fired(now);
+                body.remote_beam(weapon, now, 0.0);
+            }
+        }
+    }
+}
+
 /// Whether the combo wielding switch is refused now: while riding, with the hands full or
 /// through the sniper's scope.
 fn dual_barred(session: &PlaySession, zoom: Option<&SniperZoom>) -> bool {
@@ -3140,6 +3175,8 @@ impl App {
                         coop,
                     );
                 }
+                // T09-855: the others go on shooting and picking up while this player reads.
+                seats_fire(&mut self.sound, self.levels.vfs(), playing, dt);
                 level_sounds(
                     &mut self.sound,
                     &mut self.hud,
@@ -3631,36 +3668,7 @@ impl App {
                     }
                 }
 
-                // T08-041: the other seats of a hosted session fire from their own inputs.
-                if playing.session.has_remote_seats()
-                    && let Some(vfs) = self.levels.vfs()
-                {
-                    playing.seat_weapons.step(
-                        &mut playing.session,
-                        &mut playing.weapon_cache,
-                        vfs,
-                        dt,
-                    );
-                    // T08-043: the host hears the shots of the other seats where they stand.
-                    // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
-                    if !playing.seat_weapons.take_bombed().is_empty() {
-                        playing.bomb_glare =
-                            Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
-                    }
-                    for (slot, weapon, _) in playing.seat_weapons.take_fired() {
-                        if let Some(info) = playing.session.player_info(slot) {
-                            let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
-                            self.sound
-                                .weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
-                        }
-                        // T08-048: and the flash at their muzzle.
-                        if let Some(body) = playing.seat_bodies.get_mut(&slot) {
-                            let now = playing.animation_time as f32;
-                            body.remote_fired(now);
-                            body.remote_beam(weapon, now, 0.0);
-                        }
-                    }
-                }
+                seats_fire(&mut self.sound, self.levels.vfs(), playing, dt);
 
                 // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even
                 // when nothing can be thrown, so that a press is not kept for later.
