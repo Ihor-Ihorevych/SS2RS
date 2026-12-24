@@ -264,7 +264,7 @@ impl GameplayWorld {
     /// The patrols a script started that have ended since the last call: the latent calls to wake
     /// (the macro host's `advance` returns them).
     pub(super) fn take_patrol_latent_ends(&mut self) -> Vec<EntityId> {
-        let mut ended = Vec::new();
+        let mut ended = std::mem::take(&mut self.dead_patrol_ends);
         for puppet in self.puppets.values_mut() {
             if puppet.patrol.take_latent_end() {
                 ended.push(puppet.entity);

@@ -2852,6 +2852,8 @@ pub struct GameplayWorld {
     resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>,
     /// The parameter files whose puppets the player's auto-aim leaves alone (T09-191).
     no_auto_aim: std::collections::BTreeSet<String>,
+    /// The patrol calls of puppets that left the roster dead, not yet woken (T09-855).
+    dead_patrol_ends: Vec<EntityId>,
     /// Death explosions noticed and not yet applied ([`Self::take_death_explosions`]).
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
@@ -3235,6 +3237,7 @@ impl GameplayWorld {
             named_event_counts: BTreeMap::new(),
             resolved_cache: BTreeMap::new(),
             no_auto_aim: std::collections::BTreeSet::new(),
+            dead_patrol_ends: Vec::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
             death_velocities: std::collections::VecDeque::new(),
@@ -4278,6 +4281,13 @@ impl GameplayWorld {
         // T09-855: while the dead are still on the roster, so their spawners hear of it.
         self.lose_dead_spawn_sources();
         for id in &dead {
+            // T09-855: dying leaves the patrol state, which wakes the script that ordered it.
+            if let Some(p) = self.puppets.get_mut(id) {
+                p.patrol.stop_patrol();
+                if p.patrol.take_latent_end() {
+                    self.dead_patrol_ends.push(*id);
+                }
+            }
             // T09-075: a puppet with a death spawner fires it where it died.
             if self.death_spawners.contains_key(id)
                 && let Some(p) = self.puppets.get(id)
