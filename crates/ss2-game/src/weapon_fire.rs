@@ -105,6 +105,7 @@ fn muzzle_wall(
     offset: Vec3,
     world: &dyn SpatialQuery,
     exclude: Option<ColliderId>,
+    bodies: bool,
 ) -> Option<(Hit, Vec3)> {
     let length = offset.length();
     if !offset.is_finite() || length < 1.0e-4 {
@@ -113,6 +114,7 @@ fn muzzle_wall(
     let along = eye.orientation * offset / length;
     let filter = QueryFilter {
         exclude,
+        dynamics: bodies,
         front_only: true,
         ..QueryFilter::default()
     };
@@ -144,10 +146,22 @@ pub fn muzzle_placement_walled(
     world: &dyn SpatialQuery,
     exclude: Option<ColliderId>,
 ) -> (Placement, Option<Hit>) {
+    placement_walled(eye, offset, world, exclude, true)
+}
+
+/// [`muzzle_placement_walled`], looking at moving bodies only when `bodies`: the saw's class does no such test of
+/// its own, so its cut keeps to the level (T09-819).
+fn placement_walled(
+    eye: Placement,
+    offset: Vec3,
+    world: &dyn SpatialQuery,
+    exclude: Option<ColliderId>,
+    bodies: bool,
+) -> (Placement, Option<Hit>) {
     if !offset.is_finite() || offset.length() < 1.0e-4 {
         return (eye, None);
     }
-    let (position, walled) = match muzzle_wall(eye, offset, world, exclude) {
+    let (position, walled) = match muzzle_wall(eye, offset, world, exclude, bodies) {
         Some((hit, along)) => (
             eye.position + along * (hit.distance - WALL_GIVE).max(0.0),
             Some(hit),
@@ -375,7 +389,13 @@ pub fn fire_weapon_aimed(
             },
             None,
         ),
-        (Some(offset), _) => muzzle_placement_walled(eye, offset, world, owner_exclude),
+        (Some(offset), kind) => placement_walled(
+            eye,
+            offset,
+            world,
+            owner_exclude,
+            kind != Some(FireKind::CircularSaw),
+        ),
         (None, _) => (eye, None),
     };
     // T09-236: the direction becomes the one from the start of the shot to the auto-aimed point.
@@ -388,7 +408,9 @@ pub fn fire_weapon_aimed(
     };
     // The wall test of a hitscan shot: the line from the eye to the muzzle meets something.
     let wall = match (muzzle, kind) {
-        (Some(offset), Some(FireKind::Hitscan)) => muzzle_wall(eye, offset, world, owner_exclude),
+        (Some(offset), Some(FireKind::Hitscan)) => {
+            muzzle_wall(eye, offset, world, owner_exclude, true)
+        }
         _ => None,
     };
     match kind {
@@ -464,6 +486,8 @@ pub fn fire_weapon_aimed(
                 // A muzzle behind something: the projectile has hit it already.
                 if let Some(met) = behind_wall {
                     match targets.iter().find(|t| crate::projectile::met(&***t, &met)) {
+                        // A piercing one is not ended by a puppet: it flies on and meets it.
+                        Some(t) if t.is_puppet() && projectiles.pierces_at_all(id) => {}
                         Some(t) => projectiles.hit_at_once_on(id, t.target_id()),
                         None => projectiles.hit_at_once(id),
                     }

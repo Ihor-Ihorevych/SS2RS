@@ -2081,3 +2081,15 @@ fn a_projectile_told_what_it_hit_at_once_gives_it_the_direct_hit() {
         })
     );
 }
+
+#[test]
+fn only_a_projectile_with_piercing_power_pierces_at_all() {
+    let mut world = ProjectileWorld::new();
+    let at = Vec3::new(0.0, 5.0, 0.0);
+    let plain = world.spawn(basic_spawn(grenade_class(3.0), at, Vec3::NEG_Z));
+    let mut class = grenade_class(3.0);
+    class.piercing.at_zero = 300.0;
+    let ball = world.spawn(basic_spawn(class, at, Vec3::NEG_Z));
+    assert!(!world.pierces_at_all(plain));
+    assert!(world.pierces_at_all(ball));
+}

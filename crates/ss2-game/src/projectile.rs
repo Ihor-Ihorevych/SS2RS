@@ -1628,12 +1628,19 @@ impl ProjectileWorld {
 
     /// Tell projectile `id` it hit something at the moment it was made (`docs/re/projectile-launch.md` section 2.3,
     /// a muzzle behind a wall): it explodes on its next step at its start, without moving, even inside its
-    /// `bp_fDontExplodePeriod`. Medium confidence; a piercing class would go on, and none is fired by a player
-    /// weapon.
+    /// `bp_fDontExplodePeriod`. A piercing one is not told of a puppet ([`Self::pierces_at_all`]).
     pub fn hit_at_once(&mut self, id: ProjectileId) {
         if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
             p.hit_at_once = true;
         }
+    }
+
+    /// Whether projectile `id` has a piercing power (the cannon ball).
+    #[must_use]
+    pub fn pierces_at_all(&self, id: ProjectileId) -> bool {
+        self.live
+            .iter()
+            .any(|p| p.id == id && p.class.piercing_power(p.fire_power) >= 1.0)
     }
 
     /// [`hit_at_once`](Self::hit_at_once) with what it hit: that takes the direct damage too.
