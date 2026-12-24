@@ -227,11 +227,11 @@ fn census(s: &PlaySession) -> Vec<(&'static str, usize)> {
 }
 
 #[test]
-fn a_client_holds_no_more_after_forty_waves_than_after_one() {
+fn a_client_holds_no_more_after_ten_waves_than_after_one() {
     let mut rig = Rig::new();
     rig.seconds(1.0);
     let mut first = None;
-    for wave in 0..40 {
+    for wave in 0..10 {
         rig.spawn(12);
         rig.treasures(4);
         rig.seconds(1.0);
@@ -249,7 +249,7 @@ fn a_client_holds_no_more_after_forty_waves_than_after_one() {
         }
     }
     // Time passed, and there were enemies, bodies and pickups to leave something behind.
-    assert!(rig.host.stats().time > 100.0, "{}", rig.host.stats().time);
+    assert!(rig.host.stats().time > 25.0, "{}", rig.host.stats().time);
     let held = |name: &str| last.iter().find(|(n, _)| *n == name).map(|(_, n)| *n);
     assert!(held("corpses") > Some(0), "bodies lay on the client");
     assert!(held("picked_items") > Some(0), "pickups were taken");

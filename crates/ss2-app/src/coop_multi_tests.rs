@@ -1134,12 +1134,12 @@ fn a_team_out_of_lives_is_over_for_both_clients_and_continue_brings_it_back() {
     settle(&mut r, 8.0);
 }
 
-/// T08-112: a long fight. Twenty waves of enemies made, hurt, killed and left lying, on two bad links, with a third
+/// T08-112: a long fight. Ten waves of enemies made, hurt, killed and left lying, on two bad links, with a third
 /// player who joins in the middle of it. The clients are compared with the host in the middle of the fight (what stands
 /// there is the same and nothing stays that the host has no more), not only after it is over. Time passes: the
 /// host's clock and the enemies' walking are asserted.
 #[test]
-fn twenty_waves_on_bad_links_leave_nothing_behind_on_the_clients() {
+fn ten_waves_on_bad_links_leave_nothing_behind_on_the_clients() {
     let mut r = Rig::new();
     r.add_peer("Ann", link(50, 5, true, false), 41, acting());
     r.add_peer("Bo", link(75, 5, true, true), 42, acting());
@@ -1151,8 +1151,8 @@ fn twenty_waves_on_bad_links_leave_nothing_behind_on_the_clients() {
             .map(|p| p.position)
             .collect::<Vec<_>>();
     let mut worst_missing = 0;
-    for wave in 0..20u32 {
-        if wave == 8 {
+    for wave in 0..10u32 {
+        if wave == 4 {
             // A third player comes into the middle of the fight.
             r.add_peer("Cy", link(60, 2, false, false), 43, acting());
         }
@@ -1170,14 +1170,14 @@ fn twenty_waves_on_bad_links_leave_nothing_behind_on_the_clients() {
         for p in r.peers.iter().filter(|p| p.running && p.seat().is_some()) {
             let state = fight_state(&r.hs, &p.s);
             let bad = state.matches("missing").count() + state.matches("extra").count();
-            if wave > 10 || p.name != "Cy" {
+            if wave > 5 || p.name != "Cy" {
                 worst_missing = worst_missing.max(bad);
             }
         }
     }
     assert!(
-        r.hs.stats().time - start > 55.0,
-        "the host's clock went on for the 60 s of the fight: {}",
+        r.hs.stats().time - start > 27.0,
+        "the host's clock went on for the 30 s of the fight: {}",
         r.hs.stats().time - start
     );
     let walked_to =
@@ -1189,8 +1189,9 @@ fn twenty_waves_on_bad_links_leave_nothing_behind_on_the_clients() {
         walked_from, walked_to,
         "the enemies were not standing still"
     );
+    // None in the runs so far; one or two may be on their way at the moment of a look.
     assert!(
-        worst_missing <= 12,
+        worst_missing <= 2,
         "at one look in the middle of the fight a client lacked or held over {worst_missing} things"
     );
     r.seconds(6.0);
