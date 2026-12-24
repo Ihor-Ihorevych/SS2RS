@@ -151,7 +151,7 @@ Each is a follow-up line in the roadmap (`T01-207` to `T01-217`, `T01-219`):
 6. **T01-212** consumers of the 80 global parameter members and the meaning of the second carry record.
 7. **T01-213** the six spawning graphs.
 8. **T01-214** the environment record's roles, the callers of `GetInstanceMoveSpeed`, `CFeelerSetup`.
-9. **T01-215** which members of which classes are entity arrays.
+9. **Resolved (T01-215):** which members are entity arrays (`helper-classes-iterators.md`, open question 4).
 10. **T01-216** the member names of the tables that the pages do not spell out (inventory section 6).
 11. **T01-217** the meaning of the session options' -1 defaults and the readers of each option.
 12. **T01-219** the static model event data's initialisation.
