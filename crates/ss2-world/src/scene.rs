@@ -103,6 +103,11 @@ pub struct ModelData {
     /// How far it is drawn and how it fades out (RFC 0013 amendment 53, T04-024c); `None` for a model that is drawn at
     /// every distance. Only a placement of the level itself is culled by it, like the levels of detail.
     pub cull: Option<ModelCull>,
+    /// The model's fade distance in its own space (`CModelConfiguration.6`, stretched with the placement), which says
+    /// where its blended surfaces go in the draw order (T04-085): nearer than this they are drawn among the ordinary
+    /// draws, nearest first; at or beyond it last, farthest first. 0 (the translucent models: glass, water) is
+    /// always last.
+    pub fade_distance: f32,
     /// What collides; `None` means the model does not collide. The model's own collision mesh
     /// where it has a non-empty one, else its coarsest PC render level of detail (T07-036).
     pub collision: Option<CollisionData>,
@@ -491,6 +496,8 @@ pub struct SkinnedModelData {
     pub lods: Lods<SkinnedPart>,
     /// How far it is drawn and how it fades out, with the rules of [`ModelData::cull`] (T04-024c).
     pub cull: Option<ModelCull>,
+    /// The blended surfaces' fade distance, [`ModelData::fade_distance`].
+    pub fade_distance: f32,
     /// The animations, at least one.
     pub animations: Vec<SkeletalAnimation>,
     /// The animation a placement plays: an index into `animations` (the loader's module docs say how it is chosen).
@@ -1739,6 +1746,7 @@ impl LevelScene {
             models: vec![ModelData {
                 lods: Default::default(),
                 cull: None,
+                fade_distance: 0.0,
                 name: "unit cube".to_string(),
                 parts: vec![ModelPart {
                     mesh: MeshData {
@@ -1862,6 +1870,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
     SkinnedModelData {
         lods: Default::default(),
         cull: None,
+        fade_distance: 0.0,
         name: "skinned test bar".to_string(),
         parts: vec![SkinnedPart {
             mesh: SkinnedMeshData {
@@ -1915,6 +1924,7 @@ pub fn test_skinned_bar_with_attachment() -> SkinnedModelData {
         model: Some(ModelData {
             lods: Default::default(),
             cull: None,
+            fade_distance: 0.0,
             name: "test attachment cube".to_string(),
             parts: vec![ModelPart {
                 mesh: MeshData {

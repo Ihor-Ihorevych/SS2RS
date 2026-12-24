@@ -1886,6 +1886,33 @@ impl Renderer {
         self.world.set_skinned_mesh_cull(mesh, cull)
     }
 
+    /// Give `mesh` its model's fade distance in the model's own space, which places its alpha-blended surfaces in the
+    /// draw order (T04-085): while a placement's box is nearer than the distance (times its largest stretch) they are
+    /// drawn before the other alpha-blended ones, nearest first; else, as for a mesh never given this, last and farthest
+    /// first.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_mesh_fade_distance(
+        &mut self,
+        mesh: MeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        self.world.set_mesh_fade_distance(mesh, distance)
+    }
+
+    /// [`Renderer::set_mesh_fade_distance`] for a skinned mesh.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_skinned_mesh_fade_distance(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        self.world.set_skinned_mesh_fade_distance(mesh, distance)
+    }
+
     /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their
     /// model-to-world matrix: a static instance placed by exactly that matrix takes the values, which can only shorten
     /// its mesh's distance. Replaces the earlier list; call it before [`Renderer::set_world`].

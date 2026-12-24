@@ -80,12 +80,14 @@ impl Level {
     }
 
     fn world(&self) -> QueryWorld {
+        self.world_of(PhysMaterialId(0))
+    }
+
+    fn world_of(&self, material: PhysMaterialId) -> QueryWorld {
         let mesh = TriMesh::new(&self.vertices, &self.indices).unwrap();
         let count = mesh.triangle_count();
         let mut world = QueryWorld::new();
-        world
-            .set_static(mesh, vec![PhysMaterialId(0); count])
-            .unwrap();
+        world.set_static(mesh, vec![material; count]).unwrap();
         world
     }
 }
@@ -1030,6 +1032,39 @@ fn a_puppet_builds_up_speed_and_skids_to_a_stop_through_think_ai() {
         "{way} of {expected}"
     );
     assert_eq!(tick(&mut world), 0.0);
+}
+
+/// T09-800: a walker's forces go by what it walks on: on ice it gets up to speed far more slowly, and the floor is
+/// remembered only while it stands.
+#[test]
+fn a_walker_on_ice_gets_up_to_speed_by_the_ice_s_friction() {
+    let mut level = Level::default();
+    level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+    let physics = level.world_of(PhysMaterialId(1));
+    let mut world = GameplayWorld::new();
+    world.surfaces = crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface {
+        friction: 0.173,
+        ..crate::free_body::Surface::DEFAULT
+    }]);
+    let report = world.spawn_records(&[puppet_record(1, Vec3::ZERO)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().motion = Some(crate::motion::tests::walker());
+    let foe = Vec3::new(90.0, 1.7, 0.0);
+    let mut first = 0.0;
+    for _ in 0..180 {
+        let from = world.puppet(id).unwrap().position;
+        world.think_ai(&physics, &[foe], &AiProfile::default(), DT);
+        first = (world.puppet(id).unwrap().position - from).length() / DT;
+        if first > 0.0 {
+            break;
+        }
+    }
+    let grip = 2.0 * 0.707 * 0.173;
+    assert!((first - 40.0 * grip * DT).abs() < 0.02, "{first}");
+    let (material, normal_y) = world.puppet(id).unwrap().ground.floor_contact().unwrap();
+    assert_eq!(material, PhysMaterialId(1));
+    assert!((normal_y - 1.0).abs() < 1e-3, "{normal_y}");
+    assert_eq!(Ground::default().floor_contact(), None);
 }
 
 #[test]

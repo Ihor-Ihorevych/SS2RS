@@ -3008,7 +3008,7 @@ pub struct GameplayWorld {
     /// ([`Self::resolve_item_hulls`]).
     item_hulls: BTreeMap<String, Hull>,
     /// What the static triangles of the level are made of ([`Self::set_surfaces`], T09-143).
-    surfaces: crate::free_body::SurfaceTable,
+    pub(crate) surfaces: crate::free_body::SurfaceTable,
     /// The surface of the bodies of an item or prop model, by model path
     /// ([`Self::resolve_model_surfaces`]); a model not in it is the default surface.
     model_surfaces: BTreeMap<String, crate::free_body::Surface>,
@@ -7223,9 +7223,13 @@ impl GameplayWorld {
                             .as_ref()
                             .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                         let (drive, brake) = puppet.patrol_thrust();
+                        // T09-800: by the floor's material and slope.
+                        let grip = puppet.ground.floor_contact().map_or(1.0, |(material, n)| {
+                            crate::inertia::floor_grip(self.surfaces.get(material).friction, n)
+                        });
                         let forces = crate::inertia::Forces {
-                            drive: env.acceleration * ava.acceleration * drive,
-                            brake: env.deceleration * ava.deceleration * brake,
+                            drive: env.acceleration * ava.acceleration * drive * grip,
+                            brake: env.deceleration * ava.deceleration * brake * grip,
                         };
                         crate::inertia::step(puppet.vigour.walk(now, dt), steered, forces, dt)
                     }

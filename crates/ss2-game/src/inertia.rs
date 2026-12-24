@@ -5,6 +5,8 @@
 //! multiplier (`docs/re/bouncer-motor-joint-rules.md` section 2). So a puppet needs a moment to its full speed, and one
 //! that stops pushing (it ran past its foe and has to turn, it starts an attack) skids on the way it was going.
 //!
+//! On a floor both forces go by the floor's material and slope ([`floor_grip`], T09-800).
+//!
 //! **Stand-ins:** the two numbers are taken as metres per second squared one for one; the way of a driven step is the
 //! wanted one at once and only the speed along it builds up, so that a puppet lands exactly on the points of its route
 //! instead of circling them; a shorter step than the last one (it arrives) is taken as it is.
@@ -15,6 +17,14 @@ use ss2_core::math::Vec3;
 pub(crate) const SKID_DROP: f32 = 0.5;
 /// A skid slower than this ends, metres per second.
 const STOPPED: f32 = 0.3;
+
+/// What both forces of a puppet standing on a floor are multiplied by (T09-800): the friction number of the floor's
+/// material (`CMaterialAttributes.2`; 0.707 without one) and `normal_y`, the vertical part of the floor's unit normal.
+/// About 1 on a flat floor of the default material, 1.39 on grass, 0.24 on ice.
+#[must_use]
+pub(crate) fn floor_grip(friction: f32, normal_y: f32) -> f32 {
+    2.0 * 0.707 * friction.max(0.0) * normal_y.clamp(0.0, 1.0)
+}
 
 /// The two accelerations of a puppet, metres per second squared.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +101,14 @@ mod tests {
         // Square to the way it went: the speed builds up again along the new way.
         let by = step(Vec3::Z * 9.0, Vec3::X * 9.0 * DT, KLEER, DT);
         assert!(by.z == 0.0 && (by.x / DT - 200.0 * DT).abs() < 1e-3, "{by}");
+    }
+
+    #[test]
+    fn the_floor_s_grip_goes_by_its_material_and_its_slope() {
+        assert!((floor_grip(std::f32::consts::FRAC_1_SQRT_2, 1.0) - 1.0).abs() < 1e-3);
+        assert!((floor_grip(0.983, 1.0) - 1.39).abs() < 1e-2, "grass");
+        assert!((floor_grip(0.707, 0.8) - 0.8).abs() < 1e-3, "a slope");
+        assert_eq!(floor_grip(0.707, -0.5), 0.0);
     }
 
     #[test]
