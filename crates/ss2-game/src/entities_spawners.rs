@@ -572,9 +572,14 @@ impl SpawnerRuntime {
     /// respawn-by-group table's last two rows: the initial delay before the first spawnee, the
     /// group delay at the start of a group, the single delay inside one.
     fn simple_delay(&self) -> f32 {
+        // `SpawnOne` made the cadence's group 1: every later spawnee starts a group.
+        let group = match self.kind {
+            SpawnerKind::SpawnOne => 1,
+            _ => self.group.max(1),
+        };
         if self.spawned == 0 {
             self.delay_initial
-        } else if self.spawned.is_multiple_of(self.group.max(1)) {
+        } else if self.spawned.is_multiple_of(group) {
             self.delay_group
         } else {
             self.delay_single
@@ -1143,7 +1148,7 @@ impl GameplayWorld {
     /// `AllSpawned` at the total), it makes no more than the spawner's total, its spawn effect
     /// plays first (the answer is then the spawnee made before, if any), and the other commands
     /// do nothing on that spawner afterwards. On a spawner whose procedure runs, the spawnee is
-    /// counted into that run, the groups become 1, and what the procedure had pending still
+    /// counted into that run, the group of the events and delays becomes 1, and what the procedure had pending still
     /// runs: it makes its spawnee, one more follows at once, and the spawner stops (T09-827).
     /// Returns `None` for an id this world never recognised
     /// as a spawner, one that has made its total, or when the copy itself is refused (module docs
@@ -1155,7 +1160,9 @@ impl GameplayWorld {
                 return None;
             }
             rt.kind = SpawnerKind::SpawnOne;
-            (rt.group, rt.event_group, rt.times) = (1, 1, 1);
+            // Only the group the events count becomes 1: the group the formation and the
+            // launcher are handed stays.
+            (rt.event_group, rt.times) = (1, 1);
             let now = self.spawner_clock;
             self.direct_spawn(i, now, &mut Vec::new());
             return self.last_spawned(spawner);

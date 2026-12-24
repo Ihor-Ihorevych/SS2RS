@@ -2474,6 +2474,8 @@ fn spawn_one_on_a_running_spawner_ends_its_procedure() {
     assert!(world.trigger_spawner_simple(id, &effective()));
     assert_eq!(run_for(&mut world, 0.5).len(), 1);
     assert!(world.trigger_spawner_spawn_one(id).is_some());
+    let rt = &world.spawners[0];
+    assert_eq!((rt.group, rt.event_group), (5, 1), "the formation keeps 5");
     assert_eq!(run_for(&mut world, 10.0).len(), 2);
     let counts = world.named_event_counts();
     assert_eq!(counts.get("OneSpawned"), Some(&4));
