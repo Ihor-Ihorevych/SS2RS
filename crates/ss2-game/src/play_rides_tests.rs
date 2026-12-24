@@ -1949,3 +1949,58 @@ fn a_rolling_ball_s_seat_turns_to_the_keys() {
         turned(&s)
     );
 }
+
+/// T09-855: a teammate's banked craft stays where the reset world has it after "Restart Chapter".
+#[test]
+fn restarting_the_chapter_does_not_move_a_teammates_ride_to_where_he_drove_it() {
+    use crate::coop::PlayerSlot;
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    s.gameplay.set_ride_profile(RIDE, session_profile());
+    let start = s.feet();
+    let placed = |id, class: &str, at: Vec3| Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, class)
+    };
+    let records = [
+        Record::new(1, "CWorldInfoEntity").member(
+            "CWorldInfoEntity",
+            "2",
+            RecordValue::Ref(Some(10)),
+        ),
+        placed(10, "CChapterInfoEntity", start),
+        placed(
+            20,
+            "SLeggedCharacterEntity",
+            start + Vec3::new(0.0, 0.0, -3.0),
+        )
+        .member("CEntity", "1", RecordValue::Int(1))
+        .member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File(RIDE.into()),
+        )
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(50))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(50))
+        .member(
+            "SPuppetProperties",
+            "ep_pcbCharacterBehavior",
+            RecordValue::Ref(None),
+        ),
+    ];
+    let ride = s.gameplay.spawn_records(&records).entities[2].1.unwrap();
+    assert!(s.seat_player(PlayerSlot(1), "Second"));
+    s.update(&PlayInput::default(), DT);
+    let placed_as = s.gameplay.puppet(ride).unwrap().model_transform;
+    s.as_seat(PlayerSlot(1), |s| {
+        assert!(s.enter_ride(ride, 0));
+        let drive = s.drive.as_mut().unwrap();
+        drive.bank = 0.3;
+        drive.yaw += 1.5;
+        drive.body.position += Vec3::new(8.0, 0.0, 0.0);
+    });
+    assert!(s.restart_chapter());
+    let now = s.gameplay.puppet(ride).unwrap().model_transform;
+    assert!(now.abs_diff_eq(placed_as, 1e-2), "{now} from {placed_as}");
+}

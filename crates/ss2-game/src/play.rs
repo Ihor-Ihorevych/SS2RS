@@ -3622,7 +3622,7 @@ impl PlaySession {
             self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
-                    self.as_player(slot, |s| s.respawn_in_team());
+                    self.as_player(slot, |s| s.boot_at_the_start(slot));
                 }
             }
         }
