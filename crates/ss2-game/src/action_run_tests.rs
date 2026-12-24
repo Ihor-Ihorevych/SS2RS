@@ -1012,3 +1012,51 @@ fn an_ordered_attack_takes_the_place_of_the_running_one_and_makes_that_many_shot
     assert_eq!(shots, 3);
     assert!(!r.is_busy());
 }
+
+#[test]
+fn a_local_move_turns_with_the_pitch_to_the_foe() {
+    // The foe 45 degrees up: straight ahead reaches only the flat part of the goal's distance,
+    // a sideways step stays level and whole.
+    let up = ExecContext {
+        foe_point: Some(Vec3::new(0.0, 10.0, -10.0)),
+        position: Vec3::ZERO,
+        ..ctx()
+    };
+    for (heading, along) in [
+        (
+            0.0,
+            Vec3::new(0.0, 0.0, -4.0 * std::f32::consts::FRAC_1_SQRT_2),
+        ),
+        (90.0, Vec3::new(-4.0, 0.0, 0.0)),
+    ] {
+        let (brain, i) = brain_with(CbAction::LocalMove(Box::new(local_move(heading, 1.0, 0.0))));
+        let mut r = runner();
+        assert!(start(&mut r, &brain, i, &up).is_some());
+        let (by, _) = walked(&mut r, &brain, &up);
+        assert!((by - along).length() < 0.07, "{heading}: {by:?}");
+    }
+}
+
+#[test]
+fn an_animation_that_may_move_stops_once_and_lets_the_mover_go_on() {
+    for move_during in [false, true] {
+        let (brain, i) = brain_with(CbAction::Animation {
+            id: "Wave".to_owned(),
+            move_during,
+        });
+        let mut r = runner();
+        assert!(start(&mut r, &brain, i, &ctx()).is_some());
+        let ticks = run_for(&mut r, &brain, &ctx(), 0.2);
+        assert!(ticks.iter().all(|t| t.blocking));
+        assert_eq!(ticks[0].movement, Movement::Halt);
+        let then = if move_during {
+            Movement::Free
+        } else {
+            Movement::Halt
+        };
+        assert!(
+            ticks[1..].iter().all(|t| t.movement == then),
+            "{move_during}"
+        );
+    }
+}

@@ -72,6 +72,7 @@
 //! `SBAAnimation` and `CBAPlaySound` objects hang on (`Damage`, `FoeAssigned`) are raised by
 //! [`crate::ai_moments`] (T09-079); these actions run unchanged from there.
 
+use ss2_core::math::Quat;
 use ss2_core::math::Vec3;
 use ss2_format_cb::{ActionKind, LocalMoveAction};
 use ss2_sim::EntityId;
@@ -116,6 +117,8 @@ const STRAFING_BITS: u32 = 8 | 32;
 /// What a local move that stands for less than this distance per tick counts as: no step at all
 /// (`behavior-generic-puppet.md` section 4 step 4: a vector of 0.001 or less is zero).
 const LOCAL_MOVE_MIN_RATIO: f32 = 0.001;
+/// A way to the foe steeper than this (its vertical part) has no heading of its own.
+const LOCAL_MOVE_STEEP: f32 = 0.99;
 
 /// `(abilities OR or) AND and`: the net of every `CBAChangeMovingAbilities` the puppet ran, so
 /// the result applies to whatever its own `.ep` abilities are.
@@ -314,6 +317,12 @@ enum Latent {
     Animation {
         id: String,
         remaining: f32,
+        /// The mover goes on steering while it plays (`baa_bMoveDuringAnimation`).
+        #[serde(default)]
+        move_during: bool,
+        /// The one stop at its start is done.
+        #[serde(default)]
+        stopped: bool,
     },
     Wait {
         remaining: f32,
@@ -806,7 +815,6 @@ impl ActionRunner {
                 }
             }
             ActionKind::Animation { id, move_during } => {
-                let _ = move_during;
                 if id.is_empty() {
                     return Started::Refused;
                 }
@@ -814,6 +822,8 @@ impl ActionRunner {
                     None => Started::Latent(Latent::Animation {
                         id: id.clone(),
                         remaining: ANIMATION_STAND_IN_SECONDS,
+                        move_during: *move_during,
+                        stopped: false,
                     }),
                     Some(table) => {
                         let rng = &mut self.rng;
@@ -821,6 +831,8 @@ impl ActionRunner {
                             Some(picked) => Started::Latent(Latent::Animation {
                                 id: picked.clip,
                                 remaining: picked.seconds,
+                                move_during: *move_during,
+                                stopped: false,
                             }),
                             None => Started::Refused,
                         }
@@ -968,20 +980,40 @@ impl ActionRunner {
         if !ctx.mover_is_area {
             return Started::Refused;
         }
+        // The way to the foe's own place, its height included; else the puppet's facing.
         let base = ctx
             .foe_direction
             .filter(|d| d.length_squared() > 1e-8)
-            .unwrap_or(ctx.forward);
-        // Heading 0 is straight along -Z and positive turns towards -X
+            .map_or(ctx.forward, |flat| {
+                ctx.foe_point
+                    .and_then(|foe| (foe - ctx.position).try_normalize())
+                    .unwrap_or(flat)
+            });
+        // Heading 0 is straight along -Z and positive turns towards -X; the action's heading
+        // turns about the up axis of the frame pitched to the foe
         // (`behavior-generic-puppet.md` section 4 step 3).
-        let heading = f32::atan2(-base.x, -base.z) + m.heading.to_radians();
-        let forward = Vec3::new(-heading.sin(), 0.0, -heading.cos());
+        let yaw = if base.y.abs() > LOCAL_MOVE_STEEP {
+            0.0
+        } else {
+            f32::atan2(-base.x, -base.z)
+        };
+        let pitch = base.y.clamp(-1.0, 1.0).asin();
+        let (turn_sin, turn_cos) = m.heading.to_radians().sin_cos();
+        let forward = Quat::from_rotation_y(yaw)
+            * Quat::from_rotation_x(pitch)
+            * Vec3::new(-turn_sin, 0.0, -turn_cos);
         let v = forward * m.forward_velocity_ratio + Vec3::Y * m.up_velocity_ratio;
         let length = v.length();
         let ratio = length.min(m.velocity_ratio_clamp);
         let (direction, speed) = if ratio > LOCAL_MOVE_MIN_RATIO && length > 0.0 {
-            let unit = v / length;
-            (Vec3::new(unit.x, 0.0, unit.z), ctx.nominal_speed * ratio)
+            // A walker goes over the ground towards the goal point, which lies the step's
+            // full-speed distance along `v`: a pitched way ends nearer.
+            let flat = Vec3::new(v.x, 0.0, v.z) / length;
+            let reach = flat.length();
+            (
+                flat.normalize_or_zero(),
+                ctx.nominal_speed * ratio.min(reach),
+            )
         } else {
             (Vec3::ZERO, 0.0)
         };
@@ -1049,11 +1081,26 @@ impl ActionRunner {
         dt: f32,
     ) -> (Movement, Option<Latent>) {
         match node {
-            Latent::Animation { id, remaining } => {
+            Latent::Animation {
+                id,
+                remaining,
+                move_during,
+                stopped,
+            } => {
                 let remaining = remaining - dt;
+                // The puppet stops once; a moving animation's mover then steers it again.
                 (
-                    Movement::Halt,
-                    (remaining > 0.0).then_some(Latent::Animation { id, remaining }),
+                    if move_during && stopped {
+                        Movement::Free
+                    } else {
+                        Movement::Halt
+                    },
+                    (remaining > 0.0).then_some(Latent::Animation {
+                        id,
+                        remaining,
+                        move_during,
+                        stopped: true,
+                    }),
                 )
             }
             Latent::Wait {

@@ -39,8 +39,10 @@
 //! the fraction under; and it multiplies the body's velocity and spin by `exp(-k * step)`, `k`
 //! being the fluid's second number ([`Fluid::damping`]), however little of the body is in.
 //! Projectiles that fall do this as balls ([`ball_in`]), free props and the pieces of broken things as
-//! upright boxes ([`box_in`], T09-798). Not done: a corpse and a floating item get none of it, and the
-//! force, which acts at the middle of the part under, turns nothing.
+//! upright boxes ([`box_in`], T09-798). A puppet in a water pose ([`crate::ground::Immersion`]) and
+//! a falling corpse keep the share [`damping_over`] of their speed (T07-095). Not done: a corpse
+//! is not lifted, a floating item, a knocked-out body and a puppet that only falls into water
+//! get none of it, and the force, which acts at the middle of the part under, turns nothing.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 

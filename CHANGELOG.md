@@ -155,6 +155,8 @@ mod author.
 - A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
 - Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
+- Enemies hop onto a lift or another moving part of a level that they walk into, as onto a rock (T09-148).
+- Water drags on bodies as the original's does: enemies that swim bob longer at the surface, thrown crates lose their spin in it, and falling bodies their speed and spin (T07-095).
 - Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
 - Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
 - Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
