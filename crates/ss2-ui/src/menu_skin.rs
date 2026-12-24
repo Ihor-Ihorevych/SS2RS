@@ -923,7 +923,10 @@ impl MenuSkin {
                 WHITE,
             );
             let help = self.say("Panel", "Enter keeps them, Esc goes back to the old ones.");
-            Self::text(out, verdana, small, &help, 320.0, 260.0, middle, PALE_BLUE);
+            Self::text(out, verdana, small, &help, 320.0, 238.0, middle, PALE_BLUE);
+            for (rect, label) in view.confirm_buttons.into_iter().zip(["YES", "NO"]) {
+                self.draw_popup_button(rect, &self.say("Popup", label), false, time, out);
+            }
         }
         if let Some(question) = &view.question {
             self.draw_question(question, time, out);
