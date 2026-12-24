@@ -50,11 +50,8 @@
 //! extra-life-every-10,000-points threshold (`item-classes-vitals.md` section 4); an
 //! [`ItemEffect::Life`] pickup *also* grants a life directly there
 //! (`SinglePlayerCampaign::grant_life`), on top of its own fixed score. The "serious score"
-//! multiplier (`ggp_slSeriousScoreMultiplier`, T09-049, `crate::power_ups` module docs) now scales
-//! every score credit [`crate::play::PlaySession`] adds through `SinglePlayerCampaign::add_score`
-//! while [`crate::items::PowerUpIndex::Score`] is active — this module's own [`try_apply`] still
-//! returns the *unscaled* amount; the multiplying happens at the one place that actually calls
-//! `add_score`.
+//! multiplier (`ggp_slSeriousScoreMultiplier`, T09-049, `crate::power_ups` module docs) scales
+//! kills only: a pickup's score is never multiplied (T09-834).
 //!
 //! **The repair item** (T09-321, `CRepairItemEntity`, [`ItemEffect::Repair`]) mends what the player rides, which only
 //! `crate::entities::GameplayWorld` knows: [`repairs`] is its rule, and [`try_apply`] refuses it. Power-up **effects** and **timing** (`item-classes-vitals.md` section

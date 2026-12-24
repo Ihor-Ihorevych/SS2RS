@@ -3386,9 +3386,9 @@ impl PlaySession {
     }
 
     /// `delta` scaled by [`power_ups::SCORE_MULTIPLIER`] while [`PowerUpIndex::Score`] is active
-    /// (T09-049: `ggp_slSeriousScoreMultiplier`, `crate::power_ups` module docs) — every score
-    /// credit this session hands to [`Self::game_mode`]'s own `add_score` goes through this
-    /// first, so a kill or a pickup made during "serious score" is worth five times as much.
+    /// (T09-049: `ggp_slSeriousScoreMultiplier`, `crate::power_ups` module docs) — every kill's
+    /// score goes through this before [`Self::game_mode`]'s own `add_score`, so a kill made during
+    /// "serious score" is worth five times as much. A pickup's score does not (T09-834).
     fn scored(&self, delta: i64) -> i64 {
         if self.is_power_up_active(PowerUpIndex::Score) {
             delta.saturating_mul(power_ups::SCORE_MULTIPLIER)
@@ -3439,7 +3439,9 @@ impl PlaySession {
             self.gameplay
                 .collect_pickups(&hull, &mut self.vitals, &mut self.pickups, weapons);
         for p in &picked {
-            self.game_mode.add_score(self.scored(i64::from(p.score)));
+            // T09-834: a pickup's score goes to the game info, past the player brain's "serious
+            // score" multiplier (`item-classes.md` section 5 rule 7).
+            self.game_mode.add_score(i64::from(p.score));
             if let ItemEffect::PowerUp(index) = p.effect {
                 // T09-049: start/extend this power-up's own timer ("later end time wins",
                 // `crate::power_ups` module docs) — no deathmatch mode exists yet
