@@ -11,14 +11,13 @@
 //! **The run-over** (`behavior-generic-puppet.md` 5): turn, approach at the record's speed
 //! multiplier (the charging emotion) until closer than the run-through distance, run straight on
 //! for the drawn run time, kicking once when the foe is within the kick distance and ahead, then
-//! wait.
+//! wait and turn to the foe again. Its distances are 3-D ones.
 //!
 //! **Stand-ins, labelled:** "can thrust towards the foe" is [`THRUST_ANGLE`], given up on after
 //! [`TURN_LIMIT`]; the jump's flight is a plain ballistic arc (the movement step that performs it
 //! was not read); the foe is touched when the bodies are [`ExecContext::foe_touching`] (the
 //! original: the physics' contact), and only the foe, not another puppet; the leap's rotate
-//! animations are not played; the run-over's turn after it is left to the mover; the distances to
-//! the foe are the horizontal ones.
+//! animations are not played; the leap's distances to the foe are the horizontal ones.
 //!
 //! Sim-safe: no clock, no hash maps.
 
@@ -263,10 +262,21 @@ impl LeapRun {
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum OverStage {
-    Turn { left: f32 },
+    Turn {
+        left: f32,
+    },
     Approach,
-    Over { way: Option<Vec3>, elapsed: f32 },
-    Wait { left: f32 },
+    Over {
+        way: Option<Vec3>,
+        elapsed: f32,
+    },
+    Wait {
+        left: f32,
+    },
+    /// Turning to the foe again before the behaviour ends.
+    TurnAfter {
+        left: f32,
+    },
 }
 
 /// A run-over in progress.
@@ -307,7 +317,11 @@ impl RunOverRun {
     /// Whether the puppet shows the charging emotion now.
     #[must_use]
     pub fn charging(&self) -> bool {
-        self.charging && !matches!(self.stage, OverStage::Turn { .. })
+        self.charging
+            && !matches!(
+                self.stage,
+                OverStage::Turn { .. } | OverStage::TurnAfter { .. }
+            )
     }
 
     /// The clip it plays now, if one (the kick).
@@ -326,6 +340,8 @@ impl RunOverRun {
     ) -> ChargeStep {
         let speed = ctx.nominal_speed * self.record.speed;
         let behind = ctx.foe_angle_deg.is_some_and(|a| a.abs() > 90.0);
+        // The run-over measures to its foe in 3-D, so one far above or below is not near.
+        let away = ctx.foe_distance.or(ctx.horizontal_distance);
         match self.stage {
             OverStage::Turn { left } => {
                 let Some(way) = ctx.foe_direction else {
@@ -339,8 +355,7 @@ impl RunOverRun {
                 ChargeStep::of(run(way, ctx.nominal_speed, dt))
             }
             OverStage::Approach => {
-                let (Some(way), Some(distance)) = (ctx.foe_direction, ctx.horizontal_distance)
-                else {
+                let (Some(way), Some(distance)) = (ctx.foe_direction, away) else {
                     return ChargeStep::over();
                 };
                 let through = self.record.run_through;
@@ -359,9 +374,7 @@ impl RunOverRun {
                 self.charging &= !behind;
                 let ahead = way.or(ctx.foe_direction).unwrap_or(ctx.forward);
                 let mut step = ChargeStep::of(run(ahead, speed, dt));
-                let close = ctx
-                    .horizontal_distance
-                    .is_some_and(|d| d < self.record.kick_distance);
+                let close = away.is_some_and(|d| d < self.record.kick_distance);
                 if !self.kicked
                     && !is_unset_id(&self.record.kick.animation)
                     && close
@@ -391,12 +404,22 @@ impl RunOverRun {
                 step
             }
             OverStage::Wait { left } => {
-                if left > 0.0 {
-                    self.stage = OverStage::Wait { left: left - dt };
-                    ChargeStep::of(Movement::Halt)
+                self.stage = if left > 0.0 {
+                    OverStage::Wait { left: left - dt }
                 } else {
-                    ChargeStep::over()
+                    OverStage::TurnAfter { left: TURN_LIMIT }
+                };
+                ChargeStep::of(Movement::Halt)
+            }
+            OverStage::TurnAfter { left } => {
+                let Some(way) = ctx.foe_direction else {
+                    return ChargeStep::over();
+                };
+                if left <= 0.0 || can_thrust(ctx) {
+                    return ChargeStep::over();
                 }
+                self.stage = OverStage::TurnAfter { left: left - dt };
+                ChargeStep::of(run(way, ctx.nominal_speed, dt))
             }
         }
     }

@@ -150,3 +150,37 @@ fn a_run_over_approaches_fast_then_runs_on_for_its_time_and_kicks_once() {
     assert_eq!(hits, 1);
     assert!(ticks >= 8, "{ticks}");
 }
+
+/// T09-841: the distances are 3-D ones, and the run-over ends turned to its foe again.
+#[test]
+fn a_run_over_measures_in_3d_and_turns_back_before_it_ends() {
+    let record = RunOverRecord {
+        speed: 2.0,
+        time_min: 0.2,
+        time_max: 0.2,
+        run_through: 7.0,
+        kick_distance: 3.0,
+        post_wait: 0.0,
+        kick: MeleeSwing {
+            animation: "empty".to_string(),
+            blasts: Vec::new(),
+        },
+    };
+    // Near on the ground, 12 m away with the height: it goes on approaching.
+    let mut at = ctx(5.0);
+    at.foe_distance = Some(12.0);
+    let mut run = RunOverRun::start(&record, 1, &at, &mut Half).unwrap();
+    for _ in 0..20 {
+        assert!(!run.advance(DT, &at, None, &mut Half).done);
+    }
+    assert!(matches!(run.stage, OverStage::Approach));
+    // It gets there, runs on and ends up with the foe behind it: not over until it has turned.
+    at.foe_distance = Some(5.0);
+    at.foe_angle_deg = Some(180.0);
+    for _ in 0..8 {
+        assert!(!run.advance(DT, &at, None, &mut Half).done);
+    }
+    assert!(!run.charging());
+    at.foe_angle_deg = Some(0.0);
+    assert!(run.advance(DT, &at, None, &mut Half).done);
+}
