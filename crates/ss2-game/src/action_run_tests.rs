@@ -701,6 +701,19 @@ fn a_local_move_that_takes_strafing_away_gives_it_back() {
     assert_eq!(r.status.abilities.apply(0b111_111), 0b111_111);
 }
 
+#[test]
+fn a_local_move_gives_strafing_back_before_its_wait() {
+    let mut m = local_move(0.0, 1.0, 1.0);
+    m.disable_strafing = true;
+    let (brain, i) = brain_with(CbAction::LocalMove(Box::new(m)));
+    let mut r = runner();
+    assert!(start(&mut r, &brain, i, &ctx()).is_some());
+    run_for(&mut r, &brain, &ctx(), 1.5);
+    assert!(r.is_busy(), "still waiting");
+    assert_eq!(r.status.abilities.apply(0b111_111), 0b111_111);
+    assert_eq!(r.status.forced_pose, None);
+}
+
 // ---- through think_ai ---------------------------------------------------------------------------
 
 fn puppet_record(id: u32) -> Record {

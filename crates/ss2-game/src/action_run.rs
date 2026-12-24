@@ -1192,6 +1192,9 @@ impl ActionRunner {
                         look_ahead: m.look_ahead,
                     }
                 } else {
+                    // The move is over before its wait (`OnLocalMoveFinished`): the pose and the
+                    // abilities come back now.
+                    self.end_local_move(&m);
                     m.wait_after -= dt;
                     Movement::Halt
                 };
