@@ -1309,6 +1309,25 @@ fn quality_link() -> PresetSpec {
     }
 }
 
+/// The connection types that stand for a pair of bandwidth limits; `Custom` is any other pair.
+fn connection_link() -> PresetSpec {
+    PresetSpec {
+        row: "connection_type".to_owned(),
+        custom: CONNECTION_WORDS[CONNECTION_PRESETS.len()].to_owned(),
+        presets: CONNECTION_WORDS
+            .iter()
+            .zip(CONNECTION_PRESETS)
+            .map(|(word, (up, down))| {
+                let values = vec![
+                    ("max_bps_down".to_owned(), down.to_string()),
+                    ("max_bps_up".to_owned(), up.to_string()),
+                ];
+                ((*word).to_owned(), values)
+            })
+            .collect(),
+    }
+}
+
 /// One of the display sliders: the original's 0 to 100 in steps of 2, starting in the middle.
 fn slider_row(id: &str, label: &str) -> RowSpec {
     let (min, max, step) = DISPLAY_SLIDER;
@@ -2071,6 +2090,13 @@ pub fn build_screen_with_all_rows(
     if current.video.anti_aliasing.is_none() {
         screen.leave_unchosen("msaa");
     }
+    // The two limits follow the connection type, and editing one makes the type Custom (the original's connection box).
+    if screen.row("connection_type").is_some() {
+        let (up, down) = current.network.limits();
+        screen.load("max_bps_down", &down.to_string())?;
+        screen.load("max_bps_up", &up.to_string())?;
+        screen.link_preset(connection_link())?;
+    }
     Ok(screen)
 }
 
@@ -2445,6 +2471,7 @@ impl GameSettings {
         };
         let mut mode = None;
         let mut size = None;
+        let mut connection = None;
         let mut language = None;
         let mut device = None;
         let mut crosshair = CrosshairSettings::default();
@@ -2471,6 +2498,10 @@ impl GameSettings {
                         .then(|| value.to_owned());
                 }
                 "window_mode" => mode = WINDOW_MODES.iter().find(|(n, _)| *n == value),
+                // The screen's row follows the limits, so the type is put to them after all lines.
+                "connection_type" => {
+                    connection = CONNECTION_WORDS.iter().position(|w| *w == value);
+                }
                 "resolution" => {
                     size = parse_size(value).filter(|&(w, h)| {
                         [w, h].iter().all(|&side| {
@@ -2490,6 +2521,12 @@ impl GameSettings {
                 }
                 _ => {}
             }
+        }
+        // A type with fixed limits wins over the limit lines, which older files saved apart from it.
+        if let Some(&(up, down)) = connection.and_then(|c| CONNECTION_PRESETS.get(c)) {
+            // Both values are in their rows' ranges, and a screen without the rows has nothing to set.
+            let _ = screen.load("max_bps_down", &down.to_string());
+            let _ = screen.load("max_bps_up", &up.to_string());
         }
         let Ok(mut out) = applied_settings_over(&screen, &self) else {
             return self;

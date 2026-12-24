@@ -1462,7 +1462,8 @@ fn the_network_options_survive_the_options_file_and_an_older_file_has_the_defaul
     // a value out of the row's range is refused and the default stays
     let wild = "connection_type = \"Custom\"\nmax_bps_up = \"1\"\nmax_bps_down = \"nine\"\n";
     let n = GameSettings::default().with_options_text(wild).network;
-    assert_eq!(n.connection, 3);
+    // the limits left are a preset's pair, so the row shows that type, as the original's box does
+    assert_eq!(n.connection, DEFAULT_CONNECTION);
     assert_eq!((n.max_up_bps, n.max_down_bps), (7_500, 100_000));
 }
 
@@ -2280,4 +2281,28 @@ fn the_pads_rows_stand_on_a_controller_page_behind_the_controls() {
     let page = |title: &str| hub.pages.iter().position(|p| p.title == title).unwrap();
     assert_eq!(hub.pages[page("CONTROLS")].links, [page("CONTROLLER")]);
     assert_eq!(hub.pages[page("CONTROLLER")].tab, tabs.len() - 1);
+}
+
+/// T10-012b: the connection type sets the two limits, an edited limit makes it Custom, and stepping passes Custom by.
+#[test]
+fn the_connection_limits_follow_the_connection_type() {
+    let mut current = GameSettings::default();
+    current.network.connection = 1;
+    let mut screen = build_screen(&current, &SIZES, 15.0).unwrap();
+    assert_eq!(screen.pending("max_bps_down"), Some("65536"));
+    assert_eq!(screen.pending("max_bps_up"), Some("5000"));
+    screen.set_text("connection_type", "56k modem").unwrap();
+    assert_eq!(screen.pending("max_bps_down"), Some("12000"));
+    assert_eq!(screen.pending("max_bps_up"), Some("3000"));
+    screen.set_text("max_bps_up", "3500").unwrap();
+    assert_eq!(screen.pending("connection_type"), Some("Custom"));
+    screen.set_text("connection_type", "Cable/ADSL").unwrap();
+    screen.step("connection_type", Step::Increase).unwrap();
+    assert_eq!(screen.pending("connection_type"), Some("56k modem"));
+    screen.step("connection_type", Step::Decrease).unwrap();
+    assert_eq!(screen.pending("connection_type"), Some("Cable/ADSL"));
+    // a file written with a type and the limits of another keeps its type
+    let old = "connection_type = \"ISDN\"\nmax_bps_down = \"100000\"\nmax_bps_up = \"7500\"\n";
+    let n = GameSettings::default().with_options_text(old).network;
+    assert_eq!((n.connection, n.limits()), (1, (5_000, 65_536)));
 }
