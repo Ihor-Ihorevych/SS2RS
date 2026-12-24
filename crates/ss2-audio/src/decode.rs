@@ -1,7 +1,7 @@
-//! Sound decoders (roadmap T06-002): the RIFF `.wav` files (PCM 8, 16, 24 and 32 bit, IEEE float 32 and 64 bit, and IMA ADPCM, also in the
-//! `WAVE_FORMAT_EXTENSIBLE` form) and Ogg Vorbis, into interleaved `f32` samples, and the rule for what is decoded whole and what is streamed.
+//! Sound decoders (roadmap T06-002): the RIFF `.wav` files (PCM 8, 16, 24 and 32 bit, IEEE float 32 and 64 bit, IMA and Microsoft ADPCM, A-law
+//! and µ-law, also in the `WAVE_FORMAT_EXTENSIBLE` form) and Ogg Vorbis, into interleaved `f32` samples, and the rule for what is decoded whole and what is streamed.
 //!
-//! Written from the public RIFF/WAVE, IMA ADPCM and Vorbis descriptions, not from any game: the formats of the game's own sounds are in
+//! Written from the public RIFF/WAVE, IMA and Microsoft ADPCM, ITU-T G.711 and Vorbis descriptions, not from any game: the formats of the game's own sounds are in
 //! `docs/re/audio.md`, and every one of them is a case here. The Vorbis decoding is the `lewton` crate (pure Rust, safe).
 //!
 //! A file from outside (a mod, a damaged archive) must never crash the program or allocate without limit: every size is checked against what
@@ -71,6 +71,12 @@ pub enum Codec {
     Float64,
     /// IMA ADPCM (4 bits a sample, in blocks).
     ImaAdpcm,
+    /// Microsoft ADPCM (4 bits a sample, in blocks).
+    MsAdpcm,
+    /// G.711 A-law (8 bits a sample).
+    ALaw,
+    /// G.711 µ-law (8 bits a sample).
+    MuLaw,
     /// Vorbis.
     Vorbis,
 }
@@ -159,6 +165,8 @@ struct Fmt {
     block_align: u16,
     bits: u16,
     samples_per_block: u16,
+    /// Microsoft ADPCM's predictor coefficient pairs, as the file gives them (empty for the other codings).
+    coefficients: Vec<(i16, i16)>,
 }
 
 struct Wav<'a> {
@@ -192,7 +200,9 @@ fn parse_fmt(body: &[u8]) -> Result<Fmt> {
         block_align: u16_at(body, 12),
         bits: u16_at(body, 14),
         samples_per_block: 0,
+        coefficients: Vec::new(),
     };
+    let extensible = u16_at(body, 0) == 0xFFFE;
     if fmt.tag == 0xFFFE {
         if body.len() < 40 || u16_at(body, 16) < 22 {
             return bad("wav", "an extensible fmt chunk shorter than 40 bytes");
@@ -208,6 +218,33 @@ fn parse_fmt(body: &[u8]) -> Result<Fmt> {
     if fmt.tag == 0x11 && body.len() >= 20 && u16_at(body, 16) >= 2 {
         fmt.samples_per_block = u16_at(body, 18);
     }
+    if fmt.tag == 0x02 {
+        // The coefficients follow `cbSize` and `wSamplesPerBlock`; the extensible form has no place for them.
+        if extensible || body.len() < 22 {
+            return bad(
+                "wav",
+                "a Microsoft ADPCM fmt chunk without its coefficients",
+            );
+        }
+        fmt.samples_per_block = u16_at(body, 18);
+        let count = usize::from(u16_at(body, 20));
+        // A block names its pair with one byte, so more than 256 could never be used.
+        if count == 0 || count > 256 || body.len() < 22 + 4 * count {
+            return bad(
+                "wav",
+                format!("a Microsoft ADPCM fmt chunk that cannot hold {count} coefficient pairs"),
+            );
+        }
+        fmt.coefficients = (0..count)
+            .map(|i| {
+                let at = 22 + 4 * i;
+                (
+                    u16_at(body, at).cast_signed(),
+                    u16_at(body, at + 2).cast_signed(),
+                )
+            })
+            .collect();
+    }
     Ok(fmt)
 }
 
@@ -220,11 +257,14 @@ fn codec_of(fmt: &Fmt) -> Result<Codec> {
         (3, 32) => Codec::Float32,
         (3, 64) => Codec::Float64,
         (0x11, 4) => Codec::ImaAdpcm,
+        (0x02, 4) => Codec::MsAdpcm,
+        (6, 8) => Codec::ALaw,
+        (7, 8) => Codec::MuLaw,
         (tag, bits) => {
             return bad(
                 "wav",
                 format!(
-                    "format tag {tag:#06x} with {bits} bits per sample is not one of PCM 8/16/24/32, float 32/64 or IMA ADPCM"
+                    "format tag {tag:#06x} with {bits} bits per sample is not one of PCM 8/16/24/32, float 32/64, IMA or Microsoft ADPCM, A-law or mu-law"
                 ),
             );
         }
@@ -304,6 +344,35 @@ const IMA_STEPS: [i32; 89] = [
 ];
 const IMA_INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
 
+/// How Microsoft ADPCM's step size grows or shrinks after each nibble, in 256ths.
+const MS_ADAPTATION: [i64; 16] = [
+    230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230,
+];
+/// The step size never falls below this, and is capped far above anything that already saturates the output (so that it cannot overflow).
+const MS_DELTA: std::ops::RangeInclusive<i64> = 16..=1 << 24;
+
+/// G.711 µ-law to 16 bits.
+fn mu_law(byte: u8) -> i16 {
+    let u = !byte;
+    let magnitude = ((i16::from(u & 0x0F) << 3) + 0x84) << ((u & 0x70) >> 4);
+    if u & 0x80 != 0 {
+        0x84 - magnitude
+    } else {
+        magnitude - 0x84
+    }
+}
+
+/// G.711 A-law to 16 bits.
+fn a_law(byte: u8) -> i16 {
+    let a = byte ^ 0x55;
+    let step = i16::from(a & 0x0F) << 4;
+    let magnitude = match (a & 0x70) >> 4 {
+        0 => step + 8,
+        segment => (step + 0x108) << (segment - 1),
+    };
+    if a & 0x80 != 0 { magnitude } else { -magnitude }
+}
+
 impl Wav<'_> {
     fn ima_layout(&self) -> Result<(usize, usize)> {
         let channels = usize::from(self.fmt.channels);
@@ -325,6 +394,26 @@ impl Wav<'_> {
         Ok((block, per_block))
     }
 
+    fn ms_layout(&self) -> Result<(usize, usize)> {
+        let channels = usize::from(self.fmt.channels);
+        let block = usize::from(self.fmt.block_align);
+        // A block is a 7-byte header per channel, then one nibble per sample, the channels taking turns.
+        if channels > 2 || block < 7 * channels {
+            return bad(
+                "wav",
+                format!("a Microsoft ADPCM block of {block} bytes for {channels} channels"),
+            );
+        }
+        let computed = 2 + 2 * (block - 7 * channels) / channels;
+        let stated = usize::from(self.fmt.samples_per_block);
+        let per_block = if stated == 0 {
+            computed
+        } else {
+            stated.min(computed)
+        };
+        Ok((block, per_block))
+    }
+
     /// The number of frames the decoded sound has (what `fact` says for ADPCM when it is less than the blocks hold).
     fn frames(&self) -> Result<u64> {
         let channels = usize::from(self.fmt.channels);
@@ -337,11 +426,18 @@ impl Wav<'_> {
                 if rest >= 4 * channels {
                     frames += (1 + 8 * ((rest - 4 * channels) / (4 * channels))).min(per_block);
                 }
-                match self.fact {
-                    Some(f) if (f as usize) < frames => f as usize,
-                    _ => frames,
-                }
+                self.trimmed_to_fact(frames)
             }
+            Codec::MsAdpcm => {
+                let (block, per_block) = self.ms_layout()?;
+                let rest = self.data.len() % block;
+                let mut frames = self.data.len() / block * per_block;
+                if rest >= 7 * channels {
+                    frames += (2 + 2 * (rest - 7 * channels) / channels).min(per_block);
+                }
+                self.trimmed_to_fact(frames)
+            }
+            Codec::ALaw | Codec::MuLaw => self.data.len() / channels,
             Codec::Pcm8 => self.data.len() / channels,
             Codec::Pcm16 => self.data.len() / (2 * channels),
             Codec::Pcm24 => self.data.len() / (3 * channels),
@@ -350,6 +446,14 @@ impl Wav<'_> {
             Codec::Vorbis => 0,
         };
         Ok(frames as u64)
+    }
+
+    /// `frames`, or what the `fact` chunk says when that is less (the padding of an ADPCM file's last block).
+    fn trimmed_to_fact(&self, frames: usize) -> usize {
+        match self.fact {
+            Some(f) if (f as usize) < frames => f as usize,
+            _ => frames,
+        }
     }
 
     fn decode(&self) -> Result<Pcm> {
@@ -402,6 +506,15 @@ impl Wav<'_> {
                 .map(|c| finite(f64::from_le_bytes(*c) as f32))
                 .collect(),
             Codec::ImaAdpcm => self.decode_ima(frames)?,
+            Codec::MsAdpcm => self.decode_ms(frames)?,
+            Codec::ALaw => self.data[..frames * channels]
+                .iter()
+                .map(|&b| f32::from(a_law(b)) / 32768.0)
+                .collect(),
+            Codec::MuLaw => self.data[..frames * channels]
+                .iter()
+                .map(|&b| f32::from(mu_law(b)) / 32768.0)
+                .collect(),
             Codec::Vorbis => unreachable!("a WAV never holds Vorbis"),
         };
         Ok(Pcm {
@@ -409,6 +522,80 @@ impl Wav<'_> {
             channels: self.fmt.channels,
             samples,
         })
+    }
+
+    fn decode_ms(&self, frames: usize) -> Result<Vec<f32>> {
+        struct Channel {
+            first: i64,
+            second: i64,
+            delta: i64,
+            newer: i64,
+            older: i64,
+        }
+        let channels = usize::from(self.fmt.channels);
+        let (block_size, per_block) = self.ms_layout()?;
+        let mut out = vec![0.0f32; frames * channels];
+        let mut frame0 = 0usize;
+        for block in self.data.chunks(block_size) {
+            if block.len() < 7 * channels || frame0 >= frames {
+                break;
+            }
+            let nibbles = 2 * (block.len() - 7 * channels);
+            let block_frames = (2 + nibbles / channels).min(per_block).min(frames - frame0);
+            // The header holds, each for every channel in turn: the pair's number, the step size, the newer and the older sample.
+            let word = |field: usize, c: usize| {
+                let at = channels + field * 2 * channels + 2 * c;
+                i64::from(u16_at(block, at).cast_signed())
+            };
+            let mut state = Vec::with_capacity(channels);
+            for c in 0..channels {
+                let Some(&(first, second)) = self.fmt.coefficients.get(usize::from(block[c]))
+                else {
+                    return bad(
+                        "wav",
+                        format!(
+                            "a Microsoft ADPCM block names coefficient pair {}",
+                            block[c]
+                        ),
+                    );
+                };
+                state.push(Channel {
+                    first: i64::from(first),
+                    second: i64::from(second),
+                    delta: word(0, c),
+                    newer: word(1, c),
+                    older: word(2, c),
+                });
+            }
+            // The older of the two header samples is heard first.
+            for (c, s) in state.iter().enumerate() {
+                for (n, v) in [s.older, s.newer]
+                    .into_iter()
+                    .take(block_frames)
+                    .enumerate()
+                {
+                    out[(frame0 + n) * channels + c] = v as f32 / 32768.0;
+                }
+            }
+            let data = &block[7 * channels..];
+            for k in 0..block_frames.saturating_sub(2) * channels {
+                let byte = data[k / 2];
+                let nibble = if k % 2 == 0 { byte >> 4 } else { byte & 0x0F };
+                let c = k % channels;
+                let s = &mut state[c];
+                // Division, not a shift: a negative prediction rounds toward zero.
+                let predicted = (s.newer * s.first + s.older * s.second) / 256;
+                let signed = i64::from(nibble) - if nibble & 8 != 0 { 16 } else { 0 };
+                let sample = (predicted + signed * s.delta).clamp(-32768, 32767);
+                s.older = s.newer;
+                s.newer = sample;
+                s.delta = (MS_ADAPTATION[usize::from(nibble)] * s.delta / 256)
+                    .clamp(*MS_DELTA.start(), *MS_DELTA.end());
+                out[(frame0 + 2 + k / channels) * channels + c] = sample as f32 / 32768.0;
+            }
+            frame0 += block_frames;
+        }
+        Ok(out)
     }
 
     fn decode_ima(&self, frames: usize) -> Result<Vec<f32>> {
