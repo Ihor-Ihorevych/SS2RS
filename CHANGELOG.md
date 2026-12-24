@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
 - Co-op: an enemy that burns to death scores with the Serious Score of the player who set it alight.
 - Co-op: a box carried onto a pressure plate weighs once, under the player who holds it, not once more for every teammate standing there.
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.

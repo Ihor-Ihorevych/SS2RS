@@ -2829,6 +2829,10 @@ impl PlaySession {
                 }
                 DeathOutcome::GameOver => {
                     tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
+                    // T09-855: he never comes back to drive it: the seat is for the others.
+                    if self.is_coop() && self.drive.is_some() {
+                        self.dismount();
+                    }
                     // T10-044: the view sinks over the body as in any death; no fire press respawns.
                     self.lie_dead();
                     // T08-023b: the last player with a life died: the clients are told.

@@ -2172,3 +2172,26 @@ fn a_bullet_meets_a_rider_where_his_ride_hovers() {
     s.fire_enemy_shot(shooter, EnemyShot::Bullets(shot), ShotAim::STAND_IN);
     assert!(s.gameplay.puppet(ride).unwrap().health < health);
 }
+
+/// T09-855: in a team a rider who dies with no life left leaves his seat to the others.
+#[test]
+fn a_rider_of_a_team_with_no_life_left_gives_up_his_seat() {
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![Seat {
+            flags: crate::rides::SEAT_PLAYER_DAMAGED,
+            ..seat()
+        }],
+        ..session_profile()
+    });
+    assert!(s.seat_player(crate::coop::PlayerSlot(1), "Two"));
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    s.set_respawn_on_fire(true);
+    s.game_mode.set_lives_state(0, false);
+    s.spawn_protection = 0.0;
+    s.hurt_by_world(1.0e6);
+    assert!(s.out_of_lives_in_team());
+    assert_eq!(s.riding(), None);
+    assert_eq!(s.gameplay.ride_of(s.me()), None);
+    assert!(s.gameplay.puppet(ride).is_some());
+}
