@@ -69,6 +69,8 @@ mod level_end;
 mod level_preload;
 mod level_records;
 mod level_session;
+mod load_ahead;
+mod load_ahead_plans;
 mod loading_model;
 mod loading_screen;
 mod log_level;
