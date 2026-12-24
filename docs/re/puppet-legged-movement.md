@@ -44,7 +44,7 @@ A forced moving-animation pose (`en_mapDesiredPose`) overrides the result while 
 
 - **Re-arm:** a step in which the desired y is below 0.01 arms the next jump.
 - **Trigger:** touching the floor, not crouching, desired y at least 0.01, armed, and the floor body does not belong to the carried object.
-- **Effect:** vertical velocity := `max(current vertical velocity, jump multiplier x lpbp_fJumpUpVelocity x desired y)`; the horizontal velocity is unchanged. The pose becomes `PP_FALL` at once, the jump is disarmed, the jump time and the "air control desired" time are set, and the air-control period and factor are taken from the two getters (`bouncer-motor-joint-rules.md` section 2). A jump sound plays when y is at least **0.75**.
+- **Effect:** vertical velocity := `max(current vertical velocity, jump multiplier x lpbp_fJumpUpVelocity x desired y)`; the horizontal velocity is unchanged. The pose becomes `PP_FALL` at once, the jump is disarmed, the jump time and the "air control desired" time are set, and the air-control period and factor are taken from the two getters (`bouncer-motor-joint-rules.md` section 2). A jump sound plays when y is at least **0.75**. (T09-833, data: of the enemies only the Kleer's and the KungFu zombie's sound schemes hold a `Jump` entry and none holds `Land`; a goal-point walker never gets here, section 2; a leap and the obstacle auto-jump set the velocity themselves and say nothing.)
 - **From the water:** in the swim pose, y at least 0.01 and more than **1.0 s** since the last jump gives the same vertical velocity; the pose stays swim and the desired y is set to 0. No re-arm is needed.
 
 ### 4. Speed and forces

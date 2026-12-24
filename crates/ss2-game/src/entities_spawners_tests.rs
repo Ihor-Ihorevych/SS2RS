@@ -2463,3 +2463,22 @@ fn a_group_spawner_between_commands_hears_of_its_source_s_death() {
     }
     assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
 }
+
+#[test]
+fn spawn_one_on_a_running_spawner_ends_its_procedure() {
+    // T09-827: counted into the run; the pending spawn still comes, one more follows it, and
+    // nothing after that.
+    let (mut world, id) = world_with(&Spec {
+        single: 1.0,
+        ..Spec::new(10, 5)
+    });
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    assert_eq!(run_for(&mut world, 0.5).len(), 1);
+    assert!(world.trigger_spawner_spawn_one(id).is_some());
+    let rt = &world.spawners[0];
+    assert_eq!((rt.group, rt.event_group), (5, 1), "the formation keeps 5");
+    assert_eq!(run_for(&mut world, 10.0).len(), 2);
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneSpawned"), Some(&4));
+    assert_eq!(counts.get("AllSpawned"), None);
+}
