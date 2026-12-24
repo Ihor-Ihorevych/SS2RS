@@ -60,11 +60,20 @@
 //!   it ("an event sent before the `Wait` was reached is not heard").
 //! * **Conditions** (`On (…)` handlers and condition `Wait`s) are small state machines fed two
 //!   kinds of input: a delivered named event (`GameEvent::Named` from `crate::triggers`, matched
-//!   by event name and by the object the event is on) and a per-tick poll. `every (c)` makes a
-//!   handler repeat until the run of its function ends; a handler without it fires once (help text, **low** confidence:
-//!   `wld-macro.md` lists the handler semantics as open). `n times (c)` fires on the n-th firing
-//!   of `c`, `(a) and then (b)` on `b` after `a`, `event all(…)` once every listed event has been
-//!   seen; comparisons and `True` are level conditions, true on whatever input sees them true.
+//!   by event name and by the object the event is on) and a per-tick poll. A handler runs **each**
+//!   time its condition fires, until the run of its function ends (T09-866, read in the decompiled
+//!   engine). What makes most of them run once is the part of the condition that listens: an
+//!   `event(…)` and a `N sec` are heard once, and again only when something arms them anew:
+//!   * `every (c)` arms `c` anew each time it fires, wherever it stands: `(every (a)) or (b)`
+//!     fires on each `a` and on the first `b`;
+//!   * `n times (c)` arms `c` anew each time and fires on the n-th;
+//!   * `(a) and then (b)` asks `b` from the moment `a` has been, whose seconds begin then, and in
+//!     the same moment; once `a` has been, each further `b` fires;
+//!   * `(a) or (b)` asks `b` only when `a` does not fire, `(a) and (b)` only when it does: an
+//!     event heard while `b` is false is spent;
+//!   * `event all(…)` fires once every listed event has been seen; comparisons and `True` are
+//!     level conditions, true on whatever input sees them true.
+//!
 //!   A block inside a function may have handlers of its own (T09-863): they are heard from the
 //!   moment the thread enters the block until it leaves it, and the threads they started go on by
 //!   themselves (`2_6_bossarena` gives its boss five seconds to reach a flower this way).
@@ -346,7 +355,10 @@ struct Scope {
 struct Arm {
     start: u64,
     count: i64,
+    /// `(a) and then (b)`: `a` has been.
     phase: bool,
+    /// An event or a time that has been heard, which is not heard again until it is armed anew.
+    heard: bool,
     /// `event all(…)`: for each listed event, the objects that have raised it.
     seen: Vec<Vec<EntityId>>,
     children: Vec<Arm>,
@@ -372,9 +384,42 @@ impl Arm {
             start: now,
             count: 0,
             phase: false,
+            heard: false,
             seen,
             children,
             in_wait: false,
+        }
+    }
+
+    /// Listen again for what `expr` has heard: its events and times begin anew. A count begins at
+    /// zero (what it counts was armed again by the last time), and an `and then` remembers that its
+    /// first part has been.
+    fn rearm(&mut self, expr: &BoolExpr, now: u64) {
+        match expr {
+            BoolExpr::Event { .. } | BoolExpr::Time(_) => {
+                self.start = now;
+                self.heard = false;
+                self.seen.iter_mut().for_each(Vec::clear);
+            }
+            BoolExpr::Counter { .. } => self.count = 0,
+            BoolExpr::Every(a) | BoolExpr::Not(a) => self.children[0].rearm(a, now),
+            BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
+                self.children[0].rearm(a, now);
+                self.children[1].rearm(b, now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `expr` can never fire again unless it is armed anew.
+    fn is_spent(&self, expr: &BoolExpr) -> bool {
+        match expr {
+            BoolExpr::Event { .. } | BoolExpr::Time(_) => self.heard,
+            BoolExpr::Counter { count, .. } => self.count >= (*count).max(1),
+            BoolExpr::Or(a, b) => self.children[0].is_spent(a) && self.children[1].is_spent(b),
+            BoolExpr::And(a, b) => self.children[0].is_spent(a) || self.children[1].is_spent(b),
+            BoolExpr::False => true,
+            _ => false,
         }
     }
 }
@@ -1044,8 +1089,10 @@ impl MacroRuntime {
             let slot = &mut self.handlers[i];
             slot.arm = arm;
             if fired {
-                if !slot.repeat {
-                    slot.active = false;
+                if slot.repeat {
+                    slot.arm.rearm(&condition, self.tick);
+                } else {
+                    slot.active = !slot.arm.is_spent(&condition);
                 }
                 let root = Root {
                     function: slot.function,
@@ -1090,6 +1137,9 @@ impl MacroRuntime {
                 let Input::Event { name, object } = input else {
                     return false;
                 };
+                if arm.heard {
+                    return false;
+                }
                 let mut any = false;
                 for (i, (obj, event)) in events.iter().enumerate() {
                     if event != name {
@@ -1108,6 +1158,7 @@ impl MacroRuntime {
                     }
                 }
                 if *kind != EventKind::All || !any {
+                    arm.heard = any;
                     return any;
                 }
                 // T09-027a: `event all(Group.Event)` waits for every member of the group, not for
@@ -1132,57 +1183,57 @@ impl MacroRuntime {
                         return false;
                     }
                 }
-                arm.seen.iter_mut().for_each(Vec::clear);
+                arm.heard = true;
                 true
             }
             BoolExpr::Time(e) => {
-                if !matches!(input, Input::Tick) {
+                if arm.heard || !matches!(input, Input::Tick) {
                     return false;
                 }
                 let secs = self.eval(e, scope, host).number().unwrap_or(0.0) as f32;
-                let due = due_tick_after(arm.start, secs, self.tick_hz);
-                if self.tick >= due {
-                    arm.start = self.tick;
-                    return true;
-                }
-                false
+                arm.heard = self.tick >= due_tick_after(arm.start, secs, self.tick_hz);
+                arm.heard
             }
-            BoolExpr::Every(a) => self.fire(a, &mut arm.children[0], input, scope, host),
-            BoolExpr::Counter { count, inner } => {
-                if self.fire(inner, &mut arm.children[0], input, scope, host) {
-                    arm.count += 1;
-                    if arm.count >= (*count).max(1) {
-                        arm.count = 0;
-                        return true;
-                    }
+            BoolExpr::Every(a) => {
+                let fired = self.fire(a, &mut arm.children[0], input, scope, host);
+                if fired {
+                    arm.children[0].rearm(a, self.tick);
                 }
-                false
+                fired
+            }
+            BoolExpr::Counter { count, inner } => {
+                if !self.fire(inner, &mut arm.children[0], input, scope, host) {
+                    return false;
+                }
+                arm.children[0].rearm(inner, self.tick);
+                arm.count += 1;
+                arm.count == (*count).max(1)
             }
             BoolExpr::True => true,
             BoolExpr::False => false,
             BoolExpr::Or(a, b) => {
-                let (left, right) = arm.children.split_at_mut(1);
-                let x = self.fire(a, &mut left[0], input, scope, host);
-                let y = self.fire(b, &mut right[0], input, scope, host);
-                x || y
+                self.fire(a, &mut arm.children[0], input, scope, host)
+                    || self.fire(b, &mut arm.children[1], input, scope, host)
             }
             BoolExpr::And(a, b) => {
-                let (left, right) = arm.children.split_at_mut(1);
-                let x = self.fire(a, &mut left[0], input, scope, host);
-                let y = self.fire(b, &mut right[0], input, scope, host);
-                x && y
+                self.fire(a, &mut arm.children[0], input, scope, host)
+                    && self.fire(b, &mut arm.children[1], input, scope, host)
             }
             BoolExpr::AndThen(a, b) => {
-                let (left, right) = arm.children.split_at_mut(1);
-                if arm.phase {
-                    if self.fire(b, &mut right[0], input, scope, host) {
-                        arm.phase = false;
-                        return true;
+                if !arm.phase {
+                    if !self.fire(a, &mut arm.children[0], input, scope, host) {
+                        return false;
                     }
-                } else if self.fire(a, &mut left[0], input, scope, host) {
                     arm.phase = true;
+                    // The seconds of the second part begin now.
+                    arm.children[1].rearm(b, self.tick);
                 }
-                false
+                let fired = self.fire(b, &mut arm.children[1], input, scope, host);
+                if fired {
+                    arm.children[0].rearm(a, self.tick);
+                    arm.children[1].rearm(b, self.tick);
+                }
+                fired
             }
             BoolExpr::Not(a) => !self.fire(a, &mut arm.children[0], input, scope, host),
             BoolExpr::Compare { .. } | BoolExpr::Object(_) => self.level(expr, scope, host),
