@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a player who joins in the place of one who left finds the items that one had picked up.
 - Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.
 - A rider who dies in his seat no longer goes on firing the ride's guns.

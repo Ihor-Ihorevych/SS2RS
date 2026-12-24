@@ -203,3 +203,24 @@ fn an_untaken_item_costs_no_bytes_and_a_delta_does_not_grow() {
     );
     assert!(c.len() <= b.len() + 1);
 }
+
+/// T09-855: what one player took stays hidden for him when he comes back, not for another who
+/// gets his slot.
+#[test]
+fn a_newcomer_in_a_freed_slot_sees_what_the_one_before_him_took() {
+    let (mut host, .., at) = team();
+    let take = |host: &mut PlaySession| {
+        host.as_player(A, |s| {
+            s.teleport(Vec3::new(at.x, at.y - 0.5, at.z));
+            s.vitals = PlayerVitals::spawn(50.0, 0.0);
+            s.collect_pickups(None).len()
+        })
+    };
+    assert_eq!(take(&mut host), Some(1));
+    host.unseat_player(A);
+    assert!(host.seat_player(A, "A"), "he comes back");
+    assert_eq!(take(&mut host), Some(0), "not a second time");
+    host.unseat_player(A);
+    assert!(host.seat_player(A, "Newcomer"));
+    assert_eq!(take(&mut host), Some(1));
+}

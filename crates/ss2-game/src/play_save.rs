@@ -184,6 +184,7 @@ session_state! {
         local,
         parked,
         seat_info,
+        left_seats,
         world_phase,
         respawn_due,
         killer_hits,

@@ -4654,6 +4654,18 @@ impl GameplayWorld {
         self.player_hulls.remove(&id);
     }
 
+    /// What the player of `slot` took and others still can is there again for that seat: it is
+    /// another player's now (T09-855). A Serious Bomb that the rules hide stays hidden.
+    pub(crate) fn forget_takes(&mut self, slot: u32) {
+        let bit = items::seat_bit(slot);
+        for item in self.items.values_mut() {
+            if item.taken & bit != 0 && !item.effect.is_serious_bomb() {
+                item.taken &= !bit;
+                self.items_revision += 1;
+            }
+        }
+    }
+
     /// Where `slot`'s hull really is this tick and whether it is crouched, from
     /// [`crate::play::PlaySession::update`]: what keeps the puppets out of the player
     /// ([`Self::think_ai`]), and the posture of the player's touches.

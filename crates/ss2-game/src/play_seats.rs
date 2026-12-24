@@ -561,6 +561,14 @@ impl PlaySession {
         if slot.index() >= coop::MAX_PLAYERS || self.seat_info[slot.index()].is_some() {
             return false;
         }
+        // T09-855: the one who left this seat finds his takes as he left them, another does not.
+        // The name is all the session knows of a player.
+        if self.left_seats[slot.index()]
+            .take()
+            .is_some_and(|left| left != name)
+        {
+            self.gameplay.forget_takes(slot.0.into());
+        }
         self.seat_info[slot.index()] = Some(SeatInfo::new(name));
         // T08-051: a new client gets a whole snapshot first.
         self.coop_resync(slot);
@@ -636,9 +644,10 @@ impl PlaySession {
         if slot == self.local || slot.index() >= coop::MAX_PLAYERS {
             return;
         }
-        if self.seat_info[slot.index()].take().is_none() {
+        let Some(info) = self.seat_info[slot.index()].take() else {
             return;
-        }
+        };
+        self.left_seats[slot.index()] = Some(info.name);
         self.coop_resync(slot);
         let was_active = self.active == slot;
         if was_active {
