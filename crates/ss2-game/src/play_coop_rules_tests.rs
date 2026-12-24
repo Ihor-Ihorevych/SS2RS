@@ -939,3 +939,15 @@ fn a_burn_takes_the_serious_score_of_who_lit_it() {
     let (other, worth) = burn(0);
     assert_eq!(other.score, worth, "the first player's power-up is his own");
 }
+
+/// T09-855: the team put to the chapter's place stands around it, each at his own offset.
+#[test]
+fn a_script_that_brings_the_team_to_the_chapter_spreads_it() {
+    let mut s = team();
+    s.teleport_to_chapter_place(PlayerSlot(0));
+    s.as_seat(PlayerSlot(1), |s| {
+        s.teleport_to_chapter_place(PlayerSlot(1))
+    });
+    let feet = |s: &PlaySession, i| s.player_info(PlayerSlot(i)).unwrap().feet;
+    assert!((feet(&s, 0) - feet(&s, 1)).length() > 0.4);
+}

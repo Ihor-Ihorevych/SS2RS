@@ -623,10 +623,18 @@ impl PlaySession {
         self.drive = None;
         self.forget_the_old_world();
         self.respawn_in_team();
-        let (feet, _) = self.start_place();
-        self.teleport(feet);
-        self.stand_beside_the_start(slot);
+        self.teleport_to_chapter_place(slot);
         self.sync_player_record();
+    }
+
+    /// Put the player at play, seat `slot`, where the current chapter puts that seat: its place,
+    /// its heading, and the slot's offset around it (`docs/re/door-mover-rules.md` section 10).
+    pub(super) fn teleport_to_chapter_place(&mut self, slot: PlayerSlot) {
+        let (feet, yaw) = self.start_place();
+        self.teleport(feet);
+        let (sin, cos) = yaw.sin_cos();
+        self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
+        self.stand_beside_the_start(slot);
     }
 
     /// Whether a body at `feet` can be put there from where this one stands: nothing of the

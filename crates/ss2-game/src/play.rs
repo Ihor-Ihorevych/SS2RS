@@ -943,12 +943,8 @@ impl PlaySession {
                 // has just sent to its place: the placement is where the mover is now, not where it
                 // stood before this tick's mechanisms (T09-623).
                 self.gameplay.place_movers();
-                self.for_each_player(|s| {
-                    let (feet, yaw) = s.start_place();
-                    s.teleport(feet);
-                    let (sin, cos) = yaw.sin_cos();
-                    s.look_at(s.camera.position() + Vec3::new(-sin, 0.0, -cos));
-                });
+                // T09-855: each at his own offset, as the original places them.
+                self.for_each_player(|s| s.teleport_to_chapter_place(s.active));
             }
             // T08-084: a team's players step into the co-op portals.
             self.step_portals(dt);
