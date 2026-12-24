@@ -425,6 +425,8 @@ pub struct ActionRunner {
     /// T09-259: the attack the puppet ran last, while it is one with melee blasts
     /// ([`Self::last_melee`]).
     last_melee: Option<String>,
+    /// The shooting blasts of every series so far, which picks the next shoot animation.
+    blasts_fired: usize,
 }
 
 impl Default for ActionRunner {
@@ -453,6 +455,7 @@ impl ActionRunner {
             picked_throw: None,
             ammo_use: attack_run::AmmoUse::default(),
             last_melee: None,
+            blasts_fired: 0,
         }
     }
 
@@ -1127,7 +1130,9 @@ impl ActionRunner {
                 (Movement::Halt, (!step.done).then_some(Latent::Melee(run)))
             }
             Latent::Shoot(mut run) => {
+                run.count_blasts_from(self.blasts_fired);
                 let step = run.advance(dt, ctx);
+                self.blasts_fired = run.blasts_fired();
                 self.ammo_use.add(run.take_ammo_use());
                 self.record(step.fires);
                 self.attack_ended |= step.done;

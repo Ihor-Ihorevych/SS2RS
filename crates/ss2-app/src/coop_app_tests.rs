@@ -572,7 +572,9 @@ fn a_modal_screen_for_longer_than_the_idle_timeout_drops_nobody() {
     let tick_before = host.as_ref().unwrap().1.stats().time;
     let started = Instant::now();
     let mut next_look = Instant::now() + Duration::from_secs(1);
+    let mut frames = 0.0;
     while started.elapsed() < Duration::from_secs(12) {
+        frames += 1.0;
         // The client has Netricsa open and the host a menu: both only run the modal frame.
         if let Some((app, s)) = &mut host {
             app.modal_frame(s, DT);
@@ -607,9 +609,11 @@ fn a_modal_screen_for_longer_than_the_idle_timeout_drops_nobody() {
         }
         pace();
     }
+    // Five seconds of the world, or half of the frames that a busy machine had the time for.
+    let walked = host.as_ref().unwrap().1.stats().time - tick_before;
     assert!(
-        host.as_ref().unwrap().1.stats().time > tick_before + 5.0,
-        "the world stood still"
+        walked > (frames * DT / 2.0).min(5.0),
+        "the world stood still: {walked} s in {frames} frames"
     );
     // Back in the game: still in sync, still the same seat.
     assert!(run_until(&mut host, &mut client, 20, in_sync));

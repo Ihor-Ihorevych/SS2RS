@@ -75,6 +75,30 @@ fn a_leap_jumps_by_the_records_tempo_hits_once_and_runs_on_when_it_missed() {
     assert!(ended && (1.5..2.5).contains(&ran), "{ran}");
 }
 
+/// T09-822: the kleer's 0.5 s wait after its leap is waited twice.
+#[test]
+fn a_leap_waits_the_records_wait_twice_after_it() {
+    let record = LeapRecord {
+        run_away: 0.0,
+        wait_after: 0.5,
+        ..leap()
+    };
+    let mut at = ctx(6.0);
+    let mut run = LeapRun::start(&record, &at).unwrap();
+    let mut halted = 0.0;
+    for _ in 0..60 {
+        let step = run.advance(DT, &at, None, &mut Half);
+        if step.movement == Movement::Halt && !step.done {
+            halted += DT;
+        }
+        at.airborne = false;
+        if step.done {
+            break;
+        }
+    }
+    assert!((0.95..1.25).contains(&halted), "{halted}");
+}
+
 #[test]
 fn a_run_over_approaches_fast_then_runs_on_for_its_time_and_kicks_once() {
     let record = RunOverRecord {

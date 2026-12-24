@@ -70,12 +70,10 @@
 //! - Ammunition *kind*, *cost* and *cap* are T09-034's data; this module calls a caller-supplied
 //!   [`AmmoSource`] once per shot and once per idle/boring tick, exactly where
 //!   `CanBeUsedForFiring`/`OnFire`'s payment are read in the spec.
-//! - The owner-level "time since any weapon last fired" that really drives the boring threshold
-//!   (the threshold is the *owner's*, not this weapon entity's, per `docs/re/weapon-timing.md`
-//!   section 8) is, by default, approximated by this weapon's own last-fire time, since a single
-//!   [`WeaponMachine`] models one weapon in isolation; [`WeaponMachine::seed_boring_clock`] (added
-//!   for T09-036) lets a caller that *does* track the owner's own clock across every weapon it
-//!   holds (`ss2_game::weapon_switch::PlayerWeapons`) seed a freshly brought-up weapon with it.
+//! - The boring threshold counts from the *owner's* last not-idle time (`MarkNonIdle`), not the weapon's
+//!   last shot: a weapon brought up, a shot and the end of the boring state restart it
+//!   ([`WeaponMachine::mark_busy`] for the other hand's shots). **Stand-in:** the player's other attacks (a
+//!   thrown hand grenade) do not.
 
 /// The weapon's current state (`docs/re/weapon-timing.md` section 1's ten-state enumeration,
 /// numbered there `WS_IDLE` 1 .. `WS_WAIT_FUSE_TO_BURN` 10; the numbers are not reproduced here,
@@ -321,6 +319,9 @@ pub struct WeaponMachine {
     trigger_was_held: bool,
     /// `en_tmLastFire`.
     last_fire_time: Option<f64>,
+    /// The owner's "last not idle" time (`MarkNonIdle`), what the boring test counts from: the weapon was brought
+    /// up, a shot left, or the boring state ended.
+    busy_at: f64,
     /// The "fire exactly one next" flag.
     fire_one_next: bool,
     /// Shots fired since the last reload (the Colt's magazine; irrelevant, and always 0, for a
@@ -354,6 +355,7 @@ impl WeaponMachine {
             scheduled_end: None,
             trigger_was_held: false,
             last_fire_time: None,
+            busy_at: 0.0,
             fire_one_next: true,
             shots_since_reload: 0,
             last_fire_power: 0.0,
@@ -417,14 +419,10 @@ impl WeaponMachine {
     /// owner's own clock, since any weapon last fired; `None` (the default `new()` already gives)
     /// leaves this a fresh weapon that has never fired and so cannot go `Boring` until it does.
     ///
-    /// Only meaningful before the first [`step`](Self::step) call: `now` is always `0.0` then, so
-    /// this stores the seed as a `now - elapsed_s` timestamp, exactly as if this weapon's own
-    /// clock had been running the whole time; every later `step` reads it the same way regardless
-    /// of where it came from.
-    pub fn seed_boring_clock(&mut self, elapsed_s: Option<f32>) {
-        if let Some(e) = elapsed_s {
-            self.last_fire_time = Some(self.now - f64::from(e));
-        }
+    /// The owner did something that restarts the five seconds before he is bored (`MarkNonIdle`): the other hand
+    /// fired.
+    pub fn mark_busy(&mut self) {
+        self.busy_at = self.now;
     }
 
     /// Whether `OnWeaponPutDown` has run: the caller should remove this weapon (and this
@@ -531,8 +529,7 @@ impl WeaponMachine {
                     self.call_fire_start(params, ammo, &mut events);
                 }
             } else if self.state == WeaponState::Idle
-                && let Some(t) = self.last_fire_time
-                && (self.now - t) as f32 > BORING_THRESHOLD_S
+                && (self.now - self.busy_at) as f32 > BORING_THRESHOLD_S
             {
                 self.enter_boring(params, &mut events);
             }
@@ -623,6 +620,7 @@ impl WeaponMachine {
         }
         self.last_fire_power = 0.0;
         self.last_fire_time = Some(self.now);
+        self.busy_at = self.now;
         events.push(WeaponEvent::Fired {
             count: 1,
             fire_power: 0.0,
@@ -713,6 +711,10 @@ impl WeaponMachine {
                 from: self.state,
                 to,
             });
+            // Leaving `WS_BORING` tells the owner he is not idle: the clip is not played again for five seconds.
+            if self.state == WeaponState::Boring {
+                self.busy_at = self.now;
+            }
             self.state = to;
         }
     }
@@ -840,6 +842,7 @@ impl WeaponMachine {
             };
             self.last_fire_power = applied_power;
             self.last_fire_time = Some(self.now);
+            self.busy_at = self.now;
             fired += 1;
             self.shots_since_reload = self.shots_since_reload.saturating_add(1);
             if params.fires_to_reload > 0 && self.shots_since_reload >= params.fires_to_reload {

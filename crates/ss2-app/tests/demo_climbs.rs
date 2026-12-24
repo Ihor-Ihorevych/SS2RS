@@ -37,6 +37,12 @@ struct Jump {
     landed: f32,
     /// The nearest face ahead at 0.1 m over the feet, metres.
     face: Option<f32>,
+    /// The mean horizontal speed in the air and on the ground in the half second before, m/s.
+    flight: f32,
+    run_up: f32,
+    /// How far the player stood at the take-off, and the angle between the flight and the way
+    /// to him, degrees.
+    player: Option<(f32, f32)>,
 }
 
 #[test]
@@ -64,6 +70,9 @@ fn the_originals_characters_jump_onto_what_they_climb() {
         };
         let scene = load_level(&vfs, &wld, &options, &mut |_| {}).unwrap();
         let physics = build_static(&scene).unwrap();
+        let player = timeline
+            .puppets()
+            .find(|r| r.role() == ss2_format_dem::timeline::Role::Player);
         for record in timeline.puppets() {
             let who = format!(
                 "{demo_name} {}",
@@ -108,7 +117,25 @@ fn the_originals_characters_jump_onto_what_they_climb() {
                 let face = Ray::new(at(i) + Vec3::Y * 0.1, direction)
                     .and_then(|ray| physics.raycast(&ray, 2.0, &filter))
                     .map(|h| h.distance);
+                let flat = |a: Vec3, b: Vec3| Vec3::new(b.x - a.x, 0.0, b.z - a.z);
+                let flight = flat(at(i), at(end)).length() / (time(end) - time(i)).max(1e-3);
+                let before = (0..i).rev().find(|&b| time(i) - time(b) >= 0.5);
+                let run_up =
+                    before.map_or(0.0, |b| flat(at(b), at(i)).length() / (time(i) - time(b)));
+                let to_player = player
+                    .and_then(|p| p.position_at(track[i].0))
+                    .map(|p| flat(at(i), Vec3::from(p)))
+                    .filter(|_| record.role() != ss2_format_dem::timeline::Role::Player)
+                    .map(|to| {
+                        let angle = flat(at(i), at(end))
+                            .normalize_or_zero()
+                            .dot(to.normalize_or_zero());
+                        (to.length(), angle.clamp(-1.0, 1.0).acos().to_degrees())
+                    });
                 jumps.push(Jump {
+                    flight,
+                    run_up,
+                    player: to_player,
                     who: who.clone(),
                     at: at(i),
                     speed,
@@ -132,7 +159,8 @@ fn the_originals_characters_jump_onto_what_they_climb() {
             "other"
         };
         eprintln!(
-            "{} at ({:.1}, {:.2}, {:.1}): {kind}, first sample {:.1} m/s up, peaks {:+.2} m, lands {:+.2} m, face ahead at 0.1 m: {:?}",
+            "{} at ({:.1}, {:.2}, {:.1}): {kind}, first sample {:.1} m/s up, peaks {:+.2} m, lands {:+.2} m, face ahead at 0.1 m: {:?}, \
+             {:.1} m/s in the air after {:.1} m/s, player (metres, degrees off): {:?}",
             jump.who,
             jump.at.x,
             jump.at.y,
@@ -140,7 +168,10 @@ fn the_originals_characters_jump_onto_what_they_climb() {
             jump.speed,
             jump.peak,
             jump.landed,
-            jump.face
+            jump.face,
+            jump.flight,
+            jump.run_up,
+            jump.player
         );
         match kind {
             // A full jump that lands where it took off: the height of a 10 or 11 m/s jump (1.67

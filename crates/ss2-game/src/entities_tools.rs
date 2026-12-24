@@ -522,11 +522,18 @@ impl GameplayWorld {
             Some(h) => (m.transform_point3(h.position), turned * h.rotation),
             None => (m.transform_point3(Vec3::Y), turned),
         };
+        // The tool's size, and its owner's too when the tool says so.
+        let size = spec.stretch
+            * if spec.stretch_with_owner {
+                stretch
+            } else {
+                1.0
+            };
         if matches!(spec.creator, ToolCreator::Item { .. }) {
             // The item is made so that the slot holding its model is where the tool was: its
             // origin that far below the hand (the tool is straightened up when thrown, and the
             // item is made unturned).
-            origin -= spec.holder;
+            origin -= spec.holder * size;
         }
         if let Some(target) = target {
             if let Some(what) = self.thrown_tool_of(&spec.path) {
@@ -537,6 +544,7 @@ impl GameplayWorld {
                     what,
                     description,
                     origin: Some(origin),
+                    stretch: size,
                 });
             }
             return;
@@ -555,11 +563,9 @@ impl GameplayWorld {
         let (velocity, spin) = random_launch(&spec.launch, frame, &mut rolls);
         match &spec.creator {
             ToolCreator::Item { class, model } => {
-                if self
-                    .throw_item(class, model.as_deref(), origin, velocity)
-                    .is_none()
-                {
-                    tracing::warn!(class, "a dropped tool's item class is unknown");
+                match self.throw_item(class, model.as_deref(), origin, velocity) {
+                    Some(item) => self.set_item_stretch(item, size),
+                    None => tracing::warn!(class, "a dropped tool's item class is unknown"),
                 }
             }
             ToolCreator::Debris { life } => {
@@ -568,12 +574,7 @@ impl GameplayWorld {
                         model: model.clone(),
                         position: origin,
                         rotation,
-                        stretch: spec.stretch
-                            * if spec.stretch_with_owner {
-                                stretch
-                            } else {
-                                1.0
-                            },
+                        stretch: size,
                         velocity,
                         spin,
                         life: *life,

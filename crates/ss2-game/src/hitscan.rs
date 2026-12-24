@@ -180,7 +180,7 @@ pub struct HitscanHit {
 
 /// The pellets of one shot whose muzzle is behind a wall (T09-212; `docs/re/hitscan-shot.md` section 5.1 point 2):
 /// the line from the eye to the muzzle met the world `distance` metres from `eye` along the unit vector `along`, and
-/// that hit **is** the pellet's hit; no other ray is cast and nothing is damaged (the static world takes no damage).
+/// that hit **is** the pellet's hit; no other ray is cast ([`strike_wall`] damages what was met).
 /// The pellets keep the eye as their start and the line's direction, so the surface effect finds the wall again.
 #[must_use]
 pub fn wall_hits(class: &ScatterClass, eye: Vec3, along: Vec3, distance: f32) -> Vec<HitscanHit> {
@@ -196,6 +196,39 @@ pub fn wall_hits(class: &ScatterClass, eye: Vec3, along: Vec3, distance: f32) ->
             thick: None,
         })
         .collect()
+}
+
+/// Deal the pellets `hits` of [`wall_hits`] to whichever of `targets` the wall test `met`: a door, a prop or a
+/// puppet between the eye and the muzzle takes every pellet. Level geometry takes nothing.
+pub fn strike_wall(
+    class: &ScatterClass,
+    hits: &mut [HitscanHit],
+    met: Hit,
+    owner: TargetId,
+    damage_multiplier: f32,
+    targets: &mut [&mut dyn DamageTarget],
+) {
+    let Some(target) = targets
+        .iter_mut()
+        .find(|t| crate::projectile::met(&***t, &met))
+    else {
+        return;
+    };
+    let amount = (class.damage * damage_multiplier).trunc();
+    for hit in hits {
+        hit.target = Some(target.target_id());
+        // The thin line from the eye finds it again only by luck of rounding: keep it for the effect.
+        hit.thick = Some(met);
+        hit.killed = amount != 0.0
+            && target.receive_damage(DamageHit {
+                impulse: None,
+                amount,
+                damage_type: class.damage_type,
+                dealer: owner,
+                direction: hit.direction,
+                point: hit.point,
+            });
+    }
 }
 
 /// The body the thick part of a pellet's ray meets: a sphere of `radius` swept along the line

@@ -1060,3 +1060,64 @@ fn an_animation_that_may_move_stops_once_and_lets_the_mover_go_on() {
         );
     }
 }
+
+/// T09-822: the count of shooting blasts is the puppet's, not the series': two one-shot series take
+/// the two shoot animations in turn (a puppet with two guns).
+#[test]
+fn one_shot_series_take_the_shoot_animations_in_turn() {
+    use crate::enemy_attacks::{ShootAnim, ShootAttack, ShootBlast, ShootSeries};
+    use crate::model_clips::{BlastEvent, BlastKind, Clip, ClipTable, ModelClips};
+
+    let anim = |id: &str| ShootAnim {
+        id: id.into(),
+        looping: false,
+        period: 0.0,
+        scale_speed: false,
+    };
+    let (mut brain, _) = brain_with(animation("Dance"));
+    brain.attacks.shoot = vec![(
+        "Guns".into(),
+        ShootAttack {
+            start_distance: 0.0,
+            wait_before: 0.0,
+            aim_time: 0.0,
+            wait_after: 0.0,
+            blast_count: 1,
+            projectile: None,
+            bullets: None,
+        },
+    )];
+    brain.attacks.series = vec![(
+        "Guns".into(),
+        ShootSeries {
+            animations: vec![anim("Left"), anim("Right")],
+            blasts: vec![ShootBlast::new("B", None, None)],
+            ..ShootSeries::default()
+        },
+    )];
+    let mut r = runner();
+    let clip = |name: &str| Clip {
+        name: name.into(),
+        seconds: 0.5,
+        blasts: vec![BlastEvent {
+            kind: BlastKind::Shoot,
+            id: "B".into(),
+            seconds: 0.1,
+            period: 0.0,
+            places: Vec::new(),
+        }],
+    };
+    let model = ModelClips::with_full_clips(vec![clip("Left"), clip("Right")]);
+    r.set_clips(Some(Arc::new(ClipTable::new(&model, []).with_plain(
+        &model,
+        ["Left", "Right"],
+        0.2,
+    ))));
+    for expected in ["Left", "Right", "Left"] {
+        r.order_shot("Guns", 1);
+        run_for(&mut r, &brain, &ctx(), 0.05);
+        assert_eq!(r.animation(), Some(expected));
+        run_for(&mut r, &brain, &ctx(), 2.0);
+        assert!(!r.is_busy());
+    }
+}
