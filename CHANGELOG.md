@@ -86,6 +86,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
 - Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
 - An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
 - Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.

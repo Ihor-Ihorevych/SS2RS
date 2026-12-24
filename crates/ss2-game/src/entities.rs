@@ -4639,6 +4639,10 @@ impl GameplayWorld {
 
     /// Forget `slot`'s player (T08-035: it left the session): its record, hull and seat on a ride.
     pub fn remove_player(&mut self, slot: u32) {
+        // T09-855: what he carried stays in the world, for another to take.
+        if self.carried_prop().is_some() && self.carrier_slot() == slot {
+            self.release_prop(Vec3::ZERO);
+        }
         let id = player_entity_id(slot);
         let _ = self.leave_ride(id);
         self.players.remove(&id);
