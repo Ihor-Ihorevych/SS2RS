@@ -219,6 +219,12 @@ mod author.
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
+- The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
+- The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
+- A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
+- The footballer now carries his ball (T09-849).
 - On the easiest difficulty, enemies that heal start healing at the same share of their health as on the others, not earlier, and a boss script that forbids healing now ends it (T09-855).
 - A script that asks a busy enemy spawner for one more enemy now ends that spawner's wave as the original does, instead of adding an extra enemy and letting the wave go on (T09-827).
 - Enemies that weave towards you now do so in the levels that place this order on them (before they ran straight), and the swing grows with the distance left as their files say (T09-832).

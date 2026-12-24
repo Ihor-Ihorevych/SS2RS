@@ -106,7 +106,7 @@ Columns: method; what it does; **Basis** (`R` the function was decompiled and re
 | `MovingIn3DArea` | No. | R |
 | `OnRiderStartedEntering` | A rider enters: reads the seated rider (turns the ball seat towards the entry). | P |
 | `OnRiderStartedExiting` | A rider leaves. | P |
-| `OnStep` | The base step plus the rolling-ball part (jump, seat heading `rbpp_fSeatRotationVelocity`, time of the last impulse). | P |
+| `OnStep` | The base step plus the rolling-ball part (seat heading `rbpp_fSeatRotationVelocity`). The jump is in `LerpToDesiredVelocityAndLook` (T09-849, **high**): with a rider, the jump key, the ball on a floor no steeper than `rbpp_fMaxValidSlopeForJump` and more than 0.5 s since the last jump, it adds an upward speed of `min + (max - min) x speed / top speed` (`rbpp_fMinJumpVelocity`, `rbpp_fMaxJumpVelocity`; the share is not capped) to the ball's velocity. | P |
 | `ReceiveForceImpulse` | Applies the impulse to the ball unless the player brain disables impulses (`rbpp_bDiscardVelocityUponImpulse`, `rbpp_slAccumulatedImpulseNonBraking`). | P |
 | `ResetDynamicMembers` | Base reset plus the ball's members. | P |
 | `SetCurrentMechanism` | Base switch plus the ball setup: the root joint must be an angular-motion joint (error `... root joint doesn't exist or is not of CAngularMotionJoint class`), the part needs a hybrid body with a ball joint (`should have part with hybrid body and ball joint`). | P |
@@ -138,7 +138,7 @@ Columns: method; what it does; **Basis** (`R` the function was decompiled and re
 
 | Method | What it does | Basis |
 |---|---|---|
-| `CanRotateInPlace` | True for a puppet whose parameters declare angular velocities (warning `Aircraft puppet %1 has invalid parameters`). | P |
+| `CanRotateInPlace` | Answers the file's `app_bSlowDownWhenTurning` (default 1; 0 in 5 files), true when the parameters are bad (T09-849, **high**). | P |
 | `EnforcePuppetMoveLook` | Applies the desired move and look (shared with the rolling ball and wheeled vehicle: no code of its own). | N |
 | `GetCurrentAcceleration` | The front acceleration `app_fFrontAcceleration` (same warning). | P |
 | `GetCurrentDeceleration` | The front deceleration `app_fFrontDeceleration`. | P |
