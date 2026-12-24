@@ -893,6 +893,8 @@ struct App {
     page_scroll: touch::PageScroll,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
+    /// A notice that a file could not be written (`crate::write_trouble`) and until when it stays up.
+    write_notice: Option<(&'static str, Instant)>,
     /// Who plays the co-op game, to tell who joins and leaves (T10-041).
     team_roll: crate::team_notes::Roll,
     /// The keyboard on the screen (T10-153, `app_keyboard`).
@@ -1331,6 +1333,7 @@ impl App {
             page_scroll: touch::PageScroll::default(),
             team_roll: Default::default(),
             keyboard: Default::default(),
+            write_notice: None,
             touch_prefs: TouchPrefs::from(
                 settings_path
                     .as_deref()
@@ -1710,10 +1713,8 @@ impl App {
             return;
         }
         self.game.last_level = id.to_string();
-        if let Some(path) = &self.options_path
-            && let Err(e) = options::save(path, &self.game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if let Some(path) = &self.options_path {
+            options::save_telling(path, &self.game);
         }
     }
 
@@ -2025,9 +2026,11 @@ impl App {
                         + bonuses.time,
                 )),
             };
-            if let Err(e) = LevelRecords::finish(dir, &playing.level_id, finished) {
-                tracing::warn!("cannot keep the level's record: {e}");
-            }
+            crate::write_trouble::report(
+                crate::write_trouble::Kind::Records,
+                dir,
+                LevelRecords::finish(dir, &playing.level_id, finished),
+            );
         }
         let Some(id) = next else {
             return;
@@ -2236,10 +2239,8 @@ impl App {
         let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
         effects.save_settings = true;
         // The options file is read over the settings file at start: it must agree.
-        if let Some(path) = &self.options_path
-            && let Err(e) = options::save(path, &self.game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if let Some(path) = &self.options_path {
+            options::save_telling(path, &self.game);
         }
         self.run_effects(effects);
     }
@@ -2560,10 +2561,12 @@ impl App {
         }
         self.net_options_applied();
         if keys != *self.controls.keys() {
-            if let Some(path) = &self.bindings_path
-                && let Err(e) = keys.save(path)
-            {
-                tracing::warn!("could not save the bindings: {e}");
+            if let Some(path) = &self.bindings_path {
+                crate::write_trouble::report(
+                    crate::write_trouble::Kind::Settings,
+                    path,
+                    keys.save(path),
+                );
             }
             self.controls.set_keys(keys);
         }
@@ -2646,10 +2649,8 @@ impl App {
         }
         self.settings_in_force();
         effects.save_settings = true;
-        if let Some(path) = &self.options_path
-            && let Err(e) = options::save(path, &self.game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if let Some(path) = &self.options_path {
+            options::save_telling(path, &self.game);
         }
         self.run_effects(effects);
     }
@@ -2663,9 +2664,11 @@ impl App {
         let Some(path) = &self.touch_path else { return };
         let existing = std::fs::read_to_string(path).ok();
         let text = crate::touch_options::file_text(existing.as_deref(), settings);
-        if let Err(e) = std::fs::write(path, text) {
-            tracing::warn!("could not save {}: {e}", path.display());
-        }
+        crate::write_trouble::report(
+            crate::write_trouble::Kind::Settings,
+            path,
+            crate::write_trouble::write_replacing(path, text.as_bytes()),
+        );
     }
 
     /// Whatever the running level takes from the settings file's values: today the combo weapons option (T09-192).
@@ -2775,9 +2778,12 @@ impl App {
         }
         if fx.save_settings
             && let Some(path) = &self.settings_path
-            && let Err(e) = self.state.settings.save_to(path)
         {
-            tracing::warn!("could not save settings: {e}");
+            crate::write_trouble::report(
+                crate::write_trouble::Kind::Settings,
+                path,
+                self.state.settings.save_to(path),
+            );
         }
     }
 
@@ -5423,6 +5429,17 @@ impl App {
         }
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
+        // T07-096: a file of the player's that could not be written, said once, over whatever is on the screen.
+        if let Some(text) = crate::write_trouble::take_notice() {
+            self.write_notice = Some((text, Instant::now() + crate::write_trouble::NOTICE_SHOWN));
+        }
+        if let Some((text, until)) = self.write_notice {
+            if Instant::now() < until {
+                crate::write_trouble::draw_notice(&mut self.draw_list, text);
+            } else {
+                self.write_notice = None;
+            }
+        }
         // T08-043: what a co-op client waits for (the connection, the first snapshot) or lost.
         if let Some((text, cover)) = self
             .coop

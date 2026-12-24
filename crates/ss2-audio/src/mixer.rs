@@ -35,6 +35,7 @@
 
 use crate::speakers::{MAX_GAINS, Speakers};
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use ss2_audio_api::{Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate};
@@ -169,6 +170,8 @@ pub struct MixerStats {
     pub frames: u64,
     /// Blocks in which a streamed voice found its decoded audio missing (the decoder thread was late) and played silence instead.
     pub stream_underruns: u64,
+    /// Voices that panicked while they were mixed and were stopped for it (T07-096); the others went on.
+    pub voice_panics: u64,
 }
 
 /// What a voice is doing, for tests and tools.
@@ -553,6 +556,41 @@ impl Mixer {
         };
     }
 
+    /// A new mixer for one whose rendering panicked (T07-096): the registered sounds, the buses, the listener, the environment, the
+    /// speakers and the settings are taken over from `self`, and with `keep_voices` the looped and the streamed voices too (the music
+    /// and the ambient loops), which start again from silence and fade in; one-shot sounds are not (they are short and the
+    /// panic may have been theirs). The old mixer is left without those parts. `Err` only if its configuration is no longer valid.
+    pub(crate) fn renewed(&mut self, keep_voices: bool) -> Result<Self> {
+        let mut fresh = Self::new(self.cfg)?;
+        fresh.sounds = std::mem::take(&mut self.sounds);
+        fresh.bus = self.bus;
+        fresh.listener = self.listener;
+        fresh.suspended = self.suspended;
+        fresh.suspend = if self.suspend.is_finite() {
+            self.suspend
+        } else {
+            1.0
+        };
+        fresh.environment = self.environment;
+        fresh.reverb_params = self.reverb_params;
+        fresh.speakers = self.speakers;
+        fresh.next_voice = self.next_voice;
+        fresh.stats = self.stats;
+        if keep_voices {
+            for (id, mut voice) in std::mem::take(&mut self.voices) {
+                let keeps = voice.params.looped || matches!(voice.source, Source::Stream(_));
+                if !keeps || voice.cut {
+                    continue;
+                }
+                voice.fresh = true;
+                voice.gain = SILENT;
+                voice.virtualized = false;
+                fresh.voices.insert(id, voice);
+            }
+        }
+        Ok(fresh)
+    }
+
     /// What the mixer has done so far.
     pub fn stats(&self) -> MixerStats {
         self.stats
@@ -901,15 +939,21 @@ impl Mixer {
                 } else {
                     (&mut *out, &mut *around)
                 };
-            let done = match &mut v.source {
-                Source::Buffer(buffer) => mix_buffer(
-                    buffer,
-                    kernel,
-                    &v.params,
-                    &mut v.cursor,
-                    &mut v.stop,
-                    &ctx,
-                    (sink, sink_around),
+            // T07-096: one voice that panics (a damaged buffer, a stream in a state nobody foresaw) costs that voice and nothing
+            // else. `catch_unwind` has no cost when nothing panics.
+            let mixed = catch_unwind(AssertUnwindSafe(|| match &mut v.source {
+                Source::Buffer(buffer) => (
+                    mix_buffer(
+                        buffer,
+                        kernel,
+                        &v.params,
+                        &mut v.cursor,
+                        &mut v.stop,
+                        &ctx,
+                        (sink, sink_around),
+                    ),
+                    false,
+                    false,
                 ),
                 Source::Stream(stream) => {
                     let block = mix_stream(
@@ -920,9 +964,27 @@ impl Mixer {
                         &ctx,
                         (sink, sink_around),
                     );
-                    waiting = block.waiting;
-                    self.stats.stream_underruns += u64::from(block.starved);
-                    block.ended
+                    (block.ended, block.waiting, block.starved)
+                }
+            }));
+            let done = match mixed {
+                Ok((ended, is_waiting, starved)) => {
+                    waiting = is_waiting;
+                    self.stats.stream_underruns += u64::from(starved);
+                    ended
+                }
+                Err(panic) => {
+                    self.stats.voice_panics += 1;
+                    tracing::warn!(
+                        "audio: voice {} ({}) panicked while it was mixed ({}); that voice is stopped, the others go on",
+                        id.0,
+                        v.sound.map_or_else(
+                            || "a stream".to_owned(),
+                            |s| format!("sound {}", s.raw())
+                        ),
+                        ss2_core::crash::payload_message(&*panic)
+                    );
+                    true
                 }
             };
             if waiting {
