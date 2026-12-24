@@ -302,7 +302,23 @@ fn gameplay_tick(c: &mut Criterion) {
     };
     group.bench_function("controller_4_players", |b| {
         b.iter_batched(
-            || [-6.0, -2.0, 2.0, 6.0].map(|x| Walker::new(Vec3::new(x, 4.0, 0.0))),
+            || {
+                // Stood on the ground first, so that what is timed is walking and not a fall.
+                [-6.0, -2.0, 2.0, 6.0].map(|x| {
+                    let mut walker = Walker::new(Vec3::new(x, 4.0, 0.0));
+                    let still = WalkInput::default();
+                    for _ in 0..120 {
+                        walker.step(
+                            &physics,
+                            &walk,
+                            Vec3::new(0.0, -20.0, 0.0),
+                            &still,
+                            1.0 / 60.0,
+                        );
+                    }
+                    walker
+                })
+            },
             |mut walkers| {
                 for walker in &mut walkers {
                     walker.step(

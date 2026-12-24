@@ -223,7 +223,8 @@ Findings (and what they do not say):
 - **No mobile numbers and no thread scaling**: the task asks for a re-run on mobile CPUs in Phase 2, and queries are single-threaded here.
 - The queries workload has **no gameplay** in it. Since T07-017c the same group also times `controller_4_players` (four players'
   character controllers, one tick) and `ai_think_300_puppets` (`GameplayWorld::think_ai` on 300 enemies with no behaviour file, so the
-  shared stand-in AI; the game's own pacing lets far quiet ones coast). **No times are recorded for these two**: the machine was busy
+  shared stand-in AI; the game's own pacing lets far quiet ones coast; one world is stepped over all iterations, so its state
+  drifts as the bench runs). **No times are recorded for these two**: the machine was busy
   when they were added. No animation and no attack effects, so the real tick will cost more.
 
 ### 5.8 Loader throughput and working set (T02-032)
