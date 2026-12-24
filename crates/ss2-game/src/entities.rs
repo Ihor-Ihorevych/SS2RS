@@ -6238,13 +6238,14 @@ impl GameplayWorld {
             // T09-088: the speed the puppet wants in the medium it is in now, with its own share
             // of `GetCurrentVelocityMultiplier` (the band's is applied by `brain::plan`).
             let evil = puppet.brain.as_ref().is_some_and(|b| b.def.alignment == 1);
+            let floor_speed = self
+                .material_slow
+                .get(&puppet.entity)
+                .copied()
+                .unwrap_or(1.0);
             let nominal = puppet.nominal_speed(puppet_rnd, profile.chase_speed)
                 * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed)
-                * self
-                    .material_slow
-                    .get(&puppet.entity)
-                    .copied()
-                    .unwrap_or(1.0);
+                * floor_speed;
             // T09-086: what the `.cb` actions need to know of the puppet's surroundings.
             // T09-087: `CanSeeFoe(0)` is a line of sight to the foe itself, whether or not the
             // perception sees it this tick (its cone and range are the foe manager's).
@@ -6434,7 +6435,7 @@ impl GameplayWorld {
                         horizontal_distance.and_then(|d| crate::ai::band_lookup(&bands, d));
                     (
                         Engagement {
-                            chase_speed: profile.chase_speed,
+                            chase_speed: profile.chase_speed * floor_speed,
                             engage_range: profile.attack_range,
                             attack_cooldown: profile.attack_cooldown,
                         },

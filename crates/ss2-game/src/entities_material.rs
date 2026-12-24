@@ -64,7 +64,8 @@ impl GameplayWorld {
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             let material = ground(puppet.position);
             let speed = material.map_or(1.0, |m| self.surfaces.speed(m, false));
-            if speed != 1.0 {
+            // Only one that stands on its floor: not a flier and not one in the air.
+            if speed != 1.0 && puppet.walks_on_ground() && !puppet.ground.is_falling() {
                 self.material_slow.insert(puppet.entity, speed);
             }
             let Some(damage) = material
