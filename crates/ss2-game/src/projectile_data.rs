@@ -100,7 +100,13 @@ fn flight_hull(shapes: &[crate::hull::Primitive]) -> FlightHull {
         radius: radius.max(crate::projectile::PROBE_RADIUS),
         half_height,
         axis: shape.axes[1],
-        centre: shape.centre,
+        // A ball keeps no offset along the flight: it bursts at its origin, which one behind
+        // would have carried through the wall.
+        centre: if half_height > 0.0 {
+            shape.centre
+        } else {
+            shape.centre.with_z(0.0)
+        },
         stretch: (1.0, 1.0),
     }
 }

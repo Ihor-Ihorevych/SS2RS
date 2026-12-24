@@ -27,7 +27,7 @@ fn a_sphere_is_its_own_ball_and_no_smaller_than_the_probe() {
 fn a_capsule_is_itself_only_across_the_flight() {
     let size = [0.5, 1.0, 0.5];
     let along = flight_hull(&[shape(2, size, Vec3::Z, Vec3::Z)]);
-    assert!(along.half_height == 0.0 && along.centre == Vec3::Z);
+    assert!(along.half_height == 0.0 && along.centre == Vec3::ZERO);
     let across = flight_hull(&[shape(2, size, Vec3::Y, Vec3::Y)]);
     assert!((across.radius - 0.25).abs() < 1e-6 && (across.half_height - 0.25).abs() < 1e-6);
     assert_eq!(across.centre, Vec3::Y);
