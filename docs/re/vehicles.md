@@ -98,5 +98,5 @@ While the input has a backward part, the heading key is reversed once more (stee
 
 ## Open questions
 
-- The run-time rules are above; the numbers are not confirmed by running the original (T01-038/039). The roles of `hpp_fMaxHVelocity` and `…BVelocity`: not read (the hovercraft step is only profiled).
+- The run-time rules are above; the numbers are not confirmed by running the original (T01-038/039). `hpp_fMaxHVelocity` is the heading motor's speed (**medium**, T09-837); the role of `…BVelocity` is in [`puppet-vehicle-classes.md`](puppet-vehicle-classes.md)'s hover joint.
 - The 22 non-rideable files in the table (enemy flyers, automatic turrets, the enemy levitator, the plain rolling ball) use the same classes with a brain; which brains drive them is `ai.md`.

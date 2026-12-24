@@ -600,6 +600,8 @@ impl GameplayWorld {
             return false;
         }
         self.rides.riders.insert(rider, Seated { ride, seat });
+        // A wreck he never got to answer for (he died of its blast first) is not this ride's.
+        self.rides.wrecked.remove(&rider);
         let yaw = self.puppets.get(&ride).map(|p| {
             let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
             crate::turret::yaw_of(rotation)
