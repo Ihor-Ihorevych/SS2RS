@@ -26,8 +26,8 @@ use super::{Alignment, GameplayWorld};
 use crate::free_body::Surface;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::rides::{
-    self, RideProfile, SEAT_NO_PLAYER, SEAT_NON_PLAYER_INVULNERABLE, SEAT_OPERATOR,
-    SEAT_RIDER_DIES, SEAT_WAY_POINT,
+    self, RideProfile, SEAT_NO_PLAYER, SEAT_NON_PLAYER_INVULNERABLE, SEAT_RIDER_DIES,
+    SEAT_WAY_POINT,
 };
 
 /// The patrol speed of a vehicle whose record gives none, metres per second.
@@ -106,10 +106,6 @@ pub(super) struct RideState {
     walked: BTreeMap<EntityId, bool>,
     /// The rides that have said `AllRidersSittingInRide` for the riders they have.
     announced: BTreeSet<EntityId>,
-    /// The rides whose operator has left the operator seat: they do not drive themselves until
-    /// one sits there again.
-    #[serde(default)]
-    switched_off: BTreeSet<EntityId>,
     /// The mount lists of the level, by object id.
     mounts: BTreeMap<u32, Vec<Mount>>,
     /// Puppets made since the last think that are placed with riders.
@@ -621,9 +617,6 @@ impl GameplayWorld {
             return false;
         }
         self.rides.riders.insert(rider, Seated { ride, seat });
-        if self.flags_of_seat(ride, seat) & SEAT_OPERATOR != 0 {
-            self.rides.switched_off.remove(&ride);
-        }
         // A wreck he never got to answer for (he died of its blast first) is not this ride's.
         self.rides.wrecked.remove(&rider);
         let yaw = self.puppets.get(&ride).map(|p| {
@@ -710,12 +703,7 @@ impl GameplayWorld {
 
     fn unseat(&mut self, rider: EntityId) -> Option<Seated> {
         let seated = self.rides.riders.remove(&rider)?;
-        // Only one that had sat operated it.
-        if !self.rides.climbing.remove(&rider)
-            && self.flags_of_seat(seated.ride, seated.seat) & SEAT_OPERATOR != 0
-        {
-            self.rides.switched_off.insert(seated.ride);
-        }
+        self.rides.climbing.remove(&rider);
         self.rides.told_off.remove(&rider);
         self.rides.motion.remove(&seated.ride);
         self.rides.announced.remove(&seated.ride);
@@ -730,12 +718,6 @@ impl GameplayWorld {
             puppet.invulnerable = false;
         }
         Some(seated)
-    }
-
-    fn flags_of_seat(&self, ride: EntityId, seat: usize) -> u32 {
-        self.ride_profile(ride)
-            .and_then(|p| p.seats.get(seat).map(|s| s.flags))
-            .unwrap_or(0)
     }
 
     /// Where a rider of `ride`'s seat `seat` gets off: the seat's enter point, on the ride's own
@@ -1457,7 +1439,6 @@ impl GameplayWorld {
             .filter(|p| p.present() && p.passive && p.patrol.is_patrolling())
             .map(|p| p.entity)
             .filter(|&id| self.ride_profile(id).is_some() && !self.ridden_by_player(id))
-            .filter(|id| !self.rides.switched_off.contains(id))
             .collect();
         for id in patrolling {
             let speed = match self.ride_profile(id).map(|p| p.kind) {

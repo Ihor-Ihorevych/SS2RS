@@ -66,9 +66,6 @@ pub const SEAT_PLAYER_DAMAGED: u32 = 32;
 pub const SEAT_NO_EXIT: u32 = 128;
 /// `SF_NON_PLAYER_IS_INVOULNERABLE`: whoever but a player sits there cannot be hurt.
 pub const SEAT_NON_PLAYER_INVULNERABLE: u32 = 64;
-/// Ours, not a `psd_sfSeatFlags` bit: the file's `op_idOperatorSeat` names this seat, and the ride
-/// drives itself only while its operator is on it.
-pub const SEAT_OPERATOR: u32 = 1 << 16;
 
 /// `ggp_fAllowedPlayerDistanceFromSeat`.
 pub const SEAT_REACH: f32 = 8.0;
@@ -950,9 +947,6 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             })
             .collect()
     };
-    let operator = object(root, "pp_opOperatingParams")
-        .map(|o| text(o, "op_idOperatorSeat"))
-        .filter(|id| !crate::enemy_attacks::is_unset_id(id));
     let seats = seat_data
         .iter()
         .map(|seat| {
@@ -968,11 +962,6 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
                         0
                     } else {
                         SEAT_OWN_WEAPON
-                    }
-                    | if operator.as_deref() == Some(text(seat, "psd_idSeatName").as_str()) {
-                        SEAT_OPERATOR
-                    } else {
-                        0
                     },
                 at: place(&attachment).unwrap_or(Vec3::Y),
                 enter: way.and_then(|way| place(&text(way, "wts_idEnterPointAttachment"))),
