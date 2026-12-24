@@ -1441,6 +1441,7 @@ impl App {
     /// Keep this frame's stage times if it was one of play from start to end, and log the report when one is due.
     fn end_stats_frame(&mut self, was_playing: bool, redraw: Duration, frame: Duration) {
         let counted = was_playing && self.is_playing();
+        let reads = crate::frame_reads::take();
         let Some(stats) = self.stats.as_mut() else {
             return;
         };
@@ -1448,6 +1449,7 @@ impl App {
             stats.discard_frame();
             return;
         }
+        stats.record_reads(reads);
         stats.record_redraw(redraw);
         stats.record(Stage::Frame, frame);
         if let Some(line) = stats.slow_frame(Instant::now()) {
@@ -4342,6 +4344,12 @@ impl App {
                             .seat_bodies
                             .iter()
                             .any(|(s, b)| b.look_id() != playing.session.player_look(*s))
+                        // T03-098: a body that a thread was reading is there now.
+                        || playing.player_body.arrived(&playing.puppet_cache)
+                        || playing
+                            .seat_bodies
+                            .values()
+                            .any(|b| b.arrived(&playing.puppet_cache))
                     {
                         if let Some(vfs) = self.levels.vfs() {
                             let (mut after_puppets, puppet_draws, puppet_report) =
@@ -5519,11 +5527,11 @@ impl App {
                     (None, Picture::Frame(frame)) => renderer.render_frame_to_image(frame, clear),
                     (None, _) => renderer.capture_frame(Some(&self.draw_list), clear),
                 };
-                let capture = image
-                    .map_err(|error| error.to_string())
-                    .and_then(|image| screenshot::save_interactive(dir, &image));
-                match capture {
-                    Ok(path) => tracing::info!(path = %path.display(), "saved screenshot"),
+                // T03-098: the picture is encoded and written by a thread; the frame only reads it back.
+                match image {
+                    Ok(image) => {
+                        screenshot::save_interactive_later(dir.clone(), image);
+                    }
                     Err(error) => tracing::warn!(%error, "cannot save screenshot"),
                 }
             }
@@ -5812,6 +5820,8 @@ impl AppHandler for App {
         let started = Instant::now();
         // The frame that enters a level (spawning, the first upload) is not one of play.
         let was_playing = self.is_playing() && !self.entering() && self.covered == 0;
+        // T03-098: what this thread reads from the archives from here on is a read in play.
+        crate::frame_reads::arm(was_playing);
         // T10-123: the options' controller dead zone reaches the pad reader at once, in menus and in play.
         ss2_platform::gamepad::shared_stick_dead_zone().set(
             ss2_platform::gamepad::stick_dead_zone_of_slider(
@@ -6000,8 +6010,14 @@ impl PlatformApp for App {
                 window.size(),
                 self.state.settings.vsync,
             )
-            .map_err(|e| format!("cannot start the renderer: {e}"))?;
+            .map_err(|e| crate::failure::renderer_failure(&e))?;
             let mut renderer = renderer;
+            let report = renderer.report();
+            if let Some(note) =
+                crate::failure::software_adapter_note(report.is_software(), &report.adapter)
+            {
+                tracing::warn!("{note}");
+            }
             renderer.set_sky_fog(self.state.settings.sky_fog);
             // T04-020b: a player who has not chosen a quality starts from the tier the adapter suggests (software
             // or a weak device gets Low, an integrated GPU Medium, a discrete one High); a saved choice (T04-052) is kept.

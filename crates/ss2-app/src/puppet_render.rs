@@ -360,6 +360,13 @@ fn load_and_upload(
     model_path: &str,
     shown: &[String],
 ) -> Option<PuppetModel> {
+    let built = read_puppet_model(vfs, model_path)?;
+    upload_puppet_model(renderer, model_path, built, shown)
+}
+
+/// The first half of [`load_and_upload`]: read the model and everything it names and build it. It needs no renderer, so
+/// a thread of its own can do it (T03-098).
+fn read_puppet_model(vfs: &dyn Vfs, model_path: &str) -> Option<StandaloneModel> {
     let path = match VfsPath::new(model_path) {
         Ok(p) => p,
         Err(e) => {
@@ -367,13 +374,22 @@ fn load_and_upload(
             return None;
         }
     };
-    let built = match load_standalone_model(vfs, &path, &LoadOptions::default()) {
-        Ok(b) => b,
+    match load_standalone_model(vfs, &path, &LoadOptions::default()) {
+        Ok(b) => Some(b),
         Err(e) => {
             tracing::warn!(model = model_path, error = %e, "puppet model not loaded");
-            return None;
+            None
         }
-    };
+    }
+}
+
+/// The second half of [`load_and_upload`]: what `built` is, on the GPU.
+fn upload_puppet_model(
+    renderer: &mut Renderer,
+    model_path: &str,
+    built: StandaloneModel,
+    shown: &[String],
+) -> Option<PuppetModel> {
     for line in &built.skipped {
         tracing::debug!(model = model_path, "skipped: {line}");
     }
@@ -675,6 +691,11 @@ pub(crate) struct PuppetModelCache {
 }
 
 impl PuppetModelCache {
+    /// Bodies that are first asked for in play are read by a thread, from `vfs` (T03-098).
+    pub(crate) fn read_in_background(&mut self, vfs: std::sync::Arc<dyn Vfs>) {
+        self.players.read_in_background(vfs);
+    }
+
     /// An empty cache (T09-040: built fresh whenever the renderer's world is rebuilt — a device
     /// rebuild drops every mesh/texture handle this cache holds).
     pub(crate) fn new() -> Self {
@@ -1890,7 +1911,9 @@ mod ghost;
 pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
 #[path = "puppet_player.rs"]
 mod player;
-pub(crate) use player::{PlayerBody, keep_seats, preload_body, preload_held};
+#[cfg(test)]
+pub(crate) use player::load_body;
+pub(crate) use player::{PlayerBody, keep_seats, preload_body, preload_held, preload_look};
 #[path = "puppet_rider.rs"]
 mod rider;
 

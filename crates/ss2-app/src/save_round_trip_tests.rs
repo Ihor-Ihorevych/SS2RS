@@ -566,6 +566,8 @@ fn round_trip_from(
 
     let started = Instant::now();
     press(&mut a, KeyCode::F6);
+    // T03-098: written by the save thread.
+    crate::save_writer::flush();
     let quick = folder.path().join(saves::QUICK_SAVE);
     assert!(quick.is_file(), "F6 saves");
     eprintln!(
