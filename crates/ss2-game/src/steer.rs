@@ -232,6 +232,10 @@ impl Steering {
         let length = wanted.length();
         let dt = walk.dt;
         if dt.is_nan() || dt <= 0.0 || length / dt < MIN_WANTED_SPEED {
+            // T09-855: while de-blocking the timer is the time left of it, not the time held.
+            if self.mode == Mode::Deblocking {
+                self.timer = 0.0;
+            }
             self.mode = Mode::Straight;
             return wanted;
         }
