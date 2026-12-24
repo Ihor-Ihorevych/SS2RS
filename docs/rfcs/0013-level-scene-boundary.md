@@ -1324,6 +1324,12 @@ New:
   itself leaves out, asked before the frame.
 - `ss2_particles::ParticleSystem::set_hidden`: leaves an effect out of the frames built; it is stepped as ever.
 
+### Amendment 61: turned layers of a painted ground (T04-148)
+
+- `ss2_render_api::scene_data::LayeredMaterial::turns` and `ss2_render::LayeredBatch::turns`: how far the second and the
+  third layer are turned, in degrees. Their coordinates turn about (0.5, 0.5) before the tiling, as in the original; the
+  other layers cannot be turned there either.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

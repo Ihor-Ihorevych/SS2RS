@@ -2339,6 +2339,7 @@ fn terrain_material() -> Material {
         ]);
     }
     params.extend([
+        (28, Param::Float(90.0)),
         (50, Param::Texture(TextureRef::None)),
         (60, tex("Stain.tex")),
         (61, Param::UvMap(4)),
@@ -2460,6 +2461,8 @@ fn a_terrain_material_becomes_layered() {
     let look = data.layered.as_ref().unwrap();
     assert_eq!(name(look.mask), "mask.tex");
     assert_eq!(look.mask_uv, [1.0, 1.0, 0.0, 0.0]);
+    // T04-148: the second layer lies turned by a quarter, the third straight.
+    assert_eq!(look.turns, [90.0, 0.0]);
     let first = look.layers[0].unwrap();
     assert_eq!(first.uv, [30.0, 20.0, 0.0, 0.25]);
     assert_eq!(

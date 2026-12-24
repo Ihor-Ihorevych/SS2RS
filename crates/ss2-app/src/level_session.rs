@@ -1311,6 +1311,7 @@ pub(crate) fn upload_world(
                             uv: look.mask_uv,
                         },
                         layers: look.layers.map(|l| l.map(texture)),
+                        turns: look.turns,
                         shades: look.shades.map(|l| l.map(texture)),
                         instances: placed.iter().map(|s| s.0).collect(),
                         lightmap,
