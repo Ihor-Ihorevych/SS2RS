@@ -466,22 +466,27 @@ pub struct ProjectileClass {
     /// How a homing projectile finds its target (`bp_fSeek*`, [`SeekParams`]).
     pub seek: SeekParams,
     /// What it takes to shoot it out of the air (T09-785). Only the machine that decides about
-    /// damage needs it: it is neither saved nor sent.
-    #[serde(skip)]
+    /// damage needs it: it is saved, not sent ([`Projectile::for_replica`]). This and the two
+    /// below stay the last members: a snapshot's positions rest on it.
+    #[serde(default, skip_serializing_if = "is_default")]
     pub shot_down: ShotDown,
     /// `bp_slPiercingPowerMin`/`Max` (T09-787): it kills what has less left than this and flies
-    /// on ([`Self::piercing_power`]). Neither saved nor sent, like [`Self::shot_down`].
-    #[serde(skip)]
+    /// on ([`Self::piercing_power`]). Saved and not sent, like [`Self::shot_down`].
+    #[serde(default, skip_serializing_if = "is_default")]
     pub piercing: Pair,
-    /// How it pushes what it hits. Neither saved nor sent, like [`Self::shot_down`]: without it
+    /// How it pushes what it hits. Saved and not sent, like [`Self::shot_down`]: without it
     /// a blast pushes by its damage ([`crate::prop_push::hit_impulse`]).
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub push: Option<Push>,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// How a projectile pushes, kilogram metres per second (0 or less: not at all), and the share of
 /// up added to the way of each push before its length is set.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Push {
     /// `bp_fImpactForceImpulse`: what it touches.
     pub impact: f32,
@@ -959,9 +964,22 @@ struct Projectile {
     /// T08-015: on a co-op client, how long it has flown on by itself since the last snapshot, seconds.
     #[serde(skip)]
     coasted: f32,
-    /// What is left of [`ProjectileClass::shot_down`]'s hit points.
-    #[serde(skip)]
+    /// What is left of [`ProjectileClass::shot_down`]'s hit points. Saved, not sent; the last
+    /// member, as a snapshot leaves it out.
+    #[serde(default, skip_serializing_if = "is_default")]
     health: f32,
+}
+
+impl Projectile {
+    /// What a co-op snapshot carries of it: not what only the host's judging of damage reads.
+    fn for_replica(&self) -> Self {
+        let mut copy = self.clone();
+        copy.class.shot_down = ShotDown::default();
+        copy.class.piercing = Pair::default();
+        copy.class.push = None;
+        copy.health = 0.0;
+        copy
+    }
 }
 
 /// What a predicted missile remembers (T08-067).
@@ -1349,7 +1367,8 @@ impl ProjectileWorld {
     /// The flying projectiles as bytes, for a co-op replica (T08-036).
     #[must_use]
     pub(crate) fn replicate(&self) -> Vec<u8> {
-        rmp_serde::to_vec(&self.live).unwrap_or_default()
+        let live: Vec<Projectile> = self.live.iter().map(Projectile::for_replica).collect();
+        rmp_serde::to_vec(&live).unwrap_or_default()
     }
 
     /// As [`Self::replicate`], only the projectiles within `radius` metres of any of `centres`
@@ -1357,7 +1376,7 @@ impl ProjectileWorld {
     #[must_use]
     pub(crate) fn replicate_near(&self, centres: &[Vec3], radius: f32) -> Vec<u8> {
         let r2 = radius * radius;
-        let near: Vec<&Projectile> = self
+        let near: Vec<Projectile> = self
             .live
             .iter()
             .filter(|p| {
@@ -1365,6 +1384,7 @@ impl ProjectileWorld {
                     .iter()
                     .any(|c| (*c - p.position).length_squared() <= r2)
             })
+            .map(Projectile::for_replica)
             .collect();
         rmp_serde::to_vec(&near).unwrap_or_default()
     }

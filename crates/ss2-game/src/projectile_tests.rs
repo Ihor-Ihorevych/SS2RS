@@ -2106,3 +2106,41 @@ fn only_a_projectile_with_piercing_power_pierces_at_all() {
     assert!(!world.pierces_at_all(plain));
     assert!(world.pierces_at_all(ball));
 }
+
+/// What a shot, a blow through and a push read: the members a snapshot leaves out.
+fn solid_class() -> ProjectileClass {
+    let mut class = rocket_class(30.0);
+    class.shot_down.health = 40.0;
+    class.shot_down.radius = 0.4;
+    class.piercing = Pair::flat(50.0);
+    class.push = Some(Push {
+        impact: 10.0,
+        ..Push::default()
+    });
+    class
+}
+
+#[test]
+fn a_saved_missile_can_still_be_shot_down_and_keeps_its_class() {
+    let mut world = ProjectileWorld::new();
+    world.spawn(basic_spawn(solid_class(), Vec3::ZERO, Vec3::Z));
+    // A save writes the members by name, as `PlaySession::save_state` does.
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let loaded: ProjectileWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    assert_eq!(loaded.live[0].class, solid_class());
+    assert_eq!(loaded.shootable(TargetId(99)).len(), 1);
+}
+
+#[test]
+fn a_snapshot_leaves_out_what_only_a_save_keeps() {
+    let spawned = |class| {
+        let mut world = ProjectileWorld::new();
+        world.spawn(basic_spawn(class, Vec3::ZERO, Vec3::Z));
+        world
+    };
+    let (full, plain) = (spawned(solid_class()), spawned(rocket_class(30.0)));
+    assert_eq!(full.replicate(), plain.replicate());
+    let mut client = ProjectileWorld::new();
+    assert!(client.apply_replicated_for(&full.replicate(), None, 0));
+    assert_eq!(client.live.len(), 1);
+}
