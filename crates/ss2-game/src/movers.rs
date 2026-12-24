@@ -75,8 +75,8 @@ pub const STAY_IN_AREA_CORE_RATIO: f32 = 0.5;
 /// area-ratio fraction.
 pub const STAY_IN_AREA_SHELL_RATIO: f32 = 0.25;
 
-/// The most control points of a weave graph that are kept.
-const WEAVE_POINTS: usize = 8;
+/// The most control points of a weave graph that are kept (the data never has more than two).
+const WEAVE_POINTS: usize = 4;
 
 /// A graph of a pattern mover (T09-832): a constant, a linear or ramp graph held outside its
 /// points, or a sine of one period between its two points (`CSineGraph`).

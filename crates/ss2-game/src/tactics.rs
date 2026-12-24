@@ -257,10 +257,7 @@ fn weave_graph(
         Some((number(inside(&at, "1"))?, number(inside(&at, "2"))?))
     };
     let (list, x_scale) = match class {
-        "CLinearGraph" => (
-            find(graph, class, "2"),
-            float(graph, class, "1", 1.0),
-        ),
+        "CLinearGraph" => (find(graph, class, "2"), float(graph, class, "1", 1.0)),
         _ => (find(graph, class, "1"), 1.0),
     };
     let points: Vec<(f32, f32)> = match list? {
@@ -389,22 +386,20 @@ impl MoverSpec {
                 circle_flip: None,
                 random_direction: false,
             }),
-            "CMCPatternMoving" => {
-                TacticMoverKind::Steer(SteerSpec {
-                    mover: MoverKind::PatternMoving {
-                        period_min: own("pm_fPatternPeriod", 5.0),
-                        period_max: own("pm_fPatternPeriodMax", 5.0),
-                        angle_min: weave_graph(record, "pm_pgrHAngleMin", graphs),
-                        angle_max: weave_graph(record, "pm_pgrHAngleMax", graphs),
-                        multiplier: weave_graph(record, "pm_pgrPatternMultiplier", graphs),
-                        from: None,
-                    },
-                    ranges: None,
-                    air: None,
-                    circle_flip: None,
-                    random_direction: false,
-                })
-            }
+            "CMCPatternMoving" => TacticMoverKind::Steer(SteerSpec {
+                mover: MoverKind::PatternMoving {
+                    period_min: own("pm_fPatternPeriod", 5.0),
+                    period_max: own("pm_fPatternPeriodMax", 5.0),
+                    angle_min: weave_graph(record, "pm_pgrHAngleMin", graphs),
+                    angle_max: weave_graph(record, "pm_pgrHAngleMax", graphs),
+                    multiplier: weave_graph(record, "pm_pgrPatternMultiplier", graphs),
+                    from: None,
+                },
+                ranges: None,
+                air: None,
+                circle_flip: None,
+                random_direction: false,
+            }),
             _ => return None,
         };
         Some(Self {

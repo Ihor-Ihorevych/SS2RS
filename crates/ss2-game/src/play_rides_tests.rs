@@ -1912,7 +1912,10 @@ fn a_hovercraft_s_turn_speeds_up() {
         s.update(&PlayInput::default(), DT);
     }
     let turned = crate::facing::wrap(body_yaw(&s, ride) - start).abs();
-    assert!((turned - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{turned}");
+    assert!(
+        (turned - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+        "{turned}"
+    );
 }
 
 /// T09-838: the seat of a rolling ball turns to the way the keys point, not to the look, and
@@ -1940,5 +1943,9 @@ fn a_rolling_ball_s_seat_turns_to_the_keys() {
     for _ in 0..60 {
         s.update(&PlayInput::default(), DT);
     }
-    assert!((turned(&s).abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{}", turned(&s));
+    assert!(
+        (turned(&s).abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+        "{}",
+        turned(&s)
+    );
 }
