@@ -227,6 +227,8 @@ pub(crate) fn show(
         renderer
             .set_layered(scenery.layered_batches.clone())
             .map_err(|e| e.to_string())?;
+        // The ground a mover carries stands where it was baked again (T04-154).
+        upload.movers.resent();
     }
     if !scenery.water.0.is_empty() {
         scenery

@@ -235,8 +235,8 @@ enum AnimatedUniform {
         shades: usize,
         add: bool,
     },
-    /// A normal-mapped pass's (`passes.wgsl`).
-    NormalMapped([f32; passes::PASS_FLOATS]),
+    /// A specular, reflection or normal-mapped pass's (`passes.wgsl`).
+    Program([f32; passes::PASS_FLOATS]),
 }
 
 impl AnimatedMaterial {
@@ -254,9 +254,9 @@ impl AnimatedMaterial {
                 write_frame(&mut u, &frame, *shades, *add);
                 queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
             }
-            AnimatedUniform::NormalMapped(floats) => {
+            AnimatedUniform::Program(floats) => {
                 let mut u = *floats;
-                passes::write_normal_mapped_frame(&mut u, &frame);
+                passes::write_program_frame(&mut u, &frame);
                 queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
             }
         }
@@ -360,7 +360,7 @@ struct GpuMesh {
 /// A mesh's second and third coordinates in the one buffer the world pipelines read them from.
 struct WideUvs {
     buffer: wgpu::Buffer,
-    /// Whether the third coordinates were given (else they are zeros).
+    /// Whether the third coordinates were given (else the lightmap's are in their place, or zeros).
     third: bool,
 }
 
@@ -1704,6 +1704,13 @@ impl WorldGpu {
                     )));
                 }
             }
+            passes::check_second_uvs(
+                &b.passes,
+                b.lightmap.is_some(),
+                wide.is_some(),
+                wide.is_some_and(|w| w.third),
+            )
+            .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
             let mut found = looks.find(b);
             if found.is_none() && !all_held {
                 all_held = true;
@@ -2183,7 +2190,7 @@ impl WorldGpu {
         });
         let mesh = &mut self.skinned_meshes[handle.index as usize];
         mesh.second_uvs = Some(buffer);
-        mesh.wide_uvs = Some(wide_uv_buffer(device, second_uvs, third_uvs));
+        mesh.wide_uvs = Some(wide_uv_buffer(device, second_uvs, third_uvs, None));
         Ok(handle)
     }
 
@@ -2283,6 +2290,8 @@ impl WorldGpu {
                 "a skinned draw reads third coordinates its mesh does not have".into(),
             ));
         }
+        // A skinned pass has inputs left for every set.
+        passes::check_second_uvs(&d.passes, false, wide.is_some(), false)?;
         let (material, animated) = self.material_with(
             device,
             view,
@@ -3483,11 +3492,20 @@ impl WorldGpu {
     ) {
         let mesh = &self.meshes[b.mesh as usize];
         let tangents = mesh.tangents.as_ref().unwrap_or(&self.blank_uvs);
-        pass.set_vertex_buffer(passes::TANGENT_SLOT, tangents.slice(..));
+        let mut second = None;
         for p in &b.look.passes {
             let Some((pipeline, _)) = self.passes.built(p) else {
                 continue;
             };
+            if second != Some(p.second_uvs) {
+                second = Some(p.second_uvs);
+                let set = if p.second_uvs {
+                    self.wide_uvs_of(mesh)
+                } else {
+                    tangents
+                };
+                pass.set_vertex_buffer(passes::TANGENT_SLOT, set.slice(..));
+            }
             pass.set_pipeline(pipeline);
             pass.set_bind_group(1, &p.material, &[]);
             pass.draw_indexed(0..mesh.index_count, 0, instances.clone());
@@ -3708,17 +3726,20 @@ const BLANK_UV_VERTICES: usize = 4096;
 /// The bytes of one vertex's second and third coordinates in [`WideUvs`].
 const WIDE_UV_STRIDE: u64 = 16;
 
-/// The second and third coordinates of a mesh as the world pipelines read them: four floats per vertex, zeros for a
-/// third set not given.
+/// The second and third coordinates of a mesh as the world pipelines read them: four floats per vertex. In the place of
+/// a third set not given are the `lightmap`'s coordinates, for a lightmapped pass that reads the second ones (RFC 0013
+/// amendment 62), else zeros.
 fn wide_uv_buffer(
     device: &wgpu::Device,
     second: &[[f32; 2]],
     third: Option<&[[f32; 2]]>,
+    lightmap: Option<&[[f32; 2]]>,
 ) -> WideUvs {
     let wide: Vec<[f32; 4]> = second
         .iter()
         .zip(
             third
+                .or(lightmap)
                 .unwrap_or(&[])
                 .iter()
                 .chain(std::iter::repeat(&[0.0; 2])),

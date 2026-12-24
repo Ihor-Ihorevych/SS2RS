@@ -113,6 +113,7 @@ mod author.
 - Kleerofski's arena (`4_4`): if the last circle closes while his hand is closing a diamond, he now keeps seeing through walls for the second part of the fight, as in the original, instead of being set back to normal sight a moment later (T09-857).
 - Co-op: the others no longer hear and see a gun fired while a player throws a prop or fires the guns of a vehicle (T08-111).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
+- More of the levels is drawn as the original draws it: flames lick along the lava shores of Kleer's levels and the lava stadium, the windows of the night city's towers are lit, the swamp ripples, conveyor belts run, a switch that waits for you fades in and out, and the cave door of the first level and three moving bridges and tunnels no longer wear one blurred, stretched texture (T04-154).
 - Minimising the window holds the level behind the pause menu instead of letting enemies shoot you unseen, and a co-op host with its window minimised no longer keeps a processor core busy (T03-101).
 - Coming back to the game with Alt+Tab gives the mouse back to the game at once; a pause of many seconds (the computer slept, a program held the game) no longer counts as playing time or lets enemies and shots jump ahead (T03-101).
 - If the graphics card stops working in the middle of a level (a driver reset or update), the game saves, says so in plain words and ends, and no longer ends with a crash report (T03-101).
