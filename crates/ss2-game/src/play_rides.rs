@@ -883,8 +883,10 @@ impl PlaySession {
         }
         for victim in kicks.killed {
             let score = self.gameplay.kill_score_of(victim);
-            self.game_mode.add_score(self.scored(score));
+            let score = self.scored(score);
+            self.game_mode.add_score(score);
             self.kills += 1;
+            self.credit_seat(self.active.0, score);
         }
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
@@ -1271,8 +1273,10 @@ impl PlaySession {
             .collect();
         for victim in killed {
             let score = self.gameplay.kill_score_of(victim);
-            self.game_mode.add_score(self.scored(score));
+            let score = self.scored(score);
+            self.game_mode.add_score(score);
             self.kills += 1;
+            self.credit_seat(self.active.0, score);
         }
         for ray in &rays {
             self.impact_marks.record(ray.point);
