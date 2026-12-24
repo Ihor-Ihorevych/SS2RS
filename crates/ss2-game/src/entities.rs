@@ -159,6 +159,9 @@ mod pick;
 
 #[path = "entities_aimed.rs"]
 mod aimed;
+#[path = "entities_health_bar.rs"]
+mod health_bar;
+pub use health_bar::MiniBossBar;
 #[path = "entities_breakables.rs"]
 mod breakables;
 #[path = "entities_replica.rs"]
@@ -2052,6 +2055,14 @@ pub struct ItemRuntime {
     /// On a co-op replica: where it is drawn, between two snapshots (T08-088); `None` where it is.
     #[serde(skip)]
     pub(crate) shown: Option<Mat4>,
+    /// The size a thrown tool's item was made at (T09-818); 1 for any other. The model is drawn
+    /// that big; the pickup hull keeps its size (**stand-in**).
+    #[serde(default = "plain_stretch")]
+    pub stretch: f32,
+}
+
+fn plain_stretch() -> f32 {
+    1.0
 }
 
 impl ItemRuntime {
@@ -2059,7 +2070,7 @@ impl ItemRuntime {
     /// drawn between two snapshots (T08-088). Its pickup hull stays at the newest.
     #[must_use]
     pub fn drawn_transform(&self) -> Mat4 {
-        self.shown.unwrap_or(self.model_transform)
+        self.shown.unwrap_or(self.model_transform) * Mat4::from_scale(Vec3::splat(self.stretch))
     }
 }
 
@@ -2927,6 +2938,9 @@ pub struct GameplayWorld {
     /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
     hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
     carried: Option<EntityId>,
+    /// Whether the carrier is on proteins (T09-817); the session says so every step.
+    #[serde(skip)]
+    carrier_proteins: bool,
     /// The slot of the player who carries [`Self::carried`] (T08-052).
     carrier_slot: u32,
     /// The slot of each player the AI was given, by index (T08-052).
@@ -3211,6 +3225,7 @@ impl GameplayWorld {
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
             carried: None,
+            carrier_proteins: false,
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
@@ -3551,6 +3566,7 @@ impl GameplayWorld {
             made_as: None,
             taken: 0,
             shown: None,
+            stretch: 1.0,
         })
     }
 
@@ -3619,8 +3635,10 @@ impl GameplayWorld {
             self.roster_serial += 1;
         }
         // T09-114: a spawn source the level stores with the spawner (`en_henSpawnSource`), as
-        // if a script had set it. **Left out**: one whose inline configuration names no spawn
-        // animation (the Pyramid of `7_7`): its model has no attachment to release at.
+        // if a script had set it. **Left out** (**stand-in**): one whose inline configuration names
+        // no spawn animation (the Pyramid of `7_7`). Its model has no attachment to release at; the
+        // original seems to fall back to the model's origin (read, medium-low), which is not
+        // checked against the game, so these spawn at the spawner.
         for record in records.iter().filter(|r| r.class == "SSpawnerEntity") {
             if let Some(RecordValue::Ref(Some(source))) =
                 record.find(&MemberKey::named("SSpawnerEntity", "31"))

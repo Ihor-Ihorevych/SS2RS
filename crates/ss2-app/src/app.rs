@@ -368,13 +368,15 @@ fn hud_state_of(
     })();
     // T09-037: the left hand's, only when it uses another kind than the right's.
     let left_ammo = (|| {
-        ammo?;
+        if riding {
+            return None;
+        }
         let weapons = playing.weapons.as_ref()?;
         let vfs = vfs?;
         let right = playing.weapon_cache.get(vfs, weapons.current()?)?.ammo_kind;
         let left = weapons.left_weapon()?;
-        let kind = playing.weapon_cache.get(vfs, left)?.ammo_kind?;
-        (Some(kind) != right).then(|| AmmoShown {
+        let kind = playing.weapon_cache.get(vfs, left)?.ammo_kind;
+        hud_view::left_ammo_kind(right, kind).map(|kind| AmmoShown {
             icon: hud_view::ammo_icon(kind),
             count: Some(weapons.ammo().count(kind)),
         })
@@ -2594,7 +2596,12 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.weapons.as_ref().and_then(PlayerWeapons::current) != Some(sniper_zoom::SNIPER) {
+        if playing.session.riding().is_some()
+            || !playing
+                .weapons
+                .as_ref()
+                .is_some_and(PlayerWeapons::may_zoom)
+        {
             return;
         }
         // With combo weapons the button fires the left hand.
@@ -2758,6 +2765,7 @@ impl App {
             self.coop_wait_step();
             return;
         }
+        let time_factor = self.time_factor();
         // A story movie stands over everything, the world included.
         if self.movie.is_some() {
             if let Some(coop) = &mut self.coop {
@@ -2852,6 +2860,14 @@ impl App {
             // simulation then); T10-052: the page's own clock goes on, for its ring.
             Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
+                // T09-817: the world's clock runs by the time commands' factor, the screen's own by the real
+                // one; a step stays at most 0.1 s, as in the original.
+                let real_dt = dt;
+                let dt = if time_factor == 1.0 {
+                    dt
+                } else {
+                    (dt * time_factor).min(0.1)
+                };
                 // T10-097: the options' mouse smoothing.
                 self.controls
                     .set_mouse_smoothing(self.game.gameplay.mouse_smoothing);
@@ -3111,13 +3127,20 @@ impl App {
                         "script message"
                     );
                     // T10-141: the Game options' boxes say which speakers are written and which are heard.
-                    if self.game.speech.subtitles_of(line.speaker) {
+                    // T10-160: and a dead player gets neither. The icon goes with the writing.
+                    let alive = playing.session.vitals().is_alive();
+                    let (written, heard) = hud_view::line_reaches(
+                        alive,
+                        self.game.speech.subtitles_of(line.speaker),
+                        self.game.speech.voice_of(line.speaker),
+                    );
+                    if written {
                         self.hud
                             .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
                     }
                     // T06-030: and heard.
                     if let Some(sound) = &line.sound
-                        && self.game.speech.voice_of(line.speaker)
+                        && heard
                     {
                         self.sound.say(&mut playing.sounds, line.speaker, sound);
                     }
@@ -3125,7 +3148,9 @@ impl App {
                     if let Some(jingle) = &line.jingle {
                         self.sound.jingle(&mut playing.sounds, jingle);
                         // T09-092: the finder's Netricsa icon stays for the message and half a second.
-                        self.hud.show_netricsa_for(line.stay + 0.5);
+                        if written {
+                            self.hud.show_netricsa_for(line.stay + 0.5);
+                        }
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
@@ -3242,8 +3267,11 @@ impl App {
                     && !playing.session.hands_busy();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
-                let holds_sniper = playing.weapons.as_ref().and_then(PlayerWeapons::current)
-                    == Some(sniper_zoom::SNIPER);
+                let holds_sniper = playing.session.riding().is_none()
+                    && playing
+                        .weapons
+                        .as_ref()
+                        .is_some_and(PlayerWeapons::may_zoom);
                 if let Some(zoom) = playing.sniper_zoom.as_mut() {
                     // T10-020b: and with its holder.
                     if !holds_sniper || !playing.session.vitals().is_alive() {
@@ -3290,7 +3318,10 @@ impl App {
                     );
                     // T09-774: enemy multiplier and infinite ammunition.
                     playing.session.sync_weapon_rules(weapons);
-                    let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
+                    // T09-819: a ride puts the weapons down and they come up again after it.
+                    let riding = playing.session.riding().is_some();
+                    let mut events = weapons.set_riding(riding, &mut playing.weapon_cache, vfs);
+                    events.extend(weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs));
                     let time = playing.animation_time as f32;
                     for event in events {
                         // T09-015g: the sounds no animation event names (the saw's).
@@ -3551,7 +3582,7 @@ impl App {
                     }
                 }
                 self.chat.set_touch(self.touch_prefs.enabled);
-                self.chat.update(dt);
+                self.chat.update(real_dt);
                 // T09-012: the places the team marked, on a host.
                 for ping in playing.session.take_pings() {
                     let name = playing.session.player_name(ping.slot).unwrap_or("");
@@ -3571,7 +3602,7 @@ impl App {
                         })
                         .collect();
                     // T10-077: a client is told of each death with its cause (`NetEvent::PlayerDied`).
-                    for slot in playing.team_notes.update(dt, seats) {
+                    for slot in playing.team_notes.update(real_dt, seats) {
                         if !coop.is_client() {
                             let cause = session.death_cause(slot);
                             let name = |s| session.player_name(s);
@@ -3653,6 +3684,10 @@ impl App {
                 let way_marks = hud_view::way_marks(&camera, aspect, since_use, &way_markers);
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
+                // T09-817: the bars over the mini-bosses, where no wall hides them.
+                let bars = playing.session.mini_boss_bars(camera.position);
+                self.hud
+                    .set_world_bars(hud_view::world_bars(&camera, aspect, &bars));
                 // T09-291: the radar, where the game option puts it (off unless chosen).
                 let gameplay = &self.game.gameplay;
                 let radar = radar_of(
@@ -3664,7 +3699,12 @@ impl App {
                 self.hud.set_radar(radar);
                 let player = ss2_game::entities::player_entity_id(playing.session.local_slot());
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
-                self.hud.set_netricsa(netricsa);
+                self.hud.set_netricsa(
+                    netricsa,
+                    self.game
+                        .speech
+                        .subtitles_of(ss2_game::entities::Speaker::Netricsa),
+                );
                 let vertical = self.state.settings.vertical_weapons_list;
                 let state = hud_state_of(
                     playing,
@@ -3673,12 +3713,14 @@ impl App {
                     vertical,
                     &self.crosshair,
                 );
-                self.hud
-                    .set_flash_strength(self.game.accessibility.flash_strength());
+                self.hud.set_reduce_flashing(
+                    self.game.accessibility.flash_strength(),
+                    self.game.accessibility.reduce_flashing,
+                );
                 // T06-012b: the subtitle size and box of the options.
                 self.hud
                     .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
-                self.hud.update(dt, &state);
+                self.hud.update(real_dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
                     gameplay.boss_bar(),
@@ -5335,6 +5377,12 @@ impl AppHandler for App {
             };
             let dt = frame.delta.as_secs_f32();
             self.hot_reload.tick(dt, loose, &self.sound, weapons);
+        }
+        if crate::app_hot_reload::enabled()
+            && let Some(renderer) = &mut self.renderer
+        {
+            let dt = frame.delta.as_secs_f32();
+            self.hot_reload.tick_shaders(dt, renderer);
         }
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());

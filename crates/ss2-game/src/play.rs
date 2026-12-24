@@ -1757,7 +1757,9 @@ impl PlaySession {
         }
     }
 
-    /// A melee blow of a puppet lands on its foe (T09-171). On the player (T09-041, T09-113): damage truncated to a
+    /// A melee blow of a puppet lands. One whose attachment is known goes to everything in its
+    /// reach ([`Self::land_script_blow`]); what follows is the blow without one, on the foe only
+    /// (T09-171). On the player (T09-041, T09-113): damage truncated to a
     /// whole number as `puppet-attacks.md` section 7 step 6 has it, of the blast's damage type
     /// (`DMT_PUNCH`), dealt by the puppet, with the blast's own kick direction (the puppet's
     /// frame turned by `mb_fLaunchHeading` and `mb_fLaunchPitch`); the body is pushed by
@@ -1770,6 +1772,19 @@ impl PlaySession {
         geometry: AttackGeometry,
     ) {
         let foe = self.gameplay.attack_target(attacker);
+        // `puppet-attacks.md` section 7: with a target, a blast hits everything its sphere
+        // meets, other enemies, props and every player in it (T09-822).
+        if let AttackGeometry::Blow(blow) = geometry
+            && blow.origin.is_some()
+            && foe != AttackTarget::Nobody
+        {
+            self.land_script_blow(&crate::entities::ScriptBlow {
+                attacker,
+                damage,
+                blow,
+            });
+            return;
+        }
         let eye = self.camera.position();
         let Some(puppet) = self.gameplay.puppet(attacker) else {
             return;
@@ -2410,12 +2425,12 @@ impl PlaySession {
             .gameplay
             .throw_description(from, throw.description.as_deref())
             .launch_velocity(origin, aim, Vec3::ZERO, self.scene.gravity.length());
-        if self
+        match self
             .gameplay
             .throw_item(class, model.as_deref(), origin, velocity)
-            .is_none()
         {
-            tracing::warn!(class, "a thrown tool's item class is unknown");
+            Some(item) => self.gameplay.set_item_stretch(item, throw.stretch),
+            None => tracing::warn!(class, "a thrown tool's item class is unknown"),
         }
     }
 
@@ -2881,6 +2896,10 @@ impl PlaySession {
         if !fire {
             self.fire_taken = false;
         }
+        if self.gameplay.carried_prop().is_none() || self.carrying() {
+            let on = self.is_power_up_active(PowerUpIndex::Strength);
+            self.gameplay.set_carrier_proteins(on);
+        }
         let Some(id) = self.gameplay.carried_prop().filter(|_| self.carrying()) else {
             self.throw_wound = None;
             return;
@@ -2898,7 +2917,8 @@ impl PlaySession {
             return;
         }
         let mass = self.gameplay.prop(id).map_or(1.0, |p| p.mass);
-        let velocity = self.camera().forward() * weights::throw_speed(mass, ratio);
+        let speed = self.gameplay.carry_limits().throw_speed(mass, ratio);
+        let velocity = self.camera().forward() * speed;
         self.gameplay.release_prop(velocity);
         self.player_sound("ObjectThrow");
         self.throw_wound = None;
@@ -4029,6 +4049,8 @@ mod blows;
 mod cheats;
 #[path = "play_death.rs"]
 mod death;
+#[path = "play_health_bars.rs"]
+mod health_bars;
 pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;

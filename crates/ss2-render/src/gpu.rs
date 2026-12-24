@@ -96,6 +96,13 @@ impl LimitsProfile {
     }
 }
 
+/// How much GPU memory is taken from the driver at a time: 16 to 32 MiB for what lies on the GPU, and half of that for
+/// what the CPU writes. The default takes 64 to 256 MiB, and a frame that happened to need the next block stood for
+/// about 50 ms per 64 MiB (measured on an RTX 4050, T03-046). Something larger has a block of its own.
+const MEMORY_BLOCKS: wgpu::MemoryHints = wgpu::MemoryHints::Manual {
+    suballocated_device_memory_block_size: (16 << 20)..(32 << 20),
+};
+
 /// What the renderer's own shaders and buffers need from the device, as limits: the most sampled textures one pass
 /// binds (the layered ground: nine), the biggest uniform binding (the 256 skin matrices of a skinned model) and the
 /// texture side the largest decoded texture and lightmap atlas use.
@@ -842,6 +849,7 @@ pub(crate) async fn request_gpu(
                 // be used where the adapter has them (the report lists them).
                 required_features: profile.features(adapter.features()),
                 required_limits: profile.limits(tier, &adapter_limits),
+                memory_hints: MEMORY_BLOCKS,
                 ..Default::default()
             };
             match adapter.request_device(&descriptor).await {

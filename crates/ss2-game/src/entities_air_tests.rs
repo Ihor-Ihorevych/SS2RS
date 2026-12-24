@@ -94,6 +94,7 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
     let id = world.spawn_records(&[record]).entities[0].1.unwrap();
     let puppet = world.puppets.get_mut(&id).unwrap();
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -209,6 +210,7 @@ fn rhino_at_the_player(alignment: Alignment) -> (GameplayWorld, EntityId) {
     let puppet = world.puppets.get_mut(&id).unwrap();
     puppet.alignment = alignment;
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -438,6 +440,7 @@ fn aircraft_at_the_player(kick: Kick) -> (GameplayWorld, EntityId) {
     let puppet = world.puppets.get_mut(&id).unwrap();
     puppet.alignment = Alignment::Evil;
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -588,6 +591,7 @@ fn a_fighter_dies_on_what_never_breaks_and_on_nothing_else() {
         assert!(!world.scenery.never_breaks(2), "nobody's");
         let puppet = world.puppet_mut(id).unwrap();
         puppet.body = Some(PuppetBody {
+            health_bar: Default::default(),
             kick: Some(Kick {
                 explodes,
                 ..helicopter_kick()

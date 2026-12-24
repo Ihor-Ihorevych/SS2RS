@@ -931,26 +931,28 @@ impl Menu {
 
     fn handle_nav(&mut self, n: NavInput) -> Vec<MenuCommand> {
         match n {
-            NavInput::Up => self.move_focus(-1),
-            NavInput::Down => self.move_focus(1),
-            NavInput::Left => return self.adjust_slider(-1),
-            NavInput::Right => return self.adjust_slider(1),
+            NavInput::Up | NavInput::Down => self.move_focus(n),
+            // A slider takes left and right itself, also at its ends.
+            NavInput::Left | NavInput::Right
+                if matches!(
+                    items(self.screen()).get(self.focus),
+                    Some(Item::Slider { .. })
+                ) =>
+            {
+                return self.adjust_slider(if n == NavInput::Left { -1 } else { 1 });
+            }
+            NavInput::Left | NavInput::Right => self.move_focus(n),
             NavInput::Activate => return self.activate(),
             NavInput::Back => return self.go_back(),
         }
         Vec::new()
     }
 
-    fn move_focus(&mut self, dir: isize) {
+    fn move_focus(&mut self, dir: NavInput) {
         let list = items(self.screen());
-        let n = list.len() as isize;
-        let mut i = self.focus as isize;
-        for _ in 0..n {
-            i = (i + dir).rem_euclid(n);
-            if focusable(&list[i as usize]) {
-                self.focus = i as usize;
-                return;
-            }
+        let rects = self.item_rects();
+        if let Some(to) = crate::nav::neighbour(&rects, |i| focusable(&list[i]), self.focus, dir) {
+            self.focus = to;
         }
     }
 

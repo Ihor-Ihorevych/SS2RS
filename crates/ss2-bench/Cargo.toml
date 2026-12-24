@@ -23,6 +23,7 @@ ss2-render-api = { path = "../ss2-render-api" }
 ss2-platform-api = { path = "../ss2-platform-api" }
 ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-physics = { path = "../ss2-physics" }
+ss2-ui = { path = "../ss2-ui" }
 
 [dev-dependencies]
 criterion.workspace = true
@@ -47,4 +48,8 @@ harness = false
 
 [[bench]]
 name = "physics"
+harness = false
+
+[[bench]]
+name = "ui"
 harness = false

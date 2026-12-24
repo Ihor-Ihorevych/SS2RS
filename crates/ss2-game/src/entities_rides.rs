@@ -78,6 +78,9 @@ pub(super) struct RideState {
     /// The tilted rides that right themselves, with the seconds they have left (T09-245).
     #[serde(default)]
     pub(super) fixing: BTreeMap<EntityId, f32>,
+    /// The orientation each of them is turned to (T09-817); none in an older save: upright.
+    #[serde(default)]
+    pub(super) fix_targets: BTreeMap<EntityId, [f32; 4]>,
     /// The rides a script closed with `DisableUsage` (T09-170): nobody gets into them by the use
     /// key until `EnableUsage`.
     #[serde(default)]

@@ -364,6 +364,34 @@ fn a_wound_up_throw_sends_a_crate_a_stone_and_the_banana_off_at_fifty_metres_a_s
     }
 }
 
+/// T09-817: on proteins the carrier's limits are 1000 kg, and a prop of 500 kg is turned with the
+/// view as a light one is; after the power-up the normal set is back (the original's is not).
+#[test]
+fn the_proteins_power_up_lifts_the_carry_limits_while_it_runs() {
+    let (mut world, ids) = world();
+    let prop = ids[2];
+    world.props.get_mut(&prop).unwrap().mass = 500.0;
+    assert!(world.take_prop(prop));
+    let turned = |world: &mut GameplayWorld| {
+        world.props.get_mut(&prop).unwrap().grip = None;
+        let before = world.props.get(&prop).unwrap().rotation;
+        world.turn_carried(prop, Vec3::NEG_Z, 0.1);
+        world.turn_carried(prop, Vec3::X, 0.1);
+        world.props.get(&prop).unwrap().rotation != before
+    };
+    assert!(!turned(&mut world));
+    world.set_carrier_proteins(true);
+    assert_eq!(world.carry_limits().max_carrying_mass, 1000.0);
+    assert!(turned(&mut world));
+    let speed = world.carry_limits().throw_speed(500.0, 1.0);
+    assert!((speed - 50.0).abs() < 1e-3);
+    world.set_carrier_proteins(false);
+    assert_eq!(
+        world.carry_limits(),
+        crate::weights::ObjectManipulation::PLAYER
+    );
+}
+
 /// T09-020c: the gong of `3_5_bossarena`: a motor whose first body is the world and whose
 /// second is the prop, turned so that its X axis is the world's -Z, slides the prop out along
 /// that axis to the position a script gives, at the speed it gives, and back.

@@ -245,7 +245,7 @@ impl PlaySession {
             .ride_to_board(camera.position, camera.forward())?;
         // T09-245: a tilted ride refuses him and rights itself (`PossesRide`, `AutoFixRide`).
         if !self.gameplay.ride_is_fixed(ride) {
-            self.gameplay.fix_ride(ride);
+            self.gameplay.fix_ride(ride, camera.position);
             return Some(ride);
         }
         if !self.enter_ride(ride, seat) {

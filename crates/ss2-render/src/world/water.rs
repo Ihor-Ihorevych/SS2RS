@@ -126,7 +126,10 @@ impl WaterGpu {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("water.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world/water.wgsl",
+                include_str!("water.wgsl"),
+            )),
         });
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,

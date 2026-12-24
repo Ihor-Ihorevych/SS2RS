@@ -69,6 +69,15 @@ enum Command {
     },
     /// File counts and sizes by extension.
     Stats,
+    /// Pack a mod folder (the one that holds Content/) into a `.gro`, unless it holds something
+    /// that may not be published or that `ss2-doctor --mod-dir` calls an error. With --data the
+    /// references to game files are checked too.
+    Pack {
+        folder: PathBuf,
+        /// The archive to write, for example `HelloMod.gro`.
+        #[arg(short, long)]
+        output: PathBuf,
+    },
 }
 
 /// What a successful command found.
@@ -93,6 +102,14 @@ fn mount(data: Option<PathBuf>) -> anyhow::Result<LayeredVfs> {
 }
 
 fn run(cli: Cli) -> anyhow::Result<Outcome> {
+    if let Command::Pack { folder, output } = &cli.command {
+        let packed = gro_tool::pack::pack(folder, output, cli.data.as_deref())?;
+        for note in &packed.notes {
+            eprintln!("{note}");
+        }
+        println!("{}: {} files", output.display(), packed.files.len());
+        return Ok(Outcome::Done);
+    }
     let vfs = mount(cli.data)?;
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
@@ -180,6 +197,7 @@ fn run(cli: Cli) -> anyhow::Result<Outcome> {
             eprintln!("extracted {} file(s) to {}", files.len(), dir.display());
             Ok(Outcome::Done)
         }
+        Command::Pack { .. } => unreachable!("handled above"),
         Command::Stats => {
             let files = walk_files(&vfs)?;
             let total: u64 = files.iter().map(|f| f.size).sum();

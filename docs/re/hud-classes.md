@@ -175,7 +175,7 @@ Script check (**high**): all **12** `AmmoIndex` captions (`Blades`, `Bullets`, `
 
 ## Invariants
 
-1. The database has **44** entries; the container creates **44** elements; the two sets of class names correspond one to one by the rule element name + `Params` (44 of 44, script for the names).
+1. The database has **44** entries; the container creates **43** elements (one of the two weapon lists); the two sets of class names correspond one to one by the rule element name + `Params` (44 of 44, script for the names).
 2. **47** of the 95 exported classes are saved; **each saved class is in exactly 1 of 8,063 files**; no element class is saved (46 of 46 not in the data).
 3. **31 of 31** data classes with a binary table agree with it on member count, position of named members and types (one prefix exception).
 4. None of the 345 members whose flags were read carries the replication flag (0 of 345).

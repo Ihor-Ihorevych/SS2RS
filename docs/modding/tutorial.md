@@ -54,7 +54,7 @@ byte, so nobody has to wonder where it came from; the test also decodes it with 
 You need a Rust toolchain (see [developer tools](../DEV_TOOLS.md)) and a clone of the repository. Then, from its root:
 
 ```
-cargo build -p ss2-vfs --bin ss2-doctor -p meta-dump -p asset-export -p gro-tool
+cargo build -p ss2-vfs -p meta-dump -p asset-export -p gro-tool -p ss2-app
 ```
 
 The programs are in `target/debug/`. The commands below call them by name; from a checkout you can also write
@@ -142,6 +142,17 @@ examples/mods/hellomod/content/hellomod/textures/checker.tex -> out/checker.png 
 Do the same with a game texture (`gro-tool list "content/**/*.tex"`, then `asset-export tex --install DIR <path> -o out.png`) to
 see what a real one looks like; keep what you write out of any repository. See [File formats](formats.md#tex-textures).
 
+The other way, from your own picture to a texture:
+
+```
+asset-export png2tex out/checker.png -o out/Checker.tex --format rgb
+```
+
+Each side of the picture must be a power of two, up to 4096. Without `--format` the result is block-compressed with all its
+mip levels (DXT1, or DXT5 when the picture has transparency), which is what a texture of a level should be. `rgb` and `rgba`
+keep every pixel exactly, in one level: with `rgb` the command above gives the example's `Checker.tex` back byte for byte.
+Add `--clamp` for a menu or interface picture, which must not repeat past its edges.
+
 ## 6. Make it yours
 
 1. Copy the folder `HelloMod` to a new place and **rename the three things that carry the id** together: `Content/HelloMod.mod`,
@@ -175,9 +186,20 @@ A mod that other people install is a `.gro` archive (a plain zip file) in `Conte
 <install folder>/Content/HelloMod/HelloMod.gro      zip of the folder's Content/ tree, paths starting with Content/
 ```
 
-Zip the **contents** of `examples/mods/HelloMod/` so that the first path inside the archive is `Content/...` (any zip program
-will do; stored and deflated entries both load; name the result `HelloMod.gro`), copy the
-`.mod`, the `.nfo` and the archive as above, and check it by name instead of by folder:
+`gro-tool pack` makes the archive from the folder:
+
+```
+gro-tool --data "C:/Games/Serious Sam 2" pack examples/mods/HelloMod -o out/HelloMod.gro
+```
+
+It takes everything below `Content/`, with names in order, and leaves out (and names) whatever lies beside `Content/`. It
+writes nothing and says why when the folder holds native code or another archive (`.dll`, `.exe`, `.chm`, `.gro`), a
+`Serious Sam 2` folder, a byte-for-byte copy of the game's file at the same path, or anything `ss2-doctor --mod-dir` calls
+an error. Warnings are printed and do not stop it. Without `--data` (or `SS2_DATA_DIR`) it cannot check references to the
+game's files or find copies, and says so. A copy of a game file under **another** name is not found: that stays your
+responsibility. Any other zip program makes a loadable archive too, without these checks.
+
+Copy the `.mod`, the `.nfo` and the archive as above, and check the installed mod by name instead of by folder:
 
 ```
 ss2-doctor "C:/Games/Serious Sam 2" --mod HelloMod
@@ -199,22 +221,51 @@ The archive also holds the two descriptors, and the doctor compares them with th
 
 ## 8. Loading it
 
-**The game cannot load a mod yet**: it does not play, and the program has no way to choose a mod
-([start here](start-here.md#what-is-supported-today-and-what-is-not)). What does exist is the library that the program will
-use, and a test shows it working on this very mod. Mounting the loose folder over a base install in Rust:
+With the three files in the install as in section 7, start the game with the mod:
 
-```rust
-let mut vfs = ss2_vfs::mount_install(install_dir)?;                      // base archives, then patches
-vfs.mount("HelloMod", ss2_vfs::DirectoryVfs::new("examples/mods/HelloMod")?); // the mod on top
-let mods = ss2_vfs::discover_mods(&vfs)?;                                 // [ModInfo { id: "hellomod", name: "Hello Mod", .. }]
-let texture = vfs.read(&ss2_vfs::VfsPath::new(r"Content\HelloMod\TEXTURES\checker.TEX")?)?;
-assert_eq!(&texture[..8], b"CTSEMETA");
+```
+ss2-app --mod HelloMod
 ```
 
-For an archive use `ss2_vfs::mount_mod(&mut vfs, install_dir, "HelloMod")` instead of the second line: it mounts every `.gro`
-in `Content/HelloMod/` on top, in natural order. The test `the_example_mod_mounts_over_the_base_and_is_listed_with_its_name`
-runs the first form (on an invented install) and checks the name, the author, the module list, the thumbnail path and that the
-texture comes from the mod's layer whatever the letter case of the path.
+or switch it on on the **MODS** page of the main menu ([Mod loading](../MOD_LOADING.md)). `HelloMod` only adds its own files,
+so there is nothing to see in a level yet; its name and thumbnail are on the MODS page. The next section makes a mod you can
+hear. No mod has been played through from start to end with SS2RS yet.
+
+## 9. A second example: a sound of your own
+
+```
+examples/mods/HelloSound/
+  Content/
+    HelloSound.mod
+    HelloSound.nfo
+    SeriousSam2/Sounds/Menu/select2.wav          a 0.15 s two-note beep, 6,660 bytes
+```
+
+The file has the **path of a game sound**, the one the menus play when you choose an entry, so it replaces that sound. It is
+our own: a test (`tools/asset-export/tests/example_mod.rs`) generates it with a few lines of arithmetic (CC0-1.0, like the
+rest). The same works for any sound whose path you find with `gro-tool list "content/**/*.wav"`; write a plain `.wav` or `.ogg`
+of **your own** at that path.
+
+```
+ss2-doctor "C:/Games/Serious Sam 2" --mod-dir examples/mods/HelloSound
+```
+
+Against an install that has the original sound, the report names the one replaced file:
+
+```
+SS2RS mod check
+
+Install patch level: 2.100 (build 800000)
+
+Mod hellosound ("Hello Sound"): 1 layer, 3 files, 1 override base files
+  INFO    MOD050 1 of 3 files replace base game files, 2 are new (replaced by type: .wav 1)
+          -> Nothing to fix: this is what the mod changes. See the critical overrides below, if any.
+
+No problems found (1 note).
+```
+
+A note, not a problem: replacing is what this mod is for. Pack it as in section 7 (the archive goes to
+`Content/HelloSound/HelloSound.gro`), start `ss2-app --mod HelloSound` and click through the main menu.
 
 ## Where to go next
 

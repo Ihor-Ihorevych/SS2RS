@@ -1060,3 +1060,22 @@ fn a_shot_on_the_slab_pushes_it_round_its_hinge() {
     assert!(turned(200.0) > turned(2000.0));
     assert!(turned(2000.0) > turned(0.0), "no mass, gravity alone");
 }
+
+#[test]
+fn a_platform_falls_when_a_script_unlinks_its_last_tie_to_the_world() {
+    let named = |id| Record {
+        id,
+        ..tie(None, Some(1))
+    };
+    let (mut world, platform, _) = hanging_world(&[named(50), named(51)]);
+    let joints: Vec<EntityId> = world.external_joints.keys().copied().collect();
+    assert_eq!(joints.len(), 2);
+    assert!(world.prop(platform).unwrap().swing().is_none(), "held");
+    world.external_joint_action(&joints[..1], "Unlink", &[]);
+    assert!(
+        world.prop(platform).unwrap().swing().is_none(),
+        "still tied"
+    );
+    world.external_joint_action(&joints[1..], "Unlink", &[]);
+    assert!(released(&world, platform));
+}

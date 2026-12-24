@@ -2,8 +2,10 @@
 //!
 //! The matrix is `SHOTS` x `SIZES`: the four menu screens (main, options, pause, about), the developer console
 //! with some scrollback and typed text, the frame-time overlay over the main menu, the death, summary, co-op overlay,
-//! first-run wizard and co-op lobby (T10-018) screens, at 1280x720, 1920x1080
-//! and 2560x1440 (16:9), and at 2560x1080 (21:9, pillarboxed) and 1024x768 (4:3, letterboxed).
+//! first-run wizard and co-op lobby (T10-018) screens, the tabbed settings and the multiplayer menu (the built-in look,
+//! drawn without the game's data), at 1280x720, 1920x1080
+//! and 2560x1440 (16:9), and at 2560x1080 (21:9, pillarboxed) and 1024x768 (4:3, letterboxed). The screens of
+//! `PORTRAIT_SHOTS` are also taken upright, at 720x1280.
 //! Besides the golden comparison, each image is checked **without** a golden (so a regenerated golden cannot
 //! hide the fault): it has the size asked for, the bars outside the canvas are exactly the background, the
 //! canvas is centred, and (for the menu screens) the focused button is where `Canvas::fit` puts it and is orange.
@@ -23,6 +25,7 @@ use ss2_render::{
     Fill, Filter, ImageHandle, ImageRgba8, Insets, NineSliceDraw, RenderError, Renderer, UiCommand,
     UiFrame, UvRect, push_hud_frame,
 };
+use ss2_ui::coop_menu::{Build, CoopMenu, FoundGame};
 use ss2_ui::coop_overlays::{
     ChatBox, ChatConfig, ChatKey, ChatKind, CoopOverlays, Nameplate, PingKind, PingProjection,
     Projected, ScoreEntry, VoiceSample,
@@ -33,11 +36,14 @@ use ss2_ui::hud::{
     AmmoIcon, AmmoShown, BitmapFont, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, Edge, GlyphRect, Hud,
     HudCmd, HudFrame, HudImage, HudResources, HudState, Talker,
 };
+use ss2_ui::level_select::PickerEntry;
 use ss2_ui::lobby::{
     CharacterChoice, CharacterId, ConnectionState, ItemId, JoinRoute, LevelChoice, Lobby,
     LobbyCommand, LobbyConfig, LobbyInput, PlayerId, PlayerRow, ServerRow, ServerStatus,
 };
+use ss2_ui::options_panel::OptionsPanel;
 use ss2_ui::session_screens::{DeathMode, DeathScreen, LevelStats, SummaryScreen};
+use ss2_ui::settings_model::{RowKind, RowSpec, SettingsScreen, TabSpec};
 use ss2_ui::{Canvas, Color, DrawList, Menu, Rect, ScreenId, TextAlign, UiInput, Vec2, theme};
 
 /// (width, height): three resolutions at 16:9, then 21:9, then 4:3.
@@ -48,6 +54,27 @@ const SIZES: [(u32, u32); 5] = [
     (2560, 1080),
     (1024, 768),
 ];
+
+/// The upright size.
+const PORTRAIT: (u32, u32) = (720, 1280);
+
+/// The screens also photographed upright.
+const PORTRAIT_SHOTS: [Shot; 7] = [
+    Shot::Menu(ScreenId::Main),
+    Shot::Menu(ScreenId::Pause),
+    Shot::DeathSolo,
+    Shot::SummaryDone,
+    Shot::Settings,
+    Shot::MultiplayerHub,
+    Shot::MultiplayerSession,
+];
+
+/// The sizes `shot` is photographed at.
+fn sizes(shot: Shot) -> impl Iterator<Item = (u32, u32)> {
+    SIZES
+        .into_iter()
+        .chain(PORTRAIT_SHOTS.contains(&shot).then_some(PORTRAIT))
+}
 
 /// One thing to photograph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,9 +104,15 @@ enum Shot {
     LobbyConnecting,
     LobbyRoom,
     LobbyError,
+    Settings,
+    SettingsConfirm,
+    MultiplayerHub,
+    MultiplayerGames,
+    MultiplayerSession,
+    MultiplayerNotice,
 }
 
-const SHOTS: [Shot; 28] = [
+const SHOTS: [Shot; 34] = [
     Shot::Menu(ScreenId::Main),
     Shot::Menu(ScreenId::Options),
     Shot::Menu(ScreenId::Pause),
@@ -108,6 +141,12 @@ const SHOTS: [Shot; 28] = [
     Shot::LobbyConnecting,
     Shot::LobbyRoom,
     Shot::LobbyError,
+    Shot::Settings,
+    Shot::SettingsConfirm,
+    Shot::MultiplayerHub,
+    Shot::MultiplayerGames,
+    Shot::MultiplayerSession,
+    Shot::MultiplayerNotice,
 ];
 
 /// The software adapter crashed a test process once when several tests made devices at the same time (see
@@ -180,6 +219,12 @@ fn word(shot: Shot) -> &'static str {
         Shot::LobbyConnecting => "lobby_connecting",
         Shot::LobbyRoom => "lobby_room",
         Shot::LobbyError => "lobby_error",
+        Shot::Settings => "settings",
+        Shot::SettingsConfirm => "settings_confirm",
+        Shot::MultiplayerHub => "mp_hub",
+        Shot::MultiplayerGames => "mp_games",
+        Shot::MultiplayerSession => "mp_session",
+        Shot::MultiplayerNotice => "mp_notice",
     }
 }
 
@@ -742,8 +787,105 @@ fn lobby_draw(shot: Shot) -> DrawList {
     lobby.draw()
 }
 
+/// The tabbed settings with rows of the test's own, up to the state under test.
+fn settings_draw(shot: Shot) -> DrawList {
+    let video = vec![
+        RowSpec::new(
+            "size",
+            "Resolution",
+            RowKind::Choice(vec!["800x600".into(), "1280x720".into()]),
+            "800x600",
+        )
+        .risky(),
+        RowSpec::new("vsync", "Vertical sync", RowKind::Toggle, "on"),
+    ];
+    let volume = RowKind::Range {
+        min: 0.0,
+        max: 1.0,
+        step: 0.1,
+    };
+    let audio = vec![RowSpec::new("master", "Master volume", volume, "0.8")];
+    let screen = SettingsScreen::new(
+        vec![TabSpec::new("Video", video), TabSpec::new("Audio", audio)],
+        15.0,
+    )
+    .unwrap();
+    let mut panel = OptionsPanel::new(screen);
+    let press = |panel: &mut OptionsPanel, keys: &[NavInput]| {
+        for &key in keys {
+            panel.handle(UiInput::Nav(key));
+        }
+    };
+    // To the first row and one choice on.
+    press(&mut panel, &[NavInput::Down, NavInput::Right]);
+    if shot == Shot::SettingsConfirm {
+        // Apply, say yes: the panel counts down until the change is kept.
+        press(
+            &mut panel,
+            &[
+                NavInput::Down,
+                NavInput::Down,
+                NavInput::Activate,
+                NavInput::Left,
+                NavInput::Activate,
+            ],
+        );
+        assert!(panel.is_confirming(), "the change waits to be kept");
+    }
+    let mut list = DrawList::default();
+    panel.draw_into(&mut list);
+    list
+}
+
+/// The multiplayer menu as the app drives it, up to the page under test.
+fn multiplayer_draw(shot: Shot) -> DrawList {
+    let levels = vec![PickerEntry {
+        id: "jungle".into(),
+        group: "Jungle".into(),
+        label: "The Jungle".into(),
+    }];
+    let mut menu = CoopMenu::new(levels, "jungle", "Ann");
+    let press = |menu: &mut CoopMenu, keys: &[NavInput]| {
+        for &key in keys {
+            menu.handle(WizardInput::Ui(UiInput::Nav(key)));
+        }
+    };
+    match shot {
+        Shot::MultiplayerHub => {}
+        Shot::MultiplayerGames => {
+            let game = |name: &str, players, locked, build| FoundGame {
+                address: "192.168.1.20:27015".into(),
+                name: name.into(),
+                level: "jungle".into(),
+                players,
+                max_players: 4,
+                locked,
+                build,
+            };
+            menu.set_found_games(vec![
+                game("Tom", 2, false, Build::Same),
+                game("Friday night", 3, true, Build::Same),
+                game("Old build", 1, false, Build::Older),
+            ]);
+            press(&mut menu, &[NavInput::Activate, NavInput::Down]);
+            assert!(menu.joining(), "the list of games");
+        }
+        Shot::MultiplayerSession => press(&mut menu, &[NavInput::Down, NavInput::Activate]),
+        Shot::MultiplayerNotice => menu.show_join_problem("The host did not answer."),
+        _ => unreachable!("not a multiplayer shot"),
+    }
+    let mut list = DrawList::default();
+    menu.draw(&mut list);
+    list
+}
+
 fn draw(shot: Shot) -> DrawList {
     match shot {
+        Shot::Settings | Shot::SettingsConfirm => settings_draw(shot),
+        Shot::MultiplayerHub
+        | Shot::MultiplayerGames
+        | Shot::MultiplayerSession
+        | Shot::MultiplayerNotice => multiplayer_draw(shot),
         Shot::LobbyStart
         | Shot::LobbyHost
         | Shot::LobbyBrowser
@@ -855,6 +997,8 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
     // The bars outside the canvas (left and right on 21:9, top and bottom on 4:3) are the background; the console alone
     // runs out to the window's edges (T10-057), so of its bars only the one below it is looked at.
     let console = matches!(shot, Shot::Console);
+    // So does the shade behind the settings' question, on every side.
+    let shaded = shot == Shot::SettingsConfirm;
     let left = canvas.offset.x.floor() as i64 - 2;
     let top = canvas.offset.y.floor() as i64 - 2;
     let mut bars = 0;
@@ -862,12 +1006,12 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
         for y in (0..size.1).step_by(7) {
             for x in [0, (left / 2) as u32, left as u32] {
                 assert!(
-                    console || near(pixel(img, x, y), background, 1),
+                    shaded || console || near(pixel(img, x, y), background, 1),
                     "{what}: left bar at {x},{y}"
                 );
                 let mirrored = size.0 - 1 - x;
                 assert!(
-                    console || near(pixel(img, mirrored, y), background, 1),
+                    shaded || console || near(pixel(img, mirrored, y), background, 1),
                     "{what}: right bar at {mirrored},{y}"
                 );
             }
@@ -878,12 +1022,12 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
         for x in (0..size.0).step_by(7) {
             for y in [0, (top / 2) as u32, top as u32] {
                 assert!(
-                    console || near(pixel(img, x, y), background, 1),
+                    shaded || console || near(pixel(img, x, y), background, 1),
                     "{what}: top bar at {x},{y}"
                 );
                 let mirrored = size.1 - 1 - y;
                 assert!(
-                    near(pixel(img, x, mirrored), background, 1),
+                    shaded || near(pixel(img, x, mirrored), background, 1),
                     "{what}: bottom bar at {x},{mirrored}"
                 );
             }
@@ -925,6 +1069,11 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
             | Shot::LobbyConnecting
             | Shot::LobbyRoom
             | Shot::LobbyError
+            | Shot::Settings
+            | Shot::MultiplayerHub
+            | Shot::MultiplayerGames
+            | Shot::MultiplayerSession
+            | Shot::MultiplayerNotice
     ) {
         let focused = list
             .quads
@@ -946,7 +1095,8 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
             near(p, [217, 115, 26, 255], 3),
             "{what}: the focused button is orange at {at:?}, got {p:?}"
         );
-    } else {
+    } else if shot != Shot::SettingsConfirm {
+        // (The settings waiting for an answer keep their focus, shaded behind the question.)
         assert!(
             list.quads.iter().all(|q| q.color != theme::FOCUSED),
             "{what}: no focused button on this screen"
@@ -959,7 +1109,7 @@ fn one_shot(shot: Shot) {
         return;
     };
     let list = draw(shot);
-    for size in SIZES {
+    for size in sizes(shot) {
         let img = render(&mut r, &list, size);
         check_geometry(shot, size, &list, &img);
         check_golden(&name(shot, size), &img);
@@ -1104,6 +1254,36 @@ fn lobby_room_matches_its_goldens_at_every_size() {
 #[test]
 fn lobby_error_matches_its_goldens_at_every_size() {
     one_shot(Shot::LobbyError);
+}
+
+#[test]
+fn settings_match_their_goldens_at_every_size() {
+    one_shot(Shot::Settings);
+}
+
+#[test]
+fn settings_waiting_to_keep_a_change_match_their_goldens_at_every_size() {
+    one_shot(Shot::SettingsConfirm);
+}
+
+#[test]
+fn multiplayer_hub_matches_its_goldens_at_every_size() {
+    one_shot(Shot::MultiplayerHub);
+}
+
+#[test]
+fn multiplayer_game_list_matches_its_goldens_at_every_size() {
+    one_shot(Shot::MultiplayerGames);
+}
+
+#[test]
+fn multiplayer_session_settings_match_their_goldens_at_every_size() {
+    one_shot(Shot::MultiplayerSession);
+}
+
+#[test]
+fn multiplayer_join_problem_matches_its_goldens_at_every_size() {
+    one_shot(Shot::MultiplayerNotice);
 }
 
 #[test]
@@ -2026,7 +2206,7 @@ fn every_screen_has_a_golden_at_every_size() {
     }
     let mut missing = Vec::new();
     for shot in SHOTS {
-        for size in SIZES {
+        for size in sizes(shot) {
             if !golden_dir().join(name(shot, size)).is_file() {
                 missing.push(name(shot, size));
             }
@@ -2037,8 +2217,8 @@ fn every_screen_has_a_golden_at_every_size() {
         "missing goldens (run with UPDATE_GOLDEN=1): {missing:?}"
     );
     assert_eq!(
-        SHOTS.len() * SIZES.len(),
-        140,
-        "the matrix is twenty-eight screens by five sizes"
+        SHOTS.iter().map(|&shot| sizes(shot).count()).sum::<usize>(),
+        177,
+        "thirty-four screens by five sizes, and seven of them upright"
     );
 }

@@ -1448,27 +1448,15 @@ fn a_lit_placement_gets_its_lightmap_and_the_model_its_lightmap_uvs() {
             lit_placements: 1,
             lightmapped: 1,
             lit_models: 1,
-            one_candidate: BTreeMap::from([(0, 1)]),
+            guessed: BTreeMap::from([(0, 1)]),
             ..LightmapReport::default()
         }
     );
 }
 
-/// A 4 x 4 BGR lightmap, grey but where `lit(x, y)`.
-fn grey_lightmap(lit: impl Fn(u32, u32) -> bool) -> Texture {
-    let data = (0..16)
-        .flat_map(|i| {
-            let c = if lit(i % 4, i / 4) { 200 } else { 127 };
-            [c, c, c]
-        })
-        .collect();
-    tex(PixelFormat::Bgr8, 4, 4, data)
-}
-
-#[test]
-fn placements_of_a_model_with_tied_streams_choose_by_their_own_lightmap() {
-    // The lit world with its embedded model (object 15) made Box.mdl's quad plus a second UV
-    // stream (id 99) that unwraps it onto the top-left quarter: two candidates, both 0 %.
+/// The lit world with its embedded model (object 15) made Box.mdl's quad plus a second UV stream onto the top-left
+/// quarter, the two streams named `names`, and two lit placements of it.
+fn world_with_two_streams(names: [&str; 2]) -> World {
     let mut world = World::from_bytes(&world_file_lit(0, &zlib(&lightmap_pixels()))).unwrap();
     let mut model = Model::from_bytes(&model_file()).unwrap();
     let MeshSource::Embedded(mesh) = &mut model.meshes[0] else {
@@ -1478,78 +1466,56 @@ fn placements_of_a_model_with_tied_streams_choose_by_their_own_lightmap() {
         let quarter = surface.uv_sets[0].iter().map(|[u, v]| [u / 2.0, v / 2.0]);
         surface.uv_sets.push(quarter.collect());
         surface.uv_map_ids.push(99);
+        surface.uv_map_names = names.map(str::to_owned).to_vec();
     }
     world.embedded_models[0].model = Ok(model);
-    // Four lit placements of it: lit only in the quarter (the quarter stream is fully lit, the
-    // whole one a quarter), lit everywhere but there (the whole stream wins), lit everywhere
-    // (a tie: the stage-3 stream) and twice the first (one variant only).
-    let lit = world
+    let mut lit = world
         .static_models
         .iter()
         .find(|m| m.lightmap.is_some())
         .unwrap()
         .clone();
-    let in_quarter = |x: u32, y: u32| x < 2 && y < 2;
-    let lightmaps = [
-        grey_lightmap(in_quarter),
-        grey_lightmap(|x, y| !in_quarter(x, y)),
-        grey_lightmap(|_, _| true),
-        grey_lightmap(in_quarter),
-    ];
-    world.static_models = lightmaps
-        .into_iter()
-        .map(|t| {
-            let mut m = lit.clone();
-            m.model = ModelRef::Embedded(15);
-            m.lightmap.as_mut().unwrap().texture = Ok(t);
-            m
-        })
-        .collect();
-    let (scene, report) = scene_of_world(
-        &CountingVfs::new(&all_files()),
-        &VfsPath::new(WLD).unwrap(),
-        &world,
-        &OPTIONS,
-        &mut |_| {},
-    );
-    scene.validate().unwrap();
-    assert!(
-        scene.skipped.iter().all(|l| !l.contains("lightmap")),
-        "{:?}",
-        scene.skipped
-    );
-    // The model and one variant: the same but for the lightmap UVs.
-    assert_eq!(scene.models.len(), 2, "{:?}", scene.skipped);
-    let [base, variant] = [&scene.models[0], &scene.models[1]];
-    assert_eq!(base.name, variant.name);
-    assert_eq!(base.collision, variant.collision);
-    let lightmap_uvs = |m: &ModelData| m.parts[0].mesh.lightmap_uvs.clone().unwrap();
-    let whole: Vec<[f32; 2]> = base.parts[0].mesh.vertices.iter().map(|v| v.uv).collect();
-    let quarter: Vec<[f32; 2]> = whole.iter().map(|[u, v]| [u / 2.0, v / 2.0]).collect();
-    // The quad's stream 0 is the material's (stage 3 puts the unused id 99 first), so the
-    // model as built carries the quarter.
-    assert_eq!(lightmap_uvs(base), quarter);
-    assert_eq!(lightmap_uvs(variant), whole);
-    let mut v = variant.clone();
-    v.parts[0].mesh.lightmap_uvs = base.parts[0].mesh.lightmap_uvs.clone();
-    assert_eq!(&v, base);
-    let models: Vec<u32> = scene.instances.iter().map(|i| i.model).collect();
-    assert_eq!(models, [0, 1, 0, 0]);
-    assert!(scene.instances.iter().all(|i| i.lightmap.is_some()));
-    assert_eq!(
-        report,
-        LightmapReport {
-            lit_placements: 4,
-            lightmapped: 4,
-            lit_models: 1,
-            several: 1,
-            several_tied: 1,
-            several_by_lit_fraction: 3,
-            several_by_order: 1,
-            variant_models: 1,
-            ..LightmapReport::default()
-        }
-    );
+    lit.model = ModelRef::Embedded(15);
+    lit.lightmap.as_mut().unwrap().uv_map.name = "Shadow".to_owned();
+    world.static_models = vec![lit.clone(), lit];
+    world
+}
+
+#[test]
+fn the_stream_of_the_oven_modifiers_name_is_the_lightmaps() {
+    // The modifier names its UV map `Shadow`. By layout alone both streams are unwraps and the quarter one
+    // (which no material uses) would be taken.
+    for (names, quartered, by_name) in [
+        (["Shadow", "Texture"], false, 1),
+        (["Texture", "Shadow"], true, 1),
+        (["Texture", "Bump"], true, 0),
+    ] {
+        let world = world_with_two_streams(names);
+        let (scene, report) = scene_of_world(
+            &CountingVfs::new(&all_files()),
+            &VfsPath::new(WLD).unwrap(),
+            &world,
+            &OPTIONS,
+            &mut |_| {},
+        );
+        scene.validate().unwrap();
+        assert_eq!(scene.models.len(), 1, "{:?}", scene.skipped);
+        assert!(scene.instances.iter().all(|i| i.lightmap.is_some()));
+        let mesh = &scene.models[0].parts[0].mesh;
+        let scale = if quartered { 0.5 } else { 1.0 };
+        let expected: Vec<[f32; 2]> = mesh
+            .vertices
+            .iter()
+            .map(|v| v.uv.map(|c| c * scale))
+            .collect();
+        assert_eq!(mesh.lightmap_uvs, Some(expected), "{names:?}");
+        assert_eq!(
+            (report.lit_models, report.by_name),
+            (1, by_name),
+            "{names:?}"
+        );
+        assert_eq!(report.lightmapped, 2);
+    }
 }
 
 #[test]
@@ -1591,6 +1557,7 @@ fn append_surface_keeps_lightmap_uvs_in_step_with_the_vertices() {
             .map(|k| (0..n).map(|i| [k as f32, i as f32 / 10.0]).collect())
             .collect(),
         uv_map_ids: (0..streams as u32).collect(),
+        uv_map_names: Vec::new(),
         bone_weights: None,
         bone_indices: None,
         bone_palette: Vec::new(),
@@ -2699,6 +2666,7 @@ fn append_uv_stream_takes_the_named_map() {
             vec![[2.0, f32::NAN], [3.0, 1.0], [4.0, 1.0]],
         ],
         uv_map_ids: vec![3, 4],
+        uv_map_names: Vec::new(),
         bone_weights: None,
         bone_indices: None,
         bone_palette: Vec::new(),
@@ -2893,6 +2861,7 @@ fn a_part_carries_its_shade_texture_s_own_coordinates() {
             vec![[5.0, 5.0]; 3],
         ],
         uv_map_ids: vec![8, 6, 7],
+        uv_map_names: Vec::new(),
         bone_weights: None,
         bone_indices: None,
         bone_palette: Vec::new(),
@@ -2984,6 +2953,7 @@ fn a_part_carries_a_third_set_of_coordinates_for_a_third_uv_map() {
             vec![[5.0, 5.0], [6.0, 6.0], [7.0, 7.0]],
         ],
         uv_map_ids: vec![8, 6, 7],
+        uv_map_names: Vec::new(),
         bone_weights: None,
         bone_indices: None,
         bone_palette: Vec::new(),
@@ -3067,6 +3037,7 @@ fn a_shade_pass_reads_its_texture_on_the_second_coordinates() {
             vec![[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]],
         ],
         uv_map_ids: vec![8, 6],
+        uv_map_names: Vec::new(),
         bone_weights: None,
         bone_indices: None,
         bone_palette: Vec::new(),
@@ -3525,6 +3496,7 @@ fn a_shade_pass_whose_base_is_on_another_map_swaps_with_its_layer_on_the_own_map
             vec![[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]],
         ],
         uv_map_ids: vec![5, 3],
+        uv_map_names: Vec::new(),
         bone_weights: None,
         bone_indices: None,
         bone_palette: Vec::new(),

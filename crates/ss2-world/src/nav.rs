@@ -419,9 +419,8 @@ impl NavGraph {
     /// reverse link has at the crossing minus this link's, or the neighbour's plane at the
     /// crossing when it has no reverse link. Positive is a climb.
     ///
-    /// Which two heights the original compares is open (`behavior-navigation-mover.md` section
-    /// 3.6); in the decompiled straight-line test it is the heights of two link points, read here
-    /// as this link and its reverse.
+    /// The original compares the same two, the crossed link's point and its reverse link's point
+    /// (`behavior-navigation-mover.md` section 3.6, T01-403).
     fn crossing_height_change(&self, owner: usize, link: &NavLink) -> f32 {
         let target = &self.mesh.nodes[link.target as usize];
         let reverse = target.links.iter().find(|l| {

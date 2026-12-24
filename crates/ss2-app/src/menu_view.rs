@@ -347,7 +347,8 @@ pub(crate) const BACK_SOUND: &str = "content/serioussam2/sounds/menu/back2.wav";
 /// The main menu's music (`Databases/MenuLayout.rsc`).
 pub(crate) const MUSIC: &str = "content/serioussam2/music/menu/menu.ogg";
 
-/// The sound `input` made when it took the menus from `before` to `after` (`None`: no menu is up).
+/// The sound `input` made when it took the menus from `before` to `after` (`None`: no menu is up). As in the
+/// original a direction and Back sound on every press, whether or not anything changes (`docs/re/gui.md`).
 pub(crate) fn click(
     before: Option<&Place>,
     after: Option<&Place>,
@@ -363,11 +364,13 @@ pub(crate) fn click(
         _ => true,
     };
     match input {
-        UiInput::Nav(NavInput::Back) => screen_changed.then_some(BACK_SOUND),
+        UiInput::Nav(NavInput::Back) => Some(BACK_SOUND),
         UiInput::Nav(NavInput::Activate) => Some(SELECT_SOUND),
-        UiInput::Nav(NavInput::Left | NavInput::Right) => Some(MOVE_SOUND),
+        UiInput::Nav(NavInput::Up | NavInput::Down | NavInput::Left | NavInput::Right) => {
+            Some(MOVE_SOUND)
+        }
         UiInput::PointerReleased(_) => screen_changed.then_some(SELECT_SOUND),
-        UiInput::Nav(NavInput::Up | NavInput::Down) | UiInput::PointerMoved(_) => {
+        UiInput::PointerMoved(_) => {
             (!screen_changed && Some(before) != after).then_some(MOVE_SOUND)
         }
         UiInput::PointerPressed(_) => None,
@@ -387,13 +390,13 @@ mod tests {
         let single = Place::Menu(ScreenId::SingleNew, Some(0));
         let down = UiInput::Nav(NavInput::Down);
         assert_eq!(click(Some(&main), Some(&below), down), Some(MOVE_SOUND));
-        assert_eq!(click(Some(&main), Some(&main), down), None);
+        assert_eq!(click(Some(&main), Some(&main), down), Some(MOVE_SOUND));
         let enter = UiInput::Nav(NavInput::Activate);
         assert_eq!(click(Some(&main), Some(&single), enter), Some(SELECT_SOUND));
         assert_eq!(click(Some(&main), None, enter), Some(SELECT_SOUND));
         let back = UiInput::Nav(NavInput::Back);
         assert_eq!(click(Some(&single), Some(&main), back), Some(BACK_SOUND));
-        assert_eq!(click(Some(&main), Some(&main), back), None);
+        assert_eq!(click(Some(&main), Some(&main), back), Some(BACK_SOUND));
         assert_eq!(click(None, Some(&main), enter), None);
     }
 

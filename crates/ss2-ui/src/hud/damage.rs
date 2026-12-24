@@ -16,6 +16,7 @@
 //! The arrow is its texture's own size (16 by 64 texels, one canvas unit per texel) centred in the middle of the band
 //! (100 units in from the edge, half way along it), drawn in the colour above with the flash's own fade (T10-058).
 
+use crate::accessibility::FlashLimiter;
 use crate::draw::Color;
 use crate::geometry::Rect;
 
@@ -106,11 +107,16 @@ struct Flash {
 }
 
 /// The four edges' flashes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DamageFlashes {
     flashes: [Option<Flash>; 4],
     /// Multiplier on every flash's opacity (the reduce-flashing option; 1 shows them as authored).
     strength: f32,
+    /// Whether flashes are limited to a few a second ([`FlashLimiter`], the same option).
+    limit: bool,
+    limiter: FlashLimiter,
+    /// Seconds advanced, the limiter's clock.
+    clock: f32,
 }
 
 impl Default for DamageFlashes {
@@ -118,13 +124,20 @@ impl Default for DamageFlashes {
         Self {
             flashes: [None; 4],
             strength: 1.0,
+            limit: false,
+            limiter: FlashLimiter::new(),
+            clock: 0.0,
         }
     }
 }
 
 impl DamageFlashes {
-    /// A hit of `amount` points lands on `edge`: that edge's flash restarts.
+    /// A hit of `amount` points lands on `edge`: that edge's flash restarts, unless flashes are limited
+    /// ([`Self::set_limit`]) and too many have started in the last second.
     pub fn hit(&mut self, edge: Edge, amount: f32) {
+        if !self.limiter.allow(self.clock, self.limit) {
+            return;
+        }
         self.flashes[edge.index()] = Some(Flash {
             age: 0.0,
             rgb: flash_rgb(amount),
@@ -140,8 +153,14 @@ impl DamageFlashes {
         };
     }
 
+    /// Let at most three flashes a second start (the reduce-flashing option).
+    pub fn set_limit(&mut self, limit: bool) {
+        self.limit = limit;
+    }
+
     /// Advance `dt` seconds.
     pub fn update(&mut self, dt: f32) {
+        self.clock += dt.max(0.0);
         for slot in &mut self.flashes {
             if let Some(f) = slot {
                 f.age += dt.max(0.0);

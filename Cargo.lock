@@ -1237,6 +1237,7 @@ dependencies = [
  "ss2-testkit",
  "ss2-vfs",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -3078,6 +3079,7 @@ dependencies = [
  "ss2-physics",
  "ss2-platform-api",
  "ss2-render-api",
+ "ss2-ui",
  "ss2-vfs",
  "tempfile",
  "zip",
