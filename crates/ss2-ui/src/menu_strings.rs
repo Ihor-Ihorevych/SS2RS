@@ -3,7 +3,7 @@
 //! The original's menu screens are data of the install: every label is a key `<Screen>.<gadget>.<property>` with an
 //! English default, which a translation table of the install may answer (`docs/re/localization.md`). Our menu is drawn
 //! by this crate, so the key of each of our labels is named here. **Stand-in:** a text of ours that no screen of the
-//! original has takes a key of our own (`SS2RSMenu.*`); the co-op screens are not listed and read English.
+//! original has takes a key of our own (`SS2RSMenu.*`, `SS2RSAbout.*`), which `own_deu.txt` answers in German.
 
 use std::borrow::Cow;
 
@@ -227,6 +227,290 @@ const KEYS: &[(&str, &str, &str)] = &[
     ("Statistics", "NORMAL", "PlayerProfile.Difficulty.Normal"),
     ("Statistics", "HARD", "PlayerProfile.Difficulty.Hard"),
     ("Statistics", "SERIOUS", "PlayerProfile.Difficulty.Serious"),
+    (
+        "MainMenu",
+        "PROFILE SETTINGS",
+        "MainMenu.lnkProfileSettings.Name",
+    ),
+    ("MainMenu", "MODS", "MainMenu.lnkSelectMod.Name"),
+    ("Options", "ABOUT", "SS2RSMenu.About"),
+    (
+        "About",
+        "SS2RS is an unofficial, open-source fan engine for Serious Sam 2.",
+        "SS2RSAbout.1",
+    ),
+    (
+        "About",
+        "It is not affiliated with, endorsed by or sponsored by Croteam or Devolver Digital.",
+        "SS2RSAbout.2",
+    ),
+    (
+        "About",
+        "It contains no game assets or code: you need your own copy of the game.",
+        "SS2RSAbout.3",
+    ),
+    (
+        "About",
+        "\"Serious Sam\" and \"Serious Engine\" are trademarks of their respective owners.",
+        "SS2RSAbout.4",
+    ),
+    (
+        "About",
+        "SS2RS is licensed under the Apache License 2.0. Copyright the SS2RS contributors.",
+        "SS2RSAbout.5",
+    ),
+    (
+        "About",
+        "UI font: Inter Regular, Copyright The Inter Project Authors, SIL Open Font License 1.1.",
+        "SS2RSAbout.6",
+    ),
+    (
+        "About",
+        "Other credits and licences: see the NOTICE and LICENSE files that come with the program.",
+        "SS2RSAbout.7",
+    ),
+    (
+        "GameOver",
+        "CONTINUE PLAYING",
+        "InGameMenu.btnContinuePlaying.Name",
+    ),
+    (
+        "GameOver",
+        "RESTART LEVEL",
+        "InGameMenu.btnRestartLevel.Name",
+    ),
+    ("GameOver", "LOAD GAME", "InGameMenu.lnkLoadGame.Name"),
+    ("GameOver", "select", "InGameMenu.bbrButtonBar.Right00"),
+    ("GameOver", "back", "InGameMenu.bbrButtonBar.Left00"),
+    (
+        "ProfileSelection",
+        "PROFILE SETTINGS",
+        "ProfileOptions.lblCaption.Name",
+    ),
+    (
+        "ProfileOptions",
+        "CHANGE NAME",
+        "ProfileOptions.lnkChangeName.Name",
+    ),
+    (
+        "ProfileOptions",
+        "KEYBOARD & MOUSE CONTROLS",
+        "ProfileOptions.lnkControls.Name",
+    ),
+    (
+        "ProfileOptions",
+        "CONTROLLER CONTROLS",
+        "ProfileOptions.lnkController.Name",
+    ),
+    (
+        "ProfileOptions",
+        "ADVANCED OPTIONS",
+        "ProfileOptions.lnkGameOptions.Name",
+    ),
+    (
+        "ProfileOptions",
+        "MULTIPLAYER CHARACTERS",
+        "ProfileOptions.btnMultiPlayerCharacters.Name",
+    ),
+    ("Popup", "OK", "PopupMenuOk.btnOk.Name"),
+    ("Popup", "CANCEL", "PopupMenuCancel.btnCancel.Name"),
+    ("Popup", "NEW PROFILE", "CreateNewProfile.lblCaption.Name"),
+    ("Popup", "CHANGE NAME", "ChangeName.lblCaption.Name"),
+    (
+        "Popup",
+        "Specify server address",
+        "Multiplayer.SpecifyServer",
+    ),
+    ("Popup", "Port (UDP)", "SS2RSMenu.Port"),
+    ("Popup", "Password (empty: none)", "SS2RSMenu.Password"),
+    ("Popup", "Enter the password", "SS2RSMenu.EnterPassword"),
+    (
+        "Notice",
+        "Player name is too short. Please type in valid name.",
+        "Profile.NameTooShort",
+    ),
+    (
+        "Notice",
+        "Player name is already used. Please type in another name.",
+        "Profile.DuplicatePlayerName",
+    ),
+    (
+        "Notice",
+        "Unable to create player. Please type in another name.",
+        "Profile.FailedToCreatePlayer",
+    ),
+    (
+        "Notice",
+        "You have reached the maximum number of players. You must delete a player before you can make another.",
+        "SS2RSMenu.TooManyProfiles",
+    ),
+    (
+        "Notice",
+        "This player keeps the saves and settings you had before players existed, so it cannot be deleted.",
+        "SS2RSMenu.KeptProfile",
+    ),
+    ("Notice", "Wrong password.", "SS2RSMenu.WrongPassword"),
+    (
+        "Notice",
+        "There is no text on the clipboard.",
+        "SS2RSMenu.EmptyClipboard",
+    ),
+    (
+        "Notice",
+        "There are no levels to play.",
+        "SS2RSMenu.NoLevels",
+    ),
+    (
+        "Notice",
+        "The port is a number from 1 to 65535",
+        "SS2RSMenu.BadPort",
+    ),
+    ("Mods", "SELECT MOD", "ModSelection.lblCaption.Name"),
+    ("Mods", "back", "ModSelection.bbrButtonBar.Left00"),
+    ("Mods", "on / off", "SS2RSMenu.OnOff"),
+    ("SaveGame", "save", "SaveGame.bbrButtonBar.Right00"),
+    ("LoadGame", "load", "LoadGame.bbrButtonBar.Right00"),
+    ("Movies", "play", "SS2RSMenu.Play"),
+    ("Statistics", "continue", "Statistics.bbrButtonBar.Right00"),
+    ("Statistics", "back", "Statistics.bbrButtonBar.Left00"),
+    ("Statistics", "CONTINUE", "SS2RSMenu.Continue"),
+    (
+        "Statistics",
+        "WAITING FOR THE HOST...",
+        "SS2RSMenu.WaitingForHostCaps",
+    ),
+    ("Statistics", "leave the game", "SS2RSMenu.LeaveGame"),
+    (
+        "Statistics",
+        "waiting for the host...",
+        "SS2RSMenu.WaitingForHost",
+    ),
+    ("Coop", "MULTIPLAYER", "Multiplayer.lblCaption.Name"),
+    ("Coop", "GAME HOSTS", "ServerList.lblCaption.Name"),
+    (
+        "Coop",
+        "SESSION SETTINGS",
+        "SessionSettings.lblCaption.Name",
+    ),
+    (
+        "Coop",
+        "COOPERATIVE SETTINGS",
+        "SessionSettings.lnkCooperativeSettings.Name",
+    ),
+    (
+        "Coop",
+        "COOPERATIVE ITEM SETTINGS",
+        "SessionSettings.lnkCooperativeItemSettings.Name",
+    ),
+    ("Coop", "SELECT LEVEL", "SelectSessionLevel.lblCaption.Name"),
+    ("Coop", "SELECT CHARACTER", "SS2RSMenu.SelectCharacter"),
+    ("Coop", "FIND MATCH", "OptiMatch.lblCaptionPC.Name"),
+    ("Coop", "CREATE NEW MATCH", "SS2RSMenu.CreateMatch"),
+    ("Coop", "SPECIFY SERVER", "SS2RSMenu.SpecifyServer"),
+    ("Coop", "PASTE SERVER ADDRESS", "SS2RSMenu.PasteAddress"),
+    ("Coop", "PLAYER NAME", "SS2RSMenu.PlayerName"),
+    ("Coop", "CHARACTER", "SS2RSMenu.Character"),
+    ("Coop", "PORT (UDP)", "SS2RSMenu.PortRow"),
+    ("Coop", "PASSWORD", "SS2RSMenu.PasswordRow"),
+    (
+        "Coop",
+        "MAX PLAYERS",
+        "SessionSettings.islMaxPlayersPC.Name",
+    ),
+    (
+        "Coop",
+        "DIFFICULTY",
+        "CooperativeSettings.opslDifficulty.Name",
+    ),
+    ("Coop", "USE LIVES", "CooperativeSettings.opslUseLives.Name"),
+    ("Coop", "LIVES", "CooperativeSettings.islNumLives.Name"),
+    (
+        "Coop",
+        "FRIENDLY FIRE",
+        "CooperativeSettings.opslFriendlyFire.Name",
+    ),
+    (
+        "Coop",
+        "RESPAWN IN PLACE",
+        "CooperativeSettings.opslRespawnInPlace.Name",
+    ),
+    (
+        "Coop",
+        "ROCKET JUMPING",
+        "CooperativeSettings.opslEnableRocketJumping.Name",
+    ),
+    (
+        "Coop",
+        "INFINITE AMMO",
+        "SessionSettings.opslInfiniteAmmo.Name",
+    ),
+    (
+        "Coop",
+        "ENEMIES PER PLAYER %",
+        "CooperativeSettings.opslEnemyMultiplierPerPlayer.Name",
+    ),
+    (
+        "Coop",
+        "STRENGTH PER PLAYER %",
+        "CooperativeSettings.opslEnemyStrengthPerPlayer.Name",
+    ),
+    (
+        "Coop",
+        "WEAPONS STAY",
+        "CooperativeSettings.opslWeaponsStay.Name",
+    ),
+    (
+        "Coop",
+        "AMMO STAYS",
+        "CooperativeSettings.opslAmmoStays.Name",
+    ),
+    (
+        "Coop",
+        "HEALTH AND ARMOR STAY",
+        "CooperativeSettings.opslHealthArmorStays.Name",
+    ),
+    (
+        "Coop",
+        "DISABLE SERIOUS BOMBS",
+        "CooperativeSettings.opslDisableSeriousBombs.Name",
+    ),
+    ("Coop", "YES", "CooperativeSettings.opslUseLives.Option00"),
+    ("Coop", "NO", "CooperativeSettings.opslUseLives.Option01"),
+    ("Coop", "NONE", "SS2RSMenu.None"),
+    (
+        "Coop",
+        "TOURIST",
+        "CooperativeSettings.opslDifficulty.Option00",
+    ),
+    (
+        "Coop",
+        "EASY",
+        "CooperativeSettings.opslDifficulty.Option01",
+    ),
+    (
+        "Coop",
+        "NORMAL",
+        "CooperativeSettings.opslDifficulty.Option02",
+    ),
+    (
+        "Coop",
+        "HARD",
+        "CooperativeSettings.opslDifficulty.Option03",
+    ),
+    (
+        "Coop",
+        "SERIOUS",
+        "CooperativeSettings.opslDifficulty.Option04",
+    ),
+    (
+        "Coop",
+        "Looking for games on your network...",
+        "SS2RSMenu.LookingForGames",
+    ),
+    ("Coop", "F2 specify IP", "SS2RSMenu.KeySpecifyIp"),
+    ("Coop", "INS create match", "SS2RSMenu.KeyCreateMatch"),
+    ("Coop", "select", "ServerList.bbrButtonBar.Right00"),
+    ("Coop", "back", "ServerList.bbrButtonBar.Left00"),
 ];
 
 /// `text`, a text of ours on the screen `page`, in the language of `strings`; as it is without a key or a translation.
@@ -254,6 +538,34 @@ mod tests {
         assert_eq!(menu_text(&table, "MainMenu", "unknown"), "unknown");
         let question = "Do you want to leave the game?\nAll progress in this chapter will be lost.";
         assert_eq!(menu_text(&table, "Popup", question), "Eins?\nZwei.");
+    }
+
+    #[test]
+    fn every_text_of_the_about_page_and_the_own_menu_words_has_a_german_line() {
+        use crate::menu::{Item, ScreenId, items};
+        for item in items(ScreenId::About) {
+            if let Item::Text { line } = item {
+                assert!(
+                    KEYS.iter().any(|(p, t, _)| *p == "About" && t == line),
+                    "{line}"
+                );
+            }
+        }
+        let german = include_str!("own_deu.txt");
+        for (_, text, key) in KEYS {
+            if key.starts_with("SS2RS") {
+                let start = format!("{key}=");
+                assert!(german.lines().any(|l| l.starts_with(&start)), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_screens_and_popups_take_the_original_s_keys() {
+        let mut table = StringTable::new();
+        table.add_table("InGameMenu.btnRestartLevel.Name=Nochmal\nPopupMenuOk.btnOk.Name=Gut\n");
+        assert_eq!(menu_text(&table, "GameOver", "RESTART LEVEL"), "Nochmal");
+        assert_eq!(menu_text(&table, "Popup", "OK"), "Gut");
     }
 
     #[test]

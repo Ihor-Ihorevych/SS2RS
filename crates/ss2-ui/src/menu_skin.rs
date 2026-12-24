@@ -126,6 +126,7 @@ fn page_of(screen: ScreenId) -> &'static str {
         ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
         ScreenId::Difficulty => "SelectDifficulty",
         ScreenId::PauseOriginal | ScreenId::Pause => "InGameMenu",
+        ScreenId::GameOver => "GameOver",
         ScreenId::Cheats => "Cheats",
         _ => "Options",
     }

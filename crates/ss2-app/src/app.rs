@@ -1275,7 +1275,7 @@ impl App {
     }
 
     fn new_picker(&self) -> LevelPicker {
-        LevelPicker::new(self.levels.entries())
+        LevelPicker::new(self.levels.shown_entries())
     }
 
     /// T10-007b: what the developer console asked for (`map`, `quit`).

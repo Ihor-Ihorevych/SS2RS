@@ -154,7 +154,7 @@ impl App {
         let lines = objective_lines(playing.session.gameplay(), self.hud.strings());
         let level = level_info(
             &playing.session,
-            self.levels.name_of(&playing.level_id).as_str(),
+            self.levels.shown_name(&playing.level_id).as_str(),
             self.levels.description_of(&playing.level_id),
             self.levels.par_seconds(&playing.level_id),
             self.hud.strings(),

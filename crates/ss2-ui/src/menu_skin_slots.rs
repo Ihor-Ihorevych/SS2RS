@@ -168,7 +168,16 @@ impl MenuSkin {
             SlotMode::Mods => "on / off",
         };
         let at = right - key - 4.0;
-        Self::text(out, verdana, small, select, at, bar_y + 2.0, end, PALE_BLUE);
+        Self::text(
+            out,
+            verdana,
+            small,
+            &self.say(page, select),
+            at,
+            bar_y + 2.0,
+            end,
+            PALE_BLUE,
+        );
         image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
         let at = 54.5 + key + 4.0;
         Self::text(
@@ -263,8 +272,16 @@ impl MenuSkin {
 
         let pulse = focus_color(time);
         for (rect, label, hovered) in [
-            (name.ok, "OK", name.hover_ok == Some(true)),
-            (name.cancel, "CANCEL", name.hover_ok == Some(false)),
+            (
+                name.ok,
+                &self.say("Popup", "OK"),
+                name.hover_ok == Some(true),
+            ),
+            (
+                name.cancel,
+                &self.say("Popup", "CANCEL"),
+                name.hover_ok == Some(false),
+            ),
         ] {
             if hovered {
                 Self::highlight(out, rect);
