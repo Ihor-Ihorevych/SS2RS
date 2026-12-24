@@ -114,6 +114,13 @@ pub(crate) fn replaced_blend(passes: &[GpuPass]) -> Option<Option<usize>> {
     Some((ParticleBlend::ALL[first.mode] != ParticleBlend::Opaque).then_some(first.mode))
 }
 
+/// Whether one of the `passes` blends over what is behind its draw.
+pub(crate) fn over_what_is_behind(passes: &[GpuPass]) -> bool {
+    passes
+        .iter()
+        .any(|p| ParticleBlend::ALL[p.mode] != ParticleBlend::Opaque)
+}
+
 /// The floats of a program pass's uniform (`Pass` in `passes.wgsl`).
 pub(super) const PASS_FLOATS: usize = 40;
 
