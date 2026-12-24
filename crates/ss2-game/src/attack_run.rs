@@ -517,7 +517,6 @@ impl ShootRun {
         self.air.as_mut().and_then(|a| a.goal(ctx))
     }
 
-    /// The shots the series spent since the last call: the caller takes them off the puppet's counts.
     /// Count the shooting blasts from `fired`, the puppet's count before this series: the
     /// original never resets it, so one-shot series still take their shoot animations in turn.
     pub(crate) fn count_blasts_from(&mut self, fired: usize) {
@@ -529,6 +528,7 @@ impl ShootRun {
         self.blasts_fired
     }
 
+    /// The shots the series spent since the last call: the caller takes them off the puppet's counts.
     pub fn take_ammo_use(&mut self) -> AmmoUse {
         std::mem::take(&mut self.used)
     }

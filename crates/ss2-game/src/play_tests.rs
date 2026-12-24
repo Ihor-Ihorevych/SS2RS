@@ -2333,6 +2333,34 @@ fn an_enemys_blow_hits_the_other_enemy_beside_it_as_well_as_the_player() {
     assert_eq!(s.gameplay.puppet(other).unwrap().health, 940.0);
 }
 
+/// T09-822: one blast is taken by every player inside it, once each.
+#[test]
+fn an_enemys_blow_hits_every_player_in_its_reach() {
+    use crate::enemy_attacks::Blow;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 105);
+    let two = PlayerSlot(1);
+    assert!(s.seat_player(two, "Two"));
+    s.step_seats(&[(two, crate::coop::NetInput::default())], 1.0 / 60.0);
+    for _ in 0..200 {
+        s.step_seats(&[], 1.0 / 60.0);
+    }
+    s.gameplay.puppet_mut(who).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(0));
+    let health = |s: &mut PlaySession, slot| s.as_player(slot, |s| s.health()).unwrap();
+    let before = [health(&mut s, PlayerSlot(0)), health(&mut s, two)];
+    let blow = Blow {
+        radius: 100.0,
+        origin: Some(crate::model_attach::Placement {
+            position: Vec3::ZERO,
+            rotation: ss2_core::math::Quat::IDENTITY,
+        }),
+        ..Blow::STAND_IN
+    };
+    s.land_enemy_blow(who, 10.0, AttackGeometry::Blow(blow));
+    let after = [health(&mut s, PlayerSlot(0)), health(&mut s, two)];
+    assert_eq!(after, [before[0] - 10.0, before[1] - 10.0]);
+}
+
 // ---- T09-015: weapons ----------------------------------------------------------------------
 
 /// A player-owned shell that blows up where it is after `life` seconds: `area` splash at the blast
