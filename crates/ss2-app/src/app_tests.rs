@@ -3243,3 +3243,86 @@ fn back_is_silent_on_the_main_menu_and_on_a_yes_no_popup() {
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(!swallowed(&mut a), "leaving the options sounds");
 }
+
+/// Run `a` as if in a window of the menus' own size, with the mouse over the middle of the main menu's row `row`.
+fn pointer_over_row(a: &mut App, row: usize) {
+    let r = a.menu.item_rects()[row];
+    a.cursor = Vec2 {
+        x: r.x + r.w * 0.5,
+        y: r.y + r.h * 0.5,
+    };
+}
+
+#[test]
+fn a_mouse_clicks_as_it_goes_down_and_a_finger_as_it_is_lifted() {
+    let button = |pressed| -> ScriptStep {
+        InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        }
+        .into()
+    };
+    let menu = || {
+        let mut a = app();
+        a.menu.set_original(true);
+        a.menu.open_main();
+        a.test_canvas = Canvas::fit(ss2_ui::CANVAS_W as u32, ss2_ui::CANVAS_H as u32);
+        // OPTIONS.
+        pointer_over_row(&mut a, 3);
+        a
+    };
+    let mut a = menu();
+    run_script(&mut a, [button(true)]);
+    assert_eq!(a.menu.screen(), ScreenId::Options, "a mouse's press");
+    let hub = a.menu_place();
+    run_script(&mut a, [button(false)]);
+    assert_eq!(a.menu_place(), hub, "its release says nothing");
+
+    let mut a = menu();
+    a.finger_click = true;
+    run_script(&mut a, [button(true)]);
+    assert_eq!(a.menu.screen(), ScreenId::Title, "a finger landing");
+    run_script(&mut a, [button(false)]);
+    assert_eq!(a.menu.screen(), ScreenId::Options);
+}
+
+#[test]
+fn after_a_click_the_row_under_the_resting_pointer_has_the_focus() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    a.test_canvas = Canvas::fit(ss2_ui::CANVAS_W as u32, ss2_ui::CANVAS_H as u32);
+    let rows = a.menu.item_rects();
+    // QUIT, the last row, asks first; its "no" lies over another row.
+    run_script(&mut a, tap(KeyCode::ArrowUp));
+    run_script(&mut a, tap(KeyCode::Enter));
+    let grid = || {
+        (0..1080).step_by(8).flat_map(|y| {
+            (0..1920).step_by(8).map(move |x| Vec2 {
+                x: x as f32,
+                y: y as f32,
+            })
+        })
+    };
+    let (no, row) = grid()
+        .find_map(|p| {
+            let row = rows.iter().position(|r| r.contains(p))?;
+            run_script(&mut a, tap(KeyCode::ArrowLeft));
+            let yes = a.menu.question_focus();
+            a.take_input(UiInput::PointerMoved(p));
+            (yes == Some(true) && a.menu.question_focus() == Some(false)).then_some((p, row))
+        })
+        .expect("a \"no\" over a row");
+    assert_ne!(row, rows.len() - 1);
+    a.cursor = no;
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        }
+        .into()],
+    );
+    assert!(a.menu.question().is_none());
+    assert_eq!(a.menu.focused(), Some(row));
+}

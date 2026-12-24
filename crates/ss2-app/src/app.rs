@@ -889,6 +889,13 @@ struct App {
     touch_art: crate::touch_art::TouchArt,
     /// What the touch controls feed in is the app's own, not the player's: the mouse stand-in leaves it alone.
     touch_synthetic: bool,
+    /// Whether the mouse events being handled are a menu finger's ([`app_touch`]): it acts when lifted.
+    finger_click: bool,
+    /// The left button that is down has already clicked what it went down on: its release says nothing.
+    press_used: bool,
+    /// A canvas for tests, which have no window.
+    #[cfg(test)]
+    test_canvas: Option<Canvas>,
     /// The left mouse button is down as a finger (the mouse stands in for one).
     mouse_finger_down: bool,
     /// Whether the window has the focus (a movie stops while it has not): the system's word, less the time the app
@@ -1317,6 +1324,10 @@ impl App {
             touch_frame: ss2_ui::hud::HudFrame::default(),
             touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
+            finger_click: false,
+            press_used: false,
+            #[cfg(test)]
+            test_canvas: None,
             mouse_finger_down: false,
             window_focused: true,
             os_focused: true,
@@ -1476,6 +1487,10 @@ impl App {
     }
 
     fn canvas(&self) -> Option<Canvas> {
+        #[cfg(test)]
+        if self.test_canvas.is_some() {
+            return self.test_canvas;
+        }
         let (w, h) = self.window.as_ref()?.size();
         crate::window_canvas(w, h)
     }
@@ -1485,6 +1500,44 @@ impl App {
             let p = canvas.to_canvas(self.cursor);
             self.dispatch(make(p));
         }
+    }
+
+    /// The left button over the menus. A mouse clicks a button of the menu as it goes down, as the original's does,
+    /// and what the screen that follows has under the resting pointer takes the focus. A finger acts when lifted (it
+    /// may be scrolling), and so do the lists and the options, where a press can begin a drag.
+    fn left_button(&mut self, pressed: bool) {
+        if self.finger_click {
+            let make: fn(Vec2) -> UiInput = if pressed {
+                UiInput::PointerPressed
+            } else {
+                UiInput::PointerReleased
+            };
+            self.pointer(make);
+            return;
+        }
+        if pressed {
+            self.press_used = false;
+            self.pointer(UiInput::PointerPressed);
+            if !self.press_clicks() {
+                return;
+            }
+            self.press_used = true;
+        } else if std::mem::take(&mut self.press_used) {
+            return;
+        }
+        self.pointer(UiInput::PointerReleased);
+        self.pointer(UiInput::PointerMoved);
+    }
+
+    /// Whether the press just taken is on a button of the menu, which it clicks at once.
+    fn press_clicks(&self) -> bool {
+        matches!(self.menu_place(), Some(Place::Menu(..)))
+            && self.coop_screen.is_none()
+            && self.demo.is_none()
+            && self.movie.is_none()
+            && self
+                .canvas()
+                .is_some_and(|c| self.menu.press_activates(c.to_canvas(self.cursor)))
     }
 
     /// Whether the open console holds the world: in a game of one's own, not in a network one.
@@ -5664,14 +5717,7 @@ impl AppHandler for App {
             PlatformEvent::Input(InputEvent::MouseButton {
                 button: MouseButton::Left,
                 pressed,
-            }) => {
-                let make: fn(Vec2) -> UiInput = if pressed {
-                    UiInput::PointerPressed
-                } else {
-                    UiInput::PointerReleased
-                };
-                self.pointer(make);
-            }
+            }) => self.left_button(pressed),
             // The original's menus take the right button as Back.
             PlatformEvent::Input(InputEvent::MouseButton {
                 button: MouseButton::Right,
