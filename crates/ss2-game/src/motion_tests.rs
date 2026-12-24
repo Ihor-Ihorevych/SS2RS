@@ -54,6 +54,7 @@ pub(crate) fn walker() -> Motion {
         jump_speed: 10.0,
         jump_slope: 60.0,
         patrol_thrust: None,
+        enemy_size: 1,
         pass_speed: 0.0,
         steer_radius: 0.0,
         steer_limit: None,

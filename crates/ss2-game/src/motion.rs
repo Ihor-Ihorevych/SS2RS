@@ -171,6 +171,9 @@ pub struct Motion {
     /// The speed that says how far ahead a point it runs through counts
     /// ([`crate::goal_point`]), from `mpp_esEnemySize`, metres per second.
     pub pass_speed: f32,
+    /// `mpp_esEnemySize`, 0 to 5 (1 when the file does not store it).
+    #[serde(default)]
+    pub enemy_size: u8,
     /// `ma_fInitialSteerRadius` of a puppet that slows down for a goal inside its steering circle
     /// (`ma_bUseSteeringRadius` and `ma_bSlowDownWhenGPIsInSteerR`), metres; 0 for every other.
     pub steer_radius: f32,
@@ -428,6 +431,7 @@ impl Motion {
             model,
             turn_ease,
             pass_speed,
+            enemy_size: u8::try_from(size).unwrap_or(u8::MAX),
             steer_radius,
             steer_limit,
             environments,

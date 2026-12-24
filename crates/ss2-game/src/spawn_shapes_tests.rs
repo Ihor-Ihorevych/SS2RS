@@ -413,3 +413,39 @@ fn a_turned_formation_faces_its_spawnee_the_other_way_in_the_same_place() {
     let ahead = a.rotation * Vec3::NEG_Z;
     assert!((b.rotation * Vec3::NEG_Z + ahead).length() < 1e-5);
 }
+
+/// T09-817: the places of each shape, by the enemy's size class.
+#[test]
+fn a_formation_has_as_many_places_as_enemies_of_the_size_fit() {
+    let line = Shape::Line { length: 12.0 };
+    // 1 m, 3 m, 5 m, 10 m, 20 m and 50 m apart; the fraction is cut off and one gap is the least.
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5].map(|size| line.places(size)),
+        [13, 5, 3, 2, 2, 2]
+    );
+    assert_eq!(line.places(9), 2, "another value: 10 m");
+    assert_eq!(Shape::Line { length: 500.0 }.places(0), 101);
+    let v = Shape::V {
+        length: 12.0,
+        angle: 90.0,
+    };
+    assert_eq!(v.places(2), 5);
+    let rect = Shape::Rect {
+        width_a: 99.0,
+        width_b: 20.0,
+        depth_a: 99.0,
+        depth_b: 9.0,
+    };
+    assert_eq!(
+        rect.places(2),
+        10,
+        "the second rectangle's sides: 2 (4 + 1)"
+    );
+    let pie = Shape::PieSlice {
+        inner: 10.0,
+        outer: 20.0,
+        width: 90.0,
+    };
+    // Two 5 m steps of depth times 90 / 20 = 9, and one place more.
+    assert_eq!(pie.places(2), 10);
+}

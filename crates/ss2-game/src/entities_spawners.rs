@@ -55,7 +55,9 @@ use crate::senses::Sensitivity;
 use crate::spawn_shapes::{
     Formation, Launcher, MarkerList, Placement, Shape, SpawnCtx, choose_template, upright,
 };
-use crate::spawner_multiplier::{INITIAL_DELAY_SPREAD, Made, Plan, SpawnCurves, Spawnee, Stored};
+use crate::spawner_multiplier::{
+    INITIAL_DELAY_SPREAD, Made, Places, Plan, SpawnCurves, Spawnee, Stored,
+};
 use crate::spawner_tweaks::{LevelTweaks, SpawnerTweakEffects, TweakOwner};
 pub(super) use sources::SourceRun;
 
@@ -865,22 +867,31 @@ impl GameplayWorld {
             return None;
         }
         let extras = &setup.extras;
-        let places = match (&extras.formation, &extras.launcher) {
-            (None, None) => Some(0),
-            (_, Some(Launcher::Markers { list, .. })) => Some(list.items.len()),
-            (Some(formation), _) => match &formation.shape {
-                Shape::Markers(list) => Some(list.items.len()),
-                _ => None,
-            },
-            (None, Some(Launcher::Cone { .. })) => None,
-        };
+        let spawnee = self.spawnee_of(&setup.template);
+        let places = (extras.formation.is_some() || extras.launcher.is_some()).then(|| {
+            let mut formation = extras.formation.as_ref();
+            let mut markers = 0;
+            if let Some(Launcher::Markers { list, .. }) = &extras.launcher {
+                markers = list.items.len() as u32;
+                // The first marker's own formation takes the spawner's place.
+                formation = list
+                    .own
+                    .first()
+                    .and_then(|own| own.as_deref())
+                    .or(formation);
+            }
+            Places {
+                formation: formation.map(|f| f.shape.places(spawnee.size)),
+                markers,
+            }
+        });
         let stored = Stored {
             total: setup.ct_total.max(1) as u32,
             group: setup.ct_group.max(1) as u32,
             single: setup.delay_single.max(0.0),
             evil: setup.limit_type == 3,
             launcher: extras.launcher.is_some(),
-            places: places.map(|n| n as u32),
+            places,
         };
         Some(Plan::new(
             &self.slots.curves,
@@ -888,7 +899,7 @@ impl GameplayWorld {
             &stored,
             &Spawnee {
                 ignore_cant_move: setup.tweaks.ignore_cant_move,
-                ..self.spawnee_of(&setup.template)
+                ..spawnee
             },
             setup.tweaks.multiplier_factor,
         ))
@@ -933,6 +944,7 @@ impl GameplayWorld {
             },
             ignore_cant_move: false,
             keeps_delays,
+            size: resolved.and_then(|r| r.motion).map_or(1, |m| m.enemy_size),
         }
     }
 
@@ -1046,9 +1058,9 @@ impl GameplayWorld {
                 && setup.tweaks.delays.is_none()
             {
                 runtime.kind = SpawnerKind::Simple;
-                if let Some(alive) = pace.keep_alive {
+                runtime.group = pace.group;
+                if pace.keep_alive.is_some() {
                     runtime.kind = SpawnerKind::MaintainGroup;
-                    runtime.group = alive;
                 }
                 runtime.delay_group = pace.group_delay;
                 runtime.delay_death = 0.0;
