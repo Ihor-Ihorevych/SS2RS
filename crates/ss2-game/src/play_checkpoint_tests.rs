@@ -526,3 +526,29 @@ fn the_scripts_of_a_chapter_find_the_player_again_after_a_death() {
     s.return_to_chapter(crate::entities::ResetKind::Death);
     assert_eq!(found(&s), 1, "and after a death");
 }
+
+/// T09-855: "Restart Chapter" and the team's "Continue Playing" put every player at the chapter,
+/// not only the one whose machine asked.
+#[test]
+fn a_reset_to_the_chapter_brings_the_whole_team_to_its_start() {
+    use crate::coop::PlayerSlot;
+    for restart in [true, false] {
+        let (mut s, _, _) = level();
+        assert!(s.seat_player(PlayerSlot(1), "Client"));
+        s.update(&PlayInput::default(), DT);
+        let away = s.scene().start().position + Vec3::new(-12.0, 0.0, -12.0);
+        s.as_seat(PlayerSlot(1), |s| s.teleport(away));
+        if restart {
+            assert!(s.restart_chapter());
+        } else {
+            s.continue_after_game_over();
+        }
+        let start = s.feet();
+        let client = s.as_seat(PlayerSlot(1), |s| s.feet()).expect("seated");
+        assert!(
+            client.distance(start) < 2.0,
+            "restart {restart}: {client} from {start}"
+        );
+        assert!(client.distance(start) > 0.3, "not on top of each other");
+    }
+}

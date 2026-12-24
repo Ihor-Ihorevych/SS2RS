@@ -275,7 +275,7 @@ impl PlaySession {
             for slot in self.seated() {
                 if slot != self.active {
                     self.as_player(slot, |s| {
-                        s.respawn_in_team();
+                        s.boot_at_the_start(slot);
                         s.rebuild_player();
                     });
                 }
@@ -300,8 +300,6 @@ impl PlaySession {
                 if slot != self.active {
                     self.as_player(slot, |s| {
                         s.revive_if_out();
-                        let (feet, _) = s.start_place();
-                        s.teleport(feet);
                         s.sync_player_record();
                     });
                 }
