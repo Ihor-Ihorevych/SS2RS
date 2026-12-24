@@ -548,15 +548,11 @@ impl Wav<'_> {
                 i64::from(u16_at(block, at).cast_signed())
             };
             let mut state = Vec::with_capacity(channels);
-            for c in 0..channels {
-                let Some(&(first, second)) = self.fmt.coefficients.get(usize::from(block[c]))
-                else {
+            for (c, &pair) in block[..channels].iter().enumerate() {
+                let Some(&(first, second)) = self.fmt.coefficients.get(usize::from(pair)) else {
                     return bad(
                         "wav",
-                        format!(
-                            "a Microsoft ADPCM block names coefficient pair {}",
-                            block[c]
-                        ),
+                        format!("a Microsoft ADPCM block names coefficient pair {pair}"),
                     );
                 };
                 state.push(Channel {
