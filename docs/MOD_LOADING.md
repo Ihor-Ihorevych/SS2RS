@@ -2,7 +2,7 @@
 
 How SS2RS finds the mods of an install, puts them in a load order, mounts them on the file system stack and reports which
 mod overrides which file. It is a **library plus two `ss2-doctor` options**; the game window mounts the chosen mod at start-up
-(section "Starting the game with a mod", T13-001b), with a mod page in the menus (T13-007).
+(section "Starting the game with a mod", T13-001b), with a mod page in the menus (T13-007, T13-007b).
 
 The file formats (`.mod`, `.nfo`, `DefaultMod.txt`, overlay archives) are in the spec `docs/re/mods.md`; the modder's view is in
 [Modding: start here](modding/start-here.md); the lints are in [Mod validation](MOD_VALIDATION.md).
@@ -114,13 +114,23 @@ Files that more than one mod provides: 168
 
 ## Starting the game with a mod (`start_mods`, T13-001b)
 
-The game mounts mods **once, at start-up**. The page in the menus and `--mod` only change what the next start mounts.
+The game mounts mods at start-up, and again when the MODS page of the main menu is left with another choice.
+
+**The MODS page** (T13-007, T13-007b): Enter or a tap turns a mod on or off; left and right move a mod that is on earlier or
+later in the load order (on a touch screen, turning it off and on puts it last). Mods that are on are listed first, in load
+order, with what their `REQUIRES_MOD` pulls in. A mod's `THUMBNAIL` is shown beside its name. On "back" the install is mounted
+again with the new choice and everything read from it (levels, strings, sounds, menu, HUD and loading pictures) is read again,
+as at a start. With `--mod` on the command line the choice is only saved.
+
+Each profile has its own `mods.toml` beside its settings; a profile without one uses the first profile's, and choosing another
+profile mounts its mods. There is still **one save folder** for all sets of mods (a save names its mods, see below).
 
 Which mods are asked for, the first rule that has an answer wins:
 
 1. **Command line**: `ss2-app --mod NAME[,NAME]...` (the names of `ss2-doctor --list-mods`; `--mod none` is the plain game
    even when a mod is saved or installed).
-2. **Our own saved choice**: `mods.toml` in the config folder (`enabled = ["sam2renovation"]`), written by the MODS page.
+2. **Our own saved choice**: `mods.toml` of the profile (`enabled = ["sam2renovation"]`), written by the MODS page. An
+   empty list is a choice too: the plain game.
 3. **What the install says**: `Content/CurrentMod.txt`, then `Content/DefaultMod.txt` (a loose file, then one in an archive).
    The base game (`SeriousSam2.mod`) means no mod.
 
@@ -153,8 +163,8 @@ with the archive counts of the spec, every mod mounts, and the overlay counts eq
 
 ## Not done
 
-- Per-profile mod lists, and an order editor on the MODS page (the order is the `.mod` requirements, then the name).
-- Changing mods without leaving the game: the page says a restart is needed.
+- A separate save folder per set of mods.
+- A description of a mod on the page: the original's mod files have no key for one.
 - Mods with their own program code (InSamnity! 2): recognised and refused, not run.
 - No version checks between mods; `REQUIRES_MOD` is only an order and a pull-in.
 - Whether the original engine could load several mods together is unknown, so the multi-mod rules above are SS2RS's own and

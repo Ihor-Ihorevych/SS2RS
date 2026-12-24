@@ -236,6 +236,16 @@ impl HudView {
         }
     }
 
+    /// Drop the pictures and fonts, so that they are read again from the files in use now (other mods, another install).
+    pub(crate) fn drop_assets(&mut self, renderer: Option<&mut Renderer>) {
+        if let (Some(renderer), Some(assets)) = (renderer, self.assets.take()) {
+            assets.destroy(renderer);
+        }
+        self.assets = None;
+        self.effects_set = false;
+        self.boss_icon = None;
+    }
+
     /// A new level: forget every line, flash and shake.
     pub(crate) fn reset(&mut self) {
         self.hud.reset();

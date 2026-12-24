@@ -284,6 +284,19 @@ impl LoadingScreen {
         }
     }
 
+    /// Drop every picture, the ones kept between levels too: the game's files changed (other mods, another install).
+    pub(crate) fn forget(&mut self, renderer: Option<&mut Renderer>) {
+        if let Some(renderer) = renderer {
+            self.leave(renderer);
+            let pieces = self.pieces.take().into_iter().flatten().flatten();
+            let kept = [self.overlay.take(), self.logo.take(), self.arrow.take()];
+            for image in kept.into_iter().flatten().chain(pieces) {
+                renderer.destroy_image(image);
+            }
+        }
+        *self = Self::default();
+    }
+
     /// Input for the description; `at` is where the mouse or the finger is, in canvas units.
     /// `true` when it moved the text or let it go.
     pub(crate) fn scroll_event(&mut self, input: &InputEvent, at: Option<Vec2>) -> bool {

@@ -68,7 +68,7 @@ pub use modcheck::{
 };
 pub use modinstall::{
     DescriptorSource, InstalledMod, InstalledMods, ModProblem, MountedArchive, MountedMods,
-    ProblemKind, mount_mods, scan_installed_mods,
+    ProblemKind, mount_mods, read_mod_thumbnail, scan_installed_mods,
 };
 pub use modload::{
     BASE_MOD_ID, LoadOrderError, LoadPlan, ModNode, PlannedMod, REQUIRES_MOD_KEY, Why,

@@ -2,27 +2,70 @@
 //! `CMSModSelection` list). The page is the save list's screen (`ss2_ui::slot_screen`, mode `Mods`): a row for every mod of the
 //! install with its name, on or off, and on the right what the mod's own files say.
 //!
-//! The original lists the mods, asks "Are you sure you want to change mods?" and restarts its module loading. SS2RS mounts its
-//! files once, when it starts, so the page **saves the choice** (`mods.toml` of the configuration folder, [`crate::mod_choice`];
-//! the install's `CurrentMod.txt` is not touched) and says that the game has to be started again for it to count. Several mods can
-//! be on at once, the one turned on later wins (SS2RS's own rule, `docs/MOD_LOADING.md`). A mod with program code of its own cannot
-//! be run here and cannot be turned on.
+//! The original lists the mods, asks "Are you sure you want to change mods?" and restarts its module loading. SS2RS **saves the
+//! choice** (`mods.toml` of the profile's configuration folder, [`crate::mod_choice`]; the install's `CurrentMod.txt` is not
+//! touched) and, when the page is left, mounts the install again with it, as a start does ([`App::switch_mods`]). Under `--mod`
+//! the command line stays in force. Several mods can be on at once, a later one wins (SS2RS's own rule, `docs/MOD_LOADING.md`);
+//! left and right move a mod in that order. A mod with program code of its own cannot be run here and cannot be turned on.
 
 use std::path::PathBuf;
 
+use ss2_render::{ImageHandle, Renderer};
 use ss2_ui::menu_skin::mods::DETAIL_COLUMNS;
 use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
-use ss2_vfs::{InstalledMod, InstalledMods, ProblemKind, normalize_mod_id};
+use ss2_vfs::{InstalledMod, InstalledMods, ProblemKind, VfsPath, normalize_mod_id};
 
-use super::App;
+use super::{App, Phase};
+use crate::level_session::GameData;
+use crate::mod_choice::{ModChoiceInput, read_path};
+use crate::play::Levels;
 
 /// What the page keeps while it is open, and where the choice is saved.
 #[derive(Default)]
 pub(super) struct ModsPage {
-    /// `mods.toml`, `None` when there is no configuration folder (the choice then cannot be kept).
+    /// `mods.toml` of the profile in use, `None` when there is no configuration folder (the choice then cannot be kept).
     pub(super) store: Option<PathBuf>,
+    /// The first profile's `mods.toml`, which a profile without its own reads.
+    pub(super) shared: Option<PathBuf>,
+    /// The saved choice that is mounted now (or was last tried).
+    applied: Vec<String>,
     /// The page that is open: what the install has and the choice as it stands now.
     open: Option<Open>,
+}
+
+impl ModsPage {
+    /// The files of the choice at the start of a run, whose mods the run was started with.
+    pub(super) fn set_stores(&mut self, (own, shared): (Option<PathBuf>, Option<PathBuf>)) {
+        (self.store, self.shared) = (own, shared);
+        self.applied = self.saved().saved;
+    }
+
+    /// The saved choice as a start would take it.
+    fn saved(&self) -> ModChoiceInput {
+        let file = read_path(self.store.as_deref(), self.shared.as_deref());
+        ModChoiceInput::new(None, file)
+    }
+
+    /// The picture of mod `id` of the open page, on the GPU.
+    pub(super) fn picture(
+        &self,
+        renderer: &mut Renderer,
+        levels: &Levels,
+        id: &str,
+    ) -> Option<ImageHandle> {
+        let open = self.open.as_ref()?;
+        let path = open.installed.get(id)?.info.thumbnail.clone()?;
+        let dir = &levels.mods()?.dir;
+        let own = ss2_vfs::read_mod_thumbnail(dir, &open.installed, id);
+        let bytes = own.or_else(|| levels.vfs()?.read(&path).ok())?;
+        upload_picture(renderer, &path, bytes)
+    }
+}
+
+fn upload_picture(renderer: &mut Renderer, path: &VfsPath, bytes: Vec<u8>) -> Option<ImageHandle> {
+    let mut one = ss2_vfs::MemoryVfs::new();
+    one.insert(path.as_str(), bytes).ok()?;
+    crate::loading_screen::upload(renderer, &one, &[path.as_str()])
 }
 
 struct Open {
@@ -110,7 +153,51 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The rows of the page: one per mod of the install (the base game is not one), sorted by name.
+/// The load order `enabled` makes (with what its mods need pulled in); the mods that cannot run are left out.
+pub(crate) fn load_order(installed: &InstalledMods, enabled: &[String]) -> Vec<String> {
+    let can: Vec<String> = enabled
+        .iter()
+        .filter(|id| {
+            installed
+                .get(id)
+                .is_some_and(|m| cannot_run(installed, m).is_none())
+        })
+        .cloned()
+        .collect();
+    match installed.plan(&can) {
+        Ok(plan) => plan.ids().into_iter().map(str::to_owned).collect(),
+        Err(_) => can,
+    }
+}
+
+/// The choice with `id` one place earlier or `later` in the load order, `None` when it is at that end or not on.
+/// `Some(Err)` when what the mods need does not allow it.
+pub(crate) fn moved(
+    installed: &InstalledMods,
+    enabled: &[String],
+    id: &str,
+    later: bool,
+) -> Option<Result<Vec<String>, ()>> {
+    let order = load_order(installed, enabled);
+    let mut next: Vec<String> = order.clone();
+    next.retain(|m| enabled.contains(m));
+    let at = next.iter().position(|m| m == id)?;
+    let to = if later {
+        at.checked_add(1).filter(|&to| to < next.len())?
+    } else {
+        at.checked_sub(1)?
+    };
+    next.swap(at, to);
+    next.extend(enabled.iter().filter(|m| !order.contains(m)).cloned());
+    Some(if load_order(installed, &next) == order {
+        Err(())
+    } else {
+        Ok(next)
+    })
+}
+
+/// The rows of the page: one per mod of the install (the base game is not one), the ones that are on first, in load order,
+/// then the others by name.
 ///
 /// `enabled` is the saved choice, `running` the mods this run plays with.
 pub(crate) fn entries(
@@ -118,28 +205,32 @@ pub(crate) fn entries(
     enabled: &[String],
     running: &[String],
 ) -> Vec<SlotEntry> {
+    let order = load_order(installed, enabled);
     let mut mods: Vec<&InstalledMod> = installed.mods.iter().filter(|m| !m.is_base()).collect();
-    mods.sort_by_key(|m| m.info.name.to_lowercase());
+    mods.sort_by_key(|m| {
+        let at = order.iter().position(|id| id == m.id());
+        (at.unwrap_or(order.len()), m.info.name.to_lowercase())
+    });
     mods.into_iter()
-        .map(|m| entry(installed, m, enabled, running))
+        .map(|m| entry(installed, m, &order, running))
         .collect()
 }
 
 fn entry(
     installed: &InstalledMods,
     m: &InstalledMod,
-    enabled: &[String],
+    order: &[String],
     running: &[String],
 ) -> SlotEntry {
     let id = m.id();
-    let position = enabled.iter().position(|e| e == id);
+    let position = order.iter().position(|e| e == id);
     let (on, now) = (position.is_some(), running.iter().any(|r| r == id));
     let blocked = cannot_run(installed, m);
     let (right, status) = match (&blocked, on, now) {
         (Some(_), ..) => ("NOT RUN", "Cannot be turned on".to_owned()),
         (None, true, true) => ("ON", "On: running now".to_owned()),
-        (None, true, false) => ("ON", "On: starts with the next start".to_owned()),
-        (None, false, true) => ("OFF", "Off: stops with the next start".to_owned()),
+        (None, true, false) => ("ON", "On: starts when you leave".to_owned()),
+        (None, false, true) => ("OFF", "Off: stops when you leave".to_owned()),
         (None, false, false) => ("OFF", "Off".to_owned()),
     };
     let mut details = Vec::new();
@@ -153,6 +244,18 @@ fn entry(
             DETAIL_COLUMNS,
         )),
     }
+    if !m.requires.is_empty() {
+        details.extend(wrap(
+            &format!("Needs {} (turned on with it).", m.requires.join(", ")),
+            DETAIL_COLUMNS,
+        ));
+    }
+    if let (Some(at), true) = (position, order.len() > 1) {
+        details.extend(wrap(
+            &format!("Loaded {} of {}; a later mod wins.", at + 1, order.len()),
+            DETAIL_COLUMNS,
+        ));
+    }
     let archives = m.archives.len();
     details.extend(wrap(
         &format!(
@@ -161,40 +264,47 @@ fn entry(
         ),
         DETAIL_COLUMNS,
     ));
-    if !m.requires.is_empty() {
-        details.extend(wrap(
-            &format!("Needs {} (turned on with it).", m.requires.join(", ")),
-            DETAIL_COLUMNS,
-        ));
-    }
-    if let (Some(at), true) = (position, enabled.len() > 1) {
-        details.extend(wrap(
-            &format!("Loaded {} of {}; a later mod wins.", at + 1, enabled.len()),
-            DETAIL_COLUMNS,
-        ));
-    }
-    let mut entry = SlotEntry::new(id, &m.info.name, "", &status);
+    let picture = if m.info.thumbnail.is_some() { id } else { "" };
+    let mut entry = SlotEntry::new(id, &m.info.name, picture, &status);
     entry.age = right.to_owned();
     entry.details = details;
     entry
 }
 
-/// What the page says under its list: that the game has to be started again, or nothing.
-pub(crate) fn restart_note(enabled: &[String], running: &[String]) -> Option<&'static str> {
-    (enabled != running).then_some("Start the game again for this choice to take effect.")
+/// What the page says under its list when the choice (its load order) is not what runs: when it will.
+pub(crate) fn pending_note(
+    order: &[String],
+    running: &[String],
+    command_line: bool,
+) -> Option<&'static str> {
+    (order != running).then_some(if command_line {
+        "--mod chose the mods of this run; this choice counts from the next start without it."
+    } else {
+        "The mods change when you leave this page."
+    })
 }
 
 impl App {
+    /// Whether `--mod` chose the mods of this run, which then stay.
+    fn mods_from_command_line(&self) -> bool {
+        self.levels
+            .mods()
+            .is_some_and(|m| m.choice == Some(ss2_vfs::ModChoice::CommandLine))
+    }
+
     /// "Select Mod" of the main menu: the list of the install's mods over the menu.
     pub(super) fn open_mods(&mut self) {
         let running = self.levels.mods().map(|m| m.ids()).unwrap_or_default();
         let dir = self.levels.mods().map(|m| m.dir.clone());
-        let saved = self
-            .mods_page
-            .store
-            .as_deref()
-            .map(crate::mod_choice::load_saved)
-            .unwrap_or_default();
+        let file = read_path(
+            self.mods_page.store.as_deref(),
+            self.mods_page.shared.as_deref(),
+        );
+        // Nothing saved yet: the page starts from what runs (the install's own selection).
+        let saved = match file.filter(|f| crate::mod_choice::is_a_choice(f)) {
+            Some(file) => crate::mod_choice::load_saved(file),
+            None => running.clone(),
+        };
         let scanned = dir
             .filter(|d| !d.as_os_str().is_empty())
             .map(ss2_vfs::scan_installed_mods);
@@ -211,16 +321,12 @@ impl App {
             .into_iter()
             .filter(|id| installed.get(id).is_some())
             .collect();
-        let mut screen = SlotScreen::new(SlotMode::Mods, entries(&installed, &enabled, &running));
-        let command_line = self
-            .levels
-            .mods()
-            .is_some_and(|m| m.choice == Some(ss2_vfs::ModChoice::CommandLine));
+        let rows = entries(&installed, &enabled, &running);
+        let mut screen = SlotScreen::new(SlotMode::Mods, rows);
+        let order = load_order(&installed, &enabled);
         if let Some(problem) = problem {
             screen.set_message(&problem);
-        } else if command_line {
-            screen.set_message("--mod chose the mods of this run; a choice here counts from the next start without it.");
-        } else if let Some(note) = restart_note(&enabled, &running) {
+        } else if let Some(note) = pending_note(&order, &running, self.mods_from_command_line()) {
             screen.set_message(note);
         }
         self.mods_page.open = Some(Open {
@@ -228,30 +334,65 @@ impl App {
             enabled,
             running,
         });
+        self.slots_picture = None;
         self.slots = Some(screen);
     }
 
     /// The player chose mod `id` on the page: turn it on or off and keep the choice.
     pub(super) fn toggle_mod(&mut self, id: &str) {
-        let Some(open) = self.mods_page.open.as_mut() else {
+        let Some(open) = self.mods_page.open.as_ref() else {
             return;
         };
         let id = normalize_mod_id(id);
         let Some(m) = open.installed.get(&id) else {
             return;
         };
-        let mut message = None;
-        if let Some(why) = cannot_run(&open.installed, m).filter(|_| !open.enabled.contains(&id)) {
-            message = Some(format!("{} cannot be turned on: {why}.", m.info.name));
-        } else if let Some(at) = open.enabled.iter().position(|e| *e == id) {
-            open.enabled.remove(at);
+        let mut enabled = open.enabled.clone();
+        if let Some(why) = cannot_run(&open.installed, m).filter(|_| !enabled.contains(&id)) {
+            let message = format!("{} cannot be turned on: {why}.", m.info.name);
+            self.show_choice(&id, None, Some(message));
+        } else if let Some(at) = enabled.iter().position(|e| *e == id) {
+            enabled.remove(at);
+            let needed = load_order(&open.installed, &enabled).contains(&id);
+            let message = needed.then(|| format!("{} stays: another mod needs it.", m.info.name));
+            self.show_choice(&id, Some(enabled), message);
+        } else if load_order(&open.installed, &enabled).contains(&id) {
+            // On only because another mod needs it: there is nothing to turn.
+            let message = format!("{} stays: another mod needs it.", m.info.name);
+            self.show_choice(&id, None, Some(message));
         } else {
-            open.enabled.push(id);
+            enabled.push(id.clone());
+            self.show_choice(&id, Some(enabled), None);
         }
-        if message.is_none() {
-            match self.mods_page.store.as_deref() {
+    }
+
+    /// Left or right on the page: load mod `id` earlier or `later`.
+    pub(super) fn move_mod(&mut self, id: &str, later: bool) {
+        let Some(open) = self.mods_page.open.as_ref() else {
+            return;
+        };
+        match moved(&open.installed, &open.enabled, id, later) {
+            Some(Ok(enabled)) => self.show_choice(id, Some(enabled), None),
+            Some(Err(())) => {
+                let message = "A mod is loaded after the mods it needs.".to_owned();
+                self.show_choice(id, None, Some(message));
+            }
+            None => {}
+        }
+    }
+
+    /// Keep the `enabled` choice (when it changed) and show the rows anew, the focus on `id`.
+    fn show_choice(&mut self, id: &str, enabled: Option<Vec<String>>, mut message: Option<String>) {
+        let command_line = self.mods_from_command_line();
+        let store = self.mods_page.store.clone();
+        let Some(open) = self.mods_page.open.as_mut() else {
+            return;
+        };
+        if let Some(enabled) = enabled {
+            open.enabled = enabled;
+            match store {
                 Some(store) => {
-                    if let Err(e) = crate::mod_choice::save_choice(store, &open.enabled) {
+                    if let Err(e) = crate::mod_choice::save_choice(&store, &open.enabled) {
                         tracing::warn!("cannot save the mod choice: {e}");
                         message = Some(format!("The choice could not be saved: {e}"));
                     }
@@ -259,15 +400,77 @@ impl App {
                 None => message = Some("There is no folder to keep the choice in.".to_owned()),
             }
         }
-        let message =
-            message.or_else(|| restart_note(&open.enabled, &open.running).map(str::to_owned));
+        let order = load_order(&open.installed, &open.enabled);
+        let message = message
+            .or_else(|| pending_note(&order, &open.running, command_line).map(str::to_owned));
         let rows = entries(&open.installed, &open.enabled, &open.running);
         if let Some(screen) = &mut self.slots {
             screen.set_entries(rows);
+            screen.focus_file(id);
             if let Some(text) = &message {
                 screen.set_message(text);
             }
         }
+    }
+
+    /// "Back" on the page: the chosen mods are mounted now. The page stays, with the reason, when that did not work; the next
+    /// "back" closes it.
+    pub(super) fn leave_mods(&mut self) {
+        let problem = match self.switch_mods() {
+            Ok(notices) if notices.is_empty() => {
+                self.close_slots();
+                return;
+            }
+            Ok(notices) => notices.join(" "),
+            Err(e) => format!("The mods could not be changed: {e}"),
+        };
+        tracing::warn!("{problem}");
+        self.open_mods();
+        if let Some(screen) = &mut self.slots {
+            screen.set_message(&problem);
+        }
+    }
+
+    /// Mount the install again with the saved choice, when that changes what runs and nothing is being played or shared:
+    /// what a start does, from the menu. The notices of the start (a mod that was refused) come back.
+    ///
+    /// # Errors
+    /// When the install cannot be mounted; the old files stay in use.
+    pub(super) fn switch_mods(&mut self) -> Result<Vec<String>, String> {
+        let playing = matches!(self.phase, Some(Phase::Playing(_) | Phase::Loading(_)));
+        let shared = self.coop.is_some() || self.dedicated.is_some();
+        if playing || shared || self.mods_from_command_line() {
+            return Ok(Vec::new());
+        }
+        let Some((dir, running)) = self.levels.mods().map(|m| (m.dir.clone(), m.ids())) else {
+            return Ok(Vec::new());
+        };
+        let choice = self.mods_page.saved();
+        if dir.as_os_str().is_empty() || choice.saved == self.mods_page.applied {
+            return Ok(Vec::new());
+        }
+        self.mods_page.applied.clone_from(&choice.saved);
+        // The same mods in the same order (turned on and off again): nothing to do.
+        if !choice.saved.is_empty() {
+            let installed = ss2_vfs::scan_installed_mods(&dir).map_err(|e| e.to_string())?;
+            let wanted: Vec<String> = choice
+                .saved
+                .iter()
+                .filter(|id| *id != ss2_vfs::BASE_MOD_ID)
+                .cloned()
+                .collect();
+            if installed.plan(&wanted).is_ok_and(|p| p.ids() == running) {
+                return Ok(Vec::new());
+            }
+        }
+        let game = GameData::open_with_mods(&dir, &choice)?;
+        let notices = game.mods().notices.clone();
+        self.use_levels(Levels::new(Some(game)));
+        if matches!(self.phase, Some(Phase::Picking(_))) {
+            self.phase = Some(Phase::Picking(self.new_picker()));
+        }
+        self.menu.open_main();
+        Ok(notices)
     }
 }
 
