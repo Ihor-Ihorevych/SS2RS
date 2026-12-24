@@ -402,6 +402,8 @@ struct GpuSkinnedDraw {
     opacity: f32,
     /// What its lighting buffer holds as the faded share (`model_lod::fade_byte`: 0 whole).
     faded: u8,
+    /// Whether the draw had the finer levels of a bias below 0 in the last frame (`model_lod::FINE_MARGIN`).
+    fine: bool,
     /// [`MAX_BONES`] skin matrices.
     palette: wgpu::Buffer,
     palette_group: wgpu::BindGroup,
@@ -2259,6 +2261,7 @@ impl WorldGpu {
             instance,
             opacity: 1.0,
             faded: 0,
+            fine: false,
             palette,
             palette_group,
             pending: None,

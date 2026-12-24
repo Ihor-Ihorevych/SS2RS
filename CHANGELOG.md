@@ -281,6 +281,7 @@ mod author.
 - Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
 - Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
 - Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
+- In large fights with the finer levels of detail (Ultra), models at the edge of the 64 nearest no longer flicker between two levels.
 - Levels load a little faster, by up to about 60 ms for each weapon you carry or can find there, and a dedicated server no longer stops for as long when a player first takes one up.
 - Co-op: an enemy that burns to death scores with the Serious Score of the player who set it alight.
 - Co-op: a box carried onto a pressure plate weighs once, under the player who holds it, not once more for every teammate standing there.

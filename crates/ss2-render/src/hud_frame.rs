@@ -84,10 +84,10 @@ pub fn push_hud_frame(
                 color,
                 align,
             } => {
-                // The renderer anchors text at its left edge or its middle only.
                 let align = match align {
+                    HAlign::Left => TextAlign::Left,
                     HAlign::Center => TextAlign::Center,
-                    HAlign::Left | HAlign::Right => TextAlign::Left,
+                    HAlign::Right => TextAlign::Right,
                 };
                 out.text(
                     canvas.to_canvas(*pos),
@@ -98,5 +98,48 @@ pub fn push_hud_frame(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use ss2_ui::Color;
+
+    use super::*;
+    use crate::ui_frame::UiCommand;
+
+    /// The HUD's plain text (an install without its bitmap fonts) keeps the alignment it was given.
+    #[test]
+    fn plain_hud_text_keeps_its_alignment() {
+        let aligns = [HAlign::Left, HAlign::Center, HAlign::Right];
+        let hud = HudFrame {
+            cmds: aligns
+                .map(|align| HudCmd::Text {
+                    pos: Vec2 { x: 600.0, y: 10.0 },
+                    text: Cow::Borrowed("100"),
+                    px: 20.0,
+                    color: Color([1.0; 4]),
+                    align,
+                })
+                .into(),
+            ..HudFrame::default()
+        };
+        let canvas = Canvas::fit(640, 480).unwrap();
+        let mut out = UiFrame::new();
+        push_hud_frame(&hud, &canvas, &|_| None, &mut out);
+        let drawn: Vec<TextAlign> = out
+            .commands()
+            .iter()
+            .filter_map(|c| match c {
+                UiCommand::Text(t) => Some(t.align),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            drawn,
+            [TextAlign::Left, TextAlign::Center, TextAlign::Right]
+        );
     }
 }
