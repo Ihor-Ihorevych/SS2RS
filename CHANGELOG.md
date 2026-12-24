@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Menus: a long page caption (at the largest menu text size) is shrunk so that it no longer runs into the logo.
 - Save and load: a very long save name is shrunk beside the picture and in the overwrite question instead of running over the list and out of the box.
 - Choosing the game folder: with more than five folders found, the mouse wheel and a dragging finger now reach the rest.
 - Options: a long name of a slider row (a larger text size or a translation) is shrunk so that it no longer runs under the slider.

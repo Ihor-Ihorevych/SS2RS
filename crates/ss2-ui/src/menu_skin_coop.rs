@@ -14,7 +14,7 @@ impl MenuSkin {
         let logo = shaped(370.0, 15.0, 225.0, 75.0);
         image(out, MenuImage::Logo, logo, WHITE);
         let caption = &self.say("Coop", view.caption);
-        Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
+        Self::page_caption(out, zurich, caption);
 
         let pulse = focus_color(time);
         let text_height = 15.0 * SY;

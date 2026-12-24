@@ -26,7 +26,6 @@ impl MenuSkin {
             SlotMode::Mods => "SELECT MOD",
             SlotMode::Players => "PLAYERS",
         };
-        let left = HAlign::Left;
         let page = match view.mode {
             SlotMode::Save => "SaveGame",
             SlotMode::Load => "LoadGame",
@@ -36,7 +35,7 @@ impl MenuSkin {
             SlotMode::Players => "Players",
         };
         let caption = self.say(page, caption);
-        Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
+        Self::page_caption(out, zurich, &caption);
 
         let pulse = focus_color(time);
         let text_height = 15.0 * SY;

@@ -27,7 +27,7 @@ impl MenuSkin {
             "PROFILE SELECTION"
         };
         let caption = self.say("ProfileSelection", caption);
-        Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
+        Self::page_caption(out, zurich, &caption);
 
         let pulse = focus_color(time);
         // The page of the player's settings: its links, the main menu's way (centred text, the focused one pulsing).

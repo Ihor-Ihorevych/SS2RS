@@ -851,3 +851,31 @@ fn a_long_save_name_stays_beside_the_list_and_inside_the_question() {
     let (left, right) = span(&slots, (220.0, 240.0));
     assert!(left >= 150.0 * SX && right <= 490.0 * SX, "{left} {right}");
 }
+
+#[test]
+fn a_long_page_caption_ends_before_the_logo() {
+    let mut view = options_menu().options_panel().unwrap().view();
+    view.caption = "W".repeat(400);
+    view.rows.clear();
+    view.tabs.clear();
+    view.buttons.clear();
+    let mut frame = HudFrame::default();
+    skin().draw_options(&view, 0.25, &mut frame);
+    let logo = shaped(370.0, 15.0, 225.0, 75.0);
+    // The caption's letters are the Zurich glyphs that start on its line.
+    let end = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image { image, rect, .. }
+                if *image == HudImage::Menu(MenuImage::ZurichFont)
+                    && (60.0 * SY..80.0 * SY).contains(&rect.y) =>
+            {
+                Some(rect.x + rect.w)
+            }
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(end > 54.5 * SX, "the caption is drawn");
+    assert!(end <= logo.x, "{end} runs into the logo at {}", logo.x);
+}

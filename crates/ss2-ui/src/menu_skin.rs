@@ -446,6 +446,17 @@ impl MenuSkin {
     }
 
     /// Text at a place of the original screen (`y` its top) in a font at `scale`.
+    /// A list page's caption, top left, shrunk to end before the logo at 398 units.
+    fn page_caption(out: &mut HudFrame, font: &BitmapFont, caption: &str) {
+        let at = Vec2 {
+            x: 54.5 * SX,
+            y: 70.5 * SY,
+        };
+        let height = font.line_height() as f32 * ZURICH_SCALE * SY;
+        let (left, room) = (HAlign::Left, 340.0 * SX);
+        Self::line(out, font, caption, at, height, left, WHITE, room);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn text(
         out: &mut HudFrame,
@@ -561,10 +572,9 @@ impl MenuSkin {
                     ScreenId::About => "ABOUT",
                     _ => "SINGLEPLAY",
                 };
-                let left = HAlign::Left;
                 let page = page_of(screen);
                 let caption = self.say(page, caption);
-                Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
+                Self::page_caption(out, zurich, &caption);
                 if screen == ScreenId::About {
                     self.draw_about_text(out);
                 }
@@ -661,13 +671,12 @@ impl MenuSkin {
             shaped(370.0, 15.0, 225.0, 75.0),
             WHITE,
         );
-        let left = HAlign::Left;
         let caption = if view.caption.is_empty() {
             self.say("Options", "OPTIONS")
         } else {
             Cow::Borrowed(view.caption.as_str())
         };
-        Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
+        Self::page_caption(out, zurich, &caption);
 
         let pulse = focus_color(time);
         // The links of the hub: the main menu's way, centred text and the focused one pulsing, without a strip.
