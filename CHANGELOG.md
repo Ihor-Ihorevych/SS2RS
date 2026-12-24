@@ -89,6 +89,8 @@ mod author.
 
 ### Fixed
 
+- Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
+- Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
 - The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).

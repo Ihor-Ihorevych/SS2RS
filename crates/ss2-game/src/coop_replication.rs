@@ -363,8 +363,10 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (cfg, st) = views.viewer(viewer.0);
     if st.lagging(&cfg) {
-        // The client stopped confirming: start it over with a whole snapshot.
-        st.restart();
+        // The client stopped confirming: start it over with a whole snapshot, and repeat that until it confirms one (T09-029b:
+        // the first whole one is often lost with the link that made the client stop, and the partial ones after it never
+        // name what was destroyed meanwhile).
+        st.restart_all_until_confirmed();
     }
     if st.is_new() {
         st.begin(&net);
