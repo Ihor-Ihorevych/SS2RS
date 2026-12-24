@@ -178,6 +178,14 @@ fn a_velocity_or_reach_not_above_zero_is_the_global_default() {
 }
 
 #[test]
+fn a_blast_with_billions_of_bullets_fires_a_thousand() {
+    let shot = BulletShot::from_blast(&params_with(4_000_000_000, 1, -1.0, 800.0)).unwrap();
+    assert_eq!(shot.count, MOST_BULLETS);
+    let shot = BulletShot::from_blast(&params_with(i64::MAX, 1, -1.0, 800.0)).unwrap();
+    assert_eq!(shot.count, MOST_BULLETS);
+}
+
+#[test]
 fn a_blast_with_no_bullets_fires_none() {
     assert!(BulletShot::from_blast(&params_with(0, 1, -1.0, -1.0)).is_none());
 }

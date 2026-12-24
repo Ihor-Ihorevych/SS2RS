@@ -208,6 +208,17 @@ pub enum ShapeKind {
     },
 }
 
+/// `value` held between `low` and `high`; when the room is narrower than the thing to fit in it (`low` above `high`: a
+/// window much taller than wide, or insets that take most of the width), the middle of the room. (`f32::clamp` panics
+/// when its bounds are the wrong way round.)
+fn fit(value: f32, low: f32, high: f32) -> f32 {
+    if low <= high {
+        value.clamp(low, high)
+    } else {
+        (low + high) / 2.0
+    }
+}
+
 /// The safe rectangle, as the pixel edges of the area.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Safe {
@@ -433,8 +444,8 @@ impl TouchControls {
                     Corner::TopMiddle => ((safe.left + safe.right) / 2.0 + dx, safe.top + dy),
                 };
                 // Keep the whole button on the screen even at the largest scale.
-                let x = x.clamp(safe.left + radius, safe.right - radius);
-                let y = y.clamp(safe.top + radius, safe.bottom - radius);
+                let x = fit(x, safe.left + radius, safe.right - radius);
+                let y = fit(y, safe.top + radius, safe.bottom - radius);
                 // The two along the top are a pair that points left and right: they keep their sides.
                 let x = if mirror && !matches!(s.corner, Corner::TopMiddle) {
                     safe.left + safe.right - x
@@ -535,8 +546,8 @@ impl TouchControls {
                 Owner::Stick => {
                     let radius = self.stick_radius();
                     let base = Point::new(
-                        at.x.clamp(self.safe.left + radius, self.safe.right - radius),
-                        at.y.clamp(self.safe.top + radius, self.safe.bottom - radius),
+                        fit(at.x, self.safe.left + radius, self.safe.right - radius),
+                        fit(at.y, self.safe.top + radius, self.safe.bottom - radius),
                     );
                     self.stick = Some(Stick {
                         id,
@@ -708,6 +719,29 @@ impl TouchControls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_much_taller_than_wide_lays_out_without_panicking() {
+        // 20:9 held upright (a phone in portrait, a split-screen strip): the stick is wider than the room it must stay in.
+        for (width, height) in [(1080, 2400), (300, 2400), (1, 2400), (40, 40)] {
+            let mut c = TouchControls::new(TouchSettings::default(), width, height);
+            for a in &c.buttons {
+                assert!(
+                    a.center.x.is_finite() && a.center.y.is_finite(),
+                    "{:?}",
+                    a.button
+                );
+            }
+            for (i, (fx, fy)) in [(0.1, 0.9), (0.5, 0.5), (0.2, 0.7), (0.9, 0.9)]
+                .into_iter()
+                .enumerate()
+            {
+                let at = Point::new(width as f32 * fx, height as f32 * fy);
+                c.event(i as u64, TouchPhase::Started, at, 0.0);
+                c.event(i as u64, TouchPhase::Ended, at, 0.1);
+            }
+        }
+    }
 
     fn controls() -> TouchControls {
         TouchControls::new(TouchSettings::default(), 2400, 1080)
