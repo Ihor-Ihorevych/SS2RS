@@ -104,6 +104,10 @@ impl Skeleton {
     /// An error if the container or skeleton fields are invalid, a quaternion is unusable, or
     /// a bone is duplicated or references a parent that does not precede it in the same LOD.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         let decoded = container.decode_objects()?;
         let [resource, skeleton] = decoded.objects.as_slice() else {

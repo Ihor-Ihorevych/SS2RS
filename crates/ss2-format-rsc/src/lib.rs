@@ -142,6 +142,10 @@ impl ResourceDatabase {
     /// [`Error::Invalid`] when the file is not a decodable resource file with one shared root, or
     /// when the root class is not one of the 12 of the spec.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let ParamTree { class_chain, root } = ParamTree::from_bytes(bytes, WHAT_RSC)?;
         let kind = RscKind::from_root_class(&root.class)
             .ok_or_else(|| rsc_err(format!("unknown root class `{}`", root.class)))?;
@@ -513,6 +517,10 @@ impl CharacterTool {
     /// the root is not a `CCharacterTool`, a member is missing or has the wrong type, or the
     /// entity creator is of an unknown class.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let tree = ParamTree::from_bytes(bytes, WHAT_CTL)?;
         if tree.root.class != "CCharacterTool" {
             return Err(ctl_err(format!(

@@ -20,6 +20,7 @@
 
 pub mod base64;
 pub mod batch;
+pub mod coverage;
 pub mod error;
 pub mod glob;
 pub mod image;

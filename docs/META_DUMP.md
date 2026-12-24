@@ -227,16 +227,29 @@ The 8 equivalent survivors, with the reason: `Painter::paint` `start < end` to `
 boundary cases cannot be reached (a future change that can produce several gaps must revisit this); `String::with_capacity` arguments in `hex` and `hex_spaced` (a capacity hint); `v > 0.0` to
 `>=` in the non-finite float name (only infinities reach it, and `0.0` is finite). The script is not part of the repository.
 
+## `meta-diff` and `meta-survey`
+
+```
+cargo run --release -p meta-dump --bin meta-diff -- A B [C ...] [--install DIR] [--json] [--runs N]
+cargo run --release -p meta-dump --bin meta-survey -- [FOLDER] [--install DIR] [--ext ep] [--json]
+```
+
+`meta-diff` compares two or more files of one type: for each section the lengths, how many of the bytes all files have vary, and the variable ranges as offsets from the section's start. A file that is not
+CTSEMETA is compared as one section. Only the common length is compared, and bytes are matched by position: an insertion makes everything after it in that section vary.
+
+`meta-survey` counts the chunk tags of the CTSEMETA files of a folder or an install: the frame sections, `DTTY` and `ADIM` of the type table, and the array markers in the object data (`DCON`, `STAR`,
+`SSAR`, `DTRS`; found by searching the bytes, so a raw array holding the same letters counts too). Other files are counted by extension. On the owner's install (2026-12-24): 8,141 CTSEMETA files.
+
 ## Not covered
 
 - **The meaning of the bytes.** "Explained" means the generic decoder read them; raw byte arrays (about three quarters of the bytes of the install) and the `INFO` flag word are opaque. `meta-dump` does not
-  interpret them (that is what the per-format loaders and `T11-003` are for).
+  interpret them (that is what the per-format loaders are for).
 - **Values are generic.** Members are named by the file's own numbers (`CTestItem.1`), not by game field names, and no class-specific view exists.
 - **Object records after a failed one** are not decoded, so on a file where decoding stops everything after it up to `EDOB` is one range. Resynchronizing would need knowledge the format does not give.
 - **A hex-only mode for files whose frame does not parse** exists only as the damaged report (the readable header and one undecoded range); no table is recovered from a half-readable frame.
 - **RON is checked against this repository's own parser only**, not the `ron` crate (not in the dependency tree). The subset used (anonymous structs, lists, strings, numbers, `None`, the `implicit_some`
   extension) is plain RON, but that was not machine-verified against the crate.
 - **Large files are big.** A world prints about 200 MB of JSON with values (about 39 s in a release build); use `--skip-values` (about 5 MB, about 1 s) or `--unknown`.
-- **No comparison between files** (`meta-diff`, `meta-survey`: T11-003) and no editing or writing back.
+- **No editing or writing back.** Comparison between files is `meta-diff` and `meta-survey` below.
 - **Linux and gitleaks** were not run for this task; see the pull request.
 - Follow-ups are listed as `T11-002b` in `docs/roadmap/T11-tools.md`.

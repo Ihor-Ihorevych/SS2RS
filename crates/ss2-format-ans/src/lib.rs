@@ -249,6 +249,10 @@ impl AnimSet {
     /// [`Error::Invalid`] naming what is wrong (not a format-8 container, no `CAnimSet`, key
     /// counts that do not match, frames out of order or outside the range, …). Never panics.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         if container.header.format_version != 8 {
             return Err(bad(format!(

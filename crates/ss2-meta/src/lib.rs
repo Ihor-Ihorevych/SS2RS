@@ -48,7 +48,7 @@ mod writer;
 
 pub use container::{
     ArrayDims, Build, Container, ExternalObject, ExternalType, FLAG_PARAMETER_REFERENCE, FileRef,
-    Header, Info, Member, ObjectEntry, Section, ShortForm, TypeDef, TypeShape,
+    Header, Info, Member, ObjectEntry, Section, ShortForm, TypeDef, TypeShape, read_file,
 };
 pub use decode::{Decoded, FlatMember, TypeSystem};
 pub use ss2_core::{Error, Result};

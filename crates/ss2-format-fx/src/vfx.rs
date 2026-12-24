@@ -29,6 +29,10 @@ impl VibrationEffect {
     /// # Errors
     /// [`ss2_core::Error::Invalid`] naming what is wrong (also an unknown graph class).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = Ctx::decode(bytes, WHAT)?;
         let ctx = Ctx {
             container: &container,

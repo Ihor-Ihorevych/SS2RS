@@ -52,6 +52,10 @@ impl FlareConfiguration {
     /// [`ss2_core::Error::Invalid`] naming what is wrong (also an empty part list or a texture
     /// pointer that is not an external file, spec invariant 2).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = Ctx::decode(bytes, WHAT)?;
         let ctx = Ctx {
             container: &container,

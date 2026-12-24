@@ -364,6 +364,10 @@ impl Effect {
     /// # Errors
     /// [`ss2_core::Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = Ctx::decode(bytes, WHAT)?;
         Self::from_decoded(&container, &decoded)
     }
