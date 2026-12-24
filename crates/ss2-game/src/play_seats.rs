@@ -72,6 +72,7 @@ pub(super) struct PlayerState {
     pub(super) since_use: f32,
     pub(super) recharge: crate::player::Recharge,
     pub(super) respawn_due: bool,
+    pub(super) respawn_at_chapter: bool,
     pub(super) spawn_protection: f32,
 }
 
@@ -116,6 +117,7 @@ impl PlayerState {
             since_use: f32::INFINITY,
             recharge: Default::default(),
             respawn_due: false,
+            respawn_at_chapter: false,
             spawn_protection: 0.0,
         }
     }
@@ -164,6 +166,7 @@ impl PlaySession {
             grenade, saw_shake, weapon_contacts, body_terms, drive, third_person, freezing,
             vitals, deaths, serious_bombs_used, death_message, fell, dying, abyss_fall, player_hits, voice, breath, pickups,
             power_ups, since_use, recharge, respawn_due, spawn_protection,
+            respawn_at_chapter,
         );
     }
 
@@ -578,6 +581,7 @@ impl PlaySession {
             s.protect_boot();
             s.stand_beside_the_start(slot);
         });
+        self.claim_saved_seat(slot);
         true
     }
 
@@ -623,10 +627,18 @@ impl PlaySession {
         self.drive = None;
         self.forget_the_old_world();
         self.respawn_in_team();
-        let (feet, _) = self.start_place();
-        self.teleport(feet);
-        self.stand_beside_the_start(slot);
+        self.teleport_to_chapter_place(slot);
         self.sync_player_record();
+    }
+
+    /// Put the player at play, seat `slot`, where the current chapter puts that seat: its place,
+    /// its heading, and the slot's offset around it (`docs/re/door-mover-rules.md` section 10).
+    pub(super) fn teleport_to_chapter_place(&mut self, slot: PlayerSlot) {
+        let (feet, yaw) = self.start_place();
+        self.teleport(feet);
+        let (sin, cos) = yaw.sin_cos();
+        self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
+        self.stand_beside_the_start(slot);
     }
 
     /// Whether a body at `feet` can be put there from where this one stands: nothing of the
@@ -651,6 +663,7 @@ impl PlaySession {
         if slot == self.local || slot.index() >= coop::MAX_PLAYERS {
             return;
         }
+        let was_over = self.game_over();
         if self.seat_info[slot.index()].take().is_none() {
             return;
         }
@@ -659,12 +672,32 @@ impl PlaySession {
         if was_active {
             self.switch_active(self.local);
         }
+        // T09-855: was he the last one living?
+        let lived = self
+            .parked
+            .get(slot.index())
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.vitals.is_alive());
         self.parked[slot.index()] = None;
         // The clients hear of it now.
         self.coop_roster_now();
         self.gameplay.remove_player(slot.0.into());
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         self.push_session_rules();
+        // The one who leaves may be the last with a life.
+        if !was_over && self.is_coop() && self.game_over() {
+            self.coop_note(super::coop_replication::NetEvent::TeamOutOfLives);
+        }
+        if lived && self.seat_count() > 0 {
+            let living = self
+                .seated()
+                .into_iter()
+                .any(|s| self.as_player(s, |s| s.vitals.is_alive()) == Some(true));
+            if !living {
+                // As at the last death: the hunters are told.
+                self.gameplay.player_died();
+            }
+        }
     }
 
     /// One tick for every seat with `inputs` (a seat without an entry repeats its last input).
@@ -764,14 +797,14 @@ impl PlaySession {
         // T08-023: the original's co-op respawn is in place (`sgp_bRespawnInPlaceInCoop`) unless
         // the death was a fall into an abyss: the player comes back where his body lay.
         let died_at = self.walker.position;
-        let place = self
-            .game_mode
-            .rules()
-            .coop()
-            .respawn_place(self.abyss_fall.is_some() || self.drive.is_some());
+        let place = self.game_mode.rules().coop().respawn_place(
+            self.abyss_fall.is_some() || self.respawn_at_chapter || self.drive.is_some(),
+        );
         self.respawn();
         if place == crate::coop_rules::RespawnPlace::InPlace && died_at.is_finite() {
             self.teleport(died_at);
+        } else {
+            self.stand_beside_the_start(self.active);
         }
         self.protect_boot();
         self.boot = Some(crate::chapter_start::PlayerBoot::Respawn);

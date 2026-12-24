@@ -1522,9 +1522,10 @@ impl PropRuntime {
         }
     }
 
-    /// Whether it rolls: it is a ball.
+    /// Whether it rolls: it is a ball, or a round thing that lies (T09-814).
     pub(super) fn is_round(&self) -> bool {
         matches!(self.hulls.as_slice(), [hull] if matches!(hull.kind, prop_hulls::HullKind::Sphere { .. }))
+            || crate::prop_body::rolling_axis(&self.hulls).is_some()
     }
 }
 

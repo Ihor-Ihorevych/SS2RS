@@ -1445,7 +1445,9 @@ fn the_pit_of_1_6_throws_the_player_back_and_the_bot_keeps_out_of_it() {
     let mut d = city.d;
     for fall in 1..=3 {
         d.teleport(pit + Vec3::new(0.0, 0.5, 0.0));
-        d.wait(3.0);
+        // Not longer: the enemies of the hall find whoever stands at the marker, and their blows
+        // throw him down again (T09-122).
+        d.wait(0.3);
         let seen = d
             .events
             .iter()

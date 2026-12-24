@@ -431,3 +431,51 @@ fn a_melee_attack_without_a_blast_is_in_the_swing_table() {
     assert!(tables.melee_named("Punch").is_some());
     assert!(tables.melee_named("IdleCrouch_Panic").is_none());
 }
+
+// T11-012b: what counts as an enemy with every attack resolved.
+#[test]
+fn an_enemy_is_resolved_only_when_every_attack_came_through() {
+    fn member(name: &str, value: ParamValue) -> ss2_format_ep::ParamMember {
+        ss2_format_ep::ParamMember {
+            owner: "T".to_string(),
+            name: name.to_string(),
+            value,
+        }
+    }
+    fn object(members: Vec<ss2_format_ep::ParamMember>) -> ParamObject {
+        ParamObject {
+            class: "T".to_string(),
+            members,
+        }
+    }
+    let list = |o: ParamObject| ParamValue::List(vec![ParamValue::Object(Box::new(o))]);
+    let named =
+        |name: &str, id: &str| object(vec![member(name, ParamValue::Ident(id.to_string()))]);
+    let swing = || MeleeSwing {
+        animation: "a".to_string(),
+        blasts: Vec::new(),
+    };
+    let mut tables = AttackTables::default();
+    tables.swings.push(("Bow".to_string(), swing()));
+
+    // Only an animation with nothing to hit with: no enemy.
+    let bow = object(vec![member("pa_cmaMelee", list(named("ma_idName", "Bow")))]);
+    assert_eq!(attacks_resolved(&bow, &tables), None);
+
+    // A shooting process that did not come through is not resolved.
+    let shoot = object(vec![member(
+        "pa_aspShoot",
+        list(named("sp_idName", "Fire")),
+    )]);
+    assert_eq!(attacks_resolved(&shoot, &tables), Some(false));
+
+    // A kind of attack the engine does not read is not resolved either.
+    let other = object(vec![member("pa_csomething", list(object(Vec::new())))]);
+    assert_eq!(attacks_resolved(&other, &tables), Some(false));
+
+    // A leap the tables know is.
+    let leap = object(vec![member("pa_claLeap", list(named("la_idName", "Jump")))]);
+    let record = leap_of(&named("la_idName", "Jump"));
+    tables.leaps.push(("Jump".to_string(), record));
+    assert_eq!(attacks_resolved(&leap, &tables), Some(true));
+}

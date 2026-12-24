@@ -271,6 +271,21 @@ mod author.
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.
 - Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.
+- A loose barrel lies on its side and rolls only across it, chairs and other things made of several parts no longer sink into the floor, and a thrown thing does not turn into a wall or the floor (T09-814).
+- The loading screen no longer stops for about half a second when a level's files have been read (T02-044).
+- Co-op: a death by a script, lava or a wrecked ride comes back at the chapter; a teammate who leaves as the last with a life ends the game for everyone; Restart Chapter after a load keeps the lives of those not back yet.
+- Co-op: a saved game keeps every player's lives, kills, score and deaths, each gets his own back under the same name.
+- Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
+- Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.
+- Co-op: players a script brings to the chapter, or who come back to it after a death, stand around it instead of inside one another.
+- Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
+- Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
+- Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
+- Co-op: an enemy that burns to death scores with the Serious Score of the player who set it alight.
+- Co-op: a box carried onto a pressure plate weighs once, under the player who holds it, not once more for every teammate standing there.
+- Phones: the menus keep clear of a notch or rounded corners instead of being cut at that edge.
+- Touch: a tap that just misses a row of the level, profile or save list picks that row.
+- The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - A rider who dies in his seat no longer goes on firing the ride's guns.
 - Co-op: an enemy rocket that hits one player now also hurts the teammates standing next to him.
 - Co-op: the Serious Score power-up applies to the kills of the player who has it, also with rockets and other projectiles.

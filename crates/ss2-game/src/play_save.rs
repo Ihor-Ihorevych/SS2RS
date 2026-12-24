@@ -20,6 +20,7 @@ use crate::ai::AiProfile;
 use crate::chapter_start::PlayerBoot;
 use crate::circular_saw::SawShake;
 use crate::combat_fx::FxQueue;
+use crate::coop::PlayerSlot;
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::CoopScaling;
 use crate::entities::GameplayWorld;
@@ -51,6 +52,19 @@ pub enum StateError {
     Schema,
 }
 
+/// What a save keeps of one player of a team (T09-855); his health, armour, weapons and
+/// ammunition go with the file's own record by name (T09-835).
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct SavedSeat {
+    slot: u8,
+    pub(super) name: String,
+    lives: u32,
+    pub(super) kills: u32,
+    pub(super) score: i64,
+    deaths: u32,
+}
+
 /// Name every field of [`PlaySession`] once: `saved` goes into a save, `kept` stays as the fresh
 /// session made it. The destructuring names them all, so a new field has to be put in one list.
 macro_rules! session_state {
@@ -58,6 +72,7 @@ macro_rules! session_state {
         #[derive(serde::Serialize)]
         struct StateRef<'a> {
             schema: u64,
+            seats: Vec<SavedSeat>,
             $($field: &'a $ty,)*
         }
 
@@ -66,6 +81,8 @@ macro_rules! session_state {
         #[derive(serde::Deserialize)]
         struct State {
             schema: u64,
+            #[serde(default)]
+            seats: Vec<SavedSeat>,
             $($field: Option<$ty>,)*
         }
 
@@ -74,6 +91,7 @@ macro_rules! session_state {
                 let PlaySession { $($field,)* $($kept: _,)* } = self;
                 StateRef {
                     schema: self.gameplay.class_schema_hash(),
+                    seats: self.saved_seats(),
                     $($field,)*
                 }
             }
@@ -187,6 +205,8 @@ session_state! {
         seat_info,
         world_phase,
         respawn_due,
+        respawn_at_chapter,
+        returning,
         killer_hits,
         cheat_god,
         cheat_notarget,
@@ -194,6 +214,55 @@ session_state! {
 }
 
 impl PlaySession {
+    /// Every seated player's lives and board, and those a save brought that nobody took yet.
+    fn saved_seats(&self) -> Vec<SavedSeat> {
+        let seated = self.seated().into_iter().filter_map(|slot| {
+            let name = self.player_name(slot)?.to_owned();
+            let stats = self.player_stats(slot)?;
+            Some(SavedSeat {
+                slot: slot.0,
+                name,
+                lives: self.seat_lives(slot).0,
+                kills: stats.kills,
+                score: stats.score,
+                deaths: stats.deaths,
+            })
+        });
+        seated.chain(self.returning.iter().cloned()).collect()
+    }
+
+    /// Give the player in `slot` what a loaded save kept of him, once: the player at this screen
+    /// is matched by his slot (his lives and deaths are the session's own), another by his name.
+    pub(super) fn claim_saved_seat(&mut self, slot: PlayerSlot) {
+        let local = self.local;
+        let Some(name) = self.player_name(slot) else {
+            return;
+        };
+        let found = if slot == local {
+            self.returning.iter().position(|r| r.slot == slot.0)
+        } else {
+            let same = |r: &SavedSeat| r.slot != local.0 && r.name == name;
+            self.returning
+                .iter()
+                .position(|r| r.slot == slot.0 && same(r))
+                .or_else(|| self.returning.iter().position(same))
+        };
+        let Some(found) = found else {
+            return;
+        };
+        let saved = self.returning.remove(found);
+        if let Some(info) = self.seat_info[slot.index()].as_mut() {
+            info.kills = saved.kills;
+            info.score = saved.score;
+        }
+        if slot != local {
+            self.as_player(slot, |s| {
+                s.game_mode.set_lives_state(saved.lives, false);
+                s.deaths = saved.deaths;
+            });
+        }
+    }
+
     /// Everything of the session that play changes, as bytes.
     ///
     /// # Errors
@@ -223,11 +292,13 @@ impl PlaySession {
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         // The copy a chapter reset boots from has to be taken while the scripts have not run.
         self.keep_level_boot();
-        let state: State = rmp_serde::from_slice(bytes)?;
+        let mut state: State = rmp_serde::from_slice(bytes)?;
         if state.schema != self.gameplay.class_schema_hash() {
             return Err(StateError::Schema);
         }
+        let seats = std::mem::take(&mut state.seats);
         self.put_state(state);
+        self.returning = seats;
         // T08-083: the copies for the co-op clients are not saved; a host that loads goes on making them.
         self.gameplay.net_tap(self.coop_events_on());
         // T08-022c: the players of the saved co-op game who are not here leave no body to hunt and no share in the
@@ -240,6 +311,9 @@ impl PlaySession {
             }
         }
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
+        for slot in self.seated() {
+            self.claim_saved_seat(slot);
+        }
         self.restored = false;
         // The scope is the app's, which starts unzoomed.
         self.zoom_fov_multiplier = 1.0;

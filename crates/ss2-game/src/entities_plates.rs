@@ -4,9 +4,8 @@
 //! takes, carries and throws ([`crate::play::PlaySession`] has the keys).
 //!
 //! **Stand-ins, labelled.** A taken prop turns as [`super::carry_glue`] says, follows the
-//! view without a joint (a wall stops it short) and falls as a [`FreeBody`]: swept as its own box
-//! when it has one compact one, else (and where the box is not clear) as the ball that fits its
-//! smallest side. A prop that is hit or pushed by the walking player moves the same way
+//! view without a joint (a wall stops it short) and falls as a [`FreeBody`]: swept as its own hulls
+//! ([`crate::prop_body`]), and as the ball that fits its smallest side where they are not clear. A prop that is hit or pushed by the walking player moves the same way
 //! (T07-068, [`crate::prop_push`]), and so does one that lay on it. A prop on a joint and
 //! one with no mechanism cannot be taken. A prop too heavy for the grip to lift (T09-298) is
 //! dragged along the floor, not turned, and when let go it is struck where it was held and spins.
@@ -14,16 +13,17 @@
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::{Aabb, Ray};
-use ss2_physics::query::{ColliderId, Shape, SpatialQuery};
+use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::{GameplayWorld, Riding, player_entity_id};
 use crate::fluids::{self, Fluid, PropSplash, Soak};
-use crate::free_body::{FreeBody, Motion, Wet, Whole, solid_filter};
+use crate::free_body::{FreeBody, Motion, ROLLING, Wet, solid_filter};
 use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
-use crate::prop_hulls::{HullKind, PlacedHull, bounds_of};
+use crate::prop_body;
+use crate::prop_hulls::bounds_of;
 use crate::weights::{MotorAxis, ObjectManipulation, PLAYER_MASS, SLIDER_STEP, Slider};
 
 /// How far under the top of a hull a thing's foot may be to stand on it, metres.
@@ -32,8 +32,6 @@ const STAND_UNDER: f32 = 0.15;
 const STAND_OVER: f32 = 0.3;
 /// A movement smaller than this is not told to the renderer, metres.
 const MOVED: f32 = 1.0e-4;
-/// How much of its sliding friction holds back a ball that rolls (T09-124, **stand-in**).
-const ROLLING: f32 = 0.05;
 /// The most steps one call moves a plate.
 const MAX_STEPS: u32 = 30;
 
@@ -387,14 +385,19 @@ impl GameplayWorld {
                     .filter_map(|r| self.props.get(r))
                     .map(|r| r.mass)
                     .sum::<f32>();
-            for player in self.players.values().filter(|p| p.alive) {
+            // T09-855: what is carried weighs under its carrier only.
+            let carrier = player_entity_id(self.carrier_slot);
+            for (&id, player) in self.players.iter().filter(|(_, p)| p.alive) {
                 if on_top(
                     bounds.min,
                     bounds.max,
                     player.position,
                     PLAYER_HULL_RADIUS * 0.5,
                 ) {
-                    mass += PLAYER_MASS + self.carried_mass();
+                    mass += PLAYER_MASS;
+                    if id == carrier {
+                        mass += self.carried_mass();
+                    }
                 }
             }
             // T09-298: and the puppets standing on it (a corpse is not counted).
@@ -749,12 +752,13 @@ impl GameplayWorld {
                 .and_then(|p| self.model_surfaces.get(p))
                 .copied()
                 .unwrap_or_default();
-            if prop.is_round() {
+            let axis = prop_body::rolling_axis(prop.hulls());
+            if axis.is_none() && prop.is_round() {
                 own.friction *= ROLLING;
             }
-            let surfaces = self.surfaces.for_body(own);
-            // T09-814: a box is swept as its own hull.
-            let whole = whole_of(prop.hulls(), prop.position);
+            let surfaces = self.surfaces.for_body(own).rolling(axis);
+            // T09-814: swept as its own hulls.
+            let whole = prop_body::parts(prop.hulls(), prop.position);
             let wet = |origin: Vec3| {
                 if water.is_empty() {
                     Wet::DRY
@@ -764,7 +768,7 @@ impl GameplayWorld {
             };
             let to = body.step_whole(
                 physics,
-                whole,
+                &whole,
                 &hull,
                 centre,
                 prop.position,
@@ -805,7 +809,7 @@ impl GameplayWorld {
         self.meet_with_props(physics, &flew, dt);
         self.bump_props(&flew);
         for (id, before) in tumbling {
-            self.tumble_prop(id, before, dt);
+            self.tumble_prop(id, before, dt, physics);
         }
         splashes
     }
@@ -887,32 +891,6 @@ impl GameplayWorld {
             self.release_prop(Vec3::ZERO);
         }
     }
-}
-
-/// The longest side of a box that is swept as itself over its shortest.
-const COMPACT: f32 = 4.0;
-
-/// The shape a free prop with one compact box hull is swept as (T09-814), its origin at
-/// `position`: its box as it is turned. Every other prop moves as the ball: measured on the
-/// levels, round and many-hulled ones and long ones (the logs of `2_3_branchester`) then fell
-/// through the ground or did not settle.
-fn whole_of(hulls: &[PlacedHull], position: Vec3) -> Option<Whole> {
-    let [hull] = hulls else {
-        return None;
-    };
-    let HullKind::Box { half } = hull.kind else {
-        return None;
-    };
-    if half.max_element() > COMPACT * half.min_element() {
-        return None;
-    }
-    Some(Whole {
-        shape: Shape::TurnedBox {
-            half_extents: half,
-            rotation: hull.rotation,
-        },
-        middle: hull.position - position,
-    })
 }
 
 #[cfg(test)]

@@ -3161,3 +3161,13 @@ fn a_press_on_a_menu_ended_by_a_lost_focus_chooses_nothing() {
     a.dispatch(UiInput::PointerReleased(resume));
     assert_eq!(a.state.scene, Scene::Menu);
 }
+
+/// T02-044: the frame that makes an entry and the one that reads the HUD's pictures do no step of the level.
+#[test]
+fn an_entry_gives_its_start_and_the_huds_pictures_a_frame_each() {
+    use super::entry::Turn;
+    assert_eq!(
+        [0, 1, 2, u8::MAX].map(Turn::of),
+        [Turn::Made, Turn::Hud, Turn::Work, Turn::Work]
+    );
+}
