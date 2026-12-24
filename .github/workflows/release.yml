@@ -204,6 +204,8 @@ jobs:
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          # The certificate of the release key (public): another key in the secret is a mistake that would lock out every player.
+          ANDROID_CERT_SHA256: ${{ github.repository == 'Ihor-Ihorevych/SS2RS' && '7230cfd443259c4397578017fa6d652fec2929b2d6e4ff8814a9c2d9bfb79ff1' || '' }}
           APK: ${{ needs.package-android.outputs.name }}.apk
         run: |
           mkdir -p dist

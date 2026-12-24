@@ -50,6 +50,8 @@ therefore signed with one key that never changes (T03-103): the job `sign-androi
 - The job compiles nothing, and it does not run for pull requests: no code of a dependency or of a stranger runs where the key is.
 - **The key cannot be replaced.** If the file or its password is lost, nobody who has the app can update it: it has to be removed
   (which deletes its saves) and installed again. The owner keeps both, with copies, outside the repository.
+- The certificate's SHA-256 fingerprint is `7230cfd443259c4397578017fa6d652fec2929b2d6e4ff8814a9c2d9bfb79ff1`.
+  The job refuses any other key. To check a download: `apksigner verify --print-certs ss2rs-<version>-android.apk`.
 - Without the secrets (a fork) a nightly build keeps its throwaway debug signature, with a warning, and a tagged release fails.
 - An APK from before 2026-12-25, or one you built or signed yourself, has another key: remove it once before you install
   a release or a nightly build.
