@@ -86,6 +86,8 @@ mod author.
 
 ### Fixed
 
+- Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
+- An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
 - Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).

@@ -666,3 +666,14 @@ fn a_host_still_tells_its_clients_after_a_restart_and_a_load() {
     host.load_state(&state).unwrap();
     tells(&mut host, "after a load");
 }
+
+/// T09-855: the scripts are told that a game with a second player is not a single player one.
+#[test]
+fn the_scripts_of_a_co_op_game_are_not_told_single_player() {
+    let (mut host, _, _) = level();
+    host.update(&PlayInput::default(), DT);
+    assert!(host.gameplay.single_player());
+    assert!(host.seat_player(crate::coop::PlayerSlot(1), "Client"));
+    host.update(&PlayInput::default(), DT);
+    assert!(!host.gameplay.single_player());
+}
