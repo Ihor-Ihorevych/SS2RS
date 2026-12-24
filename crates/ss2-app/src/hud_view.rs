@@ -1336,6 +1336,7 @@ mod tests {
             I::DamageFlat,
             I::ArrowSide,
             I::ArrowFlat,
+            I::FrostSprite,
             I::NumberFont,
             I::MessageFont,
             I::WeaponBarCorner,

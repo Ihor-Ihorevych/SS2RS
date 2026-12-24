@@ -478,20 +478,6 @@ fn a_hidden_hud_draws_nothing() {
 }
 
 #[test]
-fn the_cold_whitens_the_four_edges_by_the_freezing_ratio() {
-    let hud = Hud::new();
-    let warm = draw(&hud, (1280, 720), &full_state());
-    assert_eq!(count_of(&warm, HudImage::DamageSide), 0);
-    let state = HudState {
-        freezing: 0.5,
-        ..full_state()
-    };
-    let frame = draw(&hud, (1280, 720), &state);
-    assert_eq!(count_of(&frame, HudImage::DamageSide), 2);
-    assert_eq!(count_of(&frame, HudImage::DamageFlat), 2);
-}
-
-#[test]
 fn health_armor_ammunition_lives_score_and_crosshair_are_drawn() {
     let hud = Hud::new();
     let frame = draw(&hud, (1280, 720), &full_state());
@@ -2084,4 +2070,49 @@ fn a_smaller_boss_bar_stays_in_the_middle() {
     };
     let (full, half) = (middle(1.0) - 640.0, middle(0.5) - 640.0);
     assert!((half - full / 2.0).abs() < 0.5, "{full} {half}");
+}
+
+/// T10-161: the frost's sprites keep their places, come in from the edges as the ratio rises and whiten with it.
+#[test]
+fn the_frost_grows_in_from_the_edges() {
+    let m = HudMetrics::new(1920, 1080).unwrap();
+    let frost = |ratio: f32| {
+        let mut out = HudFrame::default();
+        crate::hud::damage::draw_frost(&m, &mut out, ratio);
+        out.cmds
+            .iter()
+            .map(|c| match c {
+                HudCmd::Image {
+                    image: HudImage::FrostSprite,
+                    rect,
+                    tint,
+                    ..
+                } => (*rect, tint.0[3]),
+                other => panic!("not frost: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(frost(0.0).is_empty());
+    // Below the gradient's first key nothing shows yet.
+    assert!(frost(0.19).is_empty());
+
+    let middle = |r: &Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let low = frost(0.4);
+    let full = frost(1.0);
+    assert!(!low.is_empty() && low.len() < full.len() && full.len() <= 300);
+    // At 0.4 a sprite shows only where its threshold is under 0.21: at least 316 canvas units from the middle.
+    for (rect, alpha) in &low {
+        let (x, y) = middle(rect);
+        let (dx, dy) = ((x / 1920.0 - 0.5) * 640.0, (y / 1080.0 - 0.5) * 480.0);
+        assert!(dx.hypot(dy) > 315.0, "{dx} {dy}");
+        assert!(*alpha > 0.0 && *alpha < 0.27, "{alpha}");
+        assert!((rect.w - rect.h).abs() < 1e-3 && rect.w >= m.len(80.0) - 1e-3);
+        // The same place at the higher ratio, larger or equal and whiter.
+        assert!(full.iter().any(|(r, a)| {
+            let (fx, fy) = middle(r);
+            (fx - x).abs() < 0.01 && (fy - y).abs() < 0.01 && r.w >= rect.w && a >= alpha
+        }));
+    }
+    assert!(full.iter().any(|(_, a)| *a >= 1.0));
+    assert_eq!(frost(0.4), low);
 }
