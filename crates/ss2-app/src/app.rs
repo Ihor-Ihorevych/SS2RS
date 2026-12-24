@@ -1746,13 +1746,16 @@ impl App {
             // As with a chapter: read them from the state the save leaves.
             ready_particles = None;
         }
+        let mut debris = crate::debris_view::DebrisView::default();
         if let Some(mut save) = saved {
             team = std::mem::take(&mut save.info.team);
+            let pieces = std::mem::take(&mut save.info.debris);
             match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
                     self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
+                    debris.restore(pieces, self.game.video.max_debris);
                 }
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
@@ -1881,7 +1884,7 @@ impl App {
             bodies_sent: false,
             muzzle: muzzle(),
             particles_clock: 0.0,
-            debris: Default::default(),
+            debris,
             tracers: Default::default(),
             blob_shadows: Default::default(),
             static_casters,

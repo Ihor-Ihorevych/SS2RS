@@ -92,6 +92,7 @@ mod tests {
                 progress: None,
                 mods: Vec::new(),
                 totals: None,
+                debris: Vec::new(),
             },
             weapons: None,
             state: vec![state; 1000],
