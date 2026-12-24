@@ -710,29 +710,30 @@ impl PlayerWeapons {
             return out;
         }
         self.riding = riding;
-        let (Some(held), Some(to)) = (
-            self.current,
-            self.desired.or(self.pending_to).or(self.current),
-        ) else {
+        let Some(held) = self.current else {
             return out;
         };
-        let Some(data) = cache.get(vfs, held) else {
-            return out;
-        };
-        let timing = data.timing;
-        if let Some(machine) = self.machine.as_mut() {
-            for event in machine.begin_put_down(&timing, true) {
-                out.push(InventoryEvent::Weapon {
-                    weapon: held,
-                    event,
-                });
+        let to = self.desired.or(self.pending_to).unwrap_or(held);
+        if riding {
+            // Down they go, and stay down: [`Self::step`] does nothing until the ride is left.
+            if let Some(data) = cache.get(vfs, held)
+                && let Some(machine) = self.machine.as_mut()
+            {
+                for event in machine.begin_put_down(&data.timing, true) {
+                    out.push(InventoryEvent::Weapon {
+                        weapon: held,
+                        event,
+                    });
+                }
             }
+            (self.desired, self.pending_to) = (Some(to), None);
+            self.left = None;
+        } else {
+            if self.equip(to, cache, vfs, &mut out) {
+                self.desired = None;
+            }
+            self.arrange_left(false, cache, vfs, &mut out);
         }
-        if self.equip(to, cache, vfs, &mut out) {
-            (self.desired, self.pending_to) = (None, None);
-        }
-        self.left = None;
-        self.arrange_left(false, cache, vfs, &mut out);
         out
     }
 
@@ -1010,6 +1011,9 @@ impl PlayerWeapons {
             return out;
         }
         self.clock += f64::from(dt);
+        if self.riding {
+            return out;
+        }
 
         if self.machine.is_none() {
             // Nothing held yet (construction could not load it): retry every tick a switch is

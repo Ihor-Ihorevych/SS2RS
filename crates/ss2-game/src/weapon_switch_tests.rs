@@ -969,14 +969,10 @@ fn a_ride_takes_the_charge_away_and_the_weapon_comes_up_again_after_it() {
     let state = |pw: &PlayerWeapons| pw.machine().unwrap().state();
     assert_eq!(state(&pw), WeaponState::Charging);
     pw.set_riding(true, &mut cache, &vfs);
-    let events = pw.step(1.0, false, &mut cache, &vfs);
-    assert!(!events.iter().any(|e| matches!(
-        e,
-        InventoryEvent::Weapon {
-            event: WeaponEvent::Fired { .. },
-            ..
-        }
-    )));
+    // Twenty seconds in the ride: nothing fires, nothing gets bored.
+    for _ in 0..200 {
+        assert_eq!(pw.step(0.1, true, &mut cache, &vfs), Vec::new());
+    }
     pw.set_riding(false, &mut cache, &vfs);
     assert_eq!(state(&pw), WeaponState::BringingUp);
 }
