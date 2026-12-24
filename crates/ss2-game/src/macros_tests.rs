@@ -1776,3 +1776,123 @@ fn a_waiter_woken_by_a_send_still_sees_what_the_sender_changes_next() {
     }
     assert_eq!(names(&log), ["event Destroyed", "action KnownHandDone"]);
 }
+
+/// `Action Object.StartFunction("Main")`.
+fn start_main(object: &str, is_async: bool) -> MacroStatement {
+    MacroStatement::Action {
+        object: var(object),
+        name: "StartFunction".into(),
+        args: vec![MacroVariant::Str("Main".into())],
+        is_async,
+    }
+}
+
+/// The start of `2_2_deserted_base`: the chapter's script starts the scene of the Bulldroid behind
+/// the gate, which lasts until the Bulldroid is dead, and then says that the chapter is over.
+fn chapter_with_a_scene(is_async: bool) -> (MacroRuntime, Log) {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance_with_auto_start(
+        eid(2),
+        main_fn(
+            vec![MacroStatement::Wait(event_on("Tank", "Killed"))],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Tank", MacroValue::Entity(eid(5)))]),
+        false,
+    );
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![start_main("Scene", is_async), send("ChapterEnded")],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Scene", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..60 {
+        rt.think(DT, &mut log);
+    }
+    (rt, log)
+}
+
+/// T09-862: the action lasts as long as the function it started, so the chapter does not end (and
+/// the gate does not go) while the scene plays.
+#[test]
+fn start_function_waits_for_the_function_it_started() {
+    let (mut rt, mut log) = chapter_with_a_scene(false);
+    assert_eq!(event_names(&log), Vec::<&str>::new(), "the scene plays");
+    rt.deliver_event("Killed", Some(eid(5)), &mut log);
+    assert_eq!(event_names(&log), ["ChapterEnded"]);
+    assert_eq!(rt.thread_count(), 0);
+    assert!(rt.unsupported().is_empty(), "{:?}", rt.unsupported());
+}
+
+#[test]
+fn an_async_start_function_goes_on_at_once() {
+    let (rt, log) = chapter_with_a_scene(true);
+    assert_eq!(event_names(&log), ["ChapterEnded"]);
+    assert_eq!(rt.thread_count(), 1, "the scene still plays");
+}
+
+/// A function the target does not have starts nothing, so there is nothing to wait for.
+#[test]
+fn start_function_of_a_missing_function_does_not_wait() {
+    let mut rt = MacroRuntime::new(HZ);
+    let mut missing = start_main("Scene", false);
+    if let MacroStatement::Action { args, .. } = &mut missing {
+        *args = vec![MacroVariant::Str("Missing".into())];
+    }
+    rt.add_instance_with_auto_start(
+        eid(2),
+        main_fn(vec![], vec![]),
+        "Main",
+        BTreeMap::new(),
+        false,
+    );
+    rt.add_instance(
+        eid(1),
+        main_fn(vec![missing, send("After")], vec![]),
+        "Main",
+        vars(&[("Scene", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    assert_eq!(log.sent, [("After".to_string(), Some(eid(1)))]);
+    assert_eq!(rt.unsupported().get("Action StartFunction"), Some(&1));
+}
+
+/// The handlers of a function whose body only waits for another one end with it, as after a `Wait`.
+#[test]
+fn a_function_that_waits_for_a_started_one_ends_its_handlers_with_it() {
+    let mut rt = MacroRuntime::new(HZ);
+    let tank = MacroValue::Entity(eid(5));
+    rt.add_instance_with_auto_start(
+        eid(2),
+        main_fn(
+            vec![MacroStatement::Wait(event_on("Tank", "Killed"))],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Tank", tank.clone())]),
+        false,
+    );
+    let handler = MacroHandler {
+        id: 1,
+        condition: event_on("Tank", "Late"),
+        body: block(vec![send("Late")]),
+    };
+    rt.add_instance(
+        eid(1),
+        main_fn(vec![start_main("Scene", false)], vec![handler]),
+        "Main",
+        vars(&[("Scene", MacroValue::Entity(eid(2))), ("Tank", tank)]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Killed", Some(eid(5)), &mut log);
+    rt.deliver_event("Late", Some(eid(5)), &mut log);
+    assert_eq!(event_names(&log), Vec::<&str>::new());
+}
