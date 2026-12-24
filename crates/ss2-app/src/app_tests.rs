@@ -2904,3 +2904,23 @@ fn the_other_seats_weapons_go_on_behind_the_hosts_pause_menu() {
     assert_eq!(playing.seat_weapons.here().len(), 1, "Bob has his weapons");
     drop_saves(&dir);
 }
+
+/// T09-855: Escape on a joined player's loading screen leaves the game, not for a level list with the session alive.
+#[test]
+fn a_co_op_client_that_backs_out_of_a_loading_level_leaves_the_game() {
+    let mut a = app();
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.start_loading(TEST_ROOM_ID);
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.is_none(), "the session is left");
+    assert!(a.phase.is_none());
+}

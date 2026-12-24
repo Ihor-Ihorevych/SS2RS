@@ -2226,8 +2226,13 @@ impl App {
                     None => {}
                 },
                 // The worker finishes on its own; its result is dropped.
+                // T09-855: a joined player has no level list to go back to: it leaves the game.
                 Some(Phase::Loading(_)) if input == UiInput::Nav(NavInput::Back) => {
-                    self.phase = Some(Phase::Picking(self.new_picker()));
+                    if self.coop.as_ref().is_some_and(|c| c.is_client()) {
+                        self.coop_leave = Some("Left the co-op game".to_owned());
+                    } else {
+                        self.phase = Some(Phase::Picking(self.new_picker()));
+                    }
                 }
                 Some(Phase::Playing(_)) if input == UiInput::Nav(NavInput::Back) => self.pause(),
                 _ => {}
@@ -3135,9 +3140,18 @@ impl App {
                         Ok(level) => self.enter_play(level, id, name),
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
+                            if self.coop.as_ref().is_some_and(|c| c.is_client()) {
+                                self.coop_leave = Some(format!("Cannot load {name}: {e}"));
+                            }
                             self.phase = Some(Phase::Picking(self.new_picker()));
                         }
                     }
+                }
+            }
+            // T09-855: a host back at the level list keeps its players while it chooses.
+            Some(Phase::Picking(_)) => {
+                if let Some(coop) = &mut self.coop {
+                    coop.idle();
                 }
             }
             // T03-095: the world stands until the level is on the GPU.
