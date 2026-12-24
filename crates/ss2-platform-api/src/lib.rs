@@ -64,7 +64,10 @@ mod lifecycle;
 mod paths;
 
 pub use actions::{ActionId, ActionMap, ActionQuery, Binding, InputContext, MockInput};
-pub use app::{AppControl, AppHandler, FrameInfo, ScriptReport, ScriptStep, run_script};
+pub use app::{
+    AppControl, AppHandler, FrameInfo, ScriptReport, ScriptStep, run_frames, run_script,
+    run_script_from_start,
+};
 pub use clipboard::{Clipboard, MockClipboard};
 pub use display::{
     DisplayPlan, DisplayRequest, MonitorInfo, ResolvedMode, UiScale, VideoMode, WindowMode,
