@@ -539,6 +539,13 @@ impl PlaySession {
     /// One tick in the ride instead of walking.
     pub(super) fn step_ride(&mut self, input: &PlayInput, dt: f32) {
         let seated = self.gameplay.ride_of(self.me());
+        // T09-838: a script's `ExitAllRidersFromRide`. The original drops it for one who is
+        // getting on or off.
+        if self.gameplay.take_told_off(self.me())
+            && self.drive.as_ref().is_some_and(|d| d.sequence.is_none())
+        {
+            self.start_sequence(true);
+        }
         let Some(mut drive) = self.drive.take() else {
             return;
         };

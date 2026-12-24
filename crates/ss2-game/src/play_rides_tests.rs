@@ -659,6 +659,21 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
     }
     assert_eq!(s.riding(), None);
     assert!(s.rider_pose().is_none());
+
+    // T09-838: a script's `ExitAllRidersFromRide` plays the same exit.
+    assert!(s.enter_ride(ride, 0));
+    s.update(&PlayInput::default(), DT);
+    let told = s
+        .gameplay
+        .ride_action(&[ride], "ExitAllRidersFromRide", &[]);
+    assert!(told.is_some());
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.riding(), Some(ride), "climbing off");
+    assert!(!s.rider_pose().unwrap().looping);
+    for _ in 0..40 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None);
 }
 
 /// T09-169: the player's turret gun speeds up and slows down at its acceleration.

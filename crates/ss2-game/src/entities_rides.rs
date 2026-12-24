@@ -95,6 +95,9 @@ pub(super) struct RideState {
     /// The riders still climbing onto their seat: the ride has not heard of them yet (T09-838).
     #[serde(default)]
     climbing: BTreeSet<EntityId>,
+    /// The players a script told to get off, until their exit starts (T09-838).
+    #[serde(default)]
+    told_off: BTreeSet<EntityId>,
     /// The players whose ride died under them on a seat that takes its rider along (T09-837).
     #[serde(default)]
     wrecked: BTreeSet<EntityId>,
@@ -673,6 +676,11 @@ impl GameplayWorld {
         }
     }
 
+    /// Whether a script has told the player `rider` to get off since last asked.
+    pub(crate) fn take_told_off(&mut self, rider: EntityId) -> bool {
+        self.rides.told_off.remove(&rider)
+    }
+
     /// Take `rider` out of its seat; a puppet is put at the seat's enter point.
     pub fn leave_ride(&mut self, rider: EntityId) -> Option<Vec3> {
         // T09-771: one still on its way to the seat is called back.
@@ -696,6 +704,7 @@ impl GameplayWorld {
     fn unseat(&mut self, rider: EntityId) -> Option<Seated> {
         let seated = self.rides.riders.remove(&rider)?;
         self.rides.climbing.remove(&rider);
+        self.rides.told_off.remove(&rider);
         self.rides.motion.remove(&seated.ride);
         self.rides.announced.remove(&seated.ride);
         if let Some(fixed) = self.rides.walked.remove(&rider)
@@ -1470,7 +1479,7 @@ impl GameplayWorld {
 
     /// The script commands of rides: `ExitAllRidersFromRide`, `EnterRide`, `macMountRide` and
     /// `ExitRide`. `None` when `name` is none of them.
-    pub(super) fn ride_action(
+    pub(crate) fn ride_action(
         &mut self,
         targets: &[EntityId],
         name: &str,
@@ -1480,7 +1489,13 @@ impl GameplayWorld {
             "ExitAllRidersFromRide" => {
                 for &ride in targets {
                     for rider in self.riders_of(ride) {
-                        self.leave_ride(rider);
+                        // T09-838: a player climbs off as by his own key (his session plays it);
+                        // a puppet has no exit sequence here (stand-in).
+                        if self.players.contains_key(&rider) {
+                            self.rides.told_off.insert(rider);
+                        } else {
+                            self.leave_ride(rider);
+                        }
                     }
                 }
             }
