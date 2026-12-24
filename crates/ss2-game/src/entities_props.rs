@@ -431,20 +431,6 @@ fn flag_of(record: &Record, members: [(&str, &str); 2]) -> bool {
     })
 }
 
-/// A setting a prop's record holds under either of two members, and holds as "no"; a record
-/// without it leaves it on.
-fn flag_off(record: &Record, members: [(&str, &str); 2]) -> bool {
-    members
-        .iter()
-        .find_map(
-            |(owner, name)| match record.find(&MemberKey::named(owner, name)) {
-                Some(RecordValue::Int(v)) => Some(*v == 0),
-                _ => None,
-            },
-        )
-        .unwrap_or(false)
-}
-
 /// What the hulls of a model are kept under: the model, the mechanism's name and, where a pose
 /// animation changes them, that pose after it.
 fn mechanism_key(model: &str, mechanism: &str, pose: &str) -> (String, String) {
@@ -646,12 +632,10 @@ impl GameplayWorld {
             grip: None,
             grab: Vec3::ZERO,
             hand_velocity: Vec3::ZERO,
-            effects_off: flag_off(
-                record,
-                [
-                    ("SPropEntity", "en_bSpawnEffects"),
-                    ("SPropProperties", "ep_bSpawnEffects"),
-                ],
+            // `en_bSpawnEffects`, "Collision effects": off only where the record says so.
+            effects_off: matches!(
+                record.find(&MemberKey::named("SPropEntity", "11")),
+                Some(RecordValue::Int(0))
             ),
             spin: Vec3::ZERO,
             tumbling: false,

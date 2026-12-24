@@ -704,7 +704,7 @@ fn a_prop_put_down_keeps_the_speed_the_hands_gave_it() {
 #[test]
 fn a_prop_with_collision_effects_off_throws_up_no_splash() {
     let mut record = prop(1, [0.0, 0.0, 0.0], STONE);
-    record = record.member("SPropEntity", "en_bSpawnEffects", RecordValue::Int(0));
+    record = record.member("SPropEntity", "11", RecordValue::Int(0));
     let mut spawned = GameplayWorld::new();
     let id = spawned.spawn_records(&[record]).entities[0].1.unwrap();
     assert!(spawned.prop(id).unwrap().effects_off);

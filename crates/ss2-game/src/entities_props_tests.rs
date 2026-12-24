@@ -321,6 +321,7 @@ fn the_retail_props_get_health_from_their_models_and_name_their_death_spawners()
     let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
     let (mut placed, mut health, mut spawners, mut templates, mut named) = (0, 0, 0, 0, 0);
     let (mut models, mut unread, mut chains, mut embedded) = (0, 0, 0, 0);
+    let mut silent = 0;
     let mut bodies = [0_usize; 8];
     let mut worlds = 0;
     for level in &levels {
@@ -359,6 +360,7 @@ fn the_retail_props_get_health_from_their_models_and_name_their_death_spawners()
         spawners += s;
         templates += world.dormant_prop_templates();
         worlds += usize::from(n > 0);
+        silent += world.props.values().filter(|p| p.effects_off).count();
         for data in world.prop_models.values() {
             match data {
                 None => unread += 1,
@@ -385,6 +387,11 @@ fn the_retail_props_get_health_from_their_models_and_name_their_death_spawners()
         "most props can break: {health} of {placed}"
     );
     assert!(spawners > 0);
+    eprintln!("T09-828: {silent} props with collision effects off");
+    assert!(
+        silent > 0 && silent < placed / 4,
+        "the record's flag is read: {silent} of {placed}"
+    );
 }
 
 #[test]
