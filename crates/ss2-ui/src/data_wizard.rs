@@ -290,6 +290,9 @@ pub enum WizardInput {
     Home,
     /// The end key.
     End,
+    /// A file or folder was dropped on the window (T10-037): the wizard checks it like a typed path. A drop while a check or a search
+    /// runs, or on a finished wizard, does nothing; of several dropped at once the first is taken.
+    Dropped(PathBuf),
 }
 
 /// What the app must do after an event.
@@ -710,7 +713,20 @@ impl DataWizard {
                 self.edit(TextField::end, false);
                 None
             }
+            WizardInput::Dropped(path) => self.dropped(path),
         }
+    }
+
+    /// A dropped path is checked at once, from the screen it was dropped on (a result keeps the screen it came from). The field keeps
+    /// the path, so that "Choose another folder" shows it for correcting.
+    fn dropped(&mut self, path: PathBuf) -> Option<WizardCommand> {
+        let from = match self.view {
+            WizardView::Candidates | WizardView::Manual => self.view,
+            WizardView::Result => self.return_to,
+            _ => return None,
+        };
+        self.field.set(&path.to_string_lossy());
+        self.validate(path, from)
     }
 
     /// Edit the field. Typing (`takes_focus`) moves the focus to the field first, the other keys only act when it already has it.
@@ -1001,6 +1017,9 @@ impl DataWizard {
             };
             Self::centered(list, 212.0, 28.0, DIM, text);
         }
+        let drop =
+            self.say("SS2RSWizard.DropHint=You can also drag the game's folder onto this window.");
+        Self::centered(list, 1010.0, 26.0, DIM, drop);
         let x = (CANVAS_W - ROW_W) / 2.0;
         if n == 0 {
             let r = Self::slot_rect(x, 0);
@@ -1099,7 +1118,7 @@ impl DataWizard {
             DIM,
             TextAlign::Left,
             self.say(
-                "SS2RSWizard.Paste=Paste a path or type it. Enter checks it, Escape goes back.",
+                "SS2RSWizard.Paste=Paste a path, type it, or drag the folder onto this window. Enter checks it, Escape goes back.",
             ),
         );
         let check = self.say("SS2RSWizard.Check=Check this folder");

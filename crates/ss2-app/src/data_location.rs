@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use ss2_ui::data_wizard::{DataWizard, WizardCandidate, WizardCommand, WizardReport};
 use ss2_vfs::{
     CandidateSource, Discovery, Environment, LoadedChoice, Os, RememberedChoice, Startup,
-    ValidationSummary, WizardReason, check_install, choice_file, discover, forget_choice,
-    load_choice, resolve_startup, save_choice, summarize,
+    ValidationSummary, WizardReason, check_install, choice_file, correct_pick, discover,
+    forget_choice, load_choice, resolve_startup, save_choice, summarize,
 };
 
 /// Where the remembered choice lives: next to `settings.toml`, in the config folder.
@@ -117,6 +117,17 @@ pub fn wizard_report(summary: &ValidationSummary) -> WizardReport {
     }
 }
 
+/// Check what the player picked (typed, pasted or dropped): the folder it stands for ([`correct_pick`]: the file's folder, the game's
+/// folder one level down or up), checked like any other, with a first line saying what was changed.
+pub fn validate_pick(pick: &Path) -> WizardReport {
+    let picked = correct_pick(pick);
+    let mut report = wizard_report(&summarize(&check_install(&picked.dir)));
+    if let Some(note) = picked.note {
+        report.lines.insert(0, format!("NOTE: {note}"));
+    }
+    report
+}
+
 /// What the app does after a command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -165,9 +176,7 @@ impl<'a> Host<'a> {
                 let found = discover(self.env, self.remembered().as_deref());
                 Answer::Candidates(wizard_candidates(&found))
             }
-            WizardCommand::Validate(dir) => {
-                Answer::Report(wizard_report(&summarize(&check_install(&dir))))
-            }
+            WizardCommand::Validate(dir) => Answer::Report(validate_pick(&dir)),
             WizardCommand::Accept(dir) => {
                 let choice = RememberedChoice {
                     dir: dir.clone(),
