@@ -386,6 +386,17 @@ impl ProfileScreen {
         self.wheel(canvas_dy / (pitch * ROWS_PER_NOTCH));
     }
 
+    /// Where a tap at `p` goes (T03-072): a near miss of the list counts for its nearest row, up to `reach`
+    /// canvas units. Not while a popup or a player's page is up.
+    pub fn snap_tap(&self, p: Vec2, reach: f32) -> Vec2 {
+        if self.popup.is_some() || self.hub.is_some() {
+            return p;
+        }
+        let shown = self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS);
+        let rows = shown.map(|r| row_rect(r - self.scroll));
+        crate::tap_snap::snap(p, reach, rows, &[back_rect()])
+    }
+
     fn row_at(&self, p: Vec2) -> Option<usize> {
         (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
             .find(|&r| row_rect(r - self.scroll).contains(p))

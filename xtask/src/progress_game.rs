@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 pub const FILE: &str = "docs/progress-game.tsv";
 
 /// The columns after `date`, in file order.
-pub const COLUMNS: [&str; 10] = [
+pub const COLUMNS: [&str; 14] = [
     "file_types",
     "file_types_loading",
     "files",
@@ -19,15 +19,21 @@ pub const COLUMNS: [&str; 10] = [
     "classes_registered",
     "records",
     "records_registered",
+    "weapons",
+    "weapons_working",
+    "enemies",
+    "enemies_resolved",
 ];
 
 /// What each pair of [`COLUMNS`] (the whole, then the part) says.
-const LINES: [&str; 5] = [
+const LINES: [&str; 7] = [
     "File types with a reader where every file loads",
     "Files of a type with a reader that load",
     "Levels that load",
     "Entity classes of the levels that the game registers",
     "Entity records of a registered class",
+    "Weapons that can be taken up and fired",
+    "Enemy parameter files with every attack resolved",
 ];
 
 /// One measurement.
@@ -36,7 +42,7 @@ pub struct Measurement {
     /// When it was taken (`YYYY-MM-DD`).
     pub date: String,
     /// The counts, in [`COLUMNS`] order.
-    pub counts: [usize; 10],
+    pub counts: [usize; 14],
 }
 
 /// Read the file: `#` comments, the header line, then tab-separated rows, oldest first.
@@ -61,7 +67,7 @@ pub fn parse(text: &str) -> Result<Vec<Measurement>, String> {
         if fields.len() != expected.len() {
             return Err(bad("wrong number of fields"));
         }
-        let mut counts = [0; 10];
+        let mut counts = [0; 14];
         for (n, field) in counts.iter_mut().zip(&fields[1..]) {
             *n = field.parse().map_err(|_| bad("a count is not a number"))?;
         }
@@ -160,8 +166,8 @@ mod tests {
     #[test]
     fn the_latest_measurement_is_shown_with_the_one_before() {
         let rows = parse(&file(&[
-            "2026-01-01 4 2 10 8 3 1 8 4 100 50",
-            "2026-02-01 4 3 10 9 3 2 8 6 100 75",
+            "2026-01-01 4 2 10 8 3 1 8 4 100 50 4 1 9 5",
+            "2026-02-01 4 3 10 9 3 2 8 6 100 75 4 3 9 9",
         ]))
         .unwrap();
         let md = render_markdown(Some(&rows));
@@ -178,7 +184,7 @@ mod tests {
             json.starts_with("{\"a\":1,\"game\":{\"date\":\"2026-02-01\",\"file_types\":4,"),
             "{json}"
         );
-        assert!(json.ends_with("\"records_registered\":75}}\n"), "{json}");
+        assert!(json.ends_with("\"enemies_resolved\":9}}\n"), "{json}");
     }
 
     #[test]
@@ -195,9 +201,9 @@ mod tests {
         assert!(parse("date\tlevels\n").is_err());
         assert!(parse(&file(&[])).is_err());
         assert!(parse(&file(&["2026-01-01 4 2"])).is_err());
-        assert!(parse(&file(&["2026-01-01 4 x 10 8 3 1 8 4 100 50"])).is_err());
+        assert!(parse(&file(&["2026-01-01 4 x 10 8 3 1 8 4 100 50 4 1 9 5"])).is_err());
         assert!(
-            parse(&file(&["2026-01-01 4 5 10 8 3 1 8 4 100 50"])).is_err(),
+            parse(&file(&["2026-01-01 4 5 10 8 3 1 8 4 100 50 4 1 9 5"])).is_err(),
             "more types load than there are"
         );
     }

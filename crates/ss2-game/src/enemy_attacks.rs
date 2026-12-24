@@ -1216,6 +1216,59 @@ pub fn resolve_tables(vfs: &dyn Vfs, params_path: &str) -> Result<AttackTables, 
         .unwrap_or_default())
 }
 
+/// Whether every attack a `CPuppetAttack` record lists came through into `tables`: named, so that a behaviour can
+/// order it, a melee attack's blasts with their damage, every blast of a shooting process with bullets or a
+/// projectile that loads. An attack of a list the engine does not read is not resolved. `None` when the record has
+/// nothing to hit with (only blast-less animations, or nothing), which is no enemy (T11-012b).
+pub(crate) fn attacks_resolved(attack: &ParamObject, tables: &AttackTables) -> Option<bool> {
+    fn has<T>(table: &[(String, T)], id: &str) -> bool {
+        table.iter().any(|(name, _)| name == id)
+    }
+    let ident = |o: &ParamObject, name: &str| match o.find(name) {
+        Some(ParamValue::Ident(id)) => id.clone(),
+        _ => String::new(),
+    };
+    let (mut armed, mut resolved) = (false, true);
+    for member in attack.members.iter().filter(|m| m.name.starts_with("pa_")) {
+        for entry in member.value.as_list().unwrap_or(&[]) {
+            let Some(entry) = entry.as_object() else {
+                continue;
+            };
+            let (hits, ok) = match member.name.as_str() {
+                "pa_cmaMelee" => {
+                    let id = ident(entry, "ma_idName");
+                    let hits = entry
+                        .find("sp_cmbMeleeBlasts")
+                        .and_then(ParamValue::as_list)
+                        .is_some_and(|b| !b.is_empty());
+                    (
+                        hits,
+                        has(&tables.swings, &id) && (!hits || has(&tables.melee, &id)),
+                    )
+                }
+                "pa_claLeap" => (true, has(&tables.leaps, &ident(entry, "la_idName"))),
+                "pa_crofRunOverFoe" => (true, has(&tables.run_overs, &ident(entry, "rof_idName"))),
+                "pa_aspShoot" => {
+                    let id = ident(entry, "sp_idName");
+                    let fires = tables.series.iter().any(|(name, series)| {
+                        *name == id
+                            && !series.blasts.is_empty()
+                            && series
+                                .blasts
+                                .iter()
+                                .all(|b| b.bullets.is_some() || b.projectile.is_some())
+                    });
+                    (true, fires)
+                }
+                _ => (true, false),
+            };
+            armed |= hits;
+            resolved &= ok;
+        }
+    }
+    armed.then_some(resolved)
+}
+
 #[cfg(test)]
 #[path = "enemy_attacks_tests.rs"]
 mod tests;
