@@ -20,6 +20,7 @@ use ss2_format_fx::pfx::Effect;
 use ss2_format_tex::Texture;
 use ss2_game::entities::{EffectState, GameplayWorld};
 use ss2_game::shaker::ShakingParams;
+use ss2_particles::effect::{LifeType, existence_time};
 use ss2_particles::{Collider, EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
@@ -50,6 +51,8 @@ struct EntityEffect {
     starts: u32,
     /// Its serial in the level's file, by which its vis group is found.
     serial: Option<u32>,
+    /// Seconds after its start that a one-shot effect is over; `None` for one that goes on.
+    lasts: Option<f32>,
 }
 
 /// The particle effects of the level being played.
@@ -68,6 +71,8 @@ pub(crate) struct LevelParticles {
     items: ItemParticles,
     /// Seeds the next one-shot effect's random numbers.
     next_seed: u64,
+    /// Whether [`Self::sync`] ran: its first run finds the state a level or a saved game left.
+    synced: bool,
     /// One per texture key of the system; `None` until loaded (or when it cannot be: drawn white).
     textures: Vec<Option<Option<TextureHandle>>>,
     /// The pictures read so far, by lower-case path (T03-046), the ones no effect has shown yet among them.
@@ -104,6 +109,8 @@ impl LevelParticles {
             let effect = load_file(&mut files, vfs, &setup.effect);
             let Some(effect) = effect else { continue };
             settle = settle.max(settle_time(&effect));
+            let lasts = (LifeType::from_raw(effect.life_type) == LifeType::Once)
+                .then(|| existence_time(&effect));
             let handle = system.spawn(
                 effect,
                 owner_of(gameplay, setup.entity),
@@ -119,6 +126,7 @@ impl LevelParticles {
                 emitting: false,
                 starts: 0,
                 serial: setup.serial,
+                lasts,
             });
         }
         // T09-273: and what the items, placed or yet to be made, glow with.
@@ -137,6 +145,7 @@ impl LevelParticles {
             puppets: PuppetEffectsView::default(),
             items,
             next_seed: 1 << 32,
+            synced: false,
             textures: Vec::new(),
             pictures: BTreeMap::new(),
             textures_for: None,
@@ -297,6 +306,11 @@ impl LevelParticles {
             let state = gameplay.effect_state(e.entity).unwrap_or_default();
             let emitting = gameplay.effect_emitting(e.entity).unwrap_or(false);
             let starts = gameplay.effect_starts(e.entity);
+            // A one-shot that was over before this view was made (a saved game's) stays over: taken as applied,
+            // so that only another `Start` plays it.
+            if !self.synced && is_over(e.lasts, state, gameplay.effect_age(e.entity)) {
+                (e.state, e.starts, e.emitting) = (state, starts, emitting);
+            }
             if begins_anew((e.state, e.starts), (state, starts)) {
                 match state {
                     EffectState::Started => self.system.start(e.handle),
@@ -318,6 +332,7 @@ impl LevelParticles {
             self.system
                 .set_owner(e.handle, owner_of(gameplay, e.entity));
         }
+        self.synced = true;
         self.items.sync(gameplay, &mut self.system);
     }
 
@@ -434,6 +449,12 @@ impl LevelParticles {
 /// effect once more (`Start` always runs the started state, which plays the effect from its beginning).
 fn begins_anew(applied: (EffectState, u32), now: (EffectState, u32)) -> bool {
     applied.0 != now.0 || (now.0 == EffectState::Started && applied.1 != now.1)
+}
+
+/// Whether an effect in `state`, started `age` seconds ago, has played out: a one-shot that `lasts` no longer
+/// than that. Loops never have, nor has one whose start is not known.
+fn is_over(lasts: Option<f32>, state: EffectState, age: Option<f32>) -> bool {
+    state == EffectState::Started && lasts.zip(age).is_some_and(|(lasts, age)| age >= lasts)
 }
 
 /// The level's static geometry as the particles' ray target (the engine casts one ray per particle per frame).

@@ -135,6 +135,12 @@ impl DebrisView {
         self.debris.set_limit(limit as usize);
     }
 
+    /// Put a saved game's pieces back ([`Debris::restore`]), at most `limit` of them.
+    pub(crate) fn restore(&mut self, pieces: Vec<Piece>, limit: u32) {
+        self.set_limit(limit);
+        self.debris.restore(pieces);
+    }
+
     /// The pieces there are.
     pub(crate) fn pieces(&self) -> &[Piece] {
         self.debris.pieces()
@@ -279,5 +285,45 @@ impl DebrisView {
                 &mut bodies.glass,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ss2_core::math::Quat;
+
+    use super::*;
+
+    #[test]
+    fn saved_pieces_come_back_up_to_the_limit_and_new_ones_are_told_apart() {
+        let mut broke = DebrisView::default();
+        for n in 0..3 {
+            broke.debris.fling(
+                "a.mdl",
+                Vec3::Y * n as f32,
+                Quat::IDENTITY,
+                1.0,
+                Vec3::X,
+                Vec3::ZERO,
+                5.0,
+                PieceBody::default(),
+            );
+        }
+        let saved = broke.pieces().to_vec();
+        let mut loaded = DebrisView::default();
+        loaded.restore(saved.clone(), 2);
+        assert_eq!(loaded.pieces(), &saved[1..], "the newest");
+        loaded.restore(saved.clone(), 20);
+        loaded.debris.fling(
+            "a.mdl",
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            1.0,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            5.0,
+            PieceBody::default(),
+        );
+        assert!(loaded.pieces()[3].id > saved[2].id);
     }
 }

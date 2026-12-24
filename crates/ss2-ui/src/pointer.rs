@@ -25,6 +25,14 @@ impl Menu {
         self.pressed.is_some() && self.pressed == hit
     }
 
+    /// Whether a press at `p` that was just taken is on something a mouse clicks at once: a button, an answer of an
+    /// open question or the screen's Back. Not a slider's track, which a press sets.
+    pub fn press_activates(&self, p: Vec2) -> bool {
+        self.release_activates(p)
+            || self.question.is_none()
+                && crate::menu_skin::back_rect(self.screen()).is_some_and(|r| r.contains(p))
+    }
+
     pub(crate) fn handle_pointer(&mut self, input: UiInput) -> Vec<MenuCommand> {
         let list = items(self.screen());
         let rects = self.item_rects();

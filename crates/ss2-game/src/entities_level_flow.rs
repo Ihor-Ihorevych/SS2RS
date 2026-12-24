@@ -529,6 +529,8 @@ pub(super) struct LevelFlow {
     emitting: BTreeMap<EntityId, bool>,
     /// How often a script has started each effect: a start of one that runs begins it afresh.
     effect_starts: BTreeMap<EntityId, u32>,
+    /// The clock tick each effect was last started at: after a load, a one-shot that is over stays over.
+    effect_started_at: BTreeMap<EntityId, u64>,
     /// The effects with a sound of their own, and whether it loops.
     effect_sounds: BTreeMap<EntityId, bool>,
     /// The effects that hang on each parent: they end when it is destroyed.
@@ -705,6 +707,9 @@ impl GameplayWorld {
                         },
                     );
                     flow.emitting.insert(id, auto);
+                    if auto {
+                        flow.effect_started_at.insert(id, flow.clock);
+                    }
                     if let Some(RecordValue::File(effect)) =
                         record.find(&MemberKey::named("CEffectProperties", "1"))
                     {
@@ -1200,6 +1205,7 @@ impl GameplayWorld {
             if state == Some(EffectState::Started) {
                 let starts = self.flow.effect_starts.entry(t).or_default();
                 *starts = starts.wrapping_add(1);
+                self.flow.effect_started_at.insert(t, self.flow.clock);
             }
             self.flow.emitting.insert(t, emitting);
             // The effect's own sound goes with it (T09-292).
@@ -1549,6 +1555,14 @@ impl GameplayWorld {
     #[must_use]
     pub fn effect_starts(&self, id: EntityId) -> u32 {
         self.flow.effect_starts.get(&id).copied().unwrap_or(0)
+    }
+
+    /// Seconds since effect `id` was last started; `None` when that is not known (it never was, or the save is
+    /// older than this).
+    #[must_use]
+    pub fn effect_age(&self, id: EntityId) -> Option<f32> {
+        let started = *self.flow.effect_started_at.get(&id)?;
+        Some(self.flow.clock.saturating_sub(started) as f32 / TRIGGER_TICK_HZ as f32)
     }
 
     /// The state of every effect entity, for the co-op players (T08-089): one byte each, in the order of the level,

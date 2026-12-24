@@ -281,6 +281,11 @@ mod author.
 - Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
 - Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
 - Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
+- Menus: holding Enter or Escape acts once, as in the original; a held Escape no longer pauses the game again right after resuming it.
+- Menus: Back on the main menu and on a yes/no popup makes no sound, as in the original.
+- Saves: a one-off effect a script had started and that was over no longer plays again after every load.
+- Saves: the pieces of broken things lying about or still flying are there again after a load.
+- Menus: a mouse button clicks as it goes down, as in the original, and after a click the button under the resting pointer has the focus at once.
 - A boss's rock and other shots whose model is not centred on its origin are met where the model is: Kwongo's first rock no longer bursts on a turret in front of the player.
 - A game saved under water is heard as under water again after it is loaded.
 - A breaking object that leaves a wreck behind still hurts what stands around it when it blows up (T09-855).

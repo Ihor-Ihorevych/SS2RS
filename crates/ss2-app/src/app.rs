@@ -902,6 +902,14 @@ struct App {
     touch_art: crate::touch_art::TouchArt,
     /// What the touch controls feed in is the app's own, not the player's: the mouse stand-in leaves it alone.
     touch_synthetic: bool,
+    /// Whether the mouse events being handled are a menu finger's ([`app_touch`]): it acts when lifted.
+    finger_click: bool,
+    /// The mouse's left button that went down over a menu and is not up yet: whether it has already clicked what it
+    /// went down on. `None` for one that went down elsewhere (the fire button of a game a menu opened over).
+    menu_press: Option<bool>,
+    /// A canvas for tests, which have no window.
+    #[cfg(test)]
+    test_canvas: Option<Canvas>,
     /// The left mouse button is down as a finger (the mouse stands in for one).
     mouse_finger_down: bool,
     /// Whether the window has the focus (a movie stops while it has not): the system's word, less the time the app
@@ -1330,6 +1338,10 @@ impl App {
             touch_frame: ss2_ui::hud::HudFrame::default(),
             touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
+            finger_click: false,
+            menu_press: None,
+            #[cfg(test)]
+            test_canvas: None,
             mouse_finger_down: false,
             window_focused: true,
             os_focused: true,
@@ -1489,6 +1501,10 @@ impl App {
     }
 
     fn canvas(&self) -> Option<Canvas> {
+        #[cfg(test)]
+        if self.test_canvas.is_some() {
+            return self.test_canvas;
+        }
         let (w, h) = self.window.as_ref()?.size();
         crate::window_canvas(w, h)
     }
@@ -1498,6 +1514,52 @@ impl App {
             let p = canvas.to_canvas(self.cursor);
             self.dispatch(make(p));
         }
+    }
+
+    /// The left button over the menus. A mouse clicks a button of the menu as it goes down, as the original's does,
+    /// and what the screen that follows has under the resting pointer takes the focus. A finger acts when lifted (it
+    /// may be scrolling), and so do the lists and the options, where a press can begin a drag.
+    fn left_button(&mut self, pressed: bool) {
+        if self.finger_click {
+            let make: fn(Vec2) -> UiInput = if pressed {
+                UiInput::PointerPressed
+            } else {
+                UiInput::PointerReleased
+            };
+            self.pointer(make);
+            return;
+        }
+        if pressed {
+            self.pointer(UiInput::PointerPressed);
+            let clicks = self.press_clicks();
+            self.menu_press = Some(clicks);
+            if !clicks {
+                return;
+            }
+        } else {
+            match self.menu_press.take() {
+                Some(true) => return,
+                Some(false) => {}
+                // Not a click: the pointer's place says nothing about the focus.
+                None => {
+                    self.pointer(UiInput::PointerReleased);
+                    return;
+                }
+            }
+        }
+        self.pointer(UiInput::PointerReleased);
+        self.pointer(UiInput::PointerMoved);
+    }
+
+    /// Whether the press just taken is on a button of the menu, which it clicks at once.
+    fn press_clicks(&self) -> bool {
+        matches!(self.menu_place(), Some(Place::Menu(..)))
+            && self.coop_screen.is_none()
+            && self.demo.is_none()
+            && self.movie.is_none()
+            && self
+                .canvas()
+                .is_some_and(|c| self.menu.press_activates(c.to_canvas(self.cursor)))
     }
 
     /// Whether the open console holds the world: in a game of one's own, not in a network one.
@@ -1759,13 +1821,16 @@ impl App {
             // As with a chapter: read them from the state the save leaves.
             ready_particles = None;
         }
+        let mut debris = crate::debris_view::DebrisView::default();
         if let Some(mut save) = saved {
             team = std::mem::take(&mut save.info.team);
+            let pieces = std::mem::take(&mut save.info.debris);
             match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
                     self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
+                    debris.restore(pieces, self.game.video.max_debris);
                 }
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
@@ -1897,7 +1962,7 @@ impl App {
             bodies_sent: false,
             muzzle: muzzle(),
             particles_clock: 0.0,
-            debris: Default::default(),
+            debris,
             tracers: Default::default(),
             blob_shadows: Default::default(),
             static_casters,
@@ -2196,17 +2261,40 @@ impl App {
             (&before, input),
             (Some(Place::Menu(..)), UiInput::PointerReleased(p)) if self.menu.release_activates(p)
         );
+        let asked = self.asks_yes_or_no();
         self.take_input(input);
+        let swallows_back = self.swallows_back(before.as_ref(), asked);
         if self.menu_view.ready()
             && let Some(sound) = menu_view::click(
                 before.as_ref(),
                 self.menu_place().as_ref(),
                 input,
                 on_button,
+                swallows_back,
             )
         {
             self.sound.menu_sound(sound);
         }
+    }
+
+    /// Whether a yes/no question is up.
+    fn asks_yes_or_no(&self) -> bool {
+        if let Some(profiles) = &self.profile_screen {
+            profiles.view().question.is_some()
+        } else if let Some(slots) = &self.slots {
+            slots.asking()
+        } else {
+            matches!(self.state.scene, Scene::Menu) && self.menu.question_focus().is_some()
+        }
+    }
+
+    /// Whether the Back just taken at `before` was swallowed: by the main menu, or by a yes/no popup that was
+    /// `asked` before it and still is.
+    fn swallows_back(&self, before: Option<&Place>, asked: bool) -> bool {
+        let main_menu = matches!(before, Some(Place::Menu(ss2_ui::ScreenId::Title, _)))
+            && self.coop_screen.is_none()
+            && self.menu_place().as_ref() == before;
+        main_menu || (asked && self.asks_yes_or_no())
     }
 
     fn take_input(&mut self, input: UiInput) {
@@ -2759,7 +2847,10 @@ impl App {
             self.open_setup(None);
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
-        } else if let Some(nav) = nav_for_key(key) {
+        } else if let Some(nav) = nav_for_key(key)
+            // Backspace is Back too: its repeats are for text fields.
+            && !(repeat && nav == NavInput::Back)
+        {
             let naming =
                 self.slots.as_ref().is_some_and(SlotScreen::naming) || self.profile_naming();
             self.dispatch(UiInput::Nav(nav));
@@ -2775,6 +2866,15 @@ impl App {
     /// Input while a level is being played: Esc and Start pause, a click takes the mouse back (after focus was
     /// lost), F12 still takes a screenshot, everything else goes to the controls.
     fn play_input(&mut self, input: InputEvent) {
+        if matches!(
+            input,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                ..
+            }
+        ) {
+            self.menu_press = None;
+        }
         // T09-580, T09-581: while a cutscene camera is the view a fire press skips it, and no press
         // does what it does in play.
         let cutscene = self.cutscene_is_view();
@@ -5535,6 +5635,18 @@ impl AppHandler for App {
                 return self.control();
             }
         }
+        // Yes, No and the F keys act once a press, as the original's menu commands do (`docs/re/gui.md`); only the
+        // directions, and Backspace in a text field, go on while held. A held Esc must not pause a game again
+        // as soon as it has resumed it either.
+        if let PlatformEvent::Input(InputEvent::Key {
+            key,
+            pressed: true,
+            repeat: true,
+        }) = &event
+            && acts_once(*key)
+        {
+            return self.control();
+        }
         if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event
             && self.wizard.is_some()
         {
@@ -5657,14 +5769,7 @@ impl AppHandler for App {
             PlatformEvent::Input(InputEvent::MouseButton {
                 button: MouseButton::Left,
                 pressed,
-            }) => {
-                let make: fn(Vec2) -> UiInput = if pressed {
-                    UiInput::PointerPressed
-                } else {
-                    UiInput::PointerReleased
-                };
-                self.pointer(make);
-            }
+            }) => self.left_button(pressed),
             // The original's menus take the right button as Back.
             PlatformEvent::Input(InputEvent::MouseButton {
                 button: MouseButton::Right,
@@ -5945,6 +6050,15 @@ impl PlatformApp for App {
         }
         self.window = None;
     }
+}
+
+/// Whether holding `key` down does no more than pressing it.
+fn acts_once(key: KeyCode) -> bool {
+    use KeyCode as K;
+    matches!(
+        key,
+        K::Enter | K::Space | K::Escape | K::F1 | K::F2 | K::F3 | K::F4
+    )
 }
 
 #[cfg(test)]

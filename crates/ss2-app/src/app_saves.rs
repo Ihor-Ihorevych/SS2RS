@@ -44,6 +44,7 @@ fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> Result<SaveGame,
         progress: Some(SaveProgress::of(&playing.session)),
         mods,
         totals: None,
+        debris: playing.debris.pieces().to_vec(),
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
@@ -286,6 +287,7 @@ impl App {
                     let none = SaveTotals::default();
                     LevelRecords::load(dir).totals(id, none, none)
                 }),
+                debris: Vec::new(),
             },
             weapons: None,
             state: Vec::new(),
