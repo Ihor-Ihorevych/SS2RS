@@ -13,11 +13,11 @@
 //! * **Relative path** (`SCameraProperties.3`): the sampled placement is composed onto the
 //!   camera's own placement (`placement x sampled`); without it the sampled placement is the
 //!   world placement.
-//! * **Target** (`SCameraProperties.6`, 3 cameras of 76): the camera looks at the position of the
-//!   `Target` track (composed the same way). The original turns the rotation by a pitch and a
-//!   yaw toward it, with a pitch band and a threshold whose values were not read: here the
-//!   rotation **is** the look-at rotation (a stand-in), unless the target is closer than a
-//!   millimetre.
+//! * **Target** (`SCameraProperties.6`, 3 cameras of 76): the path's rotation is turned by the
+//!   heading and pitch that look from the `Camera` track's position at the `Target` track's, both
+//!   as the tracks give them (before the placement is composed on). Without a `Target` track
+//!   (2 of the 3) the target is the origin of the tracks' space. Within [`LOOK_MIN_SQUARED`]
+//!   there is no turn; past [`LOOK_VERTICAL`] straight up or down the heading is 0.
 //! * **Master** (`SCameraProperties.5`, 0 in all 76 cameras) and the parent's placement and
 //!   orientation (`.11`, 0 in all) are not modelled.
 //! * The **field of view** is a *factor* times [`FOV_FACTOR_DEGREES`]: `Camera.FOV` is a factor
@@ -38,6 +38,11 @@ const TARGET: &str = "Target";
 const FOV: &str = "Camera.FOV";
 const ASPECT: &str = "Camera.Aspect";
 const FADE: &str = "Camera.Fade";
+
+/// The squared distance to the target up to which a camera does not turn to it.
+pub const LOOK_MIN_SQUARED: f32 = 1.0e-5;
+/// The vertical part of the direction to the target past which its heading is not taken.
+pub const LOOK_VERTICAL: f32 = 0.99;
 
 /// What a field-of-view factor is multiplied by, degrees (module docs: implied by the data).
 pub const FOV_FACTOR_DEGREES: f32 = 90.0;
@@ -111,23 +116,33 @@ pub fn sample_camera(anim: &Animation, elapsed: f32, defaults: &CameraDefaults) 
             )
         }
     };
-    let camera = place(
-        anim.translation_index(CAMERA)
-            .and_then(|i| pose.translations.get(i).copied()),
-        anim.rotation_index(CAMERA)
-            .and_then(|i| pose.rotations.get(i).copied()),
-    );
-    let mut rotation = camera.rotation;
-    if defaults.use_target
-        && let Some(target) = anim
+    let translation = anim
+        .translation_index(CAMERA)
+        .and_then(|i| pose.translations.get(i).copied());
+    let mut rotation = anim
+        .rotation_index(CAMERA)
+        .and_then(|i| pose.rotations.get(i).copied());
+    if defaults.use_target {
+        // What a missing path track stands for, in the tracks' space.
+        let fallback = if defaults.relative {
+            Transform::IDENTITY
+        } else {
+            defaults.placement
+        };
+        let target = anim
             .translation_index(TARGET)
             .and_then(|i| pose.translations.get(i).copied())
-    {
-        let target = place(Some(target), None).translation;
-        if let Some(look) = look_at(camera.translation, target) {
-            rotation = look;
+            .unwrap_or_default();
+        if let Some(look) = look_at(translation.unwrap_or(fallback.translation), target) {
+            let turned = Transform::new(
+                rotation.unwrap_or(fallback.rotation),
+                Transform::IDENTITY.translation,
+            )
+            .mul(&Transform::new(look, Transform::IDENTITY.translation));
+            rotation = Some(turned.rotation);
         }
     }
+    let camera = place(translation, rotation);
     let scalar = |name: &str, default: f32| {
         anim.scalar_index(name)
             .and_then(|i| pose.scalars.get(i).copied())
@@ -136,7 +151,7 @@ pub fn sample_camera(anim: &Animation, elapsed: f32, defaults: &CameraDefaults) 
     };
     CameraShot {
         position: camera.translation,
-        rotation,
+        rotation: camera.rotation,
         fov_degrees: (scalar(FOV, defaults.fov / FOV_FACTOR_DEGREES) * FOV_FACTOR_DEGREES)
             .clamp(FOV_RANGE_DEGREES.0, FOV_RANGE_DEGREES.1),
         aspect: scalar(ASPECT, defaults.aspect).max(0.01),
@@ -145,16 +160,21 @@ pub fn sample_camera(anim: &Animation, elapsed: f32, defaults: &CameraDefaults) 
 }
 
 /// The rotation that looks from `from` at `to` with +Y up (identity looks down -Z), `None` when
-/// they are closer than a millimetre.
+/// they are within [`LOOK_MIN_SQUARED`].
 #[must_use]
 pub fn look_at(from: [f32; 3], to: [f32; 3]) -> Option<[f32; 4]> {
     let d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
-    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if !(len.is_finite() && len > 1.0e-3) {
+    let squared = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if !(squared.is_finite() && squared > LOOK_MIN_SQUARED) {
         return None;
     }
-    let yaw = (-d[0]).atan2(-d[2]);
-    let pitch = (d[1] / len).clamp(-1.0, 1.0).asin();
+    let up = (d[1] / squared.sqrt()).clamp(-1.0, 1.0);
+    let yaw = if up.abs() > LOOK_VERTICAL {
+        0.0
+    } else {
+        (-d[0]).atan2(-d[2])
+    };
+    let pitch = up.asin();
     // yaw about +Y, then pitch about the turned X axis.
     let (sy, cy) = (yaw * 0.5).sin_cos();
     let (sp, cp) = (pitch * 0.5).sin_cos();

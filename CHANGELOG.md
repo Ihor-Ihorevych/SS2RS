@@ -63,6 +63,7 @@ mod author.
 
 ### Fixed
 
+- The cutscene cameras that follow a target (in Deserted Base, Land of Giants and Military Base) aim as the original works it out: the turn to the target comes on top of the camera path's own rotation.
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
 - On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
