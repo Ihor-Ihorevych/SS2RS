@@ -2791,10 +2791,8 @@ impl WorldGpu {
         // Water after the opaque geometry, which shows through it (T04-066); after the refraction when something
         // refracts (a river's refraction is drawn under its surface, T04-078).
         pass.set_bind_group(0, &self.camera_group, &[]);
-        if self.refraction.is_empty() {
-            if self.draw_static {
-                self.water.encode(&mut pass, &self.meshes);
-            }
+        if self.refraction.is_empty() && self.draw_static {
+            self.water.encode(&mut pass, &self.meshes);
         }
         // T04-081: each refracting draw reads its own crop of the picture at that point in the pass.
         let mut pass = if self.refraction.is_empty() {
