@@ -3171,3 +3171,47 @@ fn an_entry_gives_its_start_and_the_huds_pictures_a_frame_each() {
         [Turn::Made, Turn::Hud, Turn::Work, Turn::Work]
     );
 }
+
+fn held(key: KeyCode) -> ScriptStep {
+    InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: true,
+    }
+    .into()
+}
+
+#[test]
+fn a_held_enter_or_escape_acts_once_a_press() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    // OPTIONS is the fourth row of the main menu.
+    for _ in 0..3 {
+        run_script(&mut a, tap(KeyCode::ArrowDown));
+    }
+    let main = a.menu_place();
+    run_script(&mut a, [key(KeyCode::Enter, true)]);
+    let hub = a.menu_place();
+    assert_ne!(hub, main);
+    run_script(&mut a, [held(KeyCode::Enter), held(KeyCode::Enter)]);
+    assert_eq!(a.menu_place(), hub, "a held Enter went on choosing");
+    run_script(&mut a, [key(KeyCode::Enter, false)]);
+    // Esc and Backspace that went down in the menu, still held.
+    a.menu_keys.extend([KeyCode::Escape, KeyCode::Backspace]);
+    run_script(&mut a, [held(KeyCode::Escape), held(KeyCode::Backspace)]);
+    assert_eq!(a.menu_place(), hub, "a held Back went on going back");
+    run_script(&mut a, tap(KeyCode::Escape));
+    assert_ne!(a.menu_place(), hub);
+}
+
+#[test]
+fn a_held_escape_does_not_pause_the_game_again() {
+    let mut a = app();
+    let Some(_room) = entering_room(&mut a) else {
+        return;
+    };
+    until_playing(&mut a);
+    run_script(&mut a, [held(KeyCode::Escape)]);
+    assert!(a.is_playing(), "a repeat of Escape paused the game");
+}

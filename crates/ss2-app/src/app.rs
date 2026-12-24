@@ -2731,7 +2731,10 @@ impl App {
             self.open_setup(None);
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
-        } else if let Some(nav) = nav_for_key(key) {
+        } else if let Some(nav) = nav_for_key(key)
+            // Backspace is Back too: its repeats are for text fields.
+            && !(repeat && nav == NavInput::Back)
+        {
             let naming =
                 self.slots.as_ref().is_some_and(SlotScreen::naming) || self.profile_naming();
             self.dispatch(UiInput::Nav(nav));
@@ -5501,6 +5504,18 @@ impl AppHandler for App {
                 return self.control();
             }
         }
+        // Yes, No and the F keys act once a press, as the original's menu commands do (`docs/re/gui.md`); only the
+        // directions, and Backspace in a text field, go on while held. A held Esc must not pause a game again
+        // as soon as it has resumed it either.
+        if let PlatformEvent::Input(InputEvent::Key {
+            key,
+            pressed: true,
+            repeat: true,
+        }) = &event
+            && acts_once(*key)
+        {
+            return self.control();
+        }
         if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event
             && self.wizard.is_some()
         {
@@ -5911,6 +5926,15 @@ impl PlatformApp for App {
         }
         self.window = None;
     }
+}
+
+/// Whether holding `key` down does no more than pressing it.
+fn acts_once(key: KeyCode) -> bool {
+    use KeyCode as K;
+    matches!(
+        key,
+        K::Enter | K::Space | K::Escape | K::F1 | K::F2 | K::F3 | K::F4
+    )
 }
 
 #[cfg(test)]
