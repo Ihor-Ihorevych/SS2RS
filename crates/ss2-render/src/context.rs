@@ -2166,6 +2166,12 @@ impl Renderer {
         self.world.batch_looks_built
     }
 
+    /// Per static batch, the instance ranges `camera` can show on a square target, for the tests.
+    #[cfg(test)]
+    pub(crate) fn runs_seen(&self, camera: &Camera) -> Vec<Vec<std::ops::Range<u32>>> {
+        self.world.runs_seen(camera)
+    }
+
     /// How many static instances [`Self::set_world`] has made.
     #[cfg(test)]
     pub(crate) fn instances_made(&self) -> u64 {
