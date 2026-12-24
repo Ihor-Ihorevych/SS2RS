@@ -4128,10 +4128,6 @@ impl App {
             self.start_loading(&level);
         }
         if let Some(movie) = client_end {
-            // T09-853: the end may come while a menu is up: its movies and statistics take the screen.
-            self.state.scene = Scene::Playing;
-            self.hud.close_netricsa();
-            self.close_slots();
             self.leave_level(None);
             self.campaign_of_host = true;
             self.level_over(None, Some(movie));

@@ -275,6 +275,7 @@ mod author.
 - F9 pressed over the save list no longer leaves the list open behind the game (T09-855).
 - A D-pad direction released while a movie or a demo plays no longer keeps scrolling the next menu (T09-855).
 - Co-op: Escape on a joined player's loading screen now leaves the game, and a host that goes back to the level list keeps its players (T09-855).
+- Co-op: a level that ends while the host has the pause menu, Netricsa or the save list open shows its statistics to him too, not behind the menu (T09-855).
 - Co-op: the other players can shoot, throw grenades and pick things up while the host has the pause menu, Netricsa or the console open (T09-855).
 - Co-op: a joined player whose host leaves during the campaign's ending no longer loses the single-player automatic save (T09-855).
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.
