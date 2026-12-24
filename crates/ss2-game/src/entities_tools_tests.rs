@@ -622,3 +622,48 @@ fn a_co_op_player_sees_what_the_host_s_characters_hold() {
     client.replica_apply(&net);
     assert!(held(&client).is_empty());
 }
+
+/// T09-270: a blast whose centre is off the body meets it by the nearest part, so armour there
+/// stops it and another part there does not.
+#[test]
+fn a_blast_off_the_body_is_stopped_by_the_armour_nearest_to_it() {
+    let (mut world, id, _) = world();
+    let p = world.puppet_mut(id).unwrap();
+    let slab = |z: f32, part| Primitive {
+        kind: 1,
+        centre: Vec3::new(0.0, 1.0, z),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [2.0, 2.0, 0.2],
+        part,
+    };
+    p.solids = vec![
+        slab(-1.0, part_id("Door_Left")),
+        slab(1.0, part_id("Crystal")),
+    ]
+    .into();
+    p.alignment = crate::entities::Alignment::Evil;
+    p.tools.loadout = Some(Arc::new(Loadout {
+        mounted: Vec::new(),
+        shields: vec![Shield {
+            tool: String::new(),
+            part: part_id("Door_Left"),
+        }],
+        throws: Vec::new(),
+    }));
+    let origin = p.position;
+    let mut blast = |z: f32| {
+        let p = world.puppet_mut(id).unwrap();
+        let before = p.health;
+        p.receive_damage(DamageHit {
+            impulse: None,
+            amount: 25.0,
+            damage_type: DamageType::Explosion,
+            dealer: crate::play::PLAYER_TARGET,
+            direction: Vec3::ZERO,
+            point: origin + Vec3::new(0.0, 1.0, z),
+        });
+        before - p.health
+    };
+    assert_eq!(blast(-6.0), 0.0, "on the door's side");
+    assert!(blast(6.0) > 0.0, "on the crystal's side");
+}

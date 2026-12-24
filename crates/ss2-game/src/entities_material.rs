@@ -21,6 +21,10 @@ use super::{GameplayWorld, player_entity_id};
 use crate::free_body::MaterialDamage;
 use crate::projectile::{DamageHit, DamageTarget, DamageType};
 
+/// The friction of `HardWood.mat`, the floor of `2_3_Branchester` where the walker's two ground
+/// accelerations were measured in the original (T01-432, `docs/re/player-movement-constants.md`).
+const MEASURED_FLOOR_FRICTION: f32 = 0.447_21;
+
 /// Whether a clock stamped `last` (none: never) lets `damage` tick at `now`.
 fn due(last: Option<f64>, now: f64, damage: &MaterialDamage) -> bool {
     last.is_none_or(|l| now - l >= f64::from(damage.period) - 1e-6)
@@ -31,6 +35,20 @@ impl GameplayWorld {
     /// speed (`GetCurrentVelocityMultiplier`).
     pub(crate) fn player_floor_speed(&self, material: Option<PhysMaterialId>) -> f32 {
         material.map_or(1.0, |m| self.surfaces.speed(m, true))
+    }
+
+    /// What the player's walk on the ground is multiplied by on the floor of material `material`
+    /// (`None`: not on the ground, or nothing found under the feet), T04-146: the floor's friction
+    /// over [`MEASURED_FLOOR_FRICTION`], which is the original's `floor_grip` of this floor over
+    /// that of the measured one, and never more than 1: a rougher floor moves as the measured one
+    /// does. 1 with no floor or in a level whose surfaces were not read.
+    pub(crate) fn player_floor_grip(&self, material: Option<PhysMaterialId>) -> f32 {
+        match material {
+            Some(m) if !self.surfaces.is_empty() => {
+                (self.surfaces.get(m).friction / MEASURED_FLOOR_FRICTION).min(1.0)
+            }
+            _ => 1.0,
+        }
     }
 
     /// Run the touch damage of materials for `dt` seconds. `players` are the seats and their

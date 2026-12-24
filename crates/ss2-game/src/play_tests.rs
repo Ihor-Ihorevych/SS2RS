@@ -3747,6 +3747,55 @@ fn nothing_is_prompted_while_usage_is_off_or_the_thing_is_out_of_reach() {
     assert!(!s.usable_in_view());
 }
 
+/// T09-855: a shot that flies past the player's middle and on to a wall in one step meets him.
+#[test]
+fn a_fast_shot_that_ends_behind_the_player_still_meets_him() {
+    let mut s = session();
+    s.update(&PlayInput::default(), DT);
+    s.spawn_protection = 0.0;
+    let chest = s.feet() + Vec3::Y;
+    s.projectiles.spawn(crate::projectile::ProjectileSpawn {
+        // Sixty metres a step: far past him and into the room's wall.
+        class: test_projectile(40.0, 3600.0),
+        position: chest - Vec3::Z * 3.0,
+        direction: Vec3::Z,
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: crate::projectile::TargetId(99),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    });
+    let before = s.health() + s.armor();
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health() + s.armor(), before - 40.0);
+    assert_eq!(s.projectiles().len(), 0);
+}
+
+/// T09-855: the prompt is there for a player whose teammate has his hands full.
+#[test]
+fn a_teammates_prop_does_not_hide_the_use_prompt() {
+    let mut s = session();
+    at_the_far_wall(&mut s);
+    let z = s.camera().position.z;
+    let near = usable_at(&mut s, 1, Vec3::new(0.0, 0.0, z - 1.5));
+    let record = Record {
+        placement: Some(Transform::from_translation([30.0, 1.0, 30.0])),
+        ..Record::new(9, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let prop = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.set_carrier_slot(1);
+    assert!(s.gameplay.take_prop(prop));
+    assert!(s.usable_in_view());
+    assert_eq!(s.use_object(), Some(near));
+}
+
 // ---- T08-035: several players in one session ----------------------------------------------
 
 use crate::coop::{CoopHost, NetInput, PlayerSlot, held};
@@ -4455,4 +4504,41 @@ fn a_lob_leaves_through_the_raised_barrel_window() {
     assert!(climb(0.0) < 11.0, "{}", climb(0.0));
     let raised = climb(std::f32::consts::FRAC_PI_4);
     assert!(raised > 35.0, "{raised}");
+}
+
+/// T04-146: the friction of the floor reaches the player's walk. Hardwood, the floor the walker's
+/// rates were measured on, gives exactly those; ice starts and stops far slower.
+#[test]
+fn the_floor_s_friction_reaches_the_player_s_walk() {
+    // The speed a fifth of a second after the push, in a room of friction `friction`.
+    let started = |friction: Option<f32>| {
+        let mut room = LevelScene::test_room();
+        for model in &mut room.models {
+            if let Some(c) = &mut model.collision {
+                c.surfaces.materials = vec!["Content/Test/Floor.mat".into()];
+                c.surfaces.triangles = vec![1; c.indices.len() / 3];
+            }
+        }
+        let room = Arc::new(room);
+        let physics = build_static(&room).unwrap();
+        let mut s = PlaySession::new(room, physics);
+        if let Some(friction) = friction {
+            s.gameplay.surfaces =
+                crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface {
+                    friction,
+                    ..crate::free_body::Surface::DEFAULT
+                }]);
+        }
+        run(&mut s, &PlayInput::default(), 0.5);
+        run(&mut s, &forward(), 0.1);
+        let from = s.feet();
+        run(&mut s, &forward(), 0.05);
+        (s.feet() - from).length()
+    };
+    let unread = started(None);
+    let hardwood = started(Some(0.447_21));
+    assert_eq!(unread, hardwood);
+    let ice = started(Some(0.173));
+    assert!(ice < hardwood * 0.6, "{ice} of {hardwood}");
+    assert_eq!(started(Some(0.775)), hardwood, "stone stays as it was");
 }

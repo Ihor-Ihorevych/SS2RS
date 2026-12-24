@@ -194,6 +194,12 @@ impl PlaySession {
         // goes to every other seat too.
         let shared = self.game_mode.take_shared_lives();
         if shared > 0 && self.seat_count() > 1 {
+            // T09-855: the seat at play had run out: the life is the one its next respawn
+            // uses, as for the others ([`Self::share_lives`]).
+            let (left, over) = self.game_mode.lives_state();
+            if over && left > 0 {
+                self.game_mode.set_lives_state(left - 1, false);
+            }
             self.share_lives(shared);
         }
         // T08-055: the lives go with the seat.
@@ -556,6 +562,7 @@ impl PlaySession {
             return false;
         }
         self.seat_info[slot.index()] = Some(SeatInfo::new(name));
+        self.take_over_seat(slot.index());
         // T08-051: a new client gets a whole snapshot first.
         self.coop_resync(slot);
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
@@ -572,6 +579,20 @@ impl PlaySession {
             s.stand_beside_the_start(slot);
         });
         true
+    }
+
+    /// T09-855: who sits in the seat `index` now has his takes as he left them, another does not.
+    /// The name is all the session knows of a player.
+    pub(super) fn take_over_seat(&mut self, index: usize) {
+        let Some(info) = &self.seat_info[index] else {
+            return;
+        };
+        if let Some(before) = self.seat_takers[index].replace(info.name.clone())
+            && before != info.name
+        {
+            self.gameplay
+                .forget_takes(u32::try_from(index).unwrap_or(u32::MAX));
+        }
     }
 
     /// T08-076: not on top of each other: the original's table of whole metres around the

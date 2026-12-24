@@ -249,6 +249,40 @@ mod author.
 - An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
 - Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- Menus: a long page caption (at the largest menu text size) is shrunk so that it no longer runs into the logo.
+- Save and load: a very long save name is shrunk beside the picture and in the overwrite question instead of running over the list and out of the box.
+- Choosing the game folder: with more than five folders found, the mouse wheel and a dragging finger now reach the rest.
+- Options: a long name of a slider row (a larger text size or a translation) is shrunk so that it no longer runs under the slider.
+- Menus on wide windows: the overwrite / throw-out question of the lists and the "Keep these settings?" question now darken the whole window: the sides of a window wider than 16:9 and the top and bottom of a 4:3 one stayed bright.
+- Options: the "Keep these settings?" question after changing the display mode or resolution now has YES and NO buttons, so it can be answered with the mouse or by touch instead of only running out.
+- Glass and other see-through surfaces no longer come out darker below full render scale, the "sky fog" setting is no longer lost when anti-aliasing or texture options are applied, and a resized window can no longer crash the game on a "suboptimal" picture; the shine on a model fades out with it in the distance (T09-855).
+- On a phone, a touch that the system takes away (a back gesture, the notification shade) no longer presses the menu button under it (T09-855).
+- Alt+Tab with the mouse button held over a menu no longer clicks what is under it (T09-855).
+- In big fights, enemies with a lasting effect (smoke, flames) no longer go without it because plain enemies took every place (T09-855).
+- Moving the mouse or pressing keys on the loading screen no longer turns the view or acts as the level starts (T09-855).
+- On a phone, a touch on the pause menu no longer starts the level that waits behind it (T09-855).
+- A level load that is backed out of or fails no longer leaves its carried inventory to the next level started from the console (T09-855).
+- A controller no longer controls a window that does not have the focus, and Alt+Tab with next or previous weapon held no longer switches weapon (T09-855).
+- F9 pressed over the save list no longer leaves the list open behind the game (T09-855).
+- A D-pad direction released while a movie or a demo plays no longer keeps scrolling the next menu (T09-855).
+- Co-op: Escape on a joined player's loading screen now leaves the game, and a host that goes back to the level list keeps its players (T09-855).
+- Co-op: the other players can shoot, throw grenades and pick things up while the host has the pause menu, Netricsa or the console open (T09-855).
+- Co-op: a joined player whose host leaves during the campaign's ending no longer loses the single-player automatic save (T09-855).
+- Co-op: a player who joins in the place of one who left finds the items that one had picked up.
+- Co-op: the "press to use" prompt shows while a teammate carries something.
+- A fast enemy shot that passes through you on its way to a wall now hits you.
+- A rider who dies in his seat no longer goes on firing the ride's guns.
+- Co-op: an enemy rocket that hits one player now also hurts the teammates standing next to him.
+- Co-op: the Serious Score power-up applies to the kills of the player who has it, also with rockets and other projectiles.
+- Co-op: kills made with a ride count for the rider in the statistics.
+- Co-op: an extra life earned while you are out of lives now lets you respawn.
+- Enemy gunfire now hits you in a high-hovering ride.
+- Co-op: while a teammate carries something you can still use levers and rides and throw grenades.
+- Co-op: a player who leaves while carrying something drops it, so the others can use things and throw grenades again.
+- Co-op: enemies no longer lose track of who is who once a player is dead or unseen: they strike at and keep out of the right player's body, and turn on the player who shot, was heard or was named by the level, not always the first one. A boss a script tells to die stays. A burn counts for the player who lit it, a kill with a ride counts for its driver, and on a dedicated server the level no longer thinks an absent first player stands in its areas.
+- In co-op a dead player's body now goes limp as enemies' do.
+- Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
+- Ice and snow are now slippery under the player.
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).

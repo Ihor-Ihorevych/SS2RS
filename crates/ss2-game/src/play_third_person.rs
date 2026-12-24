@@ -190,6 +190,24 @@ impl PlaySession {
         }
     }
 
+    /// One tick of a dead player's body (T09-783): where its model stands, without its stretch.
+    pub fn step_player_corpse(
+        &self,
+        corpse: &mut crate::entities::PlayerCorpse,
+        body: &crate::third_person::BodyAnimation,
+        stretch: f32,
+        dt: f32,
+    ) -> ss2_core::math::Mat4 {
+        let env = crate::ground::GroundEnv {
+            physics: &self.physics,
+            nav: None,
+            gravity: self.scene.gravity.y.abs(),
+            platforms: true,
+            doors: &[],
+        };
+        corpse.step(&env, body.limp_way(), stretch, dt)
+    }
+
     /// Where the player's body model stands: his feet, turned to the look's heading.
     #[must_use]
     pub fn body_placement(&self) -> (Vec3, f32) {

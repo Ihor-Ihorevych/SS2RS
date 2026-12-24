@@ -421,6 +421,8 @@ pub struct ActionRunner {
     starts: u32,
     /// A level script's `AttackShoot` waiting for the next tick: the attack and the shots.
     ordered: Option<(String, i32)>,
+    /// The running series is a script's: no behaviour ends with it, so it draws no change of foe.
+    from_script: bool,
     rng: ActionRng,
     /// The behaviour's animation ids resolved for the puppet's model (module docs).
     clips: Option<SharedClips>,
@@ -457,6 +459,7 @@ impl ActionRunner {
             latent: None,
             starts: 0,
             ordered: None,
+            from_script: false,
             rng: ActionRng::for_key(key ^ 0x7F4A_7C15_B5AD_4ECE),
             clips: None,
             halt_now: false,
@@ -644,6 +647,7 @@ impl ActionRunner {
             Started::Instant => Some(Executed::Handled),
             Started::Latent(l) => {
                 self.latent = Some(l);
+                self.from_script = false;
                 self.starts = self.starts.wrapping_add(1);
                 Some(Executed::Handled)
             }
@@ -675,6 +679,7 @@ impl ActionRunner {
             self.interrupt();
             self.last_melee = None;
             self.latent = Some(Latent::Shoot(Box::new(run)));
+            self.from_script = true;
             self.starts = self.starts.wrapping_add(1);
         }
         let mut movement = if std::mem::take(&mut self.halt_now) {
@@ -1179,7 +1184,7 @@ impl ActionRunner {
                 self.blasts_fired = run.blasts_fired();
                 self.ammo_use.add(run.take_ammo_use());
                 self.record(step.fires);
-                self.attack_ended |= step.done;
+                self.attack_ended |= step.done && !self.from_script;
                 let air = run.air_goal(ctx).filter(|_| !step.done);
                 (
                     match (step.halt, air, step.forced_mover) {
@@ -1305,6 +1310,9 @@ pub fn apply_effects(
     let mut events = Vec::new();
     for effect in puppet.actions.take_effects() {
         match effect {
+            // `SBADie` is the same lethal hit as a patrol's `Die`: the level's registered boss
+            // ignores it (`behavior-marker-movers.md` 2.4a).
+            WorldEffect::Die if puppet.script.boss => {}
             WorldEffect::Die => {
                 puppet.health = 0.0;
                 // Lethal damage of the kill amount: it counts for the explosion threshold.

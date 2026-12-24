@@ -293,7 +293,7 @@ impl MenuTouch {
             TouchPhase::Cancelled => {
                 if let Some(finger) = self.finger.filter(|f| f.id == id) {
                     self.finger = None;
-                    self.release(finger.mode, &mut out);
+                    self.take_back(finger.mode, &mut out);
                 }
             }
         }
@@ -301,6 +301,15 @@ impl MenuTouch {
     }
 
     /// The press of a finger that goes away without a lift.
+    /// The finger was taken from us, it did not lift: a press that has not moved must click nothing (T09-855). A
+    /// drag that is under way ends where it is, for moving the cursor away would drag along.
+    fn take_back(&self, mode: Mode, out: &mut Vec<MenuAction>) {
+        match mode {
+            Mode::Pressed => self.out(MenuAction::Cancel, out),
+            _ => self.release(mode, out),
+        }
+    }
+
     fn release(&self, mode: Mode, out: &mut Vec<MenuAction>) {
         if matches!(mode, Mode::Pressed | Mode::Mouse) {
             self.out(MenuAction::LeftUp, out);
@@ -342,7 +351,7 @@ impl MenuTouch {
         let mut out = Vec::new();
         self.coast = None;
         if let Some(finger) = self.finger.take() {
-            self.release(finger.mode, &mut out);
+            self.take_back(finger.mode, &mut out);
         }
         out
     }
@@ -669,7 +678,7 @@ mod tests {
         t.event(1, TouchPhase::Started, p(100.0, 50.0), 0.0, LIST);
         assert_eq!(
             t.event(1, TouchPhase::Cancelled, p(0.0, 0.0), 0.1, LIST),
-            vec![MenuAction::LeftUp]
+            vec![MenuAction::Cancel]
         );
         let mut page = MenuTouch::new(MenuTouchConfig {
             mouse: false,
@@ -694,7 +703,7 @@ mod tests {
     fn cancel_all_lets_go_of_a_press_and_stops_a_coast() {
         let mut t = MenuTouch::default();
         t.event(1, TouchPhase::Started, p(100.0, 50.0), 0.0, LIST);
-        assert_eq!(t.cancel_all(), vec![MenuAction::LeftUp]);
+        assert_eq!(t.cancel_all(), vec![MenuAction::Cancel]);
         assert!(t.is_empty());
         assert!(t.cancel_all().is_empty());
     }

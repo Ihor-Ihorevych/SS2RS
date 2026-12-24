@@ -561,7 +561,15 @@ impl OptionsPanel {
 
     fn click(&mut self, p: Vec2) -> PanelOutcome {
         if self.screen.is_confirming() {
-            return PanelOutcome::NONE;
+            // Only its two buttons answer it: a click elsewhere must not keep a picture the player cannot see.
+            let [keep, revert] = self.confirm_rects();
+            return if keep.contains(p) {
+                self.handle_nav(NavInput::Activate)
+            } else if revert.contains(p) {
+                self.handle_nav(NavInput::Back)
+            } else {
+                PanelOutcome::NONE
+            };
         }
         if self.hub.is_some() && self.original && Self::back_rect().contains(p) {
             return self.hub_back();
@@ -795,6 +803,28 @@ impl OptionsPanel {
             w: ROW_W,
             h: ROW_H,
         }
+    }
+
+    /// The YES and NO buttons of the "keep these settings?" countdown.
+    fn confirm_rects(&self) -> [Rect; 2] {
+        let original = self.original;
+        [0.0, 1.0].map(|i: f32| {
+            if original {
+                Rect {
+                    x: (215.0 + 120.0 * i) * SX,
+                    y: 262.0 * SY,
+                    w: 90.0 * SX,
+                    h: 24.0 * SY,
+                }
+            } else {
+                Rect {
+                    x: CANVAS_W / 2.0 - 260.0 + 300.0 * i,
+                    y: 560.0,
+                    w: 220.0,
+                    h: 60.0,
+                }
+            }
+        })
     }
 
     // ------------------------------------------------------------------ drawing
@@ -1169,6 +1199,7 @@ impl OptionsPanel {
             more_above: first > 0,
             more_below: first + self.visible() < total,
             question: self.question(),
+            confirm_buttons: self.confirm_rects(),
             confirm: self.screen.is_confirming().then(|| {
                 self.screen
                     .confirm_prompt(self.now)
@@ -1216,7 +1247,7 @@ impl OptionsPanel {
         list.texts.push(TextRun {
             pos: Vec2 {
                 x: CANVAS_W / 2.0,
-                y: panel.y + 140.0,
+                y: panel.y + 110.0,
             },
             text: "Enter keeps them, Esc goes back to the old ones.".into(),
             size: 32.0,
@@ -1225,6 +1256,24 @@ impl OptionsPanel {
             wrap: None,
             spans: Vec::new(),
         });
+        for (rect, label) in self.confirm_rects().into_iter().zip(["YES", "NO"]) {
+            list.quads.push(Quad {
+                rect,
+                color: theme::SHADE,
+            });
+            list.texts.push(TextRun {
+                pos: Vec2 {
+                    x: rect.x + rect.w / 2.0,
+                    y: rect.y + 12.0,
+                },
+                text: label.into(),
+                size: 36.0,
+                color: theme::TEXT,
+                align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
+            });
+        }
     }
 }
 
@@ -1300,6 +1349,8 @@ pub struct OptionsView {
     pub more_below: bool,
     /// The question of the open "keep these settings?" countdown.
     pub confirm: Option<String>,
+    /// Where the YES and NO of that countdown are; they answer only while it is open.
+    pub confirm_buttons: [Rect; 2],
     /// The yes/no question over a page left with edits that wait for Apply (T10-092).
     pub question: Option<QuestionView>,
 }

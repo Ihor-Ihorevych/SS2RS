@@ -893,6 +893,16 @@ pub struct SeekPoint {
     pub velocity: Vec3,
 }
 
+/// A living player as a shot meets him (T09-855).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ShotBody {
+    /// His seat.
+    pub slot: u8,
+    pub hull: crate::player_hull::PlayerHull,
+    /// Whether the shots of the other seats hit him (friendly fire).
+    pub friends_too: bool,
+}
+
 /// One live projectile's mutable state. Not public: callers only ever see a [`ProjectileId`] plus
 /// [`ProjectileWorld`]'s own read accessors.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -1097,6 +1107,9 @@ pub struct ProjectileWorld {
     /// The other players of a team ([`Self::set_other_players`]).
     #[serde(skip)]
     others: Vec<SeekPoint>,
+    /// The players' bodies a shot can meet on its way ([`Self::set_player_bodies`]).
+    #[serde(skip)]
+    bodies: Vec<ShotBody>,
     /// The projectiles that burst and were not yet taken ([`Self::take_bursts`]), for the presentation only; at
     /// most [`crate::combat_fx::MAX_QUEUED`], the oldest dropped.
     bursts: std::collections::VecDeque<ProjectileBurst>,
@@ -1243,6 +1256,7 @@ impl ProjectileWorld {
             live: Vec::new(),
             player: None,
             others: Vec::new(),
+            bodies: Vec::new(),
             bursts: std::collections::VecDeque::new(),
             burst_velocities: std::collections::VecDeque::new(),
             surfaces: SurfaceTable::default(),
@@ -1510,6 +1524,11 @@ impl ProjectileWorld {
     /// [`Self::set_player`]'s.
     pub fn set_other_players(&mut self, others: Vec<SeekPoint>) {
         self.others = others;
+    }
+
+    /// The living players, for the shots that would otherwise pass them within one step.
+    pub(crate) fn set_player_bodies(&mut self, bodies: Vec<ShotBody>) {
+        self.bodies = bodies;
     }
 
     /// The player a shot at `at` that already follows `current` homes on.
@@ -2133,6 +2152,7 @@ impl ProjectileWorld {
                 Some(pl) if pl.id == self.live[i].owner => self.player,
                 _ => self.seek_player(self.live[i].position, self.live[i].homing_target),
             };
+            let from = self.live[i].position;
             let outcome = Self::step_one(
                 &mut self.live[i],
                 dt,
@@ -2142,6 +2162,15 @@ impl ProjectileWorld {
                 seek,
                 &self.surfaces,
             );
+            // T09-855: a shot that passed a player's body on this way ends at him, not behind.
+            let outcome = match self.met_on_the_way(i, from, world) {
+                Some(at) if matches!(outcome, StepOutcome::Fly | StepOutcome::Explode(..)) => {
+                    self.live[i].position = at;
+                    i += 1;
+                    continue;
+                }
+                _ => outcome,
+            };
             match outcome {
                 StepOutcome::Fly => i += 1,
                 StepOutcome::Through(target, at, deadly) => {
@@ -2175,6 +2204,39 @@ impl ProjectileWorld {
         }
         self.meet_each_other(dt, &mut explosions);
         explosions
+    }
+
+    /// Where on its way from `from` to where it is now projectile `i` came nearest a player's
+    /// body it can hit, when that is near enough to hit him and no wall is between. It is left
+    /// there for the session to end it on him ([`Self::detonate_where`]).
+    fn met_on_the_way(&self, i: usize, from: Vec3, world: &dyn SpatialQuery) -> Option<Vec3> {
+        let p = &self.live[i];
+        let way = p.position - from;
+        let by_player = p.owner == crate::play::PLAYER_TARGET;
+        let along = self.bodies.iter().filter_map(|body| {
+            if by_player && (!body.friends_too || body.slot == p.shooter) {
+                return None;
+            }
+            // The distance to the body's axis has one low point along a straight way.
+            let off = |t: f32| body.hull.axis_distance(from + way * t);
+            let (mut low, mut high) = (0.0_f32, 1.0_f32);
+            for _ in 0..32 {
+                let third = (high - low) / 3.0;
+                if off(low + third) < off(high - third) {
+                    high -= third;
+                } else {
+                    low += third;
+                }
+            }
+            let at = from + way * low;
+            let (feet, head) = body.hull.axis();
+            let middle = (feet + head) * 0.5;
+            (off(low) < crate::play::ENEMY_SHOT_HIT_RADIUS - 1e-3
+                && blast_reaches(world, at, middle, None))
+            .then_some((low, at))
+        });
+        // Of two in line he stands first who is nearer where the step began.
+        along.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
     }
 
     /// Take projectile `i` away as it bursts where it is.

@@ -73,13 +73,27 @@ use crate::{campaign::PlayerCarry, chapter_start::PlayerBoot};
 /// level spawns can ever collide with it).
 pub const PLAYER_TARGET: TargetId = TargetId(0);
 
+/// [`projectile::apply_explosion`] in the turn of the seat that launched it: what it hurts learns
+/// which player that was, whoever's turn the session is in.
+fn apply_seat_explosion(
+    explosion: &projectile::Explosion,
+    physics: &dyn ss2_physics::query::SpatialQuery,
+    targets: &mut [&mut dyn crate::projectile::DamageTarget],
+) -> Vec<crate::damage::KillCredit> {
+    let before = GameplayWorld::blame_seat(u32::from(explosion.shooter));
+    let kills = projectile::apply_explosion(explosion, physics, targets);
+    GameplayWorld::blame_seat(before);
+    kills
+}
+
 /// How close a puppet-owned projectile must come to the axis of the player's hull
 /// ([`PlayerHull::axis_distance`]: 0.1 m off its surface) before
 /// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
-/// own module docs on why this is a proximity check rather than a swept touch — the player is not
-/// a [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
-/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). A stand-in,
-/// not a reading.
+/// own module docs on why this is a proximity check — the player is not a
+/// [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
+/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). It is
+/// taken where the step ends and, for a shot that flew past him, at the nearest point of its
+/// straight way through the step (T09-855). A stand-in, not a reading.
 pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 
 /// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
@@ -431,6 +445,9 @@ pub struct PlaySession {
     /// The other seats' states, by slot, and who sits where.
     parked: Vec<Option<Box<seats::PlayerState>>>,
     seat_info: Vec<Option<seats::SeatInfo>>,
+    /// Who last sat in each seat (T09-855): the pickups hidden for it are his, and another who
+    /// gets the seat finds them.
+    seat_takers: [Option<String>; crate::coop::MAX_PLAYERS],
     /// Whether this call of [`Self::update_inner`] runs the world (false for the later seats
     /// of one tick).
     world_phase: bool,
@@ -589,6 +606,7 @@ impl PlaySession {
             seat_info: (0..crate::coop::MAX_PLAYERS)
                 .map(|i| (i == 0).then(|| seats::SeatInfo::new("Player")))
                 .collect(),
+            seat_takers: Default::default(),
             world_phase: true,
             foe_slots: Vec::new(),
             respawn_due: false,
@@ -1028,6 +1046,20 @@ impl PlaySession {
                 } else {
                     self.projectiles.set_other_players(Vec::new());
                 }
+                // T09-855: who a shot can meet on its way through this step.
+                let mut bodies = Vec::new();
+                let friends_too = self.friendly_fire_on();
+                for slot in self.seated() {
+                    let body = self.as_player(slot, |s| {
+                        s.vitals.is_alive().then(|| projectile::ShotBody {
+                            slot: slot.0,
+                            hull: s.hit_hull(),
+                            friends_too,
+                        })
+                    });
+                    bodies.extend(body.flatten());
+                }
+                self.projectiles.set_player_bodies(bodies);
                 let targets = self.gameplay.damage_target_refs();
                 // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
                 self.projectiles.set_player(Some(projectile::SeekPoint {
@@ -1081,7 +1113,7 @@ impl PlaySession {
                 let mut shooters: Vec<u8> = Vec::new();
                 for explosion in &applied {
                     let before = self.last_kills.len();
-                    self.last_kills.extend(projectile::apply_explosion(
+                    self.last_kills.extend(apply_seat_explosion(
                         explosion,
                         &self.physics,
                         &mut targets,
@@ -1109,7 +1141,7 @@ impl PlaySession {
                 // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
                 // here to look up. T09-049: `Self::scored` applies "serious score" on top.
                 for (kill, &shooter) in self.last_kills.clone().iter().zip(&shooters) {
-                    let score = self.scored(self.gameplay.kill_score_of(kill.victim));
+                    let score = self.scored_by(shooter, self.gameplay.kill_score_of(kill.victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
                     self.credit_seat(shooter, score);
@@ -1140,7 +1172,9 @@ impl PlaySession {
                         if !burns {
                             continue;
                         }
+                        let before = GameplayWorld::blame_seat(u32::from(explosion.shooter));
                         self.flames.ignite(hit.target, explosion.position - feet);
+                        GameplayWorld::blame_seat(before);
                         if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
                             let point = explosion.position;
                             self.fx.push(CombatFx::Ignite { entity, point });
@@ -1155,6 +1189,12 @@ impl PlaySession {
                     .burning()
                     .map(|(id, _)| (id, self.gameplay.target_wading(id)))
                     .collect();
+                // Read before the step: a fire that kills is put out with its puppet.
+                let lit: std::collections::BTreeMap<TargetId, u32> = self
+                    .flames
+                    .burning()
+                    .filter_map(|(id, _)| Some((id, self.flames.lit_by(id)?)))
+                    .collect();
                 let mut targets = self.gameplay.damage_targets_mut();
                 let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets, &|id| {
                     wet.get(&id).copied().unwrap_or(0.0)
@@ -1164,7 +1204,8 @@ impl PlaySession {
                     let score = self.scored(self.gameplay.kill_score_of(*victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
-                    self.credit_seat(self.active.0, score);
+                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
+                    self.credit_seat(seat, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
                     self.physics.set_dynamic(self.gameplay.colliders());
@@ -1231,8 +1272,11 @@ impl PlaySession {
                         new_slots.iter().position(|s| s == slot)
                     });
                 } else if new_slots != self.foe_slots {
-                    // T09-322: the first player came; nobody holds a player foe yet.
-                    self.gameplay.wake_foe_managers();
+                    // T09-322: the first player is there (again). While nobody was, a script named
+                    // its hunted players by seat: each moves to its place in the list.
+                    self.gameplay.remap_foe_players(|seat| {
+                        new_slots.iter().position(|s| usize::from(s.0) == seat)
+                    });
                 }
                 self.gameplay
                     .set_ai_player_slots(new_slots.iter().map(|s| u32::from(s.0)).collect());
@@ -1322,7 +1366,14 @@ impl PlaySession {
                 let fluid = self
                     .gameplay
                     .fluid_at(self.walker.position, crate::player_hull::PLAYER_HULL_HEIGHT);
+                // The floor's numbers act only on who stands on it (`docs/re/mat.md`).
+                let floor = self
+                    .walker
+                    .grounded
+                    .then(|| self.ground_material(self.walker.position))
+                    .flatten();
                 let walk = WalkInput {
+                    floor_grip: self.gameplay.player_floor_grip(floor),
                     pitch: self.camera.pitch(),
                     rise: f32::from(u8::from(input.jump)) - f32::from(u8::from(input.crouch)),
                     fluid,
@@ -1345,13 +1396,7 @@ impl PlaySession {
                         power_ups::SPEED_MULTIPLIER
                     } else {
                         1.0
-                    } * self.gameplay.player_floor_speed(
-                        // The floor slows or speeds only who stands on it (`docs/re/mat.md`).
-                        self.walker
-                            .grounded
-                            .then(|| self.ground_material(self.walker.position))
-                            .flatten(),
-                    ),
+                    } * self.gameplay.player_floor_speed(floor),
                     jump_multiplier: if self.is_power_up_active(PowerUpIndex::Jump) {
                         power_ups::JUMP_SPEED_MULTIPLIER
                     } else {
@@ -1481,6 +1526,17 @@ impl PlaySession {
                     point: explosion.position,
                 });
             }
+            self.hurt_others_with_blast(&explosion);
+        }
+    }
+
+    /// T09-855: the blast of a shot that ended on the player at play reaches those beside him.
+    fn hurt_others_with_blast(&mut self, explosion: &Explosion) {
+        let me = self.active;
+        for slot in self.seated() {
+            if slot != me {
+                self.as_player(slot, |s| s.hurt_player_with_blasts(&[*explosion]));
+            }
         }
     }
 
@@ -1511,6 +1567,7 @@ impl PlaySession {
                 let from = crate::coop::PlayerSlot(explosion.shooter);
                 self.apply_damage_from_seat(harm, Some(from));
             }
+            self.hurt_others_with_blast(&explosion);
         }
     }
 
@@ -1936,7 +1993,7 @@ impl PlaySession {
         let frame = aim::frame_of(direction);
         let ring = aim.spec.ring_at(aim.ratio);
         // T09-116: what stands between the eye and the muzzle is hit; nothing is shot through it.
-        let body = PlayerBody::of(&self.player_hull());
+        let body = PlayerBody::of(&self.hit_hull());
         let mut bodies = QueryWorld::new();
         bodies.set_dynamic(
             self.gameplay
@@ -2061,9 +2118,14 @@ impl PlaySession {
     /// player is no collider a projectile can touch: [`PlaySession::update`] finds a shot that
     /// reaches the hull, and ends it there).
     fn hurt_player_with_explosions(&mut self) {
-        let points = self.hit_hull().blast_points();
         let explosions: Vec<Explosion> = self.last_explosions.clone();
-        for explosion in explosions {
+        self.hurt_player_with_blasts(&explosions);
+    }
+
+    /// [`Self::hurt_player_with_explosions`] of `explosions`.
+    fn hurt_player_with_blasts(&mut self, explosions: &[Explosion]) {
+        let points = self.hit_hull().blast_points();
+        for &explosion in explosions {
             // T08-052: a player's blast is "own" only for the seat that fired it; for any other
             // seat it is friendly fire, which a team has off by default.
             let by_player = explosion.owner == PLAYER_TARGET;
@@ -2955,11 +3017,11 @@ impl PlaySession {
     /// gets the player out (T09-162); with nothing usable in view it gets the player into the
     /// ride whose free seat the view points nearest to (T09-233).
     pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
-        if let Some(id) = self.gameplay.carried_prop() {
-            // T08-052: what a teammate holds is not for this seat to put down.
-            if !self.carrying() {
-                return None;
-            }
+        // T08-052: what a teammate holds is not for this seat to put down; the rest of the use
+        // key is still this seat's.
+        if let Some(id) = self.gameplay.carried_prop()
+            && self.carrying()
+        {
             self.gameplay.release_prop(Vec3::ZERO);
             return Some(id);
         }
@@ -3095,7 +3157,7 @@ impl PlaySession {
     pub fn usable_in_view(&self) -> bool {
         self.riding().is_none()
             && self.vitals.is_alive()
-            && self.gameplay.carried_prop().is_none()
+            && !self.carrying()
             && matches!(self.used_in_view(), Some(InView::Use(_)))
     }
 
@@ -3403,6 +3465,12 @@ impl PlaySession {
         } else {
             delta
         }
+    }
+
+    /// [`Self::scored`] of the player in `slot`, whose shot made the kill.
+    fn scored_by(&mut self, slot: u8, delta: i64) -> i64 {
+        self.as_player(crate::coop::PlayerSlot(slot), |s| s.scored(delta))
+            .unwrap_or(delta)
     }
 
     /// Touch every item pickup within reach of the player's own position

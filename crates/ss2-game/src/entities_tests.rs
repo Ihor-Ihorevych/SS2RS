@@ -7508,3 +7508,19 @@ fn a_patrol_that_has_arrived_keeps_its_arrival_while_it_turns() {
     }
     assert!(!world.puppet(puppet).unwrap().patrol.is_patrolling());
 }
+
+/// T09-855: a dedicated server has no player in slot 0: the areas must not be told he is in them.
+#[test]
+fn a_server_without_a_host_player_puts_nobody_in_an_area() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(
+        1,
+        [10.0, 0.0, 0.0],
+        None,
+        false,
+        false,
+        2.0,
+    )]);
+    world.sync_player(1, Vec3::ZERO, true, 100.0);
+    assert_eq!(world.think_triggers(0.016, Vec3::new(10.0, 0.0, 0.0)), 0);
+}

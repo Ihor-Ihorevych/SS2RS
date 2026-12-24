@@ -593,6 +593,8 @@ impl Renderer {
         fresh.world.set_refraction_mip(self.world.refraction_mip());
         fresh.world.set_view_distance(self.world.view_distance());
         fresh.world.set_lod_bias(self.world.lod_bias());
+        fresh.world.set_sky_fog(self.world.sky_fog());
+        fresh.sampling = self.sampling;
         *self = fresh;
         Ok(())
     }
@@ -816,6 +818,7 @@ impl Renderer {
         world.set_refraction_mip(self.world.refraction_mip());
         world.set_view_distance(self.world.view_distance());
         world.set_lod_bias(self.world.lod_bias());
+        world.set_sky_fog(self.world.sky_fog());
         world
     }
 
@@ -1029,14 +1032,17 @@ impl Renderer {
         let asked = Instant::now();
         let picture = surface.get_current_texture();
         self.picture_wait = asked.elapsed();
+        // A suboptimal picture is drawn and presented, and the surface configured after: configuring while
+        // the picture is held panics.
+        let mut suboptimal = false;
         let frame = match picture {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(false);
             }
-            wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
-                self.reconfigure_surface();
-                return Ok(false);
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                suboptimal = true;
+                frame
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 return self.surface_unusable().map(|()| false);
@@ -1087,6 +1093,11 @@ impl Renderer {
         }
         drop(timed);
         self.queue.present(frame);
+        if suboptimal {
+            // Nothing of the old picture may be held.
+            drop((view, drawn));
+            self.reconfigure_surface();
+        }
         self.text.trim();
         self.tracker.frame_ok();
         Ok(true)
@@ -2294,6 +2305,11 @@ impl Renderer {
     fn active_ramp(&self) -> Option<GammaRamp> {
         (!self.gamma_ramp.is_identity() || self.color_correction.is_some())
             .then_some(self.gamma_ramp)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sky_fog_for_tests(&self) -> bool {
+        self.world.sky_fog()
     }
 
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.

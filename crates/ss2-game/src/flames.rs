@@ -47,6 +47,7 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::Vec3;
 
+use crate::entities::GameplayWorld;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 
 /// `ffp_slDamageAmount`: the damage of one application.
@@ -79,6 +80,8 @@ struct Burn {
     entity_left: f32,
     /// Seconds until the next damage application; it goes below zero while no flame burns.
     apply_in: f32,
+    /// T09-855: the seat of the player who set it alight last.
+    seat: u32,
 }
 
 /// Every burning puppet of a level (module docs).
@@ -133,7 +136,9 @@ impl Flames {
             spots: Vec::new(),
             entity_left: ENTITY_LIFE,
             apply_in: APPLY_INCREMENT,
+            seat: 0,
         });
+        burn.seat = GameplayWorld::acting_seat_now();
         if burn.flames.len() >= MAX_FLAMES {
             return;
         }
@@ -157,6 +162,12 @@ impl Flames {
     /// for which `immersion` (how far into water the puppet stands, 0 to 1) is above
     /// [`WATER_OUT`]. The damage is [`DamageType::Heat`], dealt by `dealer` (whoever lit them: the
     /// player). Returns every puppet this killed. A non-positive or non-finite `dt` does nothing.
+    /// The seat who lit `target`, if it burns.
+    #[must_use]
+    pub fn lit_by(&self, target: TargetId) -> Option<u32> {
+        self.burning.get(&target).map(|b| b.seat)
+    }
+
     pub fn step(
         &mut self,
         dt: f32,
@@ -182,6 +193,8 @@ impl Flames {
             burn.apply_in -= dt;
             if burn.apply_in <= 0.0 && !burn.flames.is_empty() {
                 burn.apply_in += APPLY_INCREMENT;
+                // T09-855: the tick hurts in the name of who lit it, whoever's turn it is.
+                let before = GameplayWorld::blame_seat(burn.seat);
                 let fatal = target.receive_damage(DamageHit {
                     impulse: None,
                     amount: DAMAGE_AMOUNT,
@@ -190,6 +203,7 @@ impl Flames {
                     direction: Vec3::ZERO,
                     point: target.position(),
                 });
+                GameplayWorld::blame_seat(before);
                 if fatal {
                     killed.push(*id);
                     return false;

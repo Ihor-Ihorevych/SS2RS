@@ -30,6 +30,8 @@ pub const MAX_PATH_CHARS: usize = 1024;
 pub const FIELD_VISIBLE_CHARS: usize = 60;
 /// How many candidate rows are drawn at once; more are reached by scrolling.
 pub const VISIBLE_CANDIDATES: usize = 5;
+/// Rows one notch of the wheel moves the list, as on the other lists.
+const ROWS_PER_NOTCH: f32 = 2.0;
 /// The width, in characters, at which the lines of a report are wrapped.
 pub const WRAP_CHARS: usize = 88;
 /// How many wrapped lines of a report are drawn.
@@ -344,6 +346,8 @@ pub struct DataWizard {
     notice: Option<String>,
     candidates: Vec<WizardCandidate>,
     scroll: usize,
+    /// What is left of a wheel turn or a finger's drag that did not come to a whole row.
+    wheel_rest: f32,
     field: TextField,
     report: Option<WizardReport>,
     pending_dir: Option<PathBuf>,
@@ -363,6 +367,7 @@ impl DataWizard {
             notice: None,
             candidates: Vec::new(),
             scroll: 0,
+            wheel_rest: 0.0,
             field: TextField::new(MAX_PATH_CHARS),
             report: None,
             pending_dir: None,
@@ -528,6 +533,28 @@ impl DataWizard {
         }
         self.focus = (self.focus as isize + delta).rem_euclid(rows as isize) as usize;
         self.follow_focus();
+    }
+
+    /// Whether the list of found folders is longer than what shows.
+    pub fn scrollable(&self) -> bool {
+        self.view == WizardView::Candidates && self.candidates.len() > VISIBLE_CANDIDATES
+    }
+
+    /// Scroll the found folders by a mouse wheel or trackpad: `lines` notches, positive up the list.
+    pub fn wheel(&mut self, lines: f32) {
+        if !lines.is_finite() || !self.scrollable() {
+            return;
+        }
+        self.wheel_rest -= lines * ROWS_PER_NOTCH;
+        let rows = self.wheel_rest.trunc();
+        self.wheel_rest -= rows;
+        let max = self.candidates.len() - VISIBLE_CANDIDATES;
+        self.scroll = (self.scroll as isize + rows as isize).clamp(0, max as isize) as usize;
+    }
+
+    /// Scroll by a finger dragging the list: the rows follow it, `canvas_dy` canvas units down when positive.
+    pub fn pan(&mut self, canvas_dy: f32) {
+        self.wheel(canvas_dy / ((ROW_H + ROW_GAP) * ROWS_PER_NOTCH));
     }
 
     fn follow_focus(&mut self) {

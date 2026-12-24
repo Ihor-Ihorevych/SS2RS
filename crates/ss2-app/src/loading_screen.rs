@@ -293,6 +293,18 @@ impl LoadingScreen {
 
     /// Input for the description; `at` is where the mouse or the finger is, in canvas units.
     /// `true` when it moved the text or let it go.
+    /// A description longer than its box, for tests.
+    #[cfg(test)]
+    pub(crate) fn overflow(&mut self) {
+        self.scroll.over = 100.0;
+    }
+
+    /// Whether an arrow is held down.
+    #[cfg(test)]
+    pub(crate) fn arrow_held(&self) -> bool {
+        self.scroll.held.is_some()
+    }
+
     pub(crate) fn scroll_event(&mut self, input: &InputEvent, at: Option<Vec2>) -> bool {
         if self.scroll.over <= 0.0 {
             return false;

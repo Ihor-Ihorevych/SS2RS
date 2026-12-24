@@ -319,3 +319,26 @@ fn a_fluid_takes_speed_from_a_falling_body_stiff_or_limp() {
     assert_eq!(body.velocity, Vec3::new(0.0, -4.0, 0.0));
     assert_eq!(body.spin, Vec3::X * 0.5);
 }
+
+// T09-783: a dead player's body stands until the clip's event, then lies down as a limp one does.
+#[test]
+fn a_dead_player_s_body_goes_limp_at_the_clip_s_event() {
+    let world = floor();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: 30.0,
+        platforms: false,
+        doors: &[],
+    };
+    let body = limp_body(Quat::from_rotation_x(-1.3), 0.6);
+    let way = body.fall("Fall").map(|way| (&body, way));
+    let mut corpse = PlayerCorpse::new(Mat4::IDENTITY, Vec3::ZERO);
+    let early = corpse.step(&env, way, 1.0, DT);
+    assert!(early.abs_diff_eq(Mat4::IDENTITY, 1e-3), "stands: {early}");
+    let mut late = early;
+    for _ in 0..600 {
+        late = corpse.step(&env, way, 1.0, DT);
+    }
+    assert!(!late.abs_diff_eq(Mat4::IDENTITY, 0.05), "moved by the body");
+}

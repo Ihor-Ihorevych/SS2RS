@@ -314,3 +314,52 @@ fn a_first_pass_cue_of_a_looping_clip_starts_in_its_first_round_only() {
     assert!(once.due(0.25, 0.1, 1));
     assert!(!once.due(0.25, 0.1, 2));
 }
+
+#[test]
+fn puppets_with_no_alive_effects_leave_the_places_to_those_that_have_them() {
+    use super::MAX_ALIVE;
+    use std::sync::Arc;
+
+    use crate::combat_particles::tests::effect;
+
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut files = EffectFiles::default();
+    files.insert(
+        "trail.pfx".to_owned(),
+        Some(Arc::new(effect(1, 5.0, 40.0, 1.0))),
+    );
+    let mut view = PuppetEffectsView::default();
+    for ep in ["plain.ep", "ship.ep"] {
+        view.tables.insert(ep.to_owned(), Table::new());
+        view.alive.insert(ep.to_owned(), AliveSet::default());
+    }
+    view.alive.get_mut("ship.ep").unwrap().cues.push(AliveCue {
+        at: SlotAt {
+            attachment: None,
+            local: Mat4::IDENTITY,
+        },
+        effects: vec![Weighted {
+            weight: 1,
+            effect: "trail.pfx".to_owned(),
+            scale: 1.0,
+        }],
+        own_stretch: false,
+    });
+    let mut system = ParticleSystem::new(ss2_particles::SystemConfig::default());
+    let place = |_, _: &SlotAt| Some(Mat4::IDENTITY);
+    let last = u32::try_from(MAX_ALIVE).unwrap() + 1;
+    let playing = (1..=last).map(|n| Playing {
+        id: EntityId::new(n, 0),
+        ep_path: if n == last { "ship.ep" } else { "plain.ep" },
+        clip: "Fly",
+        phase: 0.0,
+        looped: true,
+        pass: 0,
+        position: Vec3::X,
+        evil: true,
+        alive: true,
+        wading: None,
+    });
+    view.follow(playing, &place, Vec3::ZERO, &mut system, &mut files, &vfs);
+    assert_eq!(system.len(), 1);
+}

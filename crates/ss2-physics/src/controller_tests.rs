@@ -2107,3 +2107,38 @@ fn a_wall_leaned_on_does_not_hide_the_ceiling_from_standing_up() {
         }
     }
 }
+
+/// T04-146: the floor's grip multiplies both ground rates; a number that is no grip is 1, and on
+/// ice a walker still starts up a slope.
+#[test]
+fn the_floor_s_grip_scales_starting_and_stopping() {
+    let w = world(&[floor()]);
+    // How fast it goes after a tenth of a second of walking, and how much is left of a full walk
+    // a tenth of a second after the key is let go.
+    let ramps = |floor_grip: f32| {
+        let mut walker = Walker::new(Vec3::ZERO);
+        run(&w, &mut walker, &WalkInput::default(), 0.2);
+        let walk = WalkInput {
+            wish: Vec2::Y,
+            floor_grip,
+            ..WalkInput::default()
+        };
+        run(&w, &mut walker, &walk, 0.1);
+        let started = -walker.velocity.z;
+        run(&w, &mut walker, &walk, 3.0);
+        let stop = WalkInput {
+            floor_grip,
+            ..WalkInput::default()
+        };
+        run(&w, &mut walker, &stop, 0.1);
+        (started, -walker.velocity.z)
+    };
+    let (started, left) = ramps(1.0);
+    assert!((started - 4.7).abs() < 0.1, "{started}");
+    assert!((left - 1.8).abs() < 0.1, "{left}");
+    let (started, left) = ramps(0.387);
+    assert!((started - 1.82).abs() < 0.1, "{started}");
+    assert!((left - 5.29).abs() < 0.1, "{left}");
+    assert_eq!(ramps(f32::NAN), ramps(1.0));
+    assert_eq!(ramps(-1.0), ramps(1.0));
+}

@@ -54,6 +54,17 @@ fn hit(d: &mut Driver, id: EntityId, point: Vec3, amount: f32) -> f32 {
     pyramid(d).map_or(0.0, |p| p.2)
 }
 
+/// Where a shot from the fighter at `aim` first meets the Pyramid: a shot ends on the first hull
+/// it runs into, so it never reaches a point inside the body.
+fn shot_at(d: &Driver, id: EntityId, aim: Vec3) -> Vec3 {
+    let p = d.session().gameplay().puppet(id).expect("the Pyramid");
+    let from = d.session().feet();
+    (0..=4000)
+        .map(|i| from.lerp(aim, i as f32 / 4000.0))
+        .find(|at| p.part_at(*at).is_some())
+        .expect("the shot meets the Pyramid")
+}
+
 fn emotion(d: &Driver, id: EntityId) -> u32 {
     let p = d.session().gameplay().puppet(id).expect("the Pyramid");
     p.actions.status.emotion
@@ -135,7 +146,7 @@ fn pyramid_is_fought_and_won() {
         before,
         "a shut door took damage"
     );
-    let crystal = part_point(&d, id, "Crystal");
+    let crystal = shot_at(&d, id, part_point(&d, id, "Crystal"));
     assert_eq!(
         hit(&mut d, id, crystal, 1_000.0),
         before,
@@ -326,8 +337,10 @@ fn pyramid_probe() {
 }
 
 /// T09-631, data-gated, run by hand (`SS2_PYRAMID_MAX` game seconds, default 1500): the Pyramid at full health, shot to
-/// death with the player's own fighter guns. The player stays where the chapter puts him and shoots at the crystal
-/// behind the doors, which opens between the phases (the armour takes none); the drive only keeps the player alive.
+/// death with the player's own fighter guns. The player shoots at the crystal behind the doors, which opens between
+/// the phases (the armour takes none), and flies backwards as the Pyramid walks up to him: it kills what it touches.
+/// The drive only keeps the player and his fighter alive; with `SS2_PYRAMID_HOLD` (game seconds) it also keeps the
+/// Pyramid whole until then, so that the fight goes through its phases (all of them by 345 s).
 #[test]
 #[ignore = "T09-631: long, run by hand"]
 fn the_pyramid_is_shot_dead_at_the_crystal() {
@@ -342,6 +355,11 @@ fn the_pyramid_is_shot_dead_at_the_crystal() {
     let (id, ..) = pyramid(&d).expect("the Pyramid");
     let (mut next_log, mut shown) = (0.0f32, 0usize);
     let mut died = None;
+    let hold: f32 = std::env::var("SS2_PYRAMID_HOLD")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    let (mut back, mut mended, mut least) = (false, 0u32, f32::MAX);
     while d.time() < max && d.playing().is_some() && d.on_level() {
         let g = d.session().gameplay();
         let Some(p) = g.puppet(id).filter(|p| p.alive) else {
@@ -352,10 +370,12 @@ fn the_pyramid_is_shot_dead_at_the_crystal() {
         let crystal = p
             .world_from_model()
             .transform_point3(Vec3::new(0.0, 40.0, -28.0));
+        let pyramid_z = p.position.z;
         let line = (d.time() >= next_log).then(|| {
             format!(
-                "t {:.0} pyramid health {} emotion {} moved parts {} player {} riding {}",
+                "t {:.0} pyramid z {pyramid_z:.0} fighter z {:.0} mended {mended} least {least} health {} emotion {} moved parts {} player {} riding {}",
                 d.time(),
+                d.session().feet().z,
                 p.health,
                 p.actions.status.emotion,
                 p.moved_parts.len(),
@@ -368,11 +388,31 @@ fn the_pyramid_is_shot_dead_at_the_crystal() {
             d.refill_to_the_most();
             println!("{line}");
             for (t, e) in &d.events[shown..] {
-                if e.contains("Phase") || e.contains("Died") {
+                if e.contains("Phase") || e.contains("Died") || e.ends_with("Picked@Repair01") {
                     println!("   {t:.0} {e}");
                 }
             }
             shown = d.events.len();
+        }
+        // Its base reaches some 205 m ahead of its middle.
+        let gap = d.session().feet().z - (pyramid_z + 205.0);
+        if back != (gap < if back { 150.0 } else { 60.0 }) {
+            back = !back;
+            d.key(KeyCode::S, back);
+        }
+        if let Some(ride) = d.session().riding()
+            && let Some(r) = d.playing_mut().session.gameplay_mut().puppet_mut(ride)
+        {
+            least = least.min(r.health);
+            if r.health < r.max_health * 0.5 {
+                r.health = r.max_health;
+                mended += 1;
+            }
+        }
+        if d.time() < hold
+            && let Some(p) = d.playing_mut().session.gameplay_mut().puppet_mut(id)
+        {
+            p.health = p.health.max(900_000.0);
         }
         d.playing_mut().session.look_at(crystal);
         d.set_firing(true);
@@ -387,4 +427,18 @@ fn the_pyramid_is_shot_dead_at_the_crystal() {
         d.seen("Died@Pyramid")
     );
     assert!(died.is_some(), "the Pyramid was not shot dead in {max} s");
+    // Held whole past the end of his room to fly back in, the player is run over and starts again.
+    assert!(
+        hold > 0.0 || !d.seen("OneKilled@FighterSpawner"),
+        "the fighter was lost on the way"
+    );
+    d.key(KeyCode::S, false);
+    assert!(
+        d.run_until(30.0, |d| d.playing().is_some_and(|p| p.the_end > 0.0)),
+        "the campaign's end sequence never came"
+    );
+    println!(
+        "the end at {:.1} s, fighter mended {mended} times",
+        d.time()
+    );
 }

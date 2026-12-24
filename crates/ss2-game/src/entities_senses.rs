@@ -89,7 +89,11 @@ impl GameplayWorld {
 
     /// The player fired a weapon from `origin` (the eye).
     pub fn emit_player_shot(&mut self, origin: Vec3) {
-        self.emit_shot(origin, Foe::Player(0));
+        let seat = self.acting_slot();
+        // A player who is not hunted (dead, unseen) is nobody a hearer can take.
+        if let Some(index) = super::foes_glue::index_of(&self.ai_player_slots, seat) {
+            self.emit_shot(origin, Foe::Player(index));
+        }
     }
 
     /// A puppet fired a weapon (a shot of its attack).

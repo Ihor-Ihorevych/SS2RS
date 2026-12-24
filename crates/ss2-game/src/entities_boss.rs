@@ -1196,9 +1196,9 @@ impl GameplayWorld {
             "macGetFoe" => {
                 let puppet = self.puppets.get(&target.entity()?)?;
                 Some(match puppet.blackboard.foe {
-                    Some(Foe::Player(i)) => u32::try_from(i).map_or(MacroValue::Null, |slot| {
-                        MacroValue::Entity(player_entity_id(slot))
-                    }),
+                    Some(Foe::Player(i)) => MacroValue::Entity(player_entity_id(
+                        super::foes_glue::seat_of(&self.ai_player_slots, i),
+                    )),
                     Some(Foe::Puppet(id)) => MacroValue::Entity(id),
                     None => MacroValue::Null,
                 })

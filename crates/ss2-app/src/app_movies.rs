@@ -165,7 +165,9 @@ impl App {
     /// exact handling of its chapter save at the end is unread; a finished game offers no automatic "Continue" here).
     /// A co-op host's leave drops the session; a client goes back to the Join form.
     pub(crate) fn finish_campaign(&mut self) {
-        let was_client = self.coop.as_ref().is_some_and(|c| c.is_client());
+        // The host may have left first, and the session with him.
+        let was_client = std::mem::take(&mut self.campaign_of_host)
+            || self.coop.as_ref().is_some_and(|c| c.is_client());
         self.campaign_ending = false;
         if !was_client {
             crate::save_writer::flush();
@@ -204,6 +206,7 @@ impl App {
         self.movie_after = MovieAfter::Nothing;
         self.pending_end_movie = None;
         self.campaign_ending = false;
+        self.campaign_of_host = false;
         self.entry_movies = false;
     }
 

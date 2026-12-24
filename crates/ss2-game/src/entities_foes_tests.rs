@@ -7,6 +7,7 @@ use crate::ai::AiProfile;
 use crate::entities::{GameplayWorld, player_entity_id};
 use crate::foe::{Foe, Rank};
 use crate::macros::MacroValue;
+use crate::player_hull::PlayerHull;
 use crate::projectile::{DamageHit, DamageTarget as _, DamageType};
 
 const EVIL: i64 = 1;
@@ -430,4 +431,105 @@ fn a_puppet_hurts_its_own_class_only_with_an_explosion() {
     let bone = hit(&world, spawned, DamageType::Cutting);
     world.puppet_mut(first).unwrap().receive_damage(bone);
     assert!((health(&world) - before).abs() < 1e-3);
+}
+
+/// Seat 0 is dead: the list the AI is given holds seat 1 alone, at index 0.
+fn only_seat_one(world: &mut GameplayWorld) {
+    world.set_ai_player_slots(vec![1]);
+}
+
+#[test]
+fn hunting_a_player_by_name_takes_his_place_in_the_list_not_his_seat() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    only_seat_one(&mut world);
+    let prey = [MacroValue::Entity(player_entity_id(1))];
+    command(&mut world, ids[0], "HuntFoe", &prey);
+    assert_eq!(foe(&world, ids[0]), Some(Foe::Player(0)));
+}
+
+#[test]
+fn a_hunt_for_a_player_who_is_not_there_takes_nobody() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    only_seat_one(&mut world);
+    let prey = [MacroValue::Entity(player_entity_id(0))];
+    command(&mut world, ids[0], "HuntFoe", &prey);
+    assert_eq!(foe(&world, ids[0]), None);
+}
+
+#[test]
+fn damage_by_a_player_turns_the_puppet_on_that_seat() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    let players = [Vec3::new(0.0, 1.0, 300.0), Vec3::new(0.0, 1.0, 200.0)];
+    world.set_ai_player_slots(vec![0, 1]);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    for _ in 0..3 {
+        let _ = world.think_ai(&physics, &players, &profile, 1.0 / 60.0);
+    }
+    world.set_acting_slot(1);
+    world.puppet_mut(ids[0]).unwrap().receive_damage(DamageHit {
+        amount: 5.0,
+        damage_type: DamageType::Bullet,
+        dealer: crate::play::PLAYER_TARGET,
+        impulse: None,
+        direction: Vec3::Z,
+        point: Vec3::ZERO,
+    });
+    world.set_acting_slot(0);
+    let _ = world.think_ai(&physics, &players, &profile, 1.0 / 60.0);
+    assert_eq!(foe(&world, ids[0]), Some(Foe::Player(1)));
+}
+
+#[test]
+fn the_body_a_puppet_keeps_out_of_is_its_player_s_not_the_dead_seat_s() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    only_seat_one(&mut world);
+    // Seat 0 died right beside the puppet; its last hull is still kept.
+    let dead = PlayerHull::standing(Vec3::new(0.3, 0.0, 0.0));
+    world.set_player_hull(0, dead);
+    world.set_player_hull(1, PlayerHull::standing(Vec3::new(0.0, 0.0, 30.0)));
+    run(&mut world, Vec3::new(0.0, 1.6, 30.0), REACTION);
+    let at = world.puppet(ids[0]).unwrap().position;
+    assert!(at.x.abs() < 0.05, "pushed by the dead seat: {at:?}");
+}
+
+#[test]
+fn a_script_that_asks_for_the_foe_is_told_its_seat() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    only_seat_one(&mut world);
+    let prey = [MacroValue::Entity(player_entity_id(1))];
+    command(&mut world, ids[0], "HuntFoe", &prey);
+    let target = MacroValue::Entity(ids[0]);
+    let told = world.boss_call(&target, "macGetFoe", &[]);
+    assert_eq!(told, Some(MacroValue::Entity(player_entity_id(1))));
+}
+
+#[test]
+fn a_foe_that_only_moved_in_the_list_is_no_new_foe() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    with_brain(&mut world, ids[0]);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let players = [Vec3::new(0.0, 1.0, 5000.0), Vec3::new(0.0, 1.0, 10.0)];
+    for _ in 0..REACTION {
+        let _ = world.think_ai(&physics, &players, &profile, 1.0 / 60.0);
+    }
+    assert_eq!(foe(&world, ids[0]), Some(Foe::Player(1)));
+    assert_eq!(
+        world.puppet(ids[0]).unwrap().moments.known_foe(),
+        Some(Foe::Player(1))
+    );
+    world.remap_foe_players(|i| i.checked_sub(1));
+    let puppet = world.puppet(ids[0]).unwrap();
+    assert_eq!(puppet.moments.known_foe(), puppet.blackboard.foe);
+}
+
+#[test]
+fn a_shot_is_heard_as_the_shooter_s_not_seat_zero_s() {
+    let mut world = GameplayWorld::new();
+    world.set_ai_player_slots(vec![0, 1]);
+    world.set_acting_slot(1);
+    world.emit_player_shot(Vec3::ZERO);
+    let about = format!("{:?}", world.threat_sounds[0].about);
+    assert_eq!(about, "Foe(Player(1))");
 }
