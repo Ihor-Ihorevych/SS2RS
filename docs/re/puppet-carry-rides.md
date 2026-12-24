@@ -149,7 +149,7 @@ Observed order of the calls in one step: the floor-touch flag, **`ProcessRideRid
 ## Open questions
 
 1. **`TDT_STORE`, the death-throw skip and the brain's `OnToolPicked`** are in `puppet-tools.md`: **T01-320**.
-2. The **take branch** of the player's `OnUse` (the pose test's members) and **what `TakeObject` does with weapons in the player's hand**: **T01-114** (player rules).
+2. The **take branch** of the player's `OnUse` (the pose test's members) was not read. Weapons in the player's hands on a take: **answered (T01-114)**, `OnObjectTaken` puts both down at once.
 3. The **manipulator-joint physics** (in the engine, not read), whether the proteins overwrite of the shared normal record is ever undone, and the second branch of the auto-fix orientation: **T01-321**, **T01-130** (run-time checks).
 
 ## Test vectors

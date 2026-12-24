@@ -162,7 +162,7 @@ Ranked by what blocks an implementer. New task IDs are appended to `docs/roadmap
 2. ~~Whether a projectile that was given an "immediately hit" entity explodes at once.~~ **Answered (T01-222)**, see section 2.3: it ends with no delay unless it pierces and the entity is a living puppet.
 3. **Which scripts launch projectiles**: **answered (T01-223)**, section 8: none in the campaign.
 4. **Run-time checks on the original** of the numbers of this page (charge times, speeds, recoil periods, the zap gun's two powers): **T01-124.**
-5. The sign of the engine's Euler pitch and the identity of achievements 14 and 17: part of **T01-114** (the player puppet).
+5. The sign of the engine's Euler pitch and the identity of achievements 14 and 17 are still open: the player puppet's achievement hooks are empty (T01-114, `players-session-classes.md` section 7.5), so the answer is not there.
 6. **The grenade launcher's fire power 0**: it is certain that the code passes 0 (read in the call), but it is unusual next to the cannon; the data's maxima (direct 35 against 0) agree with a power that never exceeds 0 (the same for the rocket), so a defect of the original is possible. Left to T01-124.
 
 ## Test vectors

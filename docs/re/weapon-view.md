@@ -123,7 +123,7 @@ A tool for tuning the rendering members (`weapon-classes.md` section 8), bound t
 1. **The view animation of the player: answered (T01-224, T01-363)**, see section 3b above: `AnimateViewOrigin` composes swim wobble, then banking roll, then an added height. **The third-person cameras** are not part of this: `camera-view.md` section already answers their use of the camera database (look up by name, clamp pitch, sample two graphs).
 2. **Where the weapon-aspect switch is set** and whether the weapon FOV correction can be off; whether the rule of section 2 for a recoil after a long charge is a defect: **T01-124** (run-time).
 3. **The exact multiplication order of the placement chain: answered (T01-224)**, see section 3 above (`out = C · P · M1 · M2 · R`, with the damping height folded in before `R` and the bob displacement as `R` itself). **The rotation of the sniper wheel: only its location is answered** (section 6: `CSniperWeaponEntity::Render`, not `OnStep`, draws it via `gfuPutRotatedTexture` at (320, 240)) — the angle expression feeding that call is not visible in this decompiled reading (the call's arguments were not recovered) and remains open. `M1`/`M2`'s concrete identities in the placement chain are also still open.
-4. The **left-hand weapon's** use of the fire buttons and the creation of the second weapon object (`players-session-classes.md`, T01-114).
+4. The **left-hand weapon's** use of the fire buttons: answered by T01-114 (`players-session-classes.md` section 7.5).
 
 ## Test vectors
 
