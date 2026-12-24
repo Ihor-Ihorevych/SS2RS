@@ -3191,6 +3191,11 @@ impl App {
                     // T09-577: the original saves as every chapter starts.
                     self.autosave_due = true;
                 }
+                // T09-835: and what the other players hold, each for himself.
+                if playing.session.checkpoint_wants_team() {
+                    let team = playing.seat_weapons.here();
+                    playing.session.set_checkpoint_team(team);
+                }
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
                     let camera = playing.session.camera();
@@ -4159,12 +4164,21 @@ impl App {
                 }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(vfs) = self.levels.vfs()
-                    && let Some(world) = playing.world.as_ref()
+                    && let Some(world) = playing.world.as_mut()
                 {
+                    // T06-068: what hangs on a model that broke or moved goes with it.
+                    let gameplay = playing.session.gameplay();
+                    let parents = &playing.session.scene().flare_parents;
+                    let now = crate::diamond_glow::standing(&world.flares, parents, |serial| {
+                        gameplay.hung_on_static(serial)
+                    });
+                    playing
+                        .diamond_glow
+                        .follow(renderer, &mut world.flares_shown, now);
                     playing.diamond_glow.update(
                         renderer,
                         vfs,
-                        &world.flares,
+                        &world.flares_shown,
                         &playing.session.gameplay().diamond_flares(),
                         playing.animation_time as f32,
                     );
@@ -4730,7 +4744,11 @@ impl App {
                             at,
                         )
                     };
-                    playing.debris.take(&events, vfs, &poses);
+                    let gameplay = playing.session.gameplay();
+                    let speeds = |death: &ss2_game::combat_fx::DeathBurst| {
+                        gameplay.death_velocity(death.entity)
+                    };
+                    playing.debris.take(&events, vfs, &poses, &speeds);
                     // T09-201: a breaking model's camera shake.
                     for (place, params) in playing.debris.shakes(&events, vfs) {
                         playing.session.gameplay_mut().shake_from(place, params);

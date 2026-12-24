@@ -51,6 +51,10 @@ pub struct ModelBreak {
     /// It breaks without pieces of its own: a piece that made room for a new one ([`Debris::set_limit`]).
     #[serde(default)]
     pub bare: bool,
+    /// How fast it was moving as it broke, metres a second: the pieces of a debris effect that transfers velocity
+    /// fly with it. A co-op client is not told it.
+    #[serde(default)]
+    pub velocity: Vec3,
 }
 
 impl ModelBreak {
@@ -64,6 +68,7 @@ impl ModelBreak {
             stretch,
             bones: Vec::new(),
             bare: false,
+            velocity: Vec3::ZERO,
         }
     }
 
@@ -431,7 +436,11 @@ impl Debris {
             };
             let way = at.rotation * turned * own.normalize_or(Vec3::NEG_Z);
             let [heading, pitch, bank] = what.disturbance.map(|range| self.rolls.within(range));
-            let velocity = disturbed(way, heading, pitch, bank) * self.rolls.within(what.speed);
+            let mut velocity = disturbed(way, heading, pitch, bank) * self.rolls.within(what.speed);
+            // The original adds the breaker's velocity to the piece's own throw, as the breaker moved.
+            if effect.transfer_velocity {
+                velocity += at.velocity;
+            }
             let mut turn = || self.rolls.within(what.spin).to_radians();
             let spin = Vec3::new(turn(), turn(), turn());
             let stretch = self.rolls.within(what.stretch) * at.stretch;
@@ -674,12 +683,9 @@ impl Debris {
                 return true;
             }
             if p.explode_on_timer {
-                broken.push(ModelBreak::new(
-                    p.model.clone(),
-                    p.position,
-                    p.rotation,
-                    p.stretch,
-                ));
+                let mut broke = ModelBreak::new(p.model.clone(), p.position, p.rotation, p.stretch);
+                broke.velocity = p.velocity;
+                broken.push(broke);
             }
             false
         });

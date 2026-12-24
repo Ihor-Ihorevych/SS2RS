@@ -196,6 +196,22 @@ fn a_crate_takes_a_blast_of_pellets_breaks_and_leaves_collision_and_draw() {
 }
 
 #[test]
+fn a_moving_prop_s_break_carries_its_velocity() {
+    let (mut world, ids) = world_with(
+        &[prop(1, [5.0, 0.0, 0.0])],
+        &[(CRATE, data(100, 0, Substitute::None))],
+    );
+    let velocity = Vec3::new(7.0, 0.0, -2.0);
+    let mut body = FreeBody::new(Vec3::new(5.0, 0.0, 0.0), false);
+    body.set_velocity(velocity);
+    world.props.get_mut(&ids[0]).unwrap().loose = Some(body);
+    world.think_mechanisms(0.3);
+    pellets(&mut world, ids[0], 10, 15.0);
+    assert_eq!(world.sync_deaths(), 1);
+    assert_eq!(world.take_model_breaks()[0].velocity, velocity);
+}
+
+#[test]
 fn a_prop_whose_model_has_no_destruction_data_is_unhurtable() {
     let (mut world, ids) = world_with(&[prop(1, [0.0; 3])], &[]);
     pellets(&mut world, ids[0], 50, 100.0);
