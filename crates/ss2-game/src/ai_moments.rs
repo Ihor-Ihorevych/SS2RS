@@ -112,6 +112,9 @@ pub struct MomentLog {
     known_foe: Option<Foe>,
     /// The brain had a foe at least once (`en_bFoeAssignedBefore`).
     had_foe: bool,
+    /// The first foe's "think at once" (`en_bImmediateThinkPoint`), kept until a think-point
+    /// timer exists: a sight animation must not swallow it.
+    think_at_once: bool,
     /// The player died: every brain's foe is dead.
     foe_died: bool,
     hits: Vec<PendingHit>,
@@ -140,6 +143,11 @@ fn idle_period(draw: f32) -> f32 {
 }
 
 impl MomentLog {
+    /// Take the first foe's "think at once", once no behaviour is in the think point's place.
+    pub fn take_think_at_once(&mut self) -> bool {
+        std::mem::take(&mut self.think_at_once)
+    }
+
     /// A hit that left the puppet alive: `amount` is its scaled damage (`ReceiveOutcome::
     /// scaled_amount`, truncated), `health_after` the puppet's health after it. Hits that did
     /// not take anything off are the caller's to skip.
@@ -529,6 +537,7 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
             if !std::mem::replace(&mut puppet.moments.had_foe, true) {
                 // The first foe of the brain's life: its next think point is immediate.
                 puppet.ai.attack_cooldown = 0.0;
+                puppet.moments.think_at_once = true;
             }
         }
     }

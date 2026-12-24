@@ -6799,6 +6799,9 @@ impl GameplayWorld {
                         &mut *rng,
                     ));
                 }
+                if !action_tick.blocking && puppet.moments.take_think_at_once() {
+                    puppet.ai.start_think(0.0);
+                }
             }
             let step = crate::ai::step_moving(
                 &mut puppet.ai,

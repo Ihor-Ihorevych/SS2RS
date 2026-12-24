@@ -306,6 +306,29 @@ fn foe_assigned_is_raised_for_each_new_foe_and_the_first_one_thinks_at_once() {
 }
 
 #[test]
+fn the_first_foe_s_think_at_once_waits_for_the_sight_behaviour_to_end() {
+    let mut cb = behavior_with(vec![list(
+        CbMoment::FoeAssigned,
+        vec![action(
+            CbAction::Wait {
+                move_during: false,
+                min_period: 0.5,
+                max_period: 0.5,
+            },
+            1.0,
+        )],
+    )]);
+    cb.states[0].land[1].handler = CbHandler {
+        lists: vec![list(CbMoment::Action, vec![action(say("Act"), 1.0)])],
+    };
+    let (mut world, id) = world_running(&cb);
+    tick_until_foe(&mut world, id, &[FOE]);
+    // The wait, and not the 3 seconds of the `Middle` band after it.
+    tick(&mut world, &[FOE], 0.8);
+    assert_eq!(sounds(&mut world), ["Act"]);
+}
+
+#[test]
 fn a_moment_that_starts_an_action_restarts_the_think_timer() {
     let cb = behavior_with(vec![list(
         CbMoment::FoeAssigned,
