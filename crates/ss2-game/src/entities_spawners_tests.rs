@@ -2297,3 +2297,56 @@ fn a_spawnee_rises_with_its_animation_before_its_brain_starts() {
     }
     assert!(world.puppet(made).unwrap().blackboard.foe.is_some());
 }
+
+/// T09-825: `SpawnOne` is counted and announced like any spawn, makes no more than the total, and
+/// leaves the spawner to no other command.
+#[test]
+fn spawn_one_is_counted_and_stops_at_the_total() {
+    let (mut world, id) = world_with(&Spec::new(2, 2));
+    assert!(world.trigger_spawner_spawn_one(id).is_some());
+    assert!(world.trigger_spawner_spawn_one(id).is_some());
+    assert_eq!(world.trigger_spawner_spawn_one(id), None, "all made");
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneSpawned"), Some(&2));
+    assert_eq!(counts.get("GroupSpawned"), Some(&2), "its group is 1");
+    assert_eq!(counts.get("AllSpawned"), Some(&1));
+    assert!(!world.trigger_spawner_simple(id, &effective()));
+}
+
+/// T09-825: the spawn effect of the configuration plays before a `SpawnOne` spawnee.
+#[test]
+fn spawn_one_waits_for_its_spawn_effect() {
+    let mut world = GameplayWorld::new();
+    let effect = object(
+        920,
+        "CSpawnEffectConfiguration",
+        &[
+            (
+                "CSpawnEffectConfiguration",
+                "sfx_fSpawnDelay",
+                RecordValue::Float(0.9),
+            ),
+            (
+                "CSpawnEffectConfiguration",
+                "sfxc_pbsSound",
+                RecordValue::File("Appear.wav".into()),
+            ),
+        ],
+    );
+    world.set_spawner_objects([(920, effect)].into());
+    let report = world.spawn_records(&[
+        with_member(
+            spawner(100, 200, &Spec::new(1, 1)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(920)),
+        ),
+        puppet(200),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let before = world.puppet_count();
+    assert_eq!(world.trigger_spawner_spawn_one(id), None);
+    assert_eq!(world.puppet_count(), before, "the effect is playing");
+    assert_eq!(world.take_world_sounds().len(), 1);
+    assert_eq!(run_for(&mut world, 1.0).len(), 1);
+}

@@ -76,6 +76,7 @@ mod author.
 ### Fixed
 
 - Every enemy that leaves something behind when it dies now does: only the first one of each kind did (T09-825).
+- What a level makes one at a time now appears with its spawn effect, is counted by the level's scripts, and stops at the spawner's total (T09-825).
 - Enemies that a level spawns get up or fly in with their animation before they start fighting (T09-825).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
