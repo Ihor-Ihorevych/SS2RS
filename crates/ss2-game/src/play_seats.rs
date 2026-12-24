@@ -194,6 +194,12 @@ impl PlaySession {
         // goes to every other seat too.
         let shared = self.game_mode.take_shared_lives();
         if shared > 0 && self.seat_count() > 1 {
+            // T09-855: the seat at play had run out: the life is the one its next respawn
+            // uses, as for the others ([`Self::share_lives`]).
+            let (left, over) = self.game_mode.lives_state();
+            if over && left > 0 {
+                self.game_mode.set_lives_state(left - 1, false);
+            }
             self.share_lives(shared);
         }
         // T08-055: the lives go with the seat.

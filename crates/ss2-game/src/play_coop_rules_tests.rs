@@ -735,3 +735,13 @@ fn a_teammate_who_leaves_lets_go_of_what_he_carried() {
     s.unseat_player(PlayerSlot(1));
     assert_eq!(s.gameplay_mut().carried_prop(), None);
 }
+
+#[test]
+fn an_extra_life_brings_back_the_player_at_play_who_was_out() {
+    let mut s = team();
+    s.as_player(PlayerSlot(0), kill);
+    s.game_mode.set_lives_state(0, true);
+    s.game_mode.add_score(crate::rules::EXTRA_LIFE_SCORE);
+    s.as_player(PlayerSlot(1), |_| {});
+    assert_eq!(s.seat_lives(PlayerSlot(0)), (0, false));
+}

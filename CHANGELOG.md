@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: an extra life earned while you are out of lives now lets you respawn.
 - Enemy gunfire now hits you in a high-hovering ride.
 - Co-op: while a teammate carries something you can still use levers and rides and throw grenades.
 - Co-op: a player who leaves while carrying something drops it, so the others can use things and throw grenades again.
