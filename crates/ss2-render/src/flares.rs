@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
+use ss2_core::math::Vec3;
 use ss2_render_api::Camera;
 use ss2_render_api::flares::{Flare, FlareView, part_color, rgb};
 
@@ -259,6 +260,7 @@ impl FlaresGpu {
         queue: &wgpu::Queue,
         camera: &Camera,
         size: (u32, u32),
+        drawn: impl Fn(Vec3) -> bool,
     ) {
         self.draws.clear();
         self.glares = 0..0;
@@ -271,6 +273,10 @@ impl FlaresGpu {
         let mut instances = Vec::new();
         let mut glares = Vec::new();
         for flare in &self.flares {
+            // A background flare is part of the sky and in no vis group.
+            if !flare.background && !drawn(flare.position) {
+                continue;
+            }
             let Some(v) = FlareView::new(flare, camera, width, height) else {
                 continue;
             };

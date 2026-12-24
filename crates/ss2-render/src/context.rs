@@ -1986,6 +1986,19 @@ impl Renderer {
         self.world.set_skinned_mesh_fade_distance(mesh, distance)
     }
 
+    /// The level's vis boxes and the group each placement (by its model-to-world matrix) and flare (by its position) is
+    /// in (RFC 0013 amendment 57, T04-145): past a box's cull distance from the eye its group is not drawn
+    /// (`ss2_render_api::model_cull::vis_groups_drawn`). Give every placement, the ones in no group with `None`.
+    /// Replaces the earlier lists; call it before [`Renderer::set_world`].
+    pub fn set_vis_boxes(
+        &mut self,
+        boxes: &[ss2_render_api::model_cull::VisBox],
+        placements: &[(ss2_core::math::Mat4, Option<usize>)],
+        flares: &[(ss2_core::math::Vec3, Option<usize>)],
+    ) {
+        self.world.set_vis_boxes(boxes, placements, flares);
+    }
+
     /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their
     /// model-to-world matrix: a static instance placed by exactly that matrix takes the values, which can only shorten
     /// its mesh's distance. Replaces the earlier list; call it before [`Renderer::set_world`].

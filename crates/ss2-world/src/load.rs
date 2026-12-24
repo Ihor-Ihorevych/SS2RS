@@ -1277,7 +1277,31 @@ fn scene_of_world(
         .map(|n| n.rsplit_once('.').map_or(n, |(stem, _)| stem))
         .unwrap_or_default()
         .to_string();
+    let vis_boxes = world
+        .vis_boxes
+        .iter()
+        .map(|b| ss2_render_api::model_cull::VisBox {
+            rotation: b.rotation,
+            center: b.translation,
+            half: b.size * 0.5,
+            cull: b.cull_distance,
+            parent: b.parent,
+        })
+        .collect();
+    let vis_members = world
+        .static_models
+        .iter()
+        .filter_map(|m| Some((m.serial, m.vis_box?)))
+        .collect();
+    let vis_flares = world
+        .flares
+        .iter()
+        .filter_map(|f| Some((f.translation, f.vis_box?)))
+        .collect();
     let scene = LevelScene {
+        vis_boxes,
+        vis_members,
+        vis_flares,
         hazes,
         blooms,
         flares,

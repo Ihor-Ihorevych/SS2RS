@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_render_api::model_cull::{MeshCull, PlacementCull, box_distance, cull_factor, stretch_of};
+use ss2_render_api::model_cull::{
+    MeshCull, PlacementCull, VisBox, box_distance, cull_factor, stretch_of, vis_groups_drawn,
+};
 use ss2_render_api::model_lod::{MeshLod, lod_distance};
 use ss2_render_api::{Camera, Projection};
 
@@ -105,6 +107,30 @@ impl WorldGpu {
             .collect();
     }
 
+    /// The level's vis boxes, and which box's group each placement (by its matrix) and each flare (by its position)
+    /// is in: past a box's cull distance its group is not drawn (T04-145). Every placement is given, those in no group
+    /// with `None`, so that two that stand alike and differ are both drawn. Call it before the batches are set.
+    pub(crate) fn set_vis_boxes(
+        &mut self,
+        boxes: &[VisBox],
+        placements: &[(Mat4, Option<usize>)],
+        flares: &[(Vec3, Option<usize>)],
+    ) {
+        self.lod.vis_boxes = boxes.to_vec();
+        self.lod.vis_members = one_group(
+            placements
+                .iter()
+                .map(|(m, g)| (super::matrix_key(m), g.filter(|&g| g < boxes.len()))),
+        );
+        self.lod.vis_flares = one_group(flares.iter().map(|(p, g)| {
+            (
+                p.to_array().map(f32::to_bits),
+                g.filter(|&g| g < boxes.len()),
+            )
+        }));
+        self.lod.vis_drawn.clear();
+    }
+
     /// The quality's `lod_bias` ([`ss2_render_api::model_lod::distance_factor`]), from the next frame on.
     pub(crate) fn set_lod_bias(&mut self, bias: f32) {
         if bias.is_finite() {
@@ -146,6 +172,25 @@ impl WorldGpu {
     }
 }
 
+/// The group of each key: none for a key that is given two different ones.
+fn one_group<K: std::hash::Hash + Eq>(
+    items: impl Iterator<Item = (K, Option<usize>)>,
+) -> HashMap<K, usize> {
+    let mut seen: HashMap<K, Option<usize>> = HashMap::new();
+    for (key, group) in items {
+        seen.entry(key)
+            .and_modify(|g| {
+                if *g != group {
+                    *g = None;
+                }
+            })
+            .or_insert(group);
+    }
+    seen.into_iter()
+        .filter_map(|(k, g)| g.map(|g| (k, g)))
+        .collect()
+}
+
 /// The share of an instance that is faded away, 0 (whole) to 255 (gone), for an opacity.
 fn fade_byte(opacity: f32) -> u8 {
     ((1.0 - opacity.clamp(0.0, 1.0)) * 255.0).round() as u8
@@ -174,6 +219,12 @@ pub(super) struct LodState {
     skinned: HashMap<u32, MeshTag>,
     /// The placements with a cull distance of their own, by matrix.
     overrides: HashMap<[u32; 16], PlacementCull>,
+    /// The level's vis boxes, the box of each placement (by matrix) and flare (by position) that is in a group, and
+    /// which boxes' groups this frame draws.
+    vis_boxes: Vec<VisBox>,
+    vis_members: HashMap<[u32; 16], usize>,
+    vis_flares: HashMap<[u32; 3], usize>,
+    vis_drawn: Vec<bool>,
     /// The eye, the view's zoom and the view-distance option of the frame being drawn.
     eye: Vec3,
     zoom: f32,
@@ -187,6 +238,10 @@ impl Default for LodState {
             meshes: HashMap::new(),
             skinned: HashMap::new(),
             overrides: HashMap::new(),
+            vis_boxes: Vec::new(),
+            vis_members: HashMap::new(),
+            vis_flares: HashMap::new(),
+            vis_drawn: Vec::new(),
             eye: Vec3::ZERO,
             zoom: 1.0,
             view_distance: 1.0,
@@ -200,6 +255,8 @@ struct Place {
     inverse: Mat4,
     stretch: f32,
     own: PlacementCull,
+    /// The vis box whose group it is in.
+    group: Option<usize>,
 }
 
 /// What a batch needs to choose its instances: its mesh's tag and each instance's place, then what was chosen for the
@@ -240,6 +297,26 @@ impl LodState {
         self.meshes.clear();
         self.skinned.clear();
         self.overrides.clear();
+        self.vis_boxes.clear();
+        self.vis_members.clear();
+        self.vis_flares.clear();
+        self.vis_drawn.clear();
+    }
+
+    /// Whether the group of `group` is drawn this frame; a placement in no group is.
+    fn group_drawn(&self, group: Option<usize>) -> bool {
+        group
+            .and_then(|g| self.vis_drawn.get(g))
+            .is_none_or(|&drawn| drawn)
+    }
+
+    /// Whether the flare at `position` is drawn this frame: its vis group is.
+    pub(crate) fn flare_drawn(&self, position: Vec3) -> bool {
+        self.group_drawn(
+            self.vis_flares
+                .get(&position.to_array().map(f32::to_bits))
+                .copied(),
+        )
     }
 
     /// Whether static mesh `index` is a level of detail after the first: what the lighting boxes leave out.
@@ -255,6 +332,13 @@ impl LodState {
         self.eye = camera.position;
         self.zoom = zoom_of(camera, aspect);
         self.view_distance = view_distance;
+        vis_groups_drawn(
+            &self.vis_boxes,
+            self.eye,
+            self.zoom * cull_factor(self.bias).min(1.0),
+            view_distance,
+            &mut self.vis_drawn,
+        );
     }
 
     /// How opaque a placement of a mesh with `tag` is drawn: 0 where the level of detail is another or the model is
@@ -290,7 +374,12 @@ impl LodState {
     /// What `mesh` (a static mesh index) needs of a batch drawing it at `instances`; `None` for a mesh that is no level
     /// of a model and has no cull distance, which draws all of its instances.
     pub(super) fn batch_of(&self, mesh: u32, instances: &[Mat4]) -> Option<BatchLod> {
-        let tag = self.meshes.get(&mesh)?.clone();
+        let group = |m: &Mat4| self.vis_members.get(&super::matrix_key(m)).copied();
+        let tag = match self.meshes.get(&mesh) {
+            Some(tag) => tag.clone(),
+            None if instances.iter().any(|m| group(m).is_some()) => MeshTag::default(),
+            None => return None,
+        };
         let places: Vec<Place> = instances
             .iter()
             .map(|m| Place {
@@ -302,6 +391,7 @@ impl LodState {
                     .get(&super::matrix_key(m))
                     .copied()
                     .unwrap_or_default(),
+                group: group(m),
             })
             .collect();
         Some(BatchLod {
@@ -320,13 +410,17 @@ impl LodState {
         let mut start = None;
         for (k, place) in batch.places.iter().enumerate() {
             let at = first + k as u32;
-            let opacity = self.opacity(
-                &batch.tag,
-                &place.matrix,
-                &place.inverse,
-                place.stretch,
-                place.own,
-            );
+            let opacity = if self.group_drawn(place.group) {
+                self.opacity(
+                    &batch.tag,
+                    &place.matrix,
+                    &place.inverse,
+                    place.stretch,
+                    place.own,
+                )
+            } else {
+                0.0
+            };
             batch.opacity[k] = opacity;
             let shown = opacity > 0.0;
             match (shown, start) {
@@ -362,6 +456,10 @@ impl LodState {
     /// How opaque the skinned draw of skinned mesh `mesh` placed by `transform` is drawn at this eye (1 for a mesh
     /// with neither a level of detail nor a cull distance).
     pub(super) fn opacity_of_skinned(&self, mesh: u32, transform: &Mat4) -> f32 {
+        let group = self.vis_members.get(&super::matrix_key(transform));
+        if !self.group_drawn(group.copied()) {
+            return 0.0;
+        }
         match self.skinned.get(&mesh) {
             Some(tag) => self.opacity(
                 tag,
@@ -545,6 +643,51 @@ mod tests {
         s.view_distance = 1.0;
         s.zoom = 0.5;
         assert!(drawn(&s, 198.0));
+    }
+
+    #[test]
+    fn a_placement_past_its_vis_box_is_not_drawn_even_on_a_mesh_without_a_tag() {
+        let boxed = VisBox {
+            rotation: ss2_core::math::Quat::IDENTITY,
+            center: Vec3::ZERO,
+            half: Vec3::splat(1.0),
+            cull: Some(50.0),
+            parent: None,
+        };
+        let mut s = LodState {
+            vis_boxes: vec![boxed],
+            ..LodState::default()
+        };
+        // The member stands far from the box, the other two in no group; one of those shares a matrix with a member.
+        let (member, free, twice) = (at(300.0), at(1.0), at(2.0));
+        s.vis_members = one_group(
+            [
+                (member, Some(0)),
+                (free, None),
+                (twice, Some(0)),
+                (twice, None),
+            ]
+            .into_iter()
+            .map(|(m, g)| (crate::world::matrix_key(&m), g)),
+        );
+        let places = [member, free, twice];
+        let mut b = s.batch_of(7, &places).unwrap();
+        let seen = |s: &mut LodState, b: &mut BatchLod, x: f32| {
+            let camera = Camera {
+                position: Vec3::new(x, 0.0, 0.0),
+                ..Camera::default()
+            };
+            s.begin_frame(&camera, 1.0, 1.0);
+            s.update(b, 0, |_, _| {});
+            b.runs.clone()
+        };
+        assert_eq!(seen(&mut s, &mut b, 0.0), vec![0..3]);
+        assert_eq!(s.opacity_of_skinned(7, &member), 1.0);
+        // Beside the member, but 299 m from its box.
+        assert_eq!(seen(&mut s, &mut b, 300.0), vec![1..3]);
+        assert_eq!(s.opacity_of_skinned(7, &member), 0.0);
+        assert_eq!(s.opacity_of_skinned(7, &free), 1.0);
+        assert!(s.batch_of(7, &[free]).is_none());
     }
 
     #[test]
