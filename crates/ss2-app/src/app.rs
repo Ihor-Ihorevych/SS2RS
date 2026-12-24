@@ -1455,6 +1455,10 @@ impl App {
             .unwrap_or_default()
             .for_enemies(multiplier)
             .level_start(carried.as_ref());
+        // T09-834: a level started on its own at a later chapter has the earlier weapons too.
+        if let Some(own) = session.join_inventory().filter(|_| carried.is_none()) {
+            start = own;
+        }
         if chapter.is_none() && start.preferred_weapon.is_none() {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
         }

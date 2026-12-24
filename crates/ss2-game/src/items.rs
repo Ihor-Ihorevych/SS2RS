@@ -624,8 +624,7 @@ pub fn try_apply(
             // The serious bomb's `IsNeeded` asks only about its ammunition, owned or not.
             if index == SERIOUS_BOMB || weapons.owned().contains(index) {
                 // `IsNeeded` once already owned: only while its own ammunition is below the cap
-                // (`weapon-pickups.md` section 4); a weapon with no ammunition kind is then never
-                // needed a second time.
+                // (`weapon-pickups.md` section 4). No weapon pickup is without an ammunition kind.
                 let kind = ammo_kind?;
                 let inventory = weapons.ammo_mut();
                 if inventory.count(kind) >= inventory.most(kind) {

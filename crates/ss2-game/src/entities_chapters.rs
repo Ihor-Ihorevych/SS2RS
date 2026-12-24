@@ -325,7 +325,8 @@ impl GameplayWorld {
     /// (`AddWeaponsFromPastChapters`).
     #[must_use]
     pub fn earlier_chapter_weapons(&self) -> u32 {
-        let current = self.chapters.current;
+        // Before the scripts boot, the chapter the level was asked to start at.
+        let current = self.chapters.current.or(self.chapters.start);
         let loses = current
             .and_then(|c| self.chapters.starts.get(&c))
             .is_some_and(|c| c.lose_weapons);

@@ -195,8 +195,12 @@ fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
         ),
     ]);
     let second = report.entities[2].1.expect("spawned");
-    s.update(&PlayInput::default(), DT);
-    assert!(s.gameplay.activate_chapter(second));
+    let first = s.join_inventory().expect("a chapter");
+    assert!(!first.weapons.contains_key("6"), "{first:?}");
+    // A level asked to start at the second chapter, before any script runs.
+    assert!(s.gameplay.set_start_chapter(second));
+    let own = s.join_inventory().expect("a chapter");
+    assert!(own.weapons.contains_key("2"), "{own:?}");
     s.update(&PlayInput::default(), DT);
     let joined = s.join_inventory().expect("a chapter");
     assert_eq!(joined.health, 70);
