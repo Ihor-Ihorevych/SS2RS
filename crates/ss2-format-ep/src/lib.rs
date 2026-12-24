@@ -37,12 +37,17 @@
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};
+use std::cell::Cell;
+
 use ss2_core::{Error, Result};
 use ss2_meta::{Container, Decoded, Struct, TypeSystem, Value};
 
 const WHAT: &str = ".ep entity parameters";
 /// Deepest nesting of owned objects followed (the real files nest 4 to 5 levels).
 const MAX_DEPTH: usize = 32;
+/// Most objects one tree is expanded into (our own number, far above the real files). The depth limit alone does
+/// not bound the work: an object shared by several references is copied for each, doubling per level.
+const MAX_OBJECTS: u32 = 1 << 20;
 
 /// One value of a parameter.
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +215,8 @@ struct Walker<'a> {
     container: &'a Container<'a>,
     decoded: &'a Decoded,
     what: &'static str,
+    /// How many objects the tree now read has been expanded into.
+    objects: Cell<u32>,
 }
 
 impl Walker<'_> {
@@ -257,6 +264,10 @@ impl Walker<'_> {
     fn struct_value(&self, s: &Struct, depth: usize) -> Result<ParamObject> {
         if depth > MAX_DEPTH {
             return Err(self.bad("objects are nested too deeply (a reference cycle?)"));
+        }
+        self.objects.set(self.objects.get() + 1);
+        if self.objects.get() > MAX_OBJECTS {
+            return Err(self.bad("the references expand into too many objects"));
         }
         let class = self.types().type_name(s.type_id).unwrap_or("?").to_string();
         let layout = self
@@ -384,6 +395,7 @@ impl ParamTree {
             container: &container,
             decoded: &decoded,
             what,
+            objects: Cell::new(0),
         };
         let root = walker.struct_value(root_struct, 0)?;
         Ok(Self { class_chain, root })
@@ -428,6 +440,7 @@ pub fn objects_of_class_in(
         container,
         decoded,
         what,
+        objects: Cell::new(0),
     };
     decoded
         .objects
@@ -435,7 +448,10 @@ pub fn objects_of_class_in(
         .chain(&decoded.extra)
         .filter(|o| decoded.types.type_name(o.type_id) == Some(class))
         .filter_map(|o| o.value.as_struct().map(|s| (o.id, s)))
-        .map(|(id, s)| Ok((id, walker.struct_value(s, 0)?)))
+        .map(|(id, s)| {
+            walker.objects.set(0);
+            Ok((id, walker.struct_value(s, 0)?))
+        })
         .collect()
 }
 
@@ -585,6 +601,42 @@ mod tests {
         b.object(1, 13, members.u32(2).object_ref(Some(2)).f32(30.5).finish());
         b.object(2, 10, ObjectBytes::new().f32(2.5).finish());
         b.build().unwrap()
+    }
+
+    /// A file whose root refers twice to one object, which refers twice to the next, `levels` deep.
+    fn shared_chain(levels: u32) -> Vec<u8> {
+        let mut b = MetaBuilder::new();
+        b.type_block(TypeBlock::short(1, "CDynamicContainer<CResource>", 0, 8, 2));
+        b.type_block(TypeBlock::class(
+            2,
+            "CNode",
+            1,
+            5,
+            None,
+            &[("a", 3), ("b", 3)],
+        ));
+        b.type_block(TypeBlock::pointer(3, "CNode*", 2));
+        b.type_block(TypeBlock::class(
+            4,
+            "CResourceFile",
+            3,
+            5,
+            None,
+            &[("rf_crsShared", 1)],
+        ));
+        b.object(0, 4, ObjectBytes::new().dynamic_container(&[1]).finish());
+        for id in 1..=levels {
+            let next = (id < levels).then_some(id + 1);
+            let bytes = ObjectBytes::new().object_ref(next).object_ref(next);
+            b.object(id, 2, bytes.finish());
+        }
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn shared_references_do_not_expand_without_bound() {
+        assert!(ParamTree::from_bytes(&shared_chain(8), WHAT).is_ok());
+        assert!(ParamTree::from_bytes(&shared_chain(21), WHAT).is_err());
     }
 
     #[test]
