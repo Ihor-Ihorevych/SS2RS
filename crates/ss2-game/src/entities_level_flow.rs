@@ -521,6 +521,8 @@ pub(super) struct LevelFlow {
     effects: BTreeMap<EntityId, EffectState>,
     /// The emitting flag of each effect.
     emitting: BTreeMap<EntityId, bool>,
+    /// How often a script has started each effect: a start of one that runs begins it afresh.
+    effect_starts: BTreeMap<EntityId, u32>,
     /// The effects with a sound of their own, and whether it loops.
     effect_sounds: BTreeMap<EntityId, bool>,
     /// The effects that hang on each parent: they end when it is destroyed.
@@ -1179,6 +1181,10 @@ impl GameplayWorld {
             if let Some(state) = state {
                 self.flow.effects.insert(t, state);
             }
+            if state == Some(EffectState::Started) {
+                let starts = self.flow.effect_starts.entry(t).or_default();
+                *starts = starts.wrapping_add(1);
+            }
             self.flow.emitting.insert(t, emitting);
             // The effect's own sound goes with it (T09-292).
             if let Some(&loops) = self.flow.effect_sounds.get(&t) {
@@ -1512,6 +1518,13 @@ impl GameplayWorld {
     #[must_use]
     pub fn effect_state(&self, id: EntityId) -> Option<EffectState> {
         self.flow.effects.get(&id).copied()
+    }
+
+    /// How often a script has started effect `id`. It tells a second `Start` of a running effect,
+    /// which plays it from the beginning, from no change.
+    #[must_use]
+    pub fn effect_starts(&self, id: EntityId) -> u32 {
+        self.flow.effect_starts.get(&id).copied().unwrap_or(0)
     }
 
     /// The state of every effect entity, for the co-op players (T08-089): one byte each, in the order of the level,

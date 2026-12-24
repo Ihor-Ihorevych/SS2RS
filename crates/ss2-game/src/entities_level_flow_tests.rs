@@ -529,6 +529,9 @@ fn effects_and_static_sounds_switch_unless_autostarted() {
     ]);
     act(&mut world, ids[0], "Start", &[]);
     assert_eq!(world.effect_state(ids[0]), Some(EffectState::Started));
+    assert_eq!(world.effect_starts(ids[0]), 1);
+    act(&mut world, ids[0], "Start", &[]);
+    assert_eq!(world.effect_starts(ids[0]), 2, "a running effect starts again");
     act(&mut world, ids[0], "Stop", &[]);
     assert_eq!(world.effect_state(ids[0]), Some(EffectState::Stopped));
     act(&mut world, ids[1], "Start", &[]);
