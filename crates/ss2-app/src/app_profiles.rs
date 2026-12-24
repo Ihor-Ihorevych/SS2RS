@@ -306,6 +306,7 @@ impl App {
         game.display = self.game.display;
         game.quality = self.game.quality.clone();
         game.audio = self.game.audio;
+        game.output_device = self.game.output_device.clone();
 
         let keys = self
             .key_defaults
@@ -324,6 +325,7 @@ impl App {
             tracing::warn!("could not save the options: {e}");
         }
         self.game = game;
+        self.load_language();
         self.settings_path = Some(paths.settings);
         self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
         self.settings_in_force();

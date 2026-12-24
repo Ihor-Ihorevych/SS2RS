@@ -1806,10 +1806,22 @@ impl App {
             _ => self.menu.open_pause(),
         }
         self.controls.release_all();
+        self.drop_held_scope();
         self.release_play_touch();
         self.menu_keys.clear();
         self.stick_armed = false;
         self.capture_cursor(false);
+    }
+
+    /// T09-855: a player who holds the scope (T10-010b) loses it when the game is held: the button's release is not
+    /// heard under a menu, the console or Netricsa.
+    fn drop_held_scope(&mut self) {
+        if self.game.accessibility.scope == ss2_ui::accessibility::HoldMode::Hold
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(zoom) = playing.sniper_zoom.as_mut()
+        {
+            zoom.deactivate();
+        }
     }
 
     fn leave_game(&mut self) {
@@ -5176,6 +5188,7 @@ impl AppHandler for App {
                 if opened {
                     // What the game holds when the console opens is let go, so a key does not stay down behind it.
                     self.controls.release_all();
+                    self.drop_held_scope();
                 }
                 return self.control();
             }
