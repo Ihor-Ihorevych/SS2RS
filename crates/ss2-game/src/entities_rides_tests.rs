@@ -341,3 +341,38 @@ fn a_seat_on_the_gun_tilts_with_it() {
     world.set_ride_profile(RIDE, turret);
     assert!((world.seat_point(ride, 0).unwrap() - level).length() < 1e-4);
 }
+
+/// A patrolling ride whose operator gets off stands until one sits there again; a rider of a
+/// seat that does not operate it changes nothing.
+#[test]
+fn a_patrolling_ride_stands_once_its_operator_has_left() {
+    let goes_on = |flags: u32| {
+        let (mut world, ride) = world_with(flags, ride_record(1));
+        world.markers = crate::markers::tests::chain(&[1, 2]);
+        let puppet = world.puppets.get_mut(&ride).expect("ride");
+        puppet.passive = true;
+        let first = Some(crate::markers::tests::e(1));
+        assert!(
+            puppet
+                .patrol
+                .start_patrol(first, false, false, false, &world.markers)
+        );
+        let player = player_entity_id(0);
+        let physics = QueryWorld::new();
+        assert!(world.board(player, ride, 0));
+        world.leave_ride(player);
+        let before = world.puppets[&ride].position;
+        world.think_rides(&physics, DT);
+        let stood = world.puppets[&ride].position == before;
+        assert!(world.board(player, ride, 0));
+        world.leave_ride(player);
+        (stood, world, ride, player)
+    };
+    assert!(!goes_on(0).0);
+    let (stood, mut world, ride, player) = goes_on(crate::rides::SEAT_OPERATOR);
+    assert!(stood);
+    assert!(world.puppets[&ride].patrol.is_patrolling(), "kept");
+    // Back on the seat it drives again (the player no longer counted as driving it).
+    assert!(world.board(player, ride, 0));
+    assert!(!world.rides.switched_off.contains(&ride));
+}
