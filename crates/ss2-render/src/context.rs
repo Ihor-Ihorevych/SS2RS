@@ -2118,7 +2118,8 @@ impl Renderer {
     /// `ss2_render::viewmodel`, RFC 0013 amendment 20). Nothing changes if it returns an error (an out-of-range field of view or near
     /// plane, or a draw with a stale or unknown mesh, a wrong-length palette or a non-finite value).
     pub fn set_viewmodel(&mut self, viewmodel: Option<ViewModel>) -> Result<(), RenderError> {
-        self.world.set_viewmodel(&self.device, viewmodel)
+        self.world
+            .set_viewmodel(&self.device, &self.queue, viewmodel)
     }
 
     /// Fog the world from the next frame on (`None`: no fog; RFC 0013 amendment 4). The sky is not fogged unless

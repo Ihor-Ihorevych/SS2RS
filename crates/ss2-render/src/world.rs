@@ -32,9 +32,11 @@ use crate::debug_lines::DebugLinesGpu;
 use crate::flares::FlaresGpu;
 use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
+use crate::world::bits::BitsMap;
 use crate::world::layered::LayerTexture;
 use crate::world::passes::{GpuPass, PassLook};
 
+mod bits;
 pub(crate) mod crumbs;
 mod kept;
 pub(crate) mod layered;
@@ -701,7 +703,7 @@ pub(crate) struct WorldGpu {
     pub(crate) batch_looks_built: u64,
     /// The static instances' coefficients and average light of the last [`WorldGpu::set_world`], by placement and model
     /// box: a level redrawn with a moved attachment does not relight the rest.
-    sh_cache: HashMap<([u32; 16], [u32; 6]), [f32; INSTANCE_FLOATS - 16]>,
+    sh_cache: BitsMap<([u32; 16], [u32; 6]), [f32; INSTANCE_FLOATS - 16]>,
     /// The clock materials' modifiers run at, in seconds ([`WorldGpu::set_animation_time`], RFC 0013 amendment 22).
     animation_time: f64,
     /// The world camera of the last frame: the viewmodel is lit where it is in the world.
@@ -1257,7 +1259,7 @@ impl WorldGpu {
             skinned_built: 0,
             #[cfg(test)]
             batch_looks_built: 0,
-            sh_cache: HashMap::new(),
+            sh_cache: BitsMap::default(),
             animation_time: 0.0,
             last_camera: None,
             passes,
@@ -1540,8 +1542,8 @@ impl WorldGpu {
         let mut planned = Vec::with_capacity(batches.len());
         let boxes = self.model_boxes(&batches);
         // Every placement's box, made when a batch is sorted (RFC 0013 amendment 29).
-        let mut placements: Option<HashMap<[u32; 16], Aabb>> = None;
-        let mut cache = HashMap::new();
+        let mut placements: Option<BitsMap<[u32; 16], Aabb>> = None;
+        let mut cache = BitsMap::with_capacity_and_hasher(self.sh_cache.len(), Default::default());
         // The looks of the batches held: a list that repeats them builds nothing for them (T09-280).
         let mut looks = kept::KeptLooks::default();
         for b in &self.batches {
@@ -1683,9 +1685,9 @@ impl WorldGpu {
 
     /// Per placement (matrix), the box around every unlit mesh drawn with it: the parts of one model share their
     /// placement, and the original lights the model for its whole box.
-    fn model_boxes(&self, batches: &[WorldBatch]) -> HashMap<[u32; 16], Aabb> {
+    fn model_boxes(&self, batches: &[WorldBatch]) -> BitsMap<[u32; 16], Aabb> {
         if self.lights.is_none() {
-            return HashMap::new();
+            return BitsMap::default();
         }
         self.placement_boxes(batches.iter().filter(|b| b.lightmap.is_none()))
     }
@@ -1694,8 +1696,8 @@ impl WorldGpu {
     fn placement_boxes<'a>(
         &self,
         batches: impl Iterator<Item = &'a WorldBatch>,
-    ) -> HashMap<[u32; 16], Aabb> {
-        let mut boxes: HashMap<[u32; 16], Aabb> = HashMap::new();
+    ) -> BitsMap<[u32; 16], Aabb> {
+        let mut boxes: BitsMap<[u32; 16], Aabb> = BitsMap::default();
         for b in batches {
             let Ok(mesh) = self.mesh_index(b.mesh) else {
                 continue;
@@ -1772,6 +1774,8 @@ impl WorldGpu {
         let Some(lights) = lights else {
             return;
         };
+        // The parts of a model are lit alike, and are given one after another.
+        let mut last: Option<(Mat4, Aabb, [f32; INSTANCE_FLOATS - 16])> = None;
         for d in draws {
             if !wanted(d) {
                 continue;
@@ -1781,8 +1785,12 @@ impl WorldGpu {
                 continue;
             }
             let mut lit = [0f32; LIGHTING_FLOATS];
-            lit[..INSTANCE_FLOATS - 16]
-                .copy_from_slice(&lit_floats(lights.light(world, d.lit_box, frame)));
+            let light = match last {
+                Some((at, around, light)) if at == world && around == d.lit_box => light,
+                _ => lit_floats(lights.light(world, d.lit_box, frame)),
+            };
+            last = Some((world, d.lit_box, light));
+            lit[..INSTANCE_FLOATS - 16].copy_from_slice(&light);
             lit[FADE_SLOT - 16] = model_lod::byte_to_fade(d.faded);
             // The turn from the draw's space to the world, by rows: the inverse of `frame`.
             let to_world = Mat4::from_quat(frame.inverse()).transpose();
@@ -2195,22 +2203,34 @@ impl WorldGpu {
         queue: &wgpu::Queue,
         draws: Vec<SkinnedDraw>,
     ) -> Result<(), RenderError> {
+        self.replace_draws(device, queue, &draws, false)
+    }
+
+    /// [`Self::set_skinned`], or the same for the draws of the view model.
+    fn replace_draws(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        draws: &[SkinnedDraw],
+        viewmodel: bool,
+    ) -> Result<(), RenderError> {
         /// What becomes of one draw of the new list.
         enum Planned {
             /// The held draw at this index, with the skin matrices, place and box of the new one.
             Held(usize, Vec<f32>, Mat4, Aabb),
             New(Box<GpuSkinnedDraw>),
         }
-        let held: Vec<(&SkinnedDraw, Mat4)> = self
-            .skinned
-            .iter()
-            .map(|d| (&d.look, d.transform))
-            .collect();
-        let kept = held_for(&held, &draws);
+        let (list, what) = if viewmodel {
+            (&self.viewmodel_draws, "viewmodel draw")
+        } else {
+            (&self.skinned, "skinned draw")
+        };
+        let held: Vec<(&SkinnedDraw, Mat4)> = list.iter().map(|d| (&d.look, d.transform)).collect();
+        let kept = held_for(&held, draws);
         // Everything that can fail comes before anything changes.
         let mut planned = Vec::with_capacity(draws.len());
         for (i, (d, kept)) in draws.iter().zip(kept).enumerate() {
-            let in_draw = |e| RenderError::World(format!("skinned draw {i}: {e}"));
+            let in_draw = |e| RenderError::World(format!("{what} {i}: {e}"));
             planned.push(match kept {
                 Some(j) => {
                     finite_draw(d).map_err(in_draw)?;
@@ -2224,10 +2244,13 @@ impl WorldGpu {
                 )),
             });
         }
-        let mut old: Vec<Option<GpuSkinnedDraw>> = std::mem::take(&mut self.skinned)
-            .into_iter()
-            .map(Some)
-            .collect();
+        let list = if viewmodel {
+            &mut self.viewmodel_draws
+        } else {
+            &mut self.skinned
+        };
+        let mut old: Vec<Option<GpuSkinnedDraw>> =
+            std::mem::take(list).into_iter().map(Some).collect();
         let mut new = Vec::with_capacity(planned.len());
         // The box each held draw was lit for.
         let mut lit_for_box = Vec::with_capacity(planned.len());
@@ -2264,12 +2287,17 @@ impl WorldGpu {
         }
         share_lit_boxes(&mut new);
         for (g, before) in new.iter_mut().zip(lit_for_box) {
-            // The parts it is lit together with have changed: light it again.
-            if before.is_some_and(|b| b != g.lit_box) {
+            // The parts it is lit together with have changed: light it again. The light on the view model is also
+            // turned with the camera, which `lit_for` does not tell.
+            if viewmodel || before.is_some_and(|b| b != g.lit_box) {
                 g.lit_for = None;
             }
         }
-        self.skinned = new;
+        if viewmodel {
+            self.viewmodel_draws = new;
+        } else {
+            self.skinned = new;
+        }
         Ok(())
     }
 
@@ -2280,6 +2308,7 @@ impl WorldGpu {
     pub(crate) fn set_viewmodel(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         viewmodel: Option<ViewModel>,
     ) -> Result<(), RenderError> {
         let Some(viewmodel) = viewmodel else {
@@ -2295,16 +2324,8 @@ impl WorldGpu {
                 viewmodel.fov_x_at_4_3, viewmodel.near
             )));
         }
-        let mut planned = Vec::with_capacity(viewmodel.draws.len());
-        for (i, d) in viewmodel.draws.iter().enumerate() {
-            planned.push(
-                self.build_skinned_draw(device, d)
-                    .map_err(|e| RenderError::World(format!("viewmodel draw {i}: {e}")))?,
-            );
-        }
-        share_lit_boxes(&mut planned);
+        self.replace_draws(device, queue, &viewmodel.draws, true)?;
         self.viewmodel_fov_near = Some((viewmodel.fov_x_at_4_3, viewmodel.near));
-        self.viewmodel_draws = planned;
         Ok(())
     }
 
@@ -3361,8 +3382,8 @@ fn same_look(a: &SkinnedDraw, b: &SkinnedDraw) -> bool {
 /// For each of `next`, the index of the draw of `held` (its look, and where it stands) whose objects it takes; each
 /// is given once. A draw of the same look in the same place is preferred, so that it need not be lit again.
 fn held_for(held: &[(&SkinnedDraw, Mat4)], next: &[SkinnedDraw]) -> Vec<Option<usize>> {
-    let mut here: HashMap<(SkinnedMeshHandle, [u32; 16]), Vec<usize>> = HashMap::new();
-    let mut anywhere: HashMap<SkinnedMeshHandle, Vec<usize>> = HashMap::new();
+    let mut here: BitsMap<(SkinnedMeshHandle, [u32; 16]), Vec<usize>> = BitsMap::default();
+    let mut anywhere: BitsMap<SkinnedMeshHandle, Vec<usize>> = BitsMap::default();
     for (j, (look, at)) in held.iter().enumerate() {
         here.entry((look.mesh, matrix_key(at))).or_default().push(j);
         anywhere.entry(look.mesh).or_default().push(j);
@@ -3390,7 +3411,7 @@ fn held_for(held: &[(&SkinnedDraw, Mat4)], next: &[SkinnedDraw]) -> Vec<Option<u
 /// Light every skinned draw for the box around all draws given with the same transform: the parts of one model,
 /// which the original lights together for the model's whole box (RFC 0013 amendment 19).
 fn share_lit_boxes(draws: &mut [GpuSkinnedDraw]) {
-    let mut boxes: HashMap<[u32; 16], Aabb> = HashMap::new();
+    let mut boxes: BitsMap<[u32; 16], Aabb> = BitsMap::default();
     for d in draws.iter() {
         boxes
             .entry(matrix_key(&d.transform))
