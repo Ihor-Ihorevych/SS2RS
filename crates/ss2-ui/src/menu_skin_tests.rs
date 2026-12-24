@@ -779,3 +779,38 @@ fn the_questions_of_the_slot_list_and_the_countdown_dim_a_wide_window_to_its_edg
     skin.draw_options(&view, 0.25, &mut frame);
     assert!(dimmed(&frame), "Keep these settings?");
 }
+
+#[test]
+fn a_long_caption_of_a_slider_row_ends_before_the_slider() {
+    let mut view = options_menu().options_panel().unwrap().view();
+    view.rows.truncate(1);
+    view.tabs.clear();
+    view.buttons.clear();
+    view.rows[0].label = "x".repeat(400);
+    view.rows[0].fraction = Some(0.5);
+    view.rows[0].focused = false;
+    // Nothing else of the row writes letters.
+    view.rows[0].value.clear();
+    view.rows[0].can_decrease = false;
+    view.rows[0].can_increase = false;
+    let row = view.rows[0].rect;
+    let mut frame = HudFrame::default();
+    skin().draw_options(&view, 0.25, &mut frame);
+    // The caption's letters are the Zurich glyphs in the row.
+    let end = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image { image, rect, .. }
+                if *image == HudImage::Menu(MenuImage::ZurichFont)
+                    && rect.y >= row.y - row.h / 2.0
+                    && rect.y < row.y + row.h =>
+            {
+                Some(rect.x + rect.w)
+            }
+            _ => None,
+        })
+        .fold(0.0, f32::max);
+    assert!(end > row.x, "the caption is drawn");
+    assert!(end <= row.x + row.w * 0.42, "{end} runs into the slider");
+}

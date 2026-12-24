@@ -745,7 +745,12 @@ impl MenuSkin {
                 r.x + 8.0 * SX,
                 HAlign::Left,
                 label_color,
-                r.w * 0.45,
+                // A slider's track starts at 0.42 of the row; a translated caption is shrunk to end before it.
+                if row.fraction.is_some() {
+                    r.w * 0.42 - 12.0 * SX
+                } else {
+                    r.w * 0.45
+                },
             );
             if let Some(fraction) = row.fraction {
                 let track = Rect {
