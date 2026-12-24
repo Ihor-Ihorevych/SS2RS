@@ -189,6 +189,8 @@ mod author.
 - Some props, platforms and walls showed their baked light and shadows in the wrong places, and a few had none at all: the lightmap is now read on the coordinates the level names (T04-143).
 - Menus: the move and back sounds play on every press, as in the original, also when nothing changes.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
+- Enemies react sooner and keep acting as in the original: they strike as soon as you step into reach instead of waiting out a slower pause, go on deciding what to do while you are out of sight, and act right after their first "spotted you" animation (T09-840).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Hopping off lava or deadly swamp and back on no longer burns you again at once; the ticks keep their own beat (T04-144).
 - Floors that drag your feet do so as in the original: lava slows you to 75 %, swamp to 70 %, deadly swamp to 35 % and some wooden floors to 60 % (T04-144).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).

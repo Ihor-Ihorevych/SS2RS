@@ -86,7 +86,7 @@ Applied to the worked examples of section 1 (`tools/re/enemy_runtime_verify.py`'
 | Rhino | 225 | 112.5 | 225 | 225 | 18 / 22 | 18 / 22 | 22.5 / 27.5 |
 
 **What is confirmed:** the table's own numbers (**high**, read straight from `GlobalGameParameters.rsc`, `player-rules.md`); that `dif_fPlayerDamageMultiplier` is read and applied, in code, to damage a **player** puppet receives (**medium**, `puppet-damage.md`/T01-140, merged after this page's own data pass).
-**Health: confirmed (T01-162).** `CPuppetEntity::GetNominalHealth` multiplies an evil puppet's file health by `dif_fEnemyHealthMultiplier` and truncates (`puppet-record-members.md` 3.1). **Still open:** no function that applies the enemy-speed multiplier to `SPuppetEnvironmentParams` was found; it may act only through think frequency and reaction delay. **T01-434** (the same enemy on two difficulties) would settle it.
+**Health: confirmed (T01-162).** `CPuppetEntity::GetNominalHealth` multiplies an evil puppet's file health by `dif_fEnemyHealthMultiplier` and truncates (`puppet-record-members.md` 3.1). The enemy-speed multiplier does not touch `SPuppetEnvironmentParams`; it is applied where the velocity is computed (the T09-088 update above).
 
 ## 4. Knock-out and kick mechanics
 
@@ -154,7 +154,7 @@ So an ordinary civilian's behavioural repertoire is: stand, greet or ignore the 
 ## Open questions
 
 1. **The action-selection formula** (`ai.md` open question 2, closed by **T01-126**): weights, validity terms, the frequency-over-position graph, period randomization, whether bands are tried nearest first; needs the oracle capture **T01-434**.
-2. **Whether the difficulty speed multiplier is applied to a puppet, and where** (health and damage are confirmed, above): **T01-434**'s measurement on two difficulties.
+2. **Whether the difficulty speed multiplier is applied to a puppet, and where:** answered by the T09-088 update above.
 3. **The kick**: answered in section 4 (T01-438), except the hidden damage arithmetic and the two unnamed calls on a puppet victim.
 4. **The zumzum/levitator/spawner data findings**: answered in section 1 (T01-438): dead actions.
 5. ~~Which placed NPC entity uses which generic civilian behavior~~ Answered: the record's `.cb` pointer (section 7).

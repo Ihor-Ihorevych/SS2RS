@@ -6245,7 +6245,9 @@ impl GameplayWorld {
                 .and_then(|f| roster.get(f))
                 .map(|c| c.eye);
             let target = puppet.blackboard.steer_target(foe_position);
-            let horizontal_distance = target
+            // A brain measures its bands to where the foe **is** (`CacheAreaData`), seen or not.
+            let measured = puppet.brain.as_ref().and(foe_position).or(target);
+            let horizontal_distance = measured
                 .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
             let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
             // T09-088: the speed the puppet wants in the medium it is in now, with its own share
@@ -6322,13 +6324,13 @@ impl GameplayWorld {
                 } else {
                     0.0
                 },
-                foe_direction: target
+                foe_direction: measured
                     .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
                     .and_then(Vec3::try_normalize),
                 nominal_speed: nominal,
                 melee_busy: profile.attack_cooldown,
                 position: puppet.position,
-                foe_point: target.map(|t| foe_floor(t, &player_feet)),
+                foe_point: measured.map(|t| foe_floor(t, &player_feet)),
                 airborne: puppet.ground.is_falling(),
                 ammo: puppet.script.ammo,
                 // T09-089, **stand-in** for the hull contact: the two bodies' circles meet and
@@ -6721,7 +6723,9 @@ impl GameplayWorld {
                     ..engagement
                 }
             };
-            // An attack needs a foe **seen this tick** (a puppet steering to the foe's last-seen
+            // A brain thinks whether or not it sees its foe (`ThinkPoint`); each action asks for
+            // the sight it needs ([`brain::execute_in`]). A stand-in attack needs a foe **seen this
+            // tick** (a puppet steering to the foe's last-seen
             // point is in range of that point, not of the foe) and, for melee, real 3-D reach:
             // the band test above is horizontal only, so without this a puppet one floor below
             // the player, or standing at the player's old position, would still hit.
@@ -6729,16 +6733,17 @@ impl GameplayWorld {
                 && !puppet.script.ai_disabled
                 && !rising
                 && !source_run.is_some_and(spawners::SourceRun::is_releasing)
-                && seen.is_some_and(|(_, foe)| match pending {
-                    PendingAttack::Melee(_) => {
+                && match pending {
+                    PendingAttack::Brain => true,
+                    PendingAttack::Melee(_) => seen.is_some_and(|(_, foe)| {
                         let reach = puppet
                             .attack
                             .as_ref()
                             .map_or(profile.attack_range, |a| a.melee.map_or(0.0, |m| m.range));
                         (foe - eye).length() <= reach + MELEE_REACH_SLACK
-                    }
-                    PendingAttack::Shoot(..) | PendingAttack::Brain => true,
-                });
+                    }),
+                    PendingAttack::Shoot(..) => seen.is_some(),
+                };
             let mut steering = crate::ai::Steering {
                 attack_allowed,
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
@@ -6824,16 +6829,34 @@ impl GameplayWorld {
             let mut executed: Option<brain::Executed> = None;
             // T09-086: the generic behaviour that just ended restarts the action timer
             // (`ResetActionTime`): the next think point is one think period away.
-            if action_tick.finished
-                && let Some(plan) = &brain_plan
-            {
-                puppet.ai.attack_cooldown = brain::next_think(
+            if let Some(plan) = &brain_plan {
+                brain::retime_think(
+                    &mut puppet.ai,
                     plan,
-                    steering.area_ratio,
-                    puppet_rnd,
-                    think_multiplier,
-                    &mut *rng,
+                    puppet.blackboard.state,
+                    action_tick.blocking,
+                    || {
+                        brain::next_think(
+                            plan,
+                            steering.area_ratio,
+                            puppet_rnd,
+                            think_multiplier,
+                            &mut *rng,
+                        )
+                    },
                 );
+                if action_tick.finished {
+                    puppet.ai.start_think(brain::next_think(
+                        plan,
+                        steering.area_ratio,
+                        puppet_rnd,
+                        think_multiplier,
+                        &mut *rng,
+                    ));
+                }
+                if !action_tick.blocking && puppet.moments.take_think_at_once() {
+                    puppet.ai.start_think(0.0);
+                }
             }
             let step = crate::ai::step_moving(
                 &mut puppet.ai,

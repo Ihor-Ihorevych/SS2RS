@@ -40,9 +40,9 @@
 //!   think point is one think period later, like after an `Action`. A moment that starts nothing
 //!   leaves the timer alone.
 //! * `SBAChangeState` does not switch at once: it records the desired state, which the next think
-//!   point applies (`EndState` of the old state, the state changes and its clock restarts,
-//!   `BeginState` of the new one) before it chooses its `Action`. Here the think point is the
-//!   tick on which the action timer runs out ([`MomentLog::request_state`]).
+//!   point or move update applies (`EndState` of the old state, the state changes and its clock
+//!   restarts, `BeginState` of the new one). **Stand-in**: here it is the next tick on which no
+//!   generic behaviour runs, up to one move period early ([`MomentLog::request_state`]).
 //! * The first foe a brain ever gets makes its next think point immediate (`OnFoeAssigned` sets the
 //!   flag); the general flag is T09-078's, this is the one case the `FoeAssigned` reset would
 //!   otherwise delay.
@@ -103,15 +103,15 @@ const PICKED_TOOL_ID: &str = "GenericEntity";
 pub struct MomentLog {
     /// The initial state has begun and `Born` was raised.
     booted: bool,
-    /// The state a `SBAChangeState` asked for, applied at the next think point.
+    /// The state a `SBAChangeState` asked for, applied once no generic behaviour runs.
     desired_state: Option<u16>,
-    /// A desired state waited for a generic action: the think point that comes when the action
-    /// has finished applies it (T09-020f).
-    state_after_action: bool,
     /// The foe the last tick saw (what `FoeAssigned` compares against).
     known_foe: Option<Foe>,
     /// The brain had a foe at least once (`en_bFoeAssignedBefore`).
     had_foe: bool,
+    /// The first foe's "think at once" (`en_bImmediateThinkPoint`), kept until a think-point
+    /// timer exists: a sight animation must not swallow it.
+    think_at_once: bool,
     /// The player died: every brain's foe is dead.
     foe_died: bool,
     hits: Vec<PendingHit>,
@@ -140,6 +140,11 @@ fn idle_period(draw: f32) -> f32 {
 }
 
 impl MomentLog {
+    /// Take the first foe's "think at once", once no behaviour is in the think point's place.
+    pub fn take_think_at_once(&mut self) -> bool {
+        std::mem::take(&mut self.think_at_once)
+    }
+
     /// A hit that left the puppet alive: `amount` is its scaled damage (`ReceiveOutcome::
     /// scaled_amount`, truncated), `health_after` the puppet's health after it. Hits that did
     /// not take anything off are the caller's to skip.
@@ -195,7 +200,7 @@ impl MomentLog {
         self.ride_change.is_some()
     }
 
-    /// `SetDesiredState`: the state the next think point switches to.
+    /// `SetDesiredState`: the state the brain switches to when it next moves.
     pub fn request_state(&mut self, state: u16) {
         self.desired_state = Some(state);
     }
@@ -425,8 +430,13 @@ fn raise_with(
     }
     // `ResetActionTime`: the next think point is a think period after this action.
     let area_ratio = plan.matched.map_or(-1.0, |m| m.area_ratio);
-    puppet.ai.attack_cooldown =
-        brain::next_think(&plan, area_ratio, env.puppet_rnd, env.think_multiplier, rng);
+    puppet.ai.start_think(brain::next_think(
+        &plan,
+        area_ratio,
+        env.puppet_rnd,
+        env.think_multiplier,
+        rng,
+    ));
     true
 }
 
@@ -491,21 +501,13 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
         raise(puppet, Moment::BeginState, None, env);
         raise(puppet, Moment::Born, None, env);
     }
-    // T09-020f: a state asked for while a generic action runs is applied at the think point
-    // that comes as soon as the action has finished (the brain thinks again when its behaviour
-    // action ends), not a whole think period later: the Transformer of `6_5_bossarena`, hurt
-    // while he shoots, turns `Flying` before his script's waiting tactic, one second on, has
-    // walked him to the place under its first marker in the air.
-    if puppet.moments.desired_state.is_some() && puppet.actions.is_busy() {
-        puppet.moments.state_after_action = true;
-    }
-    // The think point applies a desired state first, when moments can be handled.
+    // The move update applies a desired state as soon as moments can be handled
+    // (`MoveCharacter`), not a think period later: the Transformer of `6_5_bossarena`, hurt while
+    // he shoots, turns `Flying` before his script's waiting tactic has walked him away (T09-020f).
     if let Some(next) = puppet.moments.desired_state
-        && (puppet.ai.attack_cooldown <= env.dt || puppet.moments.state_after_action)
         && !puppet.actions.is_busy()
     {
         puppet.moments.desired_state = None;
-        puppet.moments.state_after_action = false;
         if next != puppet.blackboard.state {
             raise(puppet, Moment::EndState, None, env);
             brain::enter_state(&mut puppet.blackboard, next, env.now);
@@ -524,6 +526,7 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
             if !std::mem::replace(&mut puppet.moments.had_foe, true) {
                 // The first foe of the brain's life: its next think point is immediate.
                 puppet.ai.attack_cooldown = 0.0;
+                puppet.moments.think_at_once = true;
             }
         }
     }
@@ -548,11 +551,6 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
     if puppet.moments.tool_picked && !puppet.actions.is_busy() {
         puppet.moments.tool_picked = false;
         raise(puppet, Moment::ToolPicked, None, env);
-        // The think timer only runs for a puppet with a foe; the state this asked for is to be
-        // applied at the next tick, as the first foe's think point is.
-        if puppet.moments.desired_state.is_some() {
-            puppet.ai.attack_cooldown = 0.0;
-        }
     }
     // T09-523: the puppet got on a ride or off it (`OnStartRiding`, `OnStopRiding` of the brain).
     // **Stand-in**: like `ToolPicked`, it waits for the puppet to be free (the original queues a
@@ -566,9 +564,6 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
             Moment::StopRiding
         };
         raise(puppet, moment, None, env);
-        if puppet.moments.desired_state.is_some() {
-            puppet.ai.attack_cooldown = 0.0;
-        }
     }
     let hits = std::mem::take(&mut puppet.moments.hits);
     for hit in hits {

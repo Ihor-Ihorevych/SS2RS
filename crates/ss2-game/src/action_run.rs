@@ -31,8 +31,8 @@
 //! * `CBAThrowPickedTool`: asks for a throw of the item the puppet holds (T09-175,
 //!   [`ActionRunner::take_picked_throw`], the world's `pick` module); it answers true whether or
 //!   not an item is held, as the original does.
-//! * `CBAStopUsingTactic`, `CBAReuseTactic`: succeed and change nothing. **This engine has no
-//!   tactic entities** (the puppet never has one).
+//! * `CBAStopUsingTactic`, `CBAReuseTactic`: empty the desired tactic and end a running tactic
+//!   mover, or make the placed tactic the desired one again ([`crate::patrol`]).
 //!
 //! ## Latent behaviours
 //!
@@ -79,7 +79,7 @@ use ss2_sim::EntityId;
 
 use crate::action_select::{ActionRng, Situation, UnitRng};
 use crate::ai::AttackKind;
-use crate::ai::{AttackEvent, AttackGeometry};
+use crate::ai::{AttackEvent, AttackGeometry, MoverReason};
 use crate::attack_run::{self, Fire, MeleeRun, ShootRun};
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
 use crate::charge::{LeapRun, RunOverRun};
@@ -259,6 +259,8 @@ pub enum WorldEffect {
     ForceFoe {
         /// The closest player.
         player: usize,
+        /// `bafpf_fhHostility`: how strongly (`crate::foe::Rank::from_hostility`).
+        hostility: u32,
         /// `bafpf_fAutoOffTime`: seconds until the foe is lost again, `<= 0` for never.
         auto_off: f32,
     },
@@ -266,6 +268,10 @@ pub enum WorldEffect {
     MacroEvent(String),
     /// `CBAThrowPickedTool`: throw the held item (the throw description's id, may be empty).
     ThrowPicked(String),
+    /// `CBAStopUsingTactic`: no tactic is wanted any more, and a running tactic mover ends.
+    StopUsingTactic,
+    /// `CBAReuseTactic`: the placed (default) tactic is wanted again.
+    ReuseTactic,
 }
 
 /// What [`ActionRunner::tick`] says about this frame.
@@ -759,7 +765,13 @@ impl ActionRunner {
             return Started::Refused;
         };
         match kind {
-            ActionKind::NoAction | ActionKind::StopUsingTactic | ActionKind::ReuseTactic => {
+            ActionKind::NoAction => Started::Instant,
+            ActionKind::StopUsingTactic => {
+                self.effects.push(WorldEffect::StopUsingTactic);
+                Started::Instant
+            }
+            ActionKind::ReuseTactic => {
+                self.effects.push(WorldEffect::ReuseTactic);
                 Started::Instant
             }
             ActionKind::ThrowPickedTool { id } => {
@@ -950,10 +962,14 @@ impl ActionRunner {
                 self.effects.push(WorldEffect::LoseFoe);
                 Started::Instant
             }
-            ActionKind::ForcePlayerFoe { auto_off_time, .. } => match ctx.closest_player {
+            ActionKind::ForcePlayerFoe {
+                hostility,
+                auto_off_time,
+            } => match ctx.closest_player {
                 Some(player) => {
                     self.effects.push(WorldEffect::ForceFoe {
                         player,
+                        hostility: *hostility,
                         auto_off: *auto_off_time,
                     });
                     Started::Instant
@@ -1190,6 +1206,9 @@ impl ActionRunner {
                         look_ahead: m.look_ahead,
                     }
                 } else {
+                    // The move is over before its wait (`OnLocalMoveFinished`): the pose and the
+                    // abilities come back now.
+                    self.end_local_move(&m);
                     m.wait_after -= dt;
                     Movement::Halt
                 };
@@ -1214,7 +1233,11 @@ impl ActionRunner {
                     child: None,
                 };
                 if let Some(child) = child {
+                    // A member's end is the list's to hear, not a cue to change foes
+                    // (`OnThisBehaviorFinished` draws for a parentless behaviour only).
+                    let ended = self.attack_ended;
                     let (m, rest) = self.advance(*child, brain, ctx, dt);
+                    self.attack_ended = ended;
                     movement = m;
                     if let Some(rest) = rest {
                         if let Latent::List { child, .. } = &mut list {
@@ -1279,26 +1302,55 @@ pub fn apply_effects(
                 puppet.actions.foe.forced_until = None;
                 puppet.actions.foe.search_blocked_until = now + FOE_SEARCH_DELAY_SECONDS;
             }
-            WorldEffect::ForceFoe { player, auto_off } => {
-                if !puppet.actions.foe.allow_player {
+            WorldEffect::ForceFoe {
+                player,
+                hostility,
+                auto_off,
+            } => {
+                // `AssignFoe` like any other: a low hostility does not displace a foe, and with
+                // none it waits the reaction delay. **Stand-in**: the delay is not scaled by the
+                // difficulty, and a foe that waited is given no auto-off time.
+                let rank = Rank::from_hostility(hostility);
+                let foe = Foe::Player(player);
+                let held = puppet.blackboard.foe;
+                let raised = held == Some(foe) && rank > puppet.foes.rank;
+                let request = crate::foe::Request {
+                    foe,
+                    rank,
+                    evil: puppet.alignment == crate::entities::Alignment::Evil,
+                    allow_player: puppet.actions.foe.allow_player,
+                    allow_non_player: puppet.actions.foe.allow_non_player,
+                    now,
+                    delay: crate::foe::reaction_delay(
+                        puppet.brain.as_ref().map(|b| b.def.initial_reaction_period),
+                        1.0,
+                    ),
+                };
+                let taken = puppet.foes.assign(held, request);
+                if !taken && !raised {
                     continue;
                 }
-                puppet.foes.rank = Rank::Forced;
-                puppet.foes.last_was_player = Some(true);
-                let board = &mut puppet.blackboard;
-                if board.foe != Some(Foe::Player(player)) {
+                if taken {
+                    let board = &mut puppet.blackboard;
                     board.mover_started = now;
+                    board.foe = Some(foe);
+                    if let Some(at) = player_positions.get(player) {
+                        board.foe_last_seen = *at;
+                    }
+                    board.foe_seen_on_last_test = true;
+                    board.last_seen_at = now;
                 }
-                board.foe = Some(Foe::Player(player));
-                if let Some(at) = player_positions.get(player) {
-                    board.foe_last_seen = *at;
-                }
-                board.foe_seen_on_last_test = true;
-                board.last_seen_at = now;
                 puppet.actions.foe.forced_until = (auto_off > 0.0).then_some(now + auto_off);
             }
             WorldEffect::MacroEvent(name) => events.push(name),
             WorldEffect::ThrowPicked(id) => puppet.actions.request_picked_throw(id),
+            WorldEffect::StopUsingTactic => {
+                puppet.patrol.stop_using_tactic();
+                if puppet.blackboard.mover_reason == MoverReason::Tactic {
+                    puppet.blackboard.release_mover();
+                }
+            }
+            WorldEffect::ReuseTactic => puppet.patrol.reuse_tactic(),
         }
     }
     events
