@@ -1529,6 +1529,7 @@ fn flies_into_an_enemy(nose: Option<Vec3>) {
     use crate::puppet_body::{Kick, PuppetBody};
     let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
     s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,

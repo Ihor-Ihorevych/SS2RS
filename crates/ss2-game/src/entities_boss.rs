@@ -62,6 +62,8 @@ pub const TOOL_SECONDS: f32 = 0.5;
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ScriptState {
+    /// `macMarkAsMiniBoss` (`PNF_MINI_BOSS`): a health bar stands over it (T09-817).
+    pub mini_boss: bool,
     /// `macDisableAI`.
     pub ai_disabled: bool,
     /// `macSetThreatSensitivity("Dead horse")`: senses nothing.
@@ -924,7 +926,8 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 21] = [
+        const PUPPET_ACTIONS: [&str; 22] = [
+            "macMarkAsMiniBoss",
             "macAllowRecharging",
             // T09-020g: the Pyramid's face (its doors) with the phase of the fight.
             "macSetEmotionState",
@@ -1006,6 +1009,7 @@ impl GameplayWorld {
                     puppet.blackboard.forget();
                 }
                 "macEnableAI" => puppet.script.ai_disabled = false,
+                "macMarkAsMiniBoss" => puppet.script.mini_boss = true,
                 // A missing argument allows.
                 "macAllowRecharging" => {
                     puppet.script.no_recharge = args.first().is_some_and(|a| !a.truthy());

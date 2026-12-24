@@ -3590,6 +3590,10 @@ impl App {
                 let way_marks = hud_view::way_marks(&camera, aspect, since_use, &way_markers);
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
+                // T09-817: the bars over the mini-bosses, where no wall hides them.
+                let bars = playing.session.mini_boss_bars(camera.position);
+                self.hud
+                    .set_world_bars(hud_view::world_bars(&camera, aspect, &bars));
                 // T09-291: the radar, where the game option puts it (off unless chosen).
                 let gameplay = &self.game.gameplay;
                 let radar = radar_of(

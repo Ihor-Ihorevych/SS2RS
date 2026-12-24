@@ -159,6 +159,9 @@ mod pick;
 
 #[path = "entities_aimed.rs"]
 mod aimed;
+#[path = "entities_health_bar.rs"]
+mod health_bar;
+pub use health_bar::MiniBossBar;
 #[path = "entities_breakables.rs"]
 mod breakables;
 #[path = "entities_replica.rs"]

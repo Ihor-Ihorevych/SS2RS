@@ -517,6 +517,7 @@ fn a_tall_kicker_s_walking_kick_reaches_a_low_model() {
     };
     let dealer = puppet.target_id();
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,

@@ -4021,6 +4021,8 @@ mod blows;
 mod cheats;
 #[path = "play_death.rs"]
 mod death;
+#[path = "play_health_bars.rs"]
+mod health_bars;
 pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;
