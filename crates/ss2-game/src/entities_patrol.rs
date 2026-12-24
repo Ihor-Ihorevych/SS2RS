@@ -299,16 +299,14 @@ impl GameplayWorld {
             .unwrap_or("?");
         *self.patrol_commands.entry(command).or_insert(0) += targets.len();
         let mut outcome = ActionOutcome::Done;
+        // A puppet without a behaviour patrols too: its brain still takes the patrol
+        // (`docs/re/brain-assignment.md` section 4), and `rides_glue::drive_patrols` walks it.
         for &t in targets {
-            // T09-162: a vehicle without a behaviour patrols too (`rides_glue::drive_patrols`).
-            let ride = self.ride_profile(t).is_some();
             let Some(puppet) = self.puppets.get_mut(&t) else {
                 continue;
             };
             // `CEntity` flag bit 0 (the puppet is shut down): the patrol macros are ignored.
-            // A puppet without a behaviour has a brain that does nothing
-            // (`docs/re/brain-assignment.md`): the command is taken and nothing walks.
-            if puppet.hidden || (puppet.passive && !ride) {
+            if puppet.hidden {
                 continue;
             }
             let has_foe = puppet.blackboard.foe.is_some();
