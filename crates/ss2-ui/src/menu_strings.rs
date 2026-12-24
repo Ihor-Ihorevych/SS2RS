@@ -177,6 +177,11 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Popup",
+        "Are you sure you want to continue playing?\nYour score will be frozen until the end of this level.",
+        "InGameMessage.RestartLevel",
+    ),
+    (
+        "Popup",
         "Are you sure you want to delete this player?\nGame progress and settings will be lost.",
         "MainMenu.DeleteProfile",
     ),

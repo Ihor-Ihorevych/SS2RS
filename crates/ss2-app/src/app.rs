@@ -1782,16 +1782,19 @@ impl App {
         // T10-044: with no lives left the way on is the game-over screen's, not the pause menu's.
         // T09-775: a co-op client's team is over when the host says so; what follows is the host's to choose.
         let client = self.coop.as_ref().is_some_and(|c| c.is_client());
-        if !client && matches!(&self.phase, Some(Phase::Playing(p)) if p.session.game_over()) {
-            self.menu.open_game_over();
-        } else {
-            // T08-073: the Quit question is worded for the co-op role.
-            self.menu.set_coop_role(match &self.coop {
-                Some(c) if c.is_client() => ss2_ui::CoopRole::Client,
-                Some(_) => ss2_ui::CoopRole::Host,
-                None => ss2_ui::CoopRole::None,
-            });
-            self.menu.open_pause();
+        // T08-073: the menu's questions go by the co-op role.
+        self.menu.set_coop_role(match &self.coop {
+            Some(c) if c.is_client() => ss2_ui::CoopRole::Client,
+            Some(_) => ss2_ui::CoopRole::Host,
+            None => ss2_ui::CoopRole::None,
+        });
+        match &self.phase {
+            Some(Phase::Playing(p)) if !client && p.session.game_over() => {
+                let frozen = p.session.game_mode().frozen_at().is_some();
+                self.menu.set_score_frozen(frozen);
+                self.menu.open_game_over();
+            }
+            _ => self.menu.open_pause(),
         }
         self.controls.release_all();
         self.release_play_touch();

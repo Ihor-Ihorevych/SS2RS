@@ -560,6 +560,8 @@ pub struct Menu {
     question: Option<Asked>,
     /// T08-073: the co-op part of this machine (words the Quit question of the pause menu).
     coop_role: CoopRole,
+    /// The level's score is frozen already: "Continue Playing" has nothing left to ask.
+    score_frozen: bool,
 }
 
 /// One step of typing into a text row of the options screen.
@@ -587,9 +589,15 @@ impl Menu {
             options: None,
             question: None,
             coop_role: CoopRole::None,
+            score_frozen: false,
         };
         m.reset_focus();
         m
+    }
+
+    /// Tell the menu whether the level's score is frozen already (the game-over screen's "Continue Playing").
+    pub fn set_score_frozen(&mut self, frozen: bool) {
+        self.score_frozen = frozen;
     }
 
     /// The difficulty in force, by its name in [`Settings::difficulty`]: the difficulty screen opens on it.
@@ -884,6 +892,7 @@ impl Menu {
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::RestartChapter => vec![MenuCommand::RestartChapter],
+                        Question::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
                         Question::LeaveGame
                         | Question::LeaveCoopClient
                         | Question::LeaveCoopHost => self.perform(Action::QuitToMenu),
@@ -1012,7 +1021,15 @@ impl Menu {
             Action::Resume => vec![MenuCommand::Resume],
             Action::Quit => vec![MenuCommand::Quit],
             Action::ChooseGameFolder => vec![MenuCommand::ChooseGameFolder],
-            Action::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
+            // The original asks first, in a single player whose score still counts.
+            Action::ContinuePlaying => {
+                if self.score_frozen || self.coop_role != CoopRole::None {
+                    return vec![MenuCommand::ContinuePlaying];
+                }
+                self.pressed = None;
+                self.question = Some(Asked::new(Question::ContinuePlaying));
+                Vec::new()
+            }
             Action::RestartLevel => vec![MenuCommand::RestartLevel],
             Action::AskRestartChapter => {
                 // Only the host decides a restart in a co-op game (T09-241).
@@ -1109,6 +1126,32 @@ mod tests {
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Title);
         assert_eq!(m.focused(), Some(2));
+    }
+
+    #[test]
+    fn continuing_without_lives_asks_until_the_score_is_frozen() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.open_game_over();
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert_eq!(
+            m.question().map(|q| q.lines),
+            Some(Question::ContinuePlaying.lines())
+        );
+        // "No" has the focus.
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert!(m.question().is_none());
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Left);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::ContinuePlaying]
+        );
+        m.set_score_frozen(true);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::ContinuePlaying]
+        );
     }
 
     #[test]

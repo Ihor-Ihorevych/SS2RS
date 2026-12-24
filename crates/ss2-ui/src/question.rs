@@ -36,6 +36,8 @@ pub enum Question {
     RestoreDefaults,
     /// Delete a player profile (T10-094): asked by the profile screen, never by the menu.
     DeleteProfile,
+    /// "Continue Playing" without lives: the score is frozen until the end of the level (`ETRSInGameMessage`).
+    ContinuePlaying,
 }
 
 impl Question {
@@ -62,6 +64,10 @@ impl Question {
             Question::ApplySettings => &["Apply these settings", "(this might take a while)?"],
             // `ETRSVideoOptionsMenu.ResetToDefaults`.
             Question::RestoreDefaults => &["Restore default settings?"],
+            Question::ContinuePlaying => &[
+                "Are you sure you want to continue playing?",
+                "Your score will be frozen until the end of this level.",
+            ],
             Question::DeleteProfile => &[
                 "Are you sure you want to delete this player?",
                 "Game progress and settings will be lost.",
