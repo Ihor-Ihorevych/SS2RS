@@ -720,3 +720,33 @@ fn an_aircraft_stays_slowed_for_a_while_after_a_goal_it_could_not_turn_to() {
     }
     assert!(vigour.velocity().length() > slowed + 10.0);
 }
+
+/// T09-855: the clipped goal of a flier tied to a place is its mover's goal, not a script's marker:
+/// it still climbs to its altitude over the foe.
+#[test]
+fn a_flier_tied_to_a_place_still_takes_its_altitude() {
+    use crate::motion::tests::{cb_band, walker, world_with};
+    use crate::motion::{MA_FLY, Motion};
+    let flyer = Motion {
+        abilities: MA_FLY,
+        ..walker()
+    };
+    let band = || vec![cb_band("Far", 500.0, 1.0, 1.0)];
+    let (mut world, id) = world_with(band(), band(), 1, Some(flyer));
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.position = Vec3::new(0.0, 2.0, 0.0);
+    puppet.senses.allowed_moving_range = 20.0;
+    let brain = puppet.brain.as_mut().unwrap();
+    std::sync::Arc::make_mut(&mut brain.def).altitude_min =
+        Some(ss2_format_cb::Graph::Constant(10.0));
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = crate::ai::AiProfile::default();
+    let foe = [Vec3::new(30.0, 0.0, 0.0)];
+    world.wait_out_reaction_delay(&physics, &foe, &profile);
+    for _ in 0..240 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    let at = world.puppet(id).unwrap().position;
+    assert!(at.x > 1.0, "it goes at the foe: {at}");
+    assert!(at.y > 8.0, "over him: {at}");
+}
