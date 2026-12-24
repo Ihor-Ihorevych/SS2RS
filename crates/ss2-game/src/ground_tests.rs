@@ -2238,3 +2238,35 @@ fn a_corpse_thrown_under_water_is_slowed_by_it() {
     let (dry, wet) = (thrown((500.0, 600.0)), thrown((-100.0, 100.0)));
     assert!(wet < dry - 0.1, "wet {wet}, dry {dry}");
 }
+
+// T09-148: a mover's part is jumped onto as the static level is, another moving box is not.
+#[test]
+fn a_puppet_jumps_onto_a_mover_s_part_and_not_onto_a_prop() {
+    for (id, jumps) in [(1u64 << 62, 1), (900, 0)] {
+        let mut level = Level::default();
+        level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+        let mut world = level.world();
+        world.set_dynamic(vec![ss2_physics::query::DynamicCollider {
+            id: ss2_physics::query::ColliderId(id),
+            layers: Layers::PLATFORM,
+            shape: ss2_physics::query::Shape::Box {
+                half_extents: Vec3::new(5.0, 0.5, 40.0),
+            },
+            position: Vec3::new(10.0, 0.5, 0.0),
+            material: PhysMaterialId(0),
+        }]);
+        let env = GroundEnv {
+            physics: &world,
+            nav: None,
+            gravity: DEFAULT_GRAVITY,
+            platforms: true,
+        };
+        let mut ground = Ground::default();
+        let mut at = Vec3::ZERO;
+        for _ in 0..90 {
+            at = ground.resolve(&env, &LIMITS, at, at + Vec3::X * 8.0 * DT, DT);
+        }
+        assert_eq!(ground.jumps(), jumps, "collider {id}: {at:?}");
+        assert_eq!(at.x > 6.0, jumps == 1, "collider {id}: {at:?}");
+    }
+}

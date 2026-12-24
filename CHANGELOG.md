@@ -63,6 +63,7 @@ mod author.
 
 ### Fixed
 
+- Enemies hop onto a lift or another moving part of a level that they walk into, as onto a rock (T09-148).
 - Water drags on bodies as the original's does: enemies that swim bob longer at the surface, and thrown crates and falling bodies lose speed and spin in it (T07-095).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
 - On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).

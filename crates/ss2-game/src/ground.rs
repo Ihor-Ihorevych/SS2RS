@@ -36,7 +36,8 @@
 //!   `CLeggedPuppetEntity::AutoJump` and the contact handler that feeds it; the constants it lost
 //!   were read from the game module's data). The original has **no step-up**: the record's
 //!   `ma_fStepUpHeight2` is only the path service's gate on a link. A legged puppet's rigid body
-//!   rides over what its round bottom rides ([`hull::RIDE`]); a face of the static level higher
+//!   rides over what its round bottom rides ([`hull::RIDE`]); a face of the static level or of a
+//!   mover's part higher
 //!   than that, met while it walks on the ground, is climbed only by a jump: three rays from its
 //!   feet (up as high as its full jump, `jump^2 / 2g`, 1.67 m for the retail 10 m/s in a gravity
 //!   of 30; towards the face 1.5 times as far as the face; down as far again) must find room,
@@ -93,8 +94,9 @@
 //!   the static world's ([`Source::Platform`], the higher of the two under the puppet), and the
 //!   puppet standing on it is carried by its motion (`crate::entities::GameplayWorld::think_ai`),
 //!   walking or not, until it walks or falls off: a **stand-in** for what the original's solver
-//!   does with a rigid body on a moving support (not read). The original's auto-jump climbs only
-//!   the static level, so a puppet does not hop onto a part (its sides are walls).
+//!   does with a rigid body on a moving support (not read). The auto-jump takes a part's face as
+//!   the static level's (T09-148, as the original does). A door's it still does not: a scan of the
+//!   campaign's levels as loaded found no door collider at all (their doors are movers).
 //! - **Not touched**: fliers and aircraft (the air medium), fixed mounts, and a puppet that
 //!   nothing knows a floor for (it keeps the height it has, as before this module).
 //!
@@ -1254,13 +1256,13 @@ impl Ground {
             && self.since_jump >= JUMP_COOLDOWN
             && self.climb_wait <= 0.0
         {
-            // The face touched: the lower band's, else the upper one's; only the static level
-            // (the original's auto-jump leaves props alone).
+            // The face touched: the lower band's, else the upper one's; the static level or a
+            // mover's part (the original's auto-jump leaves props alone).
             let touched = [lower, upper].into_iter().find(|s| s.blocked);
-            if touched.is_some_and(|s| !s.contact_static) {
+            if touched.is_some_and(|s| !s.contact_solid) {
                 self.no_climb = Some(NoClimb::NotStatic);
             }
-            if let Some(contact) = touched.filter(|s| s.contact_static).and_then(|s| s.contact) {
+            if let Some(contact) = touched.filter(|s| s.contact_solid).and_then(|s| s.contact) {
                 match self.auto_jump(env, limits, hull.bottom, from, flat, contact) {
                     Ok(speed) => {
                         self.footing = Footing::Falling {
