@@ -131,8 +131,8 @@ fn boot_runs_every_instance_once_to_its_first_block() {
     assert_eq!(rt.queued(), 0, "a parked thread has no think-queue entry");
 }
 
-/// Vector 26: `Wait 3 sec` at `Now` = 10 s is due at exactly 13 s (tick 600 + 180 at 60 Hz) and
-/// resumes in the first drain at or after it, never earlier.
+/// Vector 26: `Wait 3 sec` at `Now` = 10 s is first tested a step later, takes that time as its start
+/// and goes on at the first test past start + 3 s: tick 782 at 60 Hz, never earlier (T09-857).
 #[test]
 fn a_timed_wait_resumes_exactly_on_its_due_tick() {
     let program = main_fn(vec![wait_secs(3.0), send("Done")], vec![]);
@@ -144,13 +144,13 @@ fn a_timed_wait_resumes_exactly_on_its_due_tick() {
     }
     assert_eq!(rt.tick(), 600, "Now = 10 s");
     rt.boot(&mut log);
-    assert_eq!(rt.queued(), 1, "Sleep_t re-armed through the think queue");
-    while rt.tick() < 779 {
+    assert_eq!(rt.queued(), 1, "the wait is one entry of the think queue");
+    while rt.tick() < 781 {
         rt.think(DT, &mut log);
         assert!(log.lines.is_empty(), "early at tick {}", rt.tick());
     }
     rt.think(DT, &mut log);
-    assert_eq!(rt.tick(), 780);
+    assert_eq!(rt.tick(), 782);
     assert_eq!(log.lines, vec![format!("event Done {:?}", Some(eid(1)))]);
 }
 
@@ -189,7 +189,7 @@ fn latent_actions_run_inline_and_a_suspending_one_yields_one_tick() {
 /// scheduled later, resume in scheduling order — not instance order.
 #[test]
 fn entries_due_at_the_same_tick_resume_in_scheduling_order() {
-    // Instance 0 (B): sleeps 59 ticks, then a suspending action yields to tick 60.
+    // Instance 0 (B): wakes at tick 61, then a suspending action yields to tick 62.
     let b = main_fn(
         vec![
             wait_secs(59.0 / 60.0),
@@ -198,14 +198,14 @@ fn entries_due_at_the_same_tick_resume_in_scheduling_order() {
         ],
         vec![],
     );
-    // Instance 1 (A): sleeps to tick 60, scheduled at boot (before B's yield at tick 59).
+    // Instance 1 (A): sleeps to tick 62, scheduled at boot (before B's yield at tick 61).
     let a = main_fn(vec![wait_secs(1.0), send("A")], vec![]);
     let mut rt = MacroRuntime::new(HZ);
     rt.add_instance(eid(0), b, "Main", BTreeMap::new());
     rt.add_instance(eid(1), a, "Main", BTreeMap::new());
     let mut log = Log::default();
     rt.boot(&mut log);
-    for _ in 0..60 {
+    for _ in 0..62 {
         rt.think(DT, &mut log);
     }
     let events: Vec<&String> = log
@@ -477,7 +477,7 @@ fn run_async_starts_a_function_and_run_waits_for_it() {
     let mut log = Log::default();
     rt.boot(&mut log);
     assert!(log.lines.is_empty());
-    for _ in 0..30 {
+    for _ in 0..32 {
         rt.think(DT, &mut log);
     }
     let names: Vec<&str> = log
@@ -999,7 +999,7 @@ fn two_threads_count_the_same_loop_variable_apart() {
         names[counted..].contains(&"MainLoop"),
         "Main still loops after the handler counted: {names:?}"
     );
-    assert!(names.iter().filter(|&&n| n == "MainLoop").count() > 80);
+    assert!(names.iter().filter(|&&n| n == "MainLoop").count() > 70);
 }
 
 /// T09-265: a name a thread assigns is its own unless the instance has it (a binding or a
@@ -1052,6 +1052,22 @@ fn a_handler_sees_the_instance_variables_but_not_main_s_own() {
     let names = event_names(&log);
     assert_eq!(names, vec!["SeesShared", "SeesBound", "Void"]);
     assert_eq!(rt.variable(0, "Bound"), Some(&MacroValue::Int(1)));
+}
+
+/// T09-857: each wait of a loop takes two ticks more than its time, as in the original at 60 frames
+/// a second: ten waits of 0.1 s take 80 ticks and not 60.
+#[test]
+fn the_waits_of_a_loop_each_end_two_ticks_late() {
+    let waits = (0..10).map(|_| wait_secs(0.1));
+    let program = main_fn(waits.chain([send("Done")]).collect(), vec![]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), program, "Main", BTreeMap::new());
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    while log.lines.is_empty() && rt.tick() < 1000 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(rt.tick(), 80);
 }
 
 /// A script's seconds are the same at any frame rate: the app passes each frame's own length.

@@ -39,7 +39,7 @@
 //!   macro entity's per-step call, a sent event and the end of a latent action, not from the think
 //!   queue (`main-loop.md` 7). Here every thread is resumed only through one
 //!   [`ss2_sim::ThinkQueue`] (the engine-generic think queue, `main-loop.md` 7), keyed by a
-//!   per-thread id: `Wait N sec` is due = now + round(N × tick rate) (vector 26), a
+//!   per-thread id: `Wait N sec` is due = now + 2 + ⌊N × tick rate⌋ (`wait_ticks`, vector 26), a
 //!   latent action that has to suspend is due = now + 1 tick (never this step, always
 //!   the next, vector 27), and anything that wakes a thread (a matching event, a condition, a
 //!   finished `Run`) schedules it at the current tick. Ties run in scheduling order (FIFO,
@@ -380,6 +380,16 @@ struct HandlerSlot {
     ends_with_thread: bool,
     arm: Arm,
     active: bool,
+}
+
+/// Ticks from a timed `Wait` to the thread going on (T09-857). The original tests the wait first on
+/// the step after it, takes its start there and ends it on the first step **past** start plus the
+/// time (`main-loop.md` 7).
+fn wait_ticks(secs: f32, tick_hz: u32) -> u64 {
+    // The margin keeps a time of whole ticks from rounding down (0.7 s at 60 is 41.999996).
+    let past = (secs * tick_hz as f32 + 1e-3).floor() + 1.0;
+    // `as` takes a time below zero and a NaN to 0, and saturates.
+    1u64.saturating_add(past.max(0.0) as u64)
 }
 
 /// Whether a block waits: a `Wait` or a `Run` that the caller waits for, anywhere in it.
@@ -1293,8 +1303,8 @@ impl MacroRuntime {
                         let secs = self.eval(e, scope, host).number().unwrap_or(0.0) as f32;
                         // A wait always yields: a loop of `Wait 0` (the length of an animation
                         // of a dead puppet) must not hang the game.
-                        let due = due_tick_after(self.tick, secs, self.tick_hz);
-                        self.queue.set(key(id), due.max(self.tick + 1), 0);
+                        let due = self.tick.saturating_add(wait_ticks(secs, self.tick_hz));
+                        self.queue.set(key(id), due, 0);
                         return;
                     }
                     BoolExpr::False => {
