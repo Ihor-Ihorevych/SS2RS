@@ -361,11 +361,7 @@ Ranked by what blocks an implementer.
    below); and the sniper multiplier's existence and value for a chosen character. A second capture
    that lets an accumulating-damage puppet survive many small hits and then one big one, reading its
    health each time, would confirm the explosion-threshold accounting of invariant 2.
-5. **Which exact member (`ggp_fEnemyVSEnemyDamageMultiplier` vs. a `gpp_dmDamageMultipliers` entry)**
-   the enemy-vs-enemy branch of section 1 step 1 reads. Read again for T01-436: the branch runs when the dealer
-   and the victim are both alignment 1, fetches the global game parameters object (which holds both members) and
-   converts a float product to an integer; the member itself does not show in the decompiled text. Both are 6 in
-   the data, so no test vector can distinguish them. **T01-436**.
+5. ~~Which member the enemy-vs-enemy branch reads~~ Answered (T01-436, section 1 step 1): `ggp_fEnemyVSEnemyDamageMultiplier`.
 
 ## Test vectors
 
