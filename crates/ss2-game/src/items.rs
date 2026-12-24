@@ -98,8 +98,6 @@ const SERIOUS_BOMB: u16 = 11;
 
 /// `item-classes.md` section 5 rule 7: an ammunition pickup's own score.
 const AMMO_SCORE: u32 = 5;
-/// Rule 7: an ammunition pack's own score.
-const PACK_SCORE: u32 = 30;
 /// Rule 7: a power-up's own score.
 const POWERUP_SCORE: u32 = 50;
 /// Rule 7: a weapon pickup's own score.
@@ -614,7 +612,8 @@ pub fn try_apply(
                     inventory.add(kind, amount);
                 }
             }
-            PACK_SCORE
+            // A pack is an ammunition item with no score of its own (T09-834).
+            AMMO_SCORE
         }
         ItemEffect::Weapon {
             index,
