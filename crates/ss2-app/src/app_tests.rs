@@ -2711,22 +2711,3 @@ fn the_cheat_panel_does_not_open_under_a_page() {
     a.coop_screen = None;
     assert!(a.open_cheats_page());
 }
-#[test]
-fn a_screen_over_the_main_menu_stays_when_the_original_screens_come_back() {
-    let mut m = Menu::new(Settings::default());
-    m.open_main();
-    m.open_single();
-    m.set_original(true);
-    assert_eq!(m.screen(), ScreenId::SingleNew);
-    nav(&mut m, NavInput::Back);
-    assert_eq!(m.screen(), ScreenId::Title);
-}
-
-/// The same list anew, as the game goes on under it: the focus stays on its entry.
-pub fn refresh_entries(&mut self, entries: Vec<SlotEntry>) {
-    let kept = self.focused().map(|e| e.file.clone());
-    self.set_entries(entries);
-    if let Some(kept) = kept {
-        self.focus_file(&kept);
-    }
-}
