@@ -1002,14 +1002,7 @@ impl Walker {
         if input.crouch {
             self.crouched = true;
         } else if self.crouched {
-            let needed = (cfg.height - cfg.crouch_height).max(0.0);
-            let crouch_top = (cfg.crouch_height - cfg.radius).max(cfg.radius);
-            let probe_from = self.position + Vec3::Y * crouch_top;
-            if needed <= 0.0
-                || cast_sphere(world, probe_from, cfg.radius, Vec3::Y * needed).is_none()
-            {
-                self.crouched = false;
-            }
+            self.crouched = !room_to_stand(world, cfg, self.position);
         }
         let height = if self.crouched {
             cfg.crouch_height
@@ -1267,14 +1260,7 @@ impl Walker {
         let dive = self.pose == WaterPose::Dive;
         // The crouch key dives in the water: the body stands up as soon as there is room.
         if self.crouched {
-            let needed = (cfg.height - cfg.crouch_height).max(0.0);
-            let crouch_top = (cfg.crouch_height - cfg.radius).max(cfg.radius);
-            let probe_from = self.position + Vec3::Y * crouch_top;
-            if needed <= 0.0
-                || cast_sphere(world, probe_from, cfg.radius, Vec3::Y * needed).is_none()
-            {
-                self.crouched = false;
-            }
+            self.crouched = !room_to_stand(world, cfg, self.position);
         }
         let height = if self.crouched {
             cfg.crouch_height
@@ -1731,6 +1717,16 @@ fn cast_upright(
         *feet += hit.normal * (depth + SKIN);
     }
     None
+}
+
+/// Whether a crouched body with its feet at `feet` has room to stand up: the crouched capsule is
+/// moved up by the difference of the heights. As any move of the body, it first steps out of what
+/// it only touches: one cast reports the nearest contact, so a wall leaned on would hide the
+/// ceiling.
+fn room_to_stand(world: &dyn SpatialQuery, cfg: &WalkConfig, mut feet: Vec3) -> bool {
+    let needed = (cfg.height - cfg.crouch_height).max(0.0);
+    needed <= 0.0
+        || cast_upright(world, cfg, &mut feet, Vec3::Y * needed, cfg.crouch_height).is_none()
 }
 
 /// One sphere against the static world (the ground probes cast the capsule's bottom end); a
