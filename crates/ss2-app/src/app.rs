@@ -4883,10 +4883,10 @@ impl App {
                 frame_stats::step(&mut self.stats, "HUD and debug lines", &mut step);
                 let mut events = playing.session.take_combat_fx();
                 if let Some(vfs) = self.levels.vfs() {
-                    let broke = playing
-                        .particles
-                        .as_ref()
-                        .map_or_else(Vec::new, |p| p.projectile_breaks(&events));
+                    let broke = playing.particles.as_ref().map_or_else(Vec::new, |p| {
+                        let flying = playing.session.projectiles();
+                        p.projectile_breaks(&events, &|id| flying.burst_velocity(id))
+                    });
                     self.sound
                         .projectiles_broke(&mut playing.sounds, vfs, &broke);
                     events.extend(broke.into_iter().map(ss2_game::combat_fx::CombatFx::Broke));

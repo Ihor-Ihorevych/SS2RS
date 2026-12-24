@@ -217,8 +217,9 @@ impl LevelParticles {
     pub(crate) fn projectile_breaks(
         &self,
         events: &[ss2_game::combat_fx::CombatFx],
+        velocity: &dyn Fn(ss2_game::projectile::ProjectileId) -> ss2_core::math::Vec3,
     ) -> Vec<ss2_game::debris::ModelBreak> {
-        self.combat.projectile_breaks(events)
+        self.combat.projectile_breaks(events, velocity)
     }
 
     /// `dt` seconds of the breath of the player whose eyes are `eyes`, frozen to `ratio` (T09-318); how loud the shiver

@@ -219,6 +219,9 @@ mod author.
 - Menus behave as the original's: the difficulty screen starts on your stored difficulty, the main menu remembers the row you left it on, "Load Game" is always on the single player screen, "Select Mod" stands above "Extras", overwriting a save starts on "yes", going on after the last life asks first, clicking a menu button or a question's answer now always makes its sound, and the number boxes (network limits, radar offset) wrap around (T10-163).
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).
+- The pieces of bursting comets, rocks and snowballs, and of bodies burst by later hits, fly on as these moved; pieces whose way the game's data fixes are no longer turned with the broken model (T09-829).
+- A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
 - A crouched player leaning on a wall no longer stands up into a low ceiling.
 - Particle effects left far behind no longer keep places in the particle budget.
 - Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.

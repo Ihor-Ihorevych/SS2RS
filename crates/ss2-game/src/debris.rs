@@ -434,7 +434,13 @@ impl Debris {
             } else {
                 off
             };
-            let way = at.rotation * turned * own.normalize_or(Vec3::NEG_Z);
+            // A way the file fixes is one of the world, however the model is turned (T09-829).
+            let turn_with_model = if what.fixed_direction {
+                Quat::IDENTITY
+            } else {
+                at.rotation * turned
+            };
+            let way = turn_with_model * own.normalize_or(Vec3::NEG_Z);
             let [heading, pitch, bank] = what.disturbance.map(|range| self.rolls.within(range));
             let mut velocity = disturbed(way, heading, pitch, bank) * self.rolls.within(what.speed);
             // The original adds the breaker's velocity to the piece's own throw, as the breaker moved.

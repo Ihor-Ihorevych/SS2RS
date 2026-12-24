@@ -256,7 +256,15 @@ impl GameplayWorld {
             hands: self.diamond_looks(),
             effects: self.effects_net(),
             body_tools: self.body_tools_net(),
-            corpses: self.corpses.clone(),
+            // What carries a body at rest is the host's business (T09-860).
+            corpses: self
+                .corpses
+                .iter()
+                .map(|c| Corpse {
+                    rest: None,
+                    ..c.clone()
+                })
+                .collect(),
             progress: ProgressNet {
                 chapter: self.chapters.current.unwrap_or(EntityId::NULL),
                 level_exit: self.chapters.level_exit.clone(),
