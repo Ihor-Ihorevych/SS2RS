@@ -33,6 +33,7 @@ fn session_profile() -> RideProfile {
             lean: None,
             hover: None,
             turns_to_walk: false,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -340,6 +341,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             lean: None,
             hover: None,
             turns_to_walk: true,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
@@ -587,6 +589,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             lean: None,
             hover: None,
             turns_to_walk: false,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
@@ -800,6 +803,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             lean: Some(lean),
             hover: None,
             turns_to_walk: false,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -901,6 +905,7 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
                 ..crate::hover::Hover::default()
             }),
             turns_to_walk: false,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -1235,6 +1240,7 @@ fn only_a_legged_mount_jumps_by_itself() {
         lean: None,
         hover: None,
         turns_to_walk: false,
+        seat_follows_keys: false,
         footing: None,
     };
     let ball = super::ground_config(&walk, mobility, 1.44, false);
@@ -1270,6 +1276,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
             lean: None,
             hover: Some(hover),
             turns_to_walk: false,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -1338,6 +1345,7 @@ fn dino_like(
             lean: None,
             hover: None,
             turns_to_walk: true,
+            seat_follows_keys: false,
             footing: Some(crate::rides::Footing {
                 standing_turn: standing.to_radians(),
                 look_cone: 90f32.to_radians(),
@@ -1890,4 +1898,32 @@ fn a_hovercraft_s_turn_speeds_up() {
     }
     let turned = crate::facing::wrap(body_yaw(&s, ride) - start).abs();
     assert!((turned - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{turned}");
+}
+
+/// T09-838: the seat of a rolling ball turns to the way the keys point, not to the look, and
+/// finishes that turn with them let go.
+#[test]
+fn a_rolling_ball_s_seat_turns_to_the_keys() {
+    let mut profile = session_profile();
+    if let RideKind::Ground(mobility) = &mut profile.kind {
+        mobility.seat_follows_keys = true;
+    }
+    let (mut s, ride) = session_with(profile);
+    press_use(&mut s);
+    let start = body_yaw(&s, ride);
+    let turned = |s: &PlaySession| crate::facing::wrap(body_yaw(s, ride) - start);
+    s.look_at(s.camera().position + Vec3::X * 10.0);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(turned(&s).abs() < 1e-3, "the look alone: {}", turned(&s));
+    let forward = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    s.update(&forward, DT);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!((turned(&s).abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{}", turned(&s));
 }

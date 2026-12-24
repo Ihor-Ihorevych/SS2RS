@@ -154,6 +154,10 @@ pub struct Mobility {
     /// A walker without the strafe ability (the dinosaurs): it turns its body to where the keys
     /// send it and walks there, instead of side-stepping (T09-285).
     pub turns_to_walk: bool,
+    /// The seat of a rolling ball turns to the way the keys send it and keeps turning there with
+    /// none held, instead of following the look (T09-838).
+    #[serde(default)]
+    pub seat_follows_keys: bool,
     /// How a walking ride's body turns (T09-495); `None` for a ride that is not a walker.
     #[serde(default)]
     pub footing: Option<Footing>,
@@ -674,6 +678,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
             lean: lean_of(root),
             hover: hover_of(root),
             turns_to_walk: false,
+            seat_follows_keys: false,
             footing: None,
         });
     }
@@ -695,6 +700,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         lean: None,
         hover: None,
         turns_to_walk: false,
+        seat_follows_keys: true,
         footing: None,
     })
 }
@@ -770,6 +776,7 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
         lean: None,
         hover: None,
         turns_to_walk: motion.abilities & crate::motion::MA_CAN_STRAFE_H == 0,
+        seat_follows_keys: false,
         footing: Some(Footing {
             standing_turn: land.standing_rotation.max.to_radians(),
             look_cone: motion.look_cone.to_radians(),

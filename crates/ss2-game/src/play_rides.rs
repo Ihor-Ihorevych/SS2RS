@@ -111,6 +111,9 @@ pub(super) struct RideDrive {
     /// A hovercraft's spring, jump timer and tilt (T09-243).
     #[serde(default)]
     hover: crate::hover::Suspension,
+    /// The heading a rolling ball's seat was last sent to (T09-838).
+    #[serde(default)]
+    aim: Option<f32>,
     /// The primary and the secondary fire buttons on the ride's guns (T09-168: the second).
     guns: [GunClock; 2],
     /// Each gun's looping shooting clip while it plays (T09-233).
@@ -407,6 +410,7 @@ impl PlaySession {
             },
             turning: crate::facing::Turning::default(),
             thrust: true,
+            aim: None,
             hover: match self.gameplay.ride_profile(ride).map(|p| p.kind) {
                 Some(RideKind::Ground(Mobility {
                     hover: Some(hover), ..
@@ -639,7 +643,13 @@ impl PlaySession {
                     drive.thrust = out.thrust || want.is_none();
                     out.turned
                 } else {
-                    let heading = if mobility.turns_to_walk {
+                    let heading = if mobility.seat_follows_keys {
+                        // The look's pitch shortens the way ahead, not the way aside.
+                        let flat = input.movement
+                            * Vec3::new(1.0, 1.0, self.camera.pitch().cos().max(0.0));
+                        drive.aim = key_heading(wanted, flat).or(drive.aim);
+                        drive.aim.unwrap_or(drive.yaw)
+                    } else if mobility.turns_to_walk {
                         wanted + walk_offset(input.movement, mobility.backward > 0.0)
                     } else {
                         wanted
