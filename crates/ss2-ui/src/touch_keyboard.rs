@@ -5,11 +5,15 @@
 //!
 //! A key works when the finger lands, so fast typing with two thumbs loses nothing; Backspace repeats while it is held. The
 //! owner asks [`TouchKeyboard::press`] what a finger typed and feeds it on as the keyboard events it already understands.
+//!
+//! A gamepad works it too (T10-012b): a focus walks the keys ([`TouchKeyboard::move_focus`]) and
+//! [`TouchKeyboard::press_focus`] types the one it is on.
 
 use std::borrow::Cow;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::geometry::{Rect, Vec2};
+use ss2_core::input::NavInput;
 
 /// The share of the screen's height the keyboard takes, from the bottom: a text field in the middle stays visible.
 const HEIGHT: f32 = 0.46;
@@ -57,6 +61,8 @@ pub struct TouchKeyboard {
     held: Vec<(u64, Key)>,
     /// Seconds until a held Backspace works again.
     repeat: f32,
+    /// The row and key a gamepad is on, while one works the keyboard.
+    focus: Option<(usize, usize)>,
 }
 
 impl TouchKeyboard {
@@ -150,8 +156,18 @@ impl TouchKeyboard {
             .iter()
             .find(|(r, _)| inside(r))
             .or_else(|| cells.iter().min_by(|a, b| off(&a.0).total_cmp(&off(&b.0))))?;
-        self.held.push((finger, *key));
-        Some(match *key {
+        let key = *key;
+        self.held.push((finger, key));
+        let typed = self.hit(key);
+        if typed.is_some() {
+            self.repeat = REPEAT.0;
+        }
+        Some(typed)
+    }
+
+    /// What hitting `key` types, if anything.
+    fn hit(&mut self, key: Key) -> Option<Typed> {
+        match key {
             Key::Shift => {
                 self.shift = !self.shift;
                 None
@@ -164,10 +180,67 @@ impl TouchKeyboard {
                 if matches!(typed, Typed::Char(_)) {
                     self.shift = false;
                 }
-                self.repeat = REPEAT.0;
                 Some(typed)
             }
-        })
+        }
+    }
+
+    /// Show the focus a gamepad moves; it starts on the first letter.
+    pub fn show_focus(&mut self) {
+        self.focus.get_or_insert((1, 0));
+    }
+
+    /// Take the focus away: no gamepad is at work.
+    pub fn hide_focus(&mut self) {
+        self.focus = None;
+    }
+
+    /// The middle of key `index` of `row`, letters from the left.
+    fn middle(row: &[(f32, Key)], index: usize) -> f32 {
+        row[..index].iter().map(|(w, _)| w).sum::<f32>() + row[index].0 / 2.0
+    }
+
+    /// Move the focus a key in `dir`: around the row sideways, and up or down (around the rows) to the key nearest
+    /// under or over this one. Other inputs do nothing.
+    pub fn move_focus(&mut self, dir: NavInput) {
+        self.show_focus();
+        let rows = self.rows();
+        let Some((r, i)) = self.focus else { return };
+        let i = i.min(rows[r].len() - 1);
+        let (down, side) = match dir {
+            NavInput::Up => (rows.len() - 1, 0),
+            NavInput::Down => (1, 0),
+            NavInput::Left => (0, rows[r].len() - 1),
+            NavInput::Right => (0, 1),
+            _ => return,
+        };
+        let to = (r + down) % rows.len();
+        let index = if down == 0 {
+            (i + side) % rows[r].len()
+        } else {
+            let x = Self::middle(&rows[r], i);
+            (0..rows[to].len())
+                .min_by(|&a, &b| {
+                    let off = |k| (Self::middle(&rows[to], k) - x).abs();
+                    off(a).total_cmp(&off(b))
+                })
+                .unwrap_or(0)
+        };
+        self.focus = Some((to, index));
+    }
+
+    /// Hit the focused key: what it types, if anything (Shift and the page key type nothing).
+    pub fn press_focus(&mut self) -> Option<Typed> {
+        self.show_focus();
+        let (r, i) = self.focus?;
+        let rows = self.rows();
+        let key = rows[r][i.min(rows[r].len() - 1)].1;
+        self.hit(key)
+    }
+
+    /// Shift for the next letter, or not after all.
+    pub fn toggle_shift(&mut self) {
+        self.shift = !self.shift;
     }
 
     /// `finger` lifted.
@@ -196,6 +269,7 @@ impl TouchKeyboard {
     /// Back to the letters, for the next text.
     pub fn reset(&mut self) {
         (self.shift, self.symbols) = (false, false);
+        self.focus = None;
     }
 
     /// Draw it over `screen`.
@@ -210,7 +284,11 @@ impl TouchKeyboard {
         let area = Self::area(screen);
         quad(area.x, area.y, area.w, area.h, [0.035, 0.03, 0.055, 0.94]);
         quad(area.x, area.y, area.w, 4.0, [1.0, 0.5, 0.1, 1.0]);
-        for (cell, key) in self.cells(screen) {
+        let rows = self.rows();
+        let focused = self
+            .focus
+            .map(|(r, i)| rows[..r].iter().map(Vec::len).sum::<usize>() + i.min(rows[r].len() - 1));
+        for (n, (cell, key)) in self.cells(screen).into_iter().enumerate() {
             let held = self.held.iter().any(|(_, k)| *k == key);
             let on = held || (key == Key::Shift && self.shift);
             let face = match key {
@@ -223,6 +301,16 @@ impl TouchKeyboard {
             let (w, h) = (cell.w - GAP, cell.h - GAP);
             // The cap stands on its dark side, and sinks onto it under a finger.
             let sink = if held { 4.0 } else { 0.0 };
+            // The gamepad's key stands in a white frame.
+            if focused == Some(n) {
+                quad(
+                    x - GAP / 2.0,
+                    y - GAP / 2.0,
+                    w + GAP,
+                    h + GAP,
+                    [1.0, 1.0, 1.0, 1.0],
+                );
+            }
             quad(x, y, w, h, [0.0, 0.0, 0.0, 1.0]);
             quad(x, y + sink, w, h - 5.0, face);
             quad(x, y + sink, w, 3.0, face.map(|c| (c * 1.9 + 0.02).min(1.0)));
@@ -314,6 +402,37 @@ mod tests {
         }
         let missing: String = (' '..='~').filter(|c| !have.contains(c)).collect();
         assert_eq!(missing, "`", "the back quote opens the console");
+    }
+
+    #[test]
+    fn a_gamepad_walks_the_keys_and_types_them() {
+        let mut k = TouchKeyboard::default();
+        assert_eq!(k.press_focus(), Some(Typed::Char('q')));
+        k.move_focus(NavInput::Right);
+        assert_eq!(k.press_focus(), Some(Typed::Char('w')));
+        k.move_focus(NavInput::Up);
+        assert_eq!(k.press_focus(), Some(Typed::Char('2')));
+        // Left from the first key goes to the last, and down and up wrap round the rows.
+        k.move_focus(NavInput::Left);
+        k.move_focus(NavInput::Left);
+        assert_eq!(k.press_focus(), Some(Typed::Char('0')));
+        k.move_focus(NavInput::Up);
+        assert_eq!(k.press_focus(), Some(Typed::Enter));
+        k.move_focus(NavInput::Down);
+        assert_eq!(k.press_focus(), Some(Typed::Char('0')));
+        // Shift under the thumb types nothing and makes the next letter a capital.
+        k.focus = Some((3, 0));
+        assert_eq!(k.press_focus(), None);
+        k.move_focus(NavInput::Right);
+        assert_eq!(k.press_focus(), Some(Typed::Char('Z')));
+        let mut list = DrawList::default();
+        k.draw(SCREEN, &mut list);
+        let white = |q: &Quad| q.color == Color([1.0; 4]);
+        assert_eq!(list.quads.iter().filter(|q| white(q)).count(), 1);
+        k.reset();
+        let mut list = DrawList::default();
+        k.draw(SCREEN, &mut list);
+        assert!(!list.quads.iter().any(white));
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
+- **Gamepad:** editing a name with a pad opens a keyboard on the screen (T10-012b).
 - **Accessibility:** "Text size" is on the options screen, "High contrast" reaches the HUD and menus, the colour-blind modes recolour the health and air bars, and "Reduce flashing" also softens the Serious Bomb's white-out and fades to white (T10-010b).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
 - **Menu size and wide screens:** Options, Video has "Menu size" (50 to 100 %) and "HUD on wide screens", which keeps the HUD near the middle of an ultrawide monitor instead of out at 21:9 (T10-057).

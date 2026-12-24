@@ -1898,6 +1898,10 @@ impl App {
 
     /// An input, and the sound it made if a menu took it.
     fn dispatch(&mut self, input: UiInput) {
+        // T10-012b: while a pad types, its inputs are the on-screen keyboard's.
+        if self.keyboard_nav(input) {
+            return;
+        }
         let before = self.menu_place();
         let on_button = matches!(
             (&before, input),
@@ -5176,7 +5180,7 @@ impl AppHandler for App {
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
         }
-        if self.keyboard_mouse(&event) {
+        if self.keyboard_mouse(&event) || self.keyboard_pad(&event) {
             return self.control();
         }
         if self.mouse_as_finger(&event) {

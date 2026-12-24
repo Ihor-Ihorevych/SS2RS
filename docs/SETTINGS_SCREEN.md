@@ -91,7 +91,7 @@ The original has one screen for the keyboard and mouse bindings and another for 
 
 **Text rows.** `RowKind::Text { max }`; while one is typed into `Menu::options_capturing()` is true and `options_typing()` says it is a text, the app feeds typed text, Backspace, Enter and Esc to `Menu::options_edit(TextEdit)`.
 
-**Not done here:** a gamepad cannot type a name, the preset selector, scrolling lists, localisation of these captions and the accessibility options in use (T10-005b, T10-010b).
+A name edited with a pad opens the keyboard on the screen (`ss2_ui::touch_keyboard`, T10-012b): the D-pad or stick moves, A types, B cancels, X deletes, Y is Shift, Start finishes.
 
 ## The captions and the install's text tables (T10-142)
 
