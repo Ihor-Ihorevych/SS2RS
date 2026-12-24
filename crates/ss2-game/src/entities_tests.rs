@@ -7444,3 +7444,36 @@ fn a_patrol_takes_a_whole_number_as_its_turning_multiplier() {
     let patrol = &world.puppet(puppet).unwrap().patrol;
     assert_eq!(patrol.patrol_rotate_speed, 3.0);
 }
+
+/// T09-831: a flier that drifts while it turns at its last marker does not start the arrival over.
+#[test]
+fn a_patrol_that_has_arrived_keeps_its_arrival_while_it_turns() {
+    let (mut world, puppet, _) = patrol_world(1, &[]);
+    let marker = EntityId::new(1001, 0);
+    let mut last = *world.path_markers().get(marker).unwrap();
+    last.rotation = ss2_core::math::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    world.insert_marker(marker, last);
+    world.puppet_mut(puppet).unwrap().motion = Some(crate::motion::tests::walker());
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker), MacroValue::Int(1)],
+    );
+    for _ in 0..1200 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        if world.puppet(puppet).unwrap().patrol.has_arrived() {
+            break;
+        }
+    }
+    assert!(world.puppet(puppet).unwrap().patrol.has_arrived());
+    // Far off, and without a walker's latched braking, as a flier that coasted away.
+    let p = world.puppet_mut(puppet).unwrap();
+    p.position.x += 100.0;
+    p.patrol.brain.as_mut().unwrap().braking = false;
+    for _ in 0..120 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    assert!(!world.puppet(puppet).unwrap().patrol.is_patrolling());
+}

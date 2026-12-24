@@ -1021,3 +1021,36 @@ fn a_hand_made_marker_keeps_its_fields() {
     markers.insert(e(1), marker);
     assert_eq!(markers.position(e(1)), Some(Vec3::new(1.0, 2.0, 3.0)));
 }
+
+/// T09-831: a goal at the marker just reached, a little short of it, is "already there".
+#[test]
+fn a_marker_just_reached_is_not_walked_back_to() {
+    let mut world = World::new(chain(&[1, 2, 3]), Some(e(1)));
+    let mut run = run_of(
+        ordered(
+            OnLastMarker::StayForever,
+            InitialDirection::Forward,
+            (1.0, 1.0),
+            -1.0,
+        ),
+        &world,
+    );
+    let Order::Goto { point, .. } = ({
+        world.tick(&mut run);
+        run.order()
+    }) else {
+        panic!("a goal");
+    };
+    let short = point + Vec3::new(0.0, 0.0, 0.3);
+    assert!(!run.already_there(short, 10.0), "not reported reached yet");
+    world.tick(&mut run);
+    let Order::Goto { point, .. } = run.order() else {
+        panic!("it waits on the marker with the goal issued again");
+    };
+    let short = point + Vec3::new(0.0, 0.0, 0.3);
+    assert!(run.already_there(short, 10.0));
+    assert!(
+        !run.already_there(short, 0.1),
+        "farther than half a second's way"
+    );
+}

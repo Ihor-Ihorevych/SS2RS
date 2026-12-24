@@ -54,6 +54,9 @@ pub struct BrainPatrol {
     /// It has come into its braking distance of the goal it stops at.
     #[serde(default)]
     pub braking: bool,
+    /// Arrived at the goal, turning to the marker's facing.
+    #[serde(default)]
+    pub arrived: bool,
 }
 
 /// One go-to-point behaviour of a patrol (`OrderPuppetToGoToGoalPoint`).
@@ -317,6 +320,7 @@ impl PatrolState {
             goal: None,
             macro_started,
             braking: false,
+            arrived: false,
         });
         true
     }
@@ -332,6 +336,7 @@ impl PatrolState {
             goal: None,
             macro_started: true,
             braking: false,
+            arrived: false,
         });
         true
     }
@@ -350,6 +355,19 @@ impl PatrolState {
         std::mem::take(&mut self.latent_ended)
     }
 
+    /// Whether the puppet has arrived at the patrol's goal and only turns there now.
+    #[must_use]
+    pub fn has_arrived(&self) -> bool {
+        self.brain.is_some_and(|p| p.arrived)
+    }
+
+    /// The puppet arrived at the goal it still has to turn at.
+    pub fn note_arrived(&mut self) {
+        if let Some(patrol) = self.brain.as_mut() {
+            patrol.arrived = true;
+        }
+    }
+
     /// `SendPuppetTowardsCurrentMarker`: the goal point of the patrol's current marker. A marker
     /// with a next one is passed through; the last stops and may turn.
     fn send_towards_current(&mut self, markers: &Markers) {
@@ -365,6 +383,7 @@ impl PatrolState {
             return;
         };
         patrol.braking = false;
+        patrol.arrived = false;
         patrol.goal = Some(match marker.next {
             Some(_) => PatrolGoal {
                 point: marker.position,

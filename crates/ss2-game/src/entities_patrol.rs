@@ -588,8 +588,10 @@ impl PuppetRuntime {
         tick.drive = match out.steer {
             crate::tactics::Steer::Mover(spec) => Drive::Steer(spec),
             crate::tactics::Steer::Goal => match run.order() {
-                Order::Goto { point, .. } => Drive::Goal(point),
-                Order::Stop => Drive::Stand,
+                Order::Goto { point, .. } if !run.already_there(self.position, mover_env.speed) => {
+                    Drive::Goal(point)
+                }
+                Order::Goto { .. } | Order::Stop => Drive::Stand,
             },
         };
         self.patrol.run = Some(run);
@@ -653,7 +655,10 @@ impl PuppetRuntime {
                 self.vigour.walk(env.now, env.dt).length(),
                 deceleration,
             );
-        let reached = held
+        // Arrived once is arrived: a flier that coasts off the point while it turns does not
+        // start over.
+        let reached = self.patrol.has_arrived()
+            | held
             | self.at_goal_point(goal.point)
             | (goal.pass_through
                 && RunThrough::look(
@@ -669,6 +674,7 @@ impl PuppetRuntime {
             && goal.rotate
             && let Some(heading) = self.turn_still_to_go(goal.rotation)
         {
+            self.patrol.note_arrived();
             tick.drive = Drive::Stand;
             tick.face = Some(heading);
             return tick;
