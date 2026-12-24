@@ -700,6 +700,12 @@ impl Walker {
         self.air_push = self.air_time;
     }
 
+    /// Whether [`Self::launch`] threw the body less than `seconds` ago and it has not landed since.
+    #[must_use]
+    pub fn launched_within(&self, seconds: f32) -> bool {
+        self.air_control.is_some() && self.since_jump < seconds
+    }
+
     /// A walker standing still at `position` (feet), not yet on ground.
     pub fn new(position: Vec3) -> Self {
         Self {

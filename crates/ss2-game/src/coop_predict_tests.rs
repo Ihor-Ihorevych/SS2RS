@@ -427,3 +427,47 @@ fn a_client_freezes_on_its_own_screen_as_fast_as_on_the_host() {
     assert!((there - 0.1).abs() < 0.01, "{there}");
     assert!((replica.freezing_ratio() - there).abs() < 0.005);
 }
+
+/// T08-097: a launch pad throws the client on its own screen in the tick the host throws it, so nothing is corrected.
+#[test]
+fn a_launch_pad_throws_the_client_without_a_correction() {
+    let (mut host, mut replica) = pair();
+    let ahead = replica.feet() - Vec3::Z * 6.0;
+    for s in [&mut host, &mut replica] {
+        let record = ss2_sim::Record {
+            placement: Some(ss2_sim::Transform::from_translation(ahead.to_array())),
+            ..ss2_sim::Record::new(90, "CLocatorEntity")
+        }
+        .member("CEntity", "1", ss2_sim::RecordValue::Int(90));
+        let id = s.gameplay_mut().spawn_records(&[record]).entities[0]
+            .1
+            .unwrap();
+        let mut pad = crate::bouncers::Bouncer::new(
+            1,
+            [1.5, 0.5, 1.5],
+            ss2_core::math::Mat4::IDENTITY,
+            Vec3::Y,
+            12.0,
+        );
+        pad.parallel = 1.0;
+        s.gameplay_mut().insert_bouncer(id, pad);
+    }
+    let mut snapshots = std::collections::VecDeque::new();
+    let mut highest = f32::MIN;
+    for tick in 1..=150u32 {
+        let input = NetInput {
+            movement: [0, 0, 127],
+            ..NetInput::default()
+        };
+        tick_both(&mut host, &mut replica, tick, input);
+        highest = highest.max(replica.feet().y - ahead.y);
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() > 6 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+        }
+    }
+    let stats = replica.prediction_stats();
+    assert!(highest > 1.5, "thrown: {highest}");
+    assert_eq!((stats.corrections, stats.snaps), (0, 0), "{stats:?}");
+}
