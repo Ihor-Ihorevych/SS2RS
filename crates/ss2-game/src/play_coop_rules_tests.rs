@@ -745,3 +745,38 @@ fn an_extra_life_brings_back_the_player_at_play_who_was_out() {
     s.as_player(PlayerSlot(1), |_| {});
     assert_eq!(s.seat_lives(PlayerSlot(0)), (0, false));
 }
+
+#[test]
+fn serious_score_is_the_shooters_own() {
+    use crate::items::PowerUpIndex;
+    use crate::projectile::DamageTarget as _;
+    use crate::projectile::ProjectileSpawn;
+    let mut s = team();
+    let victim = hunter(&mut s);
+    let puppet = s.gameplay_mut().puppet_mut(victim).unwrap();
+    puppet.kill_score = 100;
+    puppet.health = 1.0;
+    puppet.alignment = crate::entities::Alignment::Evil;
+    let (target, at) = (puppet.target_id(), puppet.position);
+    s.as_player(PlayerSlot(1), |s| {
+        s.power_ups.receive(PowerUpIndex::Score, s.play_time, false);
+    });
+    s.projectiles.set_launch_slot(1);
+    let id = s.projectiles.spawn(ProjectileSpawn {
+        class: crate::play::tests::test_projectile(50.0, 1.0),
+        position: at + Vec3::Y,
+        direction: Vec3::NEG_Z,
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: PLAYER_TARGET,
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    });
+    s.projectiles.hit_at_once_on(id, target);
+    s.projectiles.set_launch_slot(0);
+    s.step_seats(&[], DT);
+    let theirs = s.player_stats(PlayerSlot(1)).unwrap();
+    assert_eq!((theirs.kills, theirs.score), (1, 500));
+}

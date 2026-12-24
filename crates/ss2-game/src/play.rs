@@ -1108,7 +1108,7 @@ impl PlaySession {
                 // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
                 // here to look up. T09-049: `Self::scored` applies "serious score" on top.
                 for (kill, &shooter) in self.last_kills.clone().iter().zip(&shooters) {
-                    let score = self.scored(self.gameplay.kill_score_of(kill.victim));
+                    let score = self.scored_by(shooter, self.gameplay.kill_score_of(kill.victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
                     self.credit_seat(shooter, score);
@@ -3402,6 +3402,12 @@ impl PlaySession {
         } else {
             delta
         }
+    }
+
+    /// [`Self::scored`] of the player in `slot`, whose shot made the kill.
+    fn scored_by(&mut self, slot: u8, delta: i64) -> i64 {
+        self.as_player(crate::coop::PlayerSlot(slot), |s| s.scored(delta))
+            .unwrap_or(delta)
     }
 
     /// Touch every item pickup within reach of the player's own position
