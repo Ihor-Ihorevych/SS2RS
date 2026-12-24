@@ -232,7 +232,7 @@ So the chapter save is made **on every chapter start, including a restore**, and
 
 ## Open questions
 
-1. **Who calls `PrepareForTemplates` and what boot type 11 is for** (a boot without the macro step; the name says "templates"). No caller was found by name in any decompiled binary; it is virtual, so a call through its table slot cannot be excluded. The chapter it passes is the one `PrepareChapterToStart` picks (section 2.1). **T01-340.**
+1. **Who calls `PrepareForTemplates`** (T01-340). No caller was found by name in any decompiled binary, and no other binary of the set imports it. It is virtual and the export does not show its table slot, so a call through the slot cannot be excluded; a tool outside the game (an editor) would fit the name, **low**. **What boot type 11 does is answered**: every cell of its row is 4, so the player is rebuilt with the default inventory only (default weapons, no ammunition, the session's default lives; health, armour, score and kills untouched; companion page section 2), and the boot iterator skips no item, because only boot types 2 and 6 do that (section 3.3). The chapter is the one `PrepareChapterToStart` picks (section 2.1).
 2. **Resolved (T01-340):** only the player brain's `OnBoot` was found to call `AssureThatIsBooted` (section 3.3).
 3. **Resolved (T01-341):** section 3.4. Left unread: what exactly `DisableExecution` changes on a thread, and whether a thread that asks for a reset runs on after the call.
 4. **Resolved (T01-340, medium):** the global flag read by `Chapter.Start` is never set by anything found in the decompiled binaries (section 5).
