@@ -4,8 +4,9 @@
 //! The window shows the demo's level from the original player's eyes, with every enemy and NPC the original's
 //! server recorded drawn at its recorded position and heading (real models where the parameter file resolves,
 //! boxes otherwise), and our own puppets, simulated the way `--demo-compare` does and tinted blue, beside them. A
-//! text overlay gives the time, the enemies alive on each side and the players' health and armour; keys pause,
-//! change the speed (x0.25, x1, x4) and scrub, and F switches to the free-fly camera ([`crate::demo_view_model`]).
+//! text overlay gives the time, the enemies alive on each side, the players' health and armour and the weapons the
+//! original player held; keys pause, change the speed (x0.25, x1, x4) and scrub, the scrub bar can be clicked or
+//! dragged, F12 saves a screenshot and F switches to the free-fly camera ([`crate::demo_view_model`]).
 //!
 //! With `--screenshot <png>` nothing opens: the moments given with `--at` are rendered offscreen (one file each; a
 //! list gets the time added to the name) and the program ends.
@@ -16,7 +17,8 @@ use std::time::Duration;
 use ss2_game::play::PlayInput;
 use ss2_platform::window::{PlatformApp, PlatformWindow, WindowConfig};
 use ss2_platform_api::{
-    AppControl, AppHandler, FrameInfo, InputEvent, KeyCode, LifecycleEvent, PlatformEvent,
+    AppControl, AppHandler, FrameInfo, InputEvent, KeyCode, LifecycleEvent, MouseButton,
+    PlatformEvent, UserDirs,
 };
 use ss2_render::Renderer;
 
@@ -25,7 +27,7 @@ use crate::demo_view_sim::{self, Loaded};
 use crate::demo_view_stage::Stage;
 use crate::level_session::{SKY, data_dir};
 use crate::play_input::PlayControls;
-use crate::screenshot::save_png;
+use crate::screenshot::{save_interactive, save_png};
 
 /// What `--demo-view` was asked to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +112,17 @@ fn screenshots(loaded: &mut Loaded, args: &DemoViewArgs, out: &Path) -> Result<(
     Ok(())
 }
 
+/// Where F12 puts its pictures: the game's own screenshot folder.
+fn screenshot_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let paths = crate::diagnostics::paths_for(
+        &ss2_core::cli::LaunchOptions::default(),
+        exe.parent()?,
+        UserDirs::detect().ok(),
+    );
+    Some(paths.ok()?.save_dir.join("screenshots"))
+}
+
 /// Open the window and play the demo.
 fn window(loaded: Loaded, args: &DemoViewArgs) -> Result<(), String> {
     let mut controls = Controls::new(loaded.model.duration);
@@ -128,6 +141,7 @@ fn window(loaded: Loaded, args: &DemoViewArgs) -> Result<(), String> {
         exit: false,
         failure: None,
         size: args.size,
+        capture: false,
     };
     let config = WindowConfig {
         title: format!("SS2RS demo viewer: {}", app.loaded.model.name),
@@ -152,6 +166,8 @@ struct DemoViewApp {
     exit: bool,
     failure: Option<String>,
     size: (u32, u32),
+    /// F12 was pressed: save the next frame.
+    capture: bool,
 }
 
 impl DemoViewApp {
@@ -184,6 +200,7 @@ impl AppHandler for DemoViewApp {
             PlatformEvent::Lifecycle(LifecycleEvent::CloseRequested) => self.exit = true,
             PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(false)) => {
                 self.play.release_all();
+                self.controls.dragging = false;
             }
             PlatformEvent::Lifecycle(
                 LifecycleEvent::Resized { width, height }
@@ -201,7 +218,26 @@ impl AppHandler for DemoViewApp {
                 pressed: true,
                 ..
             }) => self.exit = true,
+            PlatformEvent::Input(InputEvent::Key {
+                key: KeyCode::F12,
+                pressed: true,
+                repeat,
+            }) => self.capture |= !repeat,
             PlatformEvent::Input(input) => {
+                match input {
+                    InputEvent::CursorMoved { x, y } => {
+                        let size = self.window.as_ref().map_or(self.size, PlatformWindow::size);
+                        if let Some(canvas) = crate::window_canvas(size.0, size.1) {
+                            let at = canvas.to_canvas(ss2_ui::Vec2 { x, y });
+                            self.controls.pointer_moved(at.x, at.y);
+                        }
+                    }
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        pressed,
+                    } => self.controls.pointer_button(pressed),
+                    _ => {}
+                }
                 if let InputEvent::Key {
                     key,
                     pressed,
@@ -232,7 +268,9 @@ impl AppHandler for DemoViewApp {
             .delta
             .as_secs_f32()
             .min(Duration::from_millis(250).as_secs_f32());
-        self.controls.playback.advance(dt);
+        if !self.controls.dragging {
+            self.controls.playback.advance(dt);
+        }
         let input = self.play.frame(dt);
         if let (Some(renderer), Some(stage)) = (self.renderer.as_mut(), self.stage.as_mut()) {
             let size = self.window.as_ref().map_or(self.size, PlatformWindow::size);
@@ -248,8 +286,21 @@ impl AppHandler for DemoViewApp {
                 .and_then(|camera| {
                     renderer
                         .render_world(&camera, &stage.draw_list, SKY)
-                        .map_err(|e| format!("rendering failed: {e}"))
+                        .map_err(|e| format!("rendering failed: {e}"))?;
+                    Ok(camera)
                 });
+            if std::mem::take(&mut self.capture)
+                && let Ok(camera) = &result
+            {
+                let saved = stage.capture(renderer, camera).and_then(|image| {
+                    let dir = screenshot_dir().ok_or("no screenshot folder is available")?;
+                    save_interactive(&dir, &image)
+                });
+                match saved {
+                    Ok(path) => tracing::warn!(path = %path.display(), "saved screenshot"),
+                    Err(e) => tracing::warn!("screenshot failed: {e}"),
+                }
+            }
             if let Err(message) = result {
                 self.fail(message);
                 return self.control();

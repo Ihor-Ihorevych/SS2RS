@@ -41,6 +41,7 @@
 pub mod bits;
 pub mod classes;
 pub mod game_info;
+pub mod members;
 pub mod puppet;
 pub mod timeline;
 
