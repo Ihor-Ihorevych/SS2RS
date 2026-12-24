@@ -146,7 +146,7 @@ Exported as `CSamProjectParams`; the DLL's member table is named **`CSamTestRunP
 
 The table has 34 members: the 32 numeric ones listed above plus the two strings. Reading: the default game is a **single-player game on Normal with 3 lives**; the options screen presets (`menu-classes-session.md`) override them. `-1` means "not set": the screen's lists for the enemy multipliers and the extra-life score start from values the screen writes; `players-session-classes.md` says `GetEnemyMultiplier` uses the option with a floor of 1 (**low** for the meaning of -1; `T01-217`). Enumerations: `GT_` and `GD_` values in `players-session-classes.md`.
 
-#### 4.1 Where the options come from, and the four `-1` values (T01-217, partly; medium unless said)
+#### 4.1 Where the options come from, their readers, and the four `-1` values (T01-217; medium unless said)
 
 **Copies.** The session screens edit one record held by the project instance. The **game info entity's constructor copies that record** into `en_sgpGameParams`; "Continue playing" copies the record stored with the level status back over it (`chapter-restore.md` section 2.3); the session settings screen's back command replaces it by a new default.
 
@@ -158,6 +158,25 @@ The table has 34 members: the 32 numeric ones listed above plus the two strings.
 | `sgp_iEnemyMultiplierPerPlayer` | the co-op term of `GetEnemyMultiplier`, outside single player | `trunc(value x 0.01 x active players)`, never below 0 (`players-session-classes.md` section 7.3; T09-053's reading) |
 | `sgp_iRespawnInvulnerability` | the player brain at the end of a boot | **off**: only a value above 0 does anything (`chapter-restore-players.md` section 2.3a) |
 | `sgp_iScoreForExtraLife` | **no reader and no writer found** | unused as far as read (low): the extra life comes every `ggp_slExtraLifeScore` points, a global parameter, in `ReceiveScore`, except in deathmatch |
+
+**Readers of the other options (T01-217; medium).** Found by matching the option members' positions against every function that asks for the game info (names and positions from the class's member table); an option read only through another pointer would be missed.
+
+| Options | Read by |
+|---|---|
+| `sgp_gtGameType` | nearly every mode test: the item pickups' co-op stay rule, `GetEnemyMultiplier`, combo and rocket-jump tests, score and lives |
+| `sgp_gdGameDifficulty` | `UpdateGameDifficultyParams`, the level statistics, and the player's `OnReceiveDamage` (own explosions, `players-session-classes.md` section 7.5) |
+| `sgp_bFriendlyFire` | `CPuppetEntity::ReceivesDamageFrom` |
+| `sgp_iExtraEnemyStrength`, `sgp_iEnemyStrengthPerPlayer` | `CPuppetEntity::GetReceiveDamageMultiplier` |
+| `sgp_ctMaxLives` | `BootPlayerOnChapter` |
+| `sgp_bUseLives`, `sgp_bRespawnInPlaceInCoop` | `samIsUsingLives`, `samRespawnInPlace` |
+| `sgp_bInfiniteAmmo`, `sgp_bDisableSeriousBombs` | `samGetAmmoForWeapon`, the grenade throw, the bombs HUD element; `samIsSeriousBombsDisabled` |
+| `sgp_bWeaponStaysInCoop`, `sgp_bAmmoStaysInCoop`, `sgp_bHealthAndArmorStayInCoop` | the weapon, ammunition and armour pickups' `OnlyFirstPlayerPicks` |
+| `sgp_ctFragsLimit`, `sgp_ctTimeLimit` | `OnIKilledPuppet`, `ReceiveFrags`; `OnStep` and `GetRemainingTime` of the game info |
+| `sgp_bEnableSprinting` | `CPlayerPuppetEntity::GetSpeedMultiplier` and the player's input |
+
+**The writers** are the settings screens (`menu-classes-session.md` section 4, which covers the options above). No reader through the game info was found for `sgp_ctMaxPlayers`, `sgp_ctPrivateSlots`, `sgp_bVoiceRequred`, `sgp_bPlayForStats`, `sgp_fSpawnerMultiplier` or `sgp_iScoreForExtraLife`; the session-start options (start mode, save and chapter names, boot type, continue, dedicated server) are read from the project's record and were not traced.
+
+**The per-player enemy term (read from the machine code of `GetEnemyMultiplier`, high):** outside single player it is `sgp_iEnemyMultiplierPerPlayer x 0.01` (single precision) `x GetCountOfActivePlayers`, truncated towards zero, floored at 0, and added to the base multiplier.
 
 `sgp_iEnemyMaxMultiplier`, where the chapter's enemy maxima are built, counts as 100 below 50 and is capped at 1000 (percent). No reader of `sgp_fSpawnerMultiplier` was found either (low: members are read by position, and only the places that reach the game info were looked at).
 
@@ -203,7 +222,7 @@ The class every `.ep` parameter class derives from (324 files hold the class: 32
 - **`CLauncher`** (11 functions = 7 + `BreakPropertiesLinks`, `GetLaunchVelocity`, `SetupPreview`, `UpdateLinks`; data `SLauncher`, 35 `.wld`, no members): the **base class of the launchers** that give a spawned puppet its start velocity (`CMarkersLauncher` and `CRelativeRandomConeLauncher` in `projectile-classes.md`). In the base class `SetupPreview`, `BreakPropertiesLinks` and `UpdateLinks` are **empty** (one shared 1-byte function; `UpdateLinks` is the same function as `BreakPropertiesLinks`) and `GetLaunchVelocity` stores a **constant vector held in the DLL** into its output argument. Users that refer to the class: `CSpawnerEntity::OnUpdate`, `AdjustForLauncherAndFormationParams` and `PrintSpawnerMultiplierInfo` (**P**; `mechanism-classes-spawners.md`).
 - **`CTextToSay`** (6 functions; not in the data): one **queued line of speech** of the HUD conversation element: three members, the **talker** (the `Talker` enumeration: player, puppet or Netricsa), the **text** (a string) and a **duration** (float). `CConversationHudElement::Say(talker, text, duration)` appends one to its list `che_attsTextsToSay` (`hud-classes-special.md`). **Medium**.
 - **`CToolEntityCreator`** (7 functions; no members, no named method; data: 17 `.ctl`): the **base class of the tool entity creators**, the objects that say what entity a tool becomes when it is thrown or dropped (`ct_ptecToolEntityCreator` of `CCharacterTool`, `rsc-ctl.md`). The data has three derived classes (**not exported**): `CDebrisToolEntityCreator` (`dtec_fLifeTime`, `dtec_bExplodeOnTimer`, `dtec_pfxTrail`; 7 files), `CBaseItemToolEntityCreator` (`bitec_pepBaseItemProperties`: the pickup's properties; 8 files) and `CGenericProjectileToolEntityCreator` (`gptec_pgppProjectileParams`; 2 files): 7 + 8 + 2 = 17. **High** for the counts, **medium** for the roles (`rsc-ctl.md`).
-- **`CFeelerSetup`** (3 functions, **no constructor**): only the three operator functions of a plain structure are exported; no member table, no data. The "feeler" members of the puppet (`en_fFeeler...`, `puppet-entity-classes.md`) are separate. Everything beyond the name is open (`T01-214`).
+- **`CFeelerSetup`** (3 functions, **no constructor**): an **empty structure** (T01-214, read from the machine code of its assignment, which copies a single byte): no member table, no data, and nothing but the type registration's own helpers creates one. The puppet's feeler members (`en_fFeeler...`, `puppet-entity-classes.md` section 5.1) are unrelated to it. **High**.
 
 ## Invariants
 
@@ -218,8 +237,8 @@ The class every `.ep` parameter class derives from (324 files hold the class: 32
 
 1. **Consumers of the 80 global members not already named in other parts: T01-212, partially resolved.** `om_ompOnProteins` is fully resolved (section 6). Newly found, with evidence, in section 1's table: the stay-in-area/circle-around-foe ratios, the legged puppet rotation limits, the wheeled-vehicle/aircraft fall-out limits, the object shoot-out time ratio, the auto-aiming-angle graph, the door and weapon sound ranges, the AI sight/delay members and the damage-multiplier chain (roughly 20 to 25 of the members that had no consumer before, depending on how the sound-range and difficulty-table groups are counted). **Still open, no consumer found:** the beacon/objective fade members (`ggp_fBeaconAndObjFadeOutHotSpot/FallOff/StayTime/FadeOutTime`), the three crosshair pairs (`ggp_ptxCrosshair` and its nav-beacon/objective siblings — possibly unused, see headline finding 6), the health-bar textures and the extra-life/extra-score sounds (`ggp_pbsExtraLife/ExtraScore`, `ggp_ptxPuppetHealthBarEdge/Tile`), `ggp_sndNoAmmoClick`, the generic-entity-tool reference (`ggp_pctGenericEntityTool`), the give-all-weapons flag word, and the exact byte-offset identity of the `gpp_msr` (`CMaterialSoundRanges`) fall-off/hot-spot pairs and of the serious-bomb/corpse-sink/debris members. A future pass with a real game install (to read `GlobalGameParameters.rsc`'s own reflection header) could turn the offset-based findings here into certain ones and may find the remaining consumers.
 2. **The six spawning graphs outside their end points** (`CGraphHolder::GetValue` of the engine): not read.
-3. **The environment record's roles** (the first two and the rotation members), the users of `GetInstanceMoveSpeed` and the meaning of `CFeelerSetup`: **T01-214**.
-4. **The session options** (section 4.1): left are the per-player enemy term and the writers and readers of the other members: **T01-217** (with the menu parts).
+3. **The environment record's roles, `GetInstanceMoveSpeed` and `CFeelerSetup`**: answered (T01-151, `puppet-record-members.md` section 8; T01-214, section 10).
+4. **The session options** (section 4.1): left are the readers of the session-start and network options: **T01-217** (with the menu parts).
 
 ## Test vectors
 
