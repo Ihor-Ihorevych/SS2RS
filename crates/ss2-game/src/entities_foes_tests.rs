@@ -492,3 +492,34 @@ fn the_body_a_puppet_keeps_out_of_is_its_player_s_not_the_dead_seat_s() {
     let at = world.puppet(ids[0]).unwrap().position;
     assert!(at.x.abs() < 0.05, "pushed by the dead seat: {at:?}");
 }
+
+#[test]
+fn a_script_that_asks_for_the_foe_is_told_its_seat() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    only_seat_one(&mut world);
+    let prey = [MacroValue::Entity(player_entity_id(1))];
+    command(&mut world, ids[0], "HuntFoe", &prey);
+    let target = MacroValue::Entity(ids[0]);
+    let told = world.boss_call(&target, "macGetFoe", &[]);
+    assert_eq!(told, Some(MacroValue::Entity(player_entity_id(1))));
+}
+
+#[test]
+fn a_foe_that_only_moved_in_the_list_is_no_new_foe() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    with_brain(&mut world, ids[0]);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let players = [Vec3::new(0.0, 1.0, 5000.0), Vec3::new(0.0, 1.0, 10.0)];
+    for _ in 0..REACTION {
+        let _ = world.think_ai(&physics, &players, &profile, 1.0 / 60.0);
+    }
+    assert_eq!(foe(&world, ids[0]), Some(Foe::Player(1)));
+    assert_eq!(
+        world.puppet(ids[0]).unwrap().moments.known_foe(),
+        Some(Foe::Player(1))
+    );
+    world.remap_foe_players(|i| i.checked_sub(1));
+    let puppet = world.puppet(ids[0]).unwrap();
+    assert_eq!(puppet.moments.known_foe(), puppet.blackboard.foe);
+}

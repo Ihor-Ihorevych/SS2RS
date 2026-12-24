@@ -525,6 +525,7 @@ impl GameplayWorld {
             puppet.blackboard.heard_foe = puppet.blackboard.heard_foe.and_then(remap);
             puppet.foes.last_tested = puppet.foes.last_tested.and_then(remap);
             puppet.foes.remap_pending(remap);
+            puppet.moments.remap_known_foe(remap);
             // Who is there to be fought changed: every manager looks again now.
             puppet.foes.look_at = None;
         }
