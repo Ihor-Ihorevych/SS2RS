@@ -45,6 +45,16 @@ pub fn banner_line(addrs: &[Ipv4Addr], port: u16) -> String {
     }
 }
 
+/// T08-099: the line under the host's list of players: where others join, on this network and, when the router forwards
+/// the port, over the internet.
+pub fn invite_line(addrs: &[Ipv4Addr], port: u16, public: Option<(Ipv4Addr, u16)>) -> String {
+    let near = banner_line(&addrs[..addrs.len().min(1)], port);
+    match public {
+        Some((a, port)) => format!("{near}, over the internet at {a}:{port}"),
+        None => near,
+    }
+}
+
 /// The note on playing over the internet.
 pub fn internet_note(port: u16) -> String {
     format!("Over the internet: forward UDP port {port} on your router, or run: ngrok tcp {port}")

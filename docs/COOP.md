@@ -117,7 +117,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   seconds. While you type the keyboard does not move you; the mouse still looks. At most 200 characters; the host passes on
   five lines at once and one a second after that from each player, and drops the rest.
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
-- **PLAYERS** in the host's pause menu lists who else is in the game, with the ping; Enter or a click on a player asks,
+- **PLAYERS** in the host's pause menu shows the address others join at, and lists who else is in the game, with the ping; Enter or a click on a player asks,
   and YES throws him out, as the console's `kick` does.
 - **`kick 2`** in the host's console throws the player in slot 2 out; he reads that the host did it. He can join again: there
   is no ban list. His game does not come back by itself: for a minute the host answers what still arrives from that

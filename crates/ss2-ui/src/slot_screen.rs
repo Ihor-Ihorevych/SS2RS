@@ -191,6 +191,8 @@ pub struct SlotScreen {
     pressed: Option<Pressed>,
     wheel_rest: f32,
     message: Option<String>,
+    /// What stands where a message would, while there is none.
+    note: Option<String>,
 }
 
 /// One row to draw.
@@ -236,7 +238,7 @@ pub struct SlotView<'a> {
     pub confirm: Option<ConfirmView>,
     /// The "Enter name" popup, if it is up.
     pub naming: Option<NameView>,
-    /// Why the last choice did not work, until the next input.
+    /// Why the last choice did not work, until the next input; else the screen's note ([`SlotScreen::set_note`]).
     pub message: Option<&'a str>,
 }
 
@@ -256,6 +258,7 @@ impl SlotScreen {
             pressed: None,
             wheel_rest: 0.0,
             message: None,
+            note: None,
         }
     }
 
@@ -272,6 +275,11 @@ impl SlotScreen {
     /// Say why the last choice did not work (shown until the next key or click).
     pub fn set_message(&mut self, text: &str) {
         self.message = Some(text.to_string());
+    }
+
+    /// A line that stands under the list whenever there is no message (T08-099: where others join the game).
+    pub fn set_note(&mut self, text: Option<String>) {
+        self.note = text;
     }
 
     /// The focused row, for the sound of moving it.
@@ -592,7 +600,7 @@ impl SlotScreen {
                 .focused()
                 .filter(|_| self.rows() > usize::from(new_slot))
                 .filter(|_| self.mode != SlotMode::Players),
-            message: self.message.as_deref(),
+            message: self.message.as_deref().or(self.note.as_deref()),
             naming: self.naming.as_ref().map(|n| n.entry.view()),
             confirm: self.confirm.map(|c| ConfirmView {
                 yes,

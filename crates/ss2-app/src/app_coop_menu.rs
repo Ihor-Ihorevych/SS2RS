@@ -218,7 +218,9 @@ impl App {
 
     /// T10-018b: "PLAYERS" of the host's pause menu: who else is in the game.
     pub(super) fn open_players(&mut self) {
-        self.slots = Some(SlotScreen::new(SlotMode::Players, self.other_players()));
+        let mut screen = SlotScreen::new(SlotMode::Players, self.other_players());
+        screen.set_note(self.coop.as_ref().and_then(|c| c.invite_line()));
+        self.slots = Some(screen);
     }
 
     /// The others in the game this machine hosts, by seat; none when it hosts none.

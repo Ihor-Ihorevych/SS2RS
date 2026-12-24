@@ -509,6 +509,19 @@ impl CoopApp {
         matches!(self.live, Live::Client { .. })
     }
 
+    /// T08-099: where others can join the game this machine hosts; `None` on a client.
+    pub(crate) fn invite_line(&self) -> Option<String> {
+        let Live::Host { port, .. } = &self.live else {
+            return None;
+        };
+        let public = self.mapper.as_ref().and_then(|m| match m.status().1 {
+            ss2_transport::upnp::Status::Mapped { external, port } => Some((external, port)),
+            _ => None,
+        });
+        let addrs = ss2_ui::coop_addr::usable_lan(&crate::coop_lan::lan_addresses());
+        Some(ss2_ui::coop_addr::invite_line(&addrs, *port, public))
+    }
+
     /// What to say on the screen (T08-043): the text, and whether the picture behind it is black (no world yet).
     /// `None` on a host and while the game runs well.
     pub(crate) fn banner(&self) -> Option<(String, bool)> {
