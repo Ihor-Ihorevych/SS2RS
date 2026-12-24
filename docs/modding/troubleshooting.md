@@ -1,7 +1,7 @@
 # Troubleshooting: every `ss2-doctor --mod` message
 
 `ss2-doctor` never stops with an error of its own and never crashes on a damaged mod: each problem becomes a **finding**.
-This page lists all 37 of them, with the cause and the fix. The design and the limits of the checker are in
+This page lists all 40 of them, with the cause and the fix. The design and the limits of the checker are in
 [Mod validation](../MOD_VALIDATION.md); how to run it is in the [Mod API reference](api.md#the-ss2-doctor-command).
 
 ## How to read a report

@@ -28,7 +28,10 @@ impl FxaaGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fxaa"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fxaa.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "fxaa.wgsl",
+                include_str!("fxaa.wgsl"),
+            )),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fxaa layout"),

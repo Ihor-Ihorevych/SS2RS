@@ -95,8 +95,8 @@ each one are in [Troubleshooting](troubleshooting.md); the design and the limits
 |---|---|---|---|
 | Descriptors | `MOD001`, `MOD002` | `MOD003`, `MOD004`, `MOD005`, `MOD007`, `MOD008`, `MOD009`, `MOD043` | `MOD006` |
 | Version and game module | `MOD021` | `MOD020`, `MOD022`, `MOD023`, `MOD024` | |
-| References | `MOD030`, `MOD032` | `MOD031`, `MOD033`, `MOD034`, `MOD035`, `MOD036` | |
-| Files and archives | `MOD038`, `MOD045` | `MOD039`, `MOD040`, `MOD044`, `MOD046` | `MOD041`, `MOD042` |
+| References | `MOD030`, `MOD032` | `MOD031`, `MOD033`, `MOD034`, `MOD035`, `MOD036`, `MOD037` | |
+| Files and archives | `MOD038`, `MOD045` | `MOD039`, `MOD040`, `MOD044`, `MOD046`, `MOD047` | `MOD041`, `MOD042`, `MOD048` |
 | Overrides and conflicts | | `MOD051`, `MOD060` | `MOD050`, `MOD061` |
 | The check could not run | `MOD090`, `MOD091`, `MOD092` | | |
 
@@ -126,11 +126,10 @@ None of these exists; do not write a mod that expects one.
 - **A Mod API**: registering entity classes, subscribing to events, spawning or damaging things, UI hooks, replication
   attributes, a stability policy (T13-005, after the entity API is stable).
 - **Loading native game modules** (`.dll`): never. A mod like `InSamnity! 2` can only have its content used.
-- **Choosing a mod in the program**: the MODS page and `--mod` exist (T13-001b, T13-007); there are no per-profile lists and no order editor.
-  How several mods combine is SS2RS's own rule, in [Mod loading](../MOD_LOADING.md).
 - **Mod versions and dependencies.** There is no version field, and no way to say "needs mod B". `REQUIRES_PATCH` only
   speaks about the game's patch level.
 - **Mods in multiplayer**: mod list and hash in the handshake, mismatch handling (T13-006).
 - **Checks of references inside binary files**, JSON output, a way to silence a lint (T13-009b).
-- **Authoring tools**: converters from PNG, glTF or WAV into the game's formats, a level editor, a `.gro` packer.
+- **Authoring tools** for models and levels: a glTF converter, a level editor. (PNG to `.tex` is `asset-export png2tex`, the
+  `.gro` packer is `gro-tool pack`; sounds need no converter, `.wav` and `.ogg` are read as they are.)
 - **Hot reload of a mod**, and a published stability promise for any of the file or key names on this page.

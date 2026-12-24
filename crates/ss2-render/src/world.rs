@@ -723,7 +723,10 @@ impl WorldGpu {
         let samples = samples.max(1);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world.wgsl",
+                include_str!("world.wgsl"),
+            )),
         });
         let camera = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("world camera"),

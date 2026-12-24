@@ -42,6 +42,9 @@ mod plan;
 mod quality_test;
 mod scissor;
 #[cfg(test)]
+mod shader_reload_gpu_tests;
+mod shader_source;
+#[cfg(test)]
 mod shader_validation_tests;
 #[cfg(test)]
 mod skinned_gpu_tests;
@@ -67,6 +70,7 @@ pub use image_diff::*;
 pub use nine_slice::*;
 pub use quality_test::tier_for_fill_rate;
 pub use scissor::*;
+pub use shader_source::{SHADER_DIR, SHADER_FILES};
 pub use ui_frame::{Filter, ImageDraw, ImageHandle, NineSliceDraw, UiCommand, UiFrame};
 pub use viewmodel::{ViewModel, widen_fov_x};
 pub use world::crumbs::{CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile};

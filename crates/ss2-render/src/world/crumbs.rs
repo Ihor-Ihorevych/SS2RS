@@ -124,7 +124,10 @@ impl CrumbsGpu {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("crumbs"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("crumbs.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world/crumbs.wgsl",
+                include_str!("crumbs.wgsl"),
+            )),
         });
         let field_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("crumb field layout"),

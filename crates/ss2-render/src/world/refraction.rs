@@ -194,7 +194,10 @@ impl RefractionGpu {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refraction"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("refraction.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world/refraction.wgsl",
+                include_str!("refraction.wgsl"),
+            )),
         });
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -336,7 +339,10 @@ impl RefractionGpu {
         });
         let stretch_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("stretch refraction crop"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("refraction_copy.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world/refraction_copy.wgsl",
+                include_str!("refraction_copy.wgsl"),
+            )),
         });
         let stretch_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("stretch refraction crop"),
