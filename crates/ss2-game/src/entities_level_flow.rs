@@ -1256,7 +1256,15 @@ impl GameplayWorld {
                             .and_then(MacroValue::number)
                             .map_or(0.0, |v| (v as f32).max(0.0))
                     };
-                    let length = length.unwrap_or(0.0).max(0.0);
+                    // The time it takes at the entity's pitch (the channel's playing length). Stand-in: the
+                    // random part of the pitch, which the sound's player draws, is left out.
+                    let pitch = self
+                        .flow
+                        .sound_setups
+                        .iter()
+                        .find(|s| s.entity == t)
+                        .map_or(1.0, |s| s.pitch.clamp(0.1, 4.0));
+                    let length = length.unwrap_or(0.0).max(0.0) / pitch;
                     let (fade_in, fade_out) = (fade(0).min(length), fade(1).min(length));
                     *mode = StaticSoundMode::OnceWait;
                     let due = due_tick_after(clock, length, TRIGGER_TICK_HZ);

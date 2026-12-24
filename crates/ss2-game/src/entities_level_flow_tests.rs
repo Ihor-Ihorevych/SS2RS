@@ -1342,3 +1342,20 @@ fn a_static_sound_with_a_cone_is_quieter_behind_it() {
     let between = 0.25 + 0.75 * 75.0_f32.to_radians().cos() / 0.5;
     assert!((at(75.0) - between).abs() < 1e-5);
 }
+
+/// A lowered sound takes longer, and `PlayOnceWait` waits for the time it takes at its pitch.
+#[test]
+fn play_once_wait_waits_longer_for_a_lowered_sound() {
+    let entity = "SStaticSoundEntity";
+    let lowered = sound(1, false)
+        .member(entity, "3", RecordValue::File("Sounds/Wind.wav".into()))
+        .member(entity, "20", RecordValue::Float(0.5));
+    let (mut world, ids) = spawn(&[lowered]);
+    world.set_static_sound_length(ids[0], 4.0);
+    act(&mut world, ids[0], "PlayOnceWait", &[MacroValue::Float(0.0), MacroValue::Float(6.0)]);
+    assert_eq!(
+        world.take_static_sound_commands(),
+        [StaticSoundCommand::PlayOnceWait(ids[0], 0.0, 6.0)],
+        "6 s of fade fit in the 8 s it takes"
+    );
+}
