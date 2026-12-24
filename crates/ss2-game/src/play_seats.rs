@@ -561,15 +561,8 @@ impl PlaySession {
         if slot.index() >= coop::MAX_PLAYERS || self.seat_info[slot.index()].is_some() {
             return false;
         }
-        // T09-855: the one who left this seat finds his takes as he left them, another does not.
-        // The name is all the session knows of a player.
-        if self.left_seats[slot.index()]
-            .take()
-            .is_some_and(|left| left != name)
-        {
-            self.gameplay.forget_takes(slot.0.into());
-        }
         self.seat_info[slot.index()] = Some(SeatInfo::new(name));
+        self.take_over_seat(slot.index());
         // T08-051: a new client gets a whole snapshot first.
         self.coop_resync(slot);
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
@@ -586,6 +579,20 @@ impl PlaySession {
             s.stand_beside_the_start(slot);
         });
         true
+    }
+
+    /// T09-855: who sits in the seat `index` now has his takes as he left them, another does not.
+    /// The name is all the session knows of a player.
+    pub(super) fn take_over_seat(&mut self, index: usize) {
+        let Some(info) = &self.seat_info[index] else {
+            return;
+        };
+        if let Some(before) = self.seat_takers[index].replace(info.name.clone())
+            && before != info.name
+        {
+            self.gameplay
+                .forget_takes(u32::try_from(index).unwrap_or(u32::MAX));
+        }
     }
 
     /// T08-076: not on top of each other: the original's table of whole metres around the
@@ -644,10 +651,9 @@ impl PlaySession {
         if slot == self.local || slot.index() >= coop::MAX_PLAYERS {
             return;
         }
-        let Some(info) = self.seat_info[slot.index()].take() else {
+        if self.seat_info[slot.index()].take().is_none() {
             return;
-        };
-        self.left_seats[slot.index()] = Some(info.name);
+        }
         self.coop_resync(slot);
         let was_active = self.active == slot;
         if was_active {

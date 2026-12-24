@@ -224,3 +224,33 @@ fn a_newcomer_in_a_freed_slot_sees_what_the_one_before_him_took() {
     assert!(host.seat_player(A, "Newcomer"));
     assert_eq!(take(&mut host), Some(1));
 }
+
+/// T09-855: a saved game remembers who the takes are of.
+#[test]
+fn a_loaded_game_gives_a_newcomer_the_pickups_of_the_one_who_is_gone() {
+    let (mut host, .., at) = team();
+    let take = |host: &mut PlaySession| {
+        host.as_player(A, |s| {
+            s.teleport(Vec3::new(at.x, at.y - 0.5, at.z));
+            s.vitals = PlayerVitals::spawn(50.0, 0.0);
+            s.collect_pickups(None).len()
+        })
+    };
+    assert_eq!(take(&mut host), Some(1));
+    let saved = host.save_state().unwrap();
+    for (name, packs) in [("A", 0), ("Newcomer", 1)] {
+        // He comes after the load, or sits there as it happens.
+        for seated_first in [false, true] {
+            let (mut next, ..) = team();
+            next.unseat_player(A);
+            if seated_first {
+                assert!(next.seat_player(A, name));
+            }
+            next.load_state(&saved).unwrap();
+            if !seated_first {
+                assert!(next.seat_player(A, name));
+            }
+            assert_eq!(take(&mut next), Some(packs), "{name} {seated_first}");
+        }
+    }
+}

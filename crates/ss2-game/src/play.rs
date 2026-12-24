@@ -432,8 +432,9 @@ pub struct PlaySession {
     /// The other seats' states, by slot, and who sits where.
     parked: Vec<Option<Box<seats::PlayerState>>>,
     seat_info: Vec<Option<seats::SeatInfo>>,
-    /// Who last left each seat (T09-855): another who gets it finds the pickups he took.
-    left_seats: [Option<String>; crate::coop::MAX_PLAYERS],
+    /// Who last sat in each seat (T09-855): the pickups hidden for it are his, and another who
+    /// gets the seat finds them.
+    seat_takers: [Option<String>; crate::coop::MAX_PLAYERS],
     /// Whether this call of [`Self::update_inner`] runs the world (false for the later seats
     /// of one tick).
     world_phase: bool,
@@ -592,7 +593,7 @@ impl PlaySession {
             seat_info: (0..crate::coop::MAX_PLAYERS)
                 .map(|i| (i == 0).then(|| seats::SeatInfo::new("Player")))
                 .collect(),
-            left_seats: Default::default(),
+            seat_takers: Default::default(),
             world_phase: true,
             foe_slots: Vec::new(),
             respawn_due: false,
