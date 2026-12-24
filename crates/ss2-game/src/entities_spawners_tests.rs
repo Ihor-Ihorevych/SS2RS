@@ -603,6 +603,52 @@ fn a_multi_spawner_makes_its_templates_by_weight() {
     assert_eq!(health, [100.0, 100.0, 200.0, 100.0, 100.0, 200.0]);
 }
 
+/// T09-855: a level's records name the parameter file as a file, and a multi-spawner's own
+/// record is no puppet: a co-op client must make the template of the host's spawnee's kind.
+#[test]
+fn a_replica_makes_a_multi_spawners_spawnee_from_its_own_template() {
+    let level = || {
+        let mut world = GameplayWorld::new();
+        let entry = object(
+            951,
+            "CWeightedSpawnTemplate",
+            &[
+                ("CWeightedSpawnTemplate", "4", RecordValue::Ref(Some(210))),
+                ("CWeightedSpawnTemplate", "3", RecordValue::Int(1)),
+            ],
+        );
+        let provider = object(
+            950,
+            "CSpawnTemplateProvider",
+            &[(
+                "CSpawnTemplateProvider",
+                "1",
+                RecordValue::List(vec![RecordValue::Ref(Some(951))]),
+            )],
+        );
+        world.set_spawner_objects([(950, provider), (951, entry)].into());
+        let multi = Record::new(300, "SMultiSpawnerEntity").member(
+            "SMultiSpawnerProperties",
+            "2",
+            RecordValue::Ref(Some(950)),
+        );
+        let template = puppet_with_health(210, 100)
+            .member("SPuppetEntity", "40", RecordValue::Int(1))
+            .member(
+                "SPuppetEntity",
+                "en_pppPuppetParams",
+                RecordValue::File("grunt.ep".into()),
+            );
+        let report = world.spawn_records(&[spawner(100, 300, &Spec::new(1, 1)), multi, template]);
+        (world, report.entities[0].1.unwrap())
+    };
+    let ((mut host, spawner), (mut client, _)) = (level(), level());
+    assert!(host.trigger_spawner_simple(spawner, &effective()));
+    assert_eq!(run_for(&mut host, 1.0).len(), 1);
+    client.replica_apply(&host.replica_capture());
+    assert_eq!(client.puppet_count(), 1);
+}
+
 #[test]
 fn a_cone_launcher_gives_the_spawnee_an_upward_velocity() {
     let mut world = GameplayWorld::new();
