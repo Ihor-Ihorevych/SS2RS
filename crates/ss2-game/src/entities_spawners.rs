@@ -1005,7 +1005,7 @@ impl GameplayWorld {
             lag_factor: 1.0,
             spawned: 0,
             killed: 0,
-            times: times.max(1) as u32,
+            times: times.max(1),
             event_group: setup.ct_group.max(1) as u32,
             groups_to_spawn: u32::from(kind == SpawnerKind::Group),
             rbg_flag: false,
