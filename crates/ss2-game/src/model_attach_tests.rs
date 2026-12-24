@@ -184,3 +184,63 @@ fn a_slot_in_motion_follows_its_bone_and_loops() {
         "it repeats"
     );
 }
+
+/// How many clips of `path`'s model there are, and how many take its `Barrel01` over a centimetre or a degree from
+/// where it is at rest.
+fn clips_moving_the_barrel(vfs: &dyn Vfs, path: &str) -> (usize, usize) {
+    let bytes = vfs
+        .read(&VfsPath::new(path).unwrap())
+        .unwrap_or_else(|e| panic!("{path}: {e}"));
+    let model = Model::from_bytes(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let rig = AttachmentRig::from_model(vfs, &model);
+    let rest = rig.place_at_rest("Barrel01").expect("a barrel slot");
+    let sets = model.anim_sets.iter().filter_map(|source| match source {
+        AnimSetSource::Embedded(set) => Some(set.clone()),
+        AnimSetSource::External(path) => {
+            let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+            AnimSet::from_bytes(&bytes).ok()
+        }
+        _ => None,
+    });
+    let (mut clips, mut moving) = (0, 0);
+    for set in sets {
+        for clip in &set.animations {
+            clips += 1;
+            moving += usize::from((clip.first_frame..=clip.last_frame).any(|frame| {
+                let at = rig
+                    .place_at("Barrel01", clip, frame as f32)
+                    .expect("the slot is there in every pose");
+                at.position.distance(rest.position) > 0.01
+                    || at.forward().dot(rest.forward()) < 1.0_f32.to_radians().cos()
+            }));
+        }
+    }
+    (clips, moving)
+}
+
+/// T09-122: no gun or staff a foe's model holds has a clip at all, so its rest pose places its barrel.
+#[test]
+fn no_clip_of_a_foes_held_gun_moves_its_barrel() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let models = "content/serioussam2/models";
+    // The control: the player's minigun, whose barrel its clips do move.
+    let (_, moving) =
+        clips_moving_the_barrel(&vfs, &format!("{models}/weapons/minigun/minigun_fp.mdl"));
+    assert!(moving > 0, "the measure sees a moving barrel");
+    for gun in [
+        "enemies/flyingkleer/shotgun",
+        "enemies/zombieagent/shotgun",
+        "enemies/zombiesoldier/minigun",
+        "enemies/scifisoldier/commander_gun",
+        "enemies/scifisoldier/debris/commander_gun",
+        "enemies/scifisoldier/debris/destroyercannon",
+        "enemies/scifisoldier/debris/gruntrifle",
+        "enemies/scifisoldier/debris/gunnerbazooka",
+        "npcs/brimland/shaman_staff",
+        "npcs/simbas/chief_staff",
+    ] {
+        let (clips, moving) = clips_moving_the_barrel(&vfs, &format!("{models}/{gun}.mdl"));
+        assert_eq!((clips, moving), (0, 0), "{gun} has no clips at all");
+    }
+}
