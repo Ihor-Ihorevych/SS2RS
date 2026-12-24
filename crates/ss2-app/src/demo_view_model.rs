@@ -8,8 +8,11 @@
 //! renderer serve both.
 
 use ss2_core::math::Vec3;
+use ss2_format_dem::classes::class_name;
+use ss2_format_dem::members::Thing;
 use ss2_format_dem::timeline::{EntityRecord, Role, Timeline};
 use ss2_platform_api::KeyCode;
+use ss2_ui::{CANVAS_H, CANVAS_W};
 
 /// The longest gap between two samples that is still interpolated across. A longer one means the entity was not
 /// being sent (the original only sends what is relevant to its recorder) or jumped, and sliding it across the gap
@@ -184,6 +187,46 @@ impl Ghost {
     }
 }
 
+/// The original's projectiles and run-time pickups, as ghosts that only move and vanish (the level's own
+/// pickups arrive without a class in the stream and are not among them). The flag is true for a projectile.
+pub(crate) fn things(tl: &Timeline) -> Vec<(bool, Ghost)> {
+    tl.entities
+        .iter()
+        .filter_map(|e| {
+            let projectile = match e.thing()? {
+                Thing::Projectile => true,
+                Thing::Item => false,
+                Thing::Weapon | Thing::Debris | Thing::Prop => return None,
+            };
+            let mut ghost = Ghost::from_original(tl, e);
+            if e.params.is_none() {
+                let class = e.class_code.and_then(class_name).unwrap_or("?");
+                ghost.name = class.trim_end_matches("Entity").to_string();
+            }
+            Some((projectile, ghost))
+        })
+        .collect()
+}
+
+/// The short name of a weapon's tool file (`.../PlayerWeapon_DoubleShotgun_L.ctl`: `DoubleShotgun`).
+fn weapon_name(file: &str) -> &str {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let name = name.strip_suffix(".ctl").unwrap_or(name);
+    let name = name.strip_prefix("PlayerWeapon_").unwrap_or(name);
+    name.strip_suffix("_R")
+        .or_else(|| name.strip_suffix("_L"))
+        .unwrap_or(name)
+}
+
+/// The scrub bar on the canvas: its left edge, top, width and height.
+pub(crate) const BAR_X: f32 = 24.0;
+/// See [`BAR_X`].
+pub(crate) const BAR_Y: f32 = CANVAS_H - 40.0;
+/// See [`BAR_X`].
+pub(crate) const BAR_W: f32 = CANVAS_W - 48.0;
+/// See [`BAR_X`].
+pub(crate) const BAR_H: f32 = 14.0;
+
 /// How many ghosts of `side` and `role` are alive at `t`.
 pub(crate) fn alive_count(ghosts: &[Ghost], side: Side, role: Role, t: f64) -> usize {
     ghosts
@@ -287,6 +330,10 @@ pub(crate) struct Controls {
     /// The free camera rises (the key E; Space pauses here).
     pub rise: bool,
     shift: bool,
+    /// The mouse button went down on the scrub bar and is still held.
+    pub dragging: bool,
+    /// Where the pointer is, on the canvas.
+    cursor: (f32, f32),
 }
 
 impl Controls {
@@ -301,7 +348,36 @@ impl Controls {
             boxes: false,
             rise: false,
             shift: false,
+            dragging: false,
+            cursor: (0.0, 0.0),
         }
+    }
+
+    /// The pointer is at `(x, y)` on the canvas; a drag on the scrub bar follows it.
+    pub(crate) fn pointer_moved(&mut self, x: f32, y: f32) {
+        self.cursor = (x, y);
+        if self.dragging {
+            self.seek_to_pointer();
+        }
+    }
+
+    /// The left button went down or up: down on the scrub bar (or just around it) goes to that moment.
+    /// The free camera has the pointer captured, so there is nothing to click there.
+    pub(crate) fn pointer_button(&mut self, pressed: bool) {
+        let (x, y) = self.cursor;
+        self.dragging = pressed
+            && self.camera == CameraMode::Follow
+            && (BAR_Y - 16.0..=BAR_Y + BAR_H + 16.0).contains(&y)
+            && (BAR_X - 16.0..=BAR_X + BAR_W + 16.0).contains(&x);
+        if self.dragging {
+            self.seek_to_pointer();
+        }
+    }
+
+    fn seek_to_pointer(&mut self) {
+        let fraction = ((self.cursor.0 - BAR_X) / BAR_W).clamp(0.0, 1.0);
+        self.playback
+            .seek(f64::from(fraction) * self.playback.duration);
     }
 
     /// Take a key. Returns whether the viewer used it (the movement keys of the free camera are left to
@@ -374,6 +450,12 @@ pub(crate) struct DemoModel {
     pub our_vitals: Vec<(f64, (f32, f32))>,
     /// When the original's enemies died (for the scrub bar's marks).
     pub original_deaths: Vec<f64>,
+    /// The original player's view pitch over time, radians, positive looking up.
+    pub player_pitch: Vec<(f64, f32)>,
+    /// What the original player held: `(time, hand, tool file)`, hand 0 the right one.
+    pub player_tools: Vec<(f64, u8, Option<String>)>,
+    /// The original's projectiles (flag true) and run-time pickups.
+    pub things: Vec<(bool, Ghost)>,
     /// The recording's length in seconds.
     pub duration: f64,
 }
@@ -425,12 +507,25 @@ impl DemoModel {
         lines.push(format!(
             "player health/armour: original {health}/{armor}  ours {ours}"
         ));
+        let held = |hand: u8| {
+            self.player_tools
+                .iter()
+                .rev()
+                .find(|(s, h, _)| *h == hand && *s <= t)
+                .and_then(|(_, _, f)| f.as_deref())
+                .map_or("-", weapon_name)
+        };
+        lines.push(format!(
+            "original holds: right {}  left {}",
+            held(0),
+            held(1)
+        ));
         lines
     }
 }
 
 /// The key help shown at the bottom of the window.
-pub(crate) const HELP: &str = "Space pause  1/2/3 speed  Left/Right scrub (Shift: 5 s)  , . 0.1 s  Home/End  F free camera  O/U/L/B toggles";
+pub(crate) const HELP: &str = "Space pause  1/2/3 speed  arrows scrub (Shift: 5 s)  , .  Home/End  F camera  O/U/L/B show  drag bar  F12 shot";
 
 #[cfg(test)]
 mod tests {
@@ -581,6 +676,24 @@ mod tests {
     }
 
     #[test]
+    fn a_click_or_drag_on_the_scrub_bar_goes_to_that_moment() {
+        let mut c = Controls::new(100.0);
+        c.pointer_moved(BAR_X + BAR_W * 0.25, BAR_Y + 5.0);
+        c.pointer_button(true);
+        assert!(c.dragging);
+        assert!((c.playback.time - 25.0).abs() < 1e-3);
+        c.pointer_moved(BAR_X + BAR_W * 2.0, 0.0);
+        assert_eq!(c.playback.time, 100.0, "a drag may leave the bar");
+        c.pointer_button(false);
+        c.pointer_moved(BAR_X, BAR_Y);
+        assert_eq!(c.playback.time, 100.0, "let go");
+        c.pointer_moved(BAR_X, BAR_Y - 300.0);
+        c.pointer_button(true);
+        assert!(!c.dragging, "a click elsewhere does nothing");
+        assert_eq!(c.playback.time, 100.0);
+    }
+
+    #[test]
     fn the_overlay_names_the_time_and_both_sides_counts() {
         let mut ours = ghost(&[(0.0, 0.0, 0.0), (9.0, 1.0, 0.0)]);
         ours.side = Side::Ours;
@@ -599,6 +712,13 @@ mod tests {
             player_armor: vec![(1.0, 25)],
             our_vitals: vec![(0.0, (100.0, 0.0))],
             original_deaths: vec![],
+            player_pitch: vec![],
+            player_tools: vec![
+                (0.0, 0, Some("a/PlayerWeapon_Uzi_R.ctl".into())),
+                (3.0, 1, Some("a/PlayerWeapon_Uzi_L.ctl".into())),
+                (4.0, 0, None),
+            ],
+            things: vec![],
             duration: 10.0,
         };
         let mut c = Controls::new(10.0);
@@ -616,9 +736,11 @@ mod tests {
             "{}",
             lines[2]
         );
+        assert_eq!(lines[3], "original holds: right Uzi  left -");
         c.playback.seek(6.0);
         c.playback.paused = true;
         let lines = model.overlay_lines(&c);
+        assert_eq!(lines[3], "original holds: right -  left Uzi");
         assert!(lines[0].contains("PAUSED"));
         assert!(lines[1].contains("ORIGINAL 2"), "{}", lines[1]);
         assert!(lines[2].contains("original 80/25"), "{}", lines[2]);

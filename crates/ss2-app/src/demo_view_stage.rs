@@ -15,12 +15,13 @@ use ss2_game::puppet_anim::AnimIntent;
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::{Aabb, Camera, DebugCategory, DebugColor, DebugDraw};
-use ss2_ui::{CANVAS_H, CANVAS_W, Color, DrawList, Quad, Rect, TextAlign, TextRun, theme};
+use ss2_ui::{CANVAS_H, Color, DrawList, Quad, Rect, TextAlign, TextRun, theme};
 use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
 use crate::demo_view_model::{
-    CameraMode, Controls, DemoModel, Ghost, GhostState, RUN_SPEED, Side, WALK_SPEED,
+    BAR_H, BAR_W, BAR_X, BAR_Y, CameraMode, Controls, DemoModel, Ghost, GhostState, RUN_SPEED,
+    Side, WALK_SPEED, step_value,
 };
 use crate::demo_view_sim::Loaded;
 use crate::door_render::{self, DoorModelCache};
@@ -38,6 +39,8 @@ const RED: DebugColor = DebugColor([255, 70, 60, 255]);
 const DEAD_RED: DebugColor = DebugColor([150, 70, 70, 255]);
 const CYAN: DebugColor = DebugColor([70, 220, 255, 255]);
 const DEAD_CYAN: DebugColor = DebugColor([70, 120, 140, 255]);
+const PROJECTILE_YELLOW: DebugColor = DebugColor([255, 220, 60, 255]);
+const ITEM_GREEN: DebugColor = DebugColor([90, 255, 110, 255]);
 
 /// The box drawn for an entity: feet at the origin, a person's size.
 fn body_box() -> Aabb {
@@ -134,14 +137,14 @@ impl Stage {
     }
 
     /// The camera that sees through the original player's eyes (or from behind them, [`Stage::chase`]) at the state
-    /// `player`.
-    fn follow_camera(&self, player: &GhostState) -> Camera {
+    /// `player`, looking `pitch` radians up.
+    fn follow_camera(&self, player: &GhostState, pitch: f32) -> Camera {
         let yaw = Quat::from_rotation_y(player.yaw);
         let eye = player.pos + Vec3::Y * WalkConfig::PROVISIONAL.eye_height;
         if self.chase <= 0.0 {
             return Camera {
                 position: eye,
-                rotation: yaw,
+                rotation: yaw * Quat::from_rotation_x(pitch),
                 ..Camera::default()
             };
         }
@@ -175,7 +178,8 @@ impl Stage {
         let player = model
             .player()
             .and_then(|p| p.at(t).or_else(|| held_state(p, t)));
-        let follow = player.as_ref().map(|p| self.follow_camera(p));
+        let pitch = step_value(&model.player_pitch, t).unwrap_or(0.0);
+        let follow = player.as_ref().map(|p| self.follow_camera(p, pitch));
         let camera = match (controls.camera, follow) {
             (CameraMode::Free, follow) => {
                 if self.last_mode != CameraMode::Free
@@ -252,6 +256,31 @@ impl Stage {
                 );
             }
         }
+        // The original's shots and dropped pickups, as small boxes.
+        for (projectile, thing) in &model.things {
+            let Some(state) = thing.at(t).filter(|_| controls.show_original) else {
+                continue;
+            };
+            let (half, colour) = if *projectile {
+                (0.15, PROJECTILE_YELLOW)
+            } else {
+                (0.35, ITEM_GREEN)
+            };
+            self.debug.obb(
+                DebugCategory::Gameplay,
+                Aabb::new(Vec3::splat(-half), Vec3::splat(half)),
+                Mat4::from_translation(state.pos),
+                colour,
+            );
+            if controls.labels && (state.pos - camera.position).length() <= LABEL_RANGE {
+                self.debug.label(
+                    DebugCategory::Gameplay,
+                    state.pos + Vec3::Y * 0.6,
+                    &thing.name,
+                    colour,
+                );
+            }
+        }
         renderer.set_debug_lines(self.debug.lines());
 
         // Fog, bloom and the level's own animated attachments (as the game's frame does).
@@ -320,7 +349,7 @@ impl Stage {
                 x: 12.0,
                 y: 12.0,
                 w: 1100.0,
-                h: 170.0,
+                h: 208.0,
             },
             color: Color([0.0, 0.0, 0.0, 0.55]),
         });
@@ -334,7 +363,7 @@ impl Stage {
         text(
             list,
             24.0,
-            18.0 + 38.0 * 3.0,
+            18.0 + 38.0 * 4.0,
             camera_name.to_string(),
             24.0,
             theme::TEXT,
@@ -348,13 +377,13 @@ impl Stage {
             Color([0.85, 0.85, 0.85, 1.0]),
         );
         // The scrub bar: the whole demo, the original's enemy deaths as red ticks, and where we are.
-        let (x0, w, y) = (24.0, CANVAS_W - 48.0, CANVAS_H - 40.0);
+        let (x0, w, y) = (BAR_X, BAR_W, BAR_Y);
         list.quads.push(Quad {
             rect: Rect {
                 x: x0,
                 y,
                 w,
-                h: 14.0,
+                h: BAR_H,
             },
             color: Color([0.15, 0.15, 0.2, 0.9]),
         });
@@ -368,7 +397,7 @@ impl Stage {
                 x: x0,
                 y,
                 w: w * fraction,
-                h: 14.0,
+                h: BAR_H,
             },
             color: Color([0.3, 0.6, 0.9, 0.9]),
         });
