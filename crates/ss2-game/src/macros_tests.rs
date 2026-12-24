@@ -558,7 +558,7 @@ fn the_same_calls_always_give_the_same_host_calls() {
 // ---- latent actions (T09-073) ---------------------------------------------------------------
 
 /// A host with one latent command, `LatentSlot`, that takes the slot of its target entity and
-/// ends it when the runtime's tick reaches `end_at` (recorded per slot).
+/// ends it when the runtime's tick reaches `end_at` (recorded per slot) or at `EndSlot`.
 #[derive(Default)]
 struct SlotHost {
     lines: Vec<String>,
@@ -575,6 +575,10 @@ impl MacroHost for SlotHost {
                     self.end_at.insert(slot, at);
                 }
                 ActionOutcome::Latent(slot)
+            }
+            ("EndSlot", Some(slot)) => {
+                self.end_at.insert(slot, 0);
+                ActionOutcome::Done
             }
             _ => ActionOutcome::Done,
         }
@@ -650,6 +654,120 @@ fn an_async_latent_action_does_not_suspend_the_caller() {
         1,
         "the hidden thread still holds the slot"
     );
+}
+
+// ---- T09-863: a block inside a function with handlers of its own ----------------------------
+
+/// `{ LatentSlot } On (0.5 sec) do { EndSlot … TimedOut }`, then `After`: what `2_6_bossarena`
+/// does with its boss's way to a flower.
+fn walk_with_a_time_limit() -> Arc<MacroProgram> {
+    let slot = || ObjExpr::Var("slot".into());
+    main_fn(
+        vec![
+            MacroStatement::HandledBlock {
+                body: block(vec![action(slot(), "LatentSlot", false)]),
+                handlers: vec![on(
+                    BoolExpr::Time(ObjExpr::Float(0.5)),
+                    vec![
+                        action(slot(), "EndSlot", false),
+                        MacroStatement::Block(block(vec![wait_secs(0.1), send("TimedOut")])),
+                    ],
+                )],
+            },
+            send("After"),
+            wait_secs(2.0),
+        ],
+        vec![],
+    )
+}
+
+/// The boss who does not reach the flower within the time is let go: the handler of the block ends
+/// the wait inside it, which nothing else would.
+#[test]
+fn a_block_s_own_handler_ends_the_wait_inside_the_block() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), walk_with_a_time_limit(), "Main", slot_vars());
+    let mut host = SlotHost::default();
+    rt.boot(&mut host);
+    let heard = |host: &SlotHost, name: &str| host.lines.iter().any(|l| l.contains(name));
+    for _ in 0..HZ / 2 - 1 {
+        rt.think(DT, &mut host);
+    }
+    assert!(!heard(&host, "After"), "{:?}", host.lines);
+    for _ in 0..2 {
+        rt.think(DT, &mut host);
+    }
+    assert!(heard(&host, "After"), "{:?}", host.lines);
+    assert!(!heard(&host, "TimedOut"), "the handler is its own thread");
+    for _ in 0..HZ / 5 {
+        rt.think(DT, &mut host);
+    }
+    assert!(heard(&host, "TimedOut"), "and runs to its end");
+}
+
+/// The boss who is there in time is not sent anywhere afterwards: the handler ends with its block.
+#[test]
+fn a_block_s_own_handler_is_not_heard_after_the_block() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), walk_with_a_time_limit(), "Main", slot_vars());
+    let mut host = SlotHost {
+        plan: vec![(eid(50), 10)],
+        ..SlotHost::default()
+    };
+    rt.boot(&mut host);
+    for _ in 0..HZ {
+        rt.think(DT, &mut host);
+    }
+    assert!(host.lines.iter().any(|l| l.contains("After")));
+    assert!(
+        !host.lines.iter().any(|l| l.contains("EndSlot")),
+        "{:?}",
+        host.lines
+    );
+}
+
+/// The caller of the phone booth in `7_6_city_part_iii` hangs up when the camera is over; what the
+/// function's own handlers do is not touched, and `Break` leaves the block too.
+#[test]
+fn a_block_s_handlers_hear_events_inside_it_and_end_with_a_break() {
+    let program = main_fn(
+        vec![
+            count_loop(
+                3,
+                vec![MacroStatement::HandledBlock {
+                    body: block(vec![wait_secs(0.5), MacroStatement::Break]),
+                    handlers: vec![on(
+                        BoolExpr::Every(Box::new(event_on("Boss", "Go"))),
+                        vec![send("Inner")],
+                    )],
+                }],
+            ),
+            MacroStatement::Wait(BoolExpr::False),
+        ],
+        vec![on(
+            BoolExpr::Every(Box::new(event_on("Boss", "Go"))),
+            vec![send("Outer")],
+        )],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Boss", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Go", Some(eid(2)), &mut log);
+    rt.deliver_event("Go", Some(eid(2)), &mut log);
+    assert_eq!(event_names(&log), ["Outer", "Inner", "Outer", "Inner"]);
+    for _ in 0..HZ {
+        rt.think(DT, &mut log);
+    }
+    log.lines.clear();
+    log.sent.clear();
+    rt.deliver_event("Go", Some(eid(2)), &mut log);
+    assert_eq!(event_names(&log), ["Outer"], "the block is over");
 }
 
 #[test]

@@ -316,6 +316,8 @@ impl PatrolState {
         }
         self.markers.current = Some(marker);
         self.rotate_on_last = rotate_on_last;
+        // An end still to be told belongs to an earlier wait, which this one ends (T09-863).
+        self.latent_ended &= !macro_started;
         self.brain = Some(BrainPatrol {
             goal: None,
             macro_started,
@@ -332,6 +334,7 @@ impl PatrolState {
             return false;
         };
         let _ = marker;
+        self.latent_ended = false;
         self.brain = Some(BrainPatrol {
             goal: None,
             macro_started: true,
@@ -348,6 +351,18 @@ impl PatrolState {
         {
             self.latent_ended = true;
         }
+    }
+
+    /// No script waits for the patrol any more (T09-863): the character's one latent slot went to
+    /// another command, whose wait the patrol's end must not end, or nothing will walk the patrol
+    /// on. The patrol itself is left as it is. Returns whether a script was waiting for it, or was
+    /// still to be told of its end.
+    pub fn release_script(&mut self) -> bool {
+        let held = self
+            .brain
+            .as_mut()
+            .is_some_and(|p| std::mem::take(&mut p.macro_started));
+        std::mem::take(&mut self.latent_ended) || held
     }
 
     /// Whether a patrol started by a script has just ended (once).

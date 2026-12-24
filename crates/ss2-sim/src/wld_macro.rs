@@ -194,6 +194,15 @@ pub enum MacroStatement {
     Block(MacroBlock),
     /// The editor's error placeholder (`CMacroStatementError`, 4 in the retail data): no effect.
     Error,
+    /// A nested `{ … } On (condition) do { … }`: a block with handlers of its own, which are heard
+    /// only while the thread is inside the block (T09-863; two in the campaign's levels). The block
+    /// of an `If`, a loop or a handler that has some holds this one statement.
+    HandledBlock {
+        /// The block.
+        body: MacroBlock,
+        /// Its handlers.
+        handlers: Vec<MacroHandler>,
+    },
 }
 
 /// The kind of an event expression (`CEventBoolExpression.4`).
@@ -536,20 +545,7 @@ impl<'a> Walk<'_, 'a> {
             return Err(bad(format!("function body is a `{bclass}`")));
         }
         let body = self.block(b, 1)?;
-        let mut handlers = Vec::new();
-        for h in Self::refs(self.g.member(b, "CMacroStatementBlock", "2")) {
-            let (hclass, hs) = self.deref(Some(&h), "handler", 2)?;
-            if hclass != "COnHandler" {
-                return Err(bad(format!("handler is a `{hclass}`")));
-            }
-            let condition = self.bool_expr(self.g.member(hs, "COnHandler", "1"), 3)?;
-            let body = self.block_ref(self.g.member(hs, "COnHandler", "2"), 3)?;
-            handlers.push(MacroHandler {
-                id: self.code_id(hs),
-                condition,
-                body,
-            });
-        }
+        let handlers = self.handlers(b, 2)?;
         Ok(MacroFunction {
             name,
             class,
@@ -558,12 +554,52 @@ impl<'a> Walk<'_, 'a> {
         })
     }
 
+    /// The handlers stored on block `b`.
+    fn handlers(&mut self, b: &Struct, depth: usize) -> Result<Vec<MacroHandler>, MacroReadError> {
+        let mut handlers = Vec::new();
+        for h in Self::refs(self.g.member(b, "CMacroStatementBlock", "2")) {
+            let (hclass, hs) = self.deref(Some(&h), "handler", depth)?;
+            if hclass != "COnHandler" {
+                return Err(bad(format!("handler is a `{hclass}`")));
+            }
+            let condition = self.bool_expr(self.g.member(hs, "COnHandler", "1"), depth + 1)?;
+            let body = self.block_ref(self.g.member(hs, "COnHandler", "2"), depth + 1)?;
+            handlers.push(MacroHandler {
+                id: self.code_id(hs),
+                condition,
+                body,
+            });
+        }
+        Ok(handlers)
+    }
+
+    /// The statement a nested block is: a plain one, or one with handlers of its own.
+    fn block_statement(
+        &mut self,
+        s: &Struct,
+        depth: usize,
+    ) -> Result<MacroStatement, MacroReadError> {
+        let body = self.block(s, depth)?;
+        let handlers = self.handlers(s, depth + 1)?;
+        Ok(if handlers.is_empty() {
+            MacroStatement::Block(body)
+        } else {
+            MacroStatement::HandledBlock { body, handlers }
+        })
+    }
+
     fn block_ref(&mut self, v: Option<&Value>, depth: usize) -> Result<MacroBlock, MacroReadError> {
         let (class, s) = self.deref(v, "block", depth)?;
         if class != "CMacroStatementBlock" {
             return Err(bad(format!("expected a block, found `{class}`")));
         }
-        self.block(s, depth)
+        Ok(match self.block_statement(s, depth)? {
+            MacroStatement::Block(body) => body,
+            handled => MacroBlock {
+                id: self.code_id(s),
+                statements: vec![handled],
+            },
+        })
     }
 
     fn block(&mut self, s: &Struct, depth: usize) -> Result<MacroBlock, MacroReadError> {
@@ -589,7 +625,7 @@ impl<'a> Walk<'_, 'a> {
         let d = depth + 1;
         Ok(Some(match class {
             "CMacroStatementNewLine" | "CMacroStatementComment" => return Ok(None),
-            "CMacroStatementBlock" => MacroStatement::Block(self.block(s, depth)?),
+            "CMacroStatementBlock" => self.block_statement(s, depth)?,
             "CObjectActionStatement" | "CObjectActionAsyncStatement" => MacroStatement::Action {
                 object: self.obj_expr(g.member(s, "CObjectActionStatement", "1"), d)?,
                 name: g.ident(g.member(s, "CObjectActionStatement", "2")),
