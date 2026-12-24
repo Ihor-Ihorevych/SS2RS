@@ -2941,3 +2941,14 @@ fn a_direction_let_go_under_a_movie_is_let_go() {
     a.event(up(false));
     assert_eq!(a.dpad_xy.1, 0.0);
 }
+
+/// T09-855: the quick load from over the save list closes it, whether there is a quick save or not.
+#[test]
+fn a_quick_load_over_the_save_list_closes_it() {
+    let (mut a, dir) = playing_with_saves("quickload-over-list");
+    a.pause();
+    a.open_slots(ss2_ui::slot_screen::SlotMode::Load);
+    a.key_pressed(KeyCode::F9, false);
+    assert!(a.slots.is_none() && a.is_playing());
+    drop_saves(&dir);
+}

@@ -2700,6 +2700,7 @@ impl App {
         {
             // T10-045: the quick load also works from the pause and game-over screens.
             if !repeat {
+                self.close_slots();
                 self.state.scene = Scene::Playing;
                 self.quick_load();
             }
