@@ -55,6 +55,7 @@ mod frame_limit;
 mod frame_reads;
 mod frame_stats;
 mod game_sound;
+mod gpu_scale;
 mod hud_assets;
 #[cfg(test)]
 mod hud_shot_tests;

@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::play::TEST_ROOM_ID;
 use ss2_platform_api::{GamepadId, ScriptStep, run_script};
+use ss2_render_api::quality::DynamicResolutionConfig;
 use ss2_ui::ScreenId;
 
 #[test]
@@ -1300,16 +1301,27 @@ fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resoluti
     )
     .unwrap();
     assert_eq!(a.renderer.as_ref().unwrap().render_scale(), 1.0);
+    // T04-151: a device that times its passes is steered by the GPU's time, which has not come back for a first frame, so the
+    // wall-clock time stands for nothing there; one that cannot is steered by the wall-clock time.
+    let timed = a.renderer.as_mut().unwrap().set_gpu_timing(true);
     // The render itself (there is no window, so it has nowhere to draw) may fail after this and set
     // `a.exit`/`a.failure`; this test only cares what happened to the render scale before that.
     let _ = a.frame(&FrameInfo {
         index: 0,
         delta: Duration::from_millis(50),
     });
-    assert!(
-        a.renderer.as_ref().unwrap().render_scale() < 1.0,
-        "a 50 ms frame against a 10 ms target steps the scale down"
-    );
+    let scale = a.renderer.as_ref().unwrap().render_scale();
+    if timed {
+        assert_eq!(
+            scale, 1.0,
+            "no GPU times yet: a long wall-clock frame says nothing"
+        );
+    } else {
+        assert!(
+            scale < 1.0,
+            "a 50 ms frame against a 10 ms target steps the scale down"
+        );
+    }
 }
 
 #[test]
@@ -2559,6 +2571,69 @@ fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot()
     );
     until_playing(&mut a);
     crate::save_writer::flush();
+}
+
+/// T08-022c: a save of another version, or of a level this game does not have, is refused in the menu with a plain
+/// sentence; the game being played goes on and the file is not touched.
+#[test]
+fn a_save_that_cannot_be_loaded_says_why_and_leaves_the_game_and_the_file_alone() {
+    use ss2_game::save_game::{FORMAT, SaveGame, SaveInfo};
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    let file = |name: &str, level: &str, format: u32| {
+        let path = folder.path().join(name);
+        let save = SaveGame {
+            info: SaveInfo {
+                level_id: level.to_string(),
+                format,
+                build: "99.0.0".to_string(),
+                ..SaveInfo::default()
+            },
+            weapons: None,
+            state: vec![1, 2, 3],
+        };
+        save.write(&path).unwrap();
+        path
+    };
+    let newer = file("newer.ss2save", TEST_ROOM_ID, FORMAT + 1);
+    let kept = std::fs::read(&newer).unwrap();
+    let said = a.load_save(Some(newer.clone())).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    assert_eq!(std::fs::read(&newer).unwrap(), kept);
+    // The same layout, a state this build cannot read, from a later version.
+    let state = file("state.ss2save", TEST_ROOM_ID, FORMAT);
+    let said = a.load_save(Some(state)).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    // A level that is not there.
+    let gone = file("gone.ss2save", "a_level_of_a_mod_that_is_gone", FORMAT);
+    let said = a.load_save(Some(gone)).unwrap_err();
+    assert!(said.contains("a_level_of_a_mod_that_is_gone"), "{said}");
+    // Nothing was given up for any of them.
+    assert!(a.is_playing() && a.pending_load.is_none());
+    crate::save_writer::flush();
+}
+
+/// T08-022c: the copy of the state that the frame takes gives the thread the save the frame would have encoded.
+#[test]
+fn a_save_encoded_by_the_thread_is_the_save_the_frame_would_have_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    a.write_save_with("later.ss2save", "", true).unwrap();
+    a.write_save_with("now.ss2save", "", false).unwrap();
+    crate::save_writer::flush();
+    let read = |name: &str| ss2_game::save_game::SaveGame::read(&folder.path().join(name)).unwrap();
+    let (later, now) = (read("later.ss2save"), read("now.ss2save"));
+    assert!(!now.state.is_empty());
+    assert_eq!(later.state, now.state);
+    assert_eq!(later.info, now.info);
 }
 
 /// T09-579: the carry of a finished level does not reach a new game or a picked level.

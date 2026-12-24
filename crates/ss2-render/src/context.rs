@@ -528,7 +528,10 @@ impl Renderer {
         };
         match self.tracker.device_lost(self.now_ms()) {
             Verdict::GiveUp => Err(RenderError::DeviceLost(reason)),
-            _ => self.rebuild_device(&reason).map(|()| true),
+            _ => {
+                std::thread::sleep(self.tracker.settle());
+                self.rebuild_device(&reason).map(|()| true)
+            }
         }
     }
 
@@ -541,12 +544,18 @@ impl Renderer {
             Target::Window { surface, .. } => Some(surface),
             _ => None,
         };
-        let gpu = pollster::block_on(gpu::request_gpu(
-            &self.instance,
-            surface,
-            None,
-            &self.config,
-        ))?;
+        // T03-102: the picture stands while the driver comes back; a single try ended the game when it was not there yet.
+        let had_card = !self.report.is_software();
+        let gpu = gpu::make_patiently(std::thread::sleep, || {
+            let gpu = pollster::block_on(gpu::request_gpu(
+                &self.instance,
+                surface,
+                None,
+                &self.config,
+            ))?;
+            gpu::same_kind(had_card, &gpu.report)?;
+            Ok(gpu)
+        })?;
         let offscreen = if matches!(self.target, Target::Offscreen { .. }) {
             let size = (self.size.0.max(1), self.size.1.max(1));
             Some(capture_texture(&gpu.device, gpu.format, size)?)
@@ -954,6 +963,15 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) fn scaled_target_size_for_tests(&self) -> Option<(u32, u32)> {
         self.scaled_target.as_ref().map(|(_, _, _, s)| *s)
+    }
+
+    /// The size of the texture FXAA smooths: the picture's own size, which is the scaled size when the render scale is below 1
+    /// (T04-151), or `None` before a picture was smoothed (test only).
+    #[cfg(test)]
+    pub(crate) fn fxaa_scene_size_for_tests(&self) -> Option<(u32, u32)> {
+        self.fxaa_gpu
+            .as_ref()
+            .and_then(FxaaGpu::scene_size_for_tests)
     }
 
     /// Switch vsync on or off (windowed only).
@@ -1447,17 +1465,18 @@ impl Renderer {
                 .expect("made just above")
                 .1
                 .clone();
-            self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
             if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
-                // Upscaled to the window's size first, then smoothed there.
-                let scene = fxaa.scene(&self.device, size);
-                self.blit_scaled_target(encoder, &scene, size);
+                // Smoothed at the size it was drawn at (T04-151): the pass reads and writes the pixels of the picture
+                // that exist, a share of the window's own (a third of them at 0.6), and the upscale carries the result.
+                let scene = fxaa.scene(&self.device, world_size);
+                self.encode_world_pass(encoder, &scene, world_size, camera, clear);
                 if let Some(fxaa) = &self.fxaa_gpu {
-                    fxaa.encode(&self.device, &self.queue, encoder, view);
+                    fxaa.encode(&self.device, &self.queue, encoder, &target_view);
                 }
             } else {
-                self.blit_scaled_target(encoder, view, size);
+                self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
             }
+            self.blit_scaled_target(encoder, view, size);
         } else if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
             let scene = fxaa.scene(&self.device, size);
             self.encode_world_pass(encoder, &scene, size, camera, clear);

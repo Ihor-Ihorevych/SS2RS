@@ -1031,7 +1031,9 @@ fn mix_buffer(
     for f in 0..ctx.frames {
         if *cursor >= src_frames as f64 {
             if params.looped && src_frames > 0 {
-                *cursor -= src_frames as f64;
+                // By the length, not once: a loop shorter than the step (a few frames, played fast) is still past
+                // its end after one length. (For the usual overshoot below two lengths it is the same number.)
+                *cursor %= src_frames as f64;
             } else {
                 return true;
             }

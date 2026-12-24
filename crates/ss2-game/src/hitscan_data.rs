@@ -68,6 +68,15 @@ const PATTERN_DOUBLE_SHOTGUN: [(f32, f32); 14] = [
     (0.12, -0.045),
 ];
 
+/// The most pellets one shot of a weapon fires: the retail weapons fire a few dozen at most, and a file that says billions
+/// (a mod, a slip of a digit) would otherwise set aside memory for all of them and loop through them.
+pub const MOST_PELLETS: u32 = 1000;
+
+/// A pellet count out of a file: never negative, never above [`MOST_PELLETS`].
+fn pellets_from(value: f64) -> u32 {
+    (value.max(0.0) as u32).min(MOST_PELLETS)
+}
+
 /// How to read one hitscan weapon's own damage/pellet members, which `docs/re/weapon-classes.md`
 /// section 4.3 says keep their real name in the data (unlike the positional base-class members),
 /// plus the fixed facts no `.ep` member carries at all (the damage type, section 1's table).
@@ -207,7 +216,7 @@ pub fn load_hitscan_for_weapon(
             .root
             .get(fixed.class_name, name)
             .and_then(ParamValue::as_f64)
-            .map(|v| v.max(0.0) as u32)
+            .map(pellets_from)
             .unwrap_or(1),
     };
 

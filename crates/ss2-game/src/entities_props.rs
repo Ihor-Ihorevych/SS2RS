@@ -1482,6 +1482,13 @@ impl GameplayWorld {
                     blasts = false;
                 }
                 match self.substitute_of(&prop) {
+                    // Models that name each other as their substitute (a mod; the retail ones that name themselves
+                    // are cut when read) are a chain with no end: after the longest chain, the prop is gone.
+                    Substitute::Model(_) if usize::from(prop.substituted) >= props::CHAIN_LIMIT => {
+                        prop.destroyed = true;
+                        gone.push(id);
+                        break;
+                    }
                     Substitute::Model(path) => {
                         prop.model_path = Some(path);
                         prop.substituted = prop.substituted.saturating_add(1);
