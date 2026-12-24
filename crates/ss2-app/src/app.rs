@@ -3174,7 +3174,7 @@ impl App {
                 }
                 // T09-835: and what the other players hold, each for himself.
                 if playing.session.checkpoint_wants_team() {
-                    let team = playing.seat_weapons.team();
+                    let team = playing.seat_weapons.here();
                     playing.session.set_checkpoint_team(team);
                 }
                 let hits = playing.session.take_player_hits();

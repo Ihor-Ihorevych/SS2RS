@@ -76,12 +76,20 @@ impl SeatWeapons {
     /// What every other player holds, by name, for the next level or a saved game; those who are not here now included.
     #[must_use]
     pub fn team(&self) -> Vec<(String, PlayerCarry)> {
+        let mut team = self.here();
+        team.extend(self.away.iter().cloned());
+        team
+    }
+
+    /// What every other player who is here now holds, by name.
+    #[must_use]
+    pub fn here(&self) -> Vec<(String, PlayerCarry)> {
         let here = self.by_slot.iter().filter_map(|(slot, weapons)| {
             let who = self.who.get(slot)?;
             let carry = chapter_start::carry_of(Some(weapons), who.health, who.armor);
             Some((who.name.clone(), carry))
         });
-        here.chain(self.away.iter().cloned()).collect()
+        here.collect()
     }
 
     /// Put the weapons of players who left aside, for when they come back.
@@ -169,6 +177,11 @@ impl SeatWeapons {
             }
             let auto = AutoChangeWeapon::Off;
             let armed = chapter_start::armed(&start, DEFAULT_WEAPON, auto, cache, vfs);
+            // T09-835: what he came in with, the chapter's additions and all, is what a restart gives him back.
+            let vitals = session.as_seat(slot, |s| (s.vitals().health(), s.vitals().armor()));
+            let (health, armor) = vitals.unwrap_or_default();
+            let carry = chapter_start::carry_of(Some(&armed), health, armor);
+            session.add_checkpoint_seat(&name, carry);
             self.by_slot.insert(slot, armed);
             let who = Seated {
                 name,

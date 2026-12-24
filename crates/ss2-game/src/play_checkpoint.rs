@@ -123,6 +123,16 @@ impl PlaySession {
         }
     }
 
+    /// A player whose inventory was first made after the chapter began (the first frames of a level, a late
+    /// joiner): kept as what he began it with, unless something of his name is kept already.
+    pub fn add_checkpoint_seat(&mut self, name: &str, carry: PlayerCarry) {
+        if let Some(checkpoint) = &mut self.checkpoint
+            && checkpoint.seat_carry.iter().all(|(n, _)| n != name)
+        {
+            checkpoint.seat_carry.push((name.to_owned(), carry));
+        }
+    }
+
     /// What the player in `slot` held as the chapter began: the local player's own, another's by his name.
     /// `None` for one who was not there.
     pub(super) fn saved_carry(&self, slot: PlayerSlot) -> Option<&PlayerCarry> {

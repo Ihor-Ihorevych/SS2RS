@@ -189,6 +189,18 @@ fn a_team_restart_gives_each_player_his_own_inventory() {
         let health = s.as_seat(PlayerSlot(1), |s| s.health());
         assert_eq!(health, Some(40.0));
     }
+    // One whose inventory is made after the chapter began is kept from then, once.
+    assert!(s.seat_player(PlayerSlot(3), "Slow"));
+    s.add_checkpoint_seat("Slow", carry("7"));
+    s.add_checkpoint_seat("Slow", carry("8"));
+    s.add_checkpoint_seat("Client", carry("8"));
+    for (slot, weapon) in [(3, "7"), (1, "5")] {
+        let given = s
+            .boot_inventory_of(PlayerSlot(slot), PlayerBoot::Restart, &carry("9"))
+            .unwrap();
+        assert!(given.weapons.contains_key(weapon), "{given:?}");
+        assert!(!given.weapons.contains_key("8"), "{given:?}");
+    }
     // One who was not there when the chapter began is not handed the host's.
     assert!(s.seat_player(PlayerSlot(2), "Late"));
     let late = s
