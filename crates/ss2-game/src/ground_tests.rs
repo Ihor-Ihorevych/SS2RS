@@ -2015,6 +2015,7 @@ fn a_diver_goes_down_to_a_goal_below_and_stops_at_the_bed() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, 0.3, 0.0);
