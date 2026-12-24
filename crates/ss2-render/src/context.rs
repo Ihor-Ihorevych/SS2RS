@@ -1094,6 +1094,8 @@ impl Renderer {
         drop(timed);
         self.queue.present(frame);
         if suboptimal {
+            // Nothing of the old picture may be held.
+            drop((view, drawn));
             self.reconfigure_surface();
         }
         self.text.trim();
