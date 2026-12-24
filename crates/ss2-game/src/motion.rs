@@ -418,7 +418,7 @@ impl Motion {
                 .unwrap_or(45.0)
                 .to_radians()
         });
-        // The original eases every puppet's turn so; only the aircraft's is built.
+        // The original eases aircraft, hover craft and wheeled vehicles so, not walkers or turrets.
         let turn_ease = if model == Model::Aircraft {
             moving
                 .and_then(|m| float(m, "SMovingAbilities", "ma_fHorAngleForMaxSteering"))
