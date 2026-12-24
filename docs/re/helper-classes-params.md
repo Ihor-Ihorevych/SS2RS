@@ -181,7 +181,7 @@ The table has 34 members: the 32 numeric ones listed above plus the two strings.
 | Option | Writers | Readers |
 |---|---|---|
 | `sgp_gtGameType` | the single-player start writes 1; a dedicated server writes 2, or 4 when the session name's `gametype` tag is `dm` or `deathmatch`; the `sam_bStartAsServer` boot writes 2; the screens | above |
-| `sgp_bContinuePlaying` | the single-player start writes 1, the server start 0, the level selection of a session writes 0 | `CWorldInfoEntity::PrepareChapterToStart`: when set and a stored level status exists, the status's options and statistics are copied back |
+| `sgp_bContinuePlaying` | the single-player start writes 1, the server start and the client join 0, the level selection of a session writes 0 | `CWorldInfoEntity::PrepareChapterToStart`: when set and a stored level status exists, the status's options and statistics are copied back |
 | `sgp_strStartChapterName` | arrives with the record | `PrepareChapterToStart`: a non-empty name picks the chapter of that name and wins over "continue" |
 | `sgp_strStartSaveGame`, `sgp_esgaStartAs` | arrive with the record | the start function (above) |
 | `sgp_ctMaxPlayers`, `sgp_ctPrivateSlots` | the session settings screen (private is kept at or below the maximum) | the server start: public slots = maximum - private (never below 0), private slots = `sgp_ctPrivateSlots` |
