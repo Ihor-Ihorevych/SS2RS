@@ -201,6 +201,7 @@ mod author.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
 - Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
 - Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- A loose barrel lies on its side and rolls only across it, chairs and other things made of several parts no longer sink into the floor, and a thrown thing does not turn into a wall or the floor (T09-814).
 - Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
 - Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
 - The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).

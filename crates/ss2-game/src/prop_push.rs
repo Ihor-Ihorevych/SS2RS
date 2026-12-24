@@ -13,7 +13,8 @@
 //! floats or sinks ([`crate::fluids`]). A prop nobody has touched sleeps where the editor put it.
 //!
 //! **What this is.** A prop that is hit or pushed wakes as the [`crate::free_body::FreeBody`] a
-//! thrown prop already is (T09-158): a ball, or its own box when it is compact (T09-814), with gravity, the surfaces' friction on
+//! thrown prop already is (T09-158), swept as its own hulls (T09-814, [`crate::prop_body`]; a trunk or a pole as a
+//! ball), with gravity, the surfaces' friction on
 //! what it lies on, and the water's lift and drag. [`hit_impulse`] is the hit's impulse; the push is
 //! [`push_kick`]; [`limit`] keeps the walker from walking into the side of a prop he pushes (so he
 //! does not climb it: he pushes it, or jumps onto it).

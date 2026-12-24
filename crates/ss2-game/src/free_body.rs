@@ -42,7 +42,8 @@
 //!   just above a gravity of 30 m/s2, so a body at rest does not jitter; raised a little here
 //!   for the coarser substeps). The solver's softness
 //!   (an iterative, spring-like contact) is not reproduced: the contact here is exact.
-//! - One ball stands for a body's hulls, so it takes the material of the first hull on a body. A
+//! - One ball stands for the hulls of an item's or a puppet's body (a prop's are swept as
+//!   themselves, [`crate::prop_body`]); a body takes the material of the first hull on a body. A
 //!   hit collider with several hulls counts as its model's one material, and a corpse's or a piece
 //!   of debris' as the default surface.
 //! - "Random friction" bodies (with `phy_bFrictionRandomized` on) have their two friction
@@ -65,7 +66,7 @@
 
 use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{ColliderId, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
+use ss2_physics::query::{ColliderId, Hit, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
 use ss2_physics::spatial::Layers;
 
 use crate::entities::mover_part_of_collider;
@@ -400,7 +401,11 @@ impl SurfaceTable {
     /// What a body of surface `own` meets in this table.
     #[must_use]
     pub fn for_body(&self, own: Surface) -> Surfaces<'_> {
-        Surfaces { table: self, own }
+        Surfaces {
+            table: self,
+            own,
+            roll: None,
+        }
     }
 }
 
@@ -409,9 +414,19 @@ impl SurfaceTable {
 pub struct Surfaces<'a> {
     table: &'a SurfaceTable,
     own: Surface,
+    /// The level axis the body rolls about, when it is a lying round thing (T09-814).
+    roll: Option<Vec3>,
 }
 
 impl Surfaces<'_> {
+    /// The same for a body that rolls about the level axis `axis`: across it the friction is
+    /// [`ROLLING`] of what it is along it.
+    #[must_use]
+    pub fn rolling(mut self, axis: Option<Vec3>) -> Self {
+        self.roll = axis;
+        self
+    }
+
     /// The friction coefficient and the bounce of a contact with material `id`: the products of
     /// the two surfaces' numbers.
     #[must_use]
@@ -450,6 +465,25 @@ fn holds(normal: Vec3, mu: f32) -> bool {
     let up = normal.y.clamp(-1.0, 1.0);
     up > 0.0 && (mu + HOLD_SLACK) * up >= (1.0 - up * up).sqrt()
 }
+
+/// [`holds`] of a body that may roll about `roll`: the part of the slope across that axis is held
+/// by [`ROLLING`] of the friction only.
+fn holds_rolling(normal: Vec3, mu: f32, roll: Option<Vec3>) -> bool {
+    let Some(axis) = roll else {
+        return holds(normal, mu);
+    };
+    let down = (normal * normal.y - Vec3::Y).normalize_or_zero();
+    let along = down.dot(axis).abs().min(1.0);
+    let across = (1.0 - along * along).sqrt();
+    let up = normal.y.clamp(-1.0, 1.0);
+    let slope = (1.0 - up * up).sqrt();
+    up > 0.0
+        && (mu + HOLD_SLACK) * up >= slope * along
+        && (mu * ROLLING + HOLD_SLACK) * up >= slope * across
+}
+
+/// The part of its friction a round body has where it rolls.
+pub(crate) const ROLLING: f32 = 0.05;
 
 /// The friction coefficient a sleeping prop's resistance to a force field is reckoned with
 /// ([`crate::force_fields`]); the player's push and the contact of a moving body use the
@@ -743,8 +777,10 @@ impl FreeBody {
     ) -> Vec3 {
         self.step_shape(
             physics,
-            shape_of(hull),
-            middle,
+            &[Whole {
+                shape: shape_of(hull),
+                middle,
+            }],
             origin,
             gravity,
             no_gravity,
@@ -754,16 +790,17 @@ impl FreeBody {
         )
     }
 
-    /// [`Self::step_wet`] of a body with a hull of its own (T09-814): it is swept as `whole`
-    /// where that is clear of everything before and after the step and its middle went through
-    /// no wall or floor, and as the ball `hull` at `middle` where not (made against a wall,
-    /// turned into the floor by a hit, in a gap narrower than it). A box pushed out of what it
+    /// [`Self::step_wet`] of a body with hulls of its own (T09-814): it is swept as all of
+    /// `whole` together where they are clear of everything before and after the step and its
+    /// middle went through no wall or floor, and as the ball `hull` at `middle` where not (made
+    /// against a wall, turned into the floor by a hit, in a gap narrower than it) or where
+    /// `whole` is empty. A box pushed out of what it
     /// is in can come out under a floor; the ball's step is the one that stands then.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step_whole<S: SpatialQuery + ?Sized>(
         &mut self,
         physics: &S,
-        whole: Option<Whole>,
+        whole: &[Whole],
         hull: &Hull,
         middle: Vec3,
         origin: Vec3,
@@ -773,25 +810,28 @@ impl FreeBody {
         surfaces: Surfaces<'_>,
         wet: &dyn Fn(Vec3) -> Wet,
     ) -> Vec3 {
-        if let Some(w) = whole {
+        if !whole.is_empty() {
             let filter = self.filter();
             let clear = |origin: Vec3| {
                 let mut found = Vec::new();
-                physics
-                    .overlap(&shrunk(w.shape), origin + w.middle, &filter, &mut found)
-                    .is_ok()
-                    && found.is_empty()
+                whole.iter().all(|w| {
+                    found.clear();
+                    physics
+                        .overlap(&shrunk(w.shape), origin + w.middle, &filter, &mut found)
+                        .is_ok()
+                        && found.is_empty()
+                })
             };
             if clear(origin) {
                 let mut body = *self;
                 let to = body.step_shape(
-                    physics, w.shape, w.middle, origin, gravity, no_gravity, dt, surfaces, wet,
+                    physics, whole, origin, gravity, no_gravity, dt, surfaces, wet,
                 );
                 let went = to - origin;
                 // (The ground search and the way back home move it through things on purpose.)
                 let through = !self.auto_fall
                     && to != self.home
-                    && Ray::new(origin + w.middle, went)
+                    && Ray::new(origin + middle, went)
                         .and_then(|ray| physics.raycast(&ray, went.length(), &filter))
                         .is_some();
                 if !through && clear(to) {
@@ -809,8 +849,7 @@ impl FreeBody {
     fn step_shape<S: SpatialQuery + ?Sized>(
         &mut self,
         physics: &S,
-        shape: Shape,
-        middle: Vec3,
+        parts: &[Whole],
         origin: Vec3,
         gravity: f32,
         no_gravity: bool,
@@ -818,7 +857,11 @@ impl FreeBody {
         surfaces: Surfaces<'_>,
         wet: &dyn Fn(Vec3) -> Wet,
     ) -> Vec3 {
-        if !(origin.is_finite() && middle.is_finite() && dt.is_finite() && dt > 0.0) {
+        if !(origin.is_finite()
+            && parts.iter().all(|p| p.middle.is_finite())
+            && dt.is_finite()
+            && dt > 0.0)
+        {
             return origin;
         }
         let mut origin = origin;
@@ -833,13 +876,13 @@ impl FreeBody {
         match self.motion {
             Motion::Still => return origin,
             Motion::Held(by) => {
-                if inside(physics, &shape, origin + middle, &self.filter()).contains(&by) {
+                if inside(physics, parts, origin, &self.filter()).contains(&by) {
                     return origin;
                 }
                 self.motion = Motion::Moving;
             }
             Motion::Loose => {
-                let found = inside(physics, &shape, origin + middle, &self.filter());
+                let found = inside(physics, parts, origin, &self.filter());
                 if let Some(&by) = found.first() {
                     // (A mover's part is only a box round its model: nothing to lie on.)
                     if !self.settles || found.iter().any(|&c| mover_part_of_collider(c).is_some()) {
@@ -847,7 +890,10 @@ impl FreeBody {
                         return origin;
                     }
                     let base = origin + Vec3::Y * BASE_LIFT;
-                    let point = Shape::Sphere { radius: SKIN };
+                    let point = [Whole {
+                        shape: Shape::Sphere { radius: SKIN },
+                        middle: Vec3::ZERO,
+                    }];
                     if inside(physics, &point, base, &self.filter()).is_empty() {
                         // Only the pickup ball, much wider than the model, reaches in.
                         let under = Ray::new(base, Vec3::NEG_Y)
@@ -855,20 +901,14 @@ impl FreeBody {
                         self.motion = Motion::Held(by);
                         return under.map_or(origin, |hit| hit.point);
                     }
-                    let Some(out) = way_out(physics, &shape, origin + middle, &self.filter())
-                    else {
+                    let Some(out) = way_out(physics, parts, origin, &self.filter()) else {
                         self.motion = Motion::Held(by);
                         return origin;
                     };
-                    origin = out - middle;
+                    origin = out;
                 }
-                let below = physics.shapecast(
-                    &shape,
-                    origin + middle,
-                    Vec3::NEG_Y * FALL_GIVE_UP,
-                    &self.filter(),
-                );
-                if !matches!(below, Ok(Some(_))) {
+                let down = Vec3::NEG_Y * FALL_GIVE_UP;
+                if cast(physics, parts, origin, down, &self.filter()).is_none() {
                     self.motion = Motion::Still;
                     return origin;
                 }
@@ -876,18 +916,20 @@ impl FreeBody {
             }
             Motion::Resting { on_moving: false } => return origin,
             Motion::Resting { on_moving: true } => {
-                let under = physics.shapecast(
-                    &shape,
-                    origin + middle,
+                // Only what is lowest of it can lie on something: one cast for most.
+                let under = cast(
+                    physics,
+                    &lowest(parts),
+                    origin,
                     Vec3::NEG_Y * (SKIN * 8.0),
                     &self.filter(),
                 );
-                if let Ok(Some(hit)) = under
+                if let Some(hit) = under
                     && !hit.started_overlapping
                     && hit.distance <= SKIN * 4.0
                 {
                     let mu = surfaces.meets(hit.collider, hit.material).0;
-                    if holds(hit.normal, mu) {
+                    if holds_rolling(hit.normal, mu, surfaces.roll) {
                         self.grip = mu;
                         return origin;
                     }
@@ -918,15 +960,7 @@ impl FreeBody {
             } else {
                 0.0
             };
-            origin = self.substep(
-                physics,
-                &shape,
-                middle,
-                origin,
-                pull * (1.0 - lift),
-                h,
-                surfaces,
-            );
+            origin = self.substep(physics, parts, origin, pull * (1.0 - lift), h, surfaces);
             if lift > 0.0 {
                 // Bobbing on the water is not being wedged.
                 self.wedged = 0.0;
@@ -940,8 +974,7 @@ impl FreeBody {
     fn substep<S: SpatialQuery + ?Sized>(
         &mut self,
         physics: &S,
-        shape: &Shape,
-        middle: Vec3,
+        parts: &[Whole],
         origin: Vec3,
         pull: f32,
         h: f32,
@@ -952,20 +985,21 @@ impl FreeBody {
         let mut remaining = self.velocity * h + acceleration * (0.5 * h * h);
         let whole = remaining.length();
         self.velocity += acceleration * h;
-        let mut centre = origin + middle;
+        let mut at = origin;
         let mut support = None;
         let (mut contacts, mut pushes) = (0, 0);
         while remaining.length_squared() > 0.0 {
-            let Ok(Some(hit)) = physics.shapecast(shape, centre, remaining, &self.filter()) else {
-                centre += remaining;
+            let Some(hit) = cast(physics, parts, at, remaining, &self.filter()) else {
+                at += remaining;
                 break;
             };
             let normal = hit.normal;
             let (mu, bounce) = surfaces.meets(hit.collider, hit.material);
             // A hull that starts inside what it meets (it is being moved out) does not bounce.
             let bounce = if hit.started_overlapping { 0.0 } else { bounce };
-            self.contact(normal, mu, bounce, bounce_over(pull, bounce) * h);
-            if holds(normal, mu) {
+            let over = bounce_over(pull, bounce) * h;
+            self.contact(normal, mu, bounce, over, surfaces.roll);
+            if holds_rolling(normal, mu, surfaces.roll) {
                 support = Some(hit.collider.is_some());
             }
             if normal.y >= SUPPORT_COS {
@@ -979,14 +1013,14 @@ impl FreeBody {
                     self.motion = Motion::Resting { on_moving: false };
                     return origin;
                 }
-                centre += normal * PUSH_OUT;
+                at += normal * PUSH_OUT;
                 continue;
             }
             let length = remaining.length();
             let travel = hit.distance.clamp(0.0, length);
             // Stopped the skin's width out along the surface's normal, however flat the
             // approach.
-            centre += remaining / length * travel + normal * SKIN;
+            at += remaining / length * travel + normal * SKIN;
             contacts += 1;
             if contacts >= MAX_CONTACTS || whole <= 0.0 {
                 break;
@@ -994,7 +1028,7 @@ impl FreeBody {
             // What is left of the substep, at the speed the contact left.
             remaining = self.velocity * (h * (length - travel) / whole);
         }
-        let result = centre - middle;
+        let result = at;
         if (result - self.near).length() > WEDGED_ROOM {
             self.near = result;
             self.wedged = 0.0;
@@ -1024,7 +1058,14 @@ impl FreeBody {
     /// velocity into it is removed, a closing speed over `bounce_over` comes back as `bounce`
     /// times itself, and friction takes `mu` times the whole normal impulse from what runs along
     /// the surface.
-    fn contact(&mut self, normal: Vec3, mu: f32, bounce: f32, bounce_over: f32) {
+    fn contact(
+        &mut self,
+        normal: Vec3,
+        mu: f32,
+        bounce: f32,
+        bounce_over: f32,
+        roll: Option<Vec3>,
+    ) {
         let into = -self.velocity.dot(normal);
         if into <= 0.0 {
             return;
@@ -1035,80 +1076,136 @@ impl FreeBody {
             0.0
         };
         let along = self.velocity + normal * into;
-        let speed = along.length();
-        let along = if speed > 0.0 {
-            along * ((speed - mu.max(0.0) * (into + back)).max(0.0) / speed)
+        let impulse = mu.max(0.0) * (into + back);
+        let slowed = |v: Vec3, by: f32| {
+            let speed = v.length();
+            if speed > 0.0 {
+                v * ((speed - by).max(0.0) / speed)
+            } else {
+                v
+            }
+        };
+        let axis = roll.map_or(Vec3::ZERO, |a| {
+            (a - normal * a.dot(normal)).normalize_or_zero()
+        });
+        let along = if axis == Vec3::ZERO {
+            slowed(along, impulse)
         } else {
-            along
+            let slides = axis * along.dot(axis);
+            slowed(slides, impulse) + slowed(along - slides, impulse * ROLLING)
         };
         self.velocity = along + normal * back;
     }
 }
 
-/// The moving colliders (not puppets) well inside which a hull of `shape` at `centre` is.
+/// The first thing any of `parts` of a body at `at` meets on the way `delta`.
+fn cast<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    parts: &[Whole],
+    at: Vec3,
+    delta: Vec3,
+    filter: &QueryFilter,
+) -> Option<Hit> {
+    parts
+        .iter()
+        .filter_map(|p| {
+            physics
+                .shapecast(&p.shape, at + p.middle, delta, filter)
+                .ok()
+                .flatten()
+        })
+        .min_by(|a, b| a.distance.total_cmp(&b.distance))
+}
+
+/// The parts that reach down as far as the lowest one.
+fn lowest(parts: &[Whole]) -> Vec<Whole> {
+    let foot = |p: &Whole| p.shape.bounds_at(p.middle).min.y;
+    let low = parts.iter().map(foot).fold(f32::INFINITY, f32::min);
+    parts
+        .iter()
+        .filter(|p| foot(p) <= low + SKIN * 8.0)
+        .copied()
+        .collect()
+}
+
+/// The moving colliders (not puppets) well inside which a body of `parts` at `at` is.
 fn inside<S: SpatialQuery + ?Sized>(
     physics: &S,
-    shape: &Shape,
-    centre: Vec3,
+    parts: &[Whole],
+    at: Vec3,
     filter: &QueryFilter,
 ) -> Vec<ColliderId> {
-    let smaller = match *shape {
-        Shape::Sphere { radius } => Shape::Sphere {
-            radius: (radius - INSIDE).max(0.0),
-        },
-        Shape::Capsule {
-            half_height,
-            radius,
-        } => Shape::Capsule {
-            half_height,
-            radius: (radius - INSIDE).max(0.0),
-        },
-        // (A prop's own box, T09-814: what only touches it does not hold it.)
-        Shape::Box { half_extents } => Shape::Box {
-            half_extents: (half_extents - Vec3::splat(INSIDE)).max(half_extents * 0.5),
-        },
-        Shape::TurnedBox {
-            half_extents,
-            rotation,
-        } => Shape::TurnedBox {
-            half_extents: (half_extents - Vec3::splat(INSIDE)).max(half_extents * 0.5),
-            rotation,
-        },
-        other => other,
-    };
     let dynamics = QueryFilter {
         statics: false,
         ..*filter
     };
     let mut found = Vec::new();
-    if physics
-        .overlap(&smaller, centre, &dynamics, &mut found)
-        .is_err()
-    {
-        return Vec::new();
+    let mut ids = Vec::new();
+    for part in parts {
+        let smaller = match part.shape {
+            Shape::Sphere { radius } => Shape::Sphere {
+                radius: (radius - INSIDE).max(0.0),
+            },
+            Shape::Capsule {
+                half_height,
+                radius,
+            } => Shape::Capsule {
+                half_height,
+                radius: (radius - INSIDE).max(0.0),
+            },
+            Shape::TurnedCapsule {
+                half_height,
+                radius,
+                rotation,
+            } => Shape::TurnedCapsule {
+                half_height,
+                radius: (radius - INSIDE).max(0.0),
+                rotation,
+            },
+            // (A prop's own box, T09-814: what only touches it does not hold it.)
+            Shape::Box { half_extents } => Shape::Box {
+                half_extents: (half_extents - Vec3::splat(INSIDE)).max(half_extents * 0.5),
+            },
+            Shape::TurnedBox {
+                half_extents,
+                rotation,
+            } => Shape::TurnedBox {
+                half_extents: (half_extents - Vec3::splat(INSIDE)).max(half_extents * 0.5),
+                rotation,
+            },
+            other => other,
+        };
+        found.clear();
+        if physics
+            .overlap(&smaller, at + part.middle, &dynamics, &mut found)
+            .is_ok()
+        {
+            ids.extend(found.iter().filter_map(|o| o.collider));
+        }
     }
-    found.into_iter().filter_map(|o| o.collider).collect()
+    ids
 }
 
-/// The nearest place up or aside of `centre`, within [`SETTLE_REACH`] and with no static wall on
-/// the way, where a hull of `shape` is inside no moving collider; up wins over aside.
+/// The nearest place up or aside of `from`, within [`SETTLE_REACH`] and with no static wall on
+/// the way, where a body of `parts` is inside no moving collider; up wins over aside.
 fn way_out<S: SpatialQuery + ?Sized>(
     physics: &S,
-    shape: &Shape,
-    centre: Vec3,
+    parts: &[Whole],
+    from: Vec3,
     filter: &QueryFilter,
 ) -> Option<Vec3> {
     let statics = QueryFilter {
         dynamics: false,
         ..*filter
     };
+    let middle = parts.first()?.middle;
     let mut away = 0.0;
     while away < SETTLE_REACH {
         away += PUSH_OUT;
         for way in [Vec3::Y, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
-            let to = centre + way * away;
-            if inside(physics, shape, to, filter).is_empty()
-                && Ray::new(centre, way)
+            let to = from + way * away;
+            if inside(physics, parts, to, filter).is_empty()
+                && Ray::new(from + middle, way)
                     .is_some_and(|ray| physics.raycast(&ray, away, &statics).is_none())
             {
                 return Some(to);
@@ -1119,7 +1216,7 @@ fn way_out<S: SpatialQuery + ?Sized>(
 }
 
 /// `shape` smaller by [`SKIN`] / 2 each way: what touches it is not inside it.
-fn shrunk(shape: Shape) -> Shape {
+pub(crate) fn shrunk(shape: Shape) -> Shape {
     let less = |v: f32| (v - SKIN * 0.5).max(v * 0.5);
     let half = |h: Vec3| Vec3::new(less(h.x), less(h.y), less(h.z));
     match shape {

@@ -7,6 +7,7 @@ use super::*;
 use crate::fluids::Fluid;
 use crate::free_body::Surface;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
+use crate::prop_hulls::bounds_of;
 use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
 
 const BOX: &str = "Models/Box.mdl";
@@ -946,11 +947,159 @@ fn water_takes_the_turning_of_a_thrown_crate_as_well() {
         (p.loose, p.tumbling, p.spin) = (Some(body), true, Vec3::X * 4.0);
         for _ in 0..60 {
             // In mid-air: only gravity has changed its speed.
-            world.tumble_prop(ids[0], velocity - Vec3::NEG_Y * 30.0 * DT, DT);
+            world.tumble_prop(
+                ids[0],
+                velocity - Vec3::NEG_Y * 30.0 * DT,
+                DT,
+                &QueryWorld::default(),
+            );
         }
         world.props[&ids[0]].spin.x
     };
     assert_eq!(turning(false), 4.0);
     let wet = turning(true);
     assert!((wet - 4.0 * (-0.85_f32).exp()).abs() < 1e-3, "{wet}");
+}
+
+/// T09-814: one free prop of the hulls `hulls` (kind and place in the prop), turned by
+/// `rotation`, its origin at `at`, woken as a thrown one.
+fn shaped(
+    hulls: &[(HullKind, Vec3)],
+    at: Vec3,
+    rotation: Quat,
+) -> (GameplayWorld, QueryWorld, EntityId) {
+    let (mut world, physics, ids) = world(&[prop(1, at.to_array(), BOX)]);
+    let id = ids[0];
+    let mechanism = PropMechanism {
+        hulls: hulls
+            .iter()
+            .map(|&(kind, position)| TemplateHull {
+                kind,
+                position,
+                ..cube(100.0).hulls[0].clone()
+            })
+            .collect(),
+        ..cube(100.0)
+    };
+    let placed = mechanism
+        .hulls
+        .iter()
+        .map(|h| h.place(at, rotation, 1.0))
+        .collect();
+    world
+        .prop_mechanisms
+        .insert((BOX.into(), DEFAULT_MECHANISM.into()), Ok(mechanism));
+    world
+        .props
+        .get_mut(&id)
+        .unwrap()
+        .turn_to(rotation, at, placed);
+    world.wake_free_props();
+    world.props.get_mut(&id).unwrap().tumbling = true;
+    (world, physics, id)
+}
+
+const LOG: HullKind = HullKind::Cylinder {
+    half_length: 1.2,
+    radius: 0.4,
+};
+
+fn foot(world: &GameplayWorld, id: EntityId) -> f32 {
+    bounds_of(world.prop(id).unwrap().hulls()).unwrap().min.y
+}
+
+fn lies_still(world: &mut GameplayWorld, physics: &mut QueryWorld, id: EntityId) {
+    let pose = world.prop(id).unwrap().model_transform;
+    run(world, physics, 2.0);
+    assert!(!world.prop_is_awake(id));
+    assert_eq!(world.prop(id).unwrap().model_transform, pose);
+}
+
+#[test]
+fn a_log_dropped_tilted_ends_on_its_side_and_stays() {
+    let tilted = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2 - 0.5);
+    let (mut world, mut physics, id) = shaped(&[(LOG, Vec3::ZERO)], Vec3::Y * 3.0, tilted);
+    run(&mut world, &mut physics, 6.0);
+    let hull = world.prop(id).unwrap().hulls()[0];
+    assert!((hull.rotation * Vec3::Y).y.abs() < 0.02, "{hull:?}");
+    assert!(foot(&world, id).abs() < 0.05, "{}", foot(&world, id));
+    lies_still(&mut world, &mut physics, id);
+}
+
+#[test]
+fn a_crate_dropped_on_a_corner_lies_on_a_face() {
+    let crate_ = HullKind::Box {
+        half: Vec3::splat(0.5),
+    };
+    let tilted = Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.3);
+    let (mut world, mut physics, id) = shaped(&[(crate_, Vec3::ZERO)], Vec3::Y * 3.0, tilted);
+    run(&mut world, &mut physics, 6.0);
+    let turn = world.prop(id).unwrap().hulls()[0].rotation;
+    let most = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|a| (turn * a).y.abs())
+        .into_iter()
+        .fold(0.0, f32::max);
+    assert!(most > 0.999, "{most}");
+    assert!(foot(&world, id).abs() < 0.05, "{}", foot(&world, id));
+    lies_still(&mut world, &mut physics, id);
+}
+
+#[test]
+fn a_thing_of_several_hulls_stands_on_its_legs_and_does_not_sink() {
+    let leg = HullKind::Box {
+        half: Vec3::new(0.05, 0.3, 0.05),
+    };
+    let seat = HullKind::Box {
+        half: Vec3::new(0.4, 0.05, 0.4),
+    };
+    let chair = [
+        (seat, Vec3::Y * 0.65),
+        (leg, Vec3::new(0.35, 0.3, 0.35)),
+        (leg, Vec3::new(-0.35, 0.3, 0.35)),
+        (leg, Vec3::new(0.35, 0.3, -0.35)),
+        (leg, Vec3::new(-0.35, 0.3, -0.35)),
+    ];
+    let (mut world, mut physics, id) = shaped(&chair, Vec3::Y, Quat::IDENTITY);
+    run(&mut world, &mut physics, 6.0);
+    assert!(foot(&world, id).abs() < 0.02, "{}", foot(&world, id));
+    lies_still(&mut world, &mut physics, id);
+}
+
+#[test]
+fn a_lying_barrel_rolls_across_its_axis_and_not_along_it() {
+    let barrel = HullKind::Cylinder {
+        half_length: 0.8,
+        radius: 0.4,
+    };
+    let lying = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let went = |way: Vec3| {
+        let (mut world, mut physics, id) = shaped(&[(barrel, Vec3::ZERO)], Vec3::Y * 0.405, lying);
+        world.wake_prop(id).unwrap().kick(way * 4.0);
+        run(&mut world, &mut physics, 6.0);
+        let prop = world.prop(id).unwrap();
+        let axis = prop.hulls()[0].rotation * Vec3::Y;
+        assert!(axis.x.abs() > 0.99, "it turns about its axis only: {axis}");
+        assert!(foot(&world, id).abs() < 0.05, "{}", foot(&world, id));
+        (prop.position - Vec3::Y * 0.405).length()
+    };
+    let (across, along) = (went(Vec3::Z), went(Vec3::X));
+    assert!(across > 4.0 * along, "{across} {along}");
+}
+
+#[test]
+fn a_prop_does_not_turn_into_the_floor() {
+    let pole = HullKind::Box {
+        half: Vec3::new(2.0, 0.1, 0.1),
+    };
+    let (mut world, mut physics, id) = shaped(&[(pole, Vec3::ZERO)], Vec3::Y * 0.5, Quat::IDENTITY);
+    world.props.get_mut(&id).unwrap().spin = Vec3::Z * 8.0;
+    physics.set_dynamic(world.colliders());
+    // In the air and falling: nothing has touched it since the last step.
+    let body = world.props.get_mut(&id).unwrap().loose.as_mut().unwrap();
+    body.set_velocity(Vec3::new(0.0, -3.0, 0.0));
+    let before = Vec3::new(0.0, -3.0 + 30.0 * DT, 0.0);
+    world.tumble_prop(id, before, 0.1, &physics);
+    let prop = world.prop(id).unwrap();
+    assert_eq!(prop.rotation, Quat::IDENTITY);
+    assert_eq!(prop.spin, Vec3::ZERO);
 }

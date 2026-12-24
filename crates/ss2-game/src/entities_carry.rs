@@ -14,14 +14,15 @@ use std::f32::consts::{PI, TAU};
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::{Aabb, Ray};
-use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
+use ss2_physics::query::{ColliderId, QueryFilter, Shape, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::GameplayWorld;
 use crate::combat_fx::{PropLanding, Surface};
 use crate::free_body::{Motion, solid_filter};
 use crate::hull::{PUPPET_LAYER, SKIN};
-use crate::prop_hulls::bounds_of;
+use crate::prop_body;
+use crate::prop_hulls::{PlacedHull, bounds_of};
 
 /// The fastest a prop turns, radians per second.
 pub(super) const TURN_SPEED: f32 = 4.0 * PI;
@@ -39,16 +40,6 @@ fn view_turn(forward: Vec3) -> Quat {
         * Quat::from_rotation_x(forward.y.clamp(-1.0, 1.0).asin())
 }
 
-/// The turn that lays the side of `rotation` that is nearest to level flat.
-fn flattened(rotation: Quat) -> Quat {
-    let up = [Vec3::X, Vec3::Y, Vec3::Z]
-        .into_iter()
-        .flat_map(|a| [rotation * a, rotation * -a])
-        .max_by(|a, b| a.y.total_cmp(&b.y))
-        .unwrap_or(Vec3::Y);
-    (Quat::from_rotation_arc(up.normalize(), Vec3::Y) * rotation).normalize()
-}
-
 fn turned_towards(from: Quat, to: Quat, most: f32) -> Quat {
     let angle = from.angle_between(to);
     if angle <= most {
@@ -60,19 +51,26 @@ fn turned_towards(from: Quat, to: Quat, most: f32) -> Quat {
 
 impl GameplayWorld {
     /// Turn the prop `id` to `rotation` about the middle of its hulls. With `on_floor` its lowest
-    /// point stays where it is.
-    fn turn_prop(&mut self, id: EntityId, rotation: Quat, on_floor: bool) {
+    /// point stays where it is. Nothing is turned when `allowed` refuses the hulls it has and
+    /// the ones it would have; whether it was refused is returned.
+    fn turn_prop(
+        &mut self,
+        id: EntityId,
+        rotation: Quat,
+        on_floor: bool,
+        allowed: &dyn Fn(&[PlacedHull], &[PlacedHull]) -> bool,
+    ) -> bool {
         let Some(prop) = self.props.get_mut(&id) else {
-            return;
+            return false;
         };
         if rotation.angle_between(prop.rotation) < 1.0e-3 || !rotation.is_finite() {
-            return;
+            return false;
         }
         let Some(Ok(mechanism)) = prop
             .mechanism_key()
             .and_then(|key| self.prop_mechanisms.get(&key))
         else {
-            return;
+            return false;
         };
         let mut hulls: Vec<_> = mechanism
             .hulls
@@ -80,17 +78,22 @@ impl GameplayWorld {
             .map(|h| h.place(prop.position, rotation, prop.stretch))
             .collect();
         let (Some(old), Some(new)) = (bounds_of(prop.hulls()), bounds_of(&hulls)) else {
-            return;
+            return false;
         };
         let mut by = old.center() - new.center();
         if on_floor {
-            by.y = old.min.y - new.min.y;
+            // Of what is swept: a lying cylinder's ends reach under the capsule it lies by.
+            by.y = prop_body::foot(prop.hulls(), old.min.y) - prop_body::foot(&hulls, new.min.y);
         }
         for hull in &mut hulls {
             hull.position += by;
         }
+        if !allowed(prop.hulls(), &hulls) {
+            return true;
+        }
         prop.turn_to(rotation, prop.position + by, hulls);
         self.items_revision += 1;
+        false
     }
 
     /// Turn the carried prop with the view that looks along `forward`.
@@ -106,7 +109,8 @@ impl GameplayWorld {
         let grip = *prop.grip.get_or_insert(view.inverse() * prop.rotation);
         let from = prop.rotation;
         let to = turned_towards(from, view * grip, TURN_SPEED * dt.max(0.0));
-        self.turn_prop(id, to, false);
+        // (The hands sweep nothing, T09-814.)
+        self.turn_prop(id, to, false, &|_, _| true);
         // The point it was taken hold of turns with it.
         if let Some(prop) = self.props.get_mut(&id) {
             prop.grab = prop.rotation * from.inverse() * prop.grab;
@@ -115,7 +119,21 @@ impl GameplayWorld {
 
     /// One tick of the turning of the prop `id`, let go by the player: its velocity was `before`
     /// the tick's step.
-    pub(super) fn tumble_prop(&mut self, id: EntityId, before: Vec3, dt: f32) {
+    pub(super) fn tumble_prop<S: SpatialQuery + ?Sized>(
+        &mut self,
+        id: EntityId,
+        before: Vec3,
+        dt: f32,
+        physics: &S,
+    ) {
+        let filter = QueryFilter {
+            exclude: Some(ColliderId(id.to_u64())),
+            ..solid_filter()
+        };
+        // T09-814: a prop does not turn into what it was clear of.
+        let allowed = |old: &[PlacedHull], new: &[PlacedHull]| {
+            prop_body::clear(physics, new, &filter) || !prop_body::clear(physics, old, &filter)
+        };
         let gravity = self.gravity;
         // What the water it is in leaves of its turning (T07-095); its speed the body loses itself.
         let kept = self
@@ -134,12 +152,12 @@ impl GameplayWorld {
         prop.spin *= kept;
         let rotation = prop.rotation;
         let round = prop.is_round();
+        let axis = prop_body::rolling_axis(prop.hulls());
+        let rest = prop_body::rest_rotation(prop.hulls(), rotation);
         if !body.is_awake() || matches!(body.motion(), Motion::Resting { .. }) {
             prop.tumbling = false;
             prop.spin = Vec3::ZERO;
-            if !round {
-                self.turn_prop(id, flattened(rotation), true);
-            }
+            self.turn_prop(id, rest, true, &allowed);
             return;
         }
         let now = body.velocity();
@@ -147,9 +165,13 @@ impl GameplayWorld {
             // Near enough to level: it is on the floor, and rolls without slipping.
             let radius = bounds.half_extents().min_element().max(0.05);
             let level = Vec3::new(now.x, 0.0, now.z);
-            prop.spin = (Vec3::Y.cross(level) / radius).clamp_length_max(TURN_SPEED);
+            let mut spin = Vec3::Y.cross(level) / radius;
+            if let Some(axis) = axis {
+                spin = axis * spin.dot(axis);
+            }
+            prop.spin = spin.clamp_length_max(TURN_SPEED);
             let to = Quat::from_scaled_axis(prop.spin * dt) * rotation;
-            self.turn_prop(id, to.normalize(), true);
+            self.turn_prop(id, to.normalize(), true, &allowed);
             return;
         }
         let push = now - (before + Vec3::NEG_Y * gravity * dt);
@@ -164,11 +186,16 @@ impl GameplayWorld {
         let slow = now.length() < SETTLE_SPEED && now.y.abs() < 1.0;
         let to = if slow {
             prop.spin = Vec3::ZERO;
-            turned_towards(rotation, flattened(rotation), TAU * dt)
+            turned_towards(rotation, rest, TAU * dt)
         } else {
             Quat::from_scaled_axis(prop.spin * dt) * rotation
         };
-        self.turn_prop(id, to.normalize(), true);
+        // In the air it turns about its middle; on something its lowest point stays.
+        if self.turn_prop(id, to.normalize(), touched || slow, &allowed)
+            && let Some(prop) = self.props.get_mut(&id)
+        {
+            prop.spin = Vec3::ZERO;
+        }
     }
 }
 
@@ -419,11 +446,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_thing_lays_itself_on_its_nearest_side() {
-        let tilted = Quat::from_rotation_z(0.3) * Quat::from_rotation_y(1.0);
-        let flat = flattened(tilted);
-        assert!((flat * Vec3::Y).dot(Vec3::Y) > 0.999);
-        assert!(flat.angle_between(tilted) < 0.31);
+    fn a_thing_turns_no_further_than_it_may() {
         let turned = turned_towards(Quat::IDENTITY, Quat::from_rotation_y(2.0), 0.5);
         assert!((turned.angle_between(Quat::IDENTITY) - 0.5).abs() < 1e-3);
     }
