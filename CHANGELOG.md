@@ -73,6 +73,7 @@ mod author.
 
 ### Fixed
 
+- The platform in Sky Islands that a secret target lets go now falls (T09-146).
 - Enemies and friends jump at a door in their way as they do at a wall they can climb (T09-148).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).

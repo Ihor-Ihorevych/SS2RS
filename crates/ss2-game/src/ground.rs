@@ -108,7 +108,7 @@
 //! end at its height: whether the floor right there is met decides between holding a puppet at a
 //! thin fence and a full jump over it; taken as met), the retry delay of a failed jump test
 //! ([`CLIMB_RETRY`]), the solver's push out of a wall; a floor is
-//! the static world or a part a mover carries (a door or a prop under a puppet is not one).
+//! the static world, a part a mover carries or a door's top (a prop under a puppet is not one).
 //! The walls are [`crate::hull`]'s, with its own stand-ins.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
