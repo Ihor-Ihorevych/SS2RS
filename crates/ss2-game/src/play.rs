@@ -2211,6 +2211,22 @@ impl PlaySession {
         }
     }
 
+    /// T08-097: a launch pad throws a co-op client's own player at once, as the host does ([`Self::step_hazards`]).
+    pub(super) fn thrown_by_a_pad(&mut self, dt: f32) {
+        if self.mode != Mode::Walk || !self.vitals.is_alive() || dt <= 0.0 {
+            return;
+        }
+        let walker = &self.walker;
+        let thrown = self
+            .gameplay
+            .pad_under(&self.player_hull(), walker.velocity, |s| {
+                walker.launched_within(s)
+            });
+        if let Some((velocity, air)) = thrown {
+            self.walker.launch(velocity, air);
+        }
+    }
+
     /// T09-346: a force field (a river's current, an updraught) pushes the player along it. A co-op client does it for
     /// its own player as the host does (T08-095).
     fn push_by_force_fields(&mut self, dt: f32) {

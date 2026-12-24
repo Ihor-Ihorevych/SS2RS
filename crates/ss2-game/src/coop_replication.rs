@@ -528,8 +528,9 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         );
         return;
     };
-    let mut new_world = replica.applied == 0;
-    if replica.applied == 0 {
+    let first = replica.applied == 0;
+    let mut new_world = first;
+    if first {
         // A client that joins late takes the host's epoch as it is: nothing to rebuild.
         replica.epoch = decoded.epoch;
     }
@@ -664,6 +665,11 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     // T08-015: the lifts and doors are drawn with the local player, at his newest predicted tick.
     session.mechanisms_to_newest();
     session.place_remote();
+    // T08-098: who comes in stands at the current chapter's place, which may be a later one than his level began with, and
+    // looks as it does. (The heading in the snapshot is that of an input he has not sent yet.)
+    if first && let Some(place) = session.gameplay.current_chapter_placement() {
+        session.camera.set_view(place.yaw, 0.0);
+    }
     if new_world {
         show_host_camera(session);
     }

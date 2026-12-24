@@ -7,7 +7,7 @@
 //! or a prop gets the velocity on its free body ([`crate::free_body`]).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport, Transform};
 
 use super::hazard_glue::{number, primitive_hull};
 use super::{GameplayWorld, player_entity_id, transform_matrix};
@@ -16,6 +16,17 @@ use crate::player_hull::PlayerHull;
 use crate::prop_hulls::bounds_of;
 use crate::triggers::Toucher;
 use ss2_physics::controller::AirControl;
+
+/// `direction` of a pad's own frame in the world, with its length.
+fn turned(placement: &Transform, direction: Vec3) -> Vec3 {
+    let [x, y, z, w] = placement.rotation;
+    let rotation = Quat::from_xyzw(x, y, z, w).normalize();
+    if rotation.is_finite() {
+        rotation * direction
+    } else {
+        direction
+    }
+}
 
 /// An item or a free prop as a pad sees it.
 enum Loose {
@@ -189,14 +200,7 @@ impl GameplayWorld {
     pub fn bounce_direction(&self, id: EntityId) -> Option<Vec3> {
         let bouncer = self.bouncers.get(&id)?;
         let t = self.model.world_transform(id).ok()?;
-        let [x, y, z, w] = t.rotation;
-        let rotation = Quat::from_xyzw(x, y, z, w).normalize();
-        let direction = if rotation.is_finite() {
-            rotation * bouncer.local_direction
-        } else {
-            bouncer.local_direction
-        };
-        direction.try_normalize()
+        turned(&t, bouncer.local_direction).try_normalize()
     }
 
     /// Run the bouncers for `dt` seconds against every puppet's hull, the items, the free props
@@ -213,6 +217,37 @@ impl GameplayWorld {
             .into_iter()
             .next()
             .map(|(_, v, air)| (v, air))
+    }
+
+    /// How a pad throws the player of a co-op client (T08-097), whose own step does not run the pads: `launched_within`
+    /// says whether he was thrown less than that many seconds ago, for he is let be that long. Nothing is noted down,
+    /// so a step can be run again.
+    pub(crate) fn pad_under(
+        &self,
+        hull: &PlayerHull,
+        velocity: Vec3,
+        launched_within: impl Fn(f32) -> bool,
+    ) -> Option<(Vec3, AirControl)> {
+        let toucher = Toucher::player(player_entity_id(0), hull);
+        // Of two pads the last one counts, as on the host.
+        self.bouncers
+            .iter()
+            .rev()
+            .filter(|(id, pad)| pad.active && !self.flow.hidden.contains(id))
+            .find_map(|(&id, pad)| {
+                let placement = self.model.world_transform(id).ok()?;
+                // The host adds up its clock in other steps: a hair less than the period is the period.
+                if !pad.touches(transform_matrix(&placement), &toucher)
+                    || launched_within(pad.ignore_period - 1.0e-4)
+                {
+                    return None;
+                }
+                let direction = turned(&placement, pad.local_direction);
+                let velocity = pad.exit_velocity(direction, velocity);
+                velocity
+                    .is_finite()
+                    .then(|| (velocity, pad.thrown_air_control()))
+            })
     }
 
     /// [`Self::step_bouncers`] for every player of a team: `players` are `(slot, hull, velocity)`;
@@ -269,14 +304,8 @@ impl GameplayWorld {
             let Ok(placement) = self.model.world_transform(id) else {
                 continue;
             };
-            let [x, y, z, w] = placement.rotation;
-            let rotation = Quat::from_xyzw(x, y, z, w).normalize();
+            let direction = turned(&placement, bouncer.local_direction);
             let placement = transform_matrix(&placement);
-            let direction = if rotation.is_finite() {
-                rotation * bouncer.local_direction
-            } else {
-                bouncer.local_direction
-            };
             for toucher in &touchers {
                 if !bouncer.touches(placement, toucher) || !bouncer.throw(toucher.entity, now) {
                     continue;
