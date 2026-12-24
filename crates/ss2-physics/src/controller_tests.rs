@@ -2080,3 +2080,30 @@ fn the_default_walk_config_is_the_players() {
     assert_eq!(AirControl::default().period, 0.5);
     assert_eq!(AirControl::default().factor, AIR_CONTROL_FACTOR);
 }
+
+#[test]
+fn a_wall_leaned_on_does_not_hide_the_ceiling_from_standing_up() {
+    let cfg = WalkConfig::PROVISIONAL;
+    for into in [-0.002_f32, 0.0, 0.00005, 0.001, 0.02] {
+        let wall_x = cfg.radius - into;
+        let wall = (
+            Vec3::new(wall_x, 0.0, -5.0),
+            Vec3::new(wall_x + 1.0, 5.0, 5.0),
+        );
+        let ceiling = (Vec3::new(-5.0, 1.5, -5.0), Vec3::new(5.0, 2.0, 5.0));
+        for (w, stands) in [
+            (world(&[floor(), ceiling, wall]), false),
+            (world(&[floor(), wall]), true),
+        ] {
+            let mut walker = Walker::new(Vec3::new(0.0, 0.01, 0.0));
+            walker.crouched = true;
+            walker.grounded = true;
+            run(&w, &mut walker, &idle(), 0.3);
+            assert_eq!(
+                !walker.crouched(),
+                stands,
+                "{into} m into the wall, stands {stands}"
+            );
+        }
+    }
+}

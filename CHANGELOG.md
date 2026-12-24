@@ -219,6 +219,8 @@ mod author.
 - Menus behave as the original's: the difficulty screen starts on your stored difficulty, the main menu remembers the row you left it on, "Load Game" is always on the single player screen, "Select Mod" stands above "Extras", overwriting a save starts on "yes", going on after the last life asks first, clicking a menu button or a question's answer now always makes its sound, and the number boxes (network limits, radar offset) wrap around (T10-163).
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- A crouched player leaning on a wall no longer stands up into a low ceiling.
+- Particle effects left far behind no longer keep places in the particle budget.
 - Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
 - Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
 - An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.

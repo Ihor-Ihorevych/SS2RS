@@ -277,6 +277,26 @@ fn beyond_its_fade_distance_an_effect_holds_still() {
 }
 
 #[test]
+fn what_is_left_behind_out_of_range_still_dies() {
+    // A one-shot and a terminated trail, both seen and then left beyond their fade distance.
+    let once = Arc::new(effect(0, 1.0, particle_effect(machine(20.0, 1.0, 0.0))));
+    let trail = Arc::new(effect(1, 10.0, particle_effect(machine(20.0, 1.0, 0.0))));
+    let mut sys = ParticleSystem::new(SystemConfig::default());
+    let near = owner_at(Vec3::ZERO);
+    let far = owner_at(Vec3::new(0.0, 0.0, -2000.0));
+    let a = sys.spawn(once, near, 1.0, 1, true, true);
+    let b = sys.spawn(trail, near, 1.0, 2, true, false);
+    run(&mut sys, 0.5);
+    assert!(sys.live_particles() > 0);
+    sys.set_owner(a, far);
+    sys.set_owner(b, far);
+    sys.terminate(b);
+    run(&mut sys, 3.0);
+    assert_eq!(sys.live_particles(), 0, "their budget is free again");
+    assert!(sys.instance(a).is_none() && sys.instance(b).is_none());
+}
+
+#[test]
 fn the_frame_draws_emitters_back_to_front_and_faces_the_camera() {
     let mut sys = ParticleSystem::new(SystemConfig::default());
     let mut near = particle_effect(machine(5.0, 10.0, 0.0));
