@@ -525,7 +525,7 @@ impl GameMode for SinglePlayerCampaign {
     }
 
     fn on_player_death(&mut self) -> DeathOutcome {
-        if !self.rules.use_lives() || self.frozen.is_some() {
+        if !self.rules.use_lives() {
             return DeathOutcome::Respawn;
         }
         if self.game_over {
@@ -535,7 +535,10 @@ impl GameMode for SinglePlayerCampaign {
         }
         // The original refuses a respawn only to a dead player with no life left, and a respawn
         // takes one: three lives are three respawns, the fourth death is the game over.
-        if self.lives_left == 0 {
+        // Frozen statistics let him come back with no life left; a life he has is still taken.
+        if self.lives_left == 0 && self.frozen.is_some() {
+            DeathOutcome::Respawn
+        } else if self.lives_left == 0 {
             self.game_over = true;
             DeathOutcome::GameOver
         } else {

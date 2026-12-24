@@ -615,4 +615,10 @@ fn a_restart_leaves_the_statistics_frozen() {
         "{:?}",
         s.game_mode().frozen_at()
     );
+    // A chapter saved before "Continue Playing" gives lives back: a death takes one, as ever.
+    use crate::rules::GameMode as _;
+    s.game_mode_mut().set_lives_state(2, false);
+    let mut mode = *s.game_mode();
+    assert_eq!(mode.on_player_death(), crate::rules::DeathOutcome::Respawn);
+    assert_eq!(mode.lives_left(), Some(1));
 }

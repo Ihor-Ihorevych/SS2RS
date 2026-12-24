@@ -213,6 +213,7 @@ impl PlaySession {
         if self.drive.is_some() {
             self.dismount();
         }
+        // A level with no chapter to go back to still loses these, in every seat alike.
         self.forget_the_old_world();
         let (Some(level), Some(checkpoint)) =
             (self.level_boot.as_deref(), self.checkpoint.as_mut())

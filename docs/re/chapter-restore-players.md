@@ -256,7 +256,7 @@ With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. T
 - the lives and points HUD elements are hidden;
 - a death respawns the player although there is no life left (`chapter-restore.md` section 2.2).
 
-The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-restore.md` section 3 step 2) clears the flag. Kill and secret counting was not found to test it. "Restart Chapter" (boot type 3) does not run that reset (`chapter-restore.md` section 3 step 2), so the flag stays; the playing time and score are the record's again (section 2.2).
+The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-restore.md` section 3 step 2) clears the flag. Kill and secret counting was not found to test it. "Restart Chapter" (boot type 3) does not run that reset (`chapter-restore.md` section 3 step 2), so the flag stays.
 
 **The per-level records.** The profile holds one **running record** and a list with one record per level path, both with the fields of section 5 (level path, score, kills, kill total, secrets, secret total, playing time, medal, difficulty, lives, total, cheating). How a "final" record enters the list, and the medal, are in section 5.
 
