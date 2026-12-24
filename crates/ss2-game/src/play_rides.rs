@@ -822,7 +822,8 @@ impl PlaySession {
             if !held {
                 drive.clicked[slot] = false;
             }
-            let fire = held && !busy && loaded;
+            // T09-855: a rider who lies dead in his seat presses the key only to come back.
+            let fire = held && !busy && loaded && self.vitals.is_alive();
             let (started, due) = drive.guns[slot].step(gun, fire, dt);
             let ended = drive.guns[slot].ended(fire, gun.wait_after);
             if started.is_some() {

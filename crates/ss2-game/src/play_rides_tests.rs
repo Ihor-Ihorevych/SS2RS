@@ -1246,6 +1246,40 @@ fn a_ride_gun_stops_when_its_shots_run_out() {
     assert_eq!(clicks(&mut s), 0);
 }
 
+/// T09-855: a rider who lies dead in his seat does not go on firing the ride's gun.
+#[test]
+fn a_dead_rider_does_not_fire_the_rides_gun() {
+    // An open seat: what hits the rider hurts him and not the craft.
+    let profile = RideProfile {
+        seats: vec![Seat {
+            flags: crate::rides::SEAT_PLAYER_DAMAGED,
+            ..seat()
+        }],
+        ..aircraft(Some(one_ray_gun()))
+    };
+    let (mut s, ride) = session_of(profile, "SAircraftCharacterEntity");
+    s.respawn_on_fire = true;
+    press_use(&mut s);
+    s.gameplay.puppet_mut(ride).unwrap().script.ammo[0] = Some(3);
+    s.apply_damage_to_player(Damage {
+        amount: 100_000.0,
+        damage_type: DamageType::Unset,
+        dealer: Dealer::World,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+    assert!(!s.vitals.is_alive());
+    assert_eq!(s.riding(), Some(ride));
+    let fire = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    for _ in 0..30 {
+        s.update(&fire, DT);
+    }
+    assert_eq!(s.gameplay.ride_ammo(ride, 0), Some(3));
+}
+
 #[test]
 fn only_a_legged_mount_jumps_by_itself() {
     let walk = ss2_physics::controller::WalkConfig::PROVISIONAL;
