@@ -223,3 +223,28 @@ fn leaving_the_page_mounts_the_chosen_mods_without_a_restart() {
     assert!(running(&app).is_empty());
     assert_eq!(file(&app), b"base");
 }
+
+#[test]
+fn the_page_says_which_files_two_mods_share_and_whose_copy_is_seen() {
+    let (dir, config) = (more_mods(), tempfile::tempdir().unwrap());
+    let mut app = app_on(dir.path(), config.path());
+    let says = |app: &App, id: &str| {
+        let open = app.mods_page.open.as_ref().unwrap();
+        let mut rows = entries(&open.installed, &open.enabled, &open.running);
+        let order = load_order(&open.installed, &open.enabled);
+        add_conflicts(&mut rows, dir.path(), &open.installed, &order);
+        let row = rows.into_iter().find(|r| r.file == id).unwrap();
+        row.details.join(" ")
+    };
+    app.open_mods();
+    app.toggle_mod("alpha");
+    assert!(!says(&app, "alpha").contains("other mods"), "one mod");
+    app.toggle_mod("echo");
+    assert!(says(&app, "alpha").contains("0 won, 1 lost"));
+    assert!(says(&app, "echo").contains("1 won, 0 lost"));
+    // Alpha is needed by Delta: turning it on or off changes nothing and is said.
+    app.toggle_mod("alpha");
+    app.toggle_mod("delta");
+    app.toggle_mod("alpha");
+    assert!(app.mods_page.open.as_ref().unwrap().enabled == ["echo", "delta"]);
+}

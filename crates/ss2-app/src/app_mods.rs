@@ -271,6 +271,46 @@ fn entry(
     entry
 }
 
+/// Add to the rows of the mods in `order` how their files meet the other mods' (T13-001c): how many files another mod has
+/// too and whose copy is seen. Nothing with one mod or none, or when the archives cannot be read.
+fn add_conflicts(
+    rows: &mut [SlotEntry],
+    dir: &std::path::Path,
+    installed: &InstalledMods,
+    order: &[String],
+) {
+    if order.len() < 2 {
+        return;
+    }
+    let report = installed
+        .plan(order)
+        .map_err(|e| e.to_string())
+        .and_then(|plan| ss2_vfs::overlay_report(dir, installed, &plan).map_err(|e| e.to_string()));
+    let report = match report {
+        Ok(report) => report,
+        Err(e) => {
+            tracing::warn!("cannot compare the mods' files: {e}");
+            return;
+        }
+    };
+    for overlay in &report.mods {
+        let Some(row) = rows.iter_mut().find(|r| r.file == overlay.id) else {
+            continue;
+        };
+        let (won, lost) = (overlay.won_against_other_mods, overlay.lost_to_other_mods);
+        let text = if won + lost == 0 {
+            "It shares no file with another mod.".to_owned()
+        } else {
+            format!("Files other mods have too: {won} won, {lost} lost.")
+        };
+        // Under the place in the load order, above what a picture may cut off.
+        let file = format!("Mod file {}", overlay.id);
+        let at = row.details.iter().position(|l| l.starts_with(&file));
+        let at = at.unwrap_or(row.details.len());
+        row.details.splice(at..at, wrap(&text, DETAIL_COLUMNS));
+    }
+}
+
 /// What the page says under its list when the choice (its load order) is not what runs: when it will.
 pub(crate) fn pending_note(
     order: &[String],
@@ -321,9 +361,12 @@ impl App {
             .into_iter()
             .filter(|id| installed.get(id).is_some())
             .collect();
-        let rows = entries(&installed, &enabled, &running);
-        let mut screen = SlotScreen::new(SlotMode::Mods, rows);
         let order = load_order(&installed, &enabled);
+        let mut rows = entries(&installed, &enabled, &running);
+        if let Some(mods) = self.levels.mods() {
+            add_conflicts(&mut rows, &mods.dir, &installed, &order);
+        }
+        let mut screen = SlotScreen::new(SlotMode::Mods, rows);
         if let Some(problem) = problem {
             screen.set_message(&problem);
         } else if let Some(note) = pending_note(&order, &running, self.mods_from_command_line()) {
@@ -403,7 +446,10 @@ impl App {
         let order = load_order(&open.installed, &open.enabled);
         let message = message
             .or_else(|| pending_note(&order, &open.running, command_line).map(str::to_owned));
-        let rows = entries(&open.installed, &open.enabled, &open.running);
+        let mut rows = entries(&open.installed, &open.enabled, &open.running);
+        if let Some(mods) = self.levels.mods() {
+            add_conflicts(&mut rows, &mods.dir, &open.installed, &order);
+        }
         if let Some(screen) = &mut self.slots {
             screen.set_entries(rows);
             screen.focus_file(id);

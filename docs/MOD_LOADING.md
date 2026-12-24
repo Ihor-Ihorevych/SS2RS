@@ -120,7 +120,8 @@ The game mounts mods at start-up, and again when the MODS page of the main menu 
 later in the load order (on a touch screen, turning it off and on puts it last). Mods that are on are listed first, in load
 order, with what their `REQUIRES_MOD` pulls in. A mod's `THUMBNAIL` is shown beside its name. On "back" the install is mounted
 again with the new choice and everything read from it (levels, strings, sounds, menu, HUD and loading pictures) is read again,
-as at a start. With `--mod` on the command line the choice is only saved.
+as at a start. With `--mod` on the command line the choice is only saved. With two or more mods on, each one's details say how many of its
+files another mod has too, and how many of those it wins and loses (`overlay_report`).
 
 Each profile has its own `mods.toml` beside its settings; a profile without one uses the first profile's, and choosing another
 profile mounts its mods. There is still **one save folder** for all sets of mods (a save names its mods, see below).
