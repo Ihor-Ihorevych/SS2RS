@@ -749,6 +749,20 @@ impl TacticRun {
         true
     }
 
+    /// Whether the current order is the goal point the puppet last reached and it stands within
+    /// half of `speed` metres of it: the puppet takes such a goal as "already there" and stops
+    /// (`GoalPointCommonReset`), so one that ran through a marker it then waits on does not walk
+    /// back onto it. The way is measured over the ground (**stand-in** for a flier).
+    #[must_use]
+    pub fn already_there(&self, position: Vec3, speed: f32) -> bool {
+        let Order::Goto { point, .. } = self.order else {
+            return false;
+        };
+        self.last_reached_point
+            .is_some_and(|p| p.distance(point) <= 0.01)
+            && (position.x - point.x).hypot(position.z - point.z) < 0.5 * speed
+    }
+
     fn issue(&mut self, order: Order) {
         // A different goal point has not been reached yet.
         match (self.order, order) {

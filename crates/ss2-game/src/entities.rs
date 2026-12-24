@@ -913,6 +913,9 @@ pub struct PuppetRuntime {
     /// The puppet's tactics, path markers and patrol (T09-046, [`crate::patrol`]).
     #[serde(default)]
     pub patrol: crate::patrol::PatrolState,
+    /// Where a puppet with an `en_fAllowedMovingRange` is tied to (T09-831).
+    #[serde(default)]
+    pub moving_range: crate::movers::MovingRange,
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
     #[serde(default)]
     pub ground: crate::ground::Ground,
@@ -3450,6 +3453,7 @@ impl GameplayWorld {
             senses: Senses::default(),
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
+            moving_range: crate::movers::MovingRange::default(),
             ground: crate::ground::Ground::default(),
             on_arc: false,
             riding: None,
@@ -6713,7 +6717,7 @@ impl GameplayWorld {
                     }
                     PendingAttack::Shoot(..) | PendingAttack::Brain => true,
                 });
-            let steering = crate::ai::Steering {
+            let mut steering = crate::ai::Steering {
                 attack_allowed,
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
                 // T09-045: a navigation mover walks to its own waypoint instead, and a failed
@@ -6739,6 +6743,29 @@ impl GameplayWorld {
                 time_since_start: now - puppet.blackboard.mover_started,
                 movement_goal_override,
             };
+            // T09-831: a puppet tied to a place does not leave it after its foe. The marker
+            // movers, a patrol and a path are not held (`ValidateAndSetGoalPoint`).
+            let range = puppet.senses.allowed_moving_range;
+            if range >= 0.0 {
+                let centre = puppet
+                    .moving_range
+                    .centre(puppet.position, puppet.blackboard.foe);
+                let held = nav_command == NavCommand::Mover
+                    && match patrol.drive {
+                        patrol_glue::Drive::Free | patrol_glue::Drive::Steer(_) => true,
+                        patrol_glue::Drive::Goal(_) => patrol.uses_navigation,
+                        patrol_glue::Drive::Stand => false,
+                    };
+                if held {
+                    steering.confine(
+                        puppet.position,
+                        target,
+                        engagement.chase_speed,
+                        dt,
+                        (centre, range),
+                    );
+                }
+            }
             // T09-044: whenever the attack pacing says an attack is due, the brain's own action
             // selection (`crate::action_select::handle_moment`, moment `Action`) decides what
             // starts: the band's `Action` list from `enemy_attacks::band_handler` (a single
@@ -6986,6 +7013,8 @@ impl GameplayWorld {
                             facing::Look::At(facing::heading_of(d))
                         }),
                 };
+                // T09-831: at the last marker of a patrol it turns the way the marker faces.
+                let look = patrol.face.map_or(look, facing::Look::At);
                 let ava = brain_plan
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
@@ -7000,7 +7029,7 @@ impl GameplayWorld {
                     standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
                     allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
-                    cone: if look_ahead {
+                    cone: if look_ahead || patrol.face.is_some() {
                         0.0
                     } else {
                         motion.look_cone.to_radians()

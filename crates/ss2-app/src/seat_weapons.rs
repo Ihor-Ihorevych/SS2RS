@@ -156,7 +156,9 @@ impl SeatWeapons {
             let start = session.gameplay().chapter_start().cloned();
             let start = start.unwrap_or_default();
             let start = start.for_enemies(session.enemy_multiplier());
-            let mut start = start.level_start(carried.as_ref());
+            // T09-834: with nothing carried he joins at the chapter the team is in.
+            let joined = session.join_inventory().filter(|_| carried.is_none());
+            let mut start = joined.unwrap_or_else(|| start.level_start(carried.as_ref()));
             if start.preferred_weapon.is_none() {
                 start.preferred_weapon = Some(DEFAULT_WEAPON.to_string());
             }

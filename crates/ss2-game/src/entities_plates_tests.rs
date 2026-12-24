@@ -687,6 +687,27 @@ fn a_prop_that_can_be_used_is_not_taken() {
     assert!(!used(&world));
 }
 
+/// T09-814: a crate is swept as its box; a log, a ball and a prop of several hulls are not.
+#[test]
+fn only_a_compact_box_is_swept_as_its_own_hull() {
+    let hull = |kind| PlacedHull {
+        kind,
+        position: Vec3::new(1.0, 2.5, 0.0),
+        rotation: Quat::IDENTITY,
+        body: true,
+        hinged: false,
+    };
+    let origin = Vec3::new(1.0, 2.0, 0.0);
+    let boxed = |half| hull(HullKind::Box { half });
+    let crate_box = boxed(Vec3::new(0.8, 0.6, 0.9));
+    let whole = whole_of(&[crate_box], origin).unwrap();
+    assert_eq!(whole.middle, Vec3::new(0.0, 0.5, 0.0));
+    assert!(matches!(whole.shape, Shape::TurnedBox { .. }), "{whole:?}");
+    assert!(whole_of(&[boxed(Vec3::new(0.9, 7.4, 0.2))], origin).is_none());
+    assert!(whole_of(&[hull(HullKind::Sphere { radius: 0.5 })], origin).is_none());
+    assert!(whole_of(&[crate_box, crate_box], origin).is_none());
+}
+
 /// T09-828: the hands' own motion stays with a thing let go; a throw adds to it.
 #[test]
 fn a_prop_put_down_keeps_the_speed_the_hands_gave_it() {

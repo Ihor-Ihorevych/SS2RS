@@ -283,10 +283,11 @@ impl GameplayWorld {
     pub fn register_mover_parts(&mut self, scene: &LevelScene) {
         let mut parts = Vec::with_capacity(scene.movable.len());
         // One decomposition per model, however many placements use it.
-        let mut cache: BTreeMap<(bool, u32), Arc<[Aabb]>> = BTreeMap::new();
-        let mut boxes_of = |animated: bool, model: u32, collision: Option<&CollisionData>| {
+        let mut cache: BTreeMap<(bool, u32, u32), Arc<[Aabb]>> = BTreeMap::new();
+        // A placement with hulls of its own shares its boxes with no other of its model.
+        let mut boxes_of = |key: (bool, u32, u32), collision: Option<&CollisionData>| {
             cache
-                .entry((animated, model))
+                .entry(key)
                 .or_insert_with(|| {
                     collision
                         .map(|c| solid_boxes(c, BOX_GRID_CELLS, BOXES_PER_PART as usize).into())
@@ -314,23 +315,21 @@ impl GameplayWorld {
                 });
             };
         for inst in &scene.movable.instances {
-            let collision = scene
-                .models
-                .get(inst.model as usize)
-                .and_then(|m| m.collision.as_ref())
-                .filter(|_| inst.collidable);
-            let boxes = boxes_of(false, inst.model, collision);
+            let collision = scene.static_collision(inst).filter(|_| inst.collidable);
+            let own = inst
+                .entity
+                .filter(|_| scene.own_hull(inst.entity, false, inst.model).is_some());
+            let boxes = boxes_of((false, inst.model, own.unwrap_or(u32::MAX)), collision);
             let model = scene.models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
             part(inst.entity, inst.transform.matrix(), boxes, name, None);
         }
         for inst in &scene.movable.skinned_instances {
-            let collision = scene
-                .skinned_models
-                .get(inst.model as usize)
-                .and_then(|m| m.collision.as_ref())
-                .filter(|_| inst.collidable);
-            let boxes = boxes_of(true, inst.model, collision);
+            let collision = scene.animated_collision(inst).filter(|_| inst.collidable);
+            let own = inst
+                .entity
+                .filter(|_| scene.own_hull(inst.entity, true, inst.model).is_some());
+            let boxes = boxes_of((true, inst.model, own.unwrap_or(u32::MAX)), collision);
             let model = scene.skinned_models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
             let rig = model.map(|m| {

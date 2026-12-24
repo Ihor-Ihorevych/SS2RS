@@ -583,6 +583,7 @@ impl ContactAudio {
 
     /// Play what `surface` has for `event` at `point`, `gain` times as loud (T09-299: a prop's
     /// landing).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn play_at_volume(
         &mut self,
         audio: &mut dyn Audio,
@@ -590,10 +591,11 @@ impl ContactAudio {
         surface: &Surface,
         event: &'static str,
         point: Vec3,
+        range: (f32, f32),
         gain: f32,
     ) {
         if let Some(material) = self.material_of(vfs, surface) {
-            self.play_gained(audio, vfs, &material, event, point, self.range, gain);
+            self.play_gained(audio, vfs, &material, event, point, range, gain);
         }
     }
 

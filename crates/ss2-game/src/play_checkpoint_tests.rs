@@ -146,6 +146,74 @@ fn a_death_puts_the_level_back_to_the_start_of_the_current_chapter() {
     assert_eq!(s.gameplay.item_count(), 1);
 }
 
+/// T09-834: in a team a death takes no weapon: what the player holds stays, and what another
+/// player (the host, whose inventory the chapter save keeps) held is not handed out.
+#[test]
+fn a_team_respawn_keeps_the_weapons_the_player_holds() {
+    let (mut s, _, _) = level();
+    assert!(s.seat_player(crate::coop::PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.set_checkpoint_carry(carry("2"));
+    let given = s.boot_inventory(PlayerBoot::Respawn, &carry("9")).unwrap();
+    assert!(given.weapons.contains_key("9"), "{given:?}");
+    assert!(!given.weapons.contains_key("2"), "{given:?}");
+}
+
+/// T09-834: who joins gets the current chapter's loadout with the earlier chapters' weapons.
+#[test]
+fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let at = s.scene().start().position;
+    let chapter = |id, health, weapon: u32| {
+        record(id, "CChapterInfoEntity", at)
+            .member(
+                "CChapterInfoEntity",
+                "en_slHealth",
+                RecordValue::Int(health),
+            )
+            .member(
+                "CChapterInfoEntity",
+                "en_ulWeaponsAddedToPlayer",
+                RecordValue::Int((1 << weapon).into()),
+            )
+    };
+    let report = s.gameplay.spawn_records(&[
+        Record::new(1, "CWorldInfoEntity").member(
+            "CWorldInfoEntity",
+            "2",
+            RecordValue::Ref(Some(10)),
+        ),
+        chapter(10, 100, 2).member("CChapterInfoEntity", "2", RecordValue::Ref(Some(11))),
+        chapter(11, 70, 6),
+        // A weapon that lay in the first chapter counts too.
+        record(20, "SUziItemEntity", at + Vec3::X * 20.0).member(
+            "SBaseEntity",
+            "1",
+            RecordValue::Ref(Some(10)),
+        ),
+    ]);
+    let second = report.entities[2].1.expect("spawned");
+    let first = s.join_inventory().expect("a chapter");
+    assert!(!first.weapons.contains_key("6"), "{first:?}");
+    // A level asked to start at the second chapter, before any script runs.
+    assert!(s.gameplay.set_start_chapter(second));
+    let own = s.join_inventory().expect("a chapter");
+    assert!(own.weapons.contains_key("2"), "{own:?}");
+    s.update(&PlayInput::default(), DT);
+    let joined = s.join_inventory().expect("a chapter");
+    assert_eq!(joined.health, 70);
+    for weapon in ["2", "4", "6"] {
+        assert!(joined.weapons.contains_key(weapon), "{weapon}: {joined:?}");
+    }
+    assert_eq!(
+        s.gameplay.earlier_chapter_weapons(),
+        1 << 2 | 1 << 4,
+        "the chapter before and its Uzi"
+    );
+}
+
 /// The two-chapter level with the second chapter current, its enemy dead, and that chapter's
 /// placement.
 fn second_chapter_begun() -> (PlaySession, EntityId, Vec3) {

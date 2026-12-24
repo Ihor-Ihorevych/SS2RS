@@ -1,7 +1,7 @@
 //! The static collision world of a level (RFC 0013).
 //!
-//! Every collidable instance's [`CollisionData`], moved into world
-//! space by its transform, goes into one triangle mesh with one physics material. Collidable
+//! Every collidable instance's [`CollisionData`] (its model's, or that of its own hulls,
+//! [`LevelScene::own_hulls`]), moved into world space by its transform, goes into one triangle mesh with one physics material. Collidable
 //! animated placements ([`LevelScene::skinned_instances`]) add their model's collision in the bind
 //! pose: the collision does not follow the animation. Mirrored placements need no special care:
 //! the queries treat triangles as two-sided, but for those of shots
@@ -111,7 +111,7 @@ fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
             .models
             .get(inst.model as usize)
             .ok_or_else(|| bad(format!("instance {i} names a missing model {}", inst.model)))?;
-        if let Some(c) = &model.collision {
+        if let Some(c) = scene.static_collision(inst) {
             out.push(Placed {
                 what: format!("model {}", inst.model),
                 name: &model.name,
@@ -135,7 +135,7 @@ fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
                     inst.model
                 ))
             })?;
-        if let Some(c) = &model.collision {
+        if let Some(c) = scene.animated_collision(inst) {
             out.push(Placed {
                 what: format!("skinned model {}", inst.model),
                 name: &model.name,

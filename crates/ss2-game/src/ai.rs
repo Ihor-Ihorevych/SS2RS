@@ -974,6 +974,69 @@ pub struct StepOutcome {
     pub heading: Option<Vec3>,
 }
 
+impl Steering {
+    /// Hold the mover's goal to the puppet's allowed moving range
+    /// ([`crate::movers::within_range`], `(centre, range)`): a goal outside is cut to the range,
+    /// and a puppet with nowhere to go does not move. `target`, `speed` and `dt` are what
+    /// [`step_moving`] is given.
+    pub fn confine(
+        &mut self,
+        position: Vec3,
+        target: Option<Vec3>,
+        speed: f32,
+        dt: f32,
+        (centre, range): (Vec3, f32),
+    ) {
+        let goal = match (self.movement_goal_override, target) {
+            (Some(goal), _) => goal,
+            (None, Some(target)) => {
+                let out = crate::movers::steer(
+                    &self.mover,
+                    &self.mover_context(position, target, speed, dt),
+                );
+                if out.stop {
+                    return;
+                }
+                out.goal
+            }
+            (None, None) => return,
+        };
+        match crate::movers::within_range(position, goal, centre, range) {
+            crate::movers::RangedGoal::Keep => {}
+            crate::movers::RangedGoal::Clipped(point) => {
+                self.mover = crate::movers::MoverKind::TowardsFoe;
+                self.movement_goal_override = Some(point);
+            }
+            crate::movers::RangedGoal::Stop => {
+                self.mover = crate::movers::MoverKind::DontMove;
+                self.movement_goal_override = None;
+            }
+        }
+    }
+
+    fn mover_context(
+        &self,
+        position: Vec3,
+        target: Vec3,
+        speed: f32,
+        dt: f32,
+    ) -> crate::movers::MoverContext {
+        crate::movers::MoverContext {
+            position,
+            destination: self.movement_goal_override.unwrap_or(target),
+            foe_seen_on_last_test: self.foe_seen_on_last_test,
+            band_start: self.band_start,
+            band_end: self.band_end,
+            next_band_distance: self.next_band_distance,
+            area_ratio: self.area_ratio,
+            speed,
+            period: dt,
+            puppet_rnd: self.puppet_rnd,
+            time_since_start: self.time_since_start,
+        }
+    }
+}
+
 /// [`step_thinking`], also answering which way the mover walks (T09-097).
 #[must_use]
 pub fn step_moving(
@@ -1023,19 +1086,7 @@ pub fn step_moving(
         state.phase = AiPhase::Chase;
     }
 
-    let mover_ctx = crate::movers::MoverContext {
-        position,
-        destination: steering.movement_goal_override.unwrap_or(target_position),
-        foe_seen_on_last_test: steering.foe_seen_on_last_test,
-        band_start: steering.band_start,
-        band_end: steering.band_end,
-        next_band_distance: steering.next_band_distance,
-        area_ratio: steering.area_ratio,
-        speed: engagement.chase_speed,
-        period: dt,
-        puppet_rnd: steering.puppet_rnd,
-        time_since_start: steering.time_since_start,
-    };
+    let mover_ctx = steering.mover_context(position, target_position, engagement.chase_speed, dt);
     let out = crate::movers::steer(&steering.mover, &mover_ctx);
     if out.stop {
         return stands(fired);
