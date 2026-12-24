@@ -291,6 +291,7 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
         resizes: ResizeFilter::default(),
         held: HeldInputs::default(),
         focused: false,
+        unfocused: false,
         frame_index: 0,
         last_frame: None,
         failure: None,
@@ -323,6 +324,19 @@ fn new_event_loop() -> Result<EventLoop<()>, PlatformError> {
         .map_err(|e| PlatformError::EventLoop(format!("cannot create it: {e}")))
 }
 
+/// What the app hears when the focus changes. The news of a loss comes first and the releases of what was held after
+/// it: the app has let go by then, so none of them ends a press that would act (the next weapon goes on release).
+fn focus_events(focused: bool, held: &mut HeldInputs, pads: Vec<InputEvent>) -> Vec<PlatformEvent> {
+    let mut events = vec![PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(
+        focused,
+    ))];
+    if !focused {
+        let releases = held.release_all().into_iter().chain(pads);
+        events.extend(releases.map(PlatformEvent::Input));
+    }
+    events
+}
+
 struct Driver<'a> {
     config: &'a WindowConfig,
     app: &'a mut dyn PlatformApp,
@@ -332,6 +346,9 @@ struct Driver<'a> {
     resizes: ResizeFilter,
     held: HeldInputs,
     focused: bool,
+    /// The system said the window lost the focus and has not given it back. Not the same as `!focused`: a pad is read
+    /// on a platform that never reports the focus.
+    unfocused: bool,
     frame_index: u64,
     last_frame: Option<Instant>,
     failure: Option<PlatformError>,
@@ -379,20 +396,27 @@ impl Driver<'_> {
     /// key-ups) and gives the cursor back, then the app hears `FocusChanged`.
     fn focus_changed(&mut self, event_loop: &ActiveEventLoop, focused: bool) {
         self.focused = focused;
+        self.unfocused = !focused;
         if focused && let Some(ui) = system_ui::system_ui() {
             // The system shows its bars again after a dialog or the notification shade.
             ui.enter_immersive();
         }
-        if !focused {
-            let releases = self.held.release_all();
-            self.deliver_input_unfiltered(event_loop, releases);
-            if let Some(window) = &self.window
-                && window.is_cursor_captured()
-            {
-                let _ = window.set_cursor_captured(false);
+        if !focused
+            && let Some(window) = &self.window
+            && window.is_cursor_captured()
+        {
+            let _ = window.set_cursor_captured(false);
+        }
+        let mut pads = Vec::new();
+        if !focused && let Some(source) = &mut self.gamepads {
+            source.release_all(&mut pads);
+        }
+        for event in focus_events(focused, &mut self.held, pads) {
+            if self.app.event(event) == AppControl::Exit {
+                event_loop.exit();
+                return;
             }
         }
-        self.deliver(event_loop, vec![LifecycleEvent::FocusChanged(focused)]);
     }
 
     fn keyboard(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
@@ -615,7 +639,11 @@ impl ApplicationHandler for Driver<'_> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(source) = &mut self.gamepads {
             let mut events = Vec::new();
-            source.poll(&mut events);
+            if self.unfocused {
+                source.poll_unfocused(&mut events);
+            } else {
+                source.poll(&mut events);
+            }
             if !events.is_empty() {
                 self.deliver_input(event_loop, events);
             }
@@ -641,6 +669,27 @@ impl ApplicationHandler for Driver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_focus_is_told_before_the_releases_of_what_was_held() {
+        use ss2_platform_api::KeyCode;
+        let key = |pressed| InputEvent::Key {
+            key: KeyCode::Q,
+            pressed,
+            repeat: false,
+        };
+        let mut held = HeldInputs::default();
+        held.observe(&key(true));
+        let events = focus_events(false, &mut held, Vec::new());
+        assert_eq!(
+            events,
+            [
+                PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(false)),
+                PlatformEvent::Input(key(false)),
+            ]
+        );
+        assert!(held.is_empty());
+    }
 
     #[test]
     fn the_default_display_request_is_a_normal_window() {

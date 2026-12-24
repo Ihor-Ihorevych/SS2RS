@@ -311,6 +311,19 @@ impl PlayControls {
         self.weapons.event(binding, pressed, repeat)
     }
 
+    /// Forget the mouse's movement and the single presses that gathered; what is held stays held.
+    pub(crate) fn forget_presses(&mut self) {
+        self.look = Vec2::ZERO;
+        self.previous_look = Vec2::ZERO;
+        self.toggle_fly = false;
+        self.toggle_view = false;
+        self.use_object = false;
+        self.throw_grenade = false;
+        self.ping = false;
+        self.chat = false;
+        self.weapons.release_all();
+    }
+
     /// Forget everything held (pausing, losing focus).
     pub(crate) fn release_all(&mut self) {
         let mut weapons = std::mem::take(&mut self.weapons);
@@ -617,6 +630,21 @@ mod tests {
             !i.crouch && !i.sprint,
             "a disconnect forgets the held buttons"
         );
+    }
+
+    #[test]
+    fn forgetting_the_presses_drops_movement_and_one_shots_and_keeps_what_is_held() {
+        let mut c = PlayControls::default();
+        c.on_event(&key(KeyCode::W, true));
+        c.on_event(&key(KeyCode::E, true));
+        c.on_event(&key(KeyCode::H, true));
+        c.on_event(&InputEvent::MouseMotion { dx: 9.0, dy: 9.0 });
+        c.forget_presses();
+        assert!(!c.take_throw_grenade());
+        let input = c.frame(0.016);
+        assert_eq!(input.look, Vec2::ZERO);
+        assert!(!input.use_object && !input.toggle_view);
+        assert_eq!(input.movement.z, 1.0, "the held key still walks");
     }
 
     #[test]

@@ -100,4 +100,10 @@ impl GamepadSource {
 
     /// Nothing to read.
     pub fn poll(&mut self, _out: &mut Vec<ss2_platform_api::InputEvent>) {}
+
+    /// Nothing to read.
+    pub fn poll_unfocused(&mut self, _out: &mut Vec<ss2_platform_api::InputEvent>) {}
+
+    /// Nothing is held.
+    pub fn release_all(&mut self, _out: &mut Vec<ss2_platform_api::InputEvent>) {}
 }

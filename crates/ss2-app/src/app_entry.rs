@@ -362,8 +362,12 @@ impl super::App {
         let PlatformEvent::Input(input) = event else {
             return false;
         };
-        let loading = self.state.scene == Scene::Playing
-            && matches!(self.phase, Some(super::Phase::Loading(_)));
+        // T09-855: under a menu the press is the menu's, whatever waits behind it.
+        if self.state.scene != Scene::Playing && is_press(input) {
+            return false;
+        }
+        // A release still ends what was held on the screen before the menu came.
+        let loading = matches!(self.phase, Some(super::Phase::Loading(_)));
         if loading || self.entering() {
             let at = match *input {
                 InputEvent::Touch { x, y, .. } => Vec2 { x, y },
@@ -450,6 +454,8 @@ impl super::App {
             if self.start_key == StartKey::Off {
                 self.covered = COVERED_FRAMES;
                 self.forget_dropped_input();
+                // T09-855: what was moved and pressed at the loading screen does not act in the level.
+                self.controls.forget_presses();
                 return Ok(false);
             }
             self.start_key = StartKey::Asked;

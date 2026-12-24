@@ -237,6 +237,18 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- On a phone, a touch that the system takes away (a back gesture, the notification shade) no longer presses the menu button under it (T09-855).
+- Alt+Tab with the mouse button held over a menu no longer clicks what is under it (T09-855).
+- In big fights, enemies with a lasting effect (smoke, flames) no longer go without it because plain enemies took every place (T09-855).
+- Moving the mouse or pressing keys on the loading screen no longer turns the view or acts as the level starts (T09-855).
+- On a phone, a touch on the pause menu no longer starts the level that waits behind it (T09-855).
+- A level load that is backed out of or fails no longer leaves its carried inventory to the next level started from the console (T09-855).
+- A controller no longer controls a window that does not have the focus, and Alt+Tab with next or previous weapon held no longer switches weapon (T09-855).
+- F9 pressed over the save list no longer leaves the list open behind the game (T09-855).
+- A D-pad direction released while a movie or a demo plays no longer keeps scrolling the next menu (T09-855).
+- Co-op: Escape on a joined player's loading screen now leaves the game, and a host that goes back to the level list keeps its players (T09-855).
+- Co-op: the other players can shoot, throw grenades and pick things up while the host has the pause menu, Netricsa or the console open (T09-855).
+- Co-op: a joined player whose host leaves during the campaign's ending no longer loses the single-player automatic save (T09-855).
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.
 - Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.

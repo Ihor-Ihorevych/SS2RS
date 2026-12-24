@@ -647,7 +647,8 @@ mod tests {
         feed(&mut t, 1, TouchPhase::Started, 100.0, 50.0);
         assert_eq!(
             feed(&mut t, 1, TouchPhase::Cancelled, 0.0, 0.0),
-            vec![button(MouseButton::Left, false)]
+            // Away from everything first, so that nothing is clicked.
+            vec![moved(NOWHERE, NOWHERE), button(MouseButton::Left, false)]
         );
     }
 

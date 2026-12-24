@@ -237,6 +237,12 @@ impl CoopApp {
         Some(a.level)
     }
 
+    /// When the connection was last serviced with no level running.
+    #[cfg(test)]
+    pub(crate) fn idled_at(&self) -> u64 {
+        self.idle_at
+    }
+
     /// Keeps the connection alive while the app loads a level or shows the statistics (no frames of play).
     pub(crate) fn idle(&mut self) {
         let now = self.clock.now_us();
