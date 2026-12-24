@@ -81,6 +81,7 @@ mod author.
 
 ### Fixed
 
+- The co-op host's Players list scrolls with the wheel.
 - Levels played as a co-op guest no longer count into the player's own total time and score.
 - A level change or a lost host closes the page of profile settings, which no longer comes back over the next pause menu.
 - Choosing a profile that plays with other mods stays on the Single Player screen.

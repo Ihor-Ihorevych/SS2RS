@@ -238,11 +238,7 @@ impl App {
         }
         let entries = self.other_players();
         if let Some(screen) = &mut self.slots {
-            let kept = screen.focused().map(|e| e.file.clone());
-            screen.set_entries(entries);
-            if let Some(kept) = kept {
-                screen.focus_file(&kept);
-            }
+            screen.refresh_entries(entries);
         }
     }
 
