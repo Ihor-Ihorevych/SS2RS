@@ -30,7 +30,8 @@
 //! kick of a kicker (T09-247). An aircraft nobody flies stays where it is, as the original's joint
 //! holds it at no speed.
 //!
-//! **Stand-ins, labelled.** A turned hull or a cylinder is swept as the box round it, the hulls
+//! **Stand-ins, labelled.** A cylinder is swept as the box round it, turned as it is (a cylinder
+//! cannot be swept); the hulls
 //! are swept without turning (a turn into a wall is only kept from going deeper), and it slides
 //! along what it meets without bouncing or taking damage (whether the original hurts it there was
 //! not established); the heading's turning speed up is
@@ -404,15 +405,19 @@ const SKIN: f32 = 0.05;
 
 /// The radius of a ball well inside `shape`, one [`fly_through`] can sweep.
 fn core_radius(shape: &Shape) -> f32 {
-    let half = shape.bounds_at(Vec3::ZERO).half_extents();
-    half.x.min(half.y).min(half.z) * 0.5
+    match *shape {
+        // (The box round a turned one is wider than it is.)
+        Shape::TurnedBox { half_extents, .. } => half_extents.min_element() * 0.5,
+        Shape::TurnedCapsule { radius, .. } => radius * 0.5,
+        _ => shape.bounds_at(Vec3::ZERO).half_extents().min_element() * 0.5,
+    }
 }
 
 /// Move a body made of `parts` (each a shape and where its middle is from `origin`) by `velocity`
 /// for `dt` seconds through what `filter` lets `physics` see, sliding along what any part meets:
 /// the part of the move and of the velocity into a surface is taken away. Returns the new origin.
-/// A part that starts inside something may still leave it, never go deeper. A shape that cannot
-/// be swept (a turned one, a cylinder) is swept as the box round it (**stand-in**).
+/// A part that starts inside something may still leave it, never go deeper. A cylinder cannot be
+/// swept: it is swept as its turned box (**stand-in**). One sweep a part and slide.
 pub fn fly_through<S: SpatialQuery>(
     physics: &S,
     origin: Vec3,
@@ -427,11 +432,18 @@ pub fn fly_through<S: SpatialQuery>(
     let parts: Vec<(Vec3, Shape)> = parts
         .iter()
         .map(|&(offset, shape)| match shape {
-            Shape::Sphere { .. } | Shape::Capsule { .. } | Shape::Box { .. } => (offset, shape),
-            _ => {
-                let half_extents = shape.bounds_at(Vec3::ZERO).half_extents();
-                (offset, Shape::Box { half_extents })
-            }
+            Shape::Cylinder {
+                half_height,
+                radius,
+                rotation,
+            } => (
+                offset,
+                Shape::TurnedBox {
+                    half_extents: Vec3::new(radius, half_height, radius),
+                    rotation,
+                },
+            ),
+            _ => (offset, shape),
         })
         .collect();
     let mut at = origin;
