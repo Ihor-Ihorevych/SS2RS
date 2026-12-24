@@ -17,7 +17,7 @@ use ss2_game::player_view::PlayerView;
 use ss2_game::projectile::ProjectileId;
 use ss2_game::puppet_anim::AnimIntent;
 use ss2_physics::controller::WalkConfig;
-use ss2_render::{RefractionBatch, Renderer, TextureHandle, WorldBatch};
+use ss2_render::{ImageHandle, RefractionBatch, Renderer, TextureHandle, UiFrame, WorldBatch};
 use ss2_render_api::particles::{ParticleBatch, ParticleFrame};
 use ss2_render_api::{Aabb, Camera, DebugCategory, DebugColor, DebugDraw};
 use ss2_sim::EntityId;
@@ -53,6 +53,31 @@ const PROJECTILE_YELLOW: DebugColor = DebugColor([255, 220, 60, 255]);
 const ITEM_GREEN: DebugColor = DebugColor([90, 255, 110, 255]);
 const LINK_WHITE: DebugColor = DebugColor([235, 235, 235, 255]);
 
+/// The label over each half of the split view, above the line of help.
+const HALF_NAMES: [&str; 2] = ["ORIGINAL", "OURS"];
+
+/// The size of each half of a picture of `size` in the split view; both the same, so an odd width leaves a column
+/// between them. `None` where there is no room for two (a minimised window).
+fn split_half(size: (u32, u32)) -> Option<(u32, u32)> {
+    (size.0 >= 2 && size.1 >= 1).then_some((size.0 / 2, size.1))
+}
+
+/// Where the left (0) or right (1) half starts, in pixels.
+fn half_left(size: (u32, u32), half: (u32, u32), side: usize) -> u32 {
+    if side == 0 { 0 } else { size.0 - half.0 }
+}
+
+/// What [`Stage::frame`] made ready to draw.
+pub(crate) enum Shot {
+    /// The world through this camera with [`Stage`]'s overlay on top.
+    World(Camera),
+    /// The split view: both halves are drawn already, and this 2D frame places them with the overlay.
+    Split(UiFrame),
+}
+
+/// What goes behind the halves: opaque black, so their premultiplied colours come out as drawn.
+const BEHIND: Color = Color([0.0, 0.0, 0.0, 1.0]);
+
 /// The box drawn for an entity: feet at the origin, a person's size.
 fn body_box() -> Aabb {
     Aabb::new(Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 2.0, 0.5))
@@ -80,7 +105,9 @@ pub(crate) struct Stage {
     slots: Vec<Option<GhostSlot>>,
     debug: DebugDraw,
     /// The overlay of the last [`Stage::frame`].
-    pub(crate) draw_list: DrawList,
+    draw_list: DrawList,
+    /// The two render targets of the split view and their size, once it has been shown.
+    halves: Option<((u32, u32), [ImageHandle; 2])>,
     free: FreeFlyCamera,
     last_mode: CameraMode,
     /// Chase distance of the follow camera (0: the original player's own eyes).
@@ -178,6 +205,7 @@ impl Stage {
             slots,
             debug,
             draw_list: DrawList::default(),
+            halves: None,
             free: FreeFlyCamera::new(Vec3::ZERO, FreeFlyConfig::default()),
             last_mode: CameraMode::Follow,
             chase: 0.0,
@@ -205,11 +233,12 @@ impl Stage {
         }
     }
 
-    /// Set everything up for the moment `controls` is at and build the overlay; the caller draws the world with the
-    /// returned camera and [`Stage::draw_list`]. `input` and `dt` move the free camera.
+    /// Set everything up for the moment `controls` is at and build the overlay; [`Stage::present`] or
+    /// [`Stage::capture`] draws it. `input` and `dt` move the free camera. The split view draws its two halves
+    /// here, one after the other.
     ///
     /// # Errors
-    /// When the renderer refuses a matrix, palette or world.
+    /// When the renderer refuses a matrix, palette or world, or a half cannot be drawn.
     pub(crate) fn frame(
         &mut self,
         renderer: &mut Renderer,
@@ -218,11 +247,106 @@ impl Stage {
         input: &PlayInput,
         dt: f32,
         size: (u32, u32),
-    ) -> Result<Camera, String> {
-        let t = controls.playback.time;
-        let anim_clock = t as f32;
-        pose_skinned(renderer, &self.scene, anim_clock)?;
+    ) -> Result<Shot, String> {
+        let camera = self.camera(model, controls, input, dt);
+        self.draw_list.clear();
+        let Some(half) = split_half(size).filter(|_| controls.split) else {
+            self.place(renderer, model, controls, &camera)?;
+            self.add_labels(&camera, (0, size.0, size.1), size);
+            self.build_overlay(model, controls);
+            return Ok(Shot::World(camera));
+        };
+        let targets = self.targets(renderer, half)?;
+        let mut picture = UiFrame::new();
+        let canvas = crate::window_canvas(size.0, size.1);
+        for (side, shown) in controls.halves().iter().enumerate() {
+            // Submitted before the other side is placed: the two share the renderer's world.
+            self.place(renderer, model, shown, &camera)?;
+            renderer
+                .render_world_to_target(targets[side], &camera, SKY)
+                .map_err(|e| format!("rendering failed: {e}"))?;
+            let Some(canvas) = canvas else {
+                continue;
+            };
+            let left = half_left(size, half, side);
+            let at = canvas.to_canvas(ss2_ui::Vec2 {
+                x: left as f32,
+                y: 0.0,
+            });
+            let end = canvas.to_canvas(ss2_ui::Vec2 {
+                x: (left + half.0) as f32,
+                y: half.1 as f32,
+            });
+            let rect = Rect {
+                x: at.x,
+                y: at.y,
+                w: end.x - at.x,
+                h: end.y - at.y,
+            };
+            picture.image(targets[side], rect);
+            self.add_labels(&camera, (left, half.0, half.1), size);
+            self.draw_list.texts.push(TextRun {
+                pos: ss2_ui::Vec2 {
+                    x: rect.x + rect.w / 2.0,
+                    y: CANVAS_H - 120.0,
+                },
+                text: HALF_NAMES[side].into(),
+                size: 28.0,
+                color: theme::TEXT,
+                align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
+            });
+            // Each half's labels stay in it.
+            picture
+                .push_clip(rect)
+                .push_draw_list(&self.draw_list)
+                .pop_clip();
+            self.draw_list.clear();
+        }
+        self.build_overlay(model, controls);
+        picture.push_draw_list(&self.draw_list);
+        Ok(Shot::Split(picture))
+    }
 
+    /// The split view's two targets at `size`, made again when the window's size changed.
+    fn targets(
+        &mut self,
+        renderer: &mut Renderer,
+        size: (u32, u32),
+    ) -> Result<[ImageHandle; 2], String> {
+        if let Some((made, targets)) = self.halves
+            && made == size
+        {
+            return Ok(targets);
+        }
+        self.release(renderer);
+        let mut new = || {
+            renderer
+                .create_render_target(size.0, size.1)
+                .map_err(|e| format!("cannot make the split view: {e}"))
+        };
+        let targets = [new()?, new()?];
+        self.halves = Some((size, targets));
+        Ok(targets)
+    }
+
+    /// Give back the renderer's images; for a renderer that outlives the stage.
+    pub(crate) fn release(&mut self, renderer: &mut Renderer) {
+        for target in self.halves.take().into_iter().flat_map(|(_, t)| t) {
+            renderer.destroy_image(target);
+        }
+    }
+
+    /// The camera for this moment (the free one moved by `input` over `dt`).
+    fn camera(
+        &mut self,
+        model: &DemoModel,
+        controls: &Controls,
+        input: &PlayInput,
+        dt: f32,
+    ) -> Camera {
+        let t = controls.playback.time;
         // The camera.
         let player = model
             .player()
@@ -253,6 +377,20 @@ impl Stage {
             (CameraMode::Follow, None) => self.free.camera(),
         };
         self.last_mode = controls.camera;
+        camera
+    }
+
+    /// Put the entities `controls` shows, the doors, the hands and the lines of the moment into the renderer.
+    fn place(
+        &mut self,
+        renderer: &mut Renderer,
+        model: &DemoModel,
+        controls: &Controls,
+        camera: &Camera,
+    ) -> Result<(), String> {
+        let t = controls.playback.time;
+        let anim_clock = t as f32;
+        pose_skinned(renderer, &self.scene, anim_clock)?;
 
         // The entities.
         self.debug.clear();
@@ -418,7 +556,8 @@ impl Stage {
 
         // The original player's weapons, seen through his own eyes only (idle: the demo holds no
         // fire input).
-        let own_eyes = controls.camera == CameraMode::Follow && self.chase <= 0.0;
+        let own_eyes =
+            controls.show_original && controls.camera == CameraMode::Follow && self.chase <= 0.0;
         let [right, left] = model.held_weapons(t).map(|w| w.filter(|_| own_eyes));
         let mut right = right.and_then(|w| self.weapons.get(renderer, self.vfs.as_ref(), w, false));
         let mut left = left.and_then(|w| self.weapons.get(renderer, self.vfs.as_ref(), w, true));
@@ -446,21 +585,47 @@ impl Stage {
         self.added = !moving.is_empty();
         moving.extend(self.extra.iter().cloned());
         pose_attachments(renderer, &self.scene, &self.world, &moving, anim_clock)?;
-
-        self.build_overlay(model, controls, &camera, size);
-        Ok(camera)
+        Ok(())
     }
 
-    /// The text, labels and scrub bar over the picture.
-    fn build_overlay(
-        &mut self,
-        model: &DemoModel,
-        controls: &Controls,
-        camera: &Camera,
-        size: (u32, u32),
-    ) {
+    /// The labels of what was just placed, projected into the column `(left, width, height)` of a picture of
+    /// `size` pixels, then onto the canvas the text is laid out in.
+    fn add_labels(&mut self, camera: &Camera, column: (u32, u32, u32), size: (u32, u32)) {
+        let Some(canvas) = crate::window_canvas(size.0, size.1) else {
+            return;
+        };
+        let (left, width, height) = column;
+        let aspect = width as f32 / height.max(1) as f32;
+        let vp = camera.view_projection(aspect);
+        for label in self
+            .debug
+            .project_labels(vp, Vec2::new(width as f32, height as f32))
+        {
+            let at = canvas.to_canvas(ss2_ui::Vec2 {
+                x: left as f32 + label.position.x,
+                y: label.position.y,
+            });
+            let [r, g, b, a] = label.color.0;
+            self.draw_list.texts.push(TextRun {
+                pos: at,
+                text: label.text.into(),
+                size: 22.0,
+                color: Color([
+                    f32::from(r) / 255.0,
+                    f32::from(g) / 255.0,
+                    f32::from(b) / 255.0,
+                    f32::from(a) / 255.0,
+                ]),
+                align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
+            });
+        }
+    }
+
+    /// The text and scrub bar over the picture.
+    fn build_overlay(&mut self, model: &DemoModel, controls: &Controls) {
         let list = &mut self.draw_list;
-        list.clear();
         let text = |list: &mut DrawList, x: f32, y: f32, s: String, size: f32, color: Color| {
             list.texts.push(TextRun {
                 pos: ss2_ui::Vec2 { x, y },
@@ -472,34 +637,6 @@ impl Stage {
                 spans: Vec::new(),
             });
         };
-        // Labels: projected to the window, then onto the canvas the text is laid out in.
-        if let Some(canvas) = crate::window_canvas(size.0, size.1) {
-            let aspect = size.0 as f32 / size.1.max(1) as f32;
-            let vp = camera.view_projection(aspect);
-            for label in self
-                .debug
-                .project_labels(vp, Vec2::new(size.0 as f32, size.1 as f32))
-            {
-                let at = canvas.to_canvas(ss2_ui::Vec2 {
-                    x: label.position.x,
-                    y: label.position.y,
-                });
-                let [r, g, b, a] = label.color.0;
-                text(
-                    list,
-                    at.x,
-                    at.y,
-                    label.text,
-                    22.0,
-                    Color([
-                        f32::from(r) / 255.0,
-                        f32::from(g) / 255.0,
-                        f32::from(b) / 255.0,
-                        f32::from(a) / 255.0,
-                    ]),
-                );
-            }
-        }
         // The panel behind the text keeps it legible over any level.
         list.quads.push(Quad {
             rect: Rect {
@@ -529,7 +666,7 @@ impl Stage {
             list,
             24.0,
             CANVAS_H - 78.0,
-            crate::demo_view_model::HELP.to_string(),
+            controls.help(),
             22.0,
             Color([0.85, 0.85, 0.85, 1.0]),
         );
@@ -581,18 +718,34 @@ impl Stage {
         });
     }
 
-    /// Draw the world and the overlay into the offscreen `renderer` and read the picture back.
+    /// Draw `shot` into the window.
+    ///
+    /// # Errors
+    /// When the renderer cannot draw.
+    pub(crate) fn present(&self, renderer: &mut Renderer, shot: &Shot) -> Result<(), String> {
+        match shot {
+            Shot::World(camera) => renderer.render_world(camera, &self.draw_list, SKY),
+            Shot::Split(picture) => renderer.render_frame(picture, BEHIND),
+        }
+        .map_err(|e| format!("rendering failed: {e}"))
+    }
+
+    /// Draw `shot` aside and read the picture back.
     ///
     /// # Errors
     /// When the renderer cannot draw or read back.
     pub(crate) fn capture(
         &self,
         renderer: &mut Renderer,
-        camera: &Camera,
+        shot: &Shot,
     ) -> Result<ss2_render::ImageRgba8, String> {
-        renderer
-            .render_world_to_image(camera, Some(&self.draw_list), SKY)
-            .map_err(|e| e.to_string())
+        match shot {
+            Shot::World(camera) => {
+                renderer.render_world_to_image(camera, Some(&self.draw_list), SKY)
+            }
+            Shot::Split(picture) => renderer.capture_ui_frame(Some(picture), BEHIND),
+        }
+        .map_err(|e| e.to_string())
     }
 }
 
@@ -678,6 +831,18 @@ mod tests {
             since_death,
             health: None,
         }
+    }
+
+    #[test]
+    fn the_split_view_has_two_equal_halves_at_the_two_edges() {
+        assert_eq!(split_half((1280, 720)), Some((640, 720)));
+        let odd = (1281, 720);
+        let half = split_half(odd).unwrap();
+        assert_eq!(half, (640, 720));
+        assert_eq!([half_left(odd, half, 0), half_left(odd, half, 1)], [0, 641]);
+        assert_eq!(split_half((0, 0)), None);
+        assert_eq!(split_half((1, 720)), None);
+        assert_eq!(split_half((640, 0)), None);
     }
 
     #[test]

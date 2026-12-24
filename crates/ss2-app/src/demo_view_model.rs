@@ -418,6 +418,32 @@ pub(crate) enum CameraMode {
     Free,
 }
 
+/// Which sides are on screen, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum View {
+    /// Both sides in one picture.
+    Overlaid,
+    /// The original's in the left half, ours in the right, one camera.
+    Split,
+    /// The original's alone.
+    Original,
+    /// Ours alone.
+    Ours,
+}
+
+impl View {
+    /// The view named on the command line (`--view`).
+    pub(crate) fn named(name: &str) -> Option<View> {
+        match name {
+            "overlay" => Some(View::Overlaid),
+            "split" => Some(View::Split),
+            "original" => Some(View::Original),
+            "ours" => Some(View::Ours),
+            _ => None,
+        }
+    }
+}
+
 /// The viewer's controls: the clock, the camera mode and what is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Controls {
@@ -429,6 +455,8 @@ pub(crate) struct Controls {
     pub show_original: bool,
     /// Draw our entities.
     pub show_ours: bool,
+    /// Each side in its own half of the picture (both shown).
+    pub split: bool,
     /// Join each original enemy to our nearest of the same kind.
     pub links: bool,
     /// Draw the labels (type, health).
@@ -452,6 +480,7 @@ impl Controls {
             camera: CameraMode::Follow,
             show_original: true,
             show_ours: true,
+            split: false,
             links: true,
             labels: true,
             boxes: false,
@@ -460,6 +489,49 @@ impl Controls {
             dragging: false,
             cursor: (0.0, 0.0),
         }
+    }
+
+    /// Show the sides as `view` says.
+    pub(crate) fn set_view(&mut self, view: View) {
+        self.split = view == View::Split;
+        self.show_original = view != View::Ours;
+        self.show_ours = view != View::Original;
+    }
+
+    /// The next view of the key V: overlaid, split, the original alone, ours alone. With both sides switched off
+    /// (O and U) it starts over.
+    fn next_view(&mut self) {
+        self.set_view(match (self.split, self.show_original, self.show_ours) {
+            (true, ..) => View::Original,
+            (false, true, true) => View::Split,
+            (false, true, false) => View::Ours,
+            (false, false, _) => View::Overlaid,
+        });
+    }
+
+    /// What is on screen, in words.
+    pub(crate) fn view_name(&self) -> &'static str {
+        match (self.split, self.show_original, self.show_ours) {
+            (true, ..) => "split (original left, ours right)",
+            (false, true, true) => "overlaid",
+            (false, true, false) => "original alone",
+            (false, false, true) => "ours alone",
+            (false, false, false) => "neither side",
+        }
+    }
+
+    /// The line of help at the bottom of the window.
+    pub(crate) fn help(&self) -> String {
+        format!("V view: {}  |  {HELP}", self.view_name())
+    }
+
+    /// The controls of the left and the right half of the split view: the original's side and ours, each alone.
+    pub(crate) fn halves(&self) -> [Controls; 2] {
+        [View::Original, View::Ours].map(|view| {
+            let mut half = *self;
+            half.set_view(view);
+            half
+        })
     }
 
     /// The pointer is at `(x, y)` on the canvas; a drag on the scrub bar follows it.
@@ -533,8 +605,16 @@ impl Controls {
                     CameraMode::Free => CameraMode::Follow,
                 };
             }
-            KeyCode::O => self.show_original = !self.show_original,
-            KeyCode::U => self.show_ours = !self.show_ours,
+            // Hiding a side is of the one picture: it leaves the split view.
+            KeyCode::O => {
+                self.split = false;
+                self.show_original = !self.show_original;
+            }
+            KeyCode::U => {
+                self.split = false;
+                self.show_ours = !self.show_ours;
+            }
+            KeyCode::V => self.next_view(),
             KeyCode::K => self.links = !self.links,
             KeyCode::L => self.labels = !self.labels,
             KeyCode::B => self.boxes = !self.boxes,
@@ -667,12 +747,49 @@ impl DemoModel {
     }
 }
 
-/// The key help shown at the bottom of the window.
+/// The keys, shown at the bottom of the window after the view's name ([`Controls::help`]).
 pub(crate) const HELP: &str = "Space pause  1/2/3 speed  arrows scrub (Shift: 5 s)  , .  Home/End  F camera  O/U/L/B/K show  drag bar  F12 shot";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v_goes_through_the_four_views_and_the_help_line_names_each() {
+        let mut c = Controls::new(10.0);
+        let mut seen = vec![(c.split, c.show_original, c.show_ours)];
+        for name in ["split", "original alone", "ours alone", "overlaid"] {
+            assert!(c.key(KeyCode::V, true));
+            assert!(
+                c.help().starts_with(&format!("V view: {name}")),
+                "{}",
+                c.help()
+            );
+            seen.push((c.split, c.show_original, c.show_ours));
+        }
+        assert_eq!(
+            seen,
+            [
+                (false, true, true),
+                (true, true, true),
+                (false, true, false),
+                (false, false, true),
+                (false, true, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_half_of_the_split_view_shows_one_side() {
+        let mut c = Controls::new(10.0);
+        c.set_view(View::Split);
+        let [left, right] = c.halves();
+        assert!(left.show_original && !left.show_ours && !left.split);
+        assert!(right.show_ours && !right.show_original && !right.split);
+        // O leaves the split view.
+        c.key(KeyCode::O, true);
+        assert_eq!((c.split, c.view_name()), (false, "ours alone"));
+    }
 
     fn ghost(track: &[(f64, f32, f32)]) -> Ghost {
         Ghost {

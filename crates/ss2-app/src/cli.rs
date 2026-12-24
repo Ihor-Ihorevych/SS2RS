@@ -91,7 +91,7 @@ fn parse_vec3(name: &str, text: &str) -> Result<[f32; 3], String> {
 
 const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|single|difficulty|levels|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>] [--mod <name>[,<name>]]\n  ss2-app --smoke-frames <N>
   ss2-app --demo-compare <file.dem> [--out <folder>] [--data <folder>]
-  ss2-app --demo-view <file.dem> [--at <s>[,<s>...]] [--screenshot <out.png>] [--size WxH] [--chase <units>] [--data <folder>]";
+  ss2-app --demo-view <file.dem> [--at <s>[,<s>...]] [--screenshot <out.png>] [--size WxH] [--chase <units>] [--view overlay|split|original|ours] [--data <folder>]";
 
 /// What `ss2-app` was asked to do.
 #[derive(Debug, PartialEq)]
@@ -232,7 +232,7 @@ fn parse_demo_compare(mut it: impl Iterator<Item = String>) -> Result<Mode, Stri
     Ok(Mode::DemoCompare { demo, out, data })
 }
 
-/// `--demo-view FILE [--at S[,S...]] [--screenshot OUT] [--size WxH] [--data DIR | --data=DIR] [--chase UNITS] [--frames N]`.
+/// `--demo-view FILE [--at S[,S...]] [--screenshot OUT] [--size WxH] [--data DIR | --data=DIR] [--chase UNITS] [--view NAME] [--frames N]`.
 fn parse_demo_view(mut it: impl Iterator<Item = String>) -> Result<Mode, String> {
     let demo = PathBuf::from(it.next().ok_or_else(|| {
         format!(
@@ -247,6 +247,7 @@ fn parse_demo_view(mut it: impl Iterator<Item = String>) -> Result<Mode, String>
         size: (1280, 720),
         data: None,
         chase: 0.0,
+        view: crate::demo_view_model::View::Overlaid,
         frames: None,
     };
     while let Some(arg) = it.next() {
@@ -274,6 +275,12 @@ fn parse_demo_view(mut it: impl Iterator<Item = String>) -> Result<Mode, String>
             "--screenshot" => args.screenshot = Some(PathBuf::from(value("--screenshot")?)),
             "--size" => args.size = parse_size(&value("--size")?)?,
             "--data" => args.data = Some(PathBuf::from(value("--data")?)),
+            "--view" => {
+                let text = value("--view")?;
+                args.view = crate::demo_view_model::View::named(&text).ok_or_else(|| {
+                    format!("invalid --view '{text}': expected overlay, split, original or ours")
+                })?;
+            }
             "--chase" => {
                 let text = value("--chase")?;
                 args.chase = text
@@ -706,6 +713,7 @@ mod tests {
             "--play-sound",
             "--demo-view",
             "--chase",
+            "--view",
             "--out",
             "--smoke-frames",
             "0",
@@ -1069,6 +1077,7 @@ mod tests {
             "--size",
             "640x360",
             "--chase",
+            "--view",
             "4",
             "--data=g",
         ]) else {
@@ -1079,6 +1088,11 @@ mod tests {
         assert_eq!(a.screenshot, Some(PathBuf::from("o.png")));
         assert_eq!(a.size, (640, 360));
         assert_eq!(a.chase, 4.0);
+        let Ok(Mode::DemoView(a)) = parse(&["--demo-view", "d.dem", "--view", "split"]) else {
+            panic!("--view split must parse");
+        };
+        assert_eq!(a.view, crate::demo_view_model::View::Split);
+        assert!(parse(&["--demo-view", "d.dem", "--view", "both"]).is_err());
         assert_eq!(a.data, Some(PathBuf::from("g")));
     }
 

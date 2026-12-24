@@ -10,16 +10,14 @@ use ss2_core::input::NavInput;
 use ss2_game::play::PlayInput;
 use ss2_platform_api::{InputEvent, KeyCode, LifecycleEvent, MouseButton, PlatformEvent};
 use ss2_render::Renderer;
-use ss2_render_api::Camera;
 use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
 use ss2_ui::{CANVAS_W, DrawList, TextAlign, TextRun, theme};
 
 use super::App;
 use crate::demo_view_model::{CameraMode, Controls};
 use crate::demo_view_sim::{self, Loaded};
-use crate::demo_view_stage::Stage;
+use crate::demo_view_stage::{Shot, Stage};
 use crate::input::nav_for_button;
-use crate::level_session::SKY;
 use crate::play_input::PlayControls;
 use crate::screenshot;
 
@@ -43,8 +41,8 @@ pub(super) struct Player {
     play: PlayControls,
     /// The free camera's movement of this frame, and the frame's length.
     input: (PlayInput, f32),
-    /// The camera of the last picture, for a screenshot.
-    camera: Option<Camera>,
+    /// The last picture, for a screenshot.
+    shot: Option<Shot>,
 }
 
 /// The value of the line `KEY="value"` of a demo's `.nfo`.
@@ -113,8 +111,14 @@ impl App {
 
     /// Leave the demo: the menu is as it was.
     pub(super) fn stop_demo(&mut self) {
-        if self.demo.take().is_none() {
+        let Some(mut demo) = self.demo.take() else {
             return;
+        };
+        // The renderer goes on: the split view's images go back to it.
+        if let Demo::Playing(player) = &mut demo
+            && let (Some(stage), Some(r)) = (&mut player.stage, self.renderer.as_mut())
+        {
+            stage.release(r);
         }
         // The releases of what was held went to the demo.
         (self.dpad_xy, self.stick_xy) = ((0.0, 0.0), (0.0, 0.0));
@@ -149,7 +153,7 @@ impl App {
                         controls,
                         play: PlayControls::default(),
                         input: (PlayInput::default(), 0.0),
-                        camera: None,
+                        shot: None,
                     })));
                 }
                 Ok(Err(e)) => self.demo_failed(&e),
@@ -276,11 +280,11 @@ impl App {
         else {
             return;
         };
-        let (Some(stage), Some(camera)) = (&player.stage, &player.camera) else {
+        let (Some(stage), Some(shot)) = (&player.stage, &player.shot) else {
             return;
         };
         let saved = stage
-            .capture(renderer, camera)
+            .capture(renderer, shot)
             .and_then(|image| screenshot::save_interactive(dir, &image));
         match saved {
             Ok(path) => tracing::info!(path = %path.display(), "saved screenshot"),
@@ -317,7 +321,7 @@ fn draw_player(
         return Ok(());
     };
     let (input, dt) = player.input;
-    let camera = stage.frame(
+    let shot = stage.frame(
         renderer,
         &player.loaded.model,
         &player.controls,
@@ -325,11 +329,9 @@ fn draw_player(
         dt,
         size,
     )?;
-    player.camera = Some(camera);
-    renderer
-        .render_world(&camera, &stage.draw_list, SKY)
-        .map(drop)
-        .map_err(|e| format!("rendering failed: {e}"))
+    stage.present(renderer, &shot)?;
+    player.shot = Some(shot);
+    Ok(())
 }
 
 #[cfg(test)]

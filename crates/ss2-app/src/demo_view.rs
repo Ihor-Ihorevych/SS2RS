@@ -8,6 +8,9 @@
 //! original player held; keys pause, change the speed (x0.25, x1, x4) and scrub, the scrub bar can be clicked or
 //! dragged, F12 saves a screenshot and F switches to the free-fly camera ([`crate::demo_view_model`]).
 //!
+//! V goes through the views: both sides overlaid, side by side (the original's half and ours, one camera), the
+//! original's alone and ours alone.
+//!
 //! With `--screenshot <png>` nothing opens: the moments given with `--at` are rendered offscreen (one file each; a
 //! list gets the time added to the name) and the program ends.
 
@@ -22,10 +25,10 @@ use ss2_platform_api::{
 };
 use ss2_render::Renderer;
 
-use crate::demo_view_model::{CameraMode, Controls};
+use crate::demo_view_model::{CameraMode, Controls, View};
 use crate::demo_view_sim::{self, Loaded};
 use crate::demo_view_stage::Stage;
-use crate::level_session::{SKY, data_dir};
+use crate::level_session::data_dir;
 use crate::play_input::PlayControls;
 use crate::screenshot::{save_interactive, save_png};
 
@@ -44,6 +47,8 @@ pub(crate) struct DemoViewArgs {
     pub data: Option<PathBuf>,
     /// Watch from this many units behind the original player instead of from its eyes.
     pub chase: f32,
+    /// How the two sides are shown to start with (`--view`).
+    pub view: View,
     /// Close the window after this many frames (automated checks).
     pub frames: Option<u32>,
 }
@@ -96,7 +101,8 @@ fn screenshots(loaded: &mut Loaded, args: &DemoViewArgs, out: &Path) -> Result<(
         let mut controls = Controls::new(loaded.model.duration);
         controls.playback.seek(at);
         controls.playback.paused = true;
-        let camera = stage.frame(
+        controls.set_view(args.view);
+        let shot = stage.frame(
             &mut renderer,
             &loaded.model,
             &controls,
@@ -104,7 +110,7 @@ fn screenshots(loaded: &mut Loaded, args: &DemoViewArgs, out: &Path) -> Result<(
             0.0,
             args.size,
         )?;
-        let image = stage.capture(&mut renderer, &camera)?;
+        let image = stage.capture(&mut renderer, &shot)?;
         let path = screenshot_path(out, at, moments.len() > 1);
         save_png(&path, &image)?;
         tracing::info!(at, path = %path.display(), "demo view saved");
@@ -129,6 +135,7 @@ fn window(loaded: Loaded, args: &DemoViewArgs) -> Result<(), String> {
     if let Some(&at) = args.at.first() {
         controls.playback.seek(at);
     }
+    controls.set_view(args.view);
     let mut app = DemoViewApp {
         loaded,
         controls,
@@ -283,16 +290,14 @@ impl AppHandler for DemoViewApp {
                     dt,
                     size,
                 )
-                .and_then(|camera| {
-                    renderer
-                        .render_world(&camera, &stage.draw_list, SKY)
-                        .map_err(|e| format!("rendering failed: {e}"))?;
-                    Ok(camera)
+                .and_then(|shot| {
+                    stage.present(renderer, &shot)?;
+                    Ok(shot)
                 });
             if std::mem::take(&mut self.capture)
-                && let Ok(camera) = &result
+                && let Ok(shot) = &result
             {
-                let saved = stage.capture(renderer, camera).and_then(|image| {
+                let saved = stage.capture(renderer, shot).and_then(|image| {
                     let dir = screenshot_dir().ok_or("no screenshot folder is available")?;
                     save_interactive(&dir, &image)
                 });

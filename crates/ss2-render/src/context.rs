@@ -17,6 +17,8 @@ use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
 
+mod split;
+
 use crate::batch::Vertex;
 use crate::bc::TextureMemory;
 use crate::gpu::{self, Gpu, GpuConfig, LostSignal, RecoveryTracker, Verdict};
