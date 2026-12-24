@@ -54,19 +54,21 @@ declared: 0 file references, 1 identifiers, 4 types, 3 objects
 
 == EDTY (0)
 
-== OBJS objects (1 of 3 decoded)
+== OBJS objects (2 of 3 decoded)
 0x0000015d +12  object 0  type 1 CGood
     CGood { CGood.1 = 11 }
+0x0000017a +12  object 2  type 1 CGood
+    CGood { CGood.1 = 33 }
 
 == problems
-- object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding
-- 2 of 3 object records were not decoded
+- object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding; decoding goes on at byte 378 with object 2 (a heuristic: a matching OBTY header whose record decodes and ends at the next one)
+- 1 of 3 object records were not decoded
 
 == coverage
 file size   406 bytes
-explained   377 bytes (92.8571%)
+explained   389 bytes (95.8128%)
   of which opaque (a word of unknown meaning or raw byte arrays): 4 bytes
-undecoded   29 bytes in 1 range(s)
-  0x00000169..0x00000186  29 bytes  in OBJS
-    reason: object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding
-    | 01 00 00 00 02 00 00 00 01 00 00 00 01 02 03 04 05 02 00 00 00 01 00 00 00 21 00 00 00
+undecoded   17 bytes in 1 range(s)
+  0x00000169..0x0000017a  17 bytes  in OBJS
+    reason: object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding; decoding goes on at byte 378 with object 2 (a heuristic: a matching OBTY header whose record decodes and ends at the next one)
+    | 01 00 00 00 02 00 00 00 01 00 00 00 01 02 03 04 05

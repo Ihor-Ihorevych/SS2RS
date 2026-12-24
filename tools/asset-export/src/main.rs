@@ -8,6 +8,8 @@
 //! asset-export mesh <FILE> -o out.glb | out.gltf               one model
 //! asset-export mesh --all <FOLDER> -o OUTDIR [--install DIR]   a whole folder + manifest
 //! asset-export coverage --install DIR [--json]                 does every file load?
+//! asset-export levels --install DIR [--json]                   what does each level place?
+//! asset-export numbers --install DIR --date D                  a row for docs/progress-game.tsv
 //! ```
 //!
 //! Exit codes: 0 success · 1 a batch or sheet finished but some files failed · 2 error (usage,
@@ -21,7 +23,9 @@ use anyhow::{Context, anyhow, bail};
 use asset_export::batch::{BatchSettings, Kind, Options, Status, convert, export_all, write_file};
 use asset_export::coverage::check_install;
 use asset_export::error::ExportError;
+use asset_export::levels::{self, census_of_install};
 use asset_export::mesh::{GltfFormat, LodSel, MeshOptions};
+use asset_export::numbers;
 use asset_export::sheet::export_sheet;
 use asset_export::source::Source;
 use asset_export::tex::{Channels, FaceSel, TexOptions};
@@ -48,11 +52,31 @@ enum Command {
     Tex(TexArgs),
     /// Make a contact sheet PNG of several textures.
     Sheet(SheetArgs),
-    /// Export a `.bmf` model to glTF 2.0.
+    /// Export a `.bmf` mesh or a `.mdl` model to glTF 2.0 (with --all: the `.bmf` files).
     Mesh(MeshArgs),
     /// Open every file of the install (--install) with the reader of its type and print what
     /// loads. Writes nothing.
     Coverage(CoverageArgs),
+    /// Spawn every level of the install (--install) through the game's class registry and print
+    /// the entity counts by class and the classes the game does not register. Writes nothing.
+    Levels(LevelsArgs),
+    /// Run `coverage` and `levels` on the install (--install) and print their counts as the
+    /// header and one row of `docs/progress-game.tsv`. Writes nothing.
+    Numbers(NumbersArgs),
+}
+
+#[derive(Args)]
+struct NumbersArgs {
+    /// The date of the measurement, `YYYY-MM-DD`.
+    #[arg(long)]
+    date: String,
+}
+
+#[derive(Args)]
+struct LevelsArgs {
+    /// Print JSON instead of a table.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -408,6 +432,36 @@ fn run_coverage(cli: &Cli, args: &CoverageArgs) -> anyhow::Result<ExitCode> {
     })
 }
 
+fn run_levels(cli: &Cli, args: &LevelsArgs) -> anyhow::Result<ExitCode> {
+    let dir = cli
+        .install
+        .as_deref()
+        .context("levels needs --install DIR")?;
+    let levels = census_of_install(dir)?;
+    if args.json {
+        println!("{:#}", levels::to_json(&levels));
+    } else {
+        print!("{}", levels::to_text(&levels));
+    }
+    Ok(if levels.iter().all(|l| l.counts.is_ok()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+fn run_numbers(cli: &Cli, args: &NumbersArgs) -> anyhow::Result<ExitCode> {
+    let dir = cli
+        .install
+        .as_deref()
+        .context("numbers needs --install DIR")?;
+    let coverage = check_install(dir, false, 0)?.to_json();
+    let levels = levels::to_json(&census_of_install(dir)?);
+    println!("{}", numbers::HEADER);
+    println!("{}", numbers::row(&args.date, &coverage, &levels));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_sheet(cli: &Cli, args: &SheetArgs) -> anyhow::Result<ExitCode> {
     let src = source(cli)?;
     let mut files = Vec::new();
@@ -465,6 +519,8 @@ fn main() -> ExitCode {
         Command::Sheet(a) => run_sheet(&cli, a),
         Command::Mesh(a) => run_mesh(&cli, a),
         Command::Coverage(a) => run_coverage(&cli, a),
+        Command::Levels(a) => run_levels(&cli, a),
+        Command::Numbers(a) => run_numbers(&cli, a),
     };
     match result {
         Ok(code) => code,
