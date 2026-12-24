@@ -415,3 +415,14 @@ fn a_slow_walker_brakes_at_least_a_tenth_of_a_second_from_its_point() {
     assert!((braking_distance(5.0, 100.0) - 0.5).abs() < 1e-6);
     assert!((braking_distance(10.0, 20.0) - 2.5).abs() < 1e-6);
 }
+
+#[test]
+fn a_walker_held_inside_a_tenth_of_a_second_of_its_stop_point_counts_as_there() {
+    let markers = chain(&[1]);
+    let mut patrol = state();
+    assert!(patrol.start_patrol(Some(e(1)), false, false, false, &markers));
+    assert!(!patrol.patrol_goal(&markers).unwrap().pass_through);
+    // 0.4 m out at 5 m/s braking by 100: inside 0.5 m, outside the braking way of 0.125 m.
+    assert!(!patrol.held_short(0.4, 5.0, 100.0));
+    assert!(patrol.held_short(0.4, 0.0, 100.0));
+}

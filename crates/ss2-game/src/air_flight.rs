@@ -265,11 +265,13 @@ pub const SLOW_FOR: f32 = 0.8;
 /// Whether an aircraft at `from`, heading `yaw`, cannot turn to `goal`: it is inside one of the
 /// two circles beside it. Their radius is `radius` and some more (15 percent while it moves
 /// forward, half again otherwise), their centres one metre more than that to its left and right.
+/// Heights are left out.
 #[must_use]
 pub fn in_steering_circle(from: Vec3, yaw: f32, goal: Vec3, radius: f32, forward: bool) -> bool {
     let r = radius * if forward { 1.15 } else { 1.5 };
     let side = right_of(yaw) * (1.0 + r);
-    radius > 0.0 && ((from + side).distance(goal) < r || (from - side).distance(goal) < r)
+    let way = Vec3::new(goal.x - from.x, 0.0, goal.z - from.z);
+    radius > 0.0 && (way.distance(side) < r || way.distance(-side) < r)
 }
 
 /// What an aircraft wants of its motors in one step.

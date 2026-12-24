@@ -292,6 +292,9 @@ fn one_that_cannot_strafe_cannot_turn_to_a_goal_beside_it() {
     let ahead = Vec3::new(0.0, 0.0, -8.0);
     assert!(!in_steering_circle(Vec3::ZERO, 0.0, ahead, 10.0, true));
     assert!(!in_steering_circle(Vec3::ZERO, 0.0, beside, 0.0, true));
+    // Far under it, still beside it.
+    let below = beside - Vec3::Y * 30.0;
+    assert!(in_steering_circle(Vec3::ZERO, 0.0, below, 10.0, true));
     let ahead_of_it = Vec3::new(0.0, 0.0, -10.0);
     let drive = towards(beside, true, 25.0, 0.0, false);
     assert!(WITCH.cannot_turn_to(ahead_of_it, Vec3::ZERO, &drive, 10.0));

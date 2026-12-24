@@ -82,7 +82,7 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 
 #### 7.1 Minimum steering radius
 
-(**medium-low**) `AdjustDesiredTempoWhenCantStrafeHorizontally`, not during braking. `r = en_fMinSteerR x 1.15` while moving forward, `x 1.5` otherwise. Two circles of radius `r` lie beside the puppet, centres `1 + r` m to the left and right of its front. A goal inside either one cannot be turned to:
+(**medium-low**) `AdjustDesiredTempoWhenCantStrafeHorizontally`, not during braking. `r = en_fMinSteerR x 1.15` while moving forward, `x 1.5` otherwise. Two circles of radius `r` lie beside the puppet (height left out), centres `1 + r` m to the left and right of its front. A goal inside either one cannot be turned to:
 
 - with `ma_bSlowDownWhenGPIsInSteerR`: the puppet is flagged as slowing down to reach the goal for **0.8 s**: `CalculateMovingAndRotatingRatio` then zeroes the level part of the wanted movement, so it turns while losing speed (the hovercraft step brakes on the same flag);
 - else, when the puppet may not move backwards or moves in 3D: for **0.5 s** it drives along its front, away from the goal's circle, instead of at the goal;
