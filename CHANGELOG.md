@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
 - Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.
 - Co-op: players a script brings to the chapter, or who come back to it after a death, stand around it instead of inside one another.
 - Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.

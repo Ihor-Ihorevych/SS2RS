@@ -670,12 +670,31 @@ impl PlaySession {
         if was_active {
             self.switch_active(self.local);
         }
+        // T09-855: was he the last one living?
+        let lived = self
+            .parked
+            .get(slot.index())
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.vitals.is_alive());
         self.parked[slot.index()] = None;
         // The clients hear of it now.
         self.coop_roster_now();
         self.gameplay.remove_player(slot.0.into());
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         self.push_session_rules();
+        if lived && self.seat_count() > 0 {
+            let living = self
+                .seated()
+                .into_iter()
+                .any(|s| self.as_player(s, |s| s.vitals.is_alive()) == Some(true));
+            if !living {
+                // As at the last death: the hunters are told, and the clients of a team out.
+                self.gameplay.player_died();
+                if self.game_over() {
+                    self.coop_note(super::coop_replication::NetEvent::TeamOutOfLives);
+                }
+            }
+        }
     }
 
     /// One tick for every seat with `inputs` (a seat without an entry repeats its last input).

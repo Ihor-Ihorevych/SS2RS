@@ -979,3 +979,17 @@ fn a_death_by_a_killer_does_not_respawn_in_place() {
         );
     }
 }
+
+/// T09-855: when the last living player leaves the others' hunters are told that all are dead.
+#[test]
+fn all_foes_died_comes_when_the_last_living_player_leaves() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    hold_second_player_asleep(&mut s, id);
+    s.spawn_protection = 0.0;
+    s.set_respawn_on_fire(true);
+    kill(&mut s);
+    assert!(!all_foes_died_pending(&mut s, id), "the second one lives");
+    s.unseat_player(PlayerSlot(1));
+    assert!(all_foes_died_pending(&mut s, id));
+}
