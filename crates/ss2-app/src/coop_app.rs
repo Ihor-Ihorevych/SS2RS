@@ -342,7 +342,8 @@ impl CoopApp {
             Live::Client { rt, .. } => {
                 // T08-043: the host tick the player is looking at (what a shot is judged against).
                 if let Some(t) = rt.link().render_time_us() {
-                    local.view_tick = (t * u64::from(ss2_game::coop::TICK_HZ) / 1_000_000) as u32;
+                    // T08-010b: the nearest one, not the one before: that alone was half a tick of a running enemy.
+                    local.view_tick = ss2_game::play::coop_predict::tick_at_us(t);
                 }
                 // T08-067: the sequence of the shot this frame's weapon step may make, for the host to stamp its missile with.
                 // T08-070: unless the input carries the press of a predicted hand grenade, whose sequence it is.

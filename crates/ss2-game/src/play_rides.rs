@@ -856,9 +856,13 @@ impl PlaySession {
             }
             if !due.is_empty() {
                 self.drive = Some(drive);
-                for shot in due {
-                    self.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
-                }
+                // T08-010b: a remote rider's shots meet the targets where he saw them (the host's own are of now).
+                let seen = self.last_input(self.active).map_or(0, |i| i.view_tick);
+                self.with_rewound_world(seen, |s| {
+                    for shot in due {
+                        s.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
+                    }
+                });
                 let Some(back) = self.drive.take() else {
                     return;
                 };
@@ -1226,10 +1230,10 @@ impl PlaySession {
         let mut bodies = ss2_physics::query::QueryWorld::new();
         // T09-785: what the enemies fired can be shot out of the air.
         let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
+        self.lag_history.missiles_as_seen(&mut missiles);
         let sight = crate::shot_down::WithMissiles::new(&self.physics, &missiles);
         bodies.set_dynamic(
-            self.gameplay
-                .colliders()
+            self.shot_colliders()
                 .into_iter()
                 .filter(|c| c.layers == crate::hull::PUPPET_LAYER)
                 .chain(crate::shot_down::colliders(&missiles))

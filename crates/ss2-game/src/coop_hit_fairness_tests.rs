@@ -114,7 +114,7 @@ fn a_shot_that_hits_on_the_client_hits_on_the_host_at_100_ms_ping() {
             (-15.0..=15.0).contains(&live_x) && (-15.0..=15.0).contains(&shown_at.position.x);
         if tick > 120 && tick.is_multiple_of(20) && sent < 200 && calm {
             sent += 1;
-            let view_tick = (render * u64::from(TICK_HZ) / 1_000_000) as u32;
+            let view_tick = tick_at_us(render);
             let aim = shown_at.position;
             up.send(
                 now,
@@ -157,23 +157,23 @@ fn a_shot_that_hits_on_the_client_hits_on_the_host_at_100_ms_ping() {
 #[test]
 fn a_hostile_view_tick_gains_nothing() {
     let mut lag = LagHistory::default();
-    for tick in 1..=40u32 {
+    let now = 80;
+    for tick in 1..=now {
         lag.record(tick, vec![body(1, puppet_x(tick), -20.0)]);
     }
-    let now = 40;
     let hits = |view_tick: u32, aimed_at_tick: u32| {
         let colliders = lag
             .at(now, view_tick)
             .map_or_else(|| vec![body(1, puppet_x(now), -20.0)], <[_]>::to_vec);
         cast(&colliders, Vec3::new(puppet_x(aimed_at_tick), 0.0, -20.0))
     };
-    // An honest 150 ms old view is believed; so is the limit of 250 ms.
+    // An honest 150 ms old view is believed; so is the limit.
     assert!(hits(now - 9, now - 9));
     assert!(hits(now - MAX_REWIND_TICKS, now - MAX_REWIND_TICKS));
     // Nothing older is: 1 s back, tick 0, the far future, `u32::MAX` all fall back to the limit or to now.
     for view_tick in [1, 0, now, now + 1, u32::MAX, u32::MAX - 1, 1 << 31] {
         assert!(
-            !hits(view_tick, now - 30),
+            !hits(view_tick, now - 2 * MAX_REWIND_TICKS),
             "view tick {view_tick} rewound too far"
         );
     }
@@ -395,7 +395,7 @@ mod missiles {
         // Aimed at where the puppet was 3 s ago, with the largest lag a client could ask for.
         let aim = aim_of(r - 180);
         assert!(!flies(&past, r, aim, u8::MAX));
-        // The limit itself is honoured (250 ms back is believed).
+        // The limit itself is honoured (a view that old is believed).
         let limit = MAX_REWIND_TICKS as u8;
         assert!(flies(&past, r, aim_of(r - u32::from(limit)), limit));
     }
