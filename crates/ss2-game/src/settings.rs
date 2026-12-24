@@ -571,7 +571,9 @@ pub const COOP_ONLY_ROWS: [&str; 8] = [
 ];
 /// The largest values of the rule rows (their ends).
 const MAX_LIVES_ROW: u32 = 99;
-const ENEMY_MULTIPLIER_ROW: u32 = 10;
+const ENEMY_MULTIPLIER_ROW: u32 = 11;
+/// The options file's line for [`RulesSettings::enemy_max_multiplier`].
+const MAX_MULTIPLIER_LINE: &str = "enemy_max_multiplier";
 const STRENGTH_ROW: u32 = 300;
 const PER_PLAYER_MULTIPLIER_ROW: u32 = 500;
 const PER_PLAYER_STRENGTH_ROW: u32 = 200;
@@ -2459,6 +2461,11 @@ impl GameSettings {
                 ));
             }
         }
+        // T10-164: no row of the screen; the single player set-up chooses it.
+        let limit = self.rules.enemy_max_multiplier;
+        if limit != RulesSettings::default().enemy_max_multiplier {
+            out.push_str(&format!("{MAX_MULTIPLIER_LINE} = \"{limit}\"\n"));
+        }
         out
     }
 
@@ -2477,6 +2484,7 @@ impl GameSettings {
         let mut language = None;
         let mut device = None;
         let mut crosshair = CrosshairSettings::default();
+        let mut limit = None;
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -2488,6 +2496,9 @@ impl GameSettings {
             let (id, value) = (id.trim(), value.trim().trim_matches('"'));
             match id {
                 _ if CORE_ROWS.contains(&id) => {}
+                MAX_MULTIPLIER_LINE => {
+                    limit = value.parse().ok().filter(|v| (50..=1000).contains(v));
+                }
                 // The install's folders are not known here: any plain name is kept.
                 LANGUAGE_ROW => {
                     let plain = value.len() <= LANGUAGE_MAX
@@ -2534,6 +2545,7 @@ impl GameSettings {
             return self;
         };
         out.video.resolution = size.unwrap_or(self.video.resolution);
+        out.rules.enemy_max_multiplier = limit.unwrap_or(self.rules.enemy_max_multiplier);
         out.language = language.unwrap_or_else(|| self.language.clone());
         out.output_device = device.or_else(|| self.output_device.clone());
         out.crosshair = CrosshairSettings {

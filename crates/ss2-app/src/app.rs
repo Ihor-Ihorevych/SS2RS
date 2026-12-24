@@ -124,6 +124,8 @@ pub(crate) mod netricsa;
 mod profile_flow;
 #[path = "app_saves.rs"]
 mod saves;
+#[path = "app_setup.rs"]
+mod setup_screen;
 #[path = "app_slots.rs"]
 mod slots_screen;
 #[path = "app_touch.rs"]
@@ -807,6 +809,8 @@ struct App {
     profile_trip: profile_flow::ProfileTrip,
     /// T10-033: the save or load list, while it is up over a menu.
     slots: Option<SlotScreen>,
+    /// The single player set-up screen (T10-164), over the level list or the difficulty screen.
+    setup: Option<setup_screen::Setup>,
     /// The level whose picture the list shows now.
     slots_picture: Option<String>,
     /// T10-045: where the saves are; `None` in a run that keeps nothing.
@@ -1167,6 +1171,7 @@ impl App {
             profile_screen: None,
             profile_trip: Default::default(),
             slots: None,
+            setup: None,
             slots_picture: None,
             save_dir: None,
             mods_page: mods_flow::ModsPage::default(),
@@ -1296,10 +1301,6 @@ impl App {
         }
     }
 
-    fn new_picker(&self) -> LevelPicker {
-        LevelPicker::new(self.levels.shown_entries())
-    }
-
     /// T10-007b: what the developer console asked for (`map`, `quit`).
     fn run_console_requests(&mut self) {
         for request in self.dev.take_requests() {
@@ -1390,6 +1391,7 @@ impl App {
         self.pending_load = None;
         self.autosave_due = false;
         self.close_slots();
+        self.setup = None;
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1850,6 +1852,9 @@ impl App {
         if let Some(slots) = &self.slots {
             return Some(Place::Slots(slots.focus()));
         }
+        if let Some(setup) = &self.setup {
+            return Some(Place::Slots(setup.screen.focus()));
+        }
         match (self.state.scene, &self.phase) {
             (Scene::Menu, _) => {
                 // The buttons of an open question count as rows past the screen's own.
@@ -1869,18 +1874,28 @@ impl App {
     fn new_campaign(&mut self, difficulty: u8) {
         if let Some(chosen) = Difficulty::ALL.get(usize::from(difficulty)) {
             self.game.gameplay.difficulty = *chosen;
-            let mut core = self.state.settings.clone();
-            self.game.write_core(&mut core);
-            let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
-            effects.save_settings = true;
-            // The options file is read over the settings file at start: it must agree.
-            if let Some(path) = &self.options_path
-                && let Err(e) = options::save(path, &self.game)
-            {
-                tracing::warn!("could not save the options: {e}");
-            }
-            self.run_effects(effects);
+            self.keep_gameplay_options();
         }
+        self.start_campaign();
+    }
+
+    /// Keep the gameplay options chosen before a game: in the settings in force and in the files.
+    fn keep_gameplay_options(&mut self) {
+        let mut core = self.state.settings.clone();
+        self.game.write_core(&mut core);
+        let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
+        effects.save_settings = true;
+        // The options file is read over the settings file at start: it must agree.
+        if let Some(path) = &self.options_path
+            && let Err(e) = options::save(path, &self.game)
+        {
+            tracing::warn!("could not save the options: {e}");
+        }
+        self.run_effects(effects);
+    }
+
+    /// Load the campaign's first level for a new game.
+    fn start_campaign(&mut self) {
         // T09-579: nothing of an earlier game.
         self.pending_carry = None;
         self.pending_team.clear();
@@ -1943,15 +1958,15 @@ impl App {
             self.slots_input(input);
             return;
         }
+        if self.setup.is_some() {
+            self.setup_input(input);
+            return;
+        }
         match self.state.scene {
             Scene::Playing => match &mut self.phase {
                 Some(Phase::Picking(picker)) => match picker.handle(input) {
-                    Some(PickerCommand::Start(id)) => {
-                        // T09-579: a level picked on its own starts from its chapter alone.
-                        self.pending_carry = None;
-                        self.pending_team.clear();
-                        self.start_loading(&id);
-                    }
+                    // T10-164: the set-up screen comes before the game.
+                    Some(PickerCommand::Start(id)) => self.open_setup(Some(id)),
                     Some(PickerCommand::Back) => {
                         self.leave_game();
                         self.state.scene = Scene::Menu;
@@ -2435,6 +2450,14 @@ impl App {
             && self.slots.is_none()
             && self.open_cheats_page()
         {
+        } else if key == KeyCode::F1
+            && self.state.scene == Scene::Menu
+            && self.slots.is_none()
+            && self.setup.is_none()
+            && self.menu.screen() == ss2_ui::ScreenId::Difficulty
+        {
+            // T10-164: the original's way from the difficulty screen to the set-up.
+            self.open_setup(None);
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
         } else if let Some(nav) = nav_for_key(key) {
@@ -3888,6 +3911,14 @@ impl App {
                 }
                 theme::BACKGROUND
             }
+            _ if self.setup.is_some() => {
+                self.draw_list.clear();
+                if let Some(setup) = &self.setup {
+                    setup.screen.draw(&mut self.draw_list);
+                    skinned = self.menu_view.build_list(&self.draw_list);
+                }
+                theme::BACKGROUND
+            }
             (Scene::Menu, _) if self.profile_screen.is_some() => {
                 self.draw_list.clear();
                 if let Some(screen) = &self.profile_screen {
@@ -5312,6 +5343,7 @@ impl AppHandler for App {
                 } else if let Some(slots) = &mut self.slots {
                     slots.wheel(dy);
                 } else if self.wizard.is_none()
+                    && self.setup.is_none()
                     && matches!(self.state.scene, Scene::Playing)
                     && let Some(Phase::Picking(picker)) = &mut self.phase
                 {

@@ -2332,3 +2332,19 @@ fn a_number_box_wraps_at_its_ends() {
     screen.set_text("gamma", "100").unwrap();
     assert_eq!(screen.step("gamma", Step::Increase).unwrap(), "100");
 }
+
+/// T10-164: the "enemy max multiplier" has no row, and the single player set-up chooses it: the options file
+/// keeps it, and the largest multiplier of the original's box (11X) comes back whole.
+#[test]
+fn the_multipliers_of_the_single_player_set_up_are_kept() {
+    let mut s = GameSettings::default();
+    assert!(!options_text_has_row(
+        &s.options_text(),
+        "enemy_max_multiplier"
+    ));
+    s.rules.enemy_max_multiplier = 300;
+    s.rules.enemy_multiplier = 11;
+    let back = GameSettings::default().with_options_text(&s.options_text());
+    assert_eq!(back.rules.enemy_max_multiplier, 300);
+    assert_eq!(back.rules.enemy_multiplier, 11);
+}
