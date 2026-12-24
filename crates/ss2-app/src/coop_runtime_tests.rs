@@ -873,3 +873,69 @@ fn what_a_player_says_is_passed_on_but_not_a_flood() {
     rt.frame(&mut game, &NetInput::default(), TICK, 11_000_000);
     assert_eq!(game.said.len(), 6);
 }
+
+/// T08-113: a level is announced once; a player who was away then hears of it when he is back, and has all his time to
+/// load it.
+#[test]
+fn who_comes_back_is_told_the_level_again() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.begin_level(&mut game, "a");
+    join(&mut rt, &mut game, 1);
+    rt.begin_level(&mut game, "b");
+    let before = rt.link().events.len();
+    let late = READY_TIMEOUT_US - 1;
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Rejoined { slot: 1 });
+    rt.frame(&mut game, &NetInput::default(), TICK, late);
+    let told: Vec<_> = rt.link().events[before..]
+        .iter()
+        .filter_map(|b| LevelAnnounce::decode(b))
+        .collect();
+    assert_eq!(told, [rt.level().unwrap().clone()]);
+    for _ in 0..10 {
+        rt.frame(&mut game, &NetInput::default(), TICK, late + 1000);
+    }
+    assert!(rt.link().snapshots.is_empty(), "he is loading");
+    // From a seat that is not here: nothing.
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Rejoined { slot: 5 });
+    rt.frame(&mut game, &NetInput::default(), TICK, late);
+    assert_eq!(rt.link().events.len(), before + 1);
+}
+
+/// T08-113: the connection comes back while the client's game stands (a movie, a level that goes to the graphics card):
+/// the game hears of its seat, which may be another, when it goes on.
+#[test]
+fn a_seat_given_while_the_game_stood_is_told_when_it_goes_on() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    let connected = |slot| ClientLinkEvent::Connected { slot };
+    rt.link_mut()
+        .incoming
+        .extend([connected(1), announce_event(1, "a")]);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.local, Some(1));
+    rt.link_mut().incoming.push(connected(2));
+    rt.idle(0);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.local, Some(2));
+}
+
+/// T08-113: a flood of the host's events (a player who comes back gets those of ten seconds at once) is cut, the level
+/// among them is not.
+#[test]
+fn a_level_announced_in_a_flood_of_events_is_heard() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default()).manual_adopt();
+    let mut game = FakeReplica::default();
+    let link = rt.link_mut();
+    link.incoming.push(ClientLinkEvent::Connected { slot: 1 });
+    let small = || ClientLinkEvent::Event { bytes: vec![5] };
+    link.incoming
+        .extend((0..MAX_EVENTS_PER_FRAME + 10).map(|_| small()));
+    link.incoming.push(announce_event(1, "a"));
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.announced().unwrap().level, "a");
+}

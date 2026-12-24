@@ -571,6 +571,9 @@ impl PlaySession {
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
         // Lives given while this was a lone player's session are not a team's to share.
         self.game_mode.take_shared_lives();
+        // T08-113: nor do the statistics he froze as he went on alone without lives (also in a loaded game) stand still
+        // for a team: its score is one for all.
+        self.game_mode.count_again();
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         // T09-055: the enemies' strength follows the seats connected right now, on every hit
         // (`push_session_rules`), not a factor frozen into the enemies' health at spawn.
@@ -668,6 +671,7 @@ impl PlaySession {
             return;
         }
         self.coop_resync(slot);
+        self.coop_forget_seat(slot);
         let was_active = self.active == slot;
         if was_active {
             self.switch_active(self.local);

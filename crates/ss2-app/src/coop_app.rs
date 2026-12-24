@@ -89,6 +89,8 @@ pub(crate) struct CoopApp {
 
 /// How long a client waits for the host to tell its look before it asks again.
 const LOOK_SECONDS: f32 = 1.0;
+/// With nothing at all from the host for this long the connection is in trouble (he answers a ping every second).
+const HOST_SILENT_US: u64 = 2_500_000;
 
 impl CoopApp {
     /// Who the local player looks like ([`ss2_game::player_look`]).
@@ -555,7 +557,11 @@ impl CoopApp {
             ConnState::Lost(r) => Some((ss2_ui::coop_addr::lost_text(r), true)),
             ConnState::Connected(_) => match rt.link().snapshot_age_us() {
                 None => Some(("Waiting for the host's first snapshot...".into(), true)),
-                Some(age) if age > 1_500_000 && self.host_on_stats => {
+                // T08-113: a host who starts the level again, loads a game or chooses a level answers all the while.
+                Some(age)
+                    if age > 1_500_000
+                        && (self.host_on_stats || rt.link().silence_us() < HOST_SILENT_US) =>
+                {
                     Some(("Waiting for the host...".into(), false))
                 }
                 Some(age) if age > 1_500_000 => Some(("Reconnecting to the host...".into(), false)),

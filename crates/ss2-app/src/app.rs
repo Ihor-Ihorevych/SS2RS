@@ -314,6 +314,12 @@ fn client_events(
             _ => {}
         }
     }
+    // T08-113: he has risen, so the team plays on: the word of it may have been said while his connection was down. Not
+    // merely alive: "out of lives" may be here before the snapshot he is dead in.
+    let dead = !playing.session.vitals().is_alive();
+    if std::mem::replace(&mut playing.seen_dead, dead) && !dead {
+        playing.team_out = false;
+    }
     end
 }
 
@@ -414,6 +420,8 @@ struct Playing {
     bomb_glare: Option<(ss2_game::bomb_glare::SeriousBombGlare, f32, f32)>,
     /// T08-023b: the host said every player is out of lives; this client reads "Game over" until the host goes on.
     team_out: bool,
+    /// T08-113: whether this co-op client's player was dead when it last looked.
+    seen_dead: bool,
     /// T09-775: the team's deaths as this player is told them.
     team_notes: crate::team_notes::TeamNotes,
     /// T09-012: the places the team marked.
@@ -1642,14 +1650,22 @@ impl App {
         }
     }
 
+    /// The app is in the co-op game `coop` from now on. T08-113: what was said in the one before, a line half typed there
+    /// and who played in it (all of them would have "left" this one) are not of it.
+    fn enter_coop(&mut self, mut coop: crate::coop_app::CoopApp) {
+        coop.set_look(self.coop_ux.prefs.character.as_deref());
+        self.chat = Default::default();
+        self.team_roll = Default::default();
+        self.coop = Some(coop);
+    }
+
     /// T08-049: a co-op client connects before it has a level; the screen says so until the host announces its level.
     pub(crate) fn begin_coop_wait(&mut self, args: &crate::coop_runtime::CoopArgs) {
         match crate::coop_app::CoopApp::start(args, "") {
-            Ok(mut coop) => {
-                coop.set_look(self.coop_ux.prefs.character.as_deref());
+            Ok(coop) => {
                 self.entry_movies = false;
                 self.stop_movies();
-                self.coop = Some(coop);
+                self.enter_coop(coop);
                 self.coop_wait = true;
                 self.phase = None;
                 self.state.scene = Scene::Playing;
@@ -1897,10 +1913,7 @@ impl App {
             && let Some(args) = menu_args.as_ref().or(crate::coop_app::requested())
         {
             match crate::coop_app::CoopApp::start(args, &level_id) {
-                Ok(mut coop) => {
-                    coop.set_look(self.coop_ux.prefs.character.as_deref());
-                    self.coop = Some(coop);
-                }
+                Ok(coop) => self.enter_coop(coop),
                 Err(e) => self.failure = Some(e),
             }
         }
@@ -1945,6 +1958,7 @@ impl App {
             sniper_zoom: None,
             bomb_glare: None,
             team_out: false,
+            seen_dead: false,
             team_notes: Default::default(),
             ping_marks: Default::default(),
             debug_draw,
