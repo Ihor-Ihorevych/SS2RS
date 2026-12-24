@@ -171,11 +171,8 @@ impl WorldGpu {
         flares: &[(Vec3, Option<usize>)],
     ) {
         self.lod.vis_boxes = boxes.to_vec();
-        self.lod.vis_members = one_group(
-            placements
-                .iter()
-                .map(|(m, g)| (super::matrix_key(m), g.filter(|&g| g < boxes.len()))),
-        );
+        self.lod.vis_placed.clear();
+        self.lod.add_vis_placements(placements);
         self.lod.vis_flares = one_group(flares.iter().map(|(p, g)| {
             (
                 p.to_array().map(f32::to_bits),
@@ -185,6 +182,16 @@ impl WorldGpu {
         self.lod.vis_drawn.clear();
         // A batch holds the group of each of its placements.
         self.kept_list.clear();
+    }
+
+    /// More placements and the vis box each is in, for what is made after the level was sent: items, props and doors
+    /// (T04-145). Like [`Self::set_vis_boxes`]; a placement already given keeps its group, or loses it when it is now
+    /// given another. Call it before the batches that hold them are set.
+    pub(crate) fn add_vis_placements(&mut self, placements: &[(Mat4, Option<usize>)]) {
+        if self.lod.add_vis_placements(placements) {
+            // A batch holds the group of each of its placements.
+            self.kept_list.clear();
+        }
     }
 
     /// The quality's `lod_bias` ([`ss2_render_api::model_lod::distance_factor`]), from the next frame on.
@@ -257,21 +264,44 @@ impl WorldGpu {
 }
 
 /// The group of each key: none for a key that is given two different ones.
-fn one_group<K: std::hash::Hash + Eq>(
+fn one_group<K: std::hash::Hash + Eq + Copy>(
     items: impl Iterator<Item = (K, Option<usize>)>,
 ) -> HashMap<K, usize> {
     let mut seen: HashMap<K, Option<usize>> = HashMap::new();
     for (key, group) in items {
-        seen.entry(key)
-            .and_modify(|g| {
-                if *g != group {
-                    *g = None;
-                }
-            })
-            .or_insert(group);
+        merge_group(&mut seen, key, group);
     }
-    seen.into_iter()
-        .filter_map(|(k, g)| g.map(|g| (k, g)))
+    members_of(&seen)
+}
+
+/// Give `key` the group `group`: none for a key that is given two different ones. Whether that changed which keys are in
+/// a group.
+fn merge_group<K: std::hash::Hash + Eq>(
+    seen: &mut HashMap<K, Option<usize>>,
+    key: K,
+    group: Option<usize>,
+) -> bool {
+    match seen.entry(key) {
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(group);
+            group.is_some()
+        }
+        std::collections::hash_map::Entry::Occupied(mut e) => {
+            let changed = *e.get() != group && e.get().is_some();
+            if *e.get() != group {
+                e.insert(None);
+            }
+            changed
+        }
+    }
+}
+
+/// The keys of `seen` that are in a group.
+fn members_of<K: std::hash::Hash + Eq + Copy>(
+    seen: &HashMap<K, Option<usize>>,
+) -> HashMap<K, usize> {
+    seen.iter()
+        .filter_map(|(k, g)| g.map(|g| (*k, g)))
         .collect()
 }
 
@@ -316,6 +346,9 @@ pub(super) struct LodState {
     /// which boxes' groups this frame draws.
     vis_boxes: Vec<VisBox>,
     vis_members: HashMap<[u32; 16], usize>,
+    /// Every placement given with its group, `None` for one in none or in two; `vis_members` is the part of it that
+    /// is in a group.
+    vis_placed: HashMap<[u32; 16], Option<usize>>,
     vis_flares: HashMap<[u32; 3], usize>,
     vis_drawn: Vec<bool>,
     vis_effects: BTreeMap<u32, usize>,
@@ -336,6 +369,7 @@ impl Default for LodState {
             overrides: HashMap::new(),
             vis_boxes: Vec::new(),
             vis_members: HashMap::new(),
+            vis_placed: HashMap::new(),
             vis_flares: HashMap::new(),
             vis_drawn: Vec::new(),
             vis_effects: BTreeMap::new(),
@@ -397,9 +431,27 @@ impl LodState {
         self.overrides.clear();
         self.vis_boxes.clear();
         self.vis_members.clear();
+        self.vis_placed.clear();
         self.vis_flares.clear();
         self.vis_drawn.clear();
         self.vis_effects.clear();
+    }
+
+    /// Take the groups of `placements` into [`Self::vis_members`]; whether that changed which are in one.
+    fn add_vis_placements(&mut self, placements: &[(Mat4, Option<usize>)]) -> bool {
+        let boxes = self.vis_boxes.len();
+        let mut changed = false;
+        for (m, g) in placements {
+            changed |= merge_group(
+                &mut self.vis_placed,
+                super::matrix_key(m),
+                g.filter(|&g| g < boxes),
+            );
+        }
+        if changed {
+            self.vis_members = members_of(&self.vis_placed);
+        }
+        changed
     }
 
     /// Whether the group of `group` is drawn this frame; a placement in no group is.
@@ -915,6 +967,47 @@ mod tests {
         assert_eq!(drawn(&s, 7, member), 0.0);
         assert_eq!(drawn(&s, 7, free), 1.0);
         assert!(s.batch_of(7, &[free]).is_none());
+    }
+
+    #[test]
+    fn placements_added_later_are_judged_by_their_boxes_and_can_lose_them() {
+        let boxed = |at: f32| VisBox {
+            rotation: ss2_core::math::Quat::IDENTITY,
+            center: Vec3::new(at, 0.0, 0.0),
+            half: Vec3::splat(1.0),
+            cull: Some(50.0),
+            parent: None,
+        };
+        let mut s = LodState {
+            vis_boxes: vec![boxed(0.0), boxed(330.0)],
+            ..LodState::default()
+        };
+        let (prop, door, free, twice) = (at(2.0), at(3.0), at(4.0), at(5.0));
+        // Nothing is in a group before they are given.
+        assert!(s.batch_of(7, &[prop, door, free, twice]).is_none());
+        assert!(s.add_vis_placements(&[
+            (prop, Some(0)),
+            (door, Some(1)),
+            (free, None),
+            (twice, Some(0)),
+        ]));
+        // Again, the same: nothing changes (the caller does this at every rebuild).
+        assert!(!s.add_vis_placements(&[(prop, Some(0)), (free, None)]));
+        // A box that is not there is no group.
+        assert!(!s.add_vis_placements(&[(at(9.0), Some(7))]));
+        let camera = Camera {
+            position: Vec3::new(300.0, 0.0, 0.0),
+            ..Camera::default()
+        };
+        s.begin_frame(&camera, 1.0, 1.0);
+        assert_eq!(drawn(&s, 7, prop), 0.0, "box 0 is 299 m away, past its 50");
+        assert_eq!(drawn(&s, 7, door), 1.0, "box 1 is 29 m away");
+        assert_eq!(drawn(&s, 7, free), 1.0);
+        // Given another group, a placement is drawn wherever the eye is.
+        assert!(s.add_vis_placements(&[(twice, Some(1))]));
+        s.begin_frame(&camera, 1.0, 1.0);
+        assert_eq!(drawn(&s, 7, twice), 1.0);
+        assert_eq!(drawn(&s, 7, prop), 0.0);
     }
 
     #[test]

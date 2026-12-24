@@ -2222,6 +2222,7 @@ fn chain_world(spawn_markers: Vec<Marker>, first_chapter: Option<usize>) -> Worl
     World {
         vis_boxes: Vec::new(),
         vis_effects: Vec::new(),
+        vis_things: Vec::new(),
         gravity: Vec3::new(0.0, -30.0, 0.0),
         entity_count: 0,
         static_models: Vec::new(),

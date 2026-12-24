@@ -126,7 +126,7 @@ pub(crate) fn draw_vis_boxes(debug: &mut DebugDraw, scene: &LevelScene, drawn: &
             *field(h) += 1;
         }
     };
-    for &g in scene.vis_members.values() {
+    for &g in scene.vis_members.values().chain(scene.vis_things.values()) {
         count(g, |h| &mut h.models);
     }
     for &g in scene.vis_effects.values() {

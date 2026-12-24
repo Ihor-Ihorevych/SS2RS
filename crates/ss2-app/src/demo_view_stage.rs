@@ -99,12 +99,14 @@ impl Stage {
         let vfs: &dyn Vfs = loaded.vfs.as_ref();
         renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
         let mut door_cache = DoorModelCache::new();
+        let mut vis_things = crate::vis_things::VisThings::new(scene.vis_things.clone());
         let (mut draws, door_batches, doors, _report) = door_render::rebuild(
             renderer,
             vfs,
             loaded.session.gameplay_mut(),
             &mut door_cache,
             &world.base_skinned,
+            &mut vis_things,
         );
         let door_ids = loaded
             .session
@@ -123,13 +125,14 @@ impl Stage {
             vfs,
             loaded.session.gameplay(),
             &mut item_cache,
+            &mut vis_things,
             false,
         );
         let mut extra = door_batches;
         extra.extend(item_batches);
         // T09-273: the turning items, as they stand when made.
         let mut glass = items.glass.clone();
-        extra.extend(item_cache.turning(&items, 0.0, &mut glass));
+        extra.extend(item_cache.turning(&items, 0.0, &mut glass, &[]));
         renderer
             .set_moving_refraction(&glass)
             .map_err(|e| e.to_string())?;

@@ -234,8 +234,12 @@ impl Stage {
             &mut shots,
         );
         self.muzzle.send(&mut self.renderer, &shots);
-        self.particles
-            .draw(&mut self.renderer, Some(self.game.vfs()), &camera);
+        self.particles.draw(
+            &mut self.renderer,
+            Some(self.game.vfs()),
+            &camera,
+            &Default::default(),
+        );
         self.renderer
             .set_fog(self.session.scene().fog_at(camera.position))
             .unwrap();

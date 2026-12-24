@@ -2176,6 +2176,28 @@ fn shoot_a_prop(
     eprintln!("--shoot hit {:?} at {:.2}", hit.collider, hit.point);
 }
 
+/// The camera of a shot, from the level's start or where `--eye` and `--look` put it (a cutscene's own is not
+/// counted).
+fn shot_camera(scene: &LevelScene, size: (u32, u32), view: &crate::cli::LevelView) -> Camera {
+    let mut camera = start_camera(scene);
+    // The field of view the game's main view has at the shot's aspect (`player_view::main_view_fov_y`), so a shot
+    // frames what the player sees.
+    if let ss2_render_api::Projection::Perspective { fov_y, .. } = &mut camera.projection {
+        *fov_y = ss2_game::player_view::main_view_fov_y(size.0 as f32 / size.1 as f32);
+    }
+    if let Some(eye) = view.eye {
+        let eye = Vec3::from_array(eye);
+        camera.position = eye;
+        if let Some(look) = view.look {
+            let forward = (Vec3::from_array(look) - eye).normalize_or_zero();
+            if forward != Vec3::ZERO {
+                camera.rotation = look_rotation(forward);
+            }
+        }
+    }
+    camera
+}
+
 /// `--level NAME --screenshot OUT`: load the level and render it offscreen from its start to a PNG.
 ///
 /// # Errors
@@ -2244,6 +2266,8 @@ pub(crate) fn take_level_screenshot(
     let mut shadow_casters = Vec::new();
     // T04-011: and how each is posed, for its shadow's outline.
     let mut shadow_poses = std::collections::BTreeMap::new();
+    // T04-145: the vis box of each item that is in a group, for the glows.
+    let mut item_groups = std::collections::BTreeMap::new();
     if !wld_bytes.is_empty() {
         match gameplay.spawn_level(&wld_bytes) {
             Ok(spawn_report) => {
@@ -2296,12 +2320,15 @@ pub(crate) fn take_level_screenshot(
                 // right after the puppets into the one skinned pool (`door_render` module docs),
                 // so a screenshot actually shows the level's doors too, not only its enemies and
                 // items — and turns their collision on, matching `App::redraw`'s own order.
+                // T04-145: and what stands in a vis group is judged as the app judges it.
+                let mut vis_things = crate::vis_things::VisThings::new(scene.vis_things.clone());
                 let (draws, door_batches, _door_draws, door_report) = crate::door_render::rebuild(
                     &mut renderer,
                     game.vfs(),
                     &mut gameplay,
                     &mut crate::door_render::DoorModelCache::new(),
                     &after_puppets,
+                    &mut vis_things,
                 );
                 gameplay.set_door_collision(true);
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
@@ -2386,17 +2413,25 @@ pub(crate) fn take_level_screenshot(
                     game.vfs(),
                     &gameplay,
                     &mut item_cache,
+                    &mut vis_things,
                 );
+                // As seen from the shot's camera (a cutscene's own is not asked: they all draw).
+                let mut vis_drawn = Vec::new();
+                if view.script == 0.0 || view.eye.is_some() {
+                    renderer.vis_groups_drawn(&shot_camera(&scene, size, &view), &mut vis_drawn);
+                }
+                item_groups.clone_from(&item_draws.groups);
                 let mut world_batches = uploaded.static_batches.clone();
                 world_batches.extend(door_batches);
                 world_batches.extend(item_batches);
                 // T09-273: the turning items as they are `--at` seconds after they were made.
-                item_cache.turning(&item_draws, 0.0, &mut Vec::new());
+                item_cache.turning(&item_draws, 0.0, &mut Vec::new(), &[]);
                 let mut glass = item_draws.glass.clone();
                 world_batches.extend(item_cache.turning(
                     &item_draws,
                     f64::from(view.at),
                     &mut glass,
+                    &vis_drawn,
                 ));
                 renderer
                     .set_moving_refraction(&glass)
@@ -2424,22 +2459,7 @@ pub(crate) fn take_level_screenshot(
             Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
         }
     }
-    let mut camera = start_camera(&scene);
-    // The field of view the game's main view has at the shot's aspect (`player_view::main_view_fov_y`), so a shot
-    // frames what the player sees.
-    if let ss2_render_api::Projection::Perspective { fov_y, .. } = &mut camera.projection {
-        *fov_y = ss2_game::player_view::main_view_fov_y(size.0 as f32 / size.1 as f32);
-    }
-    if let Some(eye) = view.eye {
-        let eye = Vec3::from_array(eye);
-        camera.position = eye;
-        if let Some(look) = view.look {
-            let forward = (Vec3::from_array(look) - eye).normalize_or_zero();
-            if forward != Vec3::ZERO {
-                camera.rotation = look_rotation(forward);
-            }
-        }
-    }
+    let mut camera = shot_camera(&scene, size, &view);
     // T09-107: with `--script S`, a cutscene camera that plays at that moment is the view (the letterbox
     // and fade drawn over it) unless `--eye` places the camera.
     let mut overlay = None;
@@ -2526,7 +2546,7 @@ pub(crate) fn take_level_screenshot(
             );
             particles.set_shadows(runs);
         }
-        particles.draw(&mut renderer, Some(game.vfs()), &camera);
+        particles.draw(&mut renderer, Some(game.vfs()), &camera, &item_groups);
         eprintln!("particles: {} live", particles.live_particles());
     }
     let fog = scene.fog_at(camera.position);
@@ -3334,8 +3354,13 @@ mod tests {
         assert!(world.item_count() > 0, "the level has recognised items");
 
         let mut cache = crate::item_render::ItemModelCache::new();
-        let (batches, item_draws, report) =
-            crate::item_render::rebuild(&mut renderer, game.vfs(), &world, &mut cache);
+        let (batches, item_draws, report) = crate::item_render::rebuild(
+            &mut renderer,
+            game.vfs(),
+            &world,
+            &mut cache,
+            &mut Default::default(),
+        );
         assert!(
             report.resolved > 0,
             "at least one of Branchester's items should draw with a real model"
@@ -3344,10 +3369,10 @@ mod tests {
         let placed = |batches: &[ss2_render::WorldBatch]| -> Vec<_> {
             batches.iter().flat_map(|b| b.instances.clone()).collect()
         };
-        let turning = cache.turning(&item_draws, 0.0, &mut Vec::new());
+        let turning = cache.turning(&item_draws, 0.0, &mut Vec::new(), &[]);
         assert_ne!(
             placed(&turning),
-            placed(&cache.turning(&item_draws, 0.6, &mut Vec::new())),
+            placed(&cache.turning(&item_draws, 0.6, &mut Vec::new(), &[])),
             "the items turn"
         );
         let mut batches = batches;
@@ -3377,15 +3402,20 @@ mod tests {
             "the picked-up item is no longer in the world"
         );
 
-        let (batches2, item_draws2, report2) =
-            crate::item_render::rebuild(&mut renderer, game.vfs(), &world, &mut cache);
+        let (batches2, item_draws2, report2) = crate::item_render::rebuild(
+            &mut renderer,
+            game.vfs(),
+            &world,
+            &mut cache,
+            &mut Default::default(),
+        );
         assert!(
             !item_draws2.has_model(drawn_id),
             "the picked-up item's draw is removed"
         );
         assert_eq!(report2.total, report.total - 1);
         let mut batches2 = batches2;
-        batches2.extend(cache.turning(&item_draws2, 0.0, &mut Vec::new()));
+        batches2.extend(cache.turning(&item_draws2, 0.0, &mut Vec::new(), &[]));
         let total_instances: usize = batches.iter().map(|b| b.instances.len()).sum();
         let total_instances2: usize = batches2.iter().map(|b| b.instances.len()).sum();
         assert!(

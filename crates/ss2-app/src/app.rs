@@ -92,6 +92,7 @@ use crate::scenery_render;
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, ViewModelCache, WeaponViewModel};
+use crate::vis_things::VisThings;
 use crate::wizard_scene::{ImportOffer, Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
@@ -472,6 +473,9 @@ struct Playing {
     /// it once (doors never spawn or despawn mid-level, `ss2_game::mechanisms` module docs, so
     /// unlike puppets/items there is no per-frame count to watch).
     door_built: bool,
+    /// Which of the level's items, props and doors are in a vis group, and where each stood at the start (T04-145,
+    /// `crate::vis_things`).
+    vis_things: VisThings,
     /// The clips level scripts started on static models and characters (T09-106, `script_anim`).
     script_draw: ScriptDraw,
     /// The palettes `pose_skinned_memo` has put into the renderer (T09-281): cleared whenever the skinned pool is.
@@ -1911,6 +1915,7 @@ impl App {
         // T10-164: here, after the co-op game of a hosted level has been made.
         self.keep_last_level(&level_id);
         let static_casters = crate::blob_shadow::static_casters(session.scene());
+        let vis_things = VisThings::new(session.scene().vis_things.clone());
         self.forget_dropped_input();
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
         self.phase = Some(Phase::Playing(Box::new(Playing {
@@ -1950,6 +1955,7 @@ impl App {
             door_batches: Vec::new(),
             door_draws: DoorDraws::default(),
             door_built: false,
+            vis_things,
             script_draw: ScriptDraw::default(),
             pose_memo: PoseMemo::default(),
             cutscene: CutsceneView::default(),
@@ -4390,6 +4396,7 @@ impl App {
                                     playing.session.gameplay_mut(),
                                     &mut playing.door_cache,
                                     &after_puppets,
+                                    &mut playing.vis_things,
                                 );
                             match renderer.set_skinned(draws) {
                                 Ok(()) => {
@@ -4462,6 +4469,7 @@ impl App {
                                 vfs,
                                 playing.session.gameplay(),
                                 &mut playing.item_cache,
+                                &mut playing.vis_things,
                             );
                             // Items on the move and props that swing rebuild every frame:
                             // say it only when an item comes or goes.
@@ -4477,6 +4485,13 @@ impl App {
                         }
                         playing.item_count_at_build = Some(items_left);
                     }
+                }
+                // T04-145: what is in the level at its start has been seen; what is made later is in no vis group.
+                if playing.item_count_at_build.is_some()
+                    && playing.door_built
+                    && !playing.vis_things.is_sealed()
+                {
+                    playing.vis_things.seal();
                 }
                 frame_stats::step(&mut self.stats, "items", &mut step);
                 if let Some(renderer) = self.renderer.as_mut()
@@ -4684,10 +4699,29 @@ impl App {
                 // T07-055: a door with no animated build draws as a static batch too (same
                 // `extra` list the items and held weapons already ride on).
                 // T09-273: the items that turn, posed at this frame's time.
+                // T04-145: those in a vis group the eye is too far from are left out (not over a cutscene's shot, which
+                // has a camera of its own: they all draw then).
+                let mut vis_drawn = Vec::new();
+                if !playing.item_draws.groups.is_empty()
+                    && playing.session.gameplay().current_camera().is_none()
+                    && let Some(renderer) = self.renderer.as_ref()
+                {
+                    let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {
+                        let (w, h) = w.size();
+                        w as f32 / (h.max(1) as f32)
+                    });
+                    let eye = options::with_fov(
+                        playing.session.rendered_camera(aspect),
+                        aspect,
+                        self.game.video.fov,
+                    );
+                    renderer.vis_groups_drawn(&eye, &mut vis_drawn);
+                }
                 let turning = playing.item_cache.turning(
                     &playing.item_draws,
                     playing.animation_time,
                     &mut bodies.glass,
+                    &vis_drawn,
                 );
                 // T04-087: the glass of all these goes to the refraction pass.
                 bodies
@@ -5302,7 +5336,12 @@ impl App {
                     };
                     particles.set_shadows(shadows);
                     if let Some(renderer) = self.renderer.as_mut() {
-                        particles.draw(renderer, self.levels.vfs(), &camera);
+                        particles.draw(
+                            renderer,
+                            self.levels.vfs(),
+                            &camera,
+                            &playing.item_draws.groups,
+                        );
                     }
                     frame_stats::lap(&mut self.stats, Stage::Particles, stepping);
                 }

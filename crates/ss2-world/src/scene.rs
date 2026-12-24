@@ -724,6 +724,9 @@ pub struct LevelScene {
     pub vis_flares: Vec<(Vec3, usize)>,
     /// The vis box of each effect entity whose effect is in a group, by the entity's serial.
     pub vis_effects: std::collections::BTreeMap<u32, usize>,
+    /// The vis box of each item, prop, door, portal and character whose model is in a group, by the entity's serial in
+    /// the level's file (T04-145). The placements of static models are in [`LevelScene::vis_members`].
+    pub vis_things: std::collections::BTreeMap<u32, usize>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -1806,6 +1809,7 @@ impl LevelScene {
             vis_members: Default::default(),
             vis_flares: Vec::new(),
             vis_effects: Default::default(),
+            vis_things: Default::default(),
             name: "test room".to_string(),
             gravity: Vec3::new(0.0, -30.0, 0.0),
             models: vec![ModelData {
