@@ -425,6 +425,8 @@ pub struct Crumbs {
     pub target: Option<CrumbTarget>,
     /// The directional light the crumbs are lit by (`.9`); `None` when the handle is null or names no light.
     pub light: Option<CrumbLight>,
+    /// The vis box whose group the crumbs' renderable is in, as [`StaticModel::vis_box`].
+    pub vis_box: Option<usize>,
 }
 
 /// One bag of a crumb configuration (`CCrumbBag`): what may grow where a layout cell names this bag.
@@ -850,6 +852,9 @@ pub struct World {
     pub lights: Vec<Light>,
     /// Every `SFlareEntity` that can be read (T04-089), in entity-list order; one that cannot is left out.
     pub flares: Vec<Flare>,
+    /// The entities whose effect renderable (`CEffectRenderable`) is in a vis box's group: the entity's serial and the
+    /// box, an index into [`World::vis_boxes`].
+    pub vis_effects: Vec<(u32, usize)>,
 }
 
 /// A lens flare or lamp glow: its `SFlareEntity` and the `CFlareRenderable` that carries the values.
@@ -1975,6 +1980,7 @@ impl World {
             crumbs: Vec::new(),
             lights: lights(&g),
             flares: Vec::new(),
+            vis_effects: vis_effects(&g, &vis_box_ids),
         };
         for o in &decoded.objects {
             if g.class_of(o) != "CModelInstance" {
@@ -2046,7 +2052,9 @@ impl World {
                     world.flares.extend(flare(&g, o, serial, &vis_box_ids).ok());
                 }
                 "SCrumbsEntity" => {
-                    world.crumbs.push(crumbs(&g, o, serial, name)?);
+                    world
+                        .crumbs
+                        .push(crumbs(&g, o, serial, name, &vis_box_ids)?);
                 }
                 _ => {
                     let (rotation, translation) = aspects.placement(o.id).ok_or_else(|| {
@@ -2309,6 +2317,25 @@ fn sky(
     })
 }
 
+/// The serial of every entity whose effect renderable is in a vis group, with the group's box.
+fn vis_effects(g: &Graph<'_>, vis_box_ids: &HashMap<u32, usize>) -> Vec<(u32, usize)> {
+    if vis_box_ids.is_empty() {
+        return Vec::new();
+    }
+    g.decoded
+        .objects
+        .iter()
+        .filter(|o| g.class_of(o) == "CEffectRenderable")
+        .filter_map(|o| {
+            let group = g.typed::<Grouped>(o, "").ok()?.group.0?;
+            let vis_box = *vis_box_ids.get(&group)?;
+            let owner = g.typed::<Aspect>(o, "").ok()?.owner.0?;
+            let owner = g.object(Some(owner), "an effect's owner").ok()?;
+            Some((g.typed::<Entity>(owner, "").ok()?.serial, vis_box))
+        })
+        .collect()
+}
+
 fn flare(
     g: &Graph<'_>,
     o: &Object,
@@ -2485,10 +2512,23 @@ fn bloom(
 /// A crumb field: the entity's renderable, its `CCrumbInstance`, the configuration, layout, target model and
 /// light that names. A null configuration or layout, or a target or light that is not what it should be, is
 /// left `None`/empty rather than failing the world: the field is then not drawn.
-fn crumbs(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<Crumbs> {
+fn crumbs(
+    g: &Graph<'_>,
+    o: &Object,
+    serial: u32,
+    name: String,
+    vis_box_ids: &HashMap<u32, usize>,
+) -> Result<Crumbs> {
     let entity: CrumbsEntity = g.typed(o, "a crumbs entity")?;
     let what = format!("the renderable of crumbs {}", o.id);
-    let renderable: CrumbsRenderable = g.typed(g.object(entity.renderable.0, &what)?, &what)?;
+    let object = g.object(entity.renderable.0, &what)?;
+    let renderable: CrumbsRenderable = g.typed(object, &what)?;
+    // The group of the crumbs' own renderable, not of the entity's editor picture.
+    let vis_box = g
+        .typed::<Grouped>(object, "")
+        .ok()
+        .and_then(|r| r.group.0)
+        .and_then(|id| vis_box_ids.get(&id).copied());
     let what = format!("the crumb instance of crumbs {}", o.id);
     let i: CrumbInstance = g.typed(g.object(renderable.instance.0, &what)?, &what)?;
     let mut bags = Vec::new();
@@ -2573,6 +2613,7 @@ fn crumbs(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<Crumbs
         layout,
         target,
         light,
+        vis_box,
     })
 }
 

@@ -596,6 +596,10 @@ pub struct Corpse {
     /// that cannot burst. A save from before it was saved reads it as `None`.
     #[serde(default)]
     body: Option<corpse_body::CorpseBody>,
+    /// At rest on a mover's part or a door, which carries it (T09-860). The host's own: the last
+    /// member and left out while there is none, so the snapshot's corpse record stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rest: Option<Box<corpse_fall::CorpseRest>>,
 }
 
 impl Corpse {
@@ -4296,6 +4300,7 @@ impl GameplayWorld {
                         Some(down) => down.killed(p),
                         None => corpse_fall::CorpseFall::of(p),
                     },
+                    rest: None,
                     body: p.death.map(|death| corpse_body::CorpseBody {
                         entity: *id,
                         target_id: p.target_id,
@@ -7085,7 +7090,7 @@ impl GameplayWorld {
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                 let yaw = facing::heading_of(puppet_forward(puppet));
                 let patrol_turn = puppet.patrol.turn_multiplier();
-                let result = puppet.turning.step(&facing::TurnInput {
+                let input = facing::TurnInput {
                     yaw,
                     dt,
                     want: walk.map(facing::heading_of),
@@ -7099,7 +7104,13 @@ impl GameplayWorld {
                         look_ahead || patrol.face.is_some(),
                         motion.look_cone.to_radians(),
                     ),
-                });
+                };
+                // T09-858: an aircraft's turn slows as it comes round.
+                let result = if motion.turn_ease > 0.0 {
+                    puppet.turning.step_eased(&input, motion.turn_ease)
+                } else {
+                    puppet.turning.step(&input)
+                };
                 turned = result.turned;
                 // A body in the air and a flier on its pass go on while they turn.
                 let committed = matches!(

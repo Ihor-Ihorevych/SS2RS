@@ -395,3 +395,33 @@ fn correlation(a: &[f32], b: &[f32]) -> f32 {
     }
     sab / (saa.sqrt() * sbb.sqrt())
 }
+
+#[test]
+fn the_sounding_voices_are_listed_with_their_files_and_places() {
+    let mut r = rig(
+        &[("loop.wav", tone(RATE, 4_800, 0.5))],
+        BankConfig::default(),
+    );
+    let id = r.audio.resources().sound("loop.wav");
+    assert!(r.audio.wait_loaded(WAIT));
+    let params = PlayParams {
+        spatial: Some(ss2_audio_api::Spatial::at(Vec3::X)),
+        ..PlayParams::sfx().looped()
+    };
+    let placed = r.audio.play(id, &params).unwrap();
+    let flat = r.audio.play(id, &PlayParams::sfx().looped()).unwrap();
+    let moved = VoiceUpdate {
+        position: Some(Vec3::Y),
+        ..VoiceUpdate::default()
+    };
+    r.audio.update_voice(placed, &moved).unwrap();
+    r.audio.update_voice(flat, &moved).unwrap();
+    let heard = r.audio.sounding();
+    assert_eq!(heard.len(), 2);
+    assert_eq!((heard[0].voice, heard[0].position), (placed, Some(Vec3::Y)));
+    assert_eq!((heard[1].voice, heard[1].position), (flat, None));
+    assert!(heard[0].path.ends_with("loop.wav"), "{}", heard[0].path);
+    r.audio.stop(placed, Duration::ZERO);
+    r.run(20_000);
+    assert_eq!(r.audio.sounding().len(), 1);
+}

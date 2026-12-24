@@ -36,7 +36,7 @@ pub use engine::{
     AudioEngine, DeviceState, EngineConfig, EngineStatus, ORIGINAL_MAX_SOUNDS, ORIGINAL_MIX_RATE,
 };
 pub use game_audio::{
-    DEFAULT_EFFECTS_VOLUME, DEFAULT_MASTER_VOLUME, DEFAULT_MUSIC_VOLUME, GameAudio,
+    DEFAULT_EFFECTS_VOLUME, DEFAULT_MASTER_VOLUME, DEFAULT_MUSIC_VOLUME, GameAudio, Sounding,
 };
 pub use mixer::{
     Ducking, Mixer, MixerConfig, MixerStats, SampleBuffer, VoiceState, render_offline,

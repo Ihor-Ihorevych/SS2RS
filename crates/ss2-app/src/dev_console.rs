@@ -127,6 +127,11 @@ impl DevConsole {
             "show the GPU time of each render pass (needs a graphics card with timestamp queries)",
         ))?;
         console.register_cvar(CVarSpec::new(
+            "r_draw_world",
+            CVarValue::Bool(true),
+            "draw the level's static geometry (0 leaves it out; needs sv_cheats 1)",
+        ))?;
+        console.register_cvar(CVarSpec::new(
             "net_graph",
             CVarValue::Bool(false),
             "show the network figures (needs a network session)",
@@ -198,6 +203,11 @@ impl DevConsole {
     /// Whether `sv_cheats` is on.
     pub(crate) fn cheats_on(&self) -> bool {
         self.flag("sv_cheats")
+    }
+
+    /// Whether the level's static geometry is to be drawn: not only while `r_draw_world` is off with `sv_cheats` on.
+    pub(crate) fn world_drawn(&self) -> bool {
+        self.flag("r_draw_world") || !self.cheats_on()
     }
 
     /// The names to write over the world this frame (T11-005); empty for none.

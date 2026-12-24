@@ -60,6 +60,8 @@ A group is shown or hidden by **GPU hardware occlusion culling of its box**, not
 
 The distance of step 2 is from the eye to the **box** (its nearest point, 0 inside, turned with its placement), not to a member; it is compared, times the view's zoom, with `.2` (the quality bias does not shorten it for a box as large as these, `ren_fCullBiasSizeTreshold`). The cut is hard, without a fade, and a nested box's group needs the outer box too.
 
+`AddMembersToRendering` does not look at a member's type, so effects (`CEffectRenderable`) and ground crumbs (`CCrumbsRenderable`) go with their group like models and flares. Only the drawing stops. Sounds are not renderables (a sound entity's one member is its editor picture), so the group does not silence them; no beam is a member. Behind a box, or a box it is nested in, with a finite `.2` are 1,186 effects of effect entities (31 worlds), 134 effects of items (23) and 41 crumbs (12).
+
 So: a group's members are drawn when (a) visibility groups are off entirely, or (b) the box passes its own cull-distance/frustum test **and** either occlusion testing is disabled for that box (`.3` = 0), occlusion culling is unavailable or off globally, or the box's occlusion query came back "visible enough". `AspectFlags` (`CAspect.6`, 0x80005 for every vis box) was searched for in `Engine.dll` for named bit tests and none were found as separate symbols; its bits stay open, shared with `wld-root.md`.
 
 ## The active list `CRenderingDomain.8`

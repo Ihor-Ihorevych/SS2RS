@@ -9,7 +9,7 @@
 //! ([`LodState::update`]), the runs of consecutive instances that are drawn and each instance's opacity; a skinned draw
 //! is judged by its transform ([`LodState::opacity_of_skinned`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
@@ -143,6 +143,24 @@ impl WorldGpu {
         self.lod.bias
     }
 
+    /// Which vis box's group the effect of each entity (by serial) is in.
+    pub(crate) fn set_vis_effects(&mut self, effects: impl IntoIterator<Item = (u32, usize)>) {
+        self.lod.vis_effects = effects.into_iter().collect();
+    }
+
+    /// The entities (by serial) whose effect a frame of `size` pixels from `camera` leaves out.
+    pub(crate) fn hidden_vis_effects(&self, camera: &Camera, size: (u32, u32)) -> BTreeSet<u32> {
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        self.lod.hidden_effects(camera, aspect, self.view_distance)
+    }
+
+    /// [`LodState::vis_groups`] for a frame of `size` pixels.
+    pub(crate) fn vis_groups(&self, camera: &Camera, size: (u32, u32), drawn: &mut Vec<bool>) {
+        let aspect = size.0 as f32 / size.1.max(1) as f32;
+        self.lod
+            .vis_groups(camera, aspect, self.view_distance, drawn);
+    }
+
     /// Judge every placement that has a level of detail or a cull distance at this frame's eye: the runs each static
     /// batch draws, and the opacity of the placements that fade out, written into their instances (a faded placement
     /// carries `1 - opacity` in the free float of its lighting, which the fragment shader dithers away). Call it after
@@ -226,6 +244,7 @@ pub(super) struct LodState {
     vis_members: HashMap<[u32; 16], usize>,
     vis_flares: HashMap<[u32; 3], usize>,
     vis_drawn: Vec<bool>,
+    vis_effects: BTreeMap<u32, usize>,
     /// The eye, the view's zoom and the view-distance option of the frame being drawn.
     eye: Vec3,
     zoom: f32,
@@ -243,6 +262,7 @@ impl Default for LodState {
             vis_members: HashMap::new(),
             vis_flares: HashMap::new(),
             vis_drawn: Vec::new(),
+            vis_effects: BTreeMap::new(),
             eye: Vec3::ZERO,
             zoom: 1.0,
             view_distance: 1.0,
@@ -302,10 +322,11 @@ impl LodState {
         self.vis_members.clear();
         self.vis_flares.clear();
         self.vis_drawn.clear();
+        self.vis_effects.clear();
     }
 
     /// Whether the group of `group` is drawn this frame; a placement in no group is.
-    fn group_drawn(&self, group: Option<usize>) -> bool {
+    pub(crate) fn group_drawn(&self, group: Option<usize>) -> bool {
         group
             .and_then(|g| self.vis_drawn.get(g))
             .is_none_or(|&drawn| drawn)
@@ -333,13 +354,38 @@ impl LodState {
         self.eye = camera.position;
         self.zoom = zoom_of(camera, aspect);
         self.view_distance = view_distance;
+        let mut drawn = std::mem::take(&mut self.vis_drawn);
+        self.vis_groups(camera, aspect, view_distance, &mut drawn);
+        self.vis_drawn = drawn;
+    }
+
+    /// Whether the group of each vis box is drawn as `camera` sees it, into `drawn`: for what is culled before the
+    /// frame is begun.
+    pub(crate) fn vis_groups(
+        &self,
+        camera: &Camera,
+        aspect: f32,
+        view_distance: f32,
+        drawn: &mut Vec<bool>,
+    ) {
         vis_groups_drawn(
             &self.vis_boxes,
-            self.eye,
-            self.zoom * cull_factor(self.bias).min(1.0),
+            camera.position,
+            zoom_of(camera, aspect) * cull_factor(self.bias).min(1.0),
             view_distance,
-            &mut self.vis_drawn,
+            drawn,
         );
+    }
+
+    /// The entities (by serial) whose effect is in a group that `camera` does not get to see.
+    fn hidden_effects(&self, camera: &Camera, aspect: f32, view_distance: f32) -> BTreeSet<u32> {
+        let mut drawn = Vec::new();
+        self.vis_groups(camera, aspect, view_distance, &mut drawn);
+        self.vis_effects
+            .iter()
+            .filter(|(_, group)| drawn.get(**group).is_some_and(|d| !d))
+            .map(|(serial, _)| *serial)
+            .collect()
     }
 
     /// How opaque a placement of a mesh with `tag` is drawn: 0 where the level of detail is another or the model is
@@ -689,6 +735,31 @@ mod tests {
         assert_eq!(s.opacity_of_skinned(7, &member), 0.0);
         assert_eq!(s.opacity_of_skinned(7, &free), 1.0);
         assert!(s.batch_of(7, &[free]).is_none());
+    }
+
+    #[test]
+    fn an_effect_of_a_group_past_its_distance_is_left_out() {
+        let s = LodState {
+            vis_boxes: vec![VisBox {
+                rotation: ss2_core::math::Quat::IDENTITY,
+                center: Vec3::ZERO,
+                half: Vec3::splat(1.0),
+                cull: Some(50.0),
+                parent: None,
+            }],
+            // The second names a box that is not there.
+            vis_effects: BTreeMap::from([(7, 0), (8, 3)]),
+            ..LodState::default()
+        };
+        let from = |x: f32| {
+            let camera = Camera {
+                position: Vec3::new(x, 0.0, 0.0),
+                ..Camera::default()
+            };
+            s.hidden_effects(&camera, 1.0, 1.0)
+        };
+        assert!(from(10.0).is_empty());
+        assert_eq!(from(300.0), BTreeSet::from([7]));
     }
 
     #[test]

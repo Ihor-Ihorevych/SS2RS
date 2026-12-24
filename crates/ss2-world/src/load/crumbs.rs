@@ -348,6 +348,7 @@ pub(super) fn scatter(
         max_distance: distance * settings.distance_bias,
         fade_length: c.fade_length.clamp(0.0, distance) * settings.distance_bias,
         light: light_of(c),
+        vis_box: c.vis_box,
         tiles,
         crumbs: out,
     })
@@ -375,6 +376,7 @@ mod tests {
     fn field(height: u16, gap: f32) -> Crumbs {
         let cell = u32::from(height) << 16 | 0xFF << 8;
         Crumbs {
+            vis_box: None,
             serial: 1,
             name: String::new(),
             gap,

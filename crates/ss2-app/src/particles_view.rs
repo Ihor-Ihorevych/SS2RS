@@ -48,6 +48,8 @@ struct EntityEffect {
     emitting: bool,
     /// The script starts applied ([`GameplayWorld::effect_starts`]).
     starts: u32,
+    /// Its serial in the level's file, by which its vis group is found.
+    serial: Option<u32>,
 }
 
 /// The particle effects of the level being played.
@@ -116,6 +118,7 @@ impl LevelParticles {
                 state: EffectState::Idle,
                 emitting: false,
                 starts: 0,
+                serial: setup.serial,
             });
         }
         // T09-273: and what the items, placed or yet to be made, glow with.
@@ -217,8 +220,9 @@ impl LevelParticles {
     pub(crate) fn projectile_breaks(
         &self,
         events: &[ss2_game::combat_fx::CombatFx],
+        velocity: &dyn Fn(ss2_game::projectile::ProjectileId) -> ss2_core::math::Vec3,
     ) -> Vec<ss2_game::debris::ModelBreak> {
-        self.combat.projectile_breaks(events)
+        self.combat.projectile_breaks(events, velocity)
     }
 
     /// `dt` seconds of the breath of the player whose eyes are `eyes`, frozen to `ratio` (T09-318); how loud the shiver
@@ -374,6 +378,11 @@ impl LevelParticles {
     /// time).
     pub(crate) fn draw(&mut self, renderer: &mut Renderer, vfs: Option<&dyn Vfs>, camera: &Camera) {
         self.keep_up(renderer);
+        let hidden = renderer.hidden_vis_effects(camera);
+        for e in &self.entities {
+            let off = e.serial.is_some_and(|s| hidden.contains(&s));
+            self.system.set_hidden(e.handle, off);
+        }
         self.system.build_frame(camera, &mut self.frame);
         self.textures.resize(self.system.textures().len(), None);
         self.gpu.clear();

@@ -181,6 +181,16 @@ impl Turning {
     /// of rule 5 applies) and not on a move command with a wanted velocity (a ridden walker,
     /// T09-495: the window is the step).
     pub fn step_with(&mut self, input: &TurnInput, goal_point: bool) -> TurnOutput {
+        self.turn(input, goal_point, 0.0)
+    }
+
+    /// [`Self::step`] of an aircraft (T09-858): with less than `within` radians left to turn
+    /// (`ma_fHorAngleForMaxSteering`), its turn speed falls with what is left.
+    pub fn step_eased(&mut self, input: &TurnInput, within: f32) -> TurnOutput {
+        self.turn(input, true, within)
+    }
+
+    fn turn(&mut self, input: &TurnInput, goal_point: bool, within: f32) -> TurnOutput {
         let TurnInput {
             yaw,
             dt,
@@ -231,7 +241,15 @@ impl Turning {
         };
         let delta = wrap(target - yaw);
         let limit = window * rate;
-        let speed = if delta < -limit {
+        let speed = if within > 0.0 {
+            let eased = rate * (delta / within).clamp(-1.0, 1.0);
+            // Never past the way it turns to.
+            if (eased * dt).abs() > delta.abs() {
+                delta / dt
+            } else {
+                eased
+            }
+        } else if delta < -limit {
             -rate
         } else if delta > limit {
             rate

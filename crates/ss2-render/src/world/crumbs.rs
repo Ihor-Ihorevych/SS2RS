@@ -80,6 +80,8 @@ pub struct CrumbLighting {
 /// One field of crumbs ([`crate::Renderer::set_crumbs`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrumbField {
+    /// The vis box whose group the field is in (`Renderer::set_vis_boxes`): past that box's distance none is drawn.
+    pub vis_box: Option<usize>,
     /// The draw distance from the eye, metres, in a view 90 degrees wide (the renderer scales it by the view).
     pub max_distance: f32,
     /// How many metres before `max_distance` the crumbs start to thin out (0: they stop at once).
@@ -96,6 +98,7 @@ pub struct CrumbField {
 
 /// A field on the GPU.
 struct GpuField {
+    vis_box: Option<usize>,
     max_distance: f32,
     uniform: wgpu::BindGroup,
     instances: wgpu::Buffer,
@@ -220,12 +223,13 @@ impl CrumbsGpu {
         eye: Vec3,
         frustum: &Frustum,
         scale: f32,
+        drawn: impl Fn(Option<usize>) -> bool,
     ) {
         if self.fields.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
-        for field in &self.fields {
+        for field in self.fields.iter().filter(|f| drawn(f.vis_box)) {
             pass.set_bind_group(2, &field.uniform, &[]);
             pass.set_vertex_buffer(1, field.instances.slice(..));
             for tile in &field.tiles {
@@ -384,6 +388,7 @@ impl WorldGpu {
                 }],
             });
             built.push(GpuField {
+                vis_box: field.vis_box,
                 max_distance: field.max_distance,
                 uniform,
                 instances,
@@ -403,6 +408,7 @@ mod tests {
 
     fn field() -> CrumbField {
         CrumbField {
+            vis_box: None,
             max_distance: 30.0,
             fade_length: 5.0,
             light: None,

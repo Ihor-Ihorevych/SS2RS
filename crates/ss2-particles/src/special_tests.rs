@@ -210,3 +210,31 @@ fn the_vector_of_a_clouds_effect_does_not_move_its_puffs() {
     assert!(!still.is_empty());
     assert_eq!(place([422.7, 967.6, 91.9]), still);
 }
+
+#[test]
+fn a_hidden_effect_is_left_out_of_the_frame_and_goes_on() {
+    let fx = special(ParticleKind::Atomic(Box::new(atomic(3, 4))));
+    let mut sys = ParticleSystem::new(SystemConfig::default());
+    let h = sys.spawn(
+        fx,
+        owner_at(Vec3::new(0.0, 0.0, -10.0)),
+        1.0,
+        7,
+        true,
+        false,
+    );
+    sys.update(0.1, Vec3::ZERO);
+    let camera = ss2_render_api::Camera::default();
+    let mut frame = ss2_render_api::particles::ParticleFrame::default();
+    sys.build_frame(&camera, &mut frame);
+    assert!(!frame.batches.is_empty());
+    let first = positions(&sys, h);
+    sys.set_hidden(h, true);
+    sys.update(0.1, Vec3::ZERO);
+    sys.build_frame(&camera, &mut frame);
+    assert!(frame.batches.is_empty() && frame.vertices.is_empty());
+    assert_ne!(positions(&sys, h), first, "stepped all the same");
+    sys.set_hidden(h, false);
+    sys.build_frame(&camera, &mut frame);
+    assert!(!frame.batches.is_empty());
+}
