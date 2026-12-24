@@ -2246,3 +2246,54 @@ fn a_markers_launcher_has_the_power_its_data_gives() {
     let launcher = launcher_of(&object, &[], &BTreeMap::new(), &|_| None);
     assert!(matches!(launcher, Some(Launcher::Markers { power, .. }) if power == 0.5));
 }
+
+/// T09-825: a spawnee whose spawn configuration names an animation plays it first, and its brain
+/// takes no foe until the clip is over less the model's blend time.
+#[test]
+fn a_spawnee_rises_with_its_animation_before_its_brain_starts() {
+    let mut world = GameplayWorld::new();
+    let effect = object(
+        920,
+        "CSpawnEffectConfiguration",
+        &[(
+            "CSpawnEffectConfiguration",
+            "sfxc_idSpawneeAnimation",
+            RecordValue::Text("Getup".into()),
+        )],
+    );
+    world.set_spawner_objects([(920, effect)].into());
+    let report = world.spawn_records(&[
+        with_member(
+            spawner(100, 200, &Spec::new(1, 1)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(920)),
+        ),
+        with_member(
+            puppet(200),
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File("content/test/puppet.ep".into()),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    world.set_puppet_model_clips(
+        "content/test/puppet.ep",
+        std::sync::Arc::new(ModelClips::with_full_clips([Clip::plain("Getup", 1.2)])),
+        0.2,
+    );
+    let made = world.trigger_spawner_spawn_one(id).expect("made at once");
+    assert_eq!(world.macro_animations(made).len(), 1, "the clip is playing");
+    world.puppet_mut(made).unwrap().passive = false;
+    let physics = QueryWorld::new();
+    let player = [Vec3::new(1.0, 3.7, -5.0)];
+    let profile = AiProfile::default();
+    for _ in 0..45 {
+        let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+    }
+    assert_eq!(world.puppet(made).unwrap().blackboard.foe, None, "rising");
+    for _ in 0..90 {
+        let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+    }
+    assert!(world.puppet(made).unwrap().blackboard.foe.is_some());
+}

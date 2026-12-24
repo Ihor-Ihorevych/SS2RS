@@ -179,6 +179,9 @@ pub struct SpawnEffect {
     /// `sfxc_idSpawnSourceAnimation`: the animation a spawn source plays to let a spawnee go.
     #[serde(default)]
     pub source_animation: Option<String>,
+    /// `sfxc_idSpawneeAnimation`: the animation a new spawnee plays before its brain starts.
+    #[serde(default)]
+    pub spawnee_animation: Option<String>,
     /// `sfxc_fSpawnSourceStopChance`: the chance a spawn source brakes to let a spawnee go.
     #[serde(default)]
     pub source_stop_chance: f32,
@@ -1964,6 +1967,13 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
             _ => None,
         },
+        spawnee_animation: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_idSpawneeAnimation",
+        )) {
+            Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        },
         source_stop_chance: match object.find(&MemberKey::named(
             "CSpawnEffectConfiguration",
             "sfxc_fSpawnSourceStopChance",
@@ -2089,6 +2099,13 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
                 _ => None,
             },
             source_animation: match member("sfxc_idSpawnSourceAnimation") {
+                Some(ss2_meta::Value::Ident(i)) => container
+                    .ident(*i)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string),
+                _ => None,
+            },
+            spawnee_animation: match member("sfxc_idSpawneeAnimation") {
                 Some(ss2_meta::Value::Ident(i)) => container
                     .ident(*i)
                     .filter(|n| !n.is_empty())
@@ -2298,6 +2315,7 @@ impl GameplayWorld {
                     sound: None,
                     source_attachment: None,
                     source_animation: None,
+                    spawnee_animation: None,
                     source_stop_chance: 0.0,
                     source_matches_throw: false,
                     carrier: None,
@@ -2466,6 +2484,14 @@ impl GameplayWorld {
             self.drop_puppet(id);
         }
         self.spawned_by.insert(id, spawner);
+        // `SetSpawner`: a puppet whose configuration names an animation rises with it first.
+        if let Some(clip) = self
+            .spawner_setups
+            .get(&spawner)
+            .and_then(|s| self.spawn_effect(&s.extras)?.spawnee_animation.clone())
+        {
+            self.rise_spawnee(id, &clip);
+        }
         // T09-794: only an evil spawner's puppet can be removed as lost.
         if self
             .spawner_setups
