@@ -2116,3 +2116,70 @@ fn the_frost_grows_in_from_the_edges() {
     assert!(full.iter().any(|(_, a)| *a >= 1.0));
     assert_eq!(frost(0.4), low);
 }
+
+/// T10-162: one running height for the stacked elements: it carries over between places (`hud-classes.md` 8).
+#[test]
+fn the_stacked_elements_share_one_running_height() {
+    let m = HudMetrics::new(640, 480).unwrap();
+    let hud = Hud::new();
+    let numbers = font(HudImage::NumberFont, 8, 10, 9);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: None,
+        image_size: &size_of,
+    };
+    let draw = |state: &HudState, powers: &[PowerUpShown]| {
+        let mut out = HudFrame::default();
+        let extras = StackExtras {
+            boss: None,
+            power_ups: powers,
+        };
+        hud.draw_in_with(&m, state, &extras, &res, &mut out);
+        out
+    };
+    let top = |frame: &HudFrame, image| images(frame, image)[0].y;
+    let power = |index| PowerUpShown {
+        index,
+        left: 10.0,
+        duration: 20.0,
+    };
+    let clock = Some(TimerShown {
+        left: 5.0,
+        total: 10.0,
+    });
+    let plain = full_state();
+    let air = HudState {
+        air: Some(0.5),
+        timer: clock,
+        ..full_state()
+    };
+    // The clock under the air bar, but at its own place once the frost bar is drawn between them.
+    let alone = draw(
+        &HudState {
+            timer: clock,
+            ..full_state()
+        },
+        &[],
+    );
+    assert!(top(&draw(&air, &[]), HudImage::Clock) > top(&alone, HudImage::Clock));
+    let frozen = HudState {
+        freezing: 0.5,
+        ..air.clone()
+    };
+    assert_eq!(
+        top(&draw(&frozen, &[]), HudImage::Clock),
+        top(&alone, HudImage::Clock)
+    );
+    // The first power-up stays, the second drops by the air bar too.
+    let dry = draw(&plain, &[power(0), power(2)]);
+    let wet = draw(
+        &HudState {
+            air: Some(0.5),
+            ..full_state()
+        },
+        &[power(0), power(2)],
+    );
+    let (first, second) = (HudImage::PowerUp(0), HudImage::PowerUp(2));
+    assert_eq!(top(&wet, first), top(&dry, first));
+    assert!(top(&wet, second) > top(&dry, second));
+}

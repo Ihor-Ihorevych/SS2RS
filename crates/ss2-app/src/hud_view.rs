@@ -21,9 +21,10 @@ use ss2_render::{ImageHandle, Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
-    AmmoIcon, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState, Insets,
-    ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, RadarDot, RadarShown,
-    ScopeShown, Talker, VERTICAL_ROWS, WeaponListShown, edge_for, overlays, scope,
+    AmmoIcon, BossShown, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState,
+    Insets, ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, RadarDot,
+    RadarShown, ScopeShown, StackExtras, Talker, VERTICAL_ROWS, WeaponListShown, edge_for,
+    overlays, scope,
 };
 use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, Rect, Vec2};
@@ -643,25 +644,33 @@ impl HudView {
         )
         .map(|m| m.with_user_scale(self.user_scale));
         if let Some(m) = &metrics {
-            self.hud.draw_in(m, state, &res, &mut self.frame);
+            // T10-162: the boss's bar and the power-ups stack with the state's own elements.
+            let name = self
+                .boss
+                .as_ref()
+                .map(|(n, _)| Self::boss_text(&self.strings, self.boss_own_name.as_deref(), n));
+            let extras = StackExtras {
+                boss: self
+                    .boss
+                    .as_ref()
+                    .zip(name.as_deref())
+                    .map(|((_, r), name)| BossShown {
+                        name,
+                        ratio: *r,
+                        icon: self.boss_icon.as_ref().and_then(|(_, icon)| *icon),
+                        flash: self.hud.boss_flash(self.boss_invulnerable),
+                    }),
+                power_ups: &self.power_ups,
+            };
+            self.hud
+                .draw_in_with(m, state, &extras, &res, &mut self.frame);
         }
         if state.visible
             && let Some(m) = &metrics
         {
-            if let Some((name, ratio)) = self.boss.as_ref().map(|(n, r)| {
-                (
-                    Self::boss_text(&self.strings, self.boss_own_name.as_deref(), n),
-                    *r,
-                )
-            }) {
-                let icon = self.boss_icon.as_ref().and_then(|(_, icon)| *icon);
-                let flash = self.hud.boss_flash(self.boss_invulnerable);
-                overlays::boss(m, &res, &mut self.frame, &name, ratio, icon, flash);
-            }
             for bar in &self.world_bars {
                 world_bar(&mut self.frame, m, bar);
             }
-            overlays::power_ups(m, &res, &mut self.frame, &self.power_ups);
             if let Some(radar) = &self.radar {
                 ss2_ui::hud::radar::radar(m, &res, &mut self.frame, radar);
             }
