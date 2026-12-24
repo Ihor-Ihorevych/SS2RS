@@ -72,6 +72,10 @@ enum Step {
     Piece(String),
     Item(String),
     Play(PlayStep),
+    /// List the pictures of the effects read so far: they become steps of their own.
+    Pictures,
+    /// A picture of a particle effect, by its path.
+    Picture(String),
     /// Build the pipelines of one more kind of material pass (T05-008); it comes again until there are none left.
     Pipeline,
 }
@@ -248,6 +252,8 @@ impl Entry {
                 .into_iter()
                 .map(Step::Play),
         );
+        // T03-046: last, for the steps above read effects too.
+        steps.push_back(Step::Pictures);
         Ok(())
     }
 
@@ -263,12 +269,34 @@ impl Entry {
                 playing.projectile_models.load(renderer, vfs, source);
                 "projectile"
             }
+            Step::Pictures => {
+                if let Some(particles) = playing.particles.as_mut() {
+                    let missing = particles.missing_pictures(renderer);
+                    tracing::info!(pictures = missing.len(), "the effects' pictures to read");
+                    self.steps.extend(missing.into_iter().map(Step::Picture));
+                }
+                "effects"
+            }
+            Step::Picture(path) => {
+                if let Some(particles) = playing.particles.as_mut() {
+                    particles.load_picture(renderer, vfs, &path);
+                }
+                "effect picture"
+            }
             Step::Breaking(model) => {
+                if let Some(particles) = playing.particles.as_mut() {
+                    particles.prepare_break(vfs, &model);
+                }
                 let pieces = playing.debris.pieces_of(vfs, &model);
                 self.steps.extend(pieces.into_iter().map(Step::Piece));
                 "destruction"
             }
             Step::BreakingKind(params) => {
+                if let Some(model) = playing.debris.model_of(vfs, &params)
+                    && let Some(particles) = playing.particles.as_mut()
+                {
+                    particles.prepare_break(vfs, &model);
+                }
                 let pieces = playing.debris.pieces_of_kind(vfs, &params);
                 self.steps.extend(pieces.into_iter().map(Step::Piece));
                 "destruction"

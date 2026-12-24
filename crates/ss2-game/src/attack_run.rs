@@ -16,9 +16,9 @@
 //! * The puppet stops for the whole swing and plays `ma_idAnimation`, a term of the model's
 //!   animation scheme; the swing ends after `max(clip length - blend time, 1e-5)`.
 //! * **The blow lands at the animation's `Melee blast (<id>)` event**, once per event, in the
-//!   blast of that id: the foe is hit when it is inside `mb_fDamageRadius` of the puppet at that
-//!   moment, measured from the blast's attachment on the model to the foe's body. Where the
-//!   attachment or the body is not known, the eye-to-foe reach plus the foe's body radius
+//!   blast of that id: everything inside `mb_fDamageRadius` of the blast's attachment on the
+//!   model is hit at that moment, the foe and everybody else but the puppet itself (T09-822; the
+//!   play session does it, `play_blows`). Where the attachment is not known, only the foe is, and the eye-to-foe reach plus the foe's body radius
 //!   ([`ExecContext::melee_slack`] without a body) stands in, **labelled**. A blast whose
 //!   attachment the model lacks (T09-312) lands nothing, as in the original. A clip with no such event hurts nobody,
 //!   as in the original.
@@ -249,7 +249,14 @@ impl MeleeRun {
             && planned.at <= self.elapsed
         {
             self.next += 1;
-            if blow_reaches(&planned.blow, ctx) {
+            // A blow with its attachment's place lands on whatever its sphere meets, the foe or
+            // not (`land_script_blow` decides); it only needs a target to happen at all.
+            let lands = if planned.blow.origin.is_some() {
+                ctx.foe_distance.is_some()
+            } else {
+                blow_reaches(&planned.blow, ctx)
+            };
+            if lands {
                 fires.push(Fire::Melee {
                     damage: planned.damage,
                     blow: planned.blow,
@@ -265,16 +272,10 @@ impl MeleeRun {
     }
 }
 
-/// Whether a blow reaches the foe: the foe's body is within the blast's radius of the blast's
-/// attachment (`puppet-attacks.md` section 7 step 5). Without the attachment's geometry (a model
-/// whose attachments were not read, a hand-built puppet) the stand-in stands: the puppet-to-foe
-/// reach to the foe's eye, less the foe's body radius when the body is known (the nearest point
+/// Whether a blow without the attachment's geometry (a model whose attachments were not read, a
+/// hand-built puppet) reaches the foe. The stand-in: the puppet-to-foe reach to the foe's eye, less the foe's body radius when the body is known (the nearest point
 /// of the body is that much closer than its eye), else plus [`ExecContext::melee_slack`].
 fn blow_reaches(blow: &Blow, ctx: &ExecContext) -> bool {
-    if let (Some(origin), Some(body)) = (blow.origin, ctx.foe_body) {
-        let at = origin.transformed(&ctx.model).position;
-        return body.distance_to(at) <= blow.radius;
-    }
     let slack = ctx.foe_body.map_or(ctx.melee_slack, |b| b.radius);
     ctx.foe_distance.is_some_and(|d| d <= blow.radius + slack)
 }
@@ -514,6 +515,17 @@ impl ShootRun {
     /// Where the series' air-attack mover flies to this tick, `None` for a series without one.
     pub fn air_goal(&mut self, ctx: &ExecContext) -> Option<ss2_core::math::Vec3> {
         self.air.as_mut().and_then(|a| a.goal(ctx))
+    }
+
+    /// Count the shooting blasts from `fired`, the puppet's count before this series: the
+    /// original never resets it, so one-shot series still take their shoot animations in turn.
+    pub(crate) fn count_blasts_from(&mut self, fired: usize) {
+        self.blasts_fired = fired;
+    }
+
+    /// The puppet's shooting blasts so far.
+    pub(crate) fn blasts_fired(&self) -> usize {
+        self.blasts_fired
     }
 
     /// The shots the series spent since the last call: the caller takes them off the puppet's counts.

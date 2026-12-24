@@ -61,6 +61,7 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
         world,
         mut session,
         chapter_name,
+        chapter_source: _,
         nearest_chapters: _,
         reconciled: _,
         events: _,

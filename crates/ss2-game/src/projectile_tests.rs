@@ -2075,3 +2075,34 @@ fn a_young_projectile_still_bursts_on_a_puppet() {
     assert_eq!(bursts.len(), 1);
     assert!(bursts[0].position.z > -6.0, "{:?}", bursts[0].position);
 }
+
+#[test]
+fn a_projectile_told_what_it_hit_at_once_gives_it_the_direct_hit() {
+    let mut world = ProjectileWorld::new();
+    let start = Vec3::new(0.0, 5.0, 0.0);
+    let id = world.spawn(basic_spawn(
+        grenade_class(3.0),
+        start,
+        Vec3::new(0.0, 0.0, -1.0),
+    ));
+    world.hit_at_once_on(id, TargetId(7));
+    let e = world.step(DT, &floor_world(), GRAVITY, &[]);
+    assert_eq!(
+        e[0].direct_hit,
+        Some(DirectHit {
+            target: TargetId(7)
+        })
+    );
+}
+
+#[test]
+fn only_a_projectile_with_piercing_power_pierces_at_all() {
+    let mut world = ProjectileWorld::new();
+    let at = Vec3::new(0.0, 5.0, 0.0);
+    let plain = world.spawn(basic_spawn(grenade_class(3.0), at, Vec3::NEG_Z));
+    let mut class = grenade_class(3.0);
+    class.piercing.at_zero = 300.0;
+    let ball = world.spawn(basic_spawn(class, at, Vec3::NEG_Z));
+    assert!(!world.pierces_at_all(plain));
+    assert!(world.pierces_at_all(ball));
+}

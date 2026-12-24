@@ -2298,10 +2298,11 @@ fn a_corpse_thrown_under_water_is_slowed_by_it() {
     assert!(wet < dry - 0.1, "wet {wet}, dry {dry}");
 }
 
-// T09-148: a mover's part is jumped onto as the static level is, another moving box is not.
+// T09-148: a mover's part and a door are jumped onto as the static level is, another moving box
+// is not.
 #[test]
-fn a_puppet_jumps_onto_a_mover_s_part_and_not_onto_a_prop() {
-    for (id, jumps) in [(1u64 << 62, 1), (900, 0)] {
+fn a_puppet_jumps_onto_a_mover_s_part_and_a_door_and_not_onto_a_prop() {
+    for (id, jumps) in [(1u64 << 62, 1), (901, 1), (900, 0)] {
         let mut level = Level::default();
         level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
         let mut world = level.world();
@@ -2319,7 +2320,7 @@ fn a_puppet_jumps_onto_a_mover_s_part_and_not_onto_a_prop() {
             nav: None,
             gravity: DEFAULT_GRAVITY,
             platforms: true,
-            doors: &[],
+            doors: &[901],
         };
         let mut ground = Ground::default();
         let mut at = Vec3::ZERO;

@@ -1093,3 +1093,22 @@ fn a_kick_through_every_phase_of_a_prop_blasts_once() {
     world.sync_deaths();
     assert_eq!(world.take_death_explosions().len(), 1);
 }
+
+#[test]
+fn a_platform_falls_when_a_script_unlinks_its_last_tie_to_the_world() {
+    let named = |id| Record {
+        id,
+        ..tie(None, Some(1))
+    };
+    let (mut world, platform, _) = hanging_world(&[named(50), named(51)]);
+    let joints: Vec<EntityId> = world.external_joints.keys().copied().collect();
+    assert_eq!(joints.len(), 2);
+    assert!(world.prop(platform).unwrap().swing().is_none(), "held");
+    world.external_joint_action(&joints[..1], "Unlink", &[]);
+    assert!(
+        world.prop(platform).unwrap().swing().is_none(),
+        "still tied"
+    );
+    world.external_joint_action(&joints[1..], "Unlink", &[]);
+    assert!(released(&world, platform));
+}

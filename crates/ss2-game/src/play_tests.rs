@@ -2306,6 +2306,61 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
     assert!((s.walker.velocity - before).y > 2.0);
 }
 
+/// T09-822: an enemy's own swing lands on whoever its sphere meets, not on its foe alone.
+#[test]
+fn an_enemys_blow_hits_the_other_enemy_beside_it_as_well_as_the_player() {
+    use crate::enemy_attacks::Blow;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 105);
+    let beside = s.gameplay.puppet(who).unwrap().position + Vec3::X * 1.2;
+    let other = spawn_test_puppet(&mut s, 106, beside);
+    s.gameplay.puppet_mut(who).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(0));
+    s.gameplay.puppet_mut(other).unwrap().max_health = 1000.0;
+    s.gameplay.puppet_mut(other).unwrap().health = 1000.0;
+    let reach = s.gameplay.puppet(who).unwrap().position.distance(s.feet()) + 1.0;
+    let blow = Blow {
+        radius: reach,
+        origin: Some(crate::model_attach::Placement {
+            position: Vec3::ZERO,
+            rotation: ss2_core::math::Quat::IDENTITY,
+        }),
+        ..Blow::STAND_IN
+    };
+    let before = s.health();
+    s.land_enemy_blow(who, 10.0, AttackGeometry::Blow(blow));
+    assert_eq!(s.health(), before - 10.0, "the player, once");
+    // Six times as much between two evil characters.
+    assert_eq!(s.gameplay.puppet(other).unwrap().health, 940.0);
+}
+
+/// T09-822: one blast is taken by every player inside it, once each.
+#[test]
+fn an_enemys_blow_hits_every_player_in_its_reach() {
+    use crate::enemy_attacks::Blow;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 105);
+    let two = PlayerSlot(1);
+    assert!(s.seat_player(two, "Two"));
+    s.step_seats(&[(two, crate::coop::NetInput::default())], 1.0 / 60.0);
+    for _ in 0..200 {
+        s.step_seats(&[], 1.0 / 60.0);
+    }
+    s.gameplay.puppet_mut(who).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(0));
+    let health = |s: &mut PlaySession, slot| s.as_player(slot, |s| s.health()).unwrap();
+    let before = [health(&mut s, PlayerSlot(0)), health(&mut s, two)];
+    let blow = Blow {
+        radius: 100.0,
+        origin: Some(crate::model_attach::Placement {
+            position: Vec3::ZERO,
+            rotation: ss2_core::math::Quat::IDENTITY,
+        }),
+        ..Blow::STAND_IN
+    };
+    s.land_enemy_blow(who, 10.0, AttackGeometry::Blow(blow));
+    let after = [health(&mut s, PlayerSlot(0)), health(&mut s, two)];
+    assert_eq!(after, [before[0] - 10.0, before[1] - 10.0]);
+}
+
 // ---- T09-015: weapons ----------------------------------------------------------------------
 
 /// A player-owned shell that blows up where it is after `life` seconds: `area` splash at the blast
@@ -4161,6 +4216,28 @@ fn kill_all_kills_every_puppet_and_marks_the_level_cheated() {
     assert_eq!(s.cheat_kill_all(), 2);
     assert_eq!(s.gameplay.puppet_count(), 0);
     assert!(s.level_statistics(0).cheated);
+}
+
+#[test]
+fn spawn_puts_copies_in_front_of_the_player_and_marks_the_level_cheated() {
+    let mut s = session();
+    assert!(
+        s.cheat_spawn("kleer", 1)
+            .unwrap_err()
+            .contains("no characters")
+    );
+    assert!(!s.level_statistics(0).cheated);
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 10, cam.position + cam.forward() * 3.0);
+    s.gameplay.puppet_mut(id).unwrap().params_path = Some("x/Kleer.ep".into());
+    assert_eq!(s.cheat_spawn("kleer", 2).unwrap(), "spawned 2 x kleer");
+    assert_eq!(s.gameplay.puppet_count(), 3);
+    assert!(s.level_statistics(0).cheated);
+    let feet = s.feet();
+    for p in s.gameplay.alive_puppets().filter(|p| p.entity != id) {
+        let to = p.position - feet;
+        assert!(to.dot(cam.forward()) > 1.0, "{to}");
+    }
 }
 
 #[test]

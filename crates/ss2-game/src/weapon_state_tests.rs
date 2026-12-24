@@ -598,3 +598,24 @@ fn held_trigger_rate_of_the_uzi_and_the_minigun_over_three_seconds() {
     assert!(shots_held_for(0.035, 1000, 3) <= 86);
     assert_eq!(shots_held_for(0.035, 10, 3), 59);
 }
+
+#[test]
+fn a_weapon_brought_up_is_bored_without_a_shot_and_again_after_the_boring_clip() {
+    let p = WeaponTimingParams {
+        boring_anim_duration: Some(1.0),
+        ..WeaponTimingParams::default()
+    };
+    let mut ammo = UnlimitedAmmo;
+    let mut w = WeaponMachine::new();
+    w.step(4.0, false, &p, &mut ammo);
+    assert_eq!(w.state(), WeaponState::Idle);
+    w.step(1.5, false, &p, &mut ammo);
+    assert_eq!(w.state(), WeaponState::Boring);
+    // The clip ends: idle, and five more seconds before the next one.
+    w.step(1.0, false, &p, &mut ammo);
+    assert_eq!(w.state(), WeaponState::Idle);
+    w.step(4.9, false, &p, &mut ammo);
+    assert_eq!(w.state(), WeaponState::Idle);
+    w.step(0.2, false, &p, &mut ammo);
+    assert_eq!(w.state(), WeaponState::Boring);
+}

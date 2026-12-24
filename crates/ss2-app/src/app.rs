@@ -368,13 +368,15 @@ fn hud_state_of(
     })();
     // T09-037: the left hand's, only when it uses another kind than the right's.
     let left_ammo = (|| {
-        ammo?;
+        if riding {
+            return None;
+        }
         let weapons = playing.weapons.as_ref()?;
         let vfs = vfs?;
         let right = playing.weapon_cache.get(vfs, weapons.current()?)?.ammo_kind;
         let left = weapons.left_weapon()?;
-        let kind = playing.weapon_cache.get(vfs, left)?.ammo_kind?;
-        (Some(kind) != right).then(|| AmmoShown {
+        let kind = playing.weapon_cache.get(vfs, left)?.ammo_kind;
+        hud_view::left_ammo_kind(right, kind).map(|kind| AmmoShown {
             icon: hud_view::ammo_icon(kind),
             count: Some(weapons.ammo().count(kind)),
         })
@@ -1299,6 +1301,7 @@ impl App {
             match request {
                 ConsoleRequest::Quit => self.exit = true,
                 ConsoleRequest::Players => self.print_players(), // T08-062
+                ConsoleRequest::Inspect => self.print_inspect(),
                 ConsoleRequest::Kick(slot) => {
                     let (text, kind) = match &mut self.coop {
                         Some(coop) if !coop.is_client() => match coop.kick(slot) {
@@ -1409,7 +1412,7 @@ impl App {
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
         let mut weapon_cache = WeaponDataCache::new(false);
         // T09-039: which overlays are on is `r_debug`'s (the gameplay one unless switched off).
-        let mut debug_draw = DebugDraw::new(4096, 0);
+        let mut debug_draw = DebugDraw::new(16_384, 128);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         // T07-091: the loading thread has usually made the session and its effects already.
         let (mut session, mut ready_particles) = match prepared {
@@ -2594,7 +2597,12 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.weapons.as_ref().and_then(PlayerWeapons::current) != Some(sniper_zoom::SNIPER) {
+        if playing.session.riding().is_some()
+            || !playing
+                .weapons
+                .as_ref()
+                .is_some_and(PlayerWeapons::may_zoom)
+        {
             return;
         }
         // With combo weapons the button fires the left hand.
@@ -3120,13 +3128,20 @@ impl App {
                         "script message"
                     );
                     // T10-141: the Game options' boxes say which speakers are written and which are heard.
-                    if self.game.speech.subtitles_of(line.speaker) {
+                    // T10-160: and a dead player gets neither. The icon goes with the writing.
+                    let alive = playing.session.vitals().is_alive();
+                    let (written, heard) = hud_view::line_reaches(
+                        alive,
+                        self.game.speech.subtitles_of(line.speaker),
+                        self.game.speech.voice_of(line.speaker),
+                    );
+                    if written {
                         self.hud
                             .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
                     }
                     // T06-030: and heard.
                     if let Some(sound) = &line.sound
-                        && self.game.speech.voice_of(line.speaker)
+                        && heard
                     {
                         self.sound.say(&mut playing.sounds, line.speaker, sound);
                     }
@@ -3134,7 +3149,9 @@ impl App {
                     if let Some(jingle) = &line.jingle {
                         self.sound.jingle(&mut playing.sounds, jingle);
                         // T09-092: the finder's Netricsa icon stays for the message and half a second.
-                        self.hud.show_netricsa_for(line.stay + 0.5);
+                        if written {
+                            self.hud.show_netricsa_for(line.stay + 0.5);
+                        }
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
@@ -3251,8 +3268,11 @@ impl App {
                     && !playing.session.hands_busy();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
-                let holds_sniper = playing.weapons.as_ref().and_then(PlayerWeapons::current)
-                    == Some(sniper_zoom::SNIPER);
+                let holds_sniper = playing.session.riding().is_none()
+                    && playing
+                        .weapons
+                        .as_ref()
+                        .is_some_and(PlayerWeapons::may_zoom);
                 if let Some(zoom) = playing.sniper_zoom.as_mut() {
                     // T10-020b: and with its holder.
                     if !holds_sniper || !playing.session.vitals().is_alive() {
@@ -3299,7 +3319,10 @@ impl App {
                     );
                     // T09-774: enemy multiplier and infinite ammunition.
                     playing.session.sync_weapon_rules(weapons);
-                    let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
+                    // T09-819: a ride puts the weapons down and they come up again after it.
+                    let riding = playing.session.riding().is_some();
+                    let mut events = weapons.set_riding(riding, &mut playing.weapon_cache, vfs);
+                    events.extend(weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs));
                     let time = playing.animation_time as f32;
                     for event in events {
                         // T09-015g: the sounds no animation event names (the saw's).
@@ -3677,7 +3700,12 @@ impl App {
                 self.hud.set_radar(radar);
                 let player = ss2_game::entities::player_entity_id(playing.session.local_slot());
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
-                self.hud.set_netricsa(netricsa);
+                self.hud.set_netricsa(
+                    netricsa,
+                    self.game
+                        .speech
+                        .subtitles_of(ss2_game::entities::Speaker::Netricsa),
+                );
                 let vertical = self.state.settings.vertical_weapons_list;
                 let state = hud_state_of(
                     playing,
@@ -3783,6 +3811,9 @@ impl App {
         // T09-039: this frame's debug lines (live-projectile crosses and fading impact marks);
         // empty outside `Playing`, which also clears whatever the renderer drew last.
         let mut debug_lines = Vec::new();
+        // T11-005: asked before the level is borrowed below.
+        let developer = self.developer_on();
+        self.dev.set_labels(DrawList::default());
         // T10-047: the original's menus, once their pictures and fonts are read.
         if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
             self.menu_view.load(renderer, vfs);
@@ -4599,6 +4630,9 @@ impl App {
                         .filter_map(|(id, _)| playing.session.gameplay().mover_position(id)),
                     DebugColor::MAGENTA,
                 );
+                if developer {
+                    crate::dev_layers::draw(&mut playing.debug_draw, &playing.session);
+                }
                 debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section
                 // summary point 5) needs the window's aspect ratio, widened and clamped there.
@@ -4640,6 +4674,11 @@ impl App {
                     {
                         tracing::warn!(error = %e, "viewmodel weapon not hidden");
                     }
+                }
+                if developer {
+                    let labels =
+                        crate::dev_layers::labels(&playing.debug_draw, &camera, window.0, window.1);
+                    self.dev.set_labels(labels);
                 }
                 // T04-013: the effect entities' particles, stepped by the play time since the last
                 // frame (a paused game holds them still) and seen from the final camera.
@@ -5021,6 +5060,14 @@ impl App {
                 });
             (rendered, picture)
         };
+        // T03-046: and the driver is done with all it was given before the player sees the level. It goes on for a
+        // tenth of a second after the first pictures, and the frame it then catches up with waits for it.
+        if cover.is_some()
+            && self.covered == 0
+            && let Some(renderer) = &self.renderer
+        {
+            renderer.finish_gpu_work();
+        }
         frame_stats::lap(&mut self.stats, Stage::Render, rendering);
         if let (Some(stats), Some(renderer)) = (&mut self.stats, &self.renderer) {
             stats.record_wait(renderer.picture_wait());
