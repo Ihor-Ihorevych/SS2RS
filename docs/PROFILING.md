@@ -154,33 +154,41 @@ in turns, the median of the runs.
 | 200 more props, their first 3 s, one tick | median ms | 0.72 | 0.51 |
 | 200 more props, the 7 s after, one tick | median ms | 0.82 | 0.61 |
 
-No scene is slower by more than 10 %. The fights of the two builds are not the same fight (behaviour changed
-between them): 16 and 17 of the enemies had a foe with 30, 95 and 93 with 200. A tick here is
+No scene's median is slower by more than 10 %. The best runs agree except in two places where the new build's best
+is 24 % higher: the resolve stage of the `7_7` load (810 ms against 1008; one run of the old build was that fast,
+its other five took 1153 to 1561 ms, the new build's six 1008 to 1224) and the 99th percentile of the 30-enemy
+fight (2.7 ms against 3.3; the runs of the two builds overlap, 2.7 to 8.3 and 3.3 to 8.2). The best whole loads and
+median ticks are equal or lower. The fights of the two builds are not the same fight (behaviour changed between
+them): 16 and 17 of the enemies had a foe with 30, 95 and 93 with 200. A tick here is
 `PlaySession::update` with the player standing, not shooting and kept alive. The load is the game's stages up to
 the first tick, without the models and textures the app uploads.
 
 ### What a think step costs
 
-`GameplayWorld::think_ai` alone, 8 kinds of enemy of `1_1` around the start, no scripts, the mean of 240 ticks
-(two runs).
+`GameplayWorld::think_ai` alone, 8 kinds of enemy of `1_1` within 35 m of the start, no scripts, the mean of 240
+ticks (two runs).
 
 | Horde | 50 | 150 | 300 | 600 |
 |---|---|---|---|---|
-| quiet, near the player (stepped every tick), ms | | 1.0 to 1.3 | | 3.8 to 4.1 |
-| quiet, far from him (stepped every 32nd tick), ms | | 0.9 to 1.2 | | 2.7 to 3.5 |
-| enemies near him (fighting or looking), ms | 1.4 to 2.0 | 4.2 to 5.6 | 6.9 to 8.1 | 11.2 to 11.6 |
+| quiet, a player within 15 m of each (all stepped), ms | | 0.6 to 0.9 | | 10.1 to 12.4 |
+| quiet, the player 10 km off (stepped every 32nd tick), ms | | 0.5 | | 4.2 to 5.5 |
+| enemies, one player at the start, ms | 1.0 to 1.1 | 2.9 to 3.9 | 7.2 to 9.9 | 16.2 to 18.9 |
+| of those, with a foe | 17 | 53 | 89 | 128 |
 
-A path search to the player (`NavGraph::find_waypoints`) took 0.002 to 0.006 ms on average in `1_1` and `7_7`, at
-most 0.022 ms at the 99th percentile.
+The quiet rows are friendly characters, which have no foe. "Near" has 11 or 12 players standing among them, and the
+cost per character rises with the size of the horde, as they stand closer together.
+
+A path search to the player (`NavGraph::find_waypoints`) took 0.002 to 0.008 ms on average in `1_1` and `7_7`, under
+0.025 ms at the 99th percentile.
 
 What follows for the AI budget (the constants stay):
 
-- A quiet puppet costs 5 to 9 microseconds when stepped and nearly as much when it coasts, so the cap of 150
-  thoughts (`think_rate::THOUGHT_CAP`) bounds about 1 ms of a 16.7 ms tick. It only binds from a few hundred
-  quiet puppets on, and a lower cap would save little: coasting keeps their animation and floor.
-- The bands hold back quiet puppets only, so they do not touch a fight's cost, which is 19 to 40 microseconds a
-  puppet. 600 enemies awake at once take two thirds of a tick.
-- The path budget (8 requests a tick) is under 0.2 ms even at the slowest search seen.
+- The cap of 150 thoughts (`think_rate::THOUGHT_CAP`) limits only quiet puppets that are held back, and coasting is
+  not free: such a puppet still animates and keeps its floor. A step costs about 2 to 12 microseconds more than a
+  coast here, so 150 thoughts are at most about 2 ms of a 16.7 ms tick.
+- The bands and the cap do not touch puppets that are busy. 600 enemies around the player cost about a whole tick
+  whatever these constants are.
+- The path budget (8 requests a tick) is under 0.2 ms at the 99th percentile search.
 
 Not measured: a phone, the draw and upload of these hordes, and a horde that the player shoots.
 

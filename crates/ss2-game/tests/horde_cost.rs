@@ -243,8 +243,15 @@ fn think(vfs: &ss2_vfs::LayeredVfs, scene: &str, n: usize, side: i64, far: bool)
     let (mut session, bytes) = enter(vfs, "1_1", false);
     run(&mut session, 30);
     let at = session.feet();
-    // Near: all inside the first band (15 m), where the gate holds nobody back.
-    let places = floor_places(&bytes, at, 3.0..14.0);
+    let floor = floor_places(&bytes, at, 3.0..35.0);
+    // Spread over the floor; more of them than places stand a little aside of one another.
+    let places: Vec<Vec3> = (0..n)
+        .map(|i| {
+            let round = (i / floor.len()) as f32;
+            let spot = (i * floor.len() / n.min(floor.len())) % floor.len();
+            floor[spot] + Vec3::new((round % 5.0) * 0.8, 0.0, (round % 7.0) * 0.6)
+        })
+        .collect();
     let mut kinds = kinds(&bytes, "SPuppetEntity", &["en_pppPuppetParams"], 8);
     for record in &mut kinds {
         record
@@ -262,14 +269,25 @@ fn think(vfs: &ss2_vfs::LayeredVfs, scene: &str, n: usize, side: i64, far: bool)
     world.spawn_records(&copies(&kinds, "SPuppetEntity", ["30", "40"], n, &places));
     world.resolve_enemy_attacks(vfs, session.ai_profile());
     let mut physics = build_static(session.scene()).unwrap();
-    let player = if far { at + Vec3::X * 10_000.0 } else { at };
+    // Where the players stand. For a quiet horde near them, enough of them that each character is in
+    // the first band (15 m) of one, where the gate holds nobody back; far, one player 10 km off.
+    let mut players = vec![at];
+    if far {
+        players = vec![at + Vec3::X * 10_000.0];
+    } else if side == 0 {
+        for p in &places {
+            if players.len() < 16 && players.iter().all(|q| q.distance(*p) > 12.0) {
+                players.push(*p);
+            }
+        }
+    }
     let profile = *session.ai_profile();
     let mut ticks = Vec::new();
     for tick in 0..360 {
         physics.set_dynamic(world.colliders());
-        world.sync_player(0, player, true, 100.0);
+        world.sync_player(0, players[0], true, 100.0);
         let t = Instant::now();
-        let _ = world.think_ai(&physics, &[player], &profile, DT);
+        let _ = world.think_ai(&physics, &players, &profile, DT);
         if tick >= 120 {
             ticks.push(ms(t));
         }
@@ -281,6 +299,12 @@ fn think(vfs: &ss2_vfs::LayeredVfs, scene: &str, n: usize, side: i64, far: bool)
         .filter(|p| ss2_game::think_rate::is_quiet(p))
         .count();
     cost(scene, "quiet", quiet as f64);
+    let near = world
+        .alive_puppets()
+        .filter(|p| players.iter().any(|q| q.distance(p.position) < 15.0))
+        .count();
+    cost(scene, "within_15m_of_a_player", near as f64);
+    cost(scene, "players", players.len() as f64);
 }
 
 /// The paths of a horde: from the floor around the start to the start, as a chase asks for them.
