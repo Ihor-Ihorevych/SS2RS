@@ -288,6 +288,8 @@ mod author.
 - Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
 - Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.
 - Co-op: players a script brings to the chapter, or who come back to it after a death, stand around it instead of inside one another.
+- The blast of an exploding enemy, barrel or crate no longer counts as a shot at the targets and switches that only a direct hit should set off (T09-855).
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
 - Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).

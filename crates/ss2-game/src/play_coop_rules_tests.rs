@@ -1046,3 +1046,46 @@ fn a_barrel_s_blast_is_not_stopped_by_the_wreck_it_leaves() {
         "{left:?} of {health}"
     );
 }
+
+/// T09-855: a death explosion is range damage as a rocket's is, so a model that takes none (it is
+/// on the roster only because a script asked for its direct hits) does not tell of one.
+#[test]
+fn a_death_explosion_is_no_hit_on_a_model_that_takes_no_range_damage() {
+    use crate::macros::MacroValue;
+    use ss2_sim::{Record, RecordValue, Transform};
+    let mut s = team();
+    let id = hunter(&mut s);
+    let at = s.gameplay_mut().puppet_mut(id).unwrap().position + Vec3::new(3.0, 1.0, 0.0);
+    let world = s.gameplay_mut();
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(7, "CStaticModelEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(7));
+    let doll = world.spawn_records(&[record]).entities[0].1.unwrap();
+    world.set_event_log(true);
+    world.action_for_test(MacroValue::Entity(doll), "ReportDamage", &[]);
+    let around = ss2_render_api::Aabb::new(at - Vec3::splat(0.5), at + Vec3::splat(0.5));
+    let setup = crate::entities::StaticSetup::telling(7, "doll.mdl", around, 0..0);
+    assert_eq!(world.register_static_breakables(vec![setup]), 1);
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.death = Some(crate::enemy_attacks::DeathExplosion {
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 60.0,
+        falloff: 12.0,
+        hotspot: 8.0,
+        impulse: 0.0,
+        up_ratio: 0.0,
+    });
+    puppet.accumulated_damage = 1000;
+    puppet.alive = false;
+    world.sync_deaths();
+    s.apply_death_explosions();
+    for _ in 0..3 {
+        s.gameplay_mut().think_triggers(0.05, Vec3::splat(100.0));
+    }
+    let log = s.gameplay_mut().take_event_log();
+    let damaged = log.iter().filter(|(name, _)| name == "Damaged").count();
+    assert_eq!(damaged, 0, "{log:?}");
+}
