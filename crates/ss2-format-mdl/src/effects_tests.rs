@@ -326,6 +326,55 @@ fn the_default_mechanism_s_material_is_the_models_surface() {
 }
 
 #[test]
+fn parts_that_list_themselves_are_read_once() {
+    let mut b = MetaBuilder::new();
+    let default = b.identifier("Default");
+    b.type_block(TypeBlock::primitive(0, "IDENT", 4, 4));
+    b.type_block(TypeBlock::short(1, "CDynamicContainer<CPart>", 0, 8, 2));
+    b.type_block(TypeBlock::pointer(2, "CMechanismPartTemplate*", 3));
+    b.type_block(TypeBlock::class(
+        3,
+        "CMechanismPartTemplate",
+        1,
+        5,
+        None,
+        &[("6", 1)],
+    ));
+    b.type_block(TypeBlock::class(
+        4,
+        "CMechanismTemplate",
+        1,
+        5,
+        None,
+        &[("1", 0), ("3", 2)],
+    ));
+    b.type_block(TypeBlock::pointer(5, "CMechanismTemplate*", 4));
+    b.type_block(TypeBlock::short(
+        6,
+        "CStaticArray<CMechanismTemplate*>",
+        0,
+        8,
+        5,
+    ));
+    b.type_block(TypeBlock::class(
+        7,
+        "CMechanismTemplateHolder",
+        1,
+        5,
+        None,
+        &[("1", 6)],
+    ));
+    b.object(1, 7, ObjectBytes::new().dynamic_container(&[2]).finish());
+    b.object(
+        2,
+        4,
+        ObjectBytes::new().u32(default).object_ref(Some(3)).finish(),
+    );
+    b.object(3, 3, ObjectBytes::new().dynamic_container(&[3; 8]).finish());
+    assert_eq!(mechanism_material(&b.build().unwrap(), &|_| None), None);
+}
+
+#[test]
 fn damaged_files_do_not_panic() {
     let good = model(true);
     for len in (0..good.len()).step_by(7) {
