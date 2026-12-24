@@ -293,6 +293,7 @@ mod author.
 - Saves: a one-off effect a script had started and that was over no longer plays again after every load.
 - Saves: the pieces of broken things lying about or still flying are there again after a load.
 - Menus: a mouse button clicks as it goes down, as in the original, and after a click the button under the resting pointer has the focus at once.
+- A character that has no behaviour of its own walks a patrol the level's script orders of it, and no longer only vehicles do.
 - A boss's rock and other shots whose model is not centred on its origin are met where the model is: Kwongo's first rock no longer bursts on a turret in front of the player.
 - A game saved under water is heard as under water again after it is loaded.
 - A breaking object that leaves a wreck behind still hurts what stands around it when it blows up (T09-855).
