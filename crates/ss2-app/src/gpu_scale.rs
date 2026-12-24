@@ -32,6 +32,12 @@ pub(crate) fn config() -> DynamicResolutionConfig {
 /// display are 2.0), so it says what the passes do not: the GPU was late, and what it was late by is the input.
 const SLOW_WALL: f32 = 1.15;
 
+/// The share of the target the GPU must have been busy for before a slow wall-clock frame is laid at its door (T04-152).
+/// Under it the processor is what was slow (a horde on a weak laptop), and a smaller picture would only be a blurrier one.
+/// Low on purpose: the passes leave out up to 6.7 ms on the chip measured (a slow frame of its GPU never showed under a
+/// whole target), and another chip may leave out more.
+const BUSY_GPU: f32 = 0.6;
+
 /// The number to give the controller for one frame, in milliseconds, or `None` when this frame says nothing about the
 /// scale (the GPU's times are available but nothing of the world was drawn). `target_ms` is the controller's.
 ///
@@ -63,9 +69,9 @@ pub(crate) fn controller_input(
         }
     }
     let timed = sum as f32 + UNTIMED_MS;
-    // A frame the display's refresh does not explain: the wall-clock time, but not more than two frames of it (a hitch of
-    // the processor is not the render scale's to cure).
-    if wall_ms > target_ms * SLOW_WALL {
+    // A frame the display's refresh does not explain, with a GPU that was busy: the wall-clock time, but not more than two
+    // frames of it (a hitch of the processor is not the render scale's to cure).
+    if wall_ms > target_ms * SLOW_WALL && timed >= target_ms * BUSY_GPU {
         return Some(timed.max(wall_ms.min(2.0 * target_ms)));
     }
     Some(timed)
@@ -105,6 +111,9 @@ mod tests {
         assert_eq!(input(&times, 18.5, true), Some(timed));
         // Two refreshes: the GPU was late, and the controller sees all of it.
         assert_eq!(input(&times, 33.3, true), Some(33.3));
+        // The same with a GPU that had next to nothing to do: the processor was late.
+        let idle = [pass("world", Some(4.0))];
+        assert_eq!(input(&idle, 33.3, true), Some(4.0 + UNTIMED_MS));
         // A hitch of the processor is two frames at most.
         assert_eq!(input(&times, 120.0, true), Some(2.0 * TARGET));
     }
@@ -193,6 +202,18 @@ mod tests {
                 "vsync {vsync}: back up: {:?}",
                 light.last()
             );
+        }
+    }
+
+    /// T04-152: a processor that needs 30 ms a frame (a horde on a weak laptop) with a GPU that is done in 5: the picture
+    /// stays as big as it may be, since a smaller one would not make a frame shorter.
+    #[test]
+    fn a_slow_processor_does_not_make_the_picture_smaller() {
+        let mut dr = DynamicResolution::new(config(), 0.85).unwrap();
+        let times = [pass("world", Some(5.0))];
+        for _ in 0..600 {
+            let given = input(&times, 30.0, true).unwrap();
+            assert!((dr.frame(given) - 0.85).abs() < 1e-3);
         }
     }
 
