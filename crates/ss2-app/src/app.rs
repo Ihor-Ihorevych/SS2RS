@@ -2675,7 +2675,7 @@ impl App {
         match wizard.poll() {
             Outcome::Continue => {}
             Outcome::Ready(levels) => {
-                self.use_levels(levels);
+                self.use_levels(*levels);
                 self.close_wizard();
                 self.mods_of_new_folder();
             }

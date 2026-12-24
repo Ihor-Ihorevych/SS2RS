@@ -72,7 +72,7 @@ pub(crate) enum Outcome {
     /// Keep showing the wizard.
     Continue,
     /// The folder is chosen and opened: go to the menu with these levels.
-    Ready(Levels),
+    Ready(Box<Levels>),
     /// Leave the application.
     Quit,
 }
@@ -291,11 +291,11 @@ impl WizardScene {
                 }
             },
             Pending::Open(rx) => match rx.try_recv() {
-                Ok(levels) => return Outcome::Ready(levels),
+                Ok(levels) => return Outcome::Ready(Box::new(levels)),
                 Err(TryRecvError::Empty) => self.pending = Pending::Open(rx),
                 Err(TryRecvError::Disconnected) => {
                     tracing::error!("the thread that opens the game data stopped without a result");
-                    return Outcome::Ready(Levels::new(None));
+                    return Outcome::Ready(Box::new(Levels::new(None)));
                 }
             },
         }
