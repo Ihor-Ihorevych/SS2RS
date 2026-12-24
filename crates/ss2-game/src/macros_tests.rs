@@ -21,6 +21,8 @@ fn eid(i: u32) -> EntityId {
 #[derive(Default)]
 struct Log {
     lines: Vec<String>,
+    /// Every `Send`, `(event, object)`, in order.
+    sent: Vec<(String, Option<EntityId>)>,
 }
 
 impl MacroHost for Log {
@@ -37,6 +39,7 @@ impl MacroHost for Log {
 
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
         self.lines.push(format!("event {name} {object:?}"));
+        self.sent.push((name.to_string(), object));
     }
 
     fn call(&mut self, _t: &MacroValue, name: &str, _a: &[MacroValue]) -> Option<MacroValue> {
@@ -1335,4 +1338,441 @@ fn a_slip_of_the_script_is_told_from_what_the_engine_lacks() {
             "RunAsync Main (empty variable)",
         ]
     );
+}
+
+// ---- T09-857: a `Send` runs the threads waiting for it before the sender goes on -------------
+
+fn known(name: &str) -> MacroStatement {
+    action(ObjExpr::This, name, false)
+}
+
+fn function(
+    name: &str,
+    statements: Vec<MacroStatement>,
+    handlers: Vec<MacroHandler>,
+) -> MacroFunction {
+    MacroFunction {
+        name: name.into(),
+        class: String::new(),
+        body: block(statements),
+        handlers,
+    }
+}
+
+fn on(condition: BoolExpr, statements: Vec<MacroStatement>) -> MacroHandler {
+    MacroHandler {
+        id: 0,
+        condition,
+        body: block(statements),
+    }
+}
+
+/// A sender entity 1 (`Send This.Go`, then `KnownAfter`) and a waiter entity 2 that waits for
+/// `Go` of entity 1 and then does `KnownWoken`.
+fn sender_and_waiter(rt: &mut MacroRuntime) {
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("Go"), known("KnownAfter")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Sender", "Go")),
+                known("KnownWoken"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Sender", MacroValue::Entity(eid(1)))]),
+    );
+}
+
+fn names(log: &Log) -> Vec<String> {
+    log.lines
+        .iter()
+        .map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// The thread that waits for the event goes on inside the send, before the sender's next
+/// statement (`main-loop.md` section 7: "runs them at once, inside the send, before it returns").
+#[test]
+fn a_waiting_thread_runs_inside_the_send_before_the_sender_goes_on() {
+    let mut rt = MacroRuntime::new(HZ);
+    sender_and_waiter(&mut rt);
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(
+        names(&log),
+        ["event Go", "action KnownWoken", "action KnownAfter"],
+    );
+}
+
+/// The copy of the event that comes back from the host does not wake the thread a second time,
+/// nor one that began to wait after the send ("an event sent before the `Wait` was reached is not
+/// heard").
+#[test]
+fn the_copy_that_comes_back_from_the_host_wakes_no_waiter() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("Go"), known("KnownAfter")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    // Waits for `Go` twice: the second wait begins after the send.
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Sender", "Go")),
+                known("KnownFirst"),
+                MacroStatement::Wait(event_on("Sender", "Go")),
+                known("KnownSecond"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Sender", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    rt.deliver_event("Go", Some(eid(1)), &mut log);
+    assert!(names(&log).contains(&"action KnownFirst".to_string()));
+    assert!(
+        !names(&log).contains(&"action KnownSecond".to_string()),
+        "the second wait began after the send: {:?}",
+        log.lines
+    );
+    // A genuine second `Go` (from the engine) is heard.
+    rt.deliver_event("Go", Some(eid(1)), &mut log);
+    assert!(names(&log).contains(&"action KnownSecond".to_string()));
+}
+
+/// A handler is started by the send as a new thread and runs after the sender goes on: the
+/// original does not run it inside the send.
+#[test]
+fn a_handler_still_runs_after_the_sender_goes_on() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("Go"), known("KnownAfter")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![MacroStatement::Wait(BoolExpr::False)],
+            vec![on(event_on("Sender", "Go"), vec![known("KnownHandler")])],
+        ),
+        "Main",
+        vars(&[("Sender", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    // What the host does with the queued event: hand it back.
+    rt.deliver_event("Go", Some(eid(1)), &mut log);
+    assert_eq!(
+        names(&log),
+        ["event Go", "action KnownAfter", "action KnownHandler"],
+    );
+}
+
+/// An event the engine raises (a hit's `Damaged`, a death) is not a script's send: waiters and
+/// handlers both hear it, as before, and the handler's thread runs after the event.
+#[test]
+fn an_event_of_the_engine_wakes_waiters_and_handlers_alike() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Boss", "Damaged")),
+                known("KnownWaiter"),
+            ],
+            vec![on(event_on("Boss", "Damaged"), vec![known("KnownHandler")])],
+        ),
+        "Main",
+        vars(&[("Boss", MacroValue::Entity(eid(9)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Damaged", Some(eid(9)), &mut log);
+    assert_eq!(names(&log), ["action KnownWaiter", "action KnownHandler"]);
+}
+
+/// A woken thread that sends in its turn settles its own waiters before it goes on, and all of
+/// that before the first sender's next statement.
+#[test]
+fn nested_sends_settle_depth_first() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("One"), known("KnownLast")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    // Wakes on One, sends Two, then acts.
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("First", "One")),
+                known("KnownB1"),
+                send("Two"),
+                known("KnownB2"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("First", MacroValue::Entity(eid(1)))]),
+    );
+    // Wakes on Two.
+    rt.add_instance(
+        eid(3),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Second", "Two")),
+                known("KnownC"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Second", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(
+        names(&log),
+        [
+            "event One",
+            "action KnownB1",
+            "event Two",
+            "action KnownC",
+            "action KnownB2",
+            "action KnownLast",
+        ],
+    );
+}
+
+/// A woken thread that ends every thread of its interpreter takes the sender with it: the sender
+/// does not run on, and nothing is left half done.
+#[test]
+fn a_woken_thread_that_ends_the_sender_stops_it_for_good() {
+    let program = Arc::new(MacroProgram {
+        functions: vec![
+            function(
+                "Main",
+                vec![
+                    MacroStatement::Run {
+                        object: ObjExpr::This,
+                        function: "Waiter".into(),
+                        is_async: true,
+                    },
+                    wait_secs(0.1),
+                    send("Go"),
+                    known("KnownAfter"),
+                ],
+                vec![],
+            ),
+            function(
+                "Waiter",
+                vec![
+                    MacroStatement::Wait(event_on("Me", "Go")),
+                    known("KnownWoken"),
+                    MacroStatement::ExitAllThreads,
+                ],
+                vec![],
+            ),
+        ],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Me", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(names(&log), ["event Go", "action KnownWoken"]);
+    assert_eq!(rt.thread_count(), 0);
+}
+
+/// A chain of waiting threads, each sending the event the next waits for, does not nest without
+/// limit: past [`MAX_SEND_DEPTH`] the rest wakes after the sender blocks (and is counted), the way
+/// every send did before, and the whole chain still runs to its end.
+#[test]
+fn a_chain_of_sends_stops_nesting_at_the_depth_limit() {
+    let links = MAX_SEND_DEPTH as usize + 8;
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(vec![wait_secs(0.1), send("E")], vec![]),
+        "Main",
+        BTreeMap::new(),
+    );
+    for k in 2..=links as u32 {
+        rt.add_instance(
+            eid(k),
+            main_fn(
+                vec![MacroStatement::Wait(event_on("Prev", "E")), send("E")],
+                vec![],
+            ),
+            "Main",
+            vars(&[("Prev", MacroValue::Entity(eid(k - 1)))]),
+        );
+    }
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert!(
+        rt.unsupported()
+            .contains_key("Send (nested too deep, woken after the sender)"),
+        "the limit was reached"
+    );
+    let sent = |log: &Log| log.lines.len();
+    assert!(sent(&log) <= MAX_SEND_DEPTH as usize + 2, "{}", sent(&log));
+    // What the host does with the events: hand each back, in order, until nothing new comes.
+    let mut handed = 0;
+    while handed < log.sent.len() {
+        let (name, object) = log.sent[handed].clone();
+        handed += 1;
+        rt.deliver_event(&name, object, &mut log);
+    }
+    assert_eq!(log.sent.len(), links, "every link of the chain sent");
+}
+
+/// A game saved before the interpreter remembered its own sends has no such list: it loads, with
+/// none.
+#[test]
+fn a_runtime_saved_before_sends_were_remembered_loads() {
+    let mut rt = MacroRuntime::new(HZ);
+    sender_and_waiter(&mut rt);
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    let bytes = rmp_serde::to_vec_named(&rt).expect("encodes");
+    let mut whole: rmpv::Value = rmpv::decode::read_value(&mut &*bytes).expect("reads back");
+    let rmpv::Value::Map(pairs) = &mut whole else {
+        panic!("the runtime is a map");
+    };
+    let before = pairs.len();
+    pairs.retain(|(key, _)| key.as_str() != Some("inline_sends"));
+    assert_eq!(pairs.len(), before - 1, "the field was there");
+    let mut older = Vec::new();
+    rmpv::encode::write_value(&mut older, &whole).expect("encodes");
+    let loaded: MacroRuntime = rmp_serde::from_slice(&older).expect("an older save loads");
+    assert_eq!(loaded.thread_count(), rt.thread_count());
+    assert!(loaded.inline_sends.is_empty());
+    // And the loaded game goes on.
+    let mut loaded = loaded;
+    for _ in 0..10 {
+        loaded.think(DT, &mut log);
+    }
+    assert_eq!(
+        names(&log),
+        ["event Go", "action KnownWoken", "action KnownAfter"],
+    );
+}
+
+/// The shape of `4_4_bossarena`'s closing hand: the circle's handler sends `DiamondDestroyed` and
+/// only then marks the diamond as gone; the hand, waiting for it with a time limit, asks the mark
+/// as it wakes. In the original's order it still sees the diamond whole and does not set the boss
+/// back to `Standard` (after the chapter had set it to see through walls).
+#[test]
+fn a_waiter_woken_by_a_send_still_sees_what_the_sender_changes_next() {
+    let program = Arc::new(MacroProgram {
+        functions: vec![
+            function(
+                "Main",
+                vec![
+                    MacroStatement::Assign {
+                        var: "Status".into(),
+                        value: ObjExpr::Int(1),
+                    },
+                    MacroStatement::Run {
+                        object: ObjExpr::This,
+                        function: "Hand".into(),
+                        is_async: true,
+                    },
+                    wait_secs(0.5),
+                    send("Destroyed"),
+                    MacroStatement::Assign {
+                        var: "Status".into(),
+                        value: ObjExpr::Int(0),
+                    },
+                    wait_secs(1.0),
+                ],
+                vec![],
+            ),
+            function(
+                "Hand",
+                vec![
+                    MacroStatement::Wait(BoolExpr::Or(
+                        Box::new(BoolExpr::Time(ObjExpr::Float(2.0))),
+                        Box::new(event_on("Me", "Destroyed")),
+                    )),
+                    MacroStatement::If {
+                        clauses: vec![(
+                            BoolExpr::Compare {
+                                op: CompareOp::Eq,
+                                left: var("Status"),
+                                right: ObjExpr::Int(0),
+                            },
+                            block(vec![known("KnownStandard")]),
+                        )],
+                        otherwise: None,
+                    },
+                    known("KnownHandDone"),
+                ],
+                vec![],
+            ),
+        ],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Me", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..120 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(names(&log), ["event Destroyed", "action KnownHandDone"]);
 }
