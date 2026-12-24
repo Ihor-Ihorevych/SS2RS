@@ -555,6 +555,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                         normal_y: hit.normal.y,
                         lean: [hit.normal.x, hit.normal.z],
                         source: Source::Door { door },
+                        material: hit.material,
                     });
                 }
                 // T09-681: a box of the scenery that breaks (its collision is not the static
