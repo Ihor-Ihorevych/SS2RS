@@ -2,7 +2,7 @@
 //! Builds on T09-033's [`crate::weapon_state::WeaponMachine`] and T09-034's
 //! [`crate::weapon_data`]: [`PlayerWeapons`] is the player's own owned-weapon set, current weapon
 //! and pending switch, driving exactly one `WeaponMachine` at a time through a real put-down then
-//! bring-up, and feeding it the owner-level boring clock T09-033's own module docs left open.
+//! bring-up, and telling each hand's weapon of the other's shots (the owner is bored, not a weapon).
 //!
 //! Source: `docs/re/weapon-pickups.md` sections 2-3 (the starting weapons, the strength order,
 //! receiving a weapon and the auto-change setting). Both pages' own confidence notes apply (medium,
@@ -290,10 +290,6 @@ pub struct PlayerWeapons {
     /// `now` (which restarts at `0.0` every time a fresh machine is created).
     #[serde(default)]
     clock: f64,
-    /// When, on `clock`'s own timeline, any weapon this player has held last fired — the seed
-    /// [`WeaponMachine::seed_boring_clock`] gets every time a new machine is created.
-    #[serde(default)]
-    last_any_fire: Option<f64>,
     #[serde(default)]
     ammo: Inventory,
     /// When, on `clock`, the last change of weapon began: what the on-screen list counts from.
@@ -360,7 +356,6 @@ impl PlayerWeapons {
             pending_to: None,
             desired: None,
             clock: 0.0,
-            last_any_fire: None,
             ammo: Inventory::new(),
             list_shown_at: None,
             pressed_slot: None,
@@ -541,7 +536,6 @@ impl PlayerWeapons {
         {
             data.configure_inventory(&mut self.ammo);
             let mut machine = WeaponMachine::new();
-            machine.seed_boring_clock(self.last_any_fire.map(|t| (self.clock - t) as f32));
             for event in machine.begin_bring_up(&data.timing, at_once) {
                 out.push(InventoryEvent::Left { weapon, event });
             }
@@ -1033,8 +1027,11 @@ impl PlayerWeapons {
             for event in events {
                 let fired = matches!(event, WeaponEvent::Fired { .. });
                 if fired {
-                    self.last_any_fire = Some(self.clock);
                     self.last_shot[0] = Some(self.clock);
+                    // One owner for both hands: neither is bored after the other's shot.
+                    if let Some(left) = self.left.as_mut() {
+                        left.machine.mark_busy();
+                    }
                 }
                 out.push(InventoryEvent::Weapon {
                     weapon: current,
@@ -1072,8 +1069,10 @@ impl PlayerWeapons {
                 .step_gated(dt, left_trigger, may_start, &timing, &mut ammo)
             {
                 if matches!(event, WeaponEvent::Fired { .. }) {
-                    self.last_any_fire = Some(self.clock);
                     self.last_shot[1] = Some(self.clock);
+                    if let Some(right) = self.machine.as_mut() {
+                        right.mark_busy();
+                    }
                 }
                 out.push(InventoryEvent::Left { weapon, event });
             }
@@ -1093,8 +1092,8 @@ impl PlayerWeapons {
         out
     }
 
-    /// Replace the held machine with a fresh one for `to`: seeds its boring clock from
-    /// [`last_any_fire`](Self::last_any_fire), brings it up (immediately, with no delay, when
+    /// Replace the held machine with a fresh one for `to` (which starts its five seconds before boredom), brings
+    /// it up (immediately, with no delay, when
     /// nothing was held before — module docs), and configures `ammo`'s cap for its own kind
     /// ([`crate::weapon_data::WeaponData::configure_inventory`]). Returns `false` and changes
     /// nothing (logged by [`WeaponDataCache::get`]) when `to`'s data cannot be loaded — callers
@@ -1114,7 +1113,6 @@ impl PlayerWeapons {
         data.configure_inventory(&mut self.ammo);
         let immediate = self.current.is_none();
         let mut machine = WeaponMachine::new();
-        machine.seed_boring_clock(self.last_any_fire.map(|t| (self.clock - t) as f32));
         let from = self.current;
         let events = machine.begin_bring_up(&timing, immediate);
         self.machine = Some(machine);
