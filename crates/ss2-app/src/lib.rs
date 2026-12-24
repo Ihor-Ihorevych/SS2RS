@@ -3,6 +3,7 @@
 //! The program lives in this library so that two thin entry points can share it: `src/main.rs` (the desktop
 //! executable) and the `ss2-android` crate (the Android `NativeActivity` library, T03-006). Both call [`run`].
 
+mod ampules;
 mod anim_sound;
 mod app;
 mod audio_out;

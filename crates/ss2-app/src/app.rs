@@ -29,7 +29,7 @@ use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
 use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
-use ss2_game::weapon_data::{AmmoKind, WeaponDataCache};
+use ss2_game::weapon_data::{AmmoKind, WeaponDataCache, weapon_ammo};
 use ss2_game::weapon_state::{WeaponEvent, recoil_duration};
 use ss2_game::weapon_switch::{
     AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest,
@@ -4314,13 +4314,17 @@ impl App {
                         let spin = weapons.spin_ratio(cache, vfs);
                         vm.set_state(state, spin, playing.animation_time as f32);
                         vm.set_charge(weapons.charge_clock(cache, vfs));
+                        if let Some((kind, _)) = weapons.current().and_then(weapon_ammo) {
+                            vm.set_rounds(
+                                weapons.ammo().count(kind),
+                                playing.animation_time as f32,
+                            );
+                        }
                     }
                     if let Some(vm) = playing.left_viewmodel.as_mut()
                         && let Some(vfs) = self.levels.vfs()
-                        && let Some(machine) = playing
-                            .weapons
-                            .as_ref()
-                            .and_then(PlayerWeapons::left_machine)
+                        && let Some(weapons) = playing.weapons.as_ref()
+                        && let Some(machine) = weapons.left_machine()
                         && let Some(weapon) = playing
                             .weapons
                             .as_ref()
@@ -4334,6 +4338,12 @@ impl App {
                             playing.animation_time as f32,
                         );
                         vm.set_charge(machine.charge_clock(&timing));
+                        if let Some((kind, _)) = weapon_ammo(weapon) {
+                            vm.set_rounds(
+                                weapons.ammo().count(kind),
+                                playing.animation_time as f32,
+                            );
+                        }
                     }
                     // Both hands hold a weapon: each takes its two-weapon placement.
                     let two = playing.viewmodel.is_some() && playing.left_viewmodel.is_some();
