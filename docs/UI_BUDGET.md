@@ -32,12 +32,17 @@ has to grow** (its capacities do not change); and a reused list equals a fresh o
 allocation that is made and freed inside `draw_into` (a temporary `Vec`, say): the first version of the layout had one (a `Vec` of rectangles per frame) and only the counting allocator showed it. I broke the code to check the kept tests can fail:
 an owned title, an owned About line, an owned button label and a list that is not cleared each fail them; a percentage table clamped at 99 is caught by a separate unit test.
 
+## The newer screens (T10-023b)
+
+They format their text as they draw, so the "no owned text" rule does not hold for them. The test holds them to **48 quads and 128 text runs**, a list that does not grow over 50 frames and an unchanged frame. Measured: settings (30 rows) 15 and 51, session settings 9 and 12, lobby 3 and 5, death 2 and 4, summary 5 and 12, import 3 and 11, co-op overlays (16 players and the chat) 25 and 94, developer console 1 and 19. The console is drawn by `ConsoleView::draw`, which makes a new list and clones its lines every frame.
+
+**Time** (`cargo bench -p ss2-bench --bench ui`, release, Intel Core Ultra 9 185H, Windows 11 Pro, other builds running): `draw_into` of the main menu 132 ns, of a settings screen with two rows 3.6 µs, of the lobby's start page 585 ns.
+
 ## Not covered (follow-up T10-023b)
 
 - **A committed allocation counter** (above), if a maintainer approves the `unsafe`.
 - **The renderer**: `ss2-render` builds text buffers and vertex data from the list each frame; its allocations, the GPU draw calls it makes (a text run is not one draw call there) and the frame time are **not measured**.
-- **The developer console overlay** (`ConsoleView::draw`) clones its lines into new `String`s every frame; it is not budgeted (T10-007b adopts it).
 - **The HUD** (T10-003) has its own entries, not in `frame_budget.rs` (it needs fonts and pictures): `ss2_ui::hud::tests` check that the full HUD stays at or under 400 commands, that a warm frame holds **no owned text** (counters and lines are bitmap glyphs, numbers format into a stack buffer; only the fallback font allocates) and that the frame's capacity never changes in 500 frames; `ss2-app`'s `a_full_hud_frame_is_a_few_draw_calls_and_does_not_grow` (data and GPU gated) measures the real one: **182 commands, 22 draw calls** at 1280 x 720 with a two-line message and a damage flash up, and about **3.4 microseconds per frame** (release build, update, layout and conversion to the renderer's commands) over 2000 frames. No file is read after the first frame (`HudAssets::load`; a crosshair loads the first frame it is wanted). The renderer's own cost (vertex data per glyph) is not measured separately.
-- **Other screens** that do not exist yet must each come with their own entry in the test.
-- **Time**: there is no frame-time budget for the UI here (no benchmark of `draw_into`); only counts.
+- **Screens without an entry** (the profile, save slot and statistics screens, the level picker, the wizard): each new screen must come with one.
+- **Time**: measured (above), with no limit a test enforces.
 - **Text shaping and the glyph atlas** (T10-002) when they exist.

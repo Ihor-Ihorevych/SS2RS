@@ -3078,6 +3078,7 @@ dependencies = [
  "ss2-physics",
  "ss2-platform-api",
  "ss2-render-api",
+ "ss2-ui",
  "ss2-vfs",
  "tempfile",
  "zip",
