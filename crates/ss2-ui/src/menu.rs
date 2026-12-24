@@ -391,6 +391,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Open(ScreenId::Difficulty),
             },
             Item::Button {
+                label: "LOAD GAME",
+                action: LoadGame,
+            },
+            Item::Button {
                 label: "CUSTOM LEVEL",
                 action: StartGame,
             },
@@ -1126,6 +1130,20 @@ mod tests {
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Title);
         assert_eq!(m.focused(), Some(2));
+    }
+
+    #[test]
+    fn the_single_player_screen_offers_loading_without_a_game_to_continue() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.open_single();
+        assert_eq!(m.screen(), ScreenId::SingleNew);
+        assert_eq!(m.focused(), Some(0), "New Game");
+        nav(&mut m, NavInput::Down);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::LoadGame]
+        );
     }
 
     #[test]
