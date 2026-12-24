@@ -187,6 +187,8 @@ session_state! {
         seat_info,
         world_phase,
         respawn_due,
+        respawn_at_chapter,
+        returning,
         killer_hits,
         cheat_god,
         cheat_notarget,

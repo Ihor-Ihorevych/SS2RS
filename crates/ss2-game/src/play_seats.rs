@@ -72,6 +72,7 @@ pub(super) struct PlayerState {
     pub(super) since_use: f32,
     pub(super) recharge: crate::player::Recharge,
     pub(super) respawn_due: bool,
+    pub(super) respawn_at_chapter: bool,
     pub(super) spawn_protection: f32,
 }
 
@@ -116,6 +117,7 @@ impl PlayerState {
             since_use: f32::INFINITY,
             recharge: Default::default(),
             respawn_due: false,
+            respawn_at_chapter: false,
             spawn_protection: 0.0,
         }
     }
@@ -164,6 +166,7 @@ impl PlaySession {
             grenade, saw_shake, weapon_contacts, body_terms, drive, third_person, freezing,
             vitals, deaths, serious_bombs_used, death_message, fell, dying, abyss_fall, player_hits, voice, breath, pickups,
             power_ups, since_use, recharge, respawn_due, spawn_protection,
+            respawn_at_chapter,
         );
     }
 
@@ -772,14 +775,14 @@ impl PlaySession {
         // T08-023: the original's co-op respawn is in place (`sgp_bRespawnInPlaceInCoop`) unless
         // the death was a fall into an abyss: the player comes back where his body lay.
         let died_at = self.walker.position;
-        let place = self
-            .game_mode
-            .rules()
-            .coop()
-            .respawn_place(self.abyss_fall.is_some() || self.drive.is_some());
+        let place = self.game_mode.rules().coop().respawn_place(
+            self.abyss_fall.is_some() || self.respawn_at_chapter || self.drive.is_some(),
+        );
         self.respawn();
         if place == crate::coop_rules::RespawnPlace::InPlace && died_at.is_finite() {
             self.teleport(died_at);
+        } else {
+            self.stand_beside_the_start(self.active);
         }
         self.protect_boot();
         self.boot = Some(crate::chapter_start::PlayerBoot::Respawn);

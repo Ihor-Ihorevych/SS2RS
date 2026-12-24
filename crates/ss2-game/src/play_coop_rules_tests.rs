@@ -951,3 +951,31 @@ fn a_script_that_brings_the_team_to_the_chapter_spreads_it() {
     let feet = |s: &PlaySession, i| s.player_info(PlayerSlot(i)).unwrap().feet;
     assert!((feet(&s, 0) - feet(&s, 1)).length() > 0.4);
 }
+
+/// again (the original's rule for `DMT_KILLER`).
+#[test]
+fn a_death_by_a_killer_does_not_respawn_in_place() {
+    for (damage_type, stays) in [
+        (crate::projectile::DamageType::Killer, false),
+        (crate::projectile::DamageType::Piercing, true),
+    ] {
+        let mut s = team();
+        s.teleport(s.feet() + Vec3::new(3.0, 0.0, -3.0));
+        let died_at = s.feet();
+        s.spawn_protection = 0.0;
+        s.apply_damage_to_player(Damage {
+            amount: 1.0e6,
+            damage_type,
+            dealer: Dealer::World,
+            direction: Vec3::ZERO,
+            point: died_at,
+        });
+        s.update(&PlayInput::default(), DT);
+        assert!(s.vitals.is_alive());
+        assert_eq!(
+            (s.feet() - died_at).length() < 0.5,
+            stays,
+            "{damage_type:?}"
+        );
+    }
+}

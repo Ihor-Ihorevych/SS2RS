@@ -455,6 +455,8 @@ pub struct PlaySession {
     foe_slots: Vec<crate::coop::PlayerSlot>,
     /// A seat is due to come back in a team (no world reset).
     respawn_due: bool,
+    /// The death of the player at play was one that does not respawn in place (T09-855).
+    respawn_at_chapter: bool,
     /// What the level's killers did to the seats this tick, not yet taken by the seat.
     killer_hits: Vec<(crate::coop::PlayerSlot, f32, DamageType)>,
 }
@@ -610,6 +612,7 @@ impl PlaySession {
             world_phase: true,
             foe_slots: Vec::new(),
             respawn_due: false,
+            respawn_at_chapter: false,
             killer_hits: Vec::new(),
         };
         // T09-125: a puppet without a floor falls by the level's own gravity.
@@ -2809,9 +2812,18 @@ impl PlaySession {
             self.queue_voice(event);
         }
         if outcome.died {
+            // T09-855: not in place after a killer's volume (the original's rule for
+            // `DMT_KILLER`), nor after a death in a ride.
+            self.respawn_at_chapter =
+                damage.damage_type == DamageType::Killer || self.drive.is_some();
             self.fell = crate::moving_anim::fall_direction(damage.direction, self.camera.yaw());
             self.note_abyss_death(&damage);
             self.note_death_cause(&damage, from);
+            // T09-855: a dead rider of a team leaves his seat to the others (the original takes
+            // a dead puppet out of the ride's riders).
+            if self.is_coop() && self.drive.is_some() {
+                self.dismount();
+            }
             self.deaths += 1;
             self.death_message = DEATH_MESSAGE_SECONDS;
             // T09-322: `AllFoesDied` only when no player is left; with another one alive the
@@ -2826,10 +2838,6 @@ impl PlaySession {
                 }
                 DeathOutcome::GameOver => {
                     tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
-                    // T09-855: he never comes back to drive it: the seat is for the others.
-                    if self.is_coop() && self.drive.is_some() {
-                        self.dismount();
-                    }
                     // T10-044: the view sinks over the body as in any death; no fire press respawns.
                     self.lie_dead();
                     // T08-023b: the last player with a life died: the clients are told.
@@ -2851,6 +2859,7 @@ impl PlaySession {
     pub fn respawn(&mut self) {
         self.dying = None;
         self.abyss_fall = None;
+        self.respawn_at_chapter = false;
         if self.drive.is_some() {
             self.dismount();
         }
