@@ -624,7 +624,8 @@ impl AttackTables {
         let swung = self.swings.iter().map(|(_, w)| &w.animation);
         let leapt = self.leaps.iter().map(|(_, l)| &l.animation);
         let kicked = self.run_overs.iter().map(|(_, r)| &r.kick.animation);
-        for animation in swung.chain(leapt).chain(kicked) {
+        let turned = self.leaps.iter().map(|(_, l)| &l.after_animation);
+        for animation in swung.chain(leapt).chain(turned).chain(kicked) {
             if !is_unset_id(animation) {
                 terms.insert(animation.clone());
             }
@@ -896,6 +897,9 @@ fn leap_of(la: &ParamObject) -> LeapRecord {
         launch_pitch: f("la_fLaunchPitch"),
         run_away: f("la_fRunAwayTime"),
         wait_after: f("la_fWaitAfterAttackTime"),
+        rotate: flag_of(la, "la_bRotateTowardsFoeDuringWait"),
+        after_animation: ident_of(la, "la_idAfterRotateAnimation"),
+        after_probability: f("la_fAfterAnimationProbability"),
     }
 }
 
