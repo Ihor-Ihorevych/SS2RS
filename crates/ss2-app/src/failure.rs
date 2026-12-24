@@ -2,12 +2,14 @@
 //!
 //! The Windows program is started by a double click, and the console window it opens closes the moment the program
 //! ends, so a message printed at the end was never read. On Windows the text below is printed and the window waits for
-//! Enter first (only when a terminal is there to answer; a service, a pipe or a script does not wait). Set
+//! Enter first (only when a player started the game and a terminal is there to answer; a dedicated server, which a script
+//! may start again, a picture or a report, a service and a pipe do not wait). Set
 //! `SS2_NO_PAUSE=1` to turn the waiting off (a developer who starts the program in a terminal on purpose).
 
 use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ss2_render::RenderError;
 
@@ -16,6 +18,14 @@ const NO_PAUSE_ENV: &str = "SS2_NO_PAUSE";
 
 /// The folder of the log file of this run, once it is known (`diagnostics::start`).
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Whether a player started this run and is there to read the text ([`a_player_is_there`]).
+static PLAYER: AtomicBool = AtomicBool::new(false);
+
+/// Say whether a player started this run: a window with the game, and not a `dedicated` server.
+pub(crate) fn a_player_is_there(window: bool, dedicated: bool) {
+    PLAYER.store(window && !dedicated, Ordering::Relaxed);
+}
 
 /// Remember the folder the log and the crash reports are written to, for the closing text.
 pub(crate) fn remember_log_dir(dir: &Path) {
@@ -42,8 +52,13 @@ pub(crate) fn closing_text(headline: &str, detail: Option<&str>, log_dir: Option
 }
 
 /// Whether the window waits for Enter before it closes.
-pub(crate) fn should_wait(windows: bool, stdin_is_terminal: bool, opted_out: bool) -> bool {
-    windows && stdin_is_terminal && !opted_out
+pub(crate) fn should_wait(
+    windows: bool,
+    player: bool,
+    stdin_is_terminal: bool,
+    opted_out: bool,
+) -> bool {
+    windows && player && stdin_is_terminal && !opted_out
 }
 
 /// The value of [`NO_PAUSE_ENV`] means "do not wait".
@@ -58,7 +73,12 @@ pub(crate) fn tell_and_wait(headline: &str, detail: Option<&str>) {
         closing_text(headline, detail, LOG_DIR.get().map(PathBuf::as_path))
     );
     let opted_out = pause_is_off(std::env::var(NO_PAUSE_ENV).ok().as_deref());
-    if should_wait(cfg!(windows), std::io::stdin().is_terminal(), opted_out) {
+    if should_wait(
+        cfg!(windows),
+        PLAYER.load(Ordering::Relaxed),
+        std::io::stdin().is_terminal(),
+        opted_out,
+    ) {
         eprintln!("\nPress Enter to close this window.");
         let _ = std::io::stdin().lock().read_line(&mut String::new());
     }
@@ -132,17 +152,32 @@ mod tests {
     }
 
     #[test]
-    fn the_window_waits_only_on_windows_with_a_terminal_and_no_opt_out() {
-        assert!(should_wait(true, true, false));
+    fn the_window_waits_only_on_windows_for_a_player_with_a_terminal_and_no_opt_out() {
+        assert!(should_wait(true, true, true, false));
         assert!(
-            !should_wait(false, true, false),
+            !should_wait(false, true, true, false),
             "other systems keep their terminal"
         );
         assert!(
-            !should_wait(true, false, false),
+            !should_wait(true, false, true, false),
+            "a server that a script starts again must end"
+        );
+        assert!(
+            !should_wait(true, true, false, false),
             "a pipe or a service has nobody to press Enter"
         );
-        assert!(!should_wait(true, true, true));
+        assert!(!should_wait(true, true, true, true));
+    }
+
+    #[test]
+    fn a_player_is_there_only_with_a_window_and_no_server() {
+        let there = |window, dedicated| {
+            a_player_is_there(window, dedicated);
+            PLAYER.load(Ordering::Relaxed)
+        };
+        assert!(there(true, false));
+        assert!(!there(true, true), "a dedicated server");
+        assert!(!there(false, false), "a picture or a report");
     }
 
     #[test]
