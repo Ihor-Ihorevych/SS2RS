@@ -2178,6 +2178,12 @@ impl Renderer {
         self.world.set_sky_fog(on);
     }
 
+    /// Draw the level's static geometry (the placed models, the terrain and the crumbs) or leave it out, for a developer
+    /// looking at what is behind it (T11-005). On by default; only the picture changes.
+    pub fn set_draw_static(&mut self, on: bool) {
+        self.world.set_draw_static(on);
+    }
+
     /// The level's lens flares and lamp glows (roadmap T04-089, [`ss2_render_api::flares`]), drawn over the world from
     /// the next frame on wherever their sources are seen; they are dropped with the world. Nothing changes if it
     /// returns an error (a stale or unknown texture).

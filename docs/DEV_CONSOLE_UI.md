@@ -64,7 +64,7 @@ quote is typed, not taken. The text the opening key makes is dropped.
 - **Looking round a level (T11-005):** there is no separate viewer program. `map <level id>` (or `--level`, `--chapter`) enters a level and `noclip`
   flies through it. With `sv_cheats 1`, `r_debug culling` draws the level's view boxes (red while hidden) with what each holds, and `r_debug audio` names the sounding voices at their places. `r_debug net` marks the other players of a co-op game with their ping and loss, without cheats. With `sv_cheats 1`, `r_debug render` marks the level's lights (a point light with the sphere it reaches), `r_debug misc` marks
   the 40 nearest entities within 25 m with class and name, and `inspect` prints the entity looked at (class, name, id, place; walls do not hide one).
-- **Variables:** `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
+- **Variables:** `r_draw_world 0` leaves out the level's static geometry (placed models, terrain, crumbs; only with `sv_cheats 1`); `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
   each frame the platform's delta); `net_graph` shows the network figures of a co-op run in a bottom right box (T08-044; in single player it says there is no
   session); `r_gpu_times` shows the GPU time of each render pass (T04-019b). All are off at start.
 - **Commands:** `map <level id>` starts a level (a wrong id is answered in the console), `quit` leaves the program, plus the console's own `help`, `cvarlist`, `set`, `toggle`, `reset`.

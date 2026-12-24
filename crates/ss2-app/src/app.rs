@@ -4746,6 +4746,11 @@ impl App {
                         tracing::warn!(error = %e, "viewmodel weapon not hidden");
                     }
                 }
+                // T11-005: the static geometry, set every frame so that it is back without cheats.
+                let world_drawn = !developer || self.dev.world_drawn();
+                if let Some(renderer) = self.renderer.as_mut() {
+                    renderer.set_draw_static(world_drawn);
+                }
                 // T10-134: the layers that need the renderer, the sound system or the co-op run.
                 if developer {
                     if let Some(renderer) = self.renderer.as_ref() {
