@@ -652,3 +652,123 @@ fn a_surround_device_gets_a_sound_from_behind_on_its_rear_speakers() {
     }
     engine.shutdown();
 }
+
+/// A device that panics in its health check the given number of times (a driver or a mixing bug that unwinds the mixer thread).
+struct Panicking {
+    inner: ss2_audio::NullBackend,
+    panics: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl OutputBackend for Panicking {
+    fn open(
+        &mut self,
+        request: &DeviceRequest,
+        reader: ss2_audio::ring::RingReader,
+    ) -> Result<OpenedDevice, DeviceError> {
+        self.inner.open(request, reader)
+    }
+    fn start(&mut self) -> Result<(), DeviceError> {
+        self.inner.start()
+    }
+    fn poll(&mut self) -> DeviceHealth {
+        let left = self.panics.load(Ordering::Relaxed);
+        if left > 0 {
+            self.panics.store(left - 1, Ordering::Relaxed);
+            panic!("the driver fell over");
+        }
+        self.inner.poll()
+    }
+    fn close(&mut self) {
+        self.inner.close();
+    }
+    fn drains_by_itself(&self) -> bool {
+        self.inner.drains_by_itself()
+    }
+}
+
+fn started_panicking(
+    device: &NullDevice,
+    panics: &Arc<std::sync::atomic::AtomicU32>,
+) -> AudioEngine {
+    let backend = device.backend();
+    let panics = Arc::clone(panics);
+    let engine = AudioEngine::start(EngineConfig::default(), move || {
+        Box::new(Panicking {
+            inner: backend,
+            panics,
+        }) as Box<dyn OutputBackend>
+    })
+    .unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    engine
+}
+
+/// T07-096: a panic in the mixer thread does not end the sound. The mixer is made anew with its sounds, the music and the looped
+/// sounds go on, a one-shot is lost, the device is opened again, and the status says that it happened.
+#[test]
+fn a_panic_in_the_mixer_thread_is_survived_with_the_music_and_the_loops_going_on() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/audio/vorbis_stereo.ogg");
+    let bytes = std::fs::read(&path).unwrap();
+    let dev = NullDevice::manual(44_100);
+    let panics = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let engine = started_panicking(&dev, &panics);
+    let hub = StreamHub::new(StreamConfig::default()).unwrap();
+    let (reader, stream) = hub.open_source(Box::new(std::io::Cursor::new(bytes)), true);
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 1.0));
+    engine.add_sound(id(2), tone(44_100, 440.0, 0.5, 5.0));
+    let music = engine.play_stream(reader, &PlayParams::sfx()).unwrap();
+    let looped = engine.play(id(1), &PlayParams::sfx().looped()).unwrap();
+    let shot = engine.play(id(2), &PlayParams::sfx()).unwrap();
+    let consumed = || stream.status().consumed_frames;
+    wait_for(10.0, "the stream to play", || {
+        dev.consume(256);
+        consumed() > 4_000
+    });
+    assert_eq!(engine.status().restarts, 0);
+
+    panics.store(1, Ordering::Relaxed);
+    wait_for(10.0, "the restart", || engine.status().restarts == 1);
+    wait_for(10.0, "the device to be opened again", || {
+        engine.status().device_opens == 2
+    });
+    let status = engine.status();
+    assert!(status.gave_up.is_none(), "{status:?}");
+    assert!(engine.is_playing(music) && engine.is_playing(looped));
+    assert!(!engine.is_playing(shot), "a one-shot is not carried over");
+    // The music moves on after the restart, and a sound added before it can still be played.
+    let before = consumed();
+    wait_for(10.0, "the music to go on", || {
+        dev.consume(256);
+        consumed() > before + 4_000
+    });
+    let again = engine.play(id(2), &PlayParams::sfx()).unwrap();
+    wait_for(5.0, "the sound to play", || {
+        dev.consume(256);
+        engine.status().mixer.audible >= 3
+    });
+    assert!(engine.is_playing(again));
+    engine.shutdown();
+}
+
+/// A mixer thread that panics again and again is not made anew for ever: after three restarts in a minute the engine says why and
+/// stays silent, and nothing hangs or panics for the game.
+#[test]
+fn a_mixer_that_keeps_panicking_is_given_up_with_a_reason_and_the_game_goes_on() {
+    let dev = NullDevice::manual(44_100);
+    let panics = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let engine = started_panicking(&dev, &panics);
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 1.0));
+    panics.store(1_000, Ordering::Relaxed);
+    wait_for(20.0, "the engine to give up", || {
+        engine.status().gave_up.is_some()
+    });
+    let status = engine.status();
+    assert_eq!(status.restarts, 3, "{status:?}");
+    let reason = status.gave_up.unwrap();
+    assert!(reason.contains("the driver fell over"), "{reason}");
+    // The calls of the game are still answered; they do nothing.
+    engine.set_bus_volume(Bus::Music, 0.5);
+    let _ = engine.play(id(1), &PlayParams::sfx());
+    engine.shutdown();
+}

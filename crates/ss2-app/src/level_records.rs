@@ -56,10 +56,7 @@ impl LevelRecords {
                 (id.clone(), record.into())
             })
             .collect();
-        std::fs::create_dir_all(dir)?;
-        let partial = dir.join(format!("{FILE}.tmp"));
-        std::fs::write(&partial, table.to_string())?;
-        std::fs::rename(partial, dir.join(FILE))
+        crate::write_trouble::write_replacing(&dir.join(FILE), table.to_string().as_bytes())
     }
 
     /// The numbers of a save made in the level `id`: `running` is that level as its current chapter

@@ -240,6 +240,7 @@ mod author.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
 - Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
 - Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- When something breaks inside the game it goes on and says so: a damaged sound or music file costs only that sound, a sound system that crashes is started again with the music going, a damaged cutscene is skipped and the story goes on, and settings or best times that cannot be saved (full disk, folder you cannot write to) show one notice on the screen and no longer wipe the file that was there (T07-096).
 - Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
 - Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
 - The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).

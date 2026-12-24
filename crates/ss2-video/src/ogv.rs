@@ -12,6 +12,7 @@
 //! colours (the BT.601 matrix, studio range, which is what Theora streams use).
 
 use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use ogg::reading::PacketReader;
@@ -44,6 +45,9 @@ pub enum MovieError {
     /// The container broke while reading.
     #[error("Ogg read error: {0}")]
     Read(String),
+    /// The Theora decoder panicked on the headers (a damaged file): the movie is not played.
+    #[error("the Theora decoder panicked: {0}")]
+    Panicked(String),
 }
 
 /// How the colour planes are subsampled.
@@ -172,6 +176,17 @@ fn clamp8(v: i32) -> u8 {
     v.clamp(0, 255) as u8
 }
 
+/// What a panic said, for the log.
+fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "no message".to_owned()
+    }
+}
+
 /// The biggest picture side the player accepts (a damaged header could ask for a gigabyte of planes).
 const MAX_SIDE: u32 = 8192;
 
@@ -188,6 +203,11 @@ pub struct Movie {
     /// Video packets the decoder refused (damaged frames are skipped, the clock goes on).
     damaged: u64,
     audio: Option<Arc<Vec<u8>>>,
+    /// The decoder or the container reader panicked on a picture (T07-096): the movie ends there and gives no more pictures.
+    failed: bool,
+    /// A test makes the decode of this picture panic.
+    #[cfg(test)]
+    pub(crate) panic_at: Option<u64>,
 }
 
 impl std::fmt::Debug for Movie {
@@ -242,6 +262,12 @@ impl Movie {
     /// # Errors
     /// The bytes are not Ogg, hold no Theora stream, or the Theora headers are bad.
     pub fn open(bytes: Vec<u8>) -> Result<Self, MovieError> {
+        // T07-096: a damaged file may make the container reader or the Theora header parser panic: that is a movie that is not played.
+        catch_unwind(AssertUnwindSafe(|| Self::open_unguarded(bytes)))
+            .unwrap_or_else(|panic| Err(MovieError::Panicked(payload_text(&*panic))))
+    }
+
+    fn open_unguarded(bytes: Vec<u8>) -> Result<Self, MovieError> {
         let shared: Arc<[u8]> = bytes.into();
         let scan = scan(&shared)?;
 
@@ -298,6 +324,9 @@ impl Movie {
             next_index: 0,
             damaged: 0,
             audio: scan.audio.map(|(ogg, _, _)| ogg),
+            failed: false,
+            #[cfg(test)]
+            panic_at: None,
         })
     }
 
@@ -320,9 +349,35 @@ impl Movie {
         self.damaged
     }
 
-    /// Decode the next picture; `Ok(None)` at the end of the movie. A damaged frame is skipped (the clock of the
-    /// frames after it is not moved), and a container that breaks halfway ends the movie there.
+    /// Whether the decoder panicked on a picture (a damaged file): the movie gave its last picture before it, and gives no more.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Decode the next picture; `None` at the end of the movie. A damaged frame is skipped (the clock of the
+    /// frames after it is not moved), and a container that breaks halfway ends the movie there. A decoder that panics
+    /// (T07-096) ends the movie there too, and [`failed`](Self::failed) says so: the game goes on where it would have after
+    /// the movie, and does not stop with the decoder.
     pub fn next_frame(&mut self) -> Option<YuvFrame> {
+        if self.failed {
+            return None;
+        }
+        match catch_unwind(AssertUnwindSafe(|| self.next_frame_unguarded())) {
+            Ok(frame) => frame,
+            Err(panic) => {
+                self.failed = true;
+                tracing::warn!(
+                    frame = self.next_index,
+                    "the Theora decoder panicked ({}); the movie ends here",
+                    payload_text(&*panic)
+                );
+                None
+            }
+        }
+    }
+
+    fn next_frame_unguarded(&mut self) -> Option<YuvFrame> {
         loop {
             let packet = match self.reader.read_packet() {
                 Ok(Some(p)) => p,
@@ -337,6 +392,8 @@ impl Movie {
             }
             let index = self.next_index;
             self.next_index += 1;
+            #[cfg(test)]
+            assert!(self.panic_at != Some(index), "the decoder fell over");
             let op = OggPacket {
                 granulepos: if packet.last_in_page() {
                     packet.absgp_page() as i64

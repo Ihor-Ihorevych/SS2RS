@@ -118,6 +118,7 @@ mod weapon_keys;
 mod weapon_loops;
 mod wizard_scene;
 mod world_sound;
+mod write_trouble;
 
 use std::process::ExitCode;
 
