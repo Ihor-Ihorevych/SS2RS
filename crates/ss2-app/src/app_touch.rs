@@ -216,7 +216,9 @@ impl App {
     fn picker_shown(&self) -> Option<&LevelPicker> {
         match &self.phase {
             Some(Phase::Picking(picker))
-                if self.wizard.is_none() && matches!(self.state.scene, Scene::Playing) =>
+                if self.wizard.is_none()
+                    && self.setup.is_none()
+                    && matches!(self.state.scene, Scene::Playing) =>
             {
                 Some(picker)
             }
@@ -252,6 +254,7 @@ impl App {
         } else if let Some(coop) = &mut self.coop_screen {
             coop.pan(dy);
         } else if self.wizard.is_none()
+            && self.setup.is_none()
             && matches!(self.state.scene, Scene::Playing)
             && let Some(Phase::Picking(picker)) = &mut self.phase
         {

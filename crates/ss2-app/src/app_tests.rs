@@ -106,6 +106,7 @@ fn picking_the_test_room_loads_it_and_walking_moves_through_it() {
     let mut a = app();
     run_script(&mut a, tap(KeyCode::Enter)); // New Game
     run_script(&mut a, tap(KeyCode::Enter)); // the only entry: the test room
+    run_script(&mut a, tap(KeyCode::Enter)); // T10-164: the set-up screen's "start game"
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     until_playing(&mut a);
     let start = session(&a).feet();
@@ -696,6 +697,7 @@ fn l_switches_to_flying_and_the_gamepad_start_button_pauses() {
 #[test]
 fn escape_while_loading_goes_back_to_the_picker() {
     let mut a = app();
+    run_script(&mut a, tap(KeyCode::Enter));
     run_script(&mut a, tap(KeyCode::Enter));
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
@@ -2271,8 +2273,8 @@ fn the_profile_settings_page_renames_and_opens_the_pages_it_links_to() {
     let activate = UiInput::Nav(NavInput::Activate);
     let down = UiInput::Nav(NavInput::Down);
 
-    // The fourth row of the main menu.
-    for _ in 0..3 {
+    // The fifth row of the main menu.
+    for _ in 0..4 {
         a.dispatch(down);
     }
     a.dispatch(activate);
@@ -2366,6 +2368,57 @@ fn drop_saves(dir: &std::path::Path) {
     crate::save_writer::flush();
     let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
     let _ = std::fs::remove_dir(dir);
+}
+
+/// T09-853: what the host tells a client while his pause menu is up is taken in that frame, not kept for later.
+#[test]
+fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
+    use ss2_game::coop::{CoopReplica, PlayerSlot};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot, queue_event, take_events,
+    };
+    let (mut a, dir) = playing_with_saves("client-events");
+    let (mut host, host_dir) = playing_with_saves("client-events-host");
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.seat_player(PlayerSlot(1), "Ann");
+    queue_event(&mut theirs.session, &NetEvent::TeamOutOfLives);
+    // T09-269: the campaign's end too may come while the menu is up.
+    queue_event(&mut theirs.session, &NetEvent::CampaignEnd(String::new()));
+    let events = take_events(&mut theirs.session);
+    assert!(!events.is_empty());
+    let snapshot = encode_snapshot(&theirs.session, PlayerSlot(1));
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays");
+    };
+    mine.session.become_replica(PlayerSlot(1));
+    apply_snapshot(&mut mine.session, 1, 0, &snapshot);
+    for event in &events {
+        apply_event(&mut mine.session, event);
+    }
+    a.pause();
+    a.advance(1.0 / 60.0);
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays on");
+    };
+    assert!(
+        mine.session.take_replica_events().is_empty(),
+        "nothing waits"
+    );
+    assert!(mine.team_out, "and it was acted on");
+    assert!(a.state.scene == Scene::Playing, "the end takes the screen");
+    drop_saves(&dir);
+    drop_saves(&host_dir);
 }
 
 /// T09-577: a chapter that has begun is saved, so "Continue" comes back to it.
@@ -2469,6 +2522,7 @@ fn a_new_game_or_a_picked_level_drops_the_carry_of_an_earlier_one() {
     a.state.scene = Scene::Playing;
     a.phase = Some(Phase::Picking(a.new_picker()));
     a.pending_carry = carry();
+    a.take_input(UiInput::Nav(NavInput::Activate));
     a.take_input(UiInput::Nav(NavInput::Activate));
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     assert!(a.pending_carry.is_none());

@@ -97,6 +97,18 @@ fn other_weapons_say_nothing_to_the_saw() {
 
 /// The sources on the retail files (data-gated): each state change replaces what its source
 /// plays, the loops loop.
+/// T09-853: a frame without the player's weapons ends the cutting loop and leaves the engine.
+#[test]
+fn hushing_the_saw_ends_the_cutting_and_keeps_the_engine() {
+    let mut audio = NullAudio::new();
+    let mut sources = SawAudio::default();
+    sources.state.engine = SawSound::Loop;
+    sources.state.cutting = SawSound::Loop;
+    sources.hush(&mut audio);
+    assert_eq!(sources.state.engine, SawSound::Loop);
+    assert_eq!(sources.state.cutting, SawSound::Silent);
+}
+
 #[test]
 fn the_retail_saw_s_sources_play_one_sound_each() {
     let dir = ss2_testkit::require_game_data!();

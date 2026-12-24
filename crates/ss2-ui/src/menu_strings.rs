@@ -14,6 +14,7 @@ const KEYS: &[(&str, &str, &str)] = &[
     ("MainMenu", "SINGLE PLAYER", "MainMenu.lnkSinglePlayer.Name"),
     ("MainMenu", "MULTIPLAYER", "MainMenu.btnMultiplayer.Name"),
     ("MainMenu", "OPTIONS", "MainMenu.lnkOptions.Name"),
+    ("MainMenu", "PLAY DEMOS", "MainMenu.lnkPlayDemos.Name"),
     ("MainMenu", "EXTRAS", "MainMenu.lnkExtras.Name"),
     ("MainMenu", "CHOOSE GAME FOLDER", "SS2RSMenu.ChooseFolder"),
     ("MainMenu", "ABOUT", "SS2RSMenu.About"),

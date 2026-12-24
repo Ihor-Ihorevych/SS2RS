@@ -571,7 +571,11 @@ pub const COOP_ONLY_ROWS: [&str; 8] = [
 ];
 /// The largest values of the rule rows (their ends).
 const MAX_LIVES_ROW: u32 = 99;
-const ENEMY_MULTIPLIER_ROW: u32 = 10;
+const ENEMY_MULTIPLIER_ROW: u32 = 11;
+/// The options file's line for [`RulesSettings::enemy_max_multiplier`].
+const MAX_MULTIPLIER_LINE: &str = "enemy_max_multiplier";
+/// The options line of the level started last (T10-164).
+const LAST_LEVEL_LINE: &str = "last_level";
 const STRENGTH_ROW: u32 = 300;
 const PER_PLAYER_MULTIPLIER_ROW: u32 = 500;
 const PER_PLAYER_STRENGTH_ROW: u32 = 200;
@@ -752,6 +756,9 @@ pub struct GameSettings {
     pub speech: SpeechSettings,
     /// The language the player chose: a language folder of the install or `english`; empty is automatic.
     pub language: String,
+    /// The id of the level started last, which the level list opens on (T10-164); empty before the first. No row of the
+    /// screen.
+    pub last_level: String,
     /// Accessibility options.
     pub accessibility: AccessibilitySettings,
     /// The connection type and its limits.
@@ -2175,6 +2182,8 @@ fn read_back(
     };
     let mut s = GameSettings {
         language: language_of(&get(LANGUAGE_ROW)?),
+        // No row of the screen (T10-164): kept as it was.
+        last_level: base.last_level.clone(),
         ..GameSettings::default()
     };
     let mode = get("window_mode")?;
@@ -2459,6 +2468,14 @@ impl GameSettings {
                 ));
             }
         }
+        // T10-164: no row of the screen; the single player set-up chooses it.
+        let limit = self.rules.enemy_max_multiplier;
+        if limit != RulesSettings::default().enemy_max_multiplier {
+            out.push_str(&format!("{MAX_MULTIPLIER_LINE} = \"{limit}\"\n"));
+        }
+        if !self.last_level.is_empty() && !self.last_level.contains(['"', '\n', '\r']) {
+            out.push_str(&format!("{LAST_LEVEL_LINE} = \"{}\"\n", self.last_level));
+        }
         out
     }
 
@@ -2477,6 +2494,8 @@ impl GameSettings {
         let mut language = None;
         let mut device = None;
         let mut crosshair = CrosshairSettings::default();
+        let mut limit = None;
+        let mut last_level = None;
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -2488,6 +2507,12 @@ impl GameSettings {
             let (id, value) = (id.trim(), value.trim().trim_matches('"'));
             match id {
                 _ if CORE_ROWS.contains(&id) => {}
+                MAX_MULTIPLIER_LINE => {
+                    limit = value.parse().ok().filter(|v| (50..=1000).contains(v));
+                }
+                LAST_LEVEL_LINE => {
+                    last_level = (!value.is_empty()).then(|| value.to_owned());
+                }
                 // The install's folders are not known here: any plain name is kept.
                 LANGUAGE_ROW => {
                     let plain = value.len() <= LANGUAGE_MAX
@@ -2534,7 +2559,9 @@ impl GameSettings {
             return self;
         };
         out.video.resolution = size.unwrap_or(self.video.resolution);
+        out.rules.enemy_max_multiplier = limit.unwrap_or(self.rules.enemy_max_multiplier);
         out.language = language.unwrap_or_else(|| self.language.clone());
+        out.last_level = last_level.unwrap_or_else(|| self.last_level.clone());
         out.output_device = device.or_else(|| self.output_device.clone());
         out.crosshair = CrosshairSettings {
             picture: crosshair.picture.or(self.crosshair.picture),

@@ -10,6 +10,20 @@ use std::time::{Duration, Instant};
 /// The part of the wait that is spun, not slept: the sleep may end late by about this much.
 const SPIN: Duration = Duration::from_micros(1500);
 
+/// The most frames a second of a window without the focus (the original's `gfx_iMaxFPSInactive`).
+const UNFOCUSED_FPS: u32 = 20;
+
+/// The limit in force: `max_fps` of the options (`0`: none), held to [`UNFOCUSED_FPS`] while the window has no focus.
+/// `keeps_rate` is a run others wait for or one that is measured (a co-op host, a dedicated server, `--smoke-frames`,
+/// `SS2_FRAME_STATS=1`): the focus does not slow it.
+pub(crate) fn in_force(max_fps: u32, focused: bool, keeps_rate: bool) -> u32 {
+    match max_fps {
+        _ if focused || keeps_rate => max_fps,
+        0 => UNFOCUSED_FPS,
+        limit => limit.min(UNFOCUSED_FPS),
+    }
+}
+
 /// Paces the frames to the most the options allow.
 #[derive(Default)]
 pub(crate) struct FrameLimiter {
@@ -51,6 +65,18 @@ impl FrameLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_without_the_focus_is_held_to_20_frames_a_second() {
+        assert_eq!(in_force(0, false, false), 20);
+        assert_eq!(in_force(144, false, false), 20);
+        assert_eq!(in_force(15, false, false), 15, "a lower limit stays");
+        assert_eq!(in_force(0, true, false), 0);
+        assert_eq!(in_force(144, true, false), 144);
+        // A host, a server, a smoke or a measuring run.
+        assert_eq!(in_force(0, false, true), 0);
+        assert_eq!(in_force(60, false, true), 60);
+    }
 
     #[test]
     fn no_limit_never_waits() {

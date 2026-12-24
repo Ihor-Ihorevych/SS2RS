@@ -262,6 +262,14 @@ impl App {
             {
                 self.begin_movies(vec![movie], MovieAfter::Nothing);
             }
+            SlotCommand::Load(file)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Demos) =>
+            {
+                self.play_demo(&file);
+            }
             SlotCommand::Load(player)
                 if self
                     .slots

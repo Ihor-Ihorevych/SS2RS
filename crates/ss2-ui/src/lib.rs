@@ -45,6 +45,7 @@ pub mod session_screens;
 #[cfg(test)]
 mod session_screens_tests;
 pub mod settings_model;
+pub mod single_setup;
 mod skin;
 pub mod slot_screen;
 pub mod statistics_screen;

@@ -22,6 +22,7 @@ impl MenuSkin {
             SlotMode::Save => "SAVE GAME",
             SlotMode::Load => "LOAD GAME",
             SlotMode::Movies => "MOVIES",
+            SlotMode::Demos => "PLAY DEMOS",
             SlotMode::Mods => "SELECT MOD",
             SlotMode::Players => "PLAYERS",
         };
@@ -30,6 +31,7 @@ impl MenuSkin {
             SlotMode::Save => "SaveGame",
             SlotMode::Load => "LoadGame",
             SlotMode::Movies => "Movies",
+            SlotMode::Demos => "PlayDemo",
             SlotMode::Mods => "Mods",
             SlotMode::Players => "Players",
         };
@@ -166,7 +168,7 @@ impl MenuSkin {
         let select = match view.mode {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
-            SlotMode::Movies => "play",
+            SlotMode::Movies | SlotMode::Demos => "play",
             SlotMode::Mods => "on / off, left / right: order",
             SlotMode::Players => "throw out",
         };

@@ -93,6 +93,8 @@ pub enum MenuCommand {
     OpenProfileSettings,
     /// "Co-op" of the main menu (T08-044): the host shows the host and join screen.
     OpenCoop,
+    /// "Play Demos" of the main menu (T10-165, the original's `lnkPlayDemos`): the host shows the list of the demos.
+    OpenDemos,
     /// "Extras" of the main menu (T10-091): the host shows the list of the game's movies.
     OpenExtras,
     /// "Select Mod" of the main menu (T13-007, the original's `lnkSelectMod`): the host shows the list of the install's mods.
@@ -166,6 +168,8 @@ pub(crate) enum Action {
     ProfileSettings,
     /// The co-op screen (T08-044).
     Coop,
+    /// The demos (T10-165).
+    Demos,
     /// The movies (T10-091).
     Extras,
     /// The mods of the install (T13-007).
@@ -361,6 +365,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "MULTIPLAYER",
                 action: Coop,
+            },
+            Item::Button {
+                label: "PLAY DEMOS",
+                action: Demos,
             },
             Item::Button {
                 label: "OPTIONS",
@@ -1117,6 +1125,7 @@ impl Menu {
             Action::Profiles => vec![MenuCommand::OpenProfiles],
             Action::ProfileSettings => vec![MenuCommand::OpenProfileSettings],
             Action::Coop => vec![MenuCommand::OpenCoop],
+            Action::Demos => vec![MenuCommand::OpenDemos],
             Action::Extras => vec![MenuCommand::OpenExtras],
             Action::Mods => vec![MenuCommand::OpenMods],
             Action::Players => vec![MenuCommand::OpenPlayers],
