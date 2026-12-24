@@ -408,3 +408,10 @@ fn an_auto_patrol_that_takes_over_a_scripts_patrol_ends_its_call() {
     assert!(patrol.boot(&markers, Vec3::ZERO, false, 0.0, 0.1));
     assert!(patrol.take_latent_end());
 }
+
+#[test]
+fn a_slow_walker_brakes_at_least_a_tenth_of_a_second_from_its_point() {
+    // 5 m/s braking by 100 m/s^2: the braking way is 0.125 m, a tenth of a second is 0.5 m.
+    assert!((braking_distance(5.0, 100.0) - 0.5).abs() < 1e-6);
+    assert!((braking_distance(10.0, 20.0) - 2.5).abs() < 1e-6);
+}

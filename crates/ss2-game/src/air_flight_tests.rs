@@ -183,6 +183,7 @@ fn towards(point: Vec3, pass: bool, speed: f32, yaw: f32, strafes: bool) -> Driv
         yaw,
         strafes,
         thrust: (1.0, 1.0),
+        slowing: false,
     }
 }
 
@@ -274,4 +275,37 @@ fn an_aircraft_stops_at_a_marker_and_flies_through_a_pass() {
     assert_eq!(fly(false), (marker, Vec3::ZERO));
     let (_, through) = fly(true);
     assert!(through.z < -45.0, "at full speed: {through}");
+}
+
+#[test]
+fn one_that_cannot_strafe_cannot_turn_to_a_goal_beside_it() {
+    // Heading -Z, radius 10: the circles lie 12.5 m to its sides while it moves forward.
+    let beside = Vec3::new(8.0, 0.0, -1.0);
+    assert!(in_steering_circle(Vec3::ZERO, 0.0, beside, 10.0, true));
+    assert!(in_steering_circle(
+        Vec3::ZERO,
+        0.0,
+        beside * -1.0,
+        10.0,
+        true
+    ));
+    let ahead = Vec3::new(0.0, 0.0, -8.0);
+    assert!(!in_steering_circle(Vec3::ZERO, 0.0, ahead, 10.0, true));
+    assert!(!in_steering_circle(Vec3::ZERO, 0.0, beside, 0.0, true));
+    let ahead_of_it = Vec3::new(0.0, 0.0, -10.0);
+    let drive = towards(beside, true, 25.0, 0.0, false);
+    assert!(WITCH.cannot_turn_to(ahead_of_it, Vec3::ZERO, &drive, 10.0));
+    let strafer = towards(beside, true, 25.0, 0.0, true);
+    assert!(!WITCH.cannot_turn_to(ahead_of_it, Vec3::ZERO, &strafer, 10.0));
+    // It slows on the level and still climbs.
+    let mut velocity = Vec3::new(0.0, 0.0, -25.0);
+    let slow = Drive {
+        slowing: true,
+        ..towards(Vec3::new(8.0, 20.0, -1.0), true, 25.0, 0.0, false)
+    };
+    for _ in 0..30 {
+        let _ = WITCH.fly(&mut velocity, Vec3::ZERO, &slow, 1.0 / 60.0);
+    }
+    assert!(velocity.x.abs() < 1e-3 && velocity.z > -11.0, "{velocity}");
+    assert!(velocity.y > 1.0, "{velocity}");
 }

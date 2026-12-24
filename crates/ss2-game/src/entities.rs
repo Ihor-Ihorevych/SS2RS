@@ -6511,6 +6511,7 @@ impl GameplayWorld {
                 }
                 (Some(graph), Some(destination)) if puppet.blackboard.foe.is_some() => {
                     let key = puppet.entity.to_u64();
+                    puppet.nav.pass_reach = puppet.motion.map_or(0.0, |m| m.pass_speed) * dt;
                     let out = puppet.nav.drive(&NavInput {
                         graph,
                         // T09-411: a floating puppet's route is on the bed under it.
@@ -7355,10 +7356,12 @@ impl GameplayWorld {
                             yaw: facing::heading_of(puppet_forward(puppet)) + turned,
                             strafes: puppet.abilities() & crate::motion::MA_CAN_STRAFE_H != 0,
                             thrust: (drive, brake),
+                            slowing: false,
                         };
                         // Thrown by a launcher (T09-250), it is steered or braked on from that velocity.
                         puppet.vigour.end_coast();
-                        puppet.vigour.fly_motors(&motors, from, &drive, dt)
+                        let radius = puppet.motion.map_or(0.0, |m| m.steer_radius);
+                        puppet.vigour.fly_motors(&motors, from, &drive, radius, dt)
                     } else if let Some(aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
                         puppet.vigour.end_coast();
                         air::fly(
