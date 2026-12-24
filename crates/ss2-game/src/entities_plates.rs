@@ -387,14 +387,19 @@ impl GameplayWorld {
                     .filter_map(|r| self.props.get(r))
                     .map(|r| r.mass)
                     .sum::<f32>();
-            for player in self.players.values().filter(|p| p.alive) {
+            // T09-855: what is carried weighs under its carrier only.
+            let carrier = player_entity_id(self.carrier_slot);
+            for (&id, player) in self.players.iter().filter(|(_, p)| p.alive) {
                 if on_top(
                     bounds.min,
                     bounds.max,
                     player.position,
                     PLAYER_HULL_RADIUS * 0.5,
                 ) {
-                    mass += PLAYER_MASS + self.carried_mass();
+                    mass += PLAYER_MASS;
+                    if id == carrier {
+                        mass += self.carried_mass();
+                    }
                 }
             }
             // T09-298: and the puppets standing on it (a corpse is not counted).

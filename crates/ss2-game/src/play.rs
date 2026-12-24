@@ -455,6 +455,10 @@ pub struct PlaySession {
     foe_slots: Vec<crate::coop::PlayerSlot>,
     /// A seat is due to come back in a team (no world reset).
     respawn_due: bool,
+    /// The death of the player at play was one that does not respawn in place (T09-855).
+    respawn_at_chapter: bool,
+    /// What a loaded save kept of players who have not taken a seat again (T09-855).
+    returning: Vec<save::SavedSeat>,
     /// What the level's killers did to the seats this tick, not yet taken by the seat.
     killer_hits: Vec<(crate::coop::PlayerSlot, f32, DamageType)>,
 }
@@ -610,6 +614,8 @@ impl PlaySession {
             world_phase: true,
             foe_slots: Vec::new(),
             respawn_due: false,
+            respawn_at_chapter: false,
+            returning: Vec::new(),
             killer_hits: Vec::new(),
         };
         // T09-125: a puppet without a floor falls by the level's own gravity.
@@ -943,12 +949,8 @@ impl PlaySession {
                 // has just sent to its place: the placement is where the mover is now, not where it
                 // stood before this tick's mechanisms (T09-623).
                 self.gameplay.place_movers();
-                self.for_each_player(|s| {
-                    let (feet, yaw) = s.start_place();
-                    s.teleport(feet);
-                    let (sin, cos) = yaw.sin_cos();
-                    s.look_at(s.camera.position() + Vec3::new(-sin, 0.0, -cos));
-                });
+                // T09-855: each at his own offset, as the original places them.
+                self.for_each_player(|s| s.teleport_to_chapter_place(s.active));
             }
             // T08-084: a team's players step into the co-op portals.
             self.step_portals(dt);
@@ -1201,10 +1203,11 @@ impl PlaySession {
                 });
                 drop(targets);
                 for victim in &burned {
-                    let score = self.scored(self.gameplay.kill_score_of(*victim));
+                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
+                    // T09-855: his own Serious Score, as for a shot.
+                    let score = self.scored_by(seat, self.gameplay.kill_score_of(*victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
-                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
                     self.credit_seat(seat, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
@@ -1898,9 +1901,10 @@ impl PlaySession {
                     .unwrap_or(away);
                 self.blow_hits_player(owner, damage, &blow, direction);
             }
+            // **Stand-in**: an enemy's hit has a type (it respawns in place, T09-855).
             _ => self.apply_damage_to_player(Damage {
                 amount: damage,
-                damage_type: DamageType::Unset,
+                damage_type: DamageType::Piercing,
                 dealer: Dealer::World,
                 direction: away,
                 point: eye,
@@ -2812,9 +2816,21 @@ impl PlaySession {
             self.queue_voice(event);
         }
         if outcome.died {
+            // T09-855: the original respawns in place only after a death of some other type than
+            // `DMT_KILLER`, `DMT_ABYSS` and `DMT_NONE` (a script, the ground's material, a ride's
+            // end). A death in the seat one drives goes to the chapter too (**stand-in**).
+            self.respawn_at_chapter = matches!(
+                damage.damage_type,
+                DamageType::Killer | DamageType::Abyss | DamageType::Unset
+            ) || self.drive.is_some();
             self.fell = crate::moving_anim::fall_direction(damage.direction, self.camera.yaw());
             self.note_abyss_death(&damage);
             self.note_death_cause(&damage, from);
+            // T09-855: a dead rider of a team leaves his seat to the others (the original takes
+            // a dead puppet out of the ride's riders).
+            if self.is_coop() && self.drive.is_some() {
+                self.dismount();
+            }
             self.deaths += 1;
             self.death_message = DEATH_MESSAGE_SECONDS;
             // T09-322: `AllFoesDied` only when no player is left; with another one alive the
@@ -2850,6 +2866,7 @@ impl PlaySession {
     pub fn respawn(&mut self) {
         self.dying = None;
         self.abyss_fall = None;
+        self.respawn_at_chapter = false;
         if self.drive.is_some() {
             self.dismount();
         }

@@ -807,3 +807,25 @@ fn a_player_who_leaves_drops_what_he_carried() {
     world.set_carrier_slot(0);
     assert!(world.take_prop(ids[2]), "another takes it");
 }
+
+/// T09-855: a carried prop weighs on the plate once, under the player who carries it, not once
+/// for every player who stands there.
+#[test]
+fn a_carried_prop_weighs_under_its_carrier_only() {
+    let settle = |carrier: u32| {
+        let (mut world, ids) = world();
+        world.set_carrier_slot(carrier);
+        assert!(world.take_prop(ids[2]));
+        world.sync_player(0, Vec3::new(1.0, 0.15, 0.0), true, 100.0);
+        // The carrier stands far from the plate.
+        world.sync_player(1, Vec3::new(50.0, 0.15, 0.0), true, 100.0);
+        world.step_plates(0.1);
+        offset(&world, ids[0])
+    };
+    let (mut world, ids) = world();
+    world.sync_player(0, Vec3::new(1.0, 0.15, 0.0), true, 100.0);
+    world.step_plates(0.1);
+    let empty_handed = offset(&world, ids[0]);
+    assert_eq!(settle(1), empty_handed, "another's box weighs nothing here");
+    assert!(settle(0) < empty_handed, "his own does");
+}

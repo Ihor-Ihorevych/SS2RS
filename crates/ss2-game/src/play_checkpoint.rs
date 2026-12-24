@@ -73,6 +73,19 @@ pub(super) struct Checkpoint {
     /// The playing time when the chapter began (T10-155); `None` in a save of an older build.
     #[serde(default)]
     seconds: Option<f32>,
+    /// Each player's own board when the chapter began (T09-855); empty in a save of an older
+    /// build.
+    #[serde(default)]
+    seats: Vec<SeatRecord>,
+}
+
+/// What one player of a team had when the chapter began.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct SeatRecord {
+    slot: u8,
+    name: String,
+    kills: u32,
+    score: i64,
 }
 
 impl PlaySession {
@@ -89,10 +102,11 @@ impl PlaySession {
     }
 
     /// Whether a chapter has begun whose weapons are not known yet: the owner of the player's
-    /// inventory hands them to [`Self::set_checkpoint_carry`].
+    /// inventory hands them to [`Self::set_checkpoint_carry`]. Not while he lies dead (T09-855):
+    /// what he holds then is not what he goes on with, and no game can be saved.
     #[must_use]
     pub fn checkpoint_wants_carry(&self) -> bool {
-        self.checkpoint.as_ref().is_some_and(|c| c.carry.is_none())
+        self.vitals.is_alive() && self.checkpoint.as_ref().is_some_and(|c| c.carry.is_none())
     }
 
     /// What the player holds as the current chapter begins: a death gives these weapons back.
@@ -168,7 +182,10 @@ impl PlaySession {
     /// Make the chapter save if a chapter has become current. A dead player keeps the one before,
     /// and the chapter that ends the level is not one to come back to.
     pub(super) fn mark_checkpoint(&mut self) {
-        if !self.vitals.is_alive() || self.gameplay.activated_level_exit().is_some() {
+        // T09-855: in a team any living player keeps the chapter, whoever's turn steps the world.
+        if (!self.vitals.is_alive() && !(self.is_coop() && self.another_player_alive()))
+            || self.gameplay.activated_level_exit().is_some()
+        {
             return;
         }
         let Some(chapter) = self.gameplay.current_chapter() else {
@@ -189,18 +206,89 @@ impl PlaySession {
             .take()
             .map(|c| c.seat_carry)
             .unwrap_or_default();
+        let seats = self.seat_records();
         self.checkpoint = Some(Checkpoint {
+            seats,
             save,
             pickups: self.pickups.clone(),
             kills: self.kills,
             carry: None,
             seat_carry,
             team_pending: true,
-            lives: Some(self.game_mode.lives_state()),
+            lives: Some({
+                let (left, over) = self.game_mode.lives_state();
+                (left, over && self.vitals.is_alive())
+            }),
             score: Some(self.game_mode.score()),
             seconds: Some(self.game_mode.frozen_at().unwrap_or(self.play_time)),
         });
         self.coop_note(super::coop_replication::NetEvent::Checkpoint);
+    }
+
+    /// Every seated player's board now (T09-855).
+    fn seat_records(&self) -> Vec<SeatRecord> {
+        self.seated()
+            .into_iter()
+            .filter_map(|slot| {
+                let info = self.seat_info.get(slot.index())?.as_ref()?;
+                Some(SeatRecord {
+                    slot: slot.0,
+                    name: info.name.clone(),
+                    kills: info.kills,
+                    score: info.score,
+                })
+            })
+            .collect()
+    }
+
+    /// What a loaded save kept of players not back yet, after "Restart Chapter" (T09-855): their
+    /// lives stay, their board is the chapter start's.
+    fn restart_returning(&mut self) {
+        let records = self.checkpoint.as_ref().map(|c| c.seats.as_slice());
+        let Some(records) = records.filter(|r| !r.is_empty()) else {
+            return;
+        };
+        for saved in &mut self.returning {
+            let record = records.iter().find(|r| r.name == saved.name);
+            saved.kills = record.map_or(0, |r| r.kills);
+            saved.score = record.map_or(0, |r| r.score);
+        }
+    }
+
+    /// The lives and the board of a team after "Restart Chapter" (T09-855). The player at this
+    /// screen gets his lives as the chapter began; a player of another machine keeps those he has
+    /// (`chapter-restore-players.md` section 1: boot type 3 on a client sets column B to 0), and
+    /// one who had spent them comes back on his last. Kills and score are the chapter start's for
+    /// each; one who was not there then has none.
+    fn restore_seats(&mut self) {
+        let Some(checkpoint) = &self.checkpoint else {
+            return;
+        };
+        let (mine, records) = (checkpoint.lives, checkpoint.seats.clone());
+        let (local, active) = (self.local.index(), self.active.index());
+        for slot in self.seated() {
+            let lives = match mine {
+                Some(lives) if slot.index() == local => lives,
+                _ => (self.seat_lives(slot).0, false),
+            };
+            if slot.index() == active {
+                self.game_mode.set_lives_state(lives.0, lives.1);
+            }
+            let Some(info) = self.seat_info[slot.index()].as_mut() else {
+                continue;
+            };
+            info.lives = Some(lives);
+            if records.is_empty() {
+                continue;
+            }
+            // The player at this screen may have been renamed since.
+            let record = records
+                .iter()
+                .find(|r| r.slot == slot.0 && (slot.index() == local || r.name == info.name))
+                .or_else(|| records.iter().find(|r| r.name == info.name));
+            info.kills = record.map_or(0, |r| r.kills);
+            info.score = record.map_or(0, |r| r.score);
+        }
     }
 
     /// Reset the level to the current chapter and put the player at its placement; a level
@@ -263,6 +351,8 @@ impl PlaySession {
         self.weapon_contacts.clear();
         self.body_terms.clear();
         self.player_hits.clear();
+        // T09-855: what a killer of the old world dealt a teammate is not for his new body.
+        self.killer_hits.clear();
     }
 
     /// "Restart Chapter" of the in-game menu (T09-241, boot type 3, `chapter-restore-players.md` row 3):
@@ -281,11 +371,9 @@ impl PlaySession {
             self.play_time = seconds;
         }
         self.rebuild_player();
+        self.restart_returning();
         if self.is_coop() {
-            let lives = self.checkpoint.as_ref().and_then(|c| c.lives);
-            for info in self.seat_info.iter_mut().flatten() {
-                info.lives = lives;
-            }
+            self.restore_seats();
             self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
@@ -325,6 +413,7 @@ impl PlaySession {
 
     /// The active player as the chapter's saved player had him: vitals, lives and score.
     fn rebuild_player(&mut self) {
+        let coop = self.is_coop();
         let Some(checkpoint) = &self.checkpoint else {
             return;
         };
@@ -332,7 +421,11 @@ impl PlaySession {
         let checkpoint_seconds = checkpoint.seconds;
         // T09-835: each player as he began the chapter; one who was not there as one who joins it.
         let slot = self.active;
-        let saved = self.saved_carry(slot).map(|c| (c.health, c.armor));
+        // One who lay dead as the chapter began keeps the chapter's values (T09-855).
+        let saved = self
+            .saved_carry(slot)
+            .filter(|c| c.health > 0)
+            .map(|c| (c.health, c.armor));
         let joined = || {
             (slot != self.local_player())
                 .then(|| self.join_inventory())
@@ -342,7 +435,8 @@ impl PlaySession {
         if let Some((health, armor)) = saved.or_else(joined) {
             self.vitals = PlayerVitals::spawn(health as f32, armor as f32);
         }
-        if let Some((left, over)) = lives {
+        // A team's players have each their own ([`Self::restore_seats`]).
+        if !coop && let Some((left, over)) = lives {
             self.game_mode.set_lives_state(left, over);
         }
         if let Some(score) = score {
