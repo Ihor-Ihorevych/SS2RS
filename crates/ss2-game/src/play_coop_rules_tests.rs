@@ -906,3 +906,28 @@ fn a_fire_of_the_second_player_turns_and_scores_for_him() {
     assert_eq!(s.player_stats(PlayerSlot(1)).unwrap().kills, 1);
     assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().kills, 0);
 }
+
+/// The "serious score" of who lit the fire counts for the burn's kill, not that of whoever's turn
+/// steps the world.
+#[test]
+fn a_burn_kill_is_worth_what_the_lighter_s_serious_score_makes_it() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    puppet.kill_score = 100;
+    let target = crate::projectile::DamageTarget::target_id(puppet);
+    s.as_player(PlayerSlot(1), |s| {
+        s.power_ups
+            .receive(crate::items::PowerUpIndex::Score, s.play_time, false);
+    });
+    let before = crate::entities::GameplayWorld::blame_seat(1);
+    s.flames.ignite(target, Vec3::Y);
+    crate::entities::GameplayWorld::blame_seat(before);
+    s.gameplay_mut().puppet_mut(id).unwrap().health = 1.0;
+    for _ in 0..70 {
+        s.step_seats(&[], DT);
+    }
+    let one = s.player_stats(PlayerSlot(1)).unwrap();
+    assert_eq!(one.kills, 1);
+    assert_eq!(one.score, 100 * crate::power_ups::SCORE_MULTIPLIER);
+}
