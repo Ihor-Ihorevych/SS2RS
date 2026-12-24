@@ -54,14 +54,21 @@ fn main() -> ExitCode {
         return wrong("give the install folder, or set SS2_DATA_DIR");
     };
     if all {
+        let known: Vec<String> = specs
+            .iter()
+            .filter_map(|s| match s {
+                ModSpec::Installed(name) => Some(name.to_lowercase()),
+                ModSpec::Folder(_) => None,
+            })
+            .collect();
         specs.extend(
             installed_mod_names(&folder)
                 .into_iter()
+                .filter(|n| !known.contains(&n.to_lowercase()))
                 .map(ModSpec::Installed),
         );
-        specs.dedup();
     }
-    if specs.is_empty() {
+    if specs.is_empty() && !all {
         return wrong("name a mod to check");
     }
     let report = check_install_mods_with(&folder, &specs, Some(&MetaReferences));

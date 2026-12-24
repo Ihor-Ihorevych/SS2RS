@@ -2647,6 +2647,7 @@ impl App {
             Outcome::Ready(levels) => {
                 self.use_levels(levels);
                 self.close_wizard();
+                self.mods_of_new_folder();
             }
             // Opened from the menu, quitting goes back to it with the levels of before.
             Outcome::Quit if self.wizard_from_menu => self.close_wizard(),
@@ -2660,6 +2661,8 @@ impl App {
         if let Some(vfs) = levels.shared_vfs() {
             self.sound.set_vfs(vfs);
         }
+        // Not in unit tests: the hash is the process's own, and the co-op tests run beside this.
+        #[cfg(not(test))]
         crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
         self.levels = Arc::new(levels);
         // The profile of the newly chosen install may have other keys.

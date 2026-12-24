@@ -187,18 +187,18 @@ Everything below was run on the commit this page ships with.
 
 These are **not** done. Follow-up: T13-009b.
 
-- **References inside binary files.** Only `.nfo` text is read. The references inside `.ep`, `.rsc`, `.ctl`, `.wld`, `.mdl`, `.mat` and the rest
-  (about 600 in the `.ep` files of the base game alone, `docs/re/ep.md`) are not checked, so a mod that points a model at a missing texture is not caught.
-  `ss2-format-ep` already has `referenced_files()`; wiring the formats in is a cross-crate change (RFC).
+- **References inside binary files** are read by `ss2-modcheck` only, from each file's table of references; it has run on made-up files
+  only, so how often it warns wrongly on real ones is not known. `ss2-doctor` reads `.nfo` text alone.
 - **Case against the real file.** The VFS lowercases every path, so a reference written `Content/Foo.tex` for a file stored as `content/foo.tex` is accepted, and
   a loose mod unpacked on a case-sensitive file system is not tested for that. Only two names in one archive or folder that differ **only** by case are found (MOD039, MOD045).
 - **Version information that does not exist.** The original formats have no version field. `REQUIRES_PATCH` is our own optional key, and the update-name rule (MOD022) is a guess from two names; nothing here
   is a statement about which patch a mod really needs. There is no check against the **mod's own** version (`Updater/CurrentVersion.DAT`).
-- **Loose files in `Content/<Mod>/`** (`ChapterMaxes.txt`, `ReplaceHistory.txt`, a loose thumbnail) are used to resolve references but are not counted as mod files, not checked for names, and not part of the override and conflict counts.
-- **Several mods.** References between mods are not resolved (MOD030/MOD031 fire if mod B names a file only mod A has). Conflicts compare the final file of each mod, not each layer, and compare bytes only up to 8 MiB.
+- **Loose files in `Content/<Mod>/`** are named (MOD048, MOD046 for native code) but are not counted as mod files, not checked for
+  Windows names, and not part of the override and conflict counts.
+- **Several mods.** A name resolves in the mods `REQUIRES_MOD` names and in no other. Conflicts compare the final file of each mod, not each layer, and compare bytes only up to 8 MiB.
   How the engine will really load mods together is not settled (T13-001, T13-006); MOD060 is a hypothetical.
 - **Game modules.** MOD023/MOD024 look at the names in `.mod`; they do not inspect a DLL, and `Bin/<Name>.dll` is looked up only when the install has a `Bin` folder.
 - **Other `.nfo` keys** (`MAP_TYPE`, `PLAYERS`, `ETA`, `LOCKED`, `MODEL_*`) are not validated; strings of the form `TTRS:...` are not looked up in a localization table.
 - **What the engine does with a bad reference is not known** (`docs/re/mods.md`, "What is not in the data"). The severity of MOD030 (error) and MOD031 (warning) is our judgement.
 - **Not tested** on Linux or macOS here, and not tested on a case-sensitive file system (MOD045 is tested with a mock).
-- No machine-readable output (JSON), no `--fix`, no way to silence a code.
+- No `--fix`, no way to silence a code.

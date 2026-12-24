@@ -27,8 +27,9 @@ pub(super) struct ModsPage {
     pub(super) store: Option<PathBuf>,
     /// The first profile's `mods.toml`, which a profile without its own reads.
     pub(super) shared: Option<PathBuf>,
-    /// The saved choice that is mounted now (or was last tried).
-    applied: Vec<String>,
+    /// The saved choice that is mounted now (or was last tried); `None` when what runs was mounted without it (the
+    /// wizard's new folder).
+    applied: Option<Vec<String>>,
     /// The page that is open: what the install has and the choice as it stands now.
     open: Option<Open>,
 }
@@ -37,7 +38,7 @@ impl ModsPage {
     /// The files of the choice at the start of a run, whose mods the run was started with.
     pub(super) fn set_stores(&mut self, (own, shared): (Option<PathBuf>, Option<PathBuf>)) {
         (self.store, self.shared) = (own, shared);
-        self.applied = self.saved().saved;
+        self.applied = Some(self.saved().saved);
     }
 
     /// The saved choice as a start would take it.
@@ -459,6 +460,15 @@ impl App {
         }
     }
 
+    /// The wizard opened another folder, without any mods: mount the chosen ones, as a start would.
+    pub(super) fn mods_of_new_folder(&mut self) {
+        self.mods_page.applied = None;
+        match self.switch_mods() {
+            Ok(notices) => notices.iter().for_each(|n| tracing::warn!("{n}")),
+            Err(e) => tracing::warn!("the mods could not be mounted: {e}"),
+        }
+    }
+
     /// "Back" on the page: the chosen mods are mounted now. The page stays, with the reason, when that did not work; the next
     /// "back" closes it.
     pub(super) fn leave_mods(&mut self) {
@@ -492,10 +502,10 @@ impl App {
             return Ok(Vec::new());
         };
         let choice = self.mods_page.saved();
-        if dir.as_os_str().is_empty() || choice.saved == self.mods_page.applied {
+        if dir.as_os_str().is_empty() || self.mods_page.applied.as_ref() == Some(&choice.saved) {
             return Ok(Vec::new());
         }
-        self.mods_page.applied.clone_from(&choice.saved);
+        self.mods_page.applied = Some(choice.saved.clone());
         // The same mods in the same order (turned on and off again): nothing to do.
         if !choice.saved.is_empty() {
             let installed = ss2_vfs::scan_installed_mods(&dir).map_err(|e| e.to_string())?;

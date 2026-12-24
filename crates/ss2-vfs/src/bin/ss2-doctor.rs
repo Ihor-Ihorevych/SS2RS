@@ -99,6 +99,10 @@ fn main() -> ExitCode {
             _ => folder = Some(arg),
         }
     }
+    if json && (list_mods || load_order) {
+        eprintln!("ss2-doctor: --json does not go with --list-mods or --load-order\n\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let Some(folder) =
         folder.or_else(|| std::env::var("SS2_DATA_DIR").ok().filter(|v| !v.is_empty()))
     else {
@@ -110,11 +114,12 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let report = check_install(&folder);
-    // `--json` prints the mod report alone, for tools.
+    // `--json` prints the mod report alone, for tools, and the exit code is that report's.
+    let mut code = 0;
     if !json {
         print!("{}", report.render());
+        code = report.exit_code();
     }
-    let mut code = report.exit_code();
     if all_mods {
         let known: Vec<String> = specs
             .iter()
@@ -130,7 +135,7 @@ fn main() -> ExitCode {
                 .map(ModSpec::Installed),
         );
     }
-    if !specs.is_empty() {
+    if json || !specs.is_empty() {
         let mods = check_install_mods(&folder, &specs);
         if json {
             print!("{}", mods.to_json());

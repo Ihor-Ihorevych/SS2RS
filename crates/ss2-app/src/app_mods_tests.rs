@@ -248,3 +248,15 @@ fn the_page_says_which_files_two_mods_share_and_whose_copy_is_seen() {
     app.toggle_mod("alpha");
     assert!(app.mods_page.open.as_ref().unwrap().enabled == ["echo", "delta"]);
 }
+
+#[test]
+fn a_folder_opened_by_the_wizard_gets_the_saved_mods() {
+    let (dir, config) = (install(), tempfile::tempdir().unwrap());
+    let store = crate::mod_choice::store_path(config.path());
+    crate::mod_choice::save_choice(&store, &names(&["alpha"])).unwrap();
+    let mut app = app_on(dir.path(), config.path());
+    // As the wizard does: the folder opened without mods.
+    app.levels = std::sync::Arc::new(Levels::new(Some(GameData::open(dir.path()).unwrap())));
+    app.mods_of_new_folder();
+    assert_eq!(app.levels.mods().unwrap().ids(), ["alpha"]);
+}

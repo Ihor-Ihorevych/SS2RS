@@ -3,8 +3,8 @@
 use ss2_meta::Container;
 use ss2_vfs::{ReferenceReader, VfsPath};
 
-/// Reads the file table of a `CTSEMETA` container (`.ctl`, `.ep`, `.mat`, `.mdl`, `.rsc`, `.wld`): every file the
-/// game loads with it is listed there.
+/// Reads the file table of a `CTSEMETA` container (`.ctl`, `.ep`, `.mat`, `.mdl`, `.rsc`, `.wld`), where such a file
+/// names the files it refers to. The typed format readers are not asked.
 pub struct MetaReferences;
 
 impl ReferenceReader for MetaReferences {

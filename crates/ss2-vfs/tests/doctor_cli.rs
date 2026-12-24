@@ -413,3 +413,22 @@ fn help_lists_the_mod_loading_options() {
         assert!(help.contains(word), "{word}: {help}");
     }
 }
+
+#[test]
+fn json_is_the_mod_report_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path());
+    let folder = dir.path().to_str().unwrap();
+    for args in [
+        vec![folder, "--json"],
+        vec![folder, "--json", "--all-mods"],
+        vec![folder, "--json", "--mod", "nothing"],
+    ] {
+        let out = run(&args, None);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let errors = report["errors"].as_u64().unwrap();
+        assert_eq!(out.status.code(), Some(i32::from(errors > 0)), "{report}");
+    }
+    let out = run(&[folder, "--json", "--list-mods"], None);
+    assert_eq!(out.status.code(), Some(2));
+}

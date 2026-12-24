@@ -170,5 +170,4 @@ with the archive counts of the spec, every mod mounts, and the overlay counts eq
 - No version checks between mods; `REQUIRES_MOD` is only an order and a pull-in.
 - Whether the original engine could load several mods together is unknown, so the multi-mod rules above are SS2RS's own and
   have not been compared with any original behaviour.
-- References between mods in the validator (T13-009b) do not use the plan yet.
 - Only run on Windows.
