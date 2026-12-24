@@ -15,7 +15,11 @@ const DT: f32 = 1.0 / 60.0;
 
 /// The test room with a hovercraft 3 m ahead of the player.
 fn session() -> (PlaySession, ss2_sim::EntityId) {
-    session_with(RideProfile {
+    session_with(session_profile())
+}
+
+fn session_profile() -> RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Ground(Mobility {
             forward: 10.0,
@@ -39,7 +43,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    })
+    }
 }
 
 fn seat() -> Seat {
@@ -182,6 +186,59 @@ fn the_ride_takes_the_hits_and_throws_the_player_out_when_it_is_destroyed() {
     s.apply_damage_to_player(hit);
     assert_eq!(s.riding(), None);
     assert_eq!(s.health(), health);
+}
+
+/// A session on a ride whose seat takes its rider along when it dies (`SF_RIDER_DIES_WITH_RIDE`,
+/// the player's helicopter), the player seated.
+fn session_on_a_deadly_seat() -> (PlaySession, ss2_sim::EntityId) {
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![Seat {
+            flags: crate::rides::SEAT_RIDER_DIES,
+            ..seat()
+        }],
+        ..session_profile()
+    });
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    (s, ride)
+}
+
+/// T09-837: the seat takes him even though getting off a ride gives a moment of grace.
+#[test]
+fn a_rider_dies_with_the_ride_that_a_hit_on_him_destroys() {
+    let (mut s, _) = session_on_a_deadly_seat();
+    let hit = Damage {
+        amount: 1000.0,
+        damage_type: DamageType::Piercing,
+        dealer: Dealer::World,
+        direction: Vec3::Z,
+        point: s.feet(),
+    };
+    s.apply_damage_to_player(hit);
+    assert_eq!(s.riding(), None);
+    assert_eq!(s.deaths, 1);
+}
+
+/// T09-837: and when the craft itself is shot down, not him.
+#[test]
+fn a_rider_dies_with_the_ride_that_dies_under_him() {
+    let (mut s, ride) = session_on_a_deadly_seat();
+    s.gameplay.damage_ride(
+        ride,
+        crate::projectile::DamageHit {
+            impulse: None,
+            amount: 1000.0,
+            damage_type: DamageType::Bullet,
+            dealer: crate::projectile::NO_DEALER,
+            direction: Vec3::Z,
+            point: s.feet(),
+        },
+    );
+    for _ in 0..3 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None);
+    assert_eq!(s.deaths, 1);
 }
 
 #[test]

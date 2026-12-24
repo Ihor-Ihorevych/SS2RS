@@ -48,7 +48,7 @@ use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
 use crate::entities::BarrierMover;
 use crate::hitscan::ScatterRng;
-use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
+use crate::projectile::{DamageHit, DamageType, ProjectileSpawn, TargetId};
 use crate::ride_flight::{self, Flight, FlightState};
 use crate::rides::{
     GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED,
@@ -64,7 +64,7 @@ const AIM_DISTANCE: f32 = 300.0;
 /// still counts as squeezing the spring fully, metres (T09-436).
 const RAY_LEAD: f32 = 0.5;
 /// The damage that kills the rider of a seat that dies with its ride, more than any health.
-const RIDER_DEATH: f32 = 1.0e6;
+const RIDER_DEATH: f32 = crate::entities::INSTAKILL_DAMAGE;
 
 /// The angle from the way the player looks to the way the body of a walker without the strafe
 /// ability faces for the movement keys `movement`, radians, positive to the left: where the keys
@@ -512,8 +512,29 @@ impl PlaySession {
         };
         // Thrown out: the ride was destroyed or a script emptied it.
         let Some(profile) = profile else {
+            // T09-837: a ride that died under him by anything but a hit on him (his own blast,
+            // a shot at the craft itself, a script) takes its rider along like any other death.
+            let takes_him = seated.is_none()
+                && self
+                    .gameplay
+                    .puppet_voice_place(drive.ride)
+                    .is_some_and(|(_, alive)| !alive)
+                && self
+                    .gameplay
+                    .ride_profile(drive.ride)
+                    .is_some_and(|p| p.seats.iter().any(|s| s.flags & SEAT_RIDER_DIES != 0));
+            let point = self.feet();
             self.drive = Some(drive);
             self.dismount();
+            if takes_him {
+                self.apply_damage_to_player(Damage {
+                    amount: RIDER_DEATH,
+                    damage_type: DamageType::Unset,
+                    dealer: Dealer::World,
+                    direction: Vec3::ZERO,
+                    point,
+                });
+            }
             return;
         };
         // Getting on or off.
