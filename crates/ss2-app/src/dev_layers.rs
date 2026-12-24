@@ -163,3 +163,34 @@ pub(crate) fn draw(debug: &mut DebugDraw, session: &PlaySession) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ss2_core::math::{Quat, Vec3};
+    use ss2_render_api::scene_data::{SceneLight, SceneLightKind};
+    use ss2_render_api::{DebugCategory, DebugDraw};
+
+    #[test]
+    fn a_light_is_drawn_only_while_the_render_layer_is_on() {
+        let light = SceneLight {
+            colour: 0,
+            ambient: 0,
+            dark: false,
+            intensity: 1.0,
+            rotation: Quat::IDENTITY,
+            position: Vec3::ZERO,
+            kind: SceneLightKind::Point {
+                hot_spot: 1.0,
+                fall_off: 2.0,
+                cone: 0.0,
+                soft: 0.0,
+            },
+        };
+        let mut debug = DebugDraw::new(1024, 4);
+        super::draw_light(&mut debug, &light);
+        assert_eq!(debug.line_count(), 0);
+        debug.overlays_mut().set(DebugCategory::Render, true);
+        super::draw_light(&mut debug, &light);
+        assert!(debug.line_count() > 3, "the cross and the sphere");
+    }
+}

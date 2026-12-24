@@ -1,5 +1,6 @@
 //! The console's cheat commands through the app (T10-134), on the test room.
 
+use ss2_core::math::Vec3;
 use ss2_game::play::Mode;
 use ss2_platform_api::{AppHandler, InputEvent, KeyCode, PlatformEvent, ScriptStep, run_script};
 
@@ -199,4 +200,30 @@ fn inspect_needs_cheats() {
     type_line(&mut a, "sv_cheats 1");
     type_line(&mut a, "inspect");
     assert!(shown(&a).contains("nothing is looked at"), "{}", shown(&a));
+}
+
+/// T11-005: the entity layer marks what stands in the level, with its class.
+#[test]
+fn the_entity_layer_labels_the_entities() {
+    let mut a = in_the_room();
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "r_debug misc");
+    // The test room has no entity of its own.
+    match &mut a.phase {
+        Some(Phase::Playing(p)) => {
+            let at = p.session.camera().position + p.session.camera().rotation * Vec3::NEG_Z * 3.0;
+            let record = ss2_sim::Record {
+                placement: Some(ss2_sim::Transform::from_translation(at.to_array())),
+                ..ss2_sim::Record::new(1, "SLeggedCharacterEntity")
+            };
+            p.session.gameplay_mut().spawn_records(&[record]);
+        }
+        _ => panic!("no level"),
+    }
+    frame(&mut a);
+    let labels = match &a.phase {
+        Some(Phase::Playing(p)) => p.debug_draw.label_count(),
+        _ => panic!("no level"),
+    };
+    assert!(labels > 0);
 }
