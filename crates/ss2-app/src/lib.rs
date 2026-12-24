@@ -50,6 +50,7 @@ mod display_ramp;
 mod door_render;
 mod door_sound;
 mod enemy_sound;
+mod failure;
 mod frame_limit;
 mod frame_stats;
 mod game_sound;
@@ -116,6 +117,8 @@ mod wizard_scene;
 mod world_sound;
 
 use std::process::ExitCode;
+
+pub use failure::report_crash;
 
 /// The canvas the screens and the pointer use in a window of `width` by `height` pixels (T10-017b): the
 /// 1920 by 1080 reference area centred, `ScreenMetrics::screen_canvas` (what the window shows beyond it is
@@ -196,6 +199,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     };
     // An interactive run writes a log file and crash reports; --help and --version touch
     // nothing; the developer modes only log to the terminal.
+    let interactive = matches!(&mode, cli::Mode::Window { .. });
     let paths = match &mode {
         cli::Mode::Window { options, .. } => diagnostics::start(options),
         cli::Mode::Help | cli::Mode::Version => None,
@@ -294,6 +298,12 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(message) if interactive => {
+            // A double click opens a console that closes when the program ends: say what happened where it can be read (T12-023).
+            tracing::error!("{message}");
+            failure::tell_and_wait("SS2RS could not run.", Some(&message));
+            ExitCode::from(1)
+        }
         Err(message) => {
             eprintln!("ss2-app: {message}");
             ExitCode::from(1)

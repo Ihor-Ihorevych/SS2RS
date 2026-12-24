@@ -1,0 +1,188 @@
+//! What a player is told when the program cannot start, stops with an error or crashes (T12-023).
+//!
+//! The Windows program is started by a double click, and the console window it opens closes the moment the program
+//! ends, so a message printed at the end was never read. On Windows the text below is printed and the window waits for
+//! Enter first (only when a terminal is there to answer; a service, a pipe or a script does not wait). Set
+//! `SS2_NO_PAUSE=1` to turn the waiting off (a developer who starts the program in a terminal on purpose).
+
+use std::io::{BufRead, IsTerminal};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use ss2_render::RenderError;
+
+/// Set to anything but empty or `0` to not wait for Enter at the end.
+const NO_PAUSE_ENV: &str = "SS2_NO_PAUSE";
+
+/// The folder of the log file of this run, once it is known (`diagnostics::start`).
+static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Remember the folder the log and the crash reports are written to, for the closing text.
+pub(crate) fn remember_log_dir(dir: &Path) {
+    let _ = LOG_DIR.set(dir.to_path_buf());
+}
+
+/// The text a player reads when the program ends in `headline`, with what went wrong (`detail`) and where the log is.
+pub(crate) fn closing_text(headline: &str, detail: Option<&str>, log_dir: Option<&Path>) -> String {
+    let mut text = format!("\n{headline}\n");
+    if let Some(detail) = detail {
+        text.push_str(&format!("\n{detail}\n"));
+    }
+    text.push_str("\nWhat you can do:\n");
+    text.push_str("  - Start SS2RS again. If it stops again, report it at https://github.com/Ihor-Ihorevych/SS2RS/issues\n");
+    match log_dir {
+        Some(dir) => text.push_str(&format!(
+            "  - Attach the newest files from this folder to the report: {}\n    (ss2-app.log, and the crash-... files in its crashes folder)\n",
+            dir.display()
+        )),
+        None => text.push_str("  - Say in the report what you did just before it stopped.\n"),
+    }
+    text.push_str("  - Do not attach any file of the game itself.\n");
+    text
+}
+
+/// Whether the window waits for Enter before it closes.
+pub(crate) fn should_wait(windows: bool, stdin_is_terminal: bool, opted_out: bool) -> bool {
+    windows && stdin_is_terminal && !opted_out
+}
+
+/// The value of [`NO_PAUSE_ENV`] means "do not wait".
+pub(crate) fn pause_is_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Print `closing_text` and, on Windows in a terminal, wait for Enter so that the window can be read.
+pub(crate) fn tell_and_wait(headline: &str, detail: Option<&str>) {
+    eprint!(
+        "{}",
+        closing_text(headline, detail, LOG_DIR.get().map(PathBuf::as_path))
+    );
+    let opted_out = pause_is_off(std::env::var(NO_PAUSE_ENV).ok().as_deref());
+    if should_wait(cfg!(windows), std::io::stdin().is_terminal(), opted_out) {
+        eprintln!("\nPress Enter to close this window.");
+        let _ = std::io::stdin().lock().read_line(&mut String::new());
+    }
+}
+
+/// The program ended in a panic on its main thread: the panic hook has written the crash report and printed where; this
+/// is the part that is for the player.
+pub fn report_crash() {
+    tell_and_wait("SS2RS has stopped because of an error.", None);
+}
+
+/// What the renderer's failure to start means for the player, and what to do about it.
+pub(crate) fn renderer_failure(error: &RenderError) -> String {
+    let advice = match error {
+        RenderError::NoAdapter(_) | RenderError::Device(_) => {
+            "SS2RS needs a graphics card that can draw with Vulkan or DirectX 12. Install the newest driver for your \
+             graphics card from its maker (NVIDIA, AMD or Intel), restart the computer and start SS2RS again."
+        }
+        RenderError::Surface(_) => {
+            "The graphics card would not draw into the window. Install the newest driver for your graphics card from \
+             its maker (NVIDIA, AMD or Intel) and start SS2RS again. If you use a remote desktop, start it on the \
+             computer itself."
+        }
+        RenderError::DeviceLost(_) | RenderError::Image(_) | RenderError::World(_) => {
+            "The graphics card stopped working. Update its driver and start SS2RS again."
+        }
+    };
+    format!("cannot start the renderer: {error}. {advice}")
+}
+
+/// A line for the log and the terminal when the picture is drawn by the processor and not by a graphics card (a machine
+/// without a graphics driver), which makes the game far too slow to play. `None` for a real card.
+pub(crate) fn software_adapter_note(is_software: bool, adapter: &str) -> Option<String> {
+    is_software.then(|| {
+        format!(
+            "The picture is drawn by the processor ({adapter}), not by a graphics card, so the game will be very slow. \
+             Install the newest driver for your graphics card from its maker (NVIDIA, AMD or Intel)."
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_closing_text_says_what_to_do_and_where_the_log_is() {
+        let text = closing_text(
+            "SS2RS could not start.",
+            Some("no window"),
+            Some(Path::new("C:/logs")),
+        );
+        assert!(text.contains("SS2RS could not start."), "{text}");
+        assert!(text.contains("no window"), "{text}");
+        assert!(
+            text.contains("C:/logs") || text.contains("C:\\logs"),
+            "{text}"
+        );
+        assert!(text.contains("issues"), "{text}");
+        assert!(
+            text.contains("Do not attach any file of the game"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn without_a_log_folder_it_still_says_what_to_do() {
+        let text = closing_text("SS2RS has stopped.", None, None);
+        assert!(text.contains("report"), "{text}");
+        assert!(!text.contains("folder:"), "{text}");
+    }
+
+    #[test]
+    fn the_window_waits_only_on_windows_with_a_terminal_and_no_opt_out() {
+        assert!(should_wait(true, true, false));
+        assert!(
+            !should_wait(false, true, false),
+            "other systems keep their terminal"
+        );
+        assert!(
+            !should_wait(true, false, false),
+            "a pipe or a service has nobody to press Enter"
+        );
+        assert!(!should_wait(true, true, true));
+    }
+
+    #[test]
+    fn the_opt_out_reads_empty_and_zero_as_off() {
+        assert!(!pause_is_off(None));
+        assert!(!pause_is_off(Some("")));
+        assert!(!pause_is_off(Some("0")));
+        assert!(pause_is_off(Some("1")));
+    }
+
+    #[test]
+    fn a_missing_graphics_card_is_explained_in_plain_words() {
+        let text = renderer_failure(&RenderError::NoAdapter("no adapter returned".into()));
+        assert!(text.contains("driver"), "{text}");
+        assert!(text.contains("NVIDIA, AMD or Intel"), "{text}");
+        assert!(
+            text.contains("no adapter returned"),
+            "the cause stays for the report: {text}"
+        );
+    }
+
+    #[test]
+    fn every_renderer_failure_tells_the_player_what_to_do() {
+        for error in [
+            RenderError::NoAdapter("x".into()),
+            RenderError::Device("x".into()),
+            RenderError::Surface("x".into()),
+            RenderError::DeviceLost("x".into()),
+            RenderError::Image("x".into()),
+            RenderError::World("x".into()),
+        ] {
+            assert!(renderer_failure(&error).contains("driver"), "{error}");
+        }
+    }
+
+    #[test]
+    fn only_a_processor_adapter_gets_the_slow_note() {
+        assert_eq!(software_adapter_note(false, "NVIDIA GeForce"), None);
+        let note = software_adapter_note(true, "Microsoft Basic Render Driver").unwrap();
+        assert!(note.contains("Microsoft Basic Render Driver"), "{note}");
+        assert!(note.contains("very slow"), "{note}");
+    }
+}

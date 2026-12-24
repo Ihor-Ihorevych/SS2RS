@@ -90,6 +90,10 @@ mod author.
 
 ### Fixed
 
+- Windows: when the game cannot start or stops with an error, the text window beside it no longer closes at once. It says what happened, where the log is and what to do, and waits for Enter (`SS2_NO_PAUSE=1` turns the waiting off) (T12-023).
+- A missing or old graphics driver is now explained in plain words (update the driver from NVIDIA, AMD or Intel) and the log says when the picture is drawn by the processor, which makes the game far too slow (T12-023).
+- The first window now fits the screen: on a 1080p laptop with 150 % scaling or on a 1366 x 768 screen it opened bigger than the screen (T12-023).
+- The README in the zip says how to get past Windows's warning and where the log is, no longer calls mods "not done", and no longer says that model detail does nothing (T12-023).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
 - The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).
