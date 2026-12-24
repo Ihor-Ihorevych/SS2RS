@@ -143,6 +143,10 @@ mod author.
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
 - The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
+- Carriers that let other enemies out now usually keep moving while they do, and those that stop turn to where they throw.
+- God mode now also saves you from deadly pits and killer zones, and things that can be used (not picked up) are used by the use key.
+- Enemies of the formations that turn them round now face the way they do in the original.
+- Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
 - Many sounds close to you (hits, steps, enemies) no longer swing from ear to ear, and a sound whose range is shorter than its full-volume radius is heard out to that radius (T06-066).
 - Shots meet the tilted and turned parts of enemies where they are drawn, and explosions measure their distance to the nearest part of a big enemy, not to its middle line (T09-151).
 - Flying projectiles no longer pass through the back of a surface the game marks as two-sided (T07-062).

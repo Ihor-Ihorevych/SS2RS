@@ -1468,17 +1468,44 @@ fn animated_source(
     total: i64,
     clips: Arc<ModelClips>,
 ) -> (GameplayWorld, Vec<EntityId>, EntityId) {
+    stopping_source(spawners, total, clips, 0.0, false)
+}
+
+/// [`animated_source`] whose configuration has a stop chance and may match the throw direction,
+/// its spawners with a launcher that throws level, straight ahead of the spawner.
+fn stopping_source(
+    spawners: u32,
+    total: i64,
+    clips: Arc<ModelClips>,
+    stop_chance: f64,
+    matches_throw: bool,
+) -> (GameplayWorld, Vec<EntityId>, EntityId) {
     let mut world = GameplayWorld::new();
+    let member = |name: &'static str, value| ("CSpawnEffectConfiguration", name, value);
     let config = object(
         300,
         "CSpawnEffectConfiguration",
-        &[(
-            "CSpawnEffectConfiguration",
-            "sfxc_idSpawnSourceAnimation",
-            RecordValue::Text("Spawn".into()),
-        )],
+        &[
+            member(
+                "sfxc_idSpawnSourceAnimation",
+                RecordValue::Text("Spawn".into()),
+            ),
+            member(
+                "sfxc_fSpawnSourceStopChance",
+                RecordValue::Float(stop_chance),
+            ),
+            member(
+                "sfxc_bShouldMatchThrowDir",
+                RecordValue::Int(i64::from(matches_throw)),
+            ),
+        ],
     );
-    world.set_spawner_objects([(300, config)].into());
+    let mut launcher = Record::new(910, "SRelativeRandomConeLauncher");
+    launcher.members = [("4", 10.0), ("5", 10.0)]
+        .into_iter()
+        .map(|(n, v)| RecordMember::new("SRelativeRandomConeLauncher", n, RecordValue::Float(v)))
+        .collect();
+    world.set_spawner_objects([(300, config), (910, launcher)].into());
     let source = puppet(201).member(
         "SPuppetEntity",
         "en_pppPuppetParams",
@@ -1486,12 +1513,13 @@ fn animated_source(
     );
     let mut records = vec![puppet(200), source];
     records.extend((0..spawners).map(|n| {
-        with_member(
+        let spawner = with_member(
             spawner(100 + n, 200, &Spec::new(total, total)),
             "SSpawnerEntity",
             "en_sfcSpawnEffectConfig",
             RecordValue::Ref(Some(300)),
-        )
+        );
+        with_member(spawner, "SSpawnerEntity", "32", RecordValue::Ref(Some(910)))
     }));
     let report = world.spawn_records(&records);
     let id = |i: usize| report.entities[i].1.expect("spawned");
@@ -1613,7 +1641,7 @@ fn a_game_saved_in_a_spawn_animation_loads_and_releases() {
 /// The source's brain is held while the clip plays and resumes after it.
 #[test]
 fn a_source_stands_while_its_spawn_animation_plays() {
-    let (mut world, _, source) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    let (mut world, _, source) = stopping_source(1, 1, source_clips(2.0, &[1.0]), 1.0, false);
     let physics = QueryWorld::new();
     let player = [Vec3::new(30.0, 2.0, 3.0)];
     let think = |world: &mut GameplayWorld, ticks: usize| {
@@ -2157,4 +2185,44 @@ fn the_enemy_heights_are_taken_from_the_fresh_level() {
     let mut loaded = GameplayWorld::new();
     loaded.adopt_level_data(&fresh);
     assert_eq!(loaded.enemy_heights, fresh.enemy_heights);
+}
+
+/// T09-804: the stop chance decides whether the source stands while it lets a spawnee go.
+#[test]
+fn a_spawn_source_stands_only_when_its_stop_chance_says_so() {
+    for (chance, stands) in [(0.0, false), (1.0, true)] {
+        let (mut world, _, source) =
+            stopping_source(1, 1, source_clips(2.0, &[1.0]), chance, false);
+        run_for(&mut world, 0.5);
+        let run = &world.spawn_source_runs[&source];
+        assert_eq!(run.stands(), stands, "chance {chance}");
+        assert!(run.is_releasing());
+        assert_eq!(run.facing(), None);
+    }
+}
+
+/// T09-804: a source that matches the throw direction turns to it before its clip starts.
+#[test]
+fn a_spawn_source_turns_to_where_it_throws() {
+    let (mut world, _, source) = stopping_source(1, 1, source_clips(2.0, &[1.0]), 1.0, true);
+    let puppet = world.puppet_mut(source).unwrap();
+    puppet.motion = Some(crate::motion::tests::walker());
+    puppet.model_transform = ss2_core::math::Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    while !world.spawn_source_runs.contains_key(&source) {
+        run_for(&mut world, TICK);
+    }
+    run_for(&mut world, TICK);
+    let run = &world.spawn_source_runs[&source];
+    let (heading, rate) = run.facing().expect("it turns");
+    assert!(
+        heading.abs() < 1e-3,
+        "the spawner throws down -z: {heading}"
+    );
+    assert!(rate > 0.0);
+    assert!(!playing(&world, source), "the clip waits for the turn");
+    run_for(
+        &mut world,
+        f64::from(std::f32::consts::FRAC_PI_2 / rate) + 0.1,
+    );
+    assert!(playing(&world, source));
 }

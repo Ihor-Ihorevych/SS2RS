@@ -2665,8 +2665,11 @@ impl PlaySession {
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
         // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
-        let blocked = self.cheat_god
-            || self.is_power_up_active(PowerUpIndex::Invulnerability)
+        // T09-807: the god cheat stops every hit, the lethal ones too (`trigger-area-rules.md` 6).
+        if self.cheat_god {
+            return;
+        }
+        let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
             || self.spawn_protection > 0.0
             || self.gameplay.current_camera().is_some()
             // T09-773: a script's `BeInvulnerable`.
@@ -3084,7 +3087,11 @@ impl PlaySession {
             let model = scene.skinned_models.get(animated.model as usize)?;
             Some(model.bounds()?.transformed(animated.transform.matrix()))
         });
-        placed.unwrap_or_else(|| {
+        let prop = || {
+            let (min, max) = self.gameplay.prop_box(target.entity)?;
+            Some(Aabb { min, max })
+        };
+        placed.or_else(prop).unwrap_or_else(|| {
             let half = Vec3::new(0.75, 0.0, 0.75);
             Aabb {
                 min: target.position - half,

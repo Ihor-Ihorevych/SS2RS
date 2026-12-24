@@ -35,7 +35,7 @@
 //! into `GameplayWorld::set_door_anim_len` (replacing [`ss2_game::mechanisms::
 //! DEFAULT_DOOR_ANIM_LEN`]) and the model's own bind-pose box
 //! ([`ss2_world::scene::SkinnedModelData::bounds`] or, for a static door, [`static_bounds`]) into
-//! `GameplayWorld::set_door_collider_half_extents` (replacing the generic doorway slab,
+//! `GameplayWorld::set_door_model_bounds` (replacing the generic doorway slab,
 //! `ss2_game::entities`'s own `DOOR_COLLIDER_HALF_EXTENTS`; since T09-178 a door collides with the
 //! hulls of its model's mechanism, and this box is only for a model that gives none) — **not** the spec's own door-specific
 //! "(last frame - first frame) / fps, no + 1" formula (`door-mover-rules.md` section 3): this
@@ -136,13 +136,13 @@ enum DoorBody {
 /// its drawable build, the textures/materials it draws with, and its own bind-pose half-extents
 /// (module docs, "The real animation length and collider bounds") — `None` without usable bounds
 /// (no parts with vertices), in which case [`rebuild`] leaves the door's own collider at whatever
-/// `ss2_game::entities::GameplayWorld::set_door_collider_half_extents` was last given (the generic
+/// `ss2_game::entities::GameplayWorld::set_door_model_bounds` is given (the generic
 /// slab, if never called).
 struct DoorModel {
     body: DoorBody,
     textures: Vec<TextureHandle>,
     materials: Vec<MaterialData>,
-    half_extents: Option<Vec3>,
+    bounds: Option<Aabb>,
 }
 
 /// Load and upload the model at `model_path` (module docs): animated when
@@ -192,7 +192,7 @@ fn load_and_upload(
         };
         textures.push(handle);
     }
-    let (body, half_extents) = match built.skinned.filter(|s| !s.animations.is_empty()) {
+    let (body, bounds) = match built.skinned.filter(|s| !s.animations.is_empty()) {
         Some(skinned) => {
             let open_clip = resolve_open_clip(&skinned, open_anim);
             let mut meshes = Vec::with_capacity(skinned.parts.len());
@@ -205,14 +205,14 @@ fn load_and_upload(
                     }
                 }
             }
-            let half_extents = skinned.bounds().map(|b| b.half_extents());
+            let bounds = skinned.bounds();
             (
                 DoorBody::Skinned {
                     skinned,
                     open_clip,
                     meshes,
                 },
-                half_extents,
+                bounds,
             )
         }
         None => {
@@ -237,13 +237,13 @@ fn load_and_upload(
                     }
                 }
             }
-            let half_extents = static_bounds(&built.model).map(|b| b.half_extents());
+            let bounds = static_bounds(&built.model);
             (
                 DoorBody::Static {
                     model: built.model,
                     meshes,
                 },
-                half_extents,
+                bounds,
             )
         }
     };
@@ -251,7 +251,7 @@ fn load_and_upload(
         body,
         textures,
         materials: built.materials,
-        half_extents,
+        bounds,
     })
 }
 
@@ -373,7 +373,7 @@ pub(crate) fn make_solid(vfs: &dyn Vfs, world: &mut GameplayWorld) {
             }
         };
         if let Some(bounds) = bounds {
-            world.set_door_collider_half_extents(id, bounds.half_extents());
+            world.set_door_model_bounds(id, bounds.min, bounds.max);
         }
         world.set_door_model_resolved(id, true);
     }
@@ -385,7 +385,7 @@ pub(crate) fn make_solid(vfs: &dyn Vfs, world: &mut GameplayWorld) {
 /// `base_skinned` (the level's own animated placements, same pool `crate::puppet_render::rebuild`
 /// appends to), or one static [`WorldBatch`] per part otherwise. Also feeds every drawn door's
 /// own real animation length and bind-pose collider bounds back into `world`
-/// (`GameplayWorld::set_door_anim_len`/`set_door_collider_half_extents`, module docs) and marks
+/// (`GameplayWorld::set_door_anim_len`/`set_door_model_bounds`, module docs) and marks
 /// every door `GameplayWorld::set_door_model_resolved` (`true` drawn, `false` not), so the caller
 /// can turn on `GameplayWorld::set_door_collision` right after this call. Called once per level
 /// (or GPU device rebuild) — doors never spawn or despawn mid-level, so there is no per-frame
@@ -551,8 +551,8 @@ pub(crate) fn rebuild(
                 }
             }
         }
-        if let Some(half_extents) = model.half_extents {
-            world.set_door_collider_half_extents(snap.id, half_extents);
+        if let Some(bounds) = model.bounds {
+            world.set_door_model_bounds(snap.id, bounds.min, bounds.max);
         }
         world.set_door_model_resolved(snap.id, true);
         resolved.insert(snap.id);

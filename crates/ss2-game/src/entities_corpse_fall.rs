@@ -96,6 +96,11 @@ pub(super) struct DeathMotion {
 }
 
 impl DeathMotion {
+    /// How fast it moved over the last tick, metres per second.
+    pub(super) fn velocity(&self) -> Vec3 {
+        self.velocity
+    }
+
     /// One tick of the living puppet, now at `at`.
     pub(super) fn tick(&mut self, at: Vec3, dt: f32) {
         if dt > 0.0 {

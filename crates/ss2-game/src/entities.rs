@@ -429,7 +429,7 @@ const PLAYER_CLASS_NAMES: [&str; 2] = ["CPlayerPuppetEntity", "SPlayerPuppetEnti
 /// The armour-absorption split (`docs/re/puppet-damage.md`, module docs): mutates `health` and
 /// `armor` in place, returns whether the target is now dead (health at or below zero). `amount`
 /// at or below zero does nothing (no healing modelled here) and returns whether the target was
-/// already dead.
+/// already dead. The lethal amount takes the health and leaves the armour (`puppet-damage.md`).
 #[must_use]
 pub fn apply_armor_split(amount: f32, health: &mut f32, armor: &mut f32) -> bool {
     if amount <= 0.0 {
@@ -437,7 +437,6 @@ pub fn apply_armor_split(amount: f32, health: &mut f32, armor: &mut f32) -> bool
     }
     if amount >= KILL_SENTINEL {
         *health = 0.0;
-        *armor = 0.0;
         return true;
     }
     let armor_share = (amount * 2.0 / 3.0).floor().max(0.0);
@@ -2490,11 +2489,10 @@ fn vec3_member(record: &Record, owner: &str, name: &str) -> Option<Vec3> {
 /// `ep_vStretch` gets a small box rather than a zero-size point nothing could ever be "inside".
 const DEFAULT_LOCATOR_STRETCH: Vec3 = Vec3::new(1.5, 1.5, 1.5);
 
-/// **Chosen** (T07-012, `crate::mechanisms` module docs): a door's own detection hull, read as a
-/// plain sphere around its placement — the real box (extra area, safety offset, front/back,
-/// `docs/re/door-mover-rules.md` section 7) is `docs/re/wld-physics.md`'s own open question
-/// (T01-306). Big enough to reach a player walking up to an average doorway before they touch its
-/// (also simplified) box collider.
+/// **Chosen** (T07-012): the detection hull of a door whose model is not known, a ball round its
+/// placement. Big enough to reach a player walking up to an average doorway before they touch its
+/// (also simplified) box collider. A door with a model gets the original's box
+/// ([`GameplayWorld::set_door_model_bounds`], T09-806).
 const DOOR_DETECTION_RADIUS: f32 = 1.6;
 
 /// **Chosen** (T07-012): half-extents of a door's own labelled-simplified box collider (module
@@ -3813,7 +3811,7 @@ impl GameplayWorld {
             self.doors
                 .insert(id, DoorRuntime::new(locked, closing_delay, players_only));
             let body = doors_glue::DoorBody::of(record);
-            let stretch = body.stretch();
+            let (stretch, no_hull) = (body.stretch(), body.reach().none());
             self.door_bodies.insert(id, body);
             self.door_placements.insert(
                 id,
@@ -3826,13 +3824,7 @@ impl GameplayWorld {
             );
             // T09-158: a door with a detector on neither side has no detection hull
             // (`door-mover-rules.md` section 7): no touch opens it.
-            let none = |name: &str| {
-                matches!(
-                    record.find(&MemberKey::named("SDoorProperties", name)),
-                    Some(RecordValue::Int(0))
-                )
-            };
-            if none("2") && none("3") {
+            if no_hull {
                 continue;
             }
             if let Some(body) = self.door_bodies.get_mut(&id) {
@@ -6079,12 +6071,20 @@ impl GameplayWorld {
                 puppet.actions.interrupt();
                 continue;
             }
-            if source_runs
-                .get(&puppet.entity)
-                .is_some_and(spawners::SourceRun::is_playing)
-            {
-                // T09-114: a spawn source stands while its spawn animation plays; its brain
-                // resumes when the clip ends.
+            let source_run = source_runs.get(&puppet.entity);
+            if let Some(run) = source_run.filter(|r| r.stands()) {
+                // T09-114: a spawn source that stopped stands while it lets its spawnees go,
+                // turned to where it throws them (T09-804); its brain resumes afterwards.
+                if let Some((heading, rate)) = run.facing() {
+                    let turn = facing::wrap(heading - facing::heading_of(puppet_forward(puppet)));
+                    let at = puppet.position;
+                    place_puppet(
+                        &mut self.model,
+                        puppet,
+                        at,
+                        turn.clamp(-rate * dt, rate * dt),
+                    );
+                }
                 let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
                 puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
                 puppet.actions.interrupt();
@@ -6644,6 +6644,7 @@ impl GameplayWorld {
             // the player, or standing at the player's old position, would still hit.
             let attack_allowed = !action_tick.blocking
                 && !puppet.script.ai_disabled
+                && !source_run.is_some_and(spawners::SourceRun::is_releasing)
                 && seen.is_some_and(|(_, foe)| match pending {
                     PendingAttack::Melee(_) => {
                         let reach = puppet
@@ -6915,7 +6916,10 @@ impl GameplayWorld {
                     ) || engagement.chase_speed > facing::MIN_WANTED_SPEED
                 });
                 let foe = foe_position.or(target);
+                let throw = source_run.and_then(spawners::SourceRun::facing);
                 let look = match foe {
+                    // T09-804: a source that goes on moving looks where it throws.
+                    _ if throw.is_some() => facing::Look::At(throw.map_or(0.0, |t| t.0)),
                     None => facing::Look::Nothing,
                     Some(_) if look_ahead => facing::Look::Ahead,
                     Some(f) => Vec3::new(f.x - puppet.position.x, 0.0, f.z - puppet.position.z)
@@ -7548,10 +7552,11 @@ struct Movement {
     turn_rate: f32,
 }
 
-/// What `puppet`'s moving-animation scheme is asked, going `direction` at the speed class `speed`.
-fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving_anim::Selector {
+/// The pose (`moving_anim::pose`) `puppet`'s body is in: the one a script forces, else what its
+/// medium and movement make it.
+pub(crate) fn body_pose(puppet: &PuppetRuntime) -> i32 {
     let status = &puppet.actions.status;
-    let pose = status.forced_pose.map_or_else(
+    status.forced_pose.map_or_else(
         || match puppet.medium() {
             // T09-131: a land puppet in the air (walked off a ledge, jumped, thrown) is in the
             // fall pose.
@@ -7567,9 +7572,14 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
             Medium::Water => moving_anim::pose::SWIM,
         },
         |p| p as i32,
-    );
+    )
+}
+
+/// What `puppet`'s moving-animation scheme is asked, going `direction` at the speed class `speed`.
+fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving_anim::Selector {
+    let status = &puppet.actions.status;
     moving_anim::Selector {
-        pose,
+        pose: body_pose(puppet),
         direction,
         speed,
         readiness: i32::from(puppet.blackboard.foe.is_some()),

@@ -179,6 +179,12 @@ pub struct SpawnEffect {
     /// `sfxc_idSpawnSourceAnimation`: the animation a spawn source plays to let a spawnee go.
     #[serde(default)]
     pub source_animation: Option<String>,
+    /// `sfxc_fSpawnSourceStopChance`: the chance a spawn source brakes to let a spawnee go.
+    #[serde(default)]
+    pub source_stop_chance: f32,
+    /// `sfxc_bShouldMatchThrowDir`: a spawn source turns to where it throws.
+    #[serde(default)]
+    pub source_matches_throw: bool,
     /// `sfxc_pgppProjectileParams`: the file of the projectile that carries the spawnee.
     pub carrier: Option<String>,
     /// `sfxc_fProjectileLifeAfterTouch`: seconds the carrying projectile lives after its first touch
@@ -1318,6 +1324,7 @@ impl GameplayWorld {
             // T09-084: a spawner's prop.
             self.props.insert(id, prop);
             self.props_revision += 1;
+            self.enable_prop_usage(id, template);
             if let Some(spawner) = self.death_spawner_of(template) {
                 self.death_spawners.insert(id, spawner);
             }
@@ -1883,6 +1890,7 @@ fn formation_of(
     Some(Formation {
         shape,
         reverse: flag(object, "CFormation", "1"),
+        turned: flag(object, "CFormation", "3"),
         permute: flag(object, "CFormation", "2"),
         random: flag(object, "CFormation", "5"),
     })
@@ -1956,6 +1964,21 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
             _ => None,
         },
+        source_stop_chance: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_fSpawnSourceStopChance",
+        )) {
+            Some(RecordValue::Float(v)) => *v as f32,
+            Some(RecordValue::Int(v)) => *v as f32,
+            _ => 0.0,
+        },
+        source_matches_throw: matches!(
+            object.find(&MemberKey::named(
+                "CSpawnEffectConfiguration",
+                "sfxc_bShouldMatchThrowDir",
+            )),
+            Some(RecordValue::Int(v)) if *v != 0
+        ),
         carrier: match object.find(&MemberKey::named(
             "CSpawnEffectConfiguration",
             "sfxc_pgppProjectileParams",
@@ -2072,6 +2095,12 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
                     .map(str::to_string),
                 _ => None,
             },
+            source_stop_chance: member("sfxc_fSpawnSourceStopChance")
+                .and_then(ss2_meta::Value::as_f64)
+                .map_or(0.0, |v| v as f32),
+            source_matches_throw: member("sfxc_bShouldMatchThrowDir")
+                .and_then(ss2_meta::Value::as_i64)
+                .is_some_and(|v| v != 0),
             carrier: member("sfxc_pgppProjectileParams")
                 .and_then(ss2_meta::Value::as_ref_id)
                 .and_then(file_of),
@@ -2269,6 +2298,8 @@ impl GameplayWorld {
                     sound: None,
                     source_attachment: None,
                     source_animation: None,
+                    source_stop_chance: 0.0,
+                    source_matches_throw: false,
                     carrier: None,
                     life_after_touch: no_life_after_touch(),
                 }),

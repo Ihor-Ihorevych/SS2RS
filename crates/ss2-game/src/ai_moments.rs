@@ -167,6 +167,11 @@ impl MomentLog {
         self.tool_picked = false;
     }
 
+    /// Whether the last [`Self::note_riding`] said it sits on a ride.
+    pub(crate) fn sits(&self) -> bool {
+        self.riding
+    }
+
     /// Whether the puppet sits on a ride now (T09-523): a change from what it was raises
     /// `StartRiding` or `StopRiding` the next time the brain can hear it. A change back before it
     /// was heard cancels it.
