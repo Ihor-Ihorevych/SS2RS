@@ -38,6 +38,12 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     if let Some(game) = &game {
         view.load(&mut renderer, game.vfs());
     }
+    // A diagnostic: `SS2_SHOT_LANGUAGE=deu` writes the menus in that language (T10-085).
+    let strings = std::env::var("SS2_SHOT_LANGUAGE").map_or_else(
+        |_| ss2_ui::l10n::StringTable::new(),
+        |locale| crate::strings::load(game.as_ref().map(GameData::vfs), &locale),
+    );
+    view.set_strings(strings.clone());
     view.set_window(size);
     let mut menu = Menu::new(Settings::default());
     menu.set_original(view.ready());
@@ -110,7 +116,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
                 .then(ss2_platform::touch_controls::TouchSettings::default),
                 // The button is shown as on a machine that can be tested.
                 true,
-                &ss2_ui::l10n::StringTable::new(),
+                &strings,
                 &crate::options::NetShown {
                     languages: &[],
                     prefs: &crate::coop_lan::CoopPrefs::default(),
@@ -162,8 +168,9 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             menu.open_cheats();
         }
         ScreenId::About => {
-            // About is the fourth row of the placeholder's main menu, the seventh of the original's (after Profile Settings, Extras and the game folder).
-            for _ in 0..if menu.is_original() { 6 } else { 3 } {
+            // About is the fourth row of the placeholder's main menu, the eighth of the original's (after Profile Settings, Extras, Mods and the game
+            // folder).
+            for _ in 0..if menu.is_original() { 7 } else { 3 } {
                 menu.handle(UiInput::Nav(NavInput::Down));
             }
             menu.handle(UiInput::Nav(NavInput::Activate));

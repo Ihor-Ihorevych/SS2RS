@@ -706,11 +706,12 @@ impl HudView {
         self.insets = insets;
     }
 
-    /// Whether the HUD keeps to the 16:9 middle of a wider window (T10-057) instead of spreading to 21:9.
+    /// The player's UI size (T10-080), from the next [`HudView::build`] on.
     pub(crate) fn set_user_scale(&mut self, scale: f32) {
         self.user_scale = scale;
     }
 
+    /// Whether the HUD keeps to the 16:9 middle of a wider window (T10-057) instead of spreading to 21:9.
     pub(crate) fn set_narrow(&mut self, narrow: bool) {
         self.narrow = narrow;
     }

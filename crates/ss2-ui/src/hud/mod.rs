@@ -737,7 +737,7 @@ impl Hud {
             );
         }
         if let Some(v) = state.vehicle {
-            let m = m.anchored(VEHICLE.pos);
+            let m = m.anchored((HUD_W, VEHICLE.pos.1));
             // One bar of the ride's health of its maximum; the number right aligned, so drawn here.
             let max = v.max_health.max(1.0);
             let image = Some(HudImage::Vehicle(v.icon));
@@ -818,7 +818,7 @@ impl Hud {
             let fill = state.freezing.clamp(0.0, 1.0);
             let frost = Some(HudImage::Frost);
             under_frost += self.bar_element(
-                &m.anchored(FROZEN.pos),
+                &m.anchored((HUD_W / 2.0, FROZEN.pos.1)),
                 res,
                 out,
                 &FROZEN,
@@ -841,7 +841,7 @@ impl Hud {
             let icon = Some(HudImage::Counter);
             let count = Some(i64::from(c.count));
             self.bar_element(
-                &m.anchored(COUNTER.pos),
+                &m.anchored((HUD_W / 2.0, COUNTER.pos.1)),
                 res,
                 out,
                 &at,
@@ -854,7 +854,12 @@ impl Hud {
         // The air and time elements share a position, so the second sits under the first (`hud-classes.md` 8).
         let mut stacked = 0.0;
         if let Some(air) = state.air {
-            stacked += self.air(&m.anchored(AIR.pos), res, out, air.clamp(0.0, 1.0));
+            stacked += self.air(
+                &m.anchored((HUD_W / 2.0, AIR.pos.1)),
+                res,
+                out,
+                air.clamp(0.0, 1.0),
+            );
         }
         if let Some(t) = state.timer {
             let fill = if t.total > 0.0 { t.left / t.total } else { 0.0 };
@@ -865,7 +870,7 @@ impl Hud {
             };
             let clock = Some(HudImage::Clock);
             self.bar_element(
-                &m.anchored(TIME.pos),
+                &m.anchored((HUD_W / 2.0, TIME.pos.1)),
                 res,
                 out,
                 &at,

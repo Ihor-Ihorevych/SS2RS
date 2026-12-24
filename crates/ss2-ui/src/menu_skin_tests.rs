@@ -739,4 +739,5 @@ fn the_panel_s_own_sentences_are_said_in_the_language_in_force() {
         "Behalten? Zurueck in 7 s"
     );
     assert_eq!(skin.say("Panel", "Press a key..."), "Taste druecken...");
+    assert_eq!(skin.button_word("Apply (2)"), "Apply (2)");
 }

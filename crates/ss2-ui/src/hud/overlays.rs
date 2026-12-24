@@ -136,7 +136,8 @@ pub fn boss(
     icon: Option<u8>,
     flash: Option<f32>,
 ) {
-    let m = &m.anchored(BOSS_POS);
+    // The bar is centred although it starts in the left third.
+    let m = &m.anchored((HUD_W / 2.0, BOSS_POS.1));
     let mut bar = BOSS_BAR;
     if let Some(seconds) = flash {
         let dark = seconds.rem_euclid(BOSS_FLASH_PERIOD) >= BOSS_FLASH_PERIOD / 2.0;

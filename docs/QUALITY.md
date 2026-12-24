@@ -48,6 +48,6 @@ Twenty unit tests and a doctest. Fifteen deliberate breakages: ten failed a test
 
 ## The tiers and the original's five levels (T10-143)
 
-The original offers MINIMUM, LOW, MEDIUM, HIGH and MAXIMUM (`docs/re/menu-classes-options.md` 3.1); its shadow quality goes 0, 1, 2, 3, 3. We have four tiers and show them as LOW, MEDIUM, HIGH and MAXIMUM. MINIMUM has no word: our lowest tier already has no dynamic shadows and no bloom, and a fifth tier would need values of our own.
+The original offers MINIMUM, LOW, MEDIUM, HIGH and MAXIMUM (`docs/re/menu-classes-options.md` 3.1); its shadow quality goes 0, 1, 2, 3, 3. We have four tiers, Low to Ultra, and they take the text keys of the original's LOW, MEDIUM, HIGH and MAXIMUM, so a language pack translates them (without one they read as ours). MINIMUM has no tier: our lowest tier already has no dynamic shadows and no bloom, and a fifth tier would need values of our own.
 
 **Auto detect quality** (`ss2-render`, `quality_test.rs`) fills the window with blended layers, waits for the GPU and picks a tier from the billions of pixels a second. The original's test also measures vertex throughput and several shaders; our test and the figures that separate the tiers are stand-ins. It runs only when the button is pressed, plans at most 1.5 s, and a software adapter or a failed test takes the tier the adapter's report suggests.

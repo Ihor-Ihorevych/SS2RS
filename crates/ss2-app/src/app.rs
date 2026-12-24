@@ -2052,7 +2052,6 @@ impl App {
         shown
     }
 
-    /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
     /// "Auto detect quality" (T10-143): test how fast the adapter fills the screen and choose the preset for that; a software adapter, or a test that
     /// fails, takes the preset the adapter's report suggests.
     fn auto_detect_quality(&mut self) {
@@ -2081,6 +2080,7 @@ impl App {
         }
     }
 
+    /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
     fn options_applied(&mut self) {
         let Some(screen) = self.menu.options_screen() else {
             return;

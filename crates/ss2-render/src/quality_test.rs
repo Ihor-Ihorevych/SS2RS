@@ -19,6 +19,8 @@ const FIRST_LOAD: u32 = 8;
 const MOST_LOAD: u32 = 1024;
 /// A frame that costs this much more than an empty one is long enough to trust.
 const ENOUGH_SECONDS: f32 = 0.06;
+/// Below this difference a test that ran out of time has no figure.
+const TRUSTED_SECONDS: f32 = 0.005;
 
 /// The tier for a card that fills `gigapixels` billion blended pixels a second (our own figures).
 pub fn tier_for_fill_rate(gigapixels: f32) -> QualityTier {
@@ -70,6 +72,12 @@ impl Renderer {
         while let Some(more) = next_load(load, took, empty, started.elapsed().as_secs_f32()) {
             load = more;
             took = frame(load)?;
+        }
+        // Out of time with layers that cost next to nothing over an empty frame: that difference is noise, not a figure.
+        if took - empty < TRUSTED_SECONDS && load < MOST_LOAD {
+            return Err(RenderError::Device(
+                "the frames are too slow or too uneven to measure".into(),
+            ));
         }
         let (w, h) = self.pixel_size();
         let pixels = f64::from(w) * f64::from(h) * f64::from(load - 1);

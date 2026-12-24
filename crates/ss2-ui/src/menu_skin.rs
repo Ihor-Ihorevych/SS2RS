@@ -486,6 +486,14 @@ impl MenuSkin {
         self.strings = strings;
     }
 
+    /// A button of the panel in the language in force; "Apply (3)" keeps its count.
+    fn button_word(&self, label: &str) -> String {
+        match label.split_once(" (") {
+            Some(("Apply", count)) => format!("{} ({count}", self.say("Panel", "Apply")),
+            _ => self.say("Panel", label).into_owned(),
+        }
+    }
+
     /// The question that counts down while a new display mode waits to be kept, in the language in force: its seconds are put back into the
     /// translated sentence.
     fn kept_prompt(&self, prompt: &str) -> String {
@@ -828,7 +836,7 @@ impl MenuSkin {
             let color = if button.focused { pulse } else { IDLE_TEXT };
             put(
                 out,
-                &self.say("Panel", &button.label),
+                &self.button_word(&button.label),
                 r,
                 r.x + r.w / 2.0,
                 HAlign::Center,

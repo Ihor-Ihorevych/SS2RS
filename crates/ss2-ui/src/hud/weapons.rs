@@ -194,7 +194,8 @@ pub(super) fn draw(
         draw_vertical(m, res, out, rows, list.selected);
         return;
     }
-    let m = &m.anchored(POSITION);
+    // Centred on the canvas, so it shrinks towards the middle.
+    let m = &m.anchored((HUD_W / 2.0, POSITION.1));
     let place = Place::centred_on_canvas(m);
     let strip_y = POSITION.1 + strip / 2.0;
     let row_y = |row: usize| POSITION.1 + strip + h * (row as f32 + 0.5);

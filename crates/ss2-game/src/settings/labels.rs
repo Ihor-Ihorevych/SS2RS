@@ -161,3 +161,17 @@ pub fn localize(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::word_key;
+
+    #[test]
+    fn the_quality_words_take_the_original_s_keys_and_the_top_one_is_its_maximum() {
+        let key = |word, shown| word_key("quality_preset", word, shown);
+        let option = |n| Some(format!("VideoOptions.opslQuality.Option{n:02}"));
+        assert_eq!(key("low", "Low"), option(1));
+        assert_eq!(key("ultra", "Ultra"), option(4));
+        assert_eq!(key("custom", "Custom"), option(5));
+    }
+}
