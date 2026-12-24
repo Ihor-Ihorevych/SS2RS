@@ -138,7 +138,7 @@ Columns: method; what it does; **Basis** (`R` the function was decompiled and re
 
 | Method | What it does | Basis |
 |---|---|---|
-| `CanRotateInPlace` | True for a puppet whose parameters declare angular velocities (warning `Aircraft puppet %1 has invalid parameters`). | P |
+| `CanRotateInPlace` | Answers the file's `app_bSlowDownWhenTurning` (default 1; 0 in 5 files), true when the parameters are bad (T09-849, **high**). | P |
 | `EnforcePuppetMoveLook` | Applies the desired move and look (shared with the rolling ball and wheeled vehicle: no code of its own). | N |
 | `GetCurrentAcceleration` | The front acceleration `app_fFrontAcceleration` (same warning). | P |
 | `GetCurrentDeceleration` | The front deceleration `app_fFrontDeceleration`. | P |
