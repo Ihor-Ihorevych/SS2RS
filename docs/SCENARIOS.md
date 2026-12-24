@@ -52,5 +52,31 @@ SS2_SWEEP_LEVEL=1_2_ApproachingVillage SS2_SWEEP_SECONDS=60 \
 | `SS2_SWEEP_LEVEL` | level ids, comma separated, or `all` (the campaign) | `1_1_jungle` |
 | `SS2_SWEEP_SECONDS` | play from the level's start | 10 |
 | `SS2_SWEEP_CHAPTER_SECONDS` | play from each later chapter; 0 leaves them out | 0 |
-| `SS2_SWEEP_PART` | `i/n`: every n-th level, to run several processes at once | all of them |
+| `SS2_SWEEP_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
 | `SS2_SWEEP_SEED` | another stream of inputs | 1 |
+
+## What a level starts with
+
+`crates/ss2-app/src/campaign_starts_tests.rs` (T09-864) loads levels as the app does, with no window, leaves the player
+standing where the level starts, and tells every change with its second: what is hidden, broken, removed or shown, the
+doors, force fields, movers and portals, who appears, the events the scripts were given, and at the end the chapter and
+what the scripts asked for that the engine does not know. It judges nothing and fails only on a panic: read the `STARTS`
+lines beside the level's scripts and look for what cannot be meant (a chapter that starts while the one before should
+still run, a gate that goes with nobody near it). What it prints is game content: keep it out of the repository.
+
+```sh
+SS2_LOG=ss2_game::macros=debug SS2_STARTS_LEVEL=2_2_deserted_base \
+  cargo test --release -p ss2-app --lib what_a_level_starts_with -- --nocapture
+```
+
+With that `SS2_LOG` every thread a script starts and every action it gives stands between the `STARTS` lines, with its
+arguments, whom it was for and what came of it; it works in the game as well, for whoever writes a level.
+Two runs of one build give the same lines at the same seconds, so its best use is to run it before and after a change to
+the scripts or to what they act on, and to compare the two.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_STARTS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_STARTS_SECONDS` | stand at the level's start | 60 |
+| `SS2_STARTS_CHAPTER_SECONDS` | stand at the start of each later chapter; 0 leaves them out | 0 |
+| `SS2_STARTS_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |

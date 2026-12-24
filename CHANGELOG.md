@@ -56,6 +56,7 @@ mod author.
 - Levels load faster: the models of the enemies, weapons, items and pieces a fight needs are read and prepared on several threads of your processor while the loading screen runs, not one after another. On a 4-core PC the second half of the wait is about half as long (the jungle 2.9 s to 1.2 s, the village 3.3 s to 1.5 s); the picture, the sound and the game are the same (T02-047).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
+- **For mod authors:** start the game with the environment variable `SS2_LOG=ss2_game::macros=debug` and the log tells what the scripts of a level do: each function that starts and each action, with its time, whom it was for and what came of it (T09-864).
 - The console `spawn` cheat works: it makes characters of the level in front of you.
 - The in-game menu has "Profile Settings", as in the original: change your name, controls or options without leaving the game, and choose the character for your next co-op game (T10-163).
 - The right mouse button goes back in the menus, as in the original (T10-163).
@@ -247,6 +248,7 @@ mod author.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
 - Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
 - Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- When something breaks inside the game it goes on and says so: a damaged sound or music file costs only that sound, a sound system that crashes is started again with the music going, a damaged cutscene is skipped and the story goes on, and settings or best times that cannot be saved (full disk, folder you cannot write to) show one notice on the screen and no longer wipe the file that was there (T07-096).
 - Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
 - Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
 - The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).

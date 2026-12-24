@@ -629,23 +629,50 @@ fn run(rx: &Receiver<Message>, cfg: StreamConfig) {
             let Some(message) = message else { break };
             match message {
                 Message::Shutdown => return,
-                Message::Open { vfs, path, shared } => match vfs.open(&path) {
-                    Ok(source) => jobs.extend(start_job(source, shared)),
-                    Err(e) => {
-                        tracing::warn!("audio: cannot open {path}: {e}");
-                        lock(&shared.queue).failed = Some(format!("cannot open {path}: {e}"));
-                    }
-                },
-                Message::Source { source, shared } => jobs.extend(start_job(source, shared)),
+                Message::Open { vfs, path, shared } => {
+                    // T07-096: this one thread serves every stream: a file that makes the reader panic fails that stream and no other.
+                    let kept = Arc::clone(&shared);
+                    let started = catch_unwind(AssertUnwindSafe(|| match vfs.open(&path) {
+                        Ok(source) => start_job(source, shared),
+                        Err(e) => {
+                            tracing::warn!("audio: cannot open {path}: {e}");
+                            lock(&shared.queue).failed = Some(format!("cannot open {path}: {e}"));
+                            None
+                        }
+                    }));
+                    jobs.extend(started.unwrap_or_else(|panic| panic_failed(&kept, &*panic)));
+                }
+                Message::Source { source, shared } => {
+                    let kept = Arc::clone(&shared);
+                    let started = catch_unwind(AssertUnwindSafe(|| start_job(source, shared)));
+                    jobs.extend(started.unwrap_or_else(|panic| panic_failed(&kept, &*panic)));
+                }
             }
         }
         jobs.retain(|j| !j.shared.closed.load(Ordering::Acquire));
         for job in &mut jobs {
-            if !job.done && !is_full(job, cfg) {
-                feed(job, cfg);
+            if !job.done
+                && !is_full(job, cfg)
+                && let Err(panic) = catch_unwind(AssertUnwindSafe(|| feed(job, cfg)))
+            {
+                let why = ss2_core::crash::payload_message(&*panic);
+                fail(
+                    job,
+                    &Error::invalid("ogg stream", format!("panicked: {why}")),
+                );
             }
         }
     }
+}
+
+/// A stream whose file made the worker panic before its first packet: it failed, and its voice ends.
+fn panic_failed(shared: &Shared, panic: &(dyn std::any::Any + Send)) -> Option<Job> {
+    let why = ss2_core::crash::payload_message(panic);
+    tracing::warn!("audio: a stream made the reader panic: {why}");
+    let mut q = lock(&shared.queue);
+    q.failed = Some(format!("panicked: {why}"));
+    q.ended = true;
+    None
 }
 
 fn target_frames(job: &Job, cfg: StreamConfig) -> usize {

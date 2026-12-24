@@ -164,11 +164,13 @@ impl CoopPrefs {
             .unwrap_or_default()
     }
 
-    /// Saves the file, logging a failure (the run goes on).
+    /// Saves the file whole or not at all (a failure leaves the old one); the run goes on, and the player is told once.
     pub(crate) fn save(&self, path: &Path) {
-        if let Err(e) = std::fs::write(path, self.render()) {
-            tracing::warn!(error = %e, "co-op: could not remember the address");
-        }
+        crate::write_trouble::report(
+            crate::write_trouble::Kind::Settings,
+            path,
+            crate::write_trouble::write_replacing(path, self.render().as_bytes()),
+        );
     }
 }
 

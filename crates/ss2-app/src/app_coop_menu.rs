@@ -346,10 +346,8 @@ impl App {
             let rules = crate::coop_setup::chosen(self.game.rules, &request.rules);
             if rules != self.game.rules {
                 self.game.rules = rules;
-                if let Some(path) = &self.options_path
-                    && let Err(e) = crate::options::save(path, &self.game)
-                {
-                    tracing::warn!("cannot save the options: {e}");
+                if let Some(path) = &self.options_path {
+                    crate::options::save_telling(path, &self.game);
                 }
             }
         } else {

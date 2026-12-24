@@ -90,9 +90,13 @@ impl Playback {
         changed
     }
 
-    /// `true` once every picture has been decoded and the last one has been on screen for its time.
+    /// `true` once every picture has been decoded and the last one has been on screen for its time; at once when the decoder
+    /// panicked (T07-096: a damaged movie is skipped, not played to a picture that will never come).
     #[must_use]
     pub fn is_finished(&self, clock: f64) -> bool {
+        if self.movie.failed() {
+            return true;
+        }
         if !self.exhausted || !self.queue.is_empty() {
             return false;
         }

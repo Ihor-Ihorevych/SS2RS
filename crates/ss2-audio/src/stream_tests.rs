@@ -393,3 +393,41 @@ fn two_stream_voices_crossfade_to_the_sum_of_the_tracks_at_their_gains() {
     let _ = out;
     let _ = f;
 }
+
+/// A file whose reading panics (a damaged archive, a reader nobody foresaw).
+struct PanickingFile;
+
+impl std::io::Read for PanickingFile {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        panic!("the reader fell over");
+    }
+}
+
+impl std::io::Seek for PanickingFile {
+    fn seek(&mut self, _: std::io::SeekFrom) -> std::io::Result<u64> {
+        // A length, so that the worker reads the end of the file for its last page, outside the Vorbis decoder's own guard.
+        Ok(1_000)
+    }
+}
+
+/// T07-096: one worker thread serves every stream. A file that makes it panic fails its own stream; the music beside it plays on.
+#[test]
+fn a_file_that_panics_the_reader_fails_its_own_stream_and_not_the_others() {
+    let hub = StreamHub::new(StreamConfig::default()).unwrap();
+    let (reader, handle) = hub.open_source(Box::new(PanickingFile), true);
+    wait_until("the failure", || handle.status().failed.is_some());
+    assert!(handle.status().failed.unwrap().contains("panicked"));
+    let mut mixer = mixer();
+    let voice = mixer.play_stream_as(VoiceId(1), reader, &music()).unwrap();
+    render(&mut mixer, 256);
+    assert!(
+        !mixer.is_playing(voice),
+        "the voice of a failed stream ends"
+    );
+    // The worker is still there: another stream on the same hub decodes.
+    let (_reader, other) = hub.open_source(source(&fixture("vorbis_stereo.ogg")), true);
+    wait_until("the other stream to decode", || {
+        other.status().queued_frames > 1_000
+    });
+    assert!(other.status().failed.is_none());
+}
