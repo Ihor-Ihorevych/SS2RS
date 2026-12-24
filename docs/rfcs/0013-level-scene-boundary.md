@@ -1324,6 +1324,28 @@ New:
   itself leaves out, asked before the frame.
 - `ss2_particles::ParticleSystem::set_hidden`: leaves an effect out of the frames built; it is stepped as ever.
 
+### Amendment 59: the pipeline cache kept on disk (T05-008)
+
+- `ss2_render::gpu::set_pipeline_cache_dir(Option<PathBuf>)` and the new field `GpuConfig::pipeline_cache_dir` (with
+  `GpuConfig::with_pipeline_cache_dir`): the folder where the renderer keeps a `wgpu::PipelineCache` between runs.
+  `GpuConfig::from_env` takes the folder from the first; `None` (the default) keeps no cache and changes nothing.
+  `Renderer::new_offscreen_with_config(size, GpuConfig)` is `new_offscreen` with the configuration given. The app
+  hands over `PlatformPaths::cache_dir/pipelines` once, before the window's renderer is made.
+- Vulkan only (wgpu keeps no pipeline cache on DX12, Metal or GL, and `wgpu::util::pipeline_cache_key` is `None`
+  there): `Features::PIPELINE_CACHE` is asked for only when a folder is set and the adapter offers it. Everywhere else
+  the renderer is as before.
+- Every pipeline descriptor of the renderer (the interface, the world, the material passes, the post effects) carries
+  `cache: Some(..)` when there is a cache; `Renderer::prepare_pipelines` writes the cache once, on a thread of its own,
+  when it has built the last pipeline (a temporary file, then a rename; nothing is written when the cache holds what was
+  loaded).
+- The file has our own header (magic, format version, `pipeline_cache_key`, driver string, length, checksum) and is
+  checked before a byte reaches wgpu, with a size limit of 64 MiB. A missing, damaged, foreign, old or oversized file is
+  ignored and written anew; it never stops the game or changes the picture.
+- `wgpu::Device::create_pipeline_cache` is `unsafe`: it requires that the data "must have previously been returned from
+  a call to `PipelineCache::get_data`". The call is the only `unsafe` in the renderer and sits in one small module
+  (`pipeline_cache_open`) that takes only bytes our check passed. **This amendment, and so the merge of T05-008, waits for
+  the second maintainer's approval required by `docs/CODING_STANDARDS.md` ("Unsafe").**
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

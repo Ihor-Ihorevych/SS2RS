@@ -191,6 +191,7 @@ impl RefractionGpu {
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refraction"),
@@ -318,7 +319,7 @@ impl RefractionGpu {
                     }),
                     multisample: multisample(samples, false),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             };
         let pipeline = draw_pipeline(&pipeline_layout, "vs_refraction", &buffers);
@@ -381,7 +382,7 @@ impl RefractionGpu {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         Self {
             pipeline,

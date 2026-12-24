@@ -137,6 +137,8 @@ pub(super) fn write_normal_mapped_frame(u: &mut [f32; PASS_FLOATS], frame: &Shad
 pub(crate) struct PassesGpu {
     format: wgpu::TextureFormat,
     samples: u32,
+    /// The pipeline cache every pipeline built here goes through, when there is one (T05-008).
+    cache: Option<wgpu::PipelineCache>,
     world_shader: wgpu::ShaderModule,
     pass_shader: wgpu::ShaderModule,
     world_layout: wgpu::PipelineLayout,
@@ -155,6 +157,7 @@ pub(crate) struct PassesGpu {
 }
 
 impl PassesGpu {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -163,6 +166,7 @@ impl PassesGpu {
         camera_layout: &wgpu::BindGroupLayout,
         world_material_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let world_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world passes"),
@@ -283,6 +287,7 @@ impl PassesGpu {
         Self {
             format,
             samples,
+            cache: cache.cloned(),
             world_shader,
             pass_shader,
             world_layout,
@@ -472,7 +477,7 @@ impl PassesGpu {
             }),
             multisample: super::multisample(self.samples, false),
             multiview_mask: None,
-            cache: None,
+            cache: self.cache.as_ref(),
         })
     }
 }

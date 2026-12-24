@@ -59,7 +59,12 @@ impl FlaresGpu {
     /// `samples` is the sample count of the world's targets: the flares are drawn into them (so they resolve with
     /// the rest) and read the world's depth buffer sample 0, while the screen glare, drawn over the finished frame,
     /// always has one sample.
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let multisampled = samples > 1;
         let source = wgsl(multisampled);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -163,7 +168,7 @@ impl FlaresGpu {
                 depth_stencil: None,
                 multisample: crate::world::multisample(samples, false),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let add = wgpu::BlendComponent {

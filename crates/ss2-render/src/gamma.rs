@@ -128,7 +128,11 @@ pub(crate) struct GammaGpu {
 }
 
 impl GammaGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gamma ramp"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
@@ -189,7 +193,7 @@ impl GammaGpu {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gamma ramp params"),

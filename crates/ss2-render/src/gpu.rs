@@ -8,6 +8,7 @@
 //! rebuild itself. See `docs/GPU_INIT.md`.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::RenderError;
@@ -65,7 +66,10 @@ impl LimitsProfile {
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
             | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
             // GPU time per pass for the developer overlay (T04-019b); only asked for when the device has it.
-            | wgpu::Features::TIMESTAMP_QUERY;
+            | wgpu::Features::TIMESTAMP_QUERY
+            // The pipeline cache kept on disk (T05-008): only Vulkan offers it; `request_gpu` drops it again when no
+            // cache folder is set.
+            | wgpu::Features::PIPELINE_CACHE;
         if self != Self::Native {
             wanted.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
         }
@@ -284,6 +288,32 @@ pub struct GpuConfig {
     pub power: PowerChoice,
     /// Use only the software (CPU) adapter: for a result that does not depend on the machine.
     pub force_software: bool,
+    /// The folder the pipeline cache file is kept in (T05-008, Vulkan only). `None`, the default, keeps no cache: a
+    /// headless or offscreen renderer needs no folder, and DX12, Metal and GL never use one.
+    pub pipeline_cache_dir: Option<PathBuf>,
+}
+
+/// The folder the app handed over with [`set_pipeline_cache_dir`].
+static PIPELINE_CACHE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Hand over the folder where the pipeline cache file is kept (T05-008): every renderer made afterwards by
+/// [`Renderer::new_windowed`](crate::Renderer::new_windowed) or [`Renderer::new_offscreen`](crate::Renderer::new_offscreen)
+/// reads it from there and, on Vulkan, writes it there once its pipelines are built. `None` takes it back. The folder is
+/// made when it is first written. A file in it that is damaged, foreign or from another driver is ignored and written
+/// anew; nothing here can stop a game from starting.
+pub fn set_pipeline_cache_dir(dir: Option<PathBuf>) {
+    *PIPELINE_CACHE_DIR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
+}
+
+impl GpuConfig {
+    /// This configuration with the pipeline cache kept in `dir`.
+    #[must_use]
+    pub fn with_pipeline_cache_dir(mut self, dir: &Path) -> Self {
+        self.pipeline_cache_dir = Some(dir.to_path_buf());
+        self
+    }
 }
 
 /// A [`GpuConfig`] and what was wrong with the words that made it.
@@ -328,6 +358,7 @@ impl GpuConfig {
                 backend,
                 power,
                 force_software: crate::golden::force_software_requested_from(force_software),
+                pipeline_cache_dir: None,
             },
             warnings,
         }
@@ -344,7 +375,12 @@ impl GpuConfig {
         for warning in &parsed.warnings {
             tracing::warn!("{warning}");
         }
-        parsed.config
+        let mut config = parsed.config;
+        config.pipeline_cache_dir = PIPELINE_CACHE_DIR
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        config
     }
 }
 
@@ -751,6 +787,10 @@ pub(crate) struct Gpu {
     /// What a window surface's frames are made for: drawn into, and copied from when the surface allows it (the
     /// refraction reads a copy of the picture, T04-078).
     pub surface_usage: wgpu::TextureUsages,
+    /// The adapter's identity, for the pipeline cache's file (T05-008).
+    pub adapter_info: wgpu::AdapterInfo,
+    /// The pipeline cache, when one was opened for this device already; `Renderer::build` opens it if not.
+    pub pipeline_store: Option<crate::pipeline_cache::PipelineStore>,
 }
 
 /// The format a word of [`SURFACE_FORMAT_ENV`] names (any case, with or without `_`/`-`).
@@ -839,6 +879,14 @@ pub(crate) async fn request_gpu(
             }
         };
         let adapter_limits = adapter.limits();
+        let adapter_info = adapter.get_info();
+        let mut features = profile.features(adapter.features());
+        // The pipeline cache is asked for only where there is a folder for it and wgpu keeps one for this backend.
+        if config.pipeline_cache_dir.is_none()
+            || wgpu::util::pipeline_cache_key(&adapter_info).is_none()
+        {
+            features.remove(wgpu::Features::PIPELINE_CACHE);
+        }
         let mut device_error = String::new();
         let mut made = None;
         for tier in LimitTier::ORDER {
@@ -847,7 +895,7 @@ pub(crate) async fn request_gpu(
                 // Block-compressed textures (the game's DXT data) when the adapter has them.
                 // The adapter-specific format features let the multisample counts beyond the guaranteed 1 and 4 (2 and 8)
                 // be used where the adapter has them (the report lists them).
-                required_features: profile.features(adapter.features()),
+                required_features: features,
                 required_limits: profile.limits(tier, &adapter_limits),
                 memory_hints: MEMORY_BLOCKS,
                 ..Default::default()
@@ -937,6 +985,8 @@ pub(crate) async fn request_gpu(
             config: config.clone(),
             alpha_mode,
             surface_usage,
+            adapter_info,
+            pipeline_store: None,
         });
     }
     if crate::golden::adapter_required() {
@@ -1119,6 +1169,7 @@ mod tests {
                 backend: BackendChoice::Vulkan,
                 power: PowerChoice::Low,
                 force_software: true,
+                pipeline_cache_dir: None,
             }
         );
         assert!(parsed.warnings.is_empty());

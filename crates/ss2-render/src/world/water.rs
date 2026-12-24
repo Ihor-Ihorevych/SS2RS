@@ -123,6 +123,7 @@ impl WaterGpu {
         format: wgpu::TextureFormat,
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water"),
@@ -228,7 +229,7 @@ impl WaterGpu {
                 }),
                 multisample: multisample(samples, false),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         });
         Self {

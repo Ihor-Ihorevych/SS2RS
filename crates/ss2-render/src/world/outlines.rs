@@ -46,7 +46,11 @@ pub(super) struct OutlinesGpu {
 }
 
 impl OutlinesGpu {
-    pub(super) fn new(device: &wgpu::Device, palette_layout: &wgpu::BindGroupLayout) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        palette_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("outlines"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
@@ -124,7 +128,7 @@ impl OutlinesGpu {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         Self {
             pipeline,

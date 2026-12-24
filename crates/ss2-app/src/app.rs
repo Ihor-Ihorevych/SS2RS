@@ -1193,6 +1193,9 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.debug_shots = options.debug_shots;
     app.save_dir = in_use.map(|p| p.saves);
     app.mods_page.set_stores(mod_stores(options.paths));
+    // T05-008: where the renderer keeps its pipeline cache (Vulkan only), with the other rebuildable data. Set before
+    // the window's renderer is made; a file there that cannot be used is ignored and written anew.
+    ss2_render::gpu::set_pipeline_cache_dir(options.paths.map(|p| p.cache_dir.join("pipelines")));
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;

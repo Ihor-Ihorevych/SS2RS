@@ -120,6 +120,7 @@ impl LayeredGpu {
         format: wgpu::TextureFormat,
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("layered"),
@@ -224,7 +225,7 @@ impl LayeredGpu {
             }),
             multisample: multisample(samples, false),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         Self {
             pipeline,
