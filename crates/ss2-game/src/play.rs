@@ -1789,7 +1789,8 @@ impl PlaySession {
             let physics = &self.physics;
             let mut targets = self.gameplay.damage_targets_mut();
             for target in &mut targets {
-                if target.target_id() == blast.dealer {
+                // As a projectile's blast: one that takes no range damage does not hear of it.
+                if target.target_id() == blast.dealer || !target.takes_area_damage() {
                     continue;
                 }
                 // The nearest of the target's blast points that the blast reaches (T09-147: a
