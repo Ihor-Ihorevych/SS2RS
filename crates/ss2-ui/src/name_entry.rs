@@ -166,6 +166,8 @@ impl NameEntry {
             WizardInput::Delete => self.field.delete(),
             WizardInput::Home => self.field.home(),
             WizardInput::End => self.field.end(),
+            // A dropped folder means nothing to a name.
+            WizardInput::Dropped(_) => {}
             WizardInput::Ui(UiInput::Nav(NavInput::Activate)) => return self.accept(),
             WizardInput::Ui(UiInput::Nav(NavInput::Back)) => return NameAnswer::Cancelled,
             WizardInput::Ui(UiInput::Nav(NavInput::Left)) => self.field.left(),

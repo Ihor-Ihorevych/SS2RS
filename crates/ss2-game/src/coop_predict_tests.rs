@@ -286,9 +286,14 @@ fn a_rewound_shot_hits_where_the_target_was_not_where_it_will_be() {
     assert!(hits_at(20, 2.0));
     assert!(hits_at(500, 2.0));
     assert!(!hits_at(500, 1.4));
-    // Far back is limited to 15 ticks: tick 2 is asked for, tick 5 (x = 0.5) is answered.
+    // Far back is limited: tick 2 is asked for, the oldest allowed one is answered.
+    let now = 2 * MAX_REWIND_TICKS;
+    for tick in 21..=now {
+        lag.record(tick, vec![collider(tick as f32 * 0.1)]);
+    }
     let colliders = lag.at(now, 2).unwrap();
-    assert!((colliders[0].position.x - 0.5).abs() < 1.0e-4);
+    let oldest = (now - MAX_REWIND_TICKS) as f32 * 0.1;
+    assert!((colliders[0].position.x - oldest).abs() < 1.0e-4);
 }
 
 #[test]

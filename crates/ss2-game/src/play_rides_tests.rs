@@ -1900,6 +1900,55 @@ fn a_rider_s_auto_aim_bends_the_ride_s_own_shots() {
     assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
 }
 
+/// T08-010b: a remote player's shots from a ride's gun meet the enemy where he saw it, as those from his hands do.
+#[test]
+fn a_remote_rider_s_gun_hits_the_enemy_where_he_saw_it() {
+    let shoot = |view: Option<usize>| {
+        let mut profile = aircraft(Some(one_ray_gun()));
+        profile.shooting = true;
+        let (mut s, ride) = session_of(profile, "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        assert!(s.seat_player(crate::coop::PlayerSlot(1), "Two"));
+        let at = Vec3::new(0.0, s.gameplay.puppet(ride).unwrap().position.y + 0.5, -6.0);
+        let record = Record {
+            placement: Some(Transform::from_translation(at.to_array())),
+            ..Record::new(2, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(2))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1000))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1000));
+        let foe = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+        s.gameplay.puppet_mut(foe).unwrap().alignment = crate::entities::Alignment::Evil;
+        s.physics.set_dynamic(s.gameplay.colliders());
+        for _ in 0..8 {
+            let way = at + Vec3::Y * 0.5 - s.ride_view().position;
+            let eye = s.camera().position;
+            s.look_at(eye + way);
+        }
+        let mut ticks = Vec::new();
+        for i in 0..10 {
+            // It stands for three ticks and is off to the side after them.
+            let aside = if i < 3 { 0.0 } else { 8.0 };
+            s.gameplay.puppet_mut(foe).unwrap().position = at + Vec3::X * aside;
+            s.physics.set_dynamic(s.gameplay.colliders());
+            s.record_lag_tick();
+            ticks.push(s.net_tick());
+        }
+        let slot = s.active.index();
+        let seat = s.seat_info[slot].as_mut().unwrap();
+        seat.last_input.view_tick = view.map_or(0, |i| ticks[i]);
+        let fire = PlayInput {
+            fire: true,
+            ..PlayInput::default()
+        };
+        s.update(&fire, DT);
+        s.gameplay.puppet(foe).unwrap().health
+    };
+    assert_eq!(shoot(None), 1000.0, "judged now it is gone");
+    assert!(shoot(Some(1)) < 1000.0, "he had it before his gun");
+}
+
 /// T09-120: the driver aims the ride's shot, but no further from where the ride faces than the
 /// blast's barrel decline.
 #[test]
