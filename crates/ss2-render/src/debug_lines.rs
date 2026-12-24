@@ -43,7 +43,10 @@ impl DebugLinesGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("debug lines"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("debug_lines.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "debug_lines.wgsl",
+                include_str!("debug_lines.wgsl"),
+            )),
         });
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("debug lines camera"),

@@ -5323,6 +5323,12 @@ impl AppHandler for App {
             let dt = frame.delta.as_secs_f32();
             self.hot_reload.tick(dt, loose, &self.sound, weapons);
         }
+        if crate::app_hot_reload::enabled()
+            && let Some(renderer) = &mut self.renderer
+        {
+            let dt = frame.delta.as_secs_f32();
+            self.hot_reload.tick_shaders(dt, renderer);
+        }
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.

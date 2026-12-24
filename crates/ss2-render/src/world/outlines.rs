@@ -49,7 +49,10 @@ impl OutlinesGpu {
     pub(super) fn new(device: &wgpu::Device, palette_layout: &wgpu::BindGroupLayout) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("outlines"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("outlines.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world/outlines.wgsl",
+                include_str!("outlines.wgsl"),
+            )),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("outline matrix layout"),

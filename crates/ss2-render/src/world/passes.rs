@@ -159,11 +159,17 @@ impl PassesGpu {
     ) -> Self {
         let world_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world passes"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../world.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world.wgsl",
+                include_str!("../world.wgsl"),
+            )),
         });
         let pass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("material passes"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("passes.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world/passes.wgsl",
+                include_str!("passes.wgsl"),
+            )),
         });
         let texture =
             |binding: u32, dimension: wgpu::TextureViewDimension| wgpu::BindGroupLayoutEntry {

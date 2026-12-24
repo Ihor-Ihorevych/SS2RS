@@ -131,7 +131,10 @@ impl GammaGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gamma ramp"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("gamma.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "gamma.wgsl",
+                include_str!("gamma.wgsl"),
+            )),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gamma ramp layout"),
