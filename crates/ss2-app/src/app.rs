@@ -5670,7 +5670,20 @@ pub(crate) const PHONE_RENDER_SCALE: f32 = 0.75;
 /// The bias the models' levels are chosen by: the quality's own on top of the install's `ren_fLODBias`
 /// ([`crate::level_session::install_lod_bias`]), as the particle amount of the install is kept under the quality's.
 fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
-    quality.lod_bias + vfs.map_or(0.0, crate::level_session::install_lod_bias)
+    with_install_bias(
+        quality.lod_bias,
+        vfs.map_or(0.0, crate::level_session::install_lod_bias),
+    )
+}
+
+/// A quality that saves on the models (a bias above 0) is not made finer by the install's value, which its owner may have
+/// chosen for the original on a card that has little trouble with it.
+fn with_install_bias(quality: f32, install: f32) -> f32 {
+    if quality > 0.0 {
+        quality + install.max(0.0)
+    } else {
+        quality + install
+    }
 }
 
 /// `tier` as a player on a phone starts with it: the render scale no higher than [`PHONE_RENDER_SCALE`].
