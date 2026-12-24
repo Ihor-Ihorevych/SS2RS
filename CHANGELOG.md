@@ -86,7 +86,6 @@ mod author.
 
 ### Fixed
 
-- A level script's timed waits last as long as in the original: two ticks more each, which adds up in loops (ZumZum stays invulnerable about 13 s, not 10) (T09-857).
 - Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).
 - The pieces of bursting comets, rocks and snowballs, and of bodies burst by later hits, fly on as these moved; pieces whose way the game's data fixes are no longer turned with the broken model (T09-829).
 - A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
