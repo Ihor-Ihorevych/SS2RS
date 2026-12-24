@@ -2014,3 +2014,174 @@ fn a_function_that_waits_for_a_started_one_ends_its_handlers_with_it() {
     rt.deliver_event("Late", Some(eid(5)), &mut log);
     assert_eq!(event_names(&log), Vec::<&str>::new());
 }
+
+/// A runtime with one instance: `Main` waits for `Hall.Over` and has `handlers`; `Hall` is
+/// entity 1, `Lift` 2, `Switch` 3, and the instance has the variable `X`, which is 0.
+fn a_hall(handlers: Vec<(BoolExpr, &str)>) -> (MacroRuntime, Log) {
+    let handlers = handlers
+        .into_iter()
+        .map(|(condition, event)| MacroHandler {
+            id: 0,
+            condition,
+            body: block(vec![send(event)]),
+        })
+        .collect();
+    let program = main_fn(
+        vec![MacroStatement::Wait(event_on("Hall", "Over"))],
+        handlers,
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    let bound = vars(&[
+        ("Hall", MacroValue::Entity(eid(1))),
+        ("Lift", MacroValue::Entity(eid(2))),
+        ("Switch", MacroValue::Entity(eid(3))),
+        ("X", MacroValue::Int(0)),
+    ]);
+    rt.add_instance(eid(9), program, "Main", bound);
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    (rt, log)
+}
+
+/// Let `seconds` pass.
+fn pass(rt: &mut MacroRuntime, log: &mut Log, seconds: u32) {
+    for _ in 0..seconds * HZ {
+        rt.think(DT, log);
+    }
+}
+
+fn sent(log: &Log, event: &str) -> usize {
+    log.sent.iter().filter(|(e, _)| e == event).count()
+}
+
+fn seconds(s: f64) -> BoolExpr {
+    BoolExpr::Time(ObjExpr::Float(s))
+}
+
+fn both<T>(a: T, b: T) -> (Box<T>, Box<T>) {
+    (Box::new(a), Box::new(b))
+}
+
+/// T09-866: `On ((event(Hall.Entered)) and then (220 sec))`: the seconds are counted from the
+/// event, not from when the handler was armed (`7_2_city_part_ii`'s general came at once).
+#[test]
+fn the_seconds_after_and_then_begin_with_the_first_part() {
+    let (a, b) = both(event_on("Hall", "Entered"), seconds(20.0));
+    let (mut rt, mut log) = a_hall(vec![(BoolExpr::AndThen(a, b), "General")]);
+    pass(&mut rt, &mut log, 60);
+    assert_eq!(sent(&log, "General"), 0, "nobody entered yet");
+    rt.deliver_event("Entered", Some(eid(1)), &mut log);
+    pass(&mut rt, &mut log, 19);
+    assert_eq!(sent(&log, "General"), 0, "not before its time");
+    pass(&mut rt, &mut log, 2);
+    assert_eq!(sent(&log, "General"), 1);
+    pass(&mut rt, &mut log, 21);
+    assert_eq!(sent(&log, "General"), 2, "the second part begins again");
+    rt.deliver_event("Over", Some(eid(1)), &mut log);
+    pass(&mut rt, &mut log, 60);
+    assert_eq!(sent(&log, "General"), 2, "the function has ended");
+}
+
+/// T09-866: once the first part of an `and then` has been, every further second part runs the
+/// handler again (the secret lift of `2_3_branchester` goes down, and up, and down).
+#[test]
+fn an_and_then_hears_its_second_part_again_and_again() {
+    let (a, b) = both(
+        BoolExpr::Every(Box::new(event_on("Lift", "Down"))),
+        event_on("Switch", "Used"),
+    );
+    let (mut rt, mut log) = a_hall(vec![(BoolExpr::AndThen(a, b), "Up")]);
+    rt.deliver_event("Used", Some(eid(3)), &mut log);
+    assert_eq!(sent(&log, "Up"), 0, "the lift is not down yet");
+    for times in 1..=3 {
+        rt.deliver_event("Down", Some(eid(2)), &mut log);
+        pass(&mut rt, &mut log, 1);
+        rt.deliver_event("Used", Some(eid(3)), &mut log);
+        assert_eq!(sent(&log, "Up"), times);
+    }
+}
+
+/// T09-866: `On ((event(This.Died)) and then (X==0))`: the comparison is asked as the event is
+/// heard, not a tick later, when the function has ended with the same event (the rider of
+/// `7_4_arenas_junglestadium`'s fighter falls with it).
+#[test]
+fn an_and_then_asks_a_comparison_at_once() {
+    for (value, times) in [(0, 1), (1, 0)] {
+        let (a, b) = both(
+            event_on("Hall", "Over"),
+            BoolExpr::Compare {
+                op: CompareOp::Eq,
+                left: var("X"),
+                right: ObjExpr::Int(value),
+            },
+        );
+        let (mut rt, mut log) = a_hall(vec![(BoolExpr::AndThen(a, b), "Fall")]);
+        pass(&mut rt, &mut log, 1);
+        rt.deliver_event("Over", Some(eid(1)), &mut log);
+        pass(&mut rt, &mut log, 1);
+        assert_eq!(sent(&log, "Fall"), times, "X == {value}");
+    }
+}
+
+/// T09-866: each part of an `or` is heard once by itself, so the handler may run for both.
+#[test]
+fn each_part_of_an_or_runs_the_handler_once() {
+    let (a, b) = both(seconds(30.0), event_on("Hall", "Cleared"));
+    let (mut rt, mut log) = a_hall(vec![(BoolExpr::Or(a, b), "Next")]);
+    pass(&mut rt, &mut log, 5);
+    for _ in 0..2 {
+        rt.deliver_event("Cleared", Some(eid(1)), &mut log);
+    }
+    assert_eq!(sent(&log, "Next"), 1, "the event is heard once");
+    pass(&mut rt, &mut log, 100);
+    assert_eq!(sent(&log, "Next"), 2, "and the time once");
+}
+
+/// T09-866: an `every` inside another condition goes on being heard: the press button of
+/// `6_3_snow_base` (`(every …) and (X==0)`) and the cans of `5_6_skyislands` (`(every …) or …`)
+/// worked only once.
+#[test]
+fn an_every_inside_another_condition_is_heard_each_time() {
+    let used = || Box::new(BoolExpr::Every(Box::new(event_on("Switch", "Used"))));
+    let alive = Box::new(BoolExpr::Compare {
+        op: CompareOp::Eq,
+        left: var("X"),
+        right: ObjExpr::Int(0),
+    });
+    let (mut rt, mut log) = a_hall(vec![
+        (BoolExpr::And(used(), alive), "Press"),
+        (
+            BoolExpr::Or(used(), Box::new(event_on("Lift", "Down"))),
+            "Round",
+        ),
+    ]);
+    for times in 1..=3 {
+        rt.deliver_event("Used", Some(eid(3)), &mut log);
+        pass(&mut rt, &mut log, 1);
+        assert_eq!((sent(&log, "Press"), sent(&log, "Round")), (times, times));
+    }
+    for _ in 0..2 {
+        rt.deliver_event("Down", Some(eid(2)), &mut log);
+    }
+    assert_eq!(sent(&log, "Round"), 4, "the other part has no `every`");
+}
+
+/// T09-866: `2 times ((event(Hall.Kill)) or (10 sec))`: each time either part counts, both begin
+/// again (the waves of `1_8_bossarena`).
+#[test]
+fn a_count_begins_its_seconds_again_each_time() {
+    let (a, b) = both(event_on("Hall", "Kill"), seconds(10.0));
+    let twice = BoolExpr::Counter {
+        count: 2,
+        inner: Box::new(BoolExpr::Or(a, b)),
+    };
+    let (mut rt, mut log) = a_hall(vec![(twice, "Wave")]);
+    pass(&mut rt, &mut log, 7);
+    rt.deliver_event("Kill", Some(eid(1)), &mut log);
+    pass(&mut rt, &mut log, 8);
+    assert_eq!(sent(&log, "Wave"), 0, "ten seconds from the kill");
+    pass(&mut rt, &mut log, 3);
+    assert_eq!(sent(&log, "Wave"), 1);
+    pass(&mut rt, &mut log, 60);
+    assert_eq!(sent(&log, "Wave"), 1, "two times, once");
+}
