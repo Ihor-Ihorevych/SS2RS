@@ -1538,6 +1538,32 @@ mod tests {
     }
 
     #[test]
+    fn a_release_counts_as_a_click_only_over_the_button_pressed() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        let rects = m.item_rects();
+        let centre = |i: usize| crate::Vec2 {
+            x: rects[i].x + rects[i].w / 2.0,
+            y: rects[i].y + rects[i].h / 2.0,
+        };
+        let quit = items(ScreenId::Title).len() - 1;
+        let at = centre(quit);
+        assert!(!m.release_activates(at), "nothing was pressed");
+        m.handle(UiInput::PointerPressed(at));
+        assert!(m.release_activates(at));
+        assert!(!m.release_activates(centre(0)));
+        m.handle(UiInput::PointerReleased(at));
+        // The question "Quit?" keeps the screen: its buttons count too.
+        let yes = m.question().expect("the question").yes;
+        let yes = crate::Vec2 {
+            x: yes.x + yes.w / 2.0,
+            y: yes.y + yes.h / 2.0,
+        };
+        m.handle(UiInput::PointerPressed(yes));
+        assert!(m.release_activates(yes));
+    }
+
+    #[test]
     fn restart_chapter_asks_first_and_only_yes_restarts() {
         let mut m = restart_chapter_focused(CoopRole::None);
         assert!(nav(&mut m, NavInput::Activate).is_empty());

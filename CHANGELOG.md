@@ -12,7 +12,7 @@ mod author.
 
 ### Added
 
-- The in-game menu has "Profile Settings", as in the original: change your name, controls, options or character without leaving the game (T10-163).
+- The in-game menu has "Profile Settings", as in the original: change your name, controls or options without leaving the game, and choose the character for your next co-op game (T10-163).
 - The right mouse button goes back in the menus, as in the original (T10-163).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
@@ -79,7 +79,7 @@ mod author.
 
 ### Fixed
 
-- Menus behave as the original's: the difficulty screen starts on your stored difficulty, the main menu remembers the row you left it on, "Load Game" is always on the single player screen, "Select Mod" stands above "Extras", overwriting a save starts on "yes", going on after the last life asks first, and every clicked button makes its sound (T10-163).
+- Menus behave as the original's: the difficulty screen starts on your stored difficulty, the main menu remembers the row you left it on, "Load Game" is always on the single player screen, "Select Mod" stands above "Extras", overwriting a save starts on "yes", going on after the last life asks first, clicking a menu button or a question's answer now always makes its sound, and the number boxes (network limits, radar offset) wrap around (T10-163).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).

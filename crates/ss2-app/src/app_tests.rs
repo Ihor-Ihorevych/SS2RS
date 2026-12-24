@@ -2530,3 +2530,50 @@ fn a_serious_bomb_of_another_player_whites_out_less() {
     assert!(other[3] < own[3]);
     assert_eq!(bomb_glare_shown(&glare, 100.0, 1.0), None);
 }
+
+fn right_click() -> ScriptStep {
+    InputEvent::MouseButton {
+        button: MouseButton::Right,
+        pressed: true,
+    }
+    .into()
+}
+
+/// T10-163: the right button is Back on a menu.
+#[test]
+fn the_right_button_goes_back_in_a_menu() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    let _ = a.menu.open_options_screen();
+    assert_eq!(a.menu.screen(), ScreenId::Options);
+    run_script(&mut a, [right_click()]);
+    assert_eq!(a.menu.screen(), ScreenId::Title);
+}
+
+/// T10-163: in the game the right button stays the player's, and on the pause menu's Profile Settings it leaves the page straight
+/// for the pause menu, with the game still there.
+#[test]
+fn the_pause_menus_profile_settings_opens_without_the_list_and_returns_to_the_pause_menu() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, [right_click()]);
+    assert_eq!(a.state.scene, Scene::Playing);
+
+    a.menu.set_original(true);
+    run_script(&mut a, tap(KeyCode::Escape));
+    assert_eq!(a.menu.screen(), ScreenId::PauseOriginal);
+    for _ in 0..3 {
+        a.dispatch(UiInput::Nav(NavInput::Down));
+    }
+    a.dispatch(UiInput::Nav(NavInput::Activate));
+    assert!(a.profile_screen.as_ref().is_some_and(|s| s.in_settings()));
+    run_script(&mut a, [right_click()]);
+    assert!(
+        a.profile_screen.is_none(),
+        "no profile list behind the page"
+    );
+    assert_eq!(a.menu.screen(), ScreenId::PauseOriginal);
+    assert!(matches!(a.phase, Some(Phase::Playing(_))));
+}
