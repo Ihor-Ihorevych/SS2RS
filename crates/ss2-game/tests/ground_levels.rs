@@ -194,6 +194,7 @@ fn placed_puppets_and_spawnees_stand_on_the_retail_floors() {
             gravity: DEFAULT_GRAVITY,
             platforms: false,
             doors: &[],
+            owned: &[],
         };
         // The spawners whose copies walk (a flier's spawner is high up on purpose).
         let infos: Vec<_> = world

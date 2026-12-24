@@ -288,6 +288,9 @@ mod author.
 - Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
 - Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.
 - Co-op: players a script brings to the chapter, or who come back to it after a death, stand around it instead of inside one another.
+- A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
+- Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - Co-op: a level that ends while the host has the pause menu, Netricsa or the save list open shows its statistics to him too, not behind the menu (T09-855).
 - With an enemy multiplier, a spawner with a line, V, pie or rectangle formation makes its group to fit it by the enemies' size, as the original does.
 - Menus: holding Enter or Escape acts once, as in the original; a held Escape no longer pauses the game again right after resuming it.

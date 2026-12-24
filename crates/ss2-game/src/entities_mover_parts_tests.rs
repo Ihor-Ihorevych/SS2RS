@@ -425,6 +425,45 @@ fn a_platform_that_tells_of_hits_still_carries_the_walker() {
 
 // ---- T07-061: what stands on a part rides with it ------------------------------------------------
 
+/// Make the platform of `rig` one that breaks or tells of hits: its boxes then carry the entity's
+/// collider.
+fn make_the_platform_breakable(rig: &mut Rig) {
+    rig.world
+        .register_static_breakables(vec![crate::entities::StaticSetup {
+            stretch: 1.0,
+            serial: SERIAL,
+            phases: vec![crate::props::PhaseData {
+                model: rig.world.mover_parts.parts[0].model.clone(),
+                custom: None,
+                breaks: true,
+            }],
+            bounds: vec![ss2_render_api::Aabb::new(Vec3::ZERO, Vec3::ONE)],
+            triangles: Vec::new(),
+            scene_index: None,
+        }]);
+    rig.physics.set_dynamic(rig.world.colliders());
+}
+
+/// T09-855: a character rides a platform that breaks or tells of hits, as the player does.
+#[test]
+fn a_puppet_rides_up_on_a_platform_that_breaks() {
+    let (mut rig, spawned) = rig_with(vec![puppet_at(10, Vec3::new(1.0, 1.5, -1.0))]);
+    let id = spawned[0];
+    make_the_platform_breakable(&mut rig);
+    for _ in 0..60 {
+        tick(&mut rig);
+    }
+    let landed = rig.world.puppet(id).unwrap();
+    assert_eq!(landed.ground.platform(), Some(0), "{:?}", landed.position);
+    let from = landed.position.y;
+    rig.world.mover_play(rig.mover, 1.0);
+    for _ in 0..120 {
+        tick(&mut rig);
+    }
+    let after = rig.world.puppet(id).unwrap().position.y;
+    assert!(after > from + 1.0, "{from} -> {after}");
+}
+
 const DT: f32 = 1.0 / 60.0;
 
 /// A puppet that only stands (nobody to chase).
