@@ -5313,6 +5313,7 @@ impl AppHandler for App {
             if !self.menu.options_dragging() {
                 crate::set_ui_scale(ui.user_scale);
                 renderer.set_ui_scale(ui.user_scale);
+                self.hud.set_user_scale(ui.user_scale);
             }
             self.hud
                 .set_narrow(ui.aspect == ss2_ui::scale::AspectMode::Letterbox);

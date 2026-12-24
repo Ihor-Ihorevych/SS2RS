@@ -16,7 +16,7 @@ use super::{
     BAR_HEIGHT, BarCfg, COUNT_BUF, HudCmd, HudFrame, HudImage, HudMetrics, HudResources,
     NUMBER_SCALE, WHITE, argb, draw_bar, format_count,
 };
-use super::{BitmapFont, HAlign};
+use super::{BitmapFont, HAlign, HUD_H, HUD_W};
 
 /// `oahep_fiActionMessage`: its place on the canvas and its scale.
 const PROMPT_AT: (f32, f32) = (50.0, 110.0);
@@ -136,6 +136,7 @@ pub fn boss(
     icon: Option<u8>,
     flash: Option<f32>,
 ) {
+    let m = &m.anchored(BOSS_POS);
     let mut bar = BOSS_BAR;
     if let Some(seconds) = flash {
         let dark = seconds.rem_euclid(BOSS_FLASH_PERIOD) >= BOSS_FLASH_PERIOD / 2.0;
@@ -174,6 +175,7 @@ pub fn boss(
 
 /// The action message of what the use key would use.
 pub fn action_prompt(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text: &str) {
+    let m = &m.anchored(PROMPT_AT);
     let at = m.point(PROMPT_AT.0, PROMPT_AT.1);
     line(
         m,
@@ -189,6 +191,8 @@ pub fn action_prompt(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame,
 
 /// The line a dead player reads, in the middle of the screen over a dark box.
 pub fn respawn_prompt(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text: &str) {
+    // In the middle of the screen: only its size follows the player's.
+    let m = &m.anchored((HUD_W / 2.0, HUD_H / 2.0));
     let centre = m.center();
     let (w, h) = match res.messages {
         Some(font) => {
@@ -232,6 +236,8 @@ pub fn game_over(
     title: &str,
     hint: &str,
 ) {
+    // In the middle of the screen: only its size follows the player's.
+    let m = &m.anchored((HUD_W / 2.0, HUD_H / 2.0));
     let centre = m.center();
     let gap = m.len(3.0);
     let measure = |text: &str| match res.messages {
@@ -277,6 +283,8 @@ pub fn game_over(
 
 /// The end of the campaign.
 pub fn the_end(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text: &str) {
+    // In the middle of the screen: only its size follows the player's.
+    let m = &m.anchored((HUD_W / 2.0, HUD_H / 2.0));
     let at = Vec2 {
         x: m.center().x,
         y: m.point(0.0, END_Y).y,
@@ -328,6 +336,7 @@ pub fn power_ups(
     out: &mut HudFrame,
     active: &[PowerUpShown],
 ) {
+    let m = &m.anchored(POWER_POS);
     let mut y = POWER_POS.1;
     for index in POWER_ORDER {
         let Some(p) = active.iter().find(|p| p.index == index) else {

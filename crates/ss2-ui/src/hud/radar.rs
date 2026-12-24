@@ -57,6 +57,7 @@ pub fn radar(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, radar: 
     let Some((w, h)) = (res.image_size)(HudImage::RadarDial) else {
         return;
     };
+    let m = &m.anchored(radar.corner);
     let dial = m.rect(
         radar.corner.0,
         radar.corner.1,

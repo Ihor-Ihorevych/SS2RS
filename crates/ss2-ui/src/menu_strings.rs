@@ -459,7 +459,7 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Panel",
-        "The size of the menus, the chat and the scoreboard. The HUD keeps its size.",
+        "The size of the HUD, the menus, the chat and the scoreboard.",
         "SS2RSPanel.RowUiSize",
     ),
     (

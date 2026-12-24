@@ -194,6 +194,7 @@ pub(super) fn draw(
         draw_vertical(m, res, out, rows, list.selected);
         return;
     }
+    let m = &m.anchored(POSITION);
     let place = Place::centred_on_canvas(m);
     let strip_y = POSITION.1 + strip / 2.0;
     let row_y = |row: usize| POSITION.1 + strip + h * (row as f32 + 0.5);
@@ -324,6 +325,7 @@ fn draw_vertical(
         return;
     }
     let (cap, h) = (cap_w as f32, cap_h as f32 * VERTICAL_STRETCH);
+    let m = &m.anchored(VERTICAL_POSITION);
     let place = Place::at_canvas_point(m, VERTICAL_POSITION);
     let (centre_x, centre_y) = VERTICAL_POSITION;
     let left = centre_x - VERTICAL_WIDTH / 2.0;
