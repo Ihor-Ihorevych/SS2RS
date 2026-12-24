@@ -114,7 +114,11 @@ fn stand(level: &str, chapter: Option<&str>, seconds: f32) -> Vec<String> {
         return Vec::new();
     }
     let s = d.session();
-    eprintln!("STARTS player now at {:.1}, {} deaths", s.feet(), s.deaths());
+    eprintln!(
+        "STARTS player now at {:.1}, {} deaths",
+        s.feet(),
+        s.deaths()
+    );
     let g = s.gameplay();
     let current = g.current_chapter().and_then(|c| g.entity_name(c));
     eprintln!("STARTS chapter {current:?}");
