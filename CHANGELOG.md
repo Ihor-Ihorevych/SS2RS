@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: while a teammate carries something you can still use levers and rides and throw grenades.
 - Co-op: a player who leaves while carrying something drops it, so the others can use things and throw grenades again.
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).

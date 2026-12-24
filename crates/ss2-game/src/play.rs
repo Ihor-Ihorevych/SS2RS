@@ -2954,11 +2954,11 @@ impl PlaySession {
     /// gets the player out (T09-162); with nothing usable in view it gets the player into the
     /// ride whose free seat the view points nearest to (T09-233).
     pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
-        if let Some(id) = self.gameplay.carried_prop() {
-            // T08-052: what a teammate holds is not for this seat to put down.
-            if !self.carrying() {
-                return None;
-            }
+        // T08-052: what a teammate holds is not for this seat to put down; the rest of the use
+        // key is still this seat's.
+        if let Some(id) = self.gameplay.carried_prop()
+            && self.carrying()
+        {
             self.gameplay.release_prop(Vec3::ZERO);
             return Some(id);
         }

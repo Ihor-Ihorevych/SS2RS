@@ -2061,3 +2061,26 @@ fn restarting_the_chapter_does_not_move_a_teammates_ride_to_where_he_drove_it() 
     let now = s.gameplay.puppet(ride).unwrap().model_transform;
     assert!(now.abs_diff_eq(placed_as, 1e-2), "{now} from {placed_as}");
 }
+
+/// T09-855: a teammate with a prop in his hands does not take the others' use key.
+#[test]
+fn what_a_teammate_carries_does_not_stop_the_use_key() {
+    use crate::coop::PlayerSlot;
+    let (mut s, ride) = session();
+    assert!(s.seat_player(PlayerSlot(1), "Two"));
+    let record = Record {
+        placement: Some(Transform::from_translation([30.0, 1.0, 30.0])),
+        ..Record::new(9, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let prop = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.set_carrier_slot(1);
+    assert!(s.gameplay.take_prop(prop));
+    assert_eq!(s.use_object(), Some(ride));
+    assert_eq!(s.riding(), Some(ride));
+    assert_eq!(s.gameplay.carried_prop(), Some(prop), "still in his hands");
+}
