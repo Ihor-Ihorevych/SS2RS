@@ -7402,3 +7402,32 @@ fn a_puppet_tied_to_a_place_stays_within_its_range() {
         assert!(farthest >= range - 0.5, "range {range}: went {farthest} m");
     }
 }
+
+/// T09-831: at the last marker of a patrol that rotates, the puppet turns the way the marker
+/// faces, and only then has it reached it.
+#[test]
+fn a_patrol_turns_to_its_last_marker_s_facing_before_it_ends() {
+    let (mut world, puppet, _) = patrol_world(1, &[]);
+    let marker = EntityId::new(1001, 0);
+    let mut last = *world.path_markers().get(marker).unwrap();
+    last.rotation = ss2_core::math::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    world.insert_marker(marker, last);
+    world.puppet_mut(puppet).unwrap().motion = Some(crate::motion::tests::walker());
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker), MacroValue::Int(1)],
+    );
+    for _ in 0..1200 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        if !world.puppet(puppet).unwrap().patrol.is_patrolling() {
+            break;
+        }
+    }
+    let p = world.puppet(puppet).unwrap();
+    assert!(!p.patrol.is_patrolling(), "the patrol ended");
+    let heading = facing::heading_of(puppet_forward(p)).to_degrees();
+    assert!((heading - 90.0).abs() < 1.5, "heading {heading}");
+}

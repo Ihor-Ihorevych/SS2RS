@@ -35,6 +35,7 @@ use ss2_sim::EntityId;
 use ss2_sim::record::{MemberKey, Record, RecordValue};
 
 use super::{GameplayWorld, PuppetRuntime};
+use crate::facing;
 use crate::goal_point::RunThrough;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::markers::{Markers, PRIMITIVE_LIFT, PathMarker};
@@ -42,6 +43,7 @@ use crate::patrol::PatrolGoal;
 use crate::tactics::{
     MoverEnv, MoverResult, Order, PuppetCommand, SteerSpec, TacticDef, TacticMoverKind,
 };
+use ss2_format_cb::VelocityAdjuster;
 
 /// The script commands of a puppet's patrol and tactics (module docs).
 pub(super) const PATROL_COMMANDS: [&str; 8] = [
@@ -429,6 +431,8 @@ pub(super) struct PatrolTick {
     /// A navigation mover this puppet had is dropped and none may start this tick (the brain's
     /// patrol runs, or a tactic was just taken: it replaces any mover).
     pub suppress_navigation: bool,
+    /// The heading a patrol turns the standing puppet to on its last marker (`rotate on point`).
+    pub face: Option<f32>,
 }
 
 impl PatrolTick {
@@ -440,6 +444,7 @@ impl PatrolTick {
             look_at_foe: None,
             uses_navigation: true,
             suppress_navigation: false,
+            face: None,
         }
     }
 }
@@ -656,6 +661,16 @@ impl PuppetRuntime {
                     in_3d,
                     self.motion.map_or(0.0, |m| m.pass_speed) * env.dt,
                 ));
+        // `rotate on point`: the goal of the last marker is reported only once the puppet has
+        // turned to the marker's own orientation (`CalculateDesiredTempoAndLookDir`).
+        if reached
+            && goal.rotate
+            && let Some(heading) = self.turn_still_to_go(goal.rotation)
+        {
+            tick.drive = Drive::Stand;
+            tick.face = Some(heading);
+            return tick;
+        }
         let goal: Option<PatrolGoal> = if reached {
             self.patrol.run_through = None;
             let out = self.patrol.patrol_goal_reached(env.markers);
@@ -670,6 +685,19 @@ impl PuppetRuntime {
         };
         self.sync_patrol_abilities();
         tick
+    }
+
+    /// The heading of `rotation`, while the body is still 1 degree or more off it and can turn
+    /// there; `None` once it faces it, and for one that does not turn at all.
+    fn turn_still_to_go(&self, rotation: Quat) -> Option<f32> {
+        let motion = self.motion?;
+        let env = motion.environment(self.medium())?;
+        if self.fixed_mount || env.turn_rate(false, 0.0, &VelocityAdjuster::default()) <= 0.0 {
+            return None;
+        }
+        let heading = facing::heading_of(rotation * Vec3::NEG_Z);
+        let off = facing::wrap(heading - facing::heading_of(super::puppet_forward(self)));
+        (off.abs() >= 1.0_f32.to_radians()).then_some(heading)
     }
 
     /// `DoStartPatroling` leaves of the moving abilities only those in the patrol's mask;

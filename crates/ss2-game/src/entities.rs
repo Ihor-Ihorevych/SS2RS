@@ -6988,6 +6988,8 @@ impl GameplayWorld {
                             facing::Look::At(facing::heading_of(d))
                         }),
                 };
+                // T09-831: at the last marker of a patrol it turns the way the marker faces.
+                let look = patrol.face.map_or(look, facing::Look::At);
                 let ava = brain_plan
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
@@ -7002,7 +7004,7 @@ impl GameplayWorld {
                     standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
                     allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
-                    cone: if look_ahead {
+                    cone: if look_ahead || patrol.face.is_some() {
                         0.0
                     } else {
                         motion.look_cone.to_radians()
