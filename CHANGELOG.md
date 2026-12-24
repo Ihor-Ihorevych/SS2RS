@@ -53,6 +53,7 @@ mod author.
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
 - Items that enemies and friends throw are as big as in the original (the double shotgun a Simba throws you is 1.75 times its size) (T09-818).
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
+- Levels load faster: the models of the enemies, weapons, items and pieces a fight needs are read and prepared on several threads of your processor while the loading screen runs, not one after another. On a 4-core PC the second half of the wait is about half as long (the jungle 2.9 s to 1.2 s, the village 3.3 s to 1.5 s); the picture, the sound and the game are the same (T02-047).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
 - The console `spawn` cheat works: it makes characters of the level in front of you.
@@ -94,9 +95,11 @@ mod author.
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
 - Computers whose graphics card has only OpenGL (no Vulkan or DirectX 12) can play: the game stopped as soon as a level opened. Anti-aliasing there is FXAA (T04-149).
 - A mod or damaged file can no longer close or freeze the game from a few places: models that break into each other, a looped sound of a few frames played fast, a throw with its speed limits the wrong way round, a shot of a billion bullets; and the touch controls no longer stop the game in a window much taller than wide (T12-025).
+- A graphics driver that refuses one thing no longer blanks the picture: a shader it will not compile, a texture too large or of a format it does not take, a post effect (bloom, FXAA, the display ramp) it cannot make is left out or drawn plain, and the rest is drawn as before; what failed is named once in the log (T04-153).
 - Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
+- Big fights run lighter: with 100 or more enemies on screen a frame takes about a sixth less time on the same PC (kicks between characters, the floor under each enemy and the models' positions no longer cost time for every enemy each frame); nothing in the game changes (T03-100).
 - Faster and sharper on a laptop's built-in graphics (Intel, AMD): until you choose an anti-aliasing yourself, the game takes the cheaper FXAA there instead of the original's 4x multisampling, which made it lower the picture's resolution (T04-150).
 - Faster on a laptop's built-in graphics: the game smooths the picture (FXAA) at the size it draws it at instead of after stretching it, lowers its resolution by what your graphics chip really takes, raises it again where a level is lighter, and no longer stays small for good after one slow moment (T04-151).
 - On a computer whose processor is the slow part, the picture no longer loses resolution in a big fight, which did not make it any faster (T04-152).
@@ -123,6 +126,7 @@ mod author.
 - Co-op: in a busy fight, sounds, explosions and messages no longer reach the other players up to two seconds late, or not at all (T08-094).
 - Co-op: every player now sees the flash an enemy appears in, bullet tracers, the sparks of the others' saw and beam, bubbles, splashes and thrown-away weapons, and no longer sees and hears the hits of their own bullets twice (T08-093).
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
+- `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
 - Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).

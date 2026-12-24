@@ -15,6 +15,8 @@
 //! it was before the ramp existed. Otherwise the whole picture (the world, the bloom and the interface) is drawn into
 //! an intermediate texture and written through the ramp by a full-screen pass, in the values the frame stores.
 
+use crate::guarded::GuardedDevice;
+
 /// The gamma, contrast and brightness bounds the original clamps its options to, and those of the biases and the
 /// levels.
 const GAMMA_RANGE: (f32, f32) = (0.1, 10.0);
@@ -125,6 +127,9 @@ pub(crate) struct GammaGpu {
     uniform: wgpu::Buffer,
     format: wgpu::TextureFormat,
     scene: Option<Scene>,
+    /// The pipeline and the scene texture were made (T04-153): when the driver refused one, the picture goes out
+    /// without the ramp.
+    ok: bool,
 }
 
 impl GammaGpu {
@@ -166,7 +171,7 @@ impl GammaGpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let (pipeline, ok) = device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
             label: Some("gamma ramp"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -203,32 +208,49 @@ impl GammaGpu {
             uniform,
             format,
             scene: None,
+            ok,
         }
     }
 
     /// The texture the picture is drawn into this frame, made or remade for `size`: the view in the frame's format
     /// (what the drawing passes use).
-    pub(crate) fn scene(&mut self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+    /// `fallback` (the frame) instead when the ramp cannot be had: [`GammaGpu::encode`] then draws nothing.
+    pub(crate) fn scene(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        fallback: &wgpu::TextureView,
+    ) -> wgpu::TextureView {
+        if !self.ok {
+            return fallback.clone();
+        }
         let size = (size.0.max(1), size.1.max(1));
         if self.scene.as_ref().is_none_or(|s| s.size != size) {
             let stored = self.format.remove_srgb_suffix();
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("gamma scene"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
+            let Some(texture) = crate::guarded::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("gamma scene"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: stored,
+                    // COPY_SRC: the refraction reads a copy of the picture (T04-078).
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[self.format],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: stored,
-                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[self.format],
-            });
+            ) else {
+                self.ok = false;
+                self.scene = None;
+                return fallback.clone();
+            };
             let view = |format| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
                     format: Some(format),
@@ -254,7 +276,7 @@ impl GammaGpu {
         ramp: &GammaRamp,
         correction: Option<&[[f32; 3]; 3]>,
     ) {
-        let Some(scene) = &self.scene else {
+        let Some(scene) = self.scene.as_ref().filter(|_| self.ok) else {
             return;
         };
         let mut floats = [0.0; UNIFORM_FLOATS];

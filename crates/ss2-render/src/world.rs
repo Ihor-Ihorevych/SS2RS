@@ -30,6 +30,7 @@ use crate::blend_order::{PlacedBox, blend_order};
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
 use crate::flares::FlaresGpu;
+use crate::guarded::GuardedDevice;
 use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
 use crate::world::bits::BitsMap;
@@ -410,6 +411,9 @@ struct GpuSkinnedDraw {
     /// A palette given with [`WorldGpu::set_bone_palette_shared`] that is not in `palette` yet: it is written the
     /// first frame the draw is drawn (T09-281). `None`: `palette` is what the draw shows.
     pending: Option<Arc<[Mat4]>>,
+    /// Whether `instance` holds an older matrix than `transform`: [`WorldGpu::set_skinned_transform`] only keeps the
+    /// new one, and it is written in the first frame the draw is drawn, with its palette (T03-100).
+    instance_stale: bool,
     /// A CPU copy of `instance`'s matrix, kept in step by [`WorldGpu::set_skinned`] and
     /// [`WorldGpu::set_skinned_transform`]: `wgpu::Buffer` cannot be read back, and culling (T04-048) needs it
     /// every frame without a GPU round trip.
@@ -678,6 +682,8 @@ pub(crate) struct WorldGpu {
     /// The textures uploaded so far by what they hold: the same one asked for again is not decoded and stored twice
     /// (T03-095; the weapons, the enemies, the shots and their pieces share many).
     known_textures: HashMap<TextureKey, u32>,
+    /// What a texture the driver refused is drawn with (T04-153): one mid-grey texel, made on the first need.
+    placeholder: Option<wgpu::TextureView>,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
     /// depth-tested lines are hidden behind whatever this frame drew.
     debug_lines: DebugLinesGpu,
@@ -1008,7 +1014,7 @@ impl WorldGpu {
                              buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
                              blend: Option<wgpu::BlendState>,
                              coverage: bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
@@ -1263,6 +1269,7 @@ impl WorldGpu {
             ),
             texture_memory: crate::bc::TextureMemory::default(),
             known_textures: HashMap::new(),
+            placeholder: None,
             debug_lines: DebugLinesGpu::new(device, format, samples),
             particles: ParticlesGpu::new(device, format, samples),
             flares: FlaresGpu::new(device, format, samples),
@@ -1491,7 +1498,10 @@ impl WorldGpu {
         } else {
             mip_data.concat()
         };
-        let gpu = device.create_texture_with_data(
+        // A texture the driver refuses (too large, a format it does not take, no memory) is drawn as a mid-grey one,
+        // for what is drawn with an invalid texture would take the whole picture with it (T04-153).
+        let gpu = crate::guarded::texture_with_data(
+            device,
             queue,
             &wgpu::TextureDescriptor {
                 label: Some("world texture"),
@@ -1507,23 +1517,30 @@ impl WorldGpu {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
-            wgpu::util::TextureDataOrder::LayerMajor,
             &data,
         );
         let index = u32::try_from(self.textures.len())
             .map_err(|_| RenderError::World("too many textures".into()))?;
-        self.textures.push(GpuTexture {
-            view: gpu.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                array_layer_count: Some(1),
-                ..Default::default()
-            }),
-            cube: texture.cube.then(|| {
+        let (view, cube) = match &gpu {
+            Some(gpu) => (
                 gpu.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::Cube),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    array_layer_count: Some(1),
                     ..Default::default()
-                })
-            }),
+                }),
+                texture.cube.then(|| {
+                    gpu.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::Cube),
+                        ..Default::default()
+                    })
+                }),
+            ),
+            // No cube map either: a reflection without one reads the white one.
+            None => (self.placeholder_view(device, queue), None),
+        };
+        self.textures.push(GpuTexture {
+            view,
+            cube,
             repeat_u: texture.repeat_u,
             repeat_v: texture.repeat_v,
             border: texture.border,
@@ -1533,6 +1550,40 @@ impl WorldGpu {
             index,
             generation: self.generation,
         })
+    }
+
+    /// The mid-grey texel a refused texture is drawn with.
+    fn placeholder_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> wgpu::TextureView {
+        use wgpu::util::DeviceExt;
+        self.placeholder
+            .get_or_insert_with(|| {
+                device
+                    .create_texture_with_data(
+                        queue,
+                        &wgpu::TextureDescriptor {
+                            label: Some("placeholder texture"),
+                            size: wgpu::Extent3d {
+                                width: 1,
+                                height: 1,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        },
+                        wgpu::util::TextureDataOrder::LayerMajor,
+                        &[128, 128, 128, 255],
+                    )
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            })
+            .clone()
     }
 
     fn mesh_index(&self, h: MeshHandle) -> Result<u32, RenderError> {
@@ -2268,6 +2319,7 @@ impl WorldGpu {
             palette,
             palette_group,
             pending: None,
+            instance_stale: false,
             transform: d.transform,
             bounds: d.bounds,
             sh,
@@ -2347,8 +2399,9 @@ impl WorldGpu {
                     };
                     queue.write_buffer(&g.palette, 0, bytemuck::cast_slice(&skin));
                     g.pending = None;
-                    if g.transform != transform {
+                    if g.transform != transform || g.instance_stale {
                         g.transform = transform;
+                        g.instance_stale = false;
                         queue.write_buffer(
                             &g.instance,
                             0,
@@ -2483,13 +2536,24 @@ impl WorldGpu {
         view_limit: (Vec3, f32),
     ) {
         for d in &mut self.skinned {
-            let Some(palette) = &d.pending else { continue };
+            if d.pending.is_none() && !d.instance_stale {
+                continue;
+            }
             if d.refraction.is_none()
                 && !(skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
                     && d.opacity > 0.0)
             {
                 continue;
             }
+            if d.instance_stale {
+                queue.write_buffer(
+                    &d.instance,
+                    0,
+                    bytemuck::cast_slice(&d.transform.to_cols_array()),
+                );
+                d.instance_stale = false;
+            }
+            let Some(palette) = &d.pending else { continue };
             // Checked when it was given: it only fails if the draw's mesh changed since.
             if let Ok(skin) = Self::skin_bytes(&self.skinned_meshes[d.mesh as usize], palette) {
                 queue.write_buffer(&d.palette, 0, bytemuck::cast_slice(&skin));
@@ -2501,7 +2565,6 @@ impl WorldGpu {
     /// Move skinned instance `instance` to `transform` from the next frame on.
     pub(crate) fn set_skinned_transform(
         &mut self,
-        queue: &wgpu::Queue,
         instance: usize,
         transform: Mat4,
     ) -> Result<(), RenderError> {
@@ -2512,11 +2575,9 @@ impl WorldGpu {
         }
         let draw = self.skinned_draw_mut(instance)?;
         draw.transform = transform;
-        queue.write_buffer(
-            &draw.instance,
-            0,
-            bytemuck::cast_slice(&transform.to_cols_array()),
-        );
+        // Written in the first frame the draw is drawn (`write_pending_palettes`): a draw out of the view costs
+        // nothing until it is seen (T03-100).
+        draw.instance_stale = true;
         Ok(())
     }
 

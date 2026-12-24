@@ -319,6 +319,11 @@ impl DamageTarget for StaticBreakable {
         vec![self.nearest(centre)]
     }
 
+    /// The nearest of its one blast point: the default's list is not made for each kicker and each model (T03-100).
+    fn kick_point_at(&self, centre: Vec3) -> Vec3 {
+        self.nearest(centre)
+    }
+
     fn takes_area_damage(&self) -> bool {
         self.damageable()
     }

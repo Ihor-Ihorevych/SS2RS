@@ -746,8 +746,10 @@ impl GameplayWorld {
         }
         // What it runs into besides the player: characters of the other side and the things
         // that break.
+        let mut scan = super::ride_kicks::KickScan::default();
         for (id, dealer, velocity, nominal) in moved {
-            self.kick_around(
+            self.kick_around_in(
+                &mut scan,
                 id,
                 [velocity, velocity],
                 nominal,

@@ -13,6 +13,7 @@ use crate::bloom::BloomGpu;
 use crate::fxaa::FxaaGpu;
 use crate::gamma::{GammaGpu, GammaRamp};
 use crate::gpu_timer::GpuTimer;
+use crate::guarded::GuardedDevice;
 use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
@@ -108,35 +109,35 @@ fn ui_pipelines(
         )),
     });
     let make_pipeline = |label: &str, fragment: &str, blend: wgpu::BlendState| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+        device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     };
     let straight = make_pipeline("ui", "fs_main", wgpu::BlendState::ALPHA_BLENDING);
     let premultiplied = make_pipeline(
@@ -860,6 +861,7 @@ impl Renderer {
             return Err(format!("{file} is not a shader of the renderer"));
         };
         let previous = crate::shader_source::set(file, Some(source));
+        let failed_before = crate::guarded::failures();
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let ui = ui_pipelines(&self.device, &self.ui_layout, self.format);
         let world = self.new_world(self.msaa, self.sampling);
@@ -871,6 +873,13 @@ impl Renderer {
         if let Some(error) = pollster::block_on(scope.pop()) {
             crate::shader_source::set(file, previous);
             return Err(crate::shader_source::first_error_line(&error.to_string()).to_owned());
+        }
+        // What the guarded creations caught (a pipeline the shader does not fit) did not reach the scope.
+        if crate::guarded::failures() != failed_before {
+            crate::shader_source::set(file, previous);
+            return Err(
+                crate::shader_source::first_error_line(&crate::guarded::last_failure()).to_owned(),
+            );
         }
         (self.pipeline, self.pipeline_premultiplied) = ui;
         self.world = world;
@@ -905,8 +914,11 @@ impl Renderer {
     /// handler that panics. The game goes on; what failed is not drawn. For the start-up and the level load (T04-001b).
     pub fn checked<T>(&mut self, what: &str, work: impl FnOnce(&mut Renderer) -> T) -> T {
         let scopes = crate::gpu_errors::begin(&self.device);
+        let failed_before = crate::guarded::failures();
         let out = work(self);
-        self.gpu_problems += scopes.end(what).len() as u32;
+        // What the guarded creations caught (T04-153) is counted too.
+        let guarded = crate::guarded::failures() - failed_before;
+        self.gpu_problems += scopes.end(what).len() as u32 + guarded as u32;
         out
     }
 
@@ -1106,7 +1118,10 @@ impl Renderer {
         };
         // With a gamma ramp in force the whole picture is drawn aside and written through the ramp (T04-107).
         let ramp = self.active_ramp();
-        let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, size));
+        let drawn = ramp.map_or_else(
+            || view.clone(),
+            |_| self.gamma.scene(&self.device, size, &view),
+        );
         let ui_clear = self.encode_world(&mut encoder, &drawn, size, world, clear);
         self.draw(&drawn, &mut encoder, scene, ui_clear, size, &canvas, true)?;
         if let Some(ramp) = ramp {
@@ -1328,7 +1343,10 @@ impl Renderer {
             None => None,
         };
         let ramp = self.active_ramp();
-        let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, (w, h)));
+        let drawn = ramp.map_or_else(
+            || view.clone(),
+            |_| self.gamma.scene(&self.device, (w, h), &view),
+        );
         let ui_clear = self.encode_world(&mut encoder, &drawn, (w, h), world, clear);
         self.draw(
             &drawn,
@@ -1468,7 +1486,7 @@ impl Renderer {
             if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
                 // Smoothed at the size it was drawn at (T04-151): the pass reads and writes the pixels of the picture
                 // that exist, a share of the window's own (a third of them at 0.6), and the upscale carries the result.
-                let scene = fxaa.scene(&self.device, world_size);
+                let scene = fxaa.scene(&self.device, world_size, &target_view);
                 self.encode_world_pass(encoder, &scene, world_size, camera, clear);
                 if let Some(fxaa) = &self.fxaa_gpu {
                     fxaa.encode(&self.device, &self.queue, encoder, &target_view);
@@ -1478,7 +1496,7 @@ impl Renderer {
             }
             self.blit_scaled_target(encoder, view, size);
         } else if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
-            let scene = fxaa.scene(&self.device, size);
+            let scene = fxaa.scene(&self.device, size, view);
             self.encode_world_pass(encoder, &scene, size, camera, clear);
             if let Some(fxaa) = &self.fxaa_gpu {
                 fxaa.encode(&self.device, &self.queue, encoder, view);
@@ -1501,7 +1519,7 @@ impl Renderer {
         camera: &Camera,
         clear: wgpu::Color,
     ) {
-        if self.blooms.is_empty() {
+        if self.blooms.is_empty() || !self.bloom.ready(&self.device, size) {
             self.world.encode(
                 &self.device,
                 &self.queue,
@@ -1515,7 +1533,7 @@ impl Renderer {
                 .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
         } else {
             // The world goes into the bloom's own texture, the blooms run on it, and the result is copied to `view`.
-            let scene = self.bloom.scene(&self.device, size).clone();
+            let scene = self.bloom.scene().clone();
             self.world.encode(
                 &self.device,
                 &self.queue,
@@ -2183,8 +2201,7 @@ impl Renderer {
         instance: usize,
         transform: Mat4,
     ) -> Result<(), RenderError> {
-        self.world
-            .set_skinned_transform(&self.queue, instance, transform)
+        self.world.set_skinned_transform(instance, transform)
     }
 
     /// How many static batch looks GPU objects have been made for, for the tests.
@@ -2678,7 +2695,8 @@ impl Renderer {
                 } else {
                     wgpu::TextureFormat::Rgba8Unorm
                 };
-                self.device.create_texture_with_data(
+                crate::guarded::texture_with_data(
+                    &self.device,
                     &self.queue,
                     &wgpu::TextureDescriptor {
                         label: Some("image"),
@@ -2690,22 +2708,31 @@ impl Renderer {
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     },
-                    wgpu::util::TextureDataOrder::LayerMajor,
                     &image.pixels,
                 )
             }
-            Source::Target(_) => self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("render target"),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            }),
+            Source::Target(_) => crate::guarded::texture(
+                &self.device,
+                &wgpu::TextureDescriptor {
+                    label: Some("render target"),
+                    size: extent,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                },
+            ),
+        };
+        // A refused image is left out of the picture (its draws are skipped, as for an image without a texture).
+        let Some(texture) = texture else {
+            if let Some(entry) = self.images.get_mut(handle) {
+                entry.gpu = None;
+            }
+            return;
         };
         let bind_group = texture_group(&self.device, &self.texture_layout, &texture, "image");
         if let Some(entry) = self.images.get_mut(handle) {

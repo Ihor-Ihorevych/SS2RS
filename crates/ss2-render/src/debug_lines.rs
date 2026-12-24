@@ -16,6 +16,7 @@ use ss2_render_api::{DebugLine, ScreenLabel};
 use wgpu::util::DeviceExt;
 
 use crate::UiFrame;
+use crate::guarded::GuardedDevice;
 use crate::world::{DEPTH_FORMAT, multisample};
 
 /// One debug-line vertex: a world-space position and a straight (non-premultiplied) linear colour.
@@ -87,7 +88,7 @@ impl DebugLinesGpu {
             attributes: &attributes,
         })];
         let make_pipeline = |label: &str, compare: wgpu::CompareFunction| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {

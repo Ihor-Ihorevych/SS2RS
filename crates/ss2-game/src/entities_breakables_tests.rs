@@ -658,3 +658,26 @@ fn an_effect_on_a_model_that_stays_goes_on() {
         assert_eq!(world.effect_emitting(ids[1]), Some(emits));
     }
 }
+
+/// T03-100: the point of a model that a kicker touches is the nearest point of its box, as the list of blast points
+/// the default builds for it gives (it holds that one point), without making the list.
+#[test]
+fn a_kicker_touches_a_model_at_the_nearest_point_of_its_box() {
+    let (world, _) = world(&[model(1)], vec![palm(1)]);
+    let model = world.scenery.roster.values().next().expect("one model");
+    let centres = [
+        Vec3::ZERO,
+        Vec3::new(40.0, 5.0, -9.0),
+        Vec3::new(-3.0, -2.0, 1.5),
+        model.bounds().center(),
+        model.bounds().max + Vec3::splat(0.25),
+    ];
+    for centre in centres {
+        let listed = model
+            .blast_points_at(centre)
+            .into_iter()
+            .min_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)))
+            .expect("a point");
+        assert_eq!(model.kick_point_at(centre), listed);
+    }
+}

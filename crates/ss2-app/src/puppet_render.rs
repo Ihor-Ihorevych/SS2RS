@@ -374,7 +374,7 @@ fn read_puppet_model(vfs: &dyn Vfs, model_path: &str) -> Option<StandaloneModel>
             return None;
         }
     };
-    match load_standalone_model(vfs, &path, &LoadOptions::default()) {
+    match crate::load_ahead::standalone(vfs, &path) {
         Ok(b) => Some(b),
         Err(e) => {
             tracing::warn!(model = model_path, error = %e, "puppet model not loaded");
@@ -782,7 +782,7 @@ fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Ve
 
 fn read_static(vfs: &dyn Vfs, model_path: &str) -> Option<StandaloneModel> {
     let path = VfsPath::new(model_path).ok()?;
-    load_standalone_model(vfs, &path, &LoadOptions::default()).ok()
+    crate::load_ahead::standalone(vfs, &path).ok()
 }
 
 /// [`upload_static`] of a model that has been read.

@@ -81,7 +81,12 @@ impl DebrisView {
         self.keep_up(renderer);
         self.bodies
             .entry(model.to_ascii_lowercase())
-            .or_insert_with(|| piece_body(vfs, model).unwrap_or_default());
+            .or_insert_with(|| {
+                crate::load_ahead::memo("piece body", &crate::load_ahead::key_of(model), || {
+                    piece_body(vfs, model)
+                })
+                .unwrap_or_default()
+            });
         self.models.load(renderer, vfs, model);
     }
 

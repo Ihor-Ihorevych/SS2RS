@@ -3,6 +3,8 @@
 //! screen glare of looking into one. The CPU places each flare for the frame's camera; the occlusion test is the
 //! vertex shader's, so it costs no read-back and no frame of delay.
 
+use crate::guarded::GuardedDevice;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -154,7 +156,7 @@ impl FlaresGpu {
                         fragment: &str,
                         blend: wgpu::BlendState,
                         samples: u32| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
                 label: Some("flares"),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {

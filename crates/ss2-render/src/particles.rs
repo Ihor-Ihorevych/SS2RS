@@ -14,6 +14,7 @@ use std::ops::Range;
 use ss2_core::math::Mat4;
 use ss2_render_api::particles::{ParticleBlend, ParticleFactor, ParticleVertex};
 
+use crate::guarded::GuardedDevice;
 use crate::world::{DEPTH_FORMAT, fog_neutral, multisample};
 
 /// The wgpu blend factor of a particle blend factor.
@@ -176,7 +177,7 @@ impl ParticlesGpu {
             .map(|&mode| {
                 let blend = blend_state(mode);
                 let towards = [("FOG_TOWARDS", f64::from(fog_neutral(mode)))];
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
                     label: Some("particles"),
                     layout: Some(&layout),
                     vertex: wgpu::VertexState {
