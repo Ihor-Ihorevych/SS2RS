@@ -2694,3 +2694,39 @@ fn a_co_op_client_keeps_no_record_of_the_hosts_level() {
     assert!(!records.exists());
     drop_saves(&dir);
 }
+
+/// T09-855: F1 does not put the cheat panel under a page that is open over the pause menu.
+#[test]
+fn the_cheat_panel_does_not_open_under_a_page() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.dev.run("sv_cheats 1");
+    a.pause();
+    a.open_profile_settings();
+    assert!(!a.open_cheats_page());
+    a.profile_screen = None;
+    a.open_coop_menu();
+    assert!(!a.open_cheats_page());
+    a.coop_screen = None;
+    assert!(a.open_cheats_page());
+}
+#[test]
+fn a_screen_over_the_main_menu_stays_when_the_original_screens_come_back() {
+    let mut m = Menu::new(Settings::default());
+    m.open_main();
+    m.open_single();
+    m.set_original(true);
+    assert_eq!(m.screen(), ScreenId::SingleNew);
+    nav(&mut m, NavInput::Back);
+    assert_eq!(m.screen(), ScreenId::Title);
+}
+
+/// The same list anew, as the game goes on under it: the focus stays on its entry.
+pub fn refresh_entries(&mut self, entries: Vec<SlotEntry>) {
+    let kept = self.focused().map(|e| e.file.clone());
+    self.set_entries(entries);
+    if let Some(kept) = kept {
+        self.focus_file(&kept);
+    }
+}
