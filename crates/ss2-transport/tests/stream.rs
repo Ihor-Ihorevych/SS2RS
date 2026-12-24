@@ -423,3 +423,55 @@ fn five_percent_loss_is_reported_as_about_five_percent() {
     .expect("enough snapshots to say");
     assert!((20..=90).contains(&loss), "{loss} permille");
 }
+
+/// A busy fight over a link of 100 ms and 2 % loss: every event arrives, in order, and soon.
+#[test]
+fn a_busy_fights_events_all_arrive_and_soon() {
+    const TICKS: u32 = 120;
+    const EACH: u32 = 12;
+    let link = LinkConfig {
+        latency_us: 50_000,
+        loss_ppm: 20_000,
+        ..LinkConfig::default()
+    };
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let mut host = HostEndpoint::new(Impaired::new(ht, link, 5), HostConfig::new(hs()));
+    let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0);
+    let mut now = 0;
+    let mut late = Vec::new();
+    let mut seen = Vec::new();
+    for step in 0..TICKS + 400 {
+        now += STEP;
+        host.set_tick(step);
+        let _ = host.poll(now);
+        for e in client.poll(now) {
+            if let ClientEvent::Event { bytes } = e {
+                let n = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+                late.push(step - (60 + n / EACH));
+                seen.push(n);
+            }
+        }
+        if (60..60 + TICKS).contains(&step) {
+            for i in 0..EACH {
+                let mut bytes = vec![0; 28];
+                bytes[..4].copy_from_slice(&((step - 60) * EACH + i).to_le_bytes());
+                host.send_event(&bytes);
+            }
+        }
+        host.flush(now);
+        client.flush(now);
+    }
+    late.sort_unstable();
+    println!(
+        "{} of {} came, the median {} ticks late, the last {}",
+        seen.len(),
+        TICKS * EACH,
+        late[late.len() / 2],
+        late[late.len() - 1]
+    );
+    assert!(seen.iter().copied().eq(0..TICKS * EACH), "all, in order");
+    assert!(late[late.len() / 2] <= 6, "soon");
+    assert!(late[late.len() - 1] <= 30, "and never long after");
+}
