@@ -2084,3 +2084,40 @@ fn what_a_teammate_carries_does_not_stop_the_use_key() {
     assert_eq!(s.riding(), Some(ride));
     assert_eq!(s.gameplay.carried_prop(), Some(prop), "still in his hands");
 }
+
+/// T09-855 (T09-270): an enemy's bullets meet a rider where his craft hovers, not on the ground.
+#[test]
+fn a_bullet_meets_a_rider_where_his_ride_hovers() {
+    use super::super::EnemyShot;
+    use crate::aim::ShotAim;
+    use crate::enemy_bullets::{BulletKind, BulletShot};
+    let (mut s, ride) = session();
+    press_use(&mut s);
+    s.gameplay.puppet_mut(ride).unwrap().position += Vec3::Y * 12.0;
+    let craft = s.gameplay.puppet(ride).unwrap().position;
+    let eye = craft + Vec3::Y;
+    s.camera.set_position(eye);
+    let at = eye + Vec3::new(0.0, -1.6, -12.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let shooter = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.puppet_mut(shooter).unwrap().model_transform *=
+        ss2_core::math::Mat4::from_rotation_y(std::f32::consts::PI);
+    let health = s.gameplay.puppet(ride).unwrap().health;
+    let shot = BulletShot {
+        count: 1,
+        damage: 10.0,
+        damage_type: DamageType::Bullet,
+        kind: BulletKind::RayStaticTrail,
+        velocity: 80.0,
+        reach: 160.0,
+    };
+    s.fire_enemy_shot(shooter, EnemyShot::Bullets(shot), ShotAim::STAND_IN);
+    assert!(s.gameplay.puppet(ride).unwrap().health < health);
+}

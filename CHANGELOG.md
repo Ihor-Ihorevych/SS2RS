@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Enemy gunfire now hits you in a high-hovering ride.
 - Co-op: while a teammate carries something you can still use levers and rides and throw grenades.
 - Co-op: a player who leaves while carrying something drops it, so the others can use things and throw grenades again.
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).

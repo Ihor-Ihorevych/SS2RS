@@ -1935,7 +1935,7 @@ impl PlaySession {
         let frame = aim::frame_of(direction);
         let ring = aim.spec.ring_at(aim.ratio);
         // T09-116: what stands between the eye and the muzzle is hit; nothing is shot through it.
-        let body = PlayerBody::of(&self.player_hull());
+        let body = PlayerBody::of(&self.hit_hull());
         let mut bodies = QueryWorld::new();
         bodies.set_dynamic(
             self.gameplay
