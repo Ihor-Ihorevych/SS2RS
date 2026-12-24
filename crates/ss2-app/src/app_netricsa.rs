@@ -133,8 +133,14 @@ pub(crate) fn pad_prompts(keys: &KeyMap) -> PadPrompts {
 /// Whether the level's own sound (music, ambience, voices, weapon loops) is heard: in the original the local pause that
 /// Netricsa's page and the console bring suspends the sound list as the pause menu does, so it falls silent while one of
 /// them is up. `console_holds` is the console open in a game of one's own (a network game is not paused by it).
-pub(super) fn world_sound_heard(playing: bool, netricsa_open: bool, console_holds: bool) -> bool {
-    playing && !netricsa_open && !console_holds
+/// `shared` is a co-op level: the original pauses nothing in a network game, so no screen over it silences it (T09-853).
+pub(super) fn world_sound_heard(
+    playing: bool,
+    netricsa_open: bool,
+    console_holds: bool,
+    shared: bool,
+) -> bool {
+    shared || (playing && !netricsa_open && !console_holds)
 }
 
 impl App {
@@ -267,10 +273,13 @@ mod tests {
     #[test]
     fn the_level_is_silent_while_netricsa_or_the_console_holds_it() {
         use super::world_sound_heard;
-        assert!(world_sound_heard(true, false, false));
-        assert!(!world_sound_heard(true, true, false));
-        assert!(!world_sound_heard(true, false, true));
-        assert!(!world_sound_heard(false, false, false));
+        assert!(world_sound_heard(true, false, false, false));
+        assert!(!world_sound_heard(true, true, false, false));
+        assert!(!world_sound_heard(true, false, true, false));
+        assert!(!world_sound_heard(false, false, false, false));
+        // A co-op level: under the pause menu (not "playing") and under Netricsa's page.
+        assert!(world_sound_heard(false, false, false, true));
+        assert!(world_sound_heard(true, true, false, true));
     }
 
     use super::*;

@@ -118,7 +118,7 @@ impl MinigunAudio {
         }
     }
 
-    fn silence(&mut self, audio: &mut dyn Audio) {
+    pub(crate) fn silence(&mut self, audio: &mut dyn Audio) {
         (self.firing, self.looping) = (false, false);
         for source in [BARREL, MUZZLE, TRIGGER] {
             self.stop(audio, source);

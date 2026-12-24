@@ -27,7 +27,7 @@ use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
-use ss2_game::settings::{GameSettings, applied_settings_over};
+use ss2_game::settings::{GameSettings, SpeechSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache, weapon_ammo};
 use ss2_game::weapon_state::{WeaponEvent, recoil_duration};
@@ -143,6 +143,77 @@ enum Phase {
     Loading(Loading),
     /// Playing one.
     Playing(Box<Playing>),
+}
+
+/// A frame's sounds of the level (T06-024): the ears at the camera, the sound entities' commands, the weapon's delayed
+/// sounds, and the lines a script made the players say, written and heard. The playing frame runs it, and in a co-op
+/// game so does the frame under the pause menu or Netricsa's page (T09-853).
+fn level_sounds(
+    sound: &mut AppAudio,
+    hud: &mut HudView,
+    speech: &SpeechSettings,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    playing: &mut Playing,
+    dt: f32,
+) {
+    // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
+    let ears = playing
+        .cutscene
+        .listener(playing.session.gameplay(), playing.animation_time as f32);
+    sound.frame(
+        &mut playing.sounds,
+        &mut playing.session,
+        playing.weapons.as_ref().and_then(PlayerWeapons::current),
+        vfs,
+        dt,
+        ears.as_ref(),
+    );
+    // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
+    // queued on the HUD (T10-003), which shows each for its stay.
+    let me = playing.session.local_slot();
+    for line in playing.session.gameplay_mut().take_script_messages() {
+        // T08-055: a line to another seat is not for this screen.
+        if !line.clear && !line.is_for(me) {
+            continue;
+        }
+        // T09-538: `ClearConversation`.
+        if line.clear {
+            hud.clear_conversation();
+            sound.clear_speech(&mut playing.sounds);
+            continue;
+        }
+        tracing::info!(
+            speaker = ?line.speaker,
+            text = %line.text,
+            stay = line.stay,
+            "script message"
+        );
+        // T10-141: the Game options' boxes say which speakers are written and which are heard.
+        // T10-160: and a dead player gets neither. The icon goes with the writing.
+        let alive = playing.session.vitals().is_alive();
+        let (written, heard) = hud_view::line_reaches(
+            alive,
+            speech.subtitles_of(line.speaker),
+            speech.voice_of(line.speaker),
+        );
+        if written {
+            hud.say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+        }
+        // T06-030: and heard.
+        if let Some(spoken) = &line.sound
+            && heard
+        {
+            sound.say(&mut playing.sounds, line.speaker, spoken);
+        }
+        // T09-286: a found secret's jingle.
+        if let Some(jingle) = &line.jingle {
+            sound.jingle(&mut playing.sounds, jingle);
+            // T09-092: the finder's Netricsa icon stays for the message and half a second.
+            if written {
+                hud.show_netricsa_for(line.stay + 0.5);
+            }
+        }
+    }
 }
 
 /// Whether the combo wielding switch is refused now: while riding, with the hands full or
@@ -2914,6 +2985,24 @@ impl App {
                     }
                     follow_level = coop.level_to_follow();
                 }
+                // T09-853: the world goes on behind the screen, and is heard. The player holds no trigger, so no
+                // weapon's loop goes on; with the pause menu up nothing else takes the fight's sounds.
+                self.sound.hush_weapons(&mut playing.sounds);
+                level_sounds(
+                    &mut self.sound,
+                    &mut self.hud,
+                    &self.game.speech,
+                    self.levels.vfs(),
+                    playing,
+                    dt,
+                );
+                if self.state.scene != Scene::Playing {
+                    let fights = playing.session.take_combat_fx();
+                    if let Some(vfs) = self.levels.vfs() {
+                        let live: Vec<_> = playing.session.projectiles().views().collect();
+                        self.sound.fight(&mut playing.sounds, vfs, &fights, &live);
+                    }
+                }
             }
             // T10-008: the world stands while Netricsa's page or the console is open (as in the original, which pauses the
             // simulation then); T10-052: the page's own clock goes on, for its ring.
@@ -3153,65 +3242,14 @@ impl App {
                 } else {
                     playing.session.update(&input, dt);
                 }
-                // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
-                let ears = playing
-                    .cutscene
-                    .listener(playing.session.gameplay(), playing.animation_time as f32);
-                self.sound.frame(
-                    &mut playing.sounds,
-                    &mut playing.session,
-                    playing.weapons.as_ref().and_then(PlayerWeapons::current),
+                level_sounds(
+                    &mut self.sound,
+                    &mut self.hud,
+                    &self.game.speech,
                     self.levels.vfs(),
+                    playing,
                     dt,
-                    ears.as_ref(),
                 );
-                // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
-                // queued on the HUD (T10-003), which shows each for its stay.
-                let me = playing.session.local_slot();
-                for line in playing.session.gameplay_mut().take_script_messages() {
-                    // T08-055: a line to another seat is not for this screen.
-                    if !line.clear && !line.is_for(me) {
-                        continue;
-                    }
-                    // T09-538: `ClearConversation`.
-                    if line.clear {
-                        self.hud.clear_conversation();
-                        self.sound.clear_speech(&mut playing.sounds);
-                        continue;
-                    }
-                    tracing::info!(
-                        speaker = ?line.speaker,
-                        text = %line.text,
-                        stay = line.stay,
-                        "script message"
-                    );
-                    // T10-141: the Game options' boxes say which speakers are written and which are heard.
-                    // T10-160: and a dead player gets neither. The icon goes with the writing.
-                    let alive = playing.session.vitals().is_alive();
-                    let (written, heard) = hud_view::line_reaches(
-                        alive,
-                        self.game.speech.subtitles_of(line.speaker),
-                        self.game.speech.voice_of(line.speaker),
-                    );
-                    if written {
-                        self.hud
-                            .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
-                    }
-                    // T06-030: and heard.
-                    if let Some(sound) = &line.sound
-                        && heard
-                    {
-                        self.sound.say(&mut playing.sounds, line.speaker, sound);
-                    }
-                    // T09-286: a found secret's jingle.
-                    if let Some(jingle) = &line.jingle {
-                        self.sound.jingle(&mut playing.sounds, jingle);
-                        // T09-092: the finder's Netricsa icon stays for the message and half a second.
-                        if written {
-                            self.hud.show_netricsa_for(line.stay + 0.5);
-                        }
-                    }
-                }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 if drop_what_was_restored(playing) {
                     // T09-492: the player was booted again, and the view comes out of black.
@@ -5559,12 +5597,17 @@ impl AppHandler for App {
             self.sound
                 .menu_music(menu_view::MUSIC, menu && self.game.audio.menu_music);
         }
+        let shared = self.coop.is_some()
+            && self.level_end.is_none()
+            && self.movie.is_none()
+            && matches!(&self.phase, Some(Phase::Playing(p)) if p.entry.is_none());
         self.sound.sync(
             &self.state.settings,
             netricsa::world_sound_heard(
                 self.is_playing(),
                 self.netricsa_open(),
                 self.console_holds_the_world(),
+                shared,
             ),
             menu,
         );
