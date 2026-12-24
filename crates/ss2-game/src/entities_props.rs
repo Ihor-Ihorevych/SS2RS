@@ -228,6 +228,9 @@ pub struct PropRuntime {
     /// still struck where it was taken.
     #[serde(default)]
     pub(super) grab: Vec3,
+    /// Its record has "collision effects" off: it raises no dust and throws up no splash.
+    #[serde(default)]
+    pub(super) effects_off: bool,
     /// How fast the hands are moving it, m/s: what it keeps when let go.
     #[serde(default)]
     pub(super) hand_velocity: Vec3,
@@ -426,6 +429,20 @@ fn flag_of(record: &Record, members: [(&str, &str); 2]) -> bool {
             Some(RecordValue::Int(v)) if *v != 0
         )
     })
+}
+
+/// A setting a prop's record holds under either of two members, and holds as "no"; a record
+/// without it leaves it on.
+fn flag_off(record: &Record, members: [(&str, &str); 2]) -> bool {
+    members
+        .iter()
+        .find_map(
+            |(owner, name)| match record.find(&MemberKey::named(owner, name)) {
+                Some(RecordValue::Int(v)) => Some(*v == 0),
+                _ => None,
+            },
+        )
+        .unwrap_or(false)
 }
 
 /// What the hulls of a model are kept under: the model, the mechanism's name and, where a pose
@@ -629,6 +646,7 @@ impl GameplayWorld {
             grip: None,
             grab: Vec3::ZERO,
             hand_velocity: Vec3::ZERO,
+            effects_off: flag_off(record, [("SPropEntity", "en_bSpawnEffects"), ("SPropProperties", "ep_bSpawnEffects")]),
             spin: Vec3::ZERO,
             tumbling: false,
             casts_shadow: casts_dynamic_shadow(record),

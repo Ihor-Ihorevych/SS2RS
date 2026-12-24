@@ -767,6 +767,7 @@ impl GameplayWorld {
             if !water.is_empty() {
                 let touch = column(prop.position);
                 if fluids::splash_due(&mut prop.water_idle, touch.is_some(), dt)
+                    && !prop.effects_off
                     && let Some((Soak { ratio, .. }, low)) = touch
                 {
                     splashes.push(PropSplash {
