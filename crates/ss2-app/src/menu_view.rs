@@ -388,12 +388,14 @@ pub(crate) const BACK_SOUND: &str = "content/serioussam2/sounds/menu/back2.wav";
 pub(crate) const MUSIC: &str = "content/serioussam2/music/menu/menu.ogg";
 
 /// The sound `input` made when it took the menus from `before` to `after` (`None`: no menu is up). As in the
-/// original a direction and Back sound on every press, whether or not anything changes (`docs/re/gui.md`).
+/// original a direction sounds on every press, whether or not anything changes, and so does Back, but where the
+/// screen swallows it (`swallows_back`: the main menu and the yes/no popups, `docs/re/gui.md`).
 pub(crate) fn click(
     before: Option<&Place>,
     after: Option<&Place>,
     input: UiInput,
     on_button: bool,
+    swallows_back: bool,
 ) -> Option<&'static str> {
     use ss2_core::input::NavInput;
     let before = before?;
@@ -405,7 +407,7 @@ pub(crate) fn click(
         _ => true,
     };
     match input {
-        UiInput::Nav(NavInput::Back) => Some(BACK_SOUND),
+        UiInput::Nav(NavInput::Back) => (!swallows_back).then_some(BACK_SOUND),
         UiInput::Nav(NavInput::Activate) => Some(SELECT_SOUND),
         UiInput::Nav(NavInput::Up | NavInput::Down | NavInput::Left | NavInput::Right) => {
             Some(MOVE_SOUND)
@@ -432,33 +434,34 @@ mod tests {
         let single = Place::Menu(ScreenId::SingleNew, Some(0));
         let down = UiInput::Nav(NavInput::Down);
         assert_eq!(
-            click(Some(&main), Some(&below), down, false),
+            click(Some(&main), Some(&below), down, false, false),
             Some(MOVE_SOUND)
         );
         assert_eq!(
-            click(Some(&main), Some(&main), down, false),
+            click(Some(&main), Some(&main), down, false, false),
             Some(MOVE_SOUND)
         );
         let enter = UiInput::Nav(NavInput::Activate);
         assert_eq!(
-            click(Some(&main), Some(&single), enter, false),
+            click(Some(&main), Some(&single), enter, false, false),
             Some(SELECT_SOUND)
         );
-        assert_eq!(click(Some(&main), None, enter, false), Some(SELECT_SOUND));
+        assert_eq!(
+            click(Some(&main), None, enter, false, false),
+            Some(SELECT_SOUND)
+        );
         let back = UiInput::Nav(NavInput::Back);
         assert_eq!(
-            click(Some(&single), Some(&main), back, false),
+            click(Some(&single), Some(&main), back, false, false),
             Some(BACK_SOUND)
         );
-        assert_eq!(
-            click(Some(&main), Some(&main), back, false),
-            Some(BACK_SOUND)
-        );
-        assert_eq!(click(None, Some(&main), enter, false), None);
+        // The main menu and a yes/no popup swallow it, without a sound.
+        assert_eq!(click(Some(&main), Some(&main), back, false, true), None);
+        assert_eq!(click(None, Some(&main), enter, false, false), None);
         let up = UiInput::PointerReleased(ss2_ui::Vec2 { x: 0.0, y: 0.0 });
-        assert_eq!(click(Some(&main), Some(&main), up, false), None);
+        assert_eq!(click(Some(&main), Some(&main), up, false, false), None);
         assert_eq!(
-            click(Some(&main), Some(&main), up, true),
+            click(Some(&main), Some(&main), up, true, false),
             Some(SELECT_SOUND)
         );
     }

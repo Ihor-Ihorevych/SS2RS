@@ -165,6 +165,8 @@ session_state! {
         // T09-780: without it the first tick after a load takes the player for a new one, and every
         // enemy looks around again at once.
         foe_slots: Vec<crate::coop::PlayerSlot>,
+        // The moment of grace after a ride (T09-774) still runs in a loaded game.
+        spawn_protection: f32,
     }
     kept: {
         fell,
@@ -176,7 +178,6 @@ session_state! {
         coop_events,
         coop_host,
         coop_views,
-        spawn_protection,
         spectate,
         scene,
         physics,
@@ -298,6 +299,9 @@ impl PlaySession {
         }
         let seats = std::mem::take(&mut state.seats);
         self.put_state(state);
+        // The shots' copy of the materials was saved without the colliders' ones too.
+        self.projectiles
+            .set_surfaces(self.gameplay.surfaces().clone());
         self.returning = seats;
         // T08-083: the copies for the co-op clients are not saved; a host that loads goes on making them.
         self.gameplay.net_tap(self.coop_events_on());
@@ -315,6 +319,11 @@ impl PlaySession {
             self.claim_saved_seat(slot);
         }
         self.restored = false;
+        // T09-855: a co-op game saved before this player's first action must not stay unhurtable
+        // where nobody waits for that action.
+        if self.spawn_protection == super::seats::UNTIL_HE_ACTS {
+            self.spawn_protection = super::seats::SPAWN_PROTECTION;
+        }
         // The scope is the app's, which starts unzoomed.
         self.zoom_fov_multiplier = 1.0;
         self.zoom_damage_scale = 1.0;
@@ -327,6 +336,11 @@ impl PlaySession {
         self.impact_marks = ImpactMarks::new();
         self.player_hits.clear();
         self.gameplay.replay_sounds();
+        // T09-855: the diving loop of a player saved under water, which only the dive started.
+        if self.breath.is_under() {
+            self.gameplay
+                .queue_world_sound(crate::world_sounds::WorldSound::PlayerDiving { on: true });
+        }
         // The collision world is the level's with what the gameplay world says on it.
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);

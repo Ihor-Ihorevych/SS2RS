@@ -839,7 +839,7 @@ impl PlaySession {
 pub const SPAWN_PROTECTION: f32 = 3.0;
 
 /// `spawn_protection` of a seat whose client has not acted yet: the time does not run.
-const UNTIL_HE_ACTS: f32 = f32::MAX;
+pub(super) const UNTIL_HE_ACTS: f32 = f32::MAX;
 
 /// One seat of the session besides its body.
 pub(super) struct SeatInfo {

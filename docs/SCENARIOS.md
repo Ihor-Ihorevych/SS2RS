@@ -33,3 +33,24 @@ Seventeen unit tests and a doctest: exact stepping at five rates, phase order an
 - **The real scenarios are few** (`crates/ss2-game/tests/weapon_scenarios.rs`, T09-029b): what a shot of each hitscan and projectile weapon takes off a dummy and how long it takes to kill it, and an enemy walking up to a player. There are none with melee, ammunition, reload, flight time or level geometry.
 - **Input is not scripted by name**: recorded inputs are replayed by their own test (`crates/ss2-physics/tests/movement_replay.rs`, T07-019), not by the harness; a scenario drives the world by systems and actions.
 - **Probes are `f64` numbers only**: a position is three probes. No assertion library beyond `Series` and `Outcome` (plain `assert!` does the rest), no failure report showing the series, and no multi-client scenario (a server and two clients over the simulated network, T08-029).
+
+## The campaign sweep
+
+`crates/ss2-app/src/campaign_sweep_tests.rs` loads levels as the app does, with no window, and plays them with a
+seeded stream of keys and mouse (all weapons given, the player kept alive). It reports panics, numbers that are not
+finite, things far outside the level, ticks over 50 ms, counts that only grow, and a quick save that does not play on
+the same. Only panics, non-finite numbers and a save that does not load fail it; read the `SWEEP` lines for the rest.
+Needs `SS2_DATA_DIR`; without it the test passes and does nothing.
+
+```sh
+SS2_SWEEP_LEVEL=1_2_ApproachingVillage SS2_SWEEP_SECONDS=60 \
+  cargo test --release -p ss2-app --lib the_campaign_sweep -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_SWEEP_LEVEL` | level ids, comma separated, or `all` (the campaign) | `1_1_jungle` |
+| `SS2_SWEEP_SECONDS` | play from the level's start | 10 |
+| `SS2_SWEEP_CHAPTER_SECONDS` | play from each later chapter; 0 leaves them out | 0 |
+| `SS2_SWEEP_PART` | `i/n`: every n-th level, to run several processes at once | all of them |
+| `SS2_SWEEP_SEED` | another stream of inputs | 1 |

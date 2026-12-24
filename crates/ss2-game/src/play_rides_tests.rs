@@ -2216,3 +2216,18 @@ fn a_dead_rider_of_a_team_frees_his_seat() {
     assert_eq!(s.gameplay.ride_of(s.me()), None);
     assert!(s.respawn_at_chapter);
 }
+
+/// T09-855: a game saved in the moment of grace after a ride still has it when loaded.
+#[test]
+fn a_game_saved_just_out_of_a_ride_keeps_its_moment_of_grace() {
+    let (mut s, _) = session();
+    press_use(&mut s);
+    press_use(&mut s);
+    assert_eq!(s.riding(), None);
+    assert!(s.spawn_protected());
+    let (mut loaded, _) = session();
+    loaded.load_state(&s.save_state().unwrap()).unwrap();
+    let health = loaded.health();
+    loaded.hurt_by_world(10.0);
+    assert_eq!(loaded.health(), health);
+}

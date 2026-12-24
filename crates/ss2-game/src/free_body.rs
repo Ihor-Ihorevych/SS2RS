@@ -275,6 +275,12 @@ impl SurfaceTable {
         }
     }
 
+    /// Take from `level`, the table of a freshly spawned level, what a saved one does not hold
+    /// (T09-855): what each prop's and door's collider is made of.
+    pub(crate) fn adopt_colliders(&mut self, level: &Self) {
+        self.colliders.clone_from(&level.colliders);
+    }
+
     /// Say what the movers' parts are made of, in their order.
     pub fn set_parts(&mut self, parts: Vec<Surface>) {
         self.parts = parts;

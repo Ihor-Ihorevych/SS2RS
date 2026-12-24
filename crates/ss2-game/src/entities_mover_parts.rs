@@ -463,7 +463,18 @@ impl GameplayWorld {
     /// one of a mover's parts, `None` for a door, a prop or any other collider (and for no collider).
     #[must_use]
     pub(crate) fn rider_on(&self, ground: Option<ColliderId>) -> Option<Riding> {
-        self.ride(mover_part_of_collider(ground?)?)
+        self.ride(self.part_of(ground?)?)
+    }
+
+    /// The part whose box `collider` is. The boxes of a part that breaks or tells of hits carry
+    /// its entity's collider instead of a part's ([`Self::mover_part_colliders`]).
+    pub(super) fn part_of(&self, collider: ColliderId) -> Option<usize> {
+        mover_part_of_collider(collider).or_else(|| {
+            self.mover_parts.parts.iter().position(|part| {
+                !self.mover_part_gone(part)
+                    && part.entity.and_then(|e| self.static_collider(e)) == Some(collider)
+            })
+        })
     }
 
     /// A body now stands on part `part` (T07-061): remember where the part is.

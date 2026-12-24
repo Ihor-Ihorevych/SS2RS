@@ -393,6 +393,36 @@ fn a_substitute_takes_the_broken_models_place() {
     assert_eq!(world.colliders().len(), boxes, "one collides at a time");
 }
 
+/// A platform that only tells of hits, or breaks, is still a platform to ride: its boxes are hit as
+/// the entity itself.
+#[test]
+fn a_platform_that_tells_of_hits_still_carries_the_walker() {
+    let mut rig = rig(true);
+    let id = rig.world.flow.static_serial[&SERIAL];
+    let around = ss2_render_api::Aabb::new(Vec3::ZERO, Vec3::ONE);
+    rig.world
+        .register_static_breakables(vec![crate::entities::StaticSetup {
+            stretch: 1.0,
+            serial: SERIAL,
+            phases: vec![crate::props::PhaseData {
+                model: rig.world.mover_parts.parts[0].model.clone(),
+                custom: None,
+                breaks: true,
+            }],
+            bounds: vec![around],
+            triangles: Vec::new(),
+            scene_index: None,
+        }]);
+    rig.physics.set_dynamic(rig.world.colliders());
+    let ground = rig.world.static_collider(id).unwrap();
+    assert!(rig.world.colliders().iter().any(|c| c.id == ground));
+    assert_eq!(rig.world.rider_on(Some(ground)).map(|r| r.part), Some(0));
+    let riding = rig
+        .world
+        .riding_at(&rig.physics, Some(Vec3::new(0.0, 0.4, 0.0)), None, None);
+    assert_eq!(riding.map(|r| r.part), Some(0));
+}
+
 // ---- T07-061: what stands on a part rides with it ------------------------------------------------
 
 const DT: f32 = 1.0 / 60.0;

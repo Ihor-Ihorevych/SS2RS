@@ -353,8 +353,8 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::scene::{
     Attachment, BloomVolume, CollisionData, CollisionSurfaces, HazeVolume, Instance, LevelScene,
-    LoadProgress, LoadStage, Lods, ModelCull, ModelData, ModelPart, OwnHulls, SkinnedInstance,
-    SkinnedModelData, SkyData, SpawnPoint,
+    LoadProgress, LoadStage, Lods, ModelCull, ModelData, ModelPart, OwnHulls, SkeletalAnimation,
+    SkinnedInstance, SkinnedModelData, SkyData, SpawnPoint,
 };
 use frame::Frame;
 use lightmap::LightStream;
@@ -507,20 +507,7 @@ pub fn load_standalone_model(
     path: &VfsPath,
     options: &LoadOptions,
 ) -> Result<StandaloneModel> {
-    let mut loader = Loader {
-        vfs,
-        skipped: Vec::new(),
-        materials: Vec::new(),
-        material_ids: BTreeMap::new(),
-        material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
-        texture_paths: Vec::new(),
-        texture_ids: BTreeMap::new(),
-        mtr_cache: BTreeMap::new(),
-        skeleton_cache: BTreeMap::new(),
-        anim_cache: BTreeMap::new(),
-        report: LightmapReport::default(),
-    };
+    let mut loader = Loader::new(vfs);
     let built = loader
         .model(path, false, UNLIT)
         .map_err(|e| Error::invalid("standalone model", format!("{}: {e}", path.as_str())))?;
@@ -536,6 +523,22 @@ pub fn load_standalone_model(
         textures,
         skipped: loader.skipped,
     })
+}
+
+/// The animations of the model file `path`, bound to its skeleton as [`load_standalone_model`] binds them, without
+/// building its meshes or reading its materials and textures (T09-859): for who only asks which clips there are and
+/// how long they last. Empty when the model has no skeleton or nothing binds to it.
+///
+/// # Errors
+/// When the model cannot be read or parsed.
+pub fn load_model_animations(vfs: &dyn Vfs, path: &VfsPath) -> Result<Vec<SkeletalAnimation>> {
+    let bytes = vfs.read(path)?;
+    let model = Model::from_bytes(&bytes)
+        .map_err(|e| Error::invalid("model", format!("{}: {e}", path.as_str())))?;
+    Ok(Loader::new(vfs)
+        .animations(path.as_str(), &model)
+        .map(|(_, animations, _)| animations)
+        .unwrap_or_default())
 }
 
 /// The models stored in the world file `wld` itself as the objects `objects`, each built as
@@ -557,20 +560,7 @@ pub fn load_world_models(
     let decoded = container.decode_objects().map_err(bad)?;
     let mut out = Vec::new();
     for &object in objects {
-        let mut loader = Loader {
-            vfs,
-            skipped: Vec::new(),
-            materials: Vec::new(),
-            material_ids: BTreeMap::new(),
-            material_presets: BTreeMap::new(),
-            third_maps: BTreeMap::new(),
-            texture_paths: Vec::new(),
-            texture_ids: BTreeMap::new(),
-            mtr_cache: BTreeMap::new(),
-            skeleton_cache: BTreeMap::new(),
-            anim_cache: BTreeMap::new(),
-            report: LightmapReport::default(),
-        };
+        let mut loader = Loader::new(vfs);
         let name = format!("{}#{object}", wld.as_str());
         let Ok(model) = ss2_format_mdl::Model::from_object(&container, &decoded, object) else {
             continue;
@@ -642,20 +632,7 @@ impl LevelScene {
         paths: &[VfsPath],
         options: &LoadOptions,
     ) -> Vec<Result<u32>> {
-        let mut loader = Loader {
-            vfs,
-            skipped: Vec::new(),
-            materials: Vec::new(),
-            material_ids: BTreeMap::new(),
-            material_presets: BTreeMap::new(),
-            third_maps: BTreeMap::new(),
-            texture_paths: Vec::new(),
-            texture_ids: BTreeMap::new(),
-            mtr_cache: BTreeMap::new(),
-            skeleton_cache: BTreeMap::new(),
-            anim_cache: BTreeMap::new(),
-            report: LightmapReport::default(),
-        };
+        let mut loader = Loader::new(vfs);
         let built: Vec<Result<ModelData>> = paths
             .iter()
             .map(|path| {
@@ -772,20 +749,7 @@ pub fn load_model_parted_by_bone(
     bone: &str,
     options: &LoadOptions,
 ) -> Result<(StandaloneModel, Vec<ModelPart>)> {
-    let mut loader = Loader {
-        vfs,
-        skipped: Vec::new(),
-        materials: Vec::new(),
-        material_ids: BTreeMap::new(),
-        material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
-        texture_paths: Vec::new(),
-        texture_ids: BTreeMap::new(),
-        mtr_cache: BTreeMap::new(),
-        skeleton_cache: BTreeMap::new(),
-        anim_cache: BTreeMap::new(),
-        report: LightmapReport::default(),
-    };
+    let mut loader = Loader::new(vfs);
     let invalid = |e: String| Error::invalid("parted model", format!("{}: {e}", path.as_str()));
     let (rest, moved) = loader.parted(path, bone).map_err(invalid)?;
     let paths = std::mem::take(&mut loader.texture_paths);
@@ -2097,29 +2061,13 @@ impl<'a> Loader<'a> {
         lods
     }
 
-    /// `model` built animated (module docs, "Animated models"), or `None` to draw it static: it
-    /// needs a skinned surface in its drawn level of detail, a readable skeleton and an animation
-    /// that binds to it. `stat` is the static build (its collision is reused). `lightmap_stream` is
-    /// `stat`'s chosen lightmap stream (`build`'s `lightmap_stream`, T04-047): every animated part gets lightmap
-    /// UVs from the same stream, so a lit placement of this model gets its lightmap exactly when a static
-    /// placement of it would. A model that has what it takes but whose skeleton or animations cannot be used gets
-    /// a skipped line. `idents` is the identifier table of the file `mesh` was read from: the
-    /// palette entries of its surfaces name their bones through it (`skin::skinned_parts`).
-    #[allow(clippy::too_many_arguments)]
-    fn skinned<'m>(
+    /// The skeleton of `model`, its animations that bind to it and the one to play by default, or `None` (with a
+    /// skipped line where something was there but cannot be used).
+    fn animations(
         &mut self,
         name: &str,
         model: &Model,
-        mesh: &Mesh,
-        idents: &[String],
-        embedded: &dyn Fn(u32) -> Option<&'m Material>,
-        stat: &ModelData,
-        lightmap_stream: Option<&LightStream>,
-    ) -> Option<SkinnedModelData> {
-        let lod = mesh.lods.iter().find(|l| l.is_for_pc())?;
-        if !lod.surfaces.iter().any(skin::is_skinned) || model.anim_sets.is_empty() {
-            return None;
-        }
+    ) -> Option<(SkeletonData, Vec<SkeletalAnimation>, u32)> {
         let skeleton = match &model.skeleton {
             SkeletonSource::None => return None,
             SkeletonSource::Embedded(s) => s.clone(),
@@ -2164,6 +2112,33 @@ impl<'a> Loader<'a> {
             ));
             return None;
         }
+        Some((skeleton, animations, default_animation))
+    }
+
+    /// `model` built animated (module docs, "Animated models"), or `None` to draw it static: it
+    /// needs a skinned surface in its drawn level of detail, a readable skeleton and an animation
+    /// that binds to it. `stat` is the static build (its collision is reused). `lightmap_stream` is
+    /// `stat`'s chosen lightmap stream (`build`'s `lightmap_stream`, T04-047): every animated part gets lightmap
+    /// UVs from the same stream, so a lit placement of this model gets its lightmap exactly when a static
+    /// placement of it would. A model that has what it takes but whose skeleton or animations cannot be used gets
+    /// a skipped line. `idents` is the identifier table of the file `mesh` was read from: the
+    /// palette entries of its surfaces name their bones through it (`skin::skinned_parts`).
+    #[allow(clippy::too_many_arguments)]
+    fn skinned<'m>(
+        &mut self,
+        name: &str,
+        model: &Model,
+        mesh: &Mesh,
+        idents: &[String],
+        embedded: &dyn Fn(u32) -> Option<&'m Material>,
+        stat: &ModelData,
+        lightmap_stream: Option<&LightStream>,
+    ) -> Option<SkinnedModelData> {
+        let lod = mesh.lods.iter().find(|l| l.is_for_pc())?;
+        if !lod.surfaces.iter().any(skin::is_skinned) || model.anim_sets.is_empty() {
+            return None;
+        }
+        let (skeleton, animations, default_animation) = self.animations(name, model)?;
         let materials = self.surface_materials(name, model, 0, lod, embedded);
         let (mut parts, mut left_out, mut dropped) =
             skin::skinned_parts(&lod.surfaces, &skeleton, idents, lightmap_stream, |i| {

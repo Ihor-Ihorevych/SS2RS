@@ -65,3 +65,16 @@ fn a_second_start_of_a_running_effect_plays_it_again() {
     assert!(super::begins_anew((Started, 2), (Stopped, 2)));
     assert!(!super::begins_anew((Stopped, 1), (Stopped, 2)));
 }
+
+#[test]
+fn a_one_shot_that_has_played_out_is_over_and_the_rest_are_not() {
+    use ss2_game::entities::EffectState::{Started, Stopped};
+    assert!(super::is_over(Some(2.0), Started, Some(2.0)));
+    assert!(
+        !super::is_over(Some(2.0), Started, Some(1.9)),
+        "still going"
+    );
+    assert!(!super::is_over(None, Started, Some(100.0)), "a loop");
+    assert!(!super::is_over(Some(2.0), Started, None), "start unknown");
+    assert!(!super::is_over(Some(2.0), Stopped, Some(100.0)));
+}

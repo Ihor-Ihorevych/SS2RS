@@ -124,9 +124,6 @@ pub fn clear_of_floor(world: &dyn SpatialQuery, at: Vec3, rise: f32) -> Vec3 {
 /// the hit shape does not turn with the body's spin, so a turn never brings it into a floor).
 fn body_shape(p: &Projectile) -> (Shape, Vec3) {
     let hull = p.class.shot_down.hull.at(p.fire_power);
-    if hull.half_height <= 0.0 {
-        return (Shape::Sphere { radius: p.ball }, Vec3::ZERO);
-    }
     let level = Vec3::new(p.facing.x, 0.0, p.facing.z);
     let heading = if level.length_squared() > 1e-4 {
         (-level.x).atan2(-level.z)
@@ -135,6 +132,10 @@ fn body_shape(p: &Projectile) -> (Shape, Vec3) {
     };
     let pitch = p.facing.y.clamp(-1.0, 1.0).asin();
     let facing = Quat::from_rotation_y(heading) * Quat::from_rotation_x(pitch);
+    // The middle is where the model has it: Kwongo's rock stands on its origin, 4.6 m under it.
+    if hull.half_height <= 0.0 {
+        return (Shape::Sphere { radius: p.ball }, facing * hull.centre);
+    }
     let axis = (facing * hull.axis).try_normalize().unwrap_or(Vec3::Y);
     let shape = Shape::TurnedCapsule {
         half_height: hull.half_height,

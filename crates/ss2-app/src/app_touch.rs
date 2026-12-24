@@ -250,7 +250,7 @@ impl App {
                 other => other,
             };
             for event in mouse_events(&action) {
-                if self.event(PlatformEvent::Input(event)) == AppControl::Exit {
+                if self.finger_event(event) == AppControl::Exit {
                     return AppControl::Exit;
                 }
             }
@@ -513,11 +513,19 @@ impl App {
         }
     }
 
+    /// A menu finger's mouse event: it clicks when lifted, not when it lands ([`App::left_button`]).
+    fn finger_event(&mut self, event: InputEvent) -> AppControl {
+        let was = std::mem::replace(&mut self.finger_click, true);
+        let answer = self.event(PlatformEvent::Input(event));
+        self.finger_click = was;
+        answer
+    }
+
     /// Let go of every finger that stands for the mouse (the app lost the focus, a level began).
     pub(super) fn release_touch(&mut self) {
         for action in self.touch_menu.cancel_all() {
             for mouse in mouse_events(&action) {
-                self.event(PlatformEvent::Input(mouse));
+                self.finger_event(mouse);
             }
         }
         // Netricsa's page is no mouse: there is nothing to put right.

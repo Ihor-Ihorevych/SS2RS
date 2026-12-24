@@ -940,7 +940,8 @@ fn a_burn_takes_the_serious_score_of_who_lit_it() {
     assert_eq!(other.score, worth, "the first player's power-up is his own");
 }
 
-/// again (the original's rule for `DMT_KILLER`).
+/// T09-855: a player whom a killer's volume or something without a damage type killed starts at the chapter, not
+/// where he died and would die again (the original's rule).
 #[test]
 fn a_death_by_a_killer_does_not_respawn_in_place() {
     for (damage_type, stays) in [
@@ -1007,5 +1008,41 @@ fn a_team_is_told_it_is_out_when_the_last_with_a_life_leaves() {
         told.iter()
             .any(|b| crate::play::coop_replication::NetEvent::decode(b)
                 == Some(crate::play::coop_replication::NetEvent::TeamOutOfLives))
+    );
+}
+
+/// The wreck a barrel turns into does not stand in the way of the barrel's own blast.
+#[test]
+fn a_barrel_s_blast_is_not_stopped_by_the_wreck_it_leaves() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    // Clear of the floor, which would hide the lowest point of the puppet.
+    puppet.position.y += 0.5;
+    let (at, health) = (puppet.position, puppet.health);
+    let world = s.gameplay_mut();
+    let half = Vec3::new(0.4, 0.6, 0.4);
+    let barrel = world.test_add_box_prop(900, at + Vec3::new(3.0, 0.0, 0.0), half, 10.0);
+    // The wreck stands where the barrel stood, about its placement.
+    world.test_give_substitute(barrel, Vec3::ZERO, half);
+    world.test_give_range_damage(
+        barrel,
+        crate::props::RangeDamage {
+            damage: 60.0,
+            hot_spot: 8.0,
+            falloff: 12.0,
+            impulse: 0.0,
+            up_ratio: 0.0,
+        },
+    );
+    assert!(world.break_prop(barrel, false));
+    world.sync_deaths();
+    s.physics.set_dynamic(s.gameplay.colliders());
+    s.apply_death_explosions();
+    // Gone from the roster: it died of the blast.
+    let left = s.gameplay_mut().puppet_mut(id).map(|p| p.health);
+    assert!(
+        left.is_none_or(|left| left < health),
+        "{left:?} of {health}"
     );
 }

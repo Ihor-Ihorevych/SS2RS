@@ -1438,7 +1438,7 @@ impl GameplayWorld {
             .values()
             .filter(|p| p.present() && p.passive && p.patrol.is_patrolling())
             .map(|p| p.entity)
-            .filter(|&id| self.ride_profile(id).is_some() && !self.ridden_by_player(id))
+            .filter(|&id| !self.ridden_by_player(id))
             .collect();
         for id in patrolling {
             let speed = match self.ride_profile(id).map(|p| p.kind) {

@@ -1207,6 +1207,10 @@ struct ResolvedPuppet {
     behavior_failed: bool,
     /// The movement record of the parameter file ([`Motion`]).
     motion: Option<Motion>,
+    /// The parameter file's size class, which says how a multiplied spawner fits its group into
+    /// a formation (T09-817).
+    #[serde(default = "small_enemy")]
+    enemy_size: u8,
     /// The behaviour's animation ids resolved for the puppet's model (T09-090), when the model
     /// could be read.
     clips: Option<crate::model_clips::SharedClips>,
@@ -1522,6 +1526,9 @@ impl ResolveFiles {
             brain,
             behavior_failed,
             motion,
+            enemy_size: params
+                .and_then(|path| crate::motion::read_enemy_size(vfs, path))
+                .unwrap_or_else(small_enemy),
             clips,
             death,
             corpse,
@@ -1532,6 +1539,11 @@ impl ResolveFiles {
             loadout,
         }
     }
+}
+
+/// The size class of a parameter file that does not say: the class's own default.
+fn small_enemy() -> u8 {
+    1
 }
 
 /// The widest hull radius, metres, a boss has and still collides with the scenery as any character does
@@ -2743,6 +2755,7 @@ impl GameplayWorld {
         self.anims.adopt_clips(&fresh.anims);
         self.music.air_control = fresh.music.air_control;
         self.enemy_heights = fresh.enemy_heights;
+        self.surfaces.adopt_colliders(&fresh.surfaces);
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }
@@ -6625,6 +6638,14 @@ impl GameplayWorld {
                     .iter()
                     .map(|name| (puppet.entity, (*name).to_string())),
             );
+            // The marker's `Die` or `Disappear`: its events are told, nothing else is done.
+            if !puppet.alive || puppet.hidden {
+                puppet.moments.discard_hits();
+                puppet.actions.interrupt();
+                path_budget.cancel(puppet.entity.to_u64());
+                puppet.nav.reset();
+                continue;
+            }
             if patrol.suppress_navigation && (puppet.nav.is_navigating() || puppet.nav.is_failed())
             {
                 path_budget.cancel(puppet.entity.to_u64());

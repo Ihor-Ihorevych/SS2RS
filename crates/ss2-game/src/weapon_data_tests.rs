@@ -328,3 +328,30 @@ fn a_reload_reads_a_cached_weapon_again() {
     cache.reload(vfs.as_ref());
     assert_eq!(cache.get(vfs.as_ref(), 1).map(|d| d.ammo_cap), Some(cap));
 }
+
+/// T09-859: the clips read without the model are those of the built model.
+#[test]
+fn the_clips_read_alone_are_those_of_the_built_model() {
+    let Some(vfs) = mounted_install() else {
+        return;
+    };
+    let (mut alone, mut whole) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    for index in player_weapon_indices() {
+        let params = weapon_params_path(index, false).unwrap();
+        let params = EntityParams::from_bytes(&vfs.read(&params).unwrap()).unwrap();
+        let model = nth_member(&params.root, "SBaseWeaponParams", 0)
+            .and_then(ParamValue::as_file)
+            .unwrap();
+        let model = VfsPath::new(model).unwrap();
+        let began = std::time::Instant::now();
+        let clips = ss2_world::load::load_model_animations(&*vfs, &model).unwrap();
+        alone += began.elapsed();
+        let began = std::time::Instant::now();
+        let built =
+            ss2_world::load::load_standalone_model(&*vfs, &model, &Default::default()).unwrap();
+        whole += began.elapsed();
+        assert!(!clips.is_empty());
+        assert_eq!(clips, built.skinned.unwrap().animations, "weapon {index}");
+    }
+    println!("all weapons: the clips alone {alone:?}, the whole models {whole:?}");
+}

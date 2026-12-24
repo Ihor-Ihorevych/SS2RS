@@ -195,7 +195,7 @@ impl GameplayWorld {
         };
         let ray = Ray::new(foot? + Vec3::Y * RIDE_PROBE_LIFT, Vec3::NEG_Y)?;
         let hit = physics.raycast(&ray, RIDE_PROBE_LIFT * 2.0, &filter)?;
-        let part = hit.collider.and_then(super::mover_part_of_collider)?;
+        let part = self.part_of(hit.collider?)?;
         before
             .filter(|r| r.part == part)
             .or_else(|| self.ride(part))

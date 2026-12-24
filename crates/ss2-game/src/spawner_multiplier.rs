@@ -202,6 +202,8 @@ pub struct Spawnee {
     pub ignore_cant_move: bool,
     /// It keeps the level's delays all the same (the worm and the spawner creature).
     pub keeps_delays: bool,
+    /// Its size class (`mpp_esEnemySize`, 0 to 5).
+    pub size: u8,
 }
 
 /// The spawner as the level has it.
@@ -217,9 +219,17 @@ pub struct Stored {
     pub evil: bool,
     /// It has a launcher of its own.
     pub launcher: bool,
-    /// How many places its formation or launcher has when that is a list of markers; `None` for another
-    /// formation, `Some(0)` for none at all.
-    pub places: Option<u32>,
+    /// What its formation and launcher say about the size of a group; `None` when it has neither.
+    pub places: Option<Places>,
+}
+
+/// The places a spawner's formation and launcher have for a group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Places {
+    /// The places of its formation ([`crate::spawn_shapes::Shape::places`]); `None` without one.
+    pub formation: Option<u32>,
+    /// The markers of a markers launcher, 0 without one: a group is no smaller.
+    pub markers: u32,
 }
 
 /// How a multiplied spawner makes its enemies.
@@ -227,6 +237,8 @@ pub struct Stored {
 pub struct Pace {
     /// `en_fMinDelay`: what the single delay is a share of ([`SpawnCurves::single_delay`]).
     pub min_delay: f32,
+    /// The group it makes: what its formation is handed (`en_ctGroup`).
+    pub group: u32,
     /// The wait between two groups.
     pub group_delay: f32,
     /// Keep this many alive; `None`: one after the other.
@@ -334,22 +346,29 @@ impl Pace {
         } else {
             by_health.min(spawner.single)
         };
-        if health <= curves.maintain_health {
-            return Self {
-                min_delay,
-                group_delay: min_delay,
-                keep_alive: None,
-            };
-        }
-        // As many as there are places for; without a formation as many as a group has.
-        let alive = match spawner.places {
-            Some(places) => places,
-            None => curves.group_over_health.at(x) as u32,
+        let strong = health > curves.maintain_health;
+        // A strong enemy's group starts at the curve's, any other's at the level's; a formation or a
+        // markers launcher then fits it, and it is never below the level's.
+        let before = if strong {
+            curves.group_over_health.at(x) as u32
+        } else {
+            spawner.group
         };
+        let group = spawner
+            .places
+            .map_or(spawner.group, |p| {
+                p.formation.unwrap_or(before).max(p.markers)
+            })
+            .max(spawner.group);
         Self {
             min_delay,
-            group_delay: curves.group_delay_over_health.at(x),
-            keep_alive: Some(alive.max(spawner.group)),
+            group,
+            group_delay: if strong {
+                curves.group_delay_over_health.at(x)
+            } else {
+                min_delay
+            },
+            keep_alive: strong.then_some(group),
         }
     }
 }
@@ -378,7 +397,7 @@ mod tests {
         single: 0.0,
         evil: true,
         launcher: false,
-        places: Some(0),
+        places: None,
     };
 
     fn walker(health: i32) -> Spawnee {
@@ -389,6 +408,7 @@ mod tests {
             moving_range: -1.0,
             ignore_cant_move: false,
             keeps_delays: false,
+            size: 1,
         }
     }
 
@@ -436,9 +456,22 @@ mod tests {
             let s = Stored { places, ..ONES };
             plan(2, &s, &walker(3000)).pace.unwrap().keep_alive
         };
-        assert_eq!(alive(Some(0)), Some(1), "no formation: the stored group");
-        assert_eq!(alive(Some(3)), Some(3));
-        assert_eq!(alive(None), Some(5));
+        let places = |formation, markers| Some(Places { formation, markers });
+        assert_eq!(alive(None), Some(1), "no formation: the stored group");
+        assert_eq!(alive(places(Some(3), 0)), Some(3));
+        assert_eq!(
+            alive(places(None, 0)),
+            Some(5),
+            "a launcher: the curve's group"
+        );
+        assert_eq!(alive(places(None, 8)), Some(8), "never below the markers");
+        assert_eq!(alive(places(Some(3), 2)), Some(3));
+        // One made after the other is handed the fitted group too.
+        let fitted = Stored {
+            places: places(Some(7), 0),
+            ..ONES
+        };
+        assert_eq!(plan(2, &fitted, &walker(60)).pace.unwrap().group, 7);
         assert_eq!(plan(2, &ONES, &walker(2400)).pace.unwrap().keep_alive, None);
     }
 

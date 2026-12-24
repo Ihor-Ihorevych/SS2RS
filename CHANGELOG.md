@@ -288,6 +288,25 @@ mod author.
 - Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
 - Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.
 - Co-op: players a script brings to the chapter, or who come back to it after a death, stand around it instead of inside one another.
+- With an enemy multiplier, a spawner with a line, V, pie or rectangle formation makes its group to fit it by the enemies' size, as the original does.
+- Menus: holding Enter or Escape acts once, as in the original; a held Escape no longer pauses the game again right after resuming it.
+- Menus: Back on the main menu and on a yes/no popup makes no sound, as in the original.
+- Saves: a one-off effect a script had started and that was over no longer plays again after every load.
+- Saves: the pieces of broken things lying about or still flying are there again after a load.
+- Menus: a mouse button clicks as it goes down, as in the original, and after a click the button under the resting pointer has the focus at once.
+- A character that has no behaviour of its own walks a patrol the level's script orders of it, and no longer only vehicles do.
+- A boss's rock and other shots whose model is not centred on its origin are met where the model is: Kwongo's first rock no longer bursts on a turret in front of the player.
+- A game saved under water is heard as under water again after it is loaded.
+- A breaking object that leaves a wreck behind still hurts what stands around it when it blows up (T09-855).
+- A moving platform that can also break, or that a level script watches for hits, carries the player and loose things again (T09-855).
+- An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
+- After loading a game, grenades, loose things and shots meet props and doors as what they are made of again, not as a default material (T09-855).
+- A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
+- A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).
+- With two different weapons in the hands, getting into a vehicle while the left one's beam runs no longer leaves that beam on screen (T09-855).
+- A game saved in the first moment after you get out of a vehicle keeps your short protection from damage when it is loaded (T09-855).
+- In large fights with the finer levels of detail (Ultra), models at the edge of the 64 nearest no longer flicker between two levels.
+- Levels load a little faster, by up to about 60 ms for each weapon you carry or can find there, and a dedicated server no longer stops for as long when a player first takes one up.
 - Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
 - Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
 - Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.

@@ -53,6 +53,9 @@ pub struct SaveInfo {
     /// T10-155: the whole playing time and the high score over all levels when the save was made;
     /// `None` in a save of an older build, whose lists show the save's own.
     pub totals: Option<SaveTotals>,
+    /// The pieces of broken models in the air or lying, at most as many as the options keep; empty in a save of an
+    /// older build.
+    pub debris: Vec<crate::debris::Piece>,
 }
 
 /// A playing time and a score: of one level, or over all of them (T10-155).

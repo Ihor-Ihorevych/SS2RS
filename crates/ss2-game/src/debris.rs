@@ -114,7 +114,7 @@ pub fn destruction_of(vfs: &dyn Vfs, path: &str) -> Option<DestructionConfig> {
 }
 
 /// What a piece weighs against water (T07-064): its model's mechanism at stretch 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PieceBody {
     /// The density of its body's material, kilograms per cubic metre ([`crate::fluids`]); 0 when
     /// unknown (the piece is then not lifted).
@@ -269,7 +269,7 @@ pub fn spread_places(spread: Spread, rolls: &mut Rolls) -> Vec<Vec3> {
 }
 
 /// One piece in the air or lying.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Piece {
     /// Which piece this is, for what follows it.
     pub id: u64,
@@ -392,6 +392,13 @@ impl Debris {
         self.limit = limit;
         let over = self.pieces.len().saturating_sub(limit);
         self.pieces.drain(..over);
+    }
+
+    /// Lay the pieces of a saved game in place of those there are, the newest of them up to the limit.
+    pub fn restore(&mut self, pieces: Vec<Piece>) {
+        self.made = pieces.iter().map(|p| p.id).fold(self.made, u64::max);
+        self.pieces = pieces;
+        self.set_limit(self.limit);
     }
 
     /// Whether one more piece may be made. At the limit the oldest makes room: it breaks at once,
