@@ -1186,6 +1186,7 @@ pub(crate) fn upload_world(
         .map(|&(p, g)| (p, Some(g)))
         .collect();
     renderer.set_vis_boxes(&scene.vis_boxes, &placed, &flares);
+    renderer.set_vis_effects(scene.vis_effects.iter().map(|(&e, &g)| (e, g)));
     for (b, breakable) in scene.breakables.iter().enumerate() {
         let Some((transform, _, _)) = scene.placement(breakable.placement) else {
             continue;
@@ -1598,6 +1599,7 @@ fn upload_crumbs(
         }
         total += instances.len();
         fields.push(CrumbField {
+            vis_box: field.vis_box,
             max_distance: field.max_distance,
             fade_length: field.fade_length,
             light: field.light.map(|l| CrumbLighting {

@@ -237,6 +237,8 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Smoke, glows and grass tufts that belong to such a group go with it, so no effect floats where its building is gone (T04-145).
+- A character's effect meant for the first round of a repeating animation no longer starts again every round (T09-844).
 - Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).
 - The pieces of bursting comets, rocks and snowballs, and of bodies burst by later hits, fly on as these moved; pieces whose way the game's data fixes are no longer turned with the broken model (T09-829).
 - A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).

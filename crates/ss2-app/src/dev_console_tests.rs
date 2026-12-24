@@ -198,3 +198,26 @@ fn r_debug_switches_the_overlays_and_the_gameplay_one_starts_on() {
     dev.apply_debug(&mut debug);
     assert!(!debug.overlays().is_enabled(DebugCategory::Gameplay));
 }
+
+#[test]
+fn r_draw_world_leaves_the_geometry_out_only_with_cheats_on() {
+    let mut dev = DevConsole::new();
+    assert!(dev.world_drawn());
+    dev.run("r_draw_world 0");
+    assert!(dev.world_drawn(), "sv_cheats is off");
+    dev.run("sv_cheats 1");
+    assert!(!dev.world_drawn());
+    dev.run("sv_cheats 0");
+    assert!(dev.world_drawn());
+}
+
+#[test]
+fn r_debug_net_is_switched_on_in_a_game_whose_cheats_are_locked() {
+    use ss2_render_api::{DebugCategory, DebugDraw};
+    let mut dev = DevConsole::new();
+    dev.cheats().set_locked(true);
+    dev.run("r_debug net");
+    let mut debug = DebugDraw::new(16, 0);
+    dev.apply_debug(&mut debug);
+    assert!(debug.overlays().is_enabled(DebugCategory::Net));
+}
