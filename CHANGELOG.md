@@ -87,6 +87,8 @@ mod author.
 
 ### Fixed
 
+- A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
+- A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).
 - With two different weapons in the hands, getting into a vehicle while the left one's beam runs no longer leaves that beam on screen (T09-855).
 - A game saved in the first moment after you get out of a vehicle keeps your short protection from damage when it is loaded (T09-855).
 - The game does less work in every frame of play: the weapon in view and the level's scenery are no longer built anew each time, and the shadows of large enemies such as Kwongo cost less (T03-046).

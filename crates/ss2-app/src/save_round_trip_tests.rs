@@ -904,3 +904,31 @@ fn a_quick_save_on_7_3_comes_back_and_plays_on_the_same() {
 fn a_quick_save_on_7_5_comes_back_and_plays_on_the_same() {
     round_trip("7_5_arenas_lavastadium", first_fight);
 }
+
+/// T09-855: a loaded game keeps the view it was saved in; "Restart Chapter" boots the player into
+/// the options' view, and the beam of the weapon he held goes with it.
+#[test]
+fn a_load_keeps_the_view_and_a_restart_ends_the_old_weapons_beam() {
+    let _ = ss2_testkit::require_game_data!();
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = app(folder.path()).expect("the game data");
+    app.game.gameplay.prefers_third_person = false;
+    app.start_loading("1_1_jungle");
+    until_playing(&mut app);
+    frames(&mut app, 30);
+    playing(&mut app).session.set_third_person(true);
+    press(&mut app, KeyCode::F6);
+    frames(&mut app, 5);
+    press(&mut app, KeyCode::F9);
+    frames(&mut app, 2);
+    until_playing(&mut app);
+    frames(&mut app, 30);
+    assert!(
+        playing(&mut app).session.renders_in_third_person(),
+        "loaded"
+    );
+    playing(&mut app).muzzle.beam_started(0.0);
+    app.restart_chapter();
+    assert!(!playing(&mut app).muzzle.beam_on());
+    assert!(!playing(&mut app).session.renders_in_third_person());
+}

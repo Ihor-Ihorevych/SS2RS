@@ -583,6 +583,12 @@ impl Muzzle {
         });
     }
 
+    /// Whether the beam is on.
+    #[cfg(test)]
+    pub(crate) const fn beam_on(&self) -> bool {
+        self.beam.is_some()
+    }
+
     /// A damage tick of the beam reached `length` metres (`SetBeamLength`).
     pub(crate) fn beam_length(&mut self, length: f32) {
         if let Some(run) = &mut self.beam {
