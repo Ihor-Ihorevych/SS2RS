@@ -84,7 +84,6 @@ mod author.
 
 ### Fixed
 
-- Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
@@ -220,6 +219,17 @@ mod author.
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
+- After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
+- "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.
+- Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
+- Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
+- Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).
+- The co-op host's Players list scrolls with the wheel.
+- Levels played as a co-op guest no longer count into the player's own total time and score.
+- A level change or a lost host closes the page of profile settings, which no longer comes back over the next pause menu.
+- Choosing a profile that plays with other mods stays on the Single Player screen.
+- A profile with another language is read in it as soon as it is chosen, and a held sniper scope no longer stays up after the pause menu, the console or Netricsa.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.

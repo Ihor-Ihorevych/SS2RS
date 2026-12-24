@@ -295,6 +295,17 @@ impl SlotScreen {
         self.set_focus(self.focus);
     }
 
+    /// The same list anew, as the game goes on under it: the focus stays on its entry and the list where it was scrolled.
+    pub fn refresh_entries(&mut self, entries: Vec<SlotEntry>) {
+        let kept = self.focused().map(|e| e.file.clone());
+        let scroll = self.scroll;
+        self.set_entries(entries);
+        if let Some(kept) = kept {
+            self.focus_file(&kept);
+        }
+        self.scroll = scroll.min(self.max_scroll());
+    }
+
     /// Which screen it is.
     pub fn mode(&self) -> SlotMode {
         self.mode

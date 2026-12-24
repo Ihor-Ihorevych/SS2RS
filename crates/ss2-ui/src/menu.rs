@@ -736,7 +736,7 @@ impl Menu {
 
     /// Show the original's screens and flow (main menu, single player, difficulty), for a host that draws them
     /// with [`crate::menu_skin::MenuSkin`]; off, the placeholder's. A change while the main or pause menu is up
-    /// shows that menu again.
+    /// shows that menu again; a screen opened over the main menu stays.
     pub fn set_original(&mut self, original: bool) {
         if self.original == original {
             return;
@@ -747,7 +747,10 @@ impl Menu {
         }
         match self.stack.first() {
             Some(&screen) if is_pause(screen) => self.open_pause(),
-            Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => self.open_main(),
+            Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => {
+                self.stack[0] = self.main_screen();
+                self.reset_focus();
+            }
             _ => {}
         }
     }
@@ -1178,6 +1181,17 @@ mod tests {
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Title);
         assert_eq!(m.focused(), Some(2));
+    }
+
+    #[test]
+    fn a_screen_over_the_main_menu_stays_when_the_original_screens_come_back() {
+        let mut m = Menu::new(Settings::default());
+        m.open_main();
+        m.open_single();
+        m.set_original(true);
+        assert_eq!(m.screen(), ScreenId::SingleNew);
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.screen(), ScreenId::Title);
     }
 
     #[test]

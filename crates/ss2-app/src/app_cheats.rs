@@ -13,7 +13,9 @@ impl App {
     /// not a co-op one.
     pub(super) fn open_cheats_page(&mut self) -> bool {
         let locked = self.coop.is_some() || self.coop_wait || self.dedicated.is_some();
-        !locked && self.dev.cheats_on() && self.menu.open_cheats()
+        // T09-855: nor under a page that lies over the pause menu.
+        let covered = self.profile_screen.is_some() || self.coop_screen.is_some();
+        !locked && !covered && self.dev.cheats_on() && self.menu.open_cheats()
     }
 
     /// How fast the world runs now (T09-817): the time commands' factor, in a single-player game with cheats on.

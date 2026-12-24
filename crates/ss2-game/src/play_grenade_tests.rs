@@ -71,3 +71,21 @@ fn a_grenade_at_the_feet_bounces_then_bursts_and_hurts_the_thrower_a_fifth() {
     let lost = 100.0 - s.health();
     assert!(lost > 0.0 && lost <= 120.0 * 0.2 + 0.5, "{lost}");
 }
+
+/// T09-855: a reset to the chapter ends the wait of a throw in every seat.
+#[test]
+fn a_reset_to_the_chapter_ends_the_wait_between_two_grenades() {
+    use crate::coop::PlayerSlot;
+    let (mut s, mut ammo) = armed(8);
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.as_seat(PlayerSlot(1), |s| {
+        s.grenade.data = Some(crate::hand_grenade::tests::retail());
+        assert!(throw(s, &mut ammo));
+    });
+    assert!(throw(&mut s, &mut ammo));
+    assert!(!throw(&mut s, &mut ammo), "one at a time");
+    s.continue_after_game_over();
+    assert!(throw(&mut s, &mut ammo), "the one who asked");
+    let theirs = s.as_seat(PlayerSlot(1), |s| throw(s, &mut ammo));
+    assert_eq!(theirs, Some(true), "his teammate");
+}

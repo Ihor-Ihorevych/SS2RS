@@ -1140,6 +1140,27 @@ pub(crate) fn upload_world(
         .filter(|(_, c)| c.is_set())
         .collect();
     renderer.set_placement_culls(&own_culls);
+    // T04-145: the vis groups, which are gone past their box's cull distance.
+    let group = |entity: Option<u32>| entity.and_then(|e| scene.vis_members.get(&e).copied());
+    let placed: Vec<(Mat4, Option<usize>)> = scene
+        .instances
+        .iter()
+        .chain(&scene.movable.instances)
+        .map(|i| (i.transform.matrix(), group(i.entity)))
+        .chain(
+            scene
+                .skinned_instances
+                .iter()
+                .chain(&scene.movable.skinned_instances)
+                .map(|i| (i.transform.matrix(), group(i.entity))),
+        )
+        .collect();
+    let flares: Vec<_> = scene
+        .vis_flares
+        .iter()
+        .map(|&(p, g)| (p, Some(g)))
+        .collect();
+    renderer.set_vis_boxes(&scene.vis_boxes, &placed, &flares);
     for (b, breakable) in scene.breakables.iter().enumerate() {
         let Some((transform, _, _)) = scene.placement(breakable.placement) else {
             continue;

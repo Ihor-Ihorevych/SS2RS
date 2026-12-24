@@ -423,9 +423,12 @@ impl SinglePlayerCampaign {
         self.frozen
     }
 
-    /// The statistics count again (a chapter's saved ones took their place).
-    pub fn unfreeze(&mut self) {
-        self.frozen = None;
+    /// A chapter's saved statistics took the place of frozen ones: they stay frozen
+    /// (`chapter-restore-players.md` section 5a), at `playing_time`.
+    pub fn move_frozen(&mut self, playing_time: f32) {
+        if let Some(frozen) = &mut self.frozen {
+            *frozen = playing_time;
+        }
     }
 
     /// The lives left and whether none are (T08-055: a team keeps each seat's own, swapped in
@@ -522,7 +525,7 @@ impl GameMode for SinglePlayerCampaign {
     }
 
     fn on_player_death(&mut self) -> DeathOutcome {
-        if !self.rules.use_lives() || self.frozen.is_some() {
+        if !self.rules.use_lives() {
             return DeathOutcome::Respawn;
         }
         if self.game_over {
@@ -532,7 +535,10 @@ impl GameMode for SinglePlayerCampaign {
         }
         // The original refuses a respawn only to a dead player with no life left, and a respawn
         // takes one: three lives are three respawns, the fourth death is the game over.
-        if self.lives_left == 0 {
+        // Frozen statistics let him come back with no life left; a life he has is still taken.
+        if self.lives_left == 0 && self.frozen.is_some() {
+            DeathOutcome::Respawn
+        } else if self.lives_left == 0 {
             self.game_over = true;
             DeathOutcome::GameOver
         } else {

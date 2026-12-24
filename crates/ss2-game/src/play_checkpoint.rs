@@ -149,8 +149,11 @@ impl PlaySession {
     }
 
     /// Whether the level was put back since the last call: whatever is drawn or heard of it is
-    /// to be made anew.
+    /// to be made anew. The app's scope is dropped with it, so the view is unzoomed here.
     pub fn take_restored(&mut self) -> bool {
+        if self.restored {
+            self.set_sniper_zoom(1.0, 1.0);
+        }
         std::mem::take(&mut self.restored)
     }
 
@@ -210,6 +213,8 @@ impl PlaySession {
         if self.drive.is_some() {
             self.dismount();
         }
+        // A level with no chapter to go back to still loses these, in every seat alike.
+        self.forget_the_old_world();
         let (Some(level), Some(checkpoint)) =
             (self.level_boot.as_deref(), self.checkpoint.as_mut())
         else {
@@ -218,7 +223,6 @@ impl PlaySession {
         };
         self.gameplay
             .reset_to_chapter_as(level, &mut checkpoint.save, kind);
-        self.pickups = checkpoint.pickups.clone();
         self.kills = checkpoint.kills;
         // Nothing the player rode or held is left of the world before.
         let _ = self.gameplay.leave_ride(self.me());
@@ -232,10 +236,6 @@ impl PlaySession {
         self.impact_marks = Default::default();
         self.last_explosions.clear();
         self.last_kills.clear();
-        self.weapon_contacts.clear();
-        self.player_hits.clear();
-        self.saw_shake = Default::default();
-        self.grip = Default::default();
         self.power_ups = crate::power_ups::PowerUpTimers::new();
         self.throw_wound = None;
         self.fire_taken = self.fire_before;
@@ -248,6 +248,20 @@ impl PlaySession {
             chapter: chapter.to_u64(),
         });
         self.respawn();
+    }
+
+    /// What the seat at play had of the world before a reset: every seat of a team loses it
+    /// alike.
+    pub(super) fn forget_the_old_world(&mut self) {
+        if let Some(checkpoint) = &self.checkpoint {
+            self.pickups = checkpoint.pickups.clone();
+        }
+        self.grip = Default::default();
+        self.saw_shake = Default::default();
+        self.grenade.forget_the_wait();
+        self.weapon_contacts.clear();
+        self.body_terms.clear();
+        self.player_hits.clear();
     }
 
     /// "Restart Chapter" of the in-game menu (T09-241, boot type 3, `chapter-restore-players.md` row 3):
@@ -275,7 +289,7 @@ impl PlaySession {
             for slot in self.seated() {
                 if slot != self.active {
                     self.as_player(slot, |s| {
-                        s.respawn_in_team();
+                        s.boot_at_the_start(slot);
                         s.rebuild_player();
                     });
                 }
@@ -300,8 +314,6 @@ impl PlaySession {
                 if slot != self.active {
                     self.as_player(slot, |s| {
                         s.revive_if_out();
-                        let (feet, _) = s.start_place();
-                        s.teleport(feet);
                         s.sync_player_record();
                     });
                 }
@@ -316,6 +328,7 @@ impl PlaySession {
             return;
         };
         let (lives, score) = (checkpoint.lives, checkpoint.score);
+        let checkpoint_seconds = checkpoint.seconds;
         // T09-835: each player as he began the chapter; one who was not there as one who joins it.
         let slot = self.active;
         let saved = self.saved_carry(slot).map(|c| (c.health, c.armor));
@@ -334,8 +347,11 @@ impl PlaySession {
         if let Some(score) = score {
             self.game_mode.set_score(score);
         }
-        // T09-802: the chapter's statistics are those of a player who still had lives to lose.
-        self.game_mode.unfreeze();
+        // T09-802: only a level's start counts the statistics again; frozen ones stand at the
+        // chapter's time now.
+        if let Some(seconds) = checkpoint_seconds {
+            self.game_mode.move_frozen(seconds);
+        }
         self.boot = Some(PlayerBoot::Restart);
     }
 
