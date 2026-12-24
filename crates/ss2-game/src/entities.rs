@@ -6297,13 +6297,13 @@ impl GameplayWorld {
                 } else {
                     0.0
                 },
-                foe_direction: target
+                foe_direction: measured
                     .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
                     .and_then(Vec3::try_normalize),
                 nominal_speed: nominal,
                 melee_busy: profile.attack_cooldown,
                 position: puppet.position,
-                foe_point: target.map(|t| foe_floor(t, &player_feet)),
+                foe_point: measured.map(|t| foe_floor(t, &player_feet)),
                 airborne: puppet.ground.is_falling(),
                 ammo: puppet.script.ammo,
                 // T09-089, **stand-in** for the hull contact: the two bodies' circles meet and

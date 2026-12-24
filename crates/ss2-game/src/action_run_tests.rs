@@ -878,6 +878,23 @@ fn a_forced_foe_displaces_another_only_with_a_higher_hostility() {
     }
 }
 
+/// A wall across the whole world at `z`.
+fn wall_at(z: f32) -> QueryWorld {
+    let v = [
+        Vec3::new(-50.0, -50.0, z),
+        Vec3::new(50.0, -50.0, z),
+        Vec3::new(50.0, 50.0, z),
+        Vec3::new(-50.0, 50.0, z),
+    ];
+    let mut w = QueryWorld::new();
+    w.set_static(
+        ss2_physics::spatial::TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap(),
+        vec![ss2_physics::query::PhysMaterialId(0); 2],
+    )
+    .unwrap();
+    w
+}
+
 #[test]
 fn a_brain_thinks_about_a_foe_it_does_not_see_from_where_the_foe_is() {
     let mut cb = sample_behavior();
@@ -888,11 +905,15 @@ fn a_brain_thinks_about_a_foe_it_does_not_see_from_where_the_foe_is() {
     let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
     let puppet = world.puppet_mut(id).unwrap();
     puppet.brain = Some(brain_of(&cb));
-    // The foe is behind its back, far away (`Middle`); it was last seen close by (`Slash`).
-    let foe = -crate::entities::puppet_forward(puppet) * 50.0;
+    // The foe is behind a wall, 10 m away (`Middle`); it was last seen close by (`Slash`).
+    let foe = Vec3::new(0.0, 1.0, -10.0);
     puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
-    puppet.blackboard.foe_last_seen = -crate::entities::puppet_forward(puppet) * 2.0;
-    step(&mut world, foe, 1.0);
+    puppet.blackboard.foe_last_seen = Vec3::new(0.0, 1.0, -0.5);
+    let wall = wall_at(-1.0);
+    let profile = AiProfile::default();
+    for _ in 0..2 {
+        let _ = world.think_ai(&wall, &[foe], &profile, 1.0 / 60.0);
+    }
     assert!(world.puppet(id).is_none_or(|p| !p.alive));
 }
 

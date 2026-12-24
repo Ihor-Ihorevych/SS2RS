@@ -73,7 +73,7 @@ The brain refers to behaviours as `en_henBehavior` (`brain-classes.md` section 5
 
 A behaviour has three links (`SBehaviorEntity`): `en_henBrain` (its brain), `en_henChildBehavior` and `en_henParentBehavior`. Its properties carry the brain (`ep_henBrain`); creating the entity stores the brain handle. A brain spawns a behaviour by building a properties object of the right class in memory, giving it the brain and the data, and calling `SpawnEntity`.
 
-**Scheduling.** Almost every behaviour does its first step by *scheduling one of its own methods for the next instant*: the entity's "call this method after `t`" service is used with `t` = **1 x 10^-5 s** and a method name (`CallThinkPoint`, `SendPuppetTowardsGoalPoint`, `PossesRide`, `ExitFromRide`, `AfterWaitingPeriod`, `DoDelete` ...). This is how the brain's code can return before the behaviour acts (`R`: the same constant and call in the oscillator, go-to-point, ride and exit behaviours).
+**Scheduling.** Almost every behaviour does its first step by *scheduling one of its own methods for the next instant*: the entity's "call this method after `t`" service is used with `t` = **1 x 10^-5 s** and a method name (`ExecuteBehavior`, `SendPuppetTowardsGoalPoint`, `PossesRide`, `ExitFromRide`, `AfterWaitingPeriod`, `DoDelete` ...). This is how the brain's code can return before the behaviour acts (`R`: the same constant and call in the oscillator, go-to-point, ride and exit behaviours).
 
 | Method | What it does | Basis |
 |---|---|---|

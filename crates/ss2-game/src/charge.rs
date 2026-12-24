@@ -143,10 +143,13 @@ pub struct LeapRun {
 }
 
 impl LeapRun {
-    /// A leap by `record`; `None` without a foe to leap at.
+    /// A leap by `record`; `None` without a foe to leap at, or one it cannot see (`OnCreate`).
     #[must_use]
     pub fn start(record: &LeapRecord, ctx: &ExecContext) -> Option<Self> {
         ctx.foe_point?;
+        if !ctx.foe_visible {
+            return None;
+        }
         Some(Self {
             record: record.clone(),
             clip: None,
