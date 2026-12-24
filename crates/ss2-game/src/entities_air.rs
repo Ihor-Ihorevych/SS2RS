@@ -108,6 +108,9 @@ pub struct Vigour {
     /// Seconds an aircraft still slows down for a goal it cannot turn to (T09-815).
     #[serde(default)]
     slow_left: f32,
+    /// The steering radius an aircraft has measured (T09-849).
+    #[serde(default)]
+    steering: crate::air_flight::SteerRadius,
 }
 
 impl Vigour {
@@ -249,8 +252,23 @@ impl Vigour {
         from: Vec3,
         drive: &crate::air_flight::Drive,
         steer_radius: f32,
+        // `ma_fHorAngleForMaxSteering` of one that measures its radius, radians, and how far it
+        // turned in this step.
+        adjust: Option<(f32, f32)>,
         dt: f32,
     ) -> Vec3 {
+        let steer_radius = match adjust.filter(|_| !drive.strafes && dt > 0.0) {
+            Some((limit, turned)) => {
+                let off = drive.to.map_or(0.0, |aim| {
+                    let way = aim.point - from;
+                    let wanted = (-way.x).atan2(-way.z) - drive.yaw;
+                    wanted.sin().atan2(wanted.cos()).abs()
+                });
+                let turning = (off >= limit).then(|| (self.velocity.length(), turned / dt));
+                self.steering.step(steer_radius, turning, dt)
+            }
+            None => steer_radius,
+        };
         if motors.cannot_turn_to(self.velocity, from, drive, steer_radius) {
             self.slow_left = crate::air_flight::SLOW_FOR;
         } else {

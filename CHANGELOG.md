@@ -219,6 +219,7 @@ mod author.
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- The mental fighters no longer brake or back up for a goal behind them: they fly on at full speed and come round, as in the original. The dropship and the bomber, turning as hard as they can for long, slow down sooner for a point they cannot turn to.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
 - After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
 - "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.

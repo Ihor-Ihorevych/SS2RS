@@ -1077,6 +1077,7 @@ fn aircraft(gun: Option<crate::rides::RideGun>) -> RideProfile {
     RideProfile {
         seats: vec![seat()],
         kind: RideKind::Air(Flight {
+            turns_in_place: true,
             controls: Controls {
                 move_lr: action::RIGHT,
                 move_fb: action::FRONT,
