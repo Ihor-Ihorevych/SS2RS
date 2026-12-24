@@ -1202,6 +1202,10 @@ struct ResolvedPuppet {
     behavior_failed: bool,
     /// The movement record of the parameter file ([`Motion`]).
     motion: Option<Motion>,
+    /// The parameter file's size class, which says how a multiplied spawner fits its group into
+    /// a formation (T09-817).
+    #[serde(default = "small_enemy")]
+    enemy_size: u8,
     /// The behaviour's animation ids resolved for the puppet's model (T09-090), when the model
     /// could be read.
     clips: Option<crate::model_clips::SharedClips>,
@@ -1517,6 +1521,9 @@ impl ResolveFiles {
             brain,
             behavior_failed,
             motion,
+            enemy_size: params
+                .and_then(|path| crate::motion::read_enemy_size(vfs, path))
+                .unwrap_or_else(small_enemy),
             clips,
             death,
             corpse,
@@ -1527,6 +1534,11 @@ impl ResolveFiles {
             loadout,
         }
     }
+}
+
+/// The size class of a parameter file that does not say: the class's own default.
+fn small_enemy() -> u8 {
+    1
 }
 
 /// The widest hull radius, metres, a boss has and still collides with the scenery as any character does

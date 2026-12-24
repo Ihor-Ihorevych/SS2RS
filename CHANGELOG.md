@@ -281,6 +281,7 @@ mod author.
 - Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
 - Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
 - Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
+- With an enemy multiplier, a spawner with a line, V, pie or rectangle formation makes its group to fit it by the enemies' size, as the original does.
 - Menus: holding Enter or Escape acts once, as in the original; a held Escape no longer pauses the game again right after resuming it.
 - Menus: Back on the main menu and on a yes/no popup makes no sound, as in the original.
 - Saves: a one-off effect a script had started and that was over no longer plays again after every load.
