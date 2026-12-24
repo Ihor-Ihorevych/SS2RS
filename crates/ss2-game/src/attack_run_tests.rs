@@ -973,7 +973,7 @@ fn the_ratio_over_consecutive_shots_runs_from_the_first_shot_to_the_last() {
 }
 
 #[test]
-fn a_blow_is_measured_from_the_attachment_to_the_foes_body_not_from_the_eye() {
+fn a_blow_with_a_known_attachment_is_left_to_the_world_to_measure() {
     use crate::enemy_bullets::PlayerBody;
     // The swing's fist is 3 m in front of the model at the event; the model stands at x = 10.
     let clips = clips(
@@ -1023,18 +1023,13 @@ fn a_blow_is_measured_from_the_attachment_to_the_foes_body_not_from_the_eye() {
         });
         fires
     };
-    // The foe stands by the fist (10, 1, -3): the 3 m blast reaches him, the 2 m blast too.
-    let near = land(body_at(10.5, -3.0));
-    assert_eq!(near.len(), 2, "{near:?}");
-    // Two metres further the 3 m blast still reaches (2.1 m from the body's surface), the 2 m
-    // one does not.
-    let edge = land(body_at(10.5, -5.5));
-    assert_eq!(edge.len(), 1, "{edge:?}");
+    // With the fist's place known every blast is handed on with its radius: who it reaches, the
+    // foe or a neighbour, is measured by the play session (T09-822).
+    let fires = land(body_at(10.0, 20.0));
+    assert_eq!(fires.len(), 2, "{fires:?}");
     assert!(
-        matches!(edge[0].1, Fire::Melee { damage, blow } if damage == 15.0 && blow.radius == 3.0)
+        matches!(fires[0].1, Fire::Melee { damage, blow } if damage == 15.0 && blow.radius == 3.0)
     );
-    // Far from the fist but with the eye close: no blow.
-    assert!(land(body_at(10.0, 20.0)).is_empty());
 }
 
 #[test]
