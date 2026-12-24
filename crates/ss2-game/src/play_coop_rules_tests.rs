@@ -906,3 +906,36 @@ fn a_fire_of_the_second_player_turns_and_scores_for_him() {
     assert_eq!(s.player_stats(PlayerSlot(1)).unwrap().kills, 1);
     assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().kills, 0);
 }
+
+/// T09-855: a burn's kill is multiplied by the Serious Score of who lit it.
+#[test]
+fn a_burn_takes_the_serious_score_of_who_lit_it() {
+    let burn = |holder: u8| {
+        let mut s = team();
+        let id = hunter(&mut s);
+        let target =
+            crate::projectile::DamageTarget::target_id(s.gameplay_mut().puppet(id).unwrap());
+        let now = s.play_time;
+        s.as_seat(PlayerSlot(holder), |s| {
+            s.power_ups
+                .receive(crate::items::PowerUpIndex::Score, now, false);
+        });
+        let before = crate::entities::GameplayWorld::blame_seat(1);
+        s.flames.ignite(target, Vec3::Y);
+        crate::entities::GameplayWorld::blame_seat(before);
+        let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+        puppet.health = 1.0;
+        puppet.kill_score = 100;
+        let worth = s.gameplay.kill_score_of(target);
+        assert!(worth > 0);
+        for _ in 0..70 {
+            s.step_seats(&[], DT);
+        }
+        (s.player_stats(PlayerSlot(1)).unwrap(), worth)
+    };
+    let (mine, worth) = burn(1);
+    assert_eq!(mine.kills, 1);
+    assert_eq!(mine.score, worth * crate::power_ups::SCORE_MULTIPLIER);
+    let (other, worth) = burn(0);
+    assert_eq!(other.score, worth, "the first player's power-up is his own");
+}

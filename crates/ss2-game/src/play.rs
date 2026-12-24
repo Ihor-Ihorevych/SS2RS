@@ -1201,10 +1201,11 @@ impl PlaySession {
                 });
                 drop(targets);
                 for victim in &burned {
-                    let score = self.scored(self.gameplay.kill_score_of(*victim));
+                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
+                    // T09-855: his own Serious Score, as for a shot.
+                    let score = self.scored_by(seat, self.gameplay.kill_score_of(*victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
-                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
                     self.credit_seat(seat, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
