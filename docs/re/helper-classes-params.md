@@ -144,7 +144,7 @@ Exported as `CSamProjectParams`; the DLL's member table is named **`CSamTestRunP
 | `sgp_ctPrivateSlots` | 0 | `sgp_fSpawnerMultiplier` | **1.0** |
 | `sgp_bVoiceRequred`, `sgp_bPlayForStats`, `sgp_bInfiniteAmmo`, `sgp_bDisableSeriousBombs` | 0 each | `sgp_bWeaponStaysInCoop`, `sgp_bAmmoStaysInCoop`, `sgp_bHealthAndArmorStayInCoop` | 1 each |
 
-The table has 34 members: the 32 numeric ones listed above plus the two strings. Reading: the default game is a **single-player game on Normal with 3 lives**; the options screen presets (`menu-classes-session.md`) override them. `-1` means "not set": the screen's lists for the enemy multipliers and the extra-life score start from values the screen writes; `players-session-classes.md` says `GetEnemyMultiplier` uses the option with a floor of 1 (**low** for the meaning of -1; `T01-217`). Enumerations: `GT_` and `GD_` values in `players-session-classes.md`.
+The table has 34 members: the 32 numeric ones listed above plus the two strings. Reading: the default game is a **single-player game on Normal with 3 lives**; the options screen presets (`menu-classes-session.md`) override them. `-1` means "not set": the screen's lists for the enemy multipliers and the extra-life score start from values the screen writes; `players-session-classes.md` says `GetEnemyMultiplier` uses the option with a floor of 1 (the -1 values: section 4.1). Enumerations: `GT_` and `GD_` values in `players-session-classes.md`.
 
 #### 4.1 Where the options come from, their readers, and the four `-1` values (T01-217; medium unless said)
 
@@ -174,11 +174,26 @@ The table has 34 members: the 32 numeric ones listed above plus the two strings.
 | `sgp_ctFragsLimit`, `sgp_ctTimeLimit` | `OnIKilledPuppet`, `ReceiveFrags`; `OnStep` and `GetRemainingTime` of the game info |
 | `sgp_bEnableSprinting` | `CPlayerPuppetEntity::GetSpeedMultiplier` and the player's input |
 
-**The writers** are the settings screens (`menu-classes-session.md` section 4, which covers the options above). No reader through the game info was found for `sgp_ctMaxPlayers`, `sgp_ctPrivateSlots`, `sgp_bVoiceRequred`, `sgp_bPlayForStats`, `sgp_fSpawnerMultiplier` or `sgp_iScoreForExtraLife`; the session-start options (start mode, save and chapter names, boot type, continue, dedicated server) are read from the project's record and were not traced.
+**The writers** are the settings screens (`menu-classes-session.md` section 4, which covers the options above), and the start of a session (below).
+
+**The session start (T01-217; medium).** The project's start function takes a whole options record, keeps a copy as the session's record and then branches on `sgp_esgaStartAs`: 0 single player, 1 server, 2 client (join), 3 calls the routine the program also uses when a demo ends without looping (probably back to the menu, **low**), 4 demo playback. A record with a non-empty `sgp_strStartSaveGame` loads that save's stored level status first.
+
+| Option | Writers | Readers |
+|---|---|---|
+| `sgp_gtGameType` | the single-player start writes 1; a dedicated server writes 2, or 4 when the session name's `gametype` tag is `dm` or `deathmatch`; the `sam_bStartAsServer` boot writes 2; the screens | above |
+| `sgp_bContinuePlaying` | the single-player start writes 1, the server start 0, the level selection of a session writes 0 | `CWorldInfoEntity::PrepareChapterToStart`: when set and a stored level status exists, the status's options and statistics are copied back |
+| `sgp_strStartChapterName` | arrives with the record | `PrepareChapterToStart`: a non-empty name picks the chapter of that name and wins over "continue" |
+| `sgp_strStartSaveGame`, `sgp_esgaStartAs` | arrive with the record | the start function (above) |
+| `sgp_ctMaxPlayers`, `sgp_ctPrivateSlots` | the session settings screen (private is kept at or below the maximum) | the server start: public slots = maximum - private (never below 0), private slots = `sgp_ctPrivateSlots` |
+| `sgp_fSpawnerMultiplier` | **both the single-player and the server start overwrite it** with the console variable `mut_fSpawnerMultiplier` (initial value **1.0**) | **none found**: `CSpawnerEntity::GetMultiplier` (read from the machine code) multiplies the two spawning graphs, the spawning parameters' factor, the spawner's own member and `GetEnemyMultiplier`, not this option |
+| `sgp_bVoiceRequred`, `sgp_bPlayForStats`, `sgp_iScoreForExtraLife` | none found beyond the default, a whole-record copy and the console variable below | **none found** (low: only the member's position can be searched) |
+| `sgp_bDedicatedServer`, `sgp_cbtChapterBootType` | none found beyond the same | none found through the session record; the dedicated server is marked by a flag of the project instance, and the boot type is what `PrepareChapterToStart` returns |
+
+**A dedicated server's options** are one console variable holding a whole record, `sam_sgpGameOptions`: the server runs the script named by `sam_strOptionsScript`, when there is one, and then copies that record into the session's record. So every `sgp_` option can be set there (**medium**).
 
 **The per-player enemy term (read from the machine code of `GetEnemyMultiplier`, high):** outside single player it is `sgp_iEnemyMultiplierPerPlayer x 0.01` (single precision) `x GetCountOfActivePlayers`, truncated towards zero, floored at 0, and added to the base multiplier.
 
-`sgp_iEnemyMaxMultiplier`, where the chapter's enemy maxima are built, counts as 100 below 50 and is capped at 1000 (percent). No reader of `sgp_fSpawnerMultiplier` was found either (low: members are read by position, and only the places that reach the game info were looked at).
+`sgp_iEnemyMaxMultiplier`, where the chapter's enemy maxima are built, counts as 100 below 50 and is capped at 1000 (percent).
 
 ### 5. `COperatingParams` (4 members; parent none; 6 functions)
 
@@ -238,7 +253,7 @@ The class every `.ep` parameter class derives from (324 files hold the class: 32
 1. **Consumers of the 80 global members not already named in other parts: T01-212, partially resolved.** `om_ompOnProteins` is fully resolved (section 6). Newly found, with evidence, in section 1's table: the stay-in-area/circle-around-foe ratios, the legged puppet rotation limits, the wheeled-vehicle/aircraft fall-out limits, the object shoot-out time ratio, the auto-aiming-angle graph, the door and weapon sound ranges, the AI sight/delay members and the damage-multiplier chain (roughly 20 to 25 of the members that had no consumer before, depending on how the sound-range and difficulty-table groups are counted). **Still open, no consumer found:** the beacon/objective fade members (`ggp_fBeaconAndObjFadeOutHotSpot/FallOff/StayTime/FadeOutTime`), the three crosshair pairs (`ggp_ptxCrosshair` and its nav-beacon/objective siblings — possibly unused, see headline finding 6), the health-bar textures and the extra-life/extra-score sounds (`ggp_pbsExtraLife/ExtraScore`, `ggp_ptxPuppetHealthBarEdge/Tile`), `ggp_sndNoAmmoClick`, the generic-entity-tool reference (`ggp_pctGenericEntityTool`), the give-all-weapons flag word, and the exact byte-offset identity of the `gpp_msr` (`CMaterialSoundRanges`) fall-off/hot-spot pairs and of the serious-bomb/corpse-sink/debris members. A future pass with a real game install (to read `GlobalGameParameters.rsc`'s own reflection header) could turn the offset-based findings here into certain ones and may find the remaining consumers.
 2. **The six spawning graphs outside their end points** (`CGraphHolder::GetValue` of the engine): not read.
 3. **The environment record's roles, `GetInstanceMoveSpeed` and `CFeelerSetup`**: answered (T01-151, `puppet-record-members.md` section 8; T01-214, section 10).
-4. **The session options** (section 4.1): left are the readers of the session-start and network options: **T01-217** (with the menu parts).
+4. **The session options** (section 4.1): answered (T01-217). No reader of `sgp_bVoiceRequred`, `sgp_bPlayForStats`, `sgp_iScoreForExtraLife`, `sgp_bDedicatedServer`, `sgp_cbtChapterBootType` or `sgp_fSpawnerMultiplier` was found (low).
 
 ## Test vectors
 
