@@ -473,6 +473,8 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     run_script(
         &mut a,
         [
+            // Resume, Save, Load, Options, Restart Chapter, then Quit to Menu.
+            tap(KeyCode::ArrowDown),
             tap(KeyCode::ArrowDown),
             tap(KeyCode::ArrowDown),
             tap(KeyCode::ArrowDown),

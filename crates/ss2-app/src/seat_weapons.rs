@@ -154,7 +154,9 @@ impl SeatWeapons {
             let name = session.player_name(slot).unwrap_or_default().to_owned();
             let carried = self.take_away(&name);
             let start = session.gameplay().chapter_start().cloned();
-            let mut start = start.unwrap_or_default().level_start(carried.as_ref());
+            let start = start.unwrap_or_default();
+            let start = start.for_enemies(session.enemy_multiplier());
+            let mut start = start.level_start(carried.as_ref());
             if start.preferred_weapon.is_none() {
                 start.preferred_weapon = Some(DEFAULT_WEAPON.to_string());
             }

@@ -42,6 +42,9 @@ mod author.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
 - Options, Game: "Puppet radar offset Y" moves the radar up or down. The words in the options boxes and the buttons under them follow the game's language tables, and a quality preset you pick now sets the anti-aliasing too. Sliders and key bindings are drawn with the game's own box and marker pictures. "Choose left weapon" is shown while you pick the left hand's weapon.
+- With more enemies a level starts you with more ammunition, ammunition carried over the single player cap is no longer lost at a level change, and a level change no longer hands you Serious Bombs (T09-809).
+- The character choice page shows each character's picture (T09-783).
+- Menus: F1 in the pause menu opens the cheat panel when `sv_cheats` is on; Extras lists the movies by episode; up to 64 profiles. "Restart Chapter" left the pause menu, as the PC original has none (T10-157).
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
 - Mod makers: `ss2-app --hot-reload` serves the loose files of the install's `Content` folder and reads sounds and weapon timings (not damage or ammunition) again when you save them.
 - Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).

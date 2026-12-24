@@ -21,6 +21,9 @@
 //! `ToolPicked` is raised the tick after a character takes an entity in its hand
 //! ([`MomentLog::note_tool_picked`], T09-175), and the validity term `HasTool("GenericEntity")` is
 //! true while it holds one: the civilians' brains throw the gift at the player from there.
+//! `HasTool` also answers for every tool in the puppet's hands, by the tool file's name (T09-094).
+//! No tool file of the install is called `GenericItem`, so the three terms that ask for it never
+//! hold.
 //!
 //! `Idle` is raised by every puppet with a behaviour and no foe, each 1 to 2 seconds (T09-078).
 //!
@@ -333,11 +336,18 @@ pub fn build_situation(
         foe_angle: foe_place.map(|p| foe_angle(facing.0, facing.1, p - puppet.position)),
         closest_player_distance: closest_index(puppet.position, env.players)
             .map(|i| env.players[i].distance(puppet.position)),
-        tools: if puppet.moments.holds_picked {
-            vec![PICKED_TOOL_ID.to_string()]
-        } else {
-            Vec::new()
-        },
+        tools: puppet
+            .tools
+            .tools
+            .iter()
+            .map(|t| t.spec.id.clone())
+            .chain(
+                puppet
+                    .moments
+                    .holds_picked
+                    .then(|| PICKED_TOOL_ID.to_string()),
+            )
+            .collect(),
         war: env.war,
     }
 }

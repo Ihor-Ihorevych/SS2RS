@@ -226,6 +226,19 @@ impl App {
             {
                 self.toggle_mod(&id);
             }
+            SlotCommand::Load(entry)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Movies)
+                    && extras::episode_of_entry(&entry).is_some() =>
+            {
+                let folder = extras::episode_of_entry(&entry).unwrap_or_default();
+                let entries = extras::episode_movies(&self.levels, folder);
+                if let Some(screen) = &mut self.slots {
+                    screen.open_sub(entries);
+                }
+            }
             SlotCommand::Load(movie)
                 if self
                     .slots

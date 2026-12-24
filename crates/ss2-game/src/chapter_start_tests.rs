@@ -47,6 +47,7 @@ fn the_record_is_read_and_its_list_sets_the_counts() {
             lose_weapons: true,
             preferred_weapon: Some(2),
             ammo: vec![(AmmoKind::Shells, 30), (AmmoKind::HandGrenades, 0)],
+            enemies: 1,
         }
     );
     // "No preferred weapon" is stored as all ones.
@@ -230,4 +231,39 @@ fn the_retail_levels_start_with_their_first_chapters_gear() {
     }
     assert_eq!((zumzum.health, zumzum.armor), (100, 0));
     assert_eq!(weapon_in_hand(&zumzum), Some(8));
+}
+
+#[test]
+fn the_chapter_s_ammunition_grows_with_the_enemies_and_is_not_held_to_the_cap() {
+    let shells = ammo_cap(AmmoKind::Shells);
+    let one = chapter(1 << 3, 0.5).level_start(None);
+    assert_eq!(ammo_in(&one, AmmoKind::Shells), shells / 2);
+    let three = chapter(1 << 3, 0.5).for_enemies(3).level_start(None);
+    assert_eq!(ammo_in(&three, AmmoKind::Shells), shells * 3 / 2);
+    // The list's count is taken as it is, and a ratio above 1 is not cut.
+    let over = ChapterStart {
+        ammo: vec![(AmmoKind::Rockets, 999)],
+        ..chapter(1 << 3, 2.0)
+    };
+    let start = over.level_start(None);
+    assert_eq!(ammo_in(&start, AmmoKind::Rockets), 999);
+    assert_eq!(ammo_in(&start, AmmoKind::Shells), shells * 2);
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut cache = crate::weapon_data::WeaponDataCache::new(false);
+    let weapons = armed(&start, 1, AutoChangeWeapon::Off, &mut cache, &vfs);
+    assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 999);
+}
+
+#[test]
+fn a_level_change_drops_the_chapter_s_serious_bombs_but_keeps_those_held() {
+    let next = ChapterStart {
+        ammo: vec![(AmmoKind::SeriousBombs, 2)],
+        ..chapter(0, 0.0)
+    };
+    let mut carried = PlayerCarry::default();
+    let start = next.level_start(Some(&carried));
+    assert_eq!(ammo_in(&start, AmmoKind::SeriousBombs), 0);
+    carried.ammo.insert("SeriousBombs".into(), 1);
+    let start = next.level_start(Some(&carried));
+    assert_eq!(ammo_in(&start, AmmoKind::SeriousBombs), 1);
 }

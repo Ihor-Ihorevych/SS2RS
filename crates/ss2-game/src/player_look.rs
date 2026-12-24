@@ -60,6 +60,18 @@ pub fn find(vfs: &dyn Vfs, id: &str) -> Option<PlayerLook> {
     })
 }
 
+/// The picture of the character of the choice `id` on the original's choice page (`THUMBNAIL`), `None` when its file
+/// names none.
+#[must_use]
+pub fn thumbnail(vfs: &dyn Vfs, id: &str) -> Option<String> {
+    let id = clean_id(id);
+    let file = if id.is_empty() { SAM } else { &id };
+    let path = VfsPath::new(&format!("{FOLDER}/{file}.nfo")).ok()?;
+    let nfo = Nfo::parse(&vfs.read(&path).ok()?).ok()?;
+    let named = nfo.get("THUMBNAIL")?.trim();
+    (!named.is_empty()).then(|| named.to_owned())
+}
+
 /// What is told about the character of the choice `id` (the `.dsc` file next to its `.nfo`); empty without one.
 #[must_use]
 pub fn story(vfs: &dyn Vfs, id: &str) -> String {
@@ -146,5 +158,18 @@ mod tests {
         }
         assert_eq!(clean_id(&"x".repeat(MAX_LOOK_CHARS + 1)), "");
         assert_eq!(find(&game(), "nobody"), None);
+    }
+
+    #[test]
+    fn a_character_s_picture_is_the_one_its_file_names() {
+        let mut vfs = game();
+
+        vfs.insert(
+            &format!("{FOLDER}/Pic.nfo"),
+            "THUMBNAIL=\"t/pic.tex\"".into(),
+        )
+        .unwrap();
+        assert_eq!(thumbnail(&vfs, "pic").as_deref(), Some("t/pic.tex"));
+        assert_eq!(thumbnail(&vfs, "Bob"), None);
     }
 }

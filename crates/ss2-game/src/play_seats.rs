@@ -59,6 +59,7 @@ pub(super) struct PlayerState {
     pub(super) freezing: crate::hazards::Freezing,
     pub(super) vitals: PlayerVitals,
     pub(super) deaths: u32,
+    pub(super) serious_bombs_used: u32,
     pub(super) death_message: f32,
     pub(super) fell: i32,
     pub(super) dying: Option<f32>,
@@ -102,6 +103,7 @@ impl PlayerState {
             freezing: Default::default(),
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             deaths: 0,
+            serious_bombs_used: 0,
             death_message: 0.0,
             fell: 0,
             dying: None,
@@ -160,7 +162,7 @@ impl PlaySession {
             walker, rider, door_rider, grip, camera, mode, respawns, view, last_fall_damage,
             zoom_fov_multiplier, zoom_damage_scale, fire_before, throw_wound, fire_taken, boot,
             grenade, saw_shake, weapon_contacts, body_terms, drive, third_person, freezing,
-            vitals, deaths, death_message, fell, dying, abyss_fall, player_hits, voice, breath, pickups,
+            vitals, deaths, serious_bombs_used, death_message, fell, dying, abyss_fall, player_hits, voice, breath, pickups,
             power_ups, since_use, recharge, respawn_due, spawn_protection,
         );
     }

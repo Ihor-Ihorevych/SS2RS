@@ -1,5 +1,6 @@
 //! What stands beside the list when a player chooses who to look like (T09-783): the character with the focus, turning,
-//! and its story (the `.dsc` file next to its `.nfo`). Drawn by [`crate::loading_model`], as on the loading screen.
+//! its picture (`THUMBNAIL` of its `.nfo`) and its story (the `.dsc` file next to it). The figure is drawn by
+//! [`crate::loading_model`], as on the loading screen.
 //!
 //! Stand-in: the original has a page of pictures and a page for each character; here they are one.
 
@@ -10,12 +11,13 @@ use ss2_render::{Filter, ImageHandle, Renderer, UiFrame, UvRect};
 use ss2_ui::{Color, Rect};
 
 use crate::loading_model::{ModelInfo, ModelShow};
-use crate::loading_screen::{SX, SY, WRITING};
+use crate::loading_screen::{SX, SY, WRITING, upload};
 use crate::menu_view::MenuView;
 use crate::play::Levels;
 
 /// Where the story is written and where the character stands, in the original's 640 by 480 units.
-const STORY: [f32; 4] = [226.0, 120.0, 180.0, 266.0];
+const STORY: [f32; 4] = [226.0, 190.0, 180.0, 196.0];
+const PICTURE: [f32; 4] = [226.0, 120.0, 64.0, 64.0];
 const FIGURE: [f32; 4] = [414.0, 114.0, 176.0, 272.0];
 const PANEL: [f32; 4] = [220.0, 114.0, 370.0, 272.0];
 const PANEL_COLOR: Color = Color([0.0, 6.0 / 255.0, 60.0 / 255.0, 0.55]);
@@ -36,6 +38,7 @@ pub(crate) struct CharacterPage {
     id: Option<String>,
     show: Option<ModelShow>,
     picture: Option<ImageHandle>,
+    thumbnail: Option<ImageHandle>,
     story: String,
     since: Option<Instant>,
     /// The height of the whole story, once it was written.
@@ -55,7 +58,10 @@ impl CharacterPage {
     /// Show the character `id`, or nobody.
     pub(crate) fn set(&mut self, renderer: &mut Renderer, levels: &Levels, id: Option<&str>) {
         if self.id.as_deref() != id {
-            if let Some(old) = self.picture.take() {
+            for old in [self.picture.take(), self.thumbnail.take()]
+                .into_iter()
+                .flatten()
+            {
                 renderer.destroy_image(old);
             }
             *self = Self::default();
@@ -65,6 +71,8 @@ impl CharacterPage {
             self.id = Some(id.to_owned());
             self.since = Some(Instant::now());
             self.story = ss2_game::player_look::story(vfs.as_ref(), id);
+            self.thumbnail = ss2_game::player_look::thumbnail(vfs.as_ref(), id)
+                .and_then(|path| upload(renderer, vfs.as_ref(), &[&path]));
             let look = ss2_game::player_look::find(vfs.as_ref(), id);
             self.show = look.and_then(|look| {
                 let info = ModelInfo {
@@ -95,6 +103,18 @@ impl CharacterPage {
             return;
         }
         out.quad(rect(PANEL), PANEL_COLOR);
+        if let Some(thumbnail) = self.thumbnail {
+            let [x, y, _, h] = PICTURE;
+            // Square on any shape of screen: as wide as it is high.
+            let square = Rect {
+                x: x * SX,
+                y: y * SY,
+                w: h * SY,
+                h: h * SY,
+            };
+            let white = Color([1.0; 4]);
+            out.image_ex(thumbnail, square, UvRect::FULL, white, Filter::Linear);
+        }
         if let Some(picture) = self.picture {
             let white = Color([1.0; 4]);
             out.image_ex(picture, rect(FIGURE), UvRect::FULL, white, Filter::Linear);

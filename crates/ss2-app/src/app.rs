@@ -571,6 +571,7 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
         vfs,
     );
     weapons.set_combo_weapons(combo_weapons);
+    playing.session.sync_weapon_rules(&mut weapons);
     tracing::info!(?boot, ammo = ?start.ammo, "the chapter's inventory after a death");
     playing.weapons = Some(weapons);
 }
@@ -1430,10 +1431,14 @@ impl App {
         // (the test room) has the default weapons and the Colt up.
         let carried = self.pending_carry.take();
         let mut team = std::mem::take(&mut self.pending_team);
+        // T09-809: the ammunition a chapter gives follows the enemy multiplier, so the rules first.
+        self.set_session_rules(&mut session);
+        let multiplier = session.enemy_multiplier();
         let chapter = session.gameplay().chapter_start();
         let mut start = chapter
             .cloned()
             .unwrap_or_default()
+            .for_enemies(multiplier)
             .level_start(carried.as_ref());
         if chapter.is_none() && start.preferred_weapon.is_none() {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
@@ -1453,6 +1458,10 @@ impl App {
             weapons.set_combo_weapons(combo_weapons);
             weapons
         });
+        // Before any switch sets a cap: more enemies mean larger ones (T09-809).
+        if let Some(weapons) = &mut weapons {
+            session.sync_weapon_rules(weapons);
+        }
         if weapons.is_some() {
             tracing::info!(
                 health = start.health,
@@ -1957,6 +1966,7 @@ impl App {
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
                 MenuCommand::RestartChapter => self.restart_chapter(),
+                MenuCommand::Cheat(button) => self.cheat_button(button),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
@@ -2350,6 +2360,11 @@ impl App {
                 self.state.scene = Scene::Playing;
                 self.quick_load();
             }
+        } else if key == KeyCode::F1
+            && self.state.scene == Scene::Menu
+            && self.slots.is_none()
+            && self.open_cheats_page()
+        {
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
         } else if let Some(nav) = nav_for_key(key) {

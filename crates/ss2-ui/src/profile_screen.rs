@@ -44,7 +44,7 @@ pub const VISIBLE_ROWS: usize = 11;
 /// Rows the list moves per wheel notch.
 const ROWS_PER_NOTCH: f32 = 2.0;
 /// The most profiles (the original's console variable `plp_iMaxPlayerProfiles` is 4 on its console and not seen on PC).
-pub const MAX_PROFILES: usize = 16;
+pub const MAX_PROFILES: usize = 64;
 
 /// The names the original proposes for a new player, in its order; after them it counts "Serious Sam 1", "Serious Sam 2", ...
 const PROPOSALS: [&str; 9] = [

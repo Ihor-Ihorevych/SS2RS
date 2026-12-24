@@ -1578,7 +1578,8 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
             crate::items::ItemEffect::Ammo { .. } | crate::items::ItemEffect::AmmoPack { .. } => {
                 ammo += 1
             }
-            crate::items::ItemEffect::Weapon { .. } => weapon += 1,
+            crate::items::ItemEffect::Weapon { .. }
+            | crate::items::ItemEffect::ComboWeapons { .. } => weapon += 1,
         }
     }
     eprintln!(
