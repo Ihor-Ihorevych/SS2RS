@@ -350,6 +350,19 @@ fn every_demo_of_the_install_reads() {
         let bytes = std::fs::read(path).unwrap();
         let demo = Demo::from_bytes(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let tl = Timeline::build(&demo);
+        // every call on a puppet the stream created is named, in either build (T11-018)
+        let unnamed: Vec<u32> = tl
+            .calls
+            .iter()
+            .filter(|c| {
+                c.name.is_none()
+                    && tl
+                        .puppets()
+                        .any(|e| e.handle == c.handle && e.exists_at(c.time))
+            })
+            .map(|c| c.id)
+            .collect();
+        assert!(unnamed.is_empty(), "{}: {unnamed:?}", path.display());
         let counts: Vec<String> = demo
             .counts()
             .iter()
@@ -649,4 +662,95 @@ fn the_timeline_says_which_chapter_the_player_was_in() {
         };
         assert_eq!(crate::timeline::chapter_handle(&body, kinds), Some(600));
     }
+}
+
+#[test]
+fn a_call_is_named_by_its_number_and_its_targets_class() {
+    use crate::calls::name_of;
+    // the same number on two classes is two functions
+    assert_eq!(name_of("SPropEntity", 93, false), Some("Destroy"));
+    assert_eq!(
+        name_of("SHealthItemLEntity", 93, false),
+        Some("OnItemPicked")
+    );
+    // a legged character has the puppet's calls and its own
+    let legged = "SLeggedCharacterEntity";
+    assert_eq!(name_of(legged, 137, false), Some("DoExplode"));
+    assert_eq!(name_of(legged, 261, false), Some("DoKnockOut"));
+    assert_eq!(name_of("SAircraftCharacterEntity", 261, false), None);
+    // the shipped demos' build numbers the puppet calls differently
+    assert_eq!(name_of(legged, 132, true), Some("DoExplode"));
+    assert_eq!(name_of(legged, 261, true), Some("DoGenericLeapOntoFoe"));
+    assert_eq!(name_of(legged, 137, true), None);
+    assert_eq!(name_of("SDoorEntity", 93, false), None);
+}
+
+/// A level door's updates and a pickup call reach the timeline when the caller gives the level's
+/// classes; without them the doors are not read.
+#[test]
+fn doors_and_calls_on_level_entities_need_the_levels_classes() {
+    let sec = 1i64 << 32;
+    let block = |d: &mut Vec<u8>, t: i64| {
+        d.extend(b"TIME");
+        d.extend((t * sec).to_le_bytes());
+        d.extend(b"MSGS");
+    };
+    let door = |d: &mut Vec<u8>, kind: u8, state: Option<u32>, offset: f32| {
+        let mut w = BitWriter::new();
+        w.put(3, 8);
+        w.float(offset);
+        if let Some(v) = state {
+            w.put(4, 8);
+            w.ulong(v);
+        }
+        let body = w.finish();
+        d.push(kind);
+        d.extend(700u32.to_le_bytes());
+        d.push(body.len() as u8);
+        d.extend(body);
+    };
+    let mut d = b"DMSTAVTR".to_vec();
+    d.extend(16u32.to_le_bytes());
+    d.extend(b"TIME");
+    d.extend((10 * sec).to_le_bytes());
+    block(&mut d, 10);
+    d.push(7);
+    d.extend(2u16.to_le_bytes());
+    for (level, handle) in [(9000u32, 700u32), (9001, 701)] {
+        d.extend(level.to_le_bytes());
+        d.extend(handle.to_le_bytes());
+    }
+    // opening, then an update with the time alone keeps the state
+    door(&mut d, 13, Some(3), 0.125);
+    block(&mut d, 11);
+    door(&mut d, 12, None, 0.25);
+    d.push(14);
+    d.push(0);
+    d.extend(701u32.to_le_bytes());
+    d.extend(93u32.to_le_bytes());
+    d.extend(8u16.to_le_bytes());
+    d.extend(0u32.to_le_bytes());
+    d.extend(55u32.to_le_bytes());
+    d.extend(b"DMEN");
+    let demo = Demo::from_bytes(&d).unwrap();
+
+    let bare = Timeline::build(&demo);
+    assert!(bare.doors.is_empty());
+    assert_eq!((bare.calls.len(), bare.calls[0].name), (1, None));
+
+    let tl = Timeline::build_with_level(&demo, |id| match id {
+        9000 => Some("SDoorEntity"),
+        9001 => Some("SHealthItemMEntity"),
+        _ => None,
+    });
+    let at = |t: i64| tl.door_at(9000, t * sec).map(|s| (s.state, s.offset));
+    assert_eq!(at(9), None);
+    assert_eq!(at(10), Some((Some(3), 0.125)));
+    assert_eq!(at(11), Some((Some(3), 0.25)));
+    let call = &tl.calls[0];
+    assert_eq!(call.name, Some("OnItemPicked"));
+    assert_eq!(
+        (call.level_id, call.word(1), call.word(2)),
+        (Some(9001), Some(55), None)
+    );
 }
