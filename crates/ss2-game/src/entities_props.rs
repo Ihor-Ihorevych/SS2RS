@@ -228,6 +228,9 @@ pub struct PropRuntime {
     /// still struck where it was taken.
     #[serde(default)]
     pub(super) grab: Vec3,
+    /// How fast the hands are moving it, m/s: what it keeps when let go.
+    #[serde(default)]
+    pub(super) hand_velocity: Vec3,
     /// How it turns, radians per second about this axis, once let go.
     pub(super) spin: Vec3,
     /// The player has had it: it turns as it falls, until it lies still.
@@ -625,6 +628,7 @@ impl GameplayWorld {
             shown: None,
             grip: None,
             grab: Vec3::ZERO,
+            hand_velocity: Vec3::ZERO,
             spin: Vec3::ZERO,
             tumbling: false,
             casts_shadow: casts_dynamic_shadow(record),

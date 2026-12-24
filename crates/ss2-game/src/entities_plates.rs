@@ -530,6 +530,7 @@ impl GameplayWorld {
         prop.loose = None;
         prop.grip = None;
         prop.spin = Vec3::ZERO;
+        prop.hand_velocity = Vec3::ZERO;
         prop.tumbling = false;
         let under = bounds_of(prop.hulls());
         self.carried = Some(id);
@@ -580,7 +581,9 @@ impl GameplayWorld {
         }
     }
 
-    /// Let go of the carried prop with `velocity`; its scripts get `BeenThrown`.
+    /// Let go of the carried prop, giving it `velocity` on top of what the hands were moving it
+    /// with (the original only deletes the joint, and a throw is an impulse); its scripts get
+    /// `BeenThrown`.
     pub fn release_prop(&mut self, velocity: Vec3) -> bool {
         let Some(id) = self.carried.take() else {
             return false;
@@ -592,7 +595,7 @@ impl GameplayWorld {
             let mut body =
                 FreeBody::new(prop.position, false).with_own_collider(ColliderId(id.to_u64()));
             // A body at rest in mid-air would be left there: give it a push downwards.
-            body.launch(velocity + Vec3::NEG_Y * 0.1, false);
+            body.launch(velocity + prop.hand_velocity + Vec3::NEG_Y * 0.1, false);
             prop.loose = Some(body);
             prop.spin = off_centre_spin(prop, velocity, limits);
             self.items_revision += 1;
@@ -652,8 +655,12 @@ impl GameplayWorld {
         if dragged {
             by.y = floor_follow(physics, id, &bounds, by, speed * dt.max(0.0));
         }
+        prop.hand_velocity = Vec3::ZERO;
         if by.length() > MOVED {
             prop.shift(by);
+            if dt > 0.0 {
+                prop.hand_velocity = by / dt;
+            }
             self.items_revision += 1;
         }
         self.turn_carried(id, forward, dt);

@@ -686,3 +686,16 @@ fn a_prop_that_can_be_used_is_not_taken() {
     world.props.get_mut(&stone).unwrap().destroyed = true;
     assert!(!used(&world));
 }
+
+/// T09-828: the hands' own motion stays with a thing let go; a throw adds to it.
+#[test]
+fn a_prop_put_down_keeps_the_speed_the_hands_gave_it() {
+    let (mut world, ids) = world();
+    let physics = QueryWorld::default();
+    let eye = world.prop(ids[2]).unwrap().position + Vec3::Y * 2.0;
+    assert!(world.take_prop(ids[2]));
+    world.carry_prop(&physics, eye, Vec3::X, 2.0, 1.0 / 60.0);
+    assert!(world.release_prop(Vec3::ZERO));
+    let velocity = world.prop(ids[2]).unwrap().loose.unwrap().velocity();
+    assert!(velocity.x > 1.0, "{velocity}");
+}
