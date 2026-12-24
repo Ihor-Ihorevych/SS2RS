@@ -6774,16 +6774,26 @@ impl GameplayWorld {
             let mut executed: Option<brain::Executed> = None;
             // T09-086: the generic behaviour that just ended restarts the action timer
             // (`ResetActionTime`): the next think point is one think period away.
-            if action_tick.finished
-                && let Some(plan) = &brain_plan
-            {
-                puppet.ai.attack_cooldown = brain::next_think(
+            if let Some(plan) = &brain_plan {
+                brain::retime_think(
+                    &mut puppet.ai,
                     plan,
+                    puppet.blackboard.state,
+                    action_tick.blocking,
                     steering.area_ratio,
                     puppet_rnd,
                     think_multiplier,
                     &mut *rng,
                 );
+                if action_tick.finished {
+                    puppet.ai.start_think(brain::next_think(
+                        plan,
+                        steering.area_ratio,
+                        puppet_rnd,
+                        think_multiplier,
+                        &mut *rng,
+                    ));
+                }
             }
             let step = crate::ai::step_moving(
                 &mut puppet.ai,

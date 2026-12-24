@@ -425,8 +425,13 @@ fn raise_with(
     }
     // `ResetActionTime`: the next think point is a think period after this action.
     let area_ratio = plan.matched.map_or(-1.0, |m| m.area_ratio);
-    puppet.ai.attack_cooldown =
-        brain::next_think(&plan, area_ratio, env.puppet_rnd, env.think_multiplier, rng);
+    puppet.ai.start_think(brain::next_think(
+        &plan,
+        area_ratio,
+        env.puppet_rnd,
+        env.think_multiplier,
+        rng,
+    ));
     true
 }
 
