@@ -882,3 +882,27 @@ fn the_lights_of_the_jungle() {
         }
     }
 }
+
+/// T06-068: the flares that hang on a model name it (2,288 of the 2,501 of `wld-lighting.md`; 4 have no
+/// configuration and are not read).
+#[test]
+fn flares_name_the_model_they_hang_on() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut seen = HashSet::new();
+    let (mut flares, mut parented, mut on_a_model) = (0, 0, 0);
+    for path in files_with_extension(&vfs, "wld") {
+        let bytes = vfs.read(&path).unwrap();
+        if !seen.insert(bytes.clone()) {
+            continue;
+        }
+        let world = World::from_bytes(&bytes).unwrap();
+        let models: HashSet<u32> = world.static_models.iter().map(|m| m.serial).collect();
+        for flare in &world.flares {
+            flares += 1;
+            parented += u32::from(flare.parent.is_some());
+            on_a_model += u32::from(flare.parent.is_some_and(|p| models.contains(&p)));
+        }
+    }
+    assert_eq!((flares, parented, on_a_model), (2497, 2288, 2288));
+}

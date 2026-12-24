@@ -834,6 +834,8 @@ pub struct World {
 pub struct Flare {
     /// The entity's serial (`CEntity.1`).
     pub serial: u32,
+    /// The serial of the entity it hangs on (`SFlareEntity.2`, a static model): it goes with it.
+    pub parent: Option<u32>,
     /// The renderable's place in the world.
     pub translation: Vec3,
     /// `.2`: the flare's colour, ARGB.
@@ -928,6 +930,8 @@ struct Record {
 struct FlareEntity {
     #[meta(owner = "SFlareEntity", name = "1")]
     renderable: ObjectRef,
+    #[meta(owner = "SFlareEntity", name = "2", default)]
+    parent: ObjectRef,
 }
 
 #[derive(MetaDeserialize)]
@@ -2240,8 +2244,16 @@ fn flare(g: &Graph<'_>, o: &Object, serial: u32) -> Result<Flare> {
         FlareSource::Embedded(parts)
     };
     let (_, translation) = aspect.world.split();
+    let parent = entity
+        .parent
+        .0
+        .filter(|&id| id != 0)
+        .and_then(|_| g.object(entity.parent.0, &what).ok())
+        .and_then(|o| g.typed::<Entity>(o, "a flare's parent").ok())
+        .map(|e| e.serial);
     Ok(Flare {
         serial,
+        parent,
         translation,
         color: r.color,
         near: r.near,
