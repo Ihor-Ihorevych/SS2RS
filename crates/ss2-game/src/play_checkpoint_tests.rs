@@ -203,7 +203,11 @@ fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
     for weapon in ["2", "4", "6"] {
         assert!(joined.weapons.contains_key(weapon), "{weapon}: {joined:?}");
     }
-    assert_eq!(s.gameplay.earlier_chapter_weapons(), 1 << 2 | 1 << 4, "the chapter before and its Uzi");
+    assert_eq!(
+        s.gameplay.earlier_chapter_weapons(),
+        1 << 2 | 1 << 4,
+        "the chapter before and its Uzi"
+    );
 }
 
 /// The two-chapter level with the second chapter current, its enemy dead, and that chapter's

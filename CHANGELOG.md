@@ -76,6 +76,9 @@ mod author.
 
 ### Fixed
 
+- Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
+- Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
+- The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
