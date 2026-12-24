@@ -1474,6 +1474,8 @@ impl PlaySession {
         self.step_third_person(dt);
         if host {
             self.step_hazards(dt);
+        } else {
+            self.push_by_force_fields(dt);
         }
         // T08-035: a player of a team comes back alone, the world goes on.
         if host && self.respawn_due {
@@ -2205,6 +2207,20 @@ impl PlaySession {
         }
     }
 
+    /// T09-346: a force field (a river's current, an updraught) pushes the player along it. A co-op client does it for
+    /// its own player as the host does (T08-095).
+    fn push_by_force_fields(&mut self, dt: f32) {
+        let on_foot = (self.mode == Mode::Walk && self.vitals.is_alive() && dt > 0.0)
+            .then(|| (self.player_hull(), self.walker.velocity));
+        if let Some(velocity) = self.gameplay.step_force_fields(on_foot, dt) {
+            // A push that lifts him off the ground, or the ground's friction would eat it.
+            if velocity.y > self.walker.velocity.y + 1.0e-3 {
+                self.walker.grounded = false;
+            }
+            self.walker.velocity = velocity;
+        }
+    }
+
     /// T09-142: the level's killers against the player and the puppets, then the freezing zones
     /// against the player (`crate::hazards`). A flying (debug) camera is no player to them.
     fn step_hazards(&mut self, dt: f32) {
@@ -2301,15 +2317,7 @@ impl PlaySession {
                 });
             }
         }
-        // T09-346: a force field (a river's current, an updraught) pushes the player along it.
-        let on_foot = player.map(|hull| (hull, self.walker.velocity));
-        if let Some(velocity) = self.gameplay.step_force_fields(on_foot, dt) {
-            // A push that lifts him off the ground, or the ground's friction would eat it.
-            if velocity.y > self.walker.velocity.y + 1.0e-3 {
-                self.walker.grounded = false;
-            }
-            self.walker.velocity = velocity;
-        }
+        self.push_by_force_fields(dt);
         for amount in self
             .gameplay
             .take_script_player_damage_for(self.active_slot())

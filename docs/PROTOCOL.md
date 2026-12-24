@@ -107,6 +107,7 @@ wire format) and belongs there.
 | 0.0 (snapshot 15) | T09-066: a corpse record holds the speed, the spin and the rest time of the stiff body it has gone limp into. |
 | 0.0 (event) | T09-829: event tags 9 `Burst`, 11 `Death` and 12 `ModelBroke` end with three `i16`: how fast the thing was moving in the world's frame, in steps of 1/64 m/s, which its pieces take. `coop_events::LAYOUT` 10. |
 | 0.0 (event) | T08-093: event tag 10 `Impact` ends with the seat whose shot it was (`u8`, 255 for nobody's); that seat's machine has shown it by itself and ignores it, and it is not sent when nobody else is there. New tags, all cosmetic: 45 `Effect` (file, position, turn as four `i16`, `f32` size, seat), 46 `Touch` (`u8` 1 the beam, 0 the saw; surface, point, normal, direction, seat), 47 `Trail` (start, direction, `f32` length, `u8` moving, seat), 48 `Bubbles` (position, turn, seat), 49 `PuppetWater` (parameter file, `u8` drowns, position, turn). Tags 42 `ToolFlew` and 43 `PropSplash` are now really sent. `coop_events::LAYOUT` 11. |
+| 0.0 (snapshot 16) | T08-095: a blob after the effects: what scripts switched. The barrier fields, force fields and bouncers that are on (a bit each, in the order of the level), a byte for each shaker (0 at rest, else a number that changes with every start), the hidden static models, what can be used, the characters with a health bar over them, those nothing hurts, and the registered boss with its title. A list of another length than the level's is ignored. |
 
 ## LAN discovery packets (T08-019b)
 

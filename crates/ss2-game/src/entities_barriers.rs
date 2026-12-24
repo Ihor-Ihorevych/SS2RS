@@ -549,6 +549,18 @@ pub(super) struct Barriers {
 }
 
 impl Barriers {
+    /// Whether each barrier field, then each force field, is on (T08-095).
+    pub(super) fn switches(&self) -> impl Iterator<Item = bool> + '_ {
+        let fields = self.fields.values().map(|f| f.enabled);
+        fields.chain(self.force_fields.values().copied())
+    }
+
+    /// [`Self::switches`], to set.
+    pub(super) fn switches_mut(&mut self) -> impl Iterator<Item = &mut bool> {
+        let fields = self.fields.values_mut().map(|f| &mut f.enabled);
+        fields.chain(self.force_fields.values_mut())
+    }
+
     /// A placed character's barrier mode (mode 0 for one that is not listed).
     pub(super) fn mode_of(&self, id: EntityId) -> BarrierCollision {
         self.modes.get(&id).copied().unwrap_or_default()

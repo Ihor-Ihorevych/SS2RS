@@ -419,6 +419,14 @@ impl GameplayWorld {
     }
 }
 
+#[cfg(test)]
+impl GameplayWorld {
+    /// Give the force field `id` of a world made without a level file its volume.
+    pub(crate) fn insert_force_field(&mut self, id: EntityId, field: ForceField) {
+        self.barriers.volumes.insert(id, field);
+    }
+}
+
 /// A field that pushes now, in the world.
 pub(super) struct LiveField {
     area: TriggerArea,

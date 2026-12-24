@@ -269,6 +269,11 @@ mod diamonds_glue;
 
 pub use diamonds_glue::{DiamondFlare, HandLooks, HandPart};
 
+// What scripts switched, for the co-op clients.
+#[path = "entities_switches.rs"]
+mod switches;
+pub use switches::SwitchesNet;
+
 // Camera shakers.
 #[path = "entities_shakers.rs"]
 mod shaker_glue;
@@ -3030,6 +3035,9 @@ pub struct GameplayWorld {
     /// machine shows it already.
     #[serde(skip)]
     tap_effects: Option<Vec<(spawners::EffectEvent, Option<u8>)>>,
+    /// T08-095: the shakers as the host last told them.
+    #[serde(skip)]
+    replica_shakes: Vec<u8>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
     /// The static models that break (T09-163, `breakables`).
@@ -3297,6 +3305,7 @@ impl GameplayWorld {
             tap_messages: None,
             tap_statics: None,
             tap_effects: None,
+            replica_shakes: Vec::new(),
             props_revision: 0,
             scenery: breakables::Scenery::default(),
             items_revision: 0,
@@ -4570,9 +4579,7 @@ impl GameplayWorld {
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         let booted = self.macros.booted();
         self.boot_macros();
-        self.shake_clock += f64::from(dt);
-        let now = self.shake_clock;
-        self.burst_shakes.retain(|(_, s)| !s.is_over(now));
+        self.step_shakes(dt);
         self.flush_damage_reports();
         self.step_timer(dt);
         // T09-020g: a player born since the last tick is told once the scripts run.
