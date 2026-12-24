@@ -327,6 +327,7 @@ impl PlaySession {
             return;
         };
         let (lives, score) = (checkpoint.lives, checkpoint.score);
+        let checkpoint_seconds = checkpoint.seconds;
         // T09-835: each player as he began the chapter; one who was not there as one who joins it.
         let slot = self.active;
         let saved = self.saved_carry(slot).map(|c| (c.health, c.armor));
@@ -345,8 +346,11 @@ impl PlaySession {
         if let Some(score) = score {
             self.game_mode.set_score(score);
         }
-        // T09-802: the chapter's statistics are those of a player who still had lives to lose.
-        self.game_mode.unfreeze();
+        // T09-802: only a level's start counts the statistics again; frozen ones stand at the
+        // chapter's time now.
+        if let Some(seconds) = checkpoint_seconds {
+            self.game_mode.move_frozen(seconds);
+        }
         self.boot = Some(PlayerBoot::Restart);
     }
 

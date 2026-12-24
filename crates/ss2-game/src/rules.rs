@@ -423,9 +423,12 @@ impl SinglePlayerCampaign {
         self.frozen
     }
 
-    /// The statistics count again (a chapter's saved ones took their place).
-    pub fn unfreeze(&mut self) {
-        self.frozen = None;
+    /// A chapter's saved statistics took the place of frozen ones: they stay frozen
+    /// (`chapter-restore-players.md` section 5a), at `playing_time`.
+    pub fn move_frozen(&mut self, playing_time: f32) {
+        if let Some(frozen) = &mut self.frozen {
+            *frozen = playing_time;
+        }
     }
 
     /// The lives left and whether none are (T08-055: a team keeps each seat's own, swapped in

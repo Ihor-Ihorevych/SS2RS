@@ -597,3 +597,22 @@ fn a_level_put_back_is_seen_without_the_scope() {
     assert!(s.take_restored());
     assert!(!s.is_zoomed());
 }
+
+/// T09-855: "Restart Chapter" is not a level's start: statistics frozen by "Continue Playing"
+/// stay frozen, at the chapter's time.
+#[test]
+fn a_restart_leaves_the_statistics_frozen() {
+    let (mut s, _, _) = level();
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+    }
+    s.game_mode_mut().set_lives_state(0, true);
+    s.continue_after_game_over();
+    assert!(s.game_mode().frozen_at().is_some_and(|t| t > 1.0));
+    assert!(s.restart_chapter());
+    assert!(
+        s.game_mode().frozen_at().is_some_and(|t| t < 0.5),
+        "{:?}",
+        s.game_mode().frozen_at()
+    );
+}
