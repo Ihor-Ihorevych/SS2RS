@@ -54,7 +54,7 @@ impl App {
         // Over a game the page is that of the profile in play, with no list to change profiles on.
         if matches!(
             self.menu.screen(),
-            ScreenId::Pause | ScreenId::PauseOriginal
+            ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost
         ) {
             screen.open_settings_only();
         } else if self.profiles.is_none() {

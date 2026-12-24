@@ -494,6 +494,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: LoadGame,
             },
             Item::Button {
+                label: "PROFILE SETTINGS",
+                action: ProfileSettings,
+            },
+            Item::Button {
                 label: "PLAYERS",
                 action: Players,
             },
@@ -1541,6 +1545,25 @@ mod tests {
         assert_eq!(leave_question(CoopRole::Host), Question::LeaveCoopHost);
     }
 
+    /// A row added to the in-game menu belongs in the host's too.
+    #[test]
+    fn a_host_s_pause_menu_is_the_in_game_menu_and_the_players() {
+        let players = |i: &&Item| {
+            matches!(
+                i,
+                Item::Button {
+                    action: Action::Players,
+                    ..
+                }
+            )
+        };
+        let host = items(ScreenId::PauseHost);
+        assert_eq!(host.iter().filter(players).count(), 1);
+        let rest: Vec<&Item> = host.iter().filter(|i| !players(i)).collect();
+        let own: Vec<&Item> = items(ScreenId::PauseOriginal).iter().collect();
+        assert_eq!(rest, own);
+    }
+
     #[test]
     fn only_a_host_s_pause_menu_has_the_players() {
         let mut m = Menu::new(Settings::default());
@@ -1554,7 +1577,7 @@ mod tests {
             m.open_pause();
             assert_eq!(m.screen(), screen);
         }
-        nav_n(&mut m, NavInput::Down, 3);
+        nav_n(&mut m, NavInput::Down, 4);
         assert_eq!(
             nav(&mut m, NavInput::Activate),
             vec![MenuCommand::OpenPlayers]
