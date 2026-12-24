@@ -691,6 +691,30 @@ mod tests {
     }
 
     #[test]
+    fn a_flare_of_a_group_past_its_distance_is_not_drawn() {
+        let mut s = LodState {
+            vis_boxes: vec![VisBox {
+                rotation: ss2_core::math::Quat::IDENTITY,
+                center: Vec3::ZERO,
+                half: Vec3::splat(1.0),
+                cull: Some(50.0),
+                parent: None,
+            }],
+            ..LodState::default()
+        };
+        let (lamp, other) = (Vec3::new(3.0, 1.0, 0.0), Vec3::new(4.0, 1.0, 0.0));
+        s.vis_flares = one_group([(lamp.to_array().map(f32::to_bits), Some(0))].into_iter());
+        for (x, seen) in [(0.0, true), (300.0, false)] {
+            let camera = Camera {
+                position: Vec3::new(x, 0.0, 0.0),
+                ..Camera::default()
+            };
+            s.begin_frame(&camera, 1.0, 1.0);
+            assert_eq!((s.flare_drawn(lamp), s.flare_drawn(other)), (seen, true));
+        }
+    }
+
+    #[test]
     fn a_skinned_draw_fades_with_its_distance() {
         let mut s = state_at(Vec3::ZERO);
         s.tag_skinned(3).cull = Some(model(150.0));
