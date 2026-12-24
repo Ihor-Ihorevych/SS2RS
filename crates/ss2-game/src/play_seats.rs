@@ -600,6 +600,7 @@ impl PlaySession {
     pub(super) fn boot_at_the_start(&mut self, slot: PlayerSlot) {
         // The world is a new one: what he drove is not to be moved to where he drove it.
         self.drive = None;
+        self.forget_the_old_world();
         self.respawn_in_team();
         let (feet, _) = self.start_place();
         self.teleport(feet);
