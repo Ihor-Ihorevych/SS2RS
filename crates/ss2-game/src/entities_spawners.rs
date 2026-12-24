@@ -358,10 +358,9 @@ pub struct SpawnerInfo {
 }
 
 /// Which script command started a [`SpawnerRuntime`] (`spawner-state-machine.md` section 4: "the
-/// procedure is chosen by the script command, not by data") — `en_stSpawningType` 1-4; type 5
-/// (`SpawnOne`) has no runtime of its own (module docs on
-/// [`GameplayWorld::trigger_spawner_spawn_one`]: no delays, no states, it spawns and returns at
-/// once).
+/// procedure is chosen by the script command, not by data") — `en_stSpawningType` 1-5. A
+/// spawner only ever asked for `SpawnOne` has no runtime of its own (module docs on
+/// [`GameplayWorld::trigger_spawner_spawn_one`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum SpawnerKind {
     /// `SpawnSimple`: make `total` spawnees one by one.
@@ -373,6 +372,9 @@ pub(super) enum SpawnerKind {
     MaintainGroup,
     /// `RespawnByGroup`: make a group, wait until every member of it has died, make the next.
     RespawnByGroup,
+    /// A running procedure that `SpawnOne` took over: what was pending still runs, and every
+    /// entry makes one spawnee and stops.
+    SpawnOne,
 }
 
 /// The stored state number of `SpawnerState` (`spawner-state-machine.md` section 2) — only the
@@ -415,6 +417,8 @@ pub(super) enum Think {
     StartSpawning,
     /// `CommonEntryPoint`.
     CommonEntry,
+    /// The direct path of `SpawnOne` inside `CommonEntryPoint`: one spawnee, at once.
+    Direct,
 }
 
 /// One spawner's own running procedure (module docs), advanced by
@@ -557,6 +561,10 @@ impl SpawnerRuntime {
             SpawnerKind::Group => self.set_state(State::Idle, now),
             SpawnerKind::MaintainGroup => self.set_state(State::Maintain, now),
             SpawnerKind::RespawnByGroup => self.set_state(State::Rbg, now),
+            SpawnerKind::SpawnOne => {
+                self.set_state(State::Idle, now);
+                self.schedule(Think::Direct, now);
+            }
         }
     }
 
@@ -564,9 +572,14 @@ impl SpawnerRuntime {
     /// respawn-by-group table's last two rows: the initial delay before the first spawnee, the
     /// group delay at the start of a group, the single delay inside one.
     fn simple_delay(&self) -> f32 {
+        // `SpawnOne` made the cadence's group 1: every later spawnee starts a group.
+        let group = match self.kind {
+            SpawnerKind::SpawnOne => 1,
+            _ => self.group.max(1),
+        };
         if self.spawned == 0 {
             self.delay_initial
-        } else if self.spawned.is_multiple_of(self.group.max(1)) {
+        } else if self.spawned.is_multiple_of(group) {
             self.delay_group
         } else {
             self.delay_single
@@ -1134,11 +1147,26 @@ impl GameplayWorld {
     /// other spawn (`OneSpawned` and, its group being 1 from now on, `GroupSpawned` each time,
     /// `AllSpawned` at the total), it makes no more than the spawner's total, its spawn effect
     /// plays first (the answer is then the spawnee made before, if any), and the other commands
-    /// do nothing on that spawner afterwards. **Stand-in:** on a spawner whose procedure runs it
-    /// makes one more beside it, uncounted. Returns `None` for an id this world never recognised
+    /// do nothing on that spawner afterwards. On a spawner whose procedure runs, the spawnee is
+    /// counted into that run, the group of the events and delays becomes 1, and what the procedure had pending still
+    /// runs: it makes its spawnee, one more follows at once, and the spawner stops (T09-827).
+    /// Returns `None` for an id this world never recognised
     /// as a spawner, one that has made its total, or when the copy itself is refused (module docs
     /// on `Self::spawn_copy`).
     pub fn trigger_spawner_spawn_one(&mut self, spawner: EntityId) -> Option<EntityId> {
+        if let Some(i) = self.runtime_index(spawner) {
+            let rt = &mut self.spawners[i];
+            if rt.spawned >= rt.total {
+                return None;
+            }
+            rt.kind = SpawnerKind::SpawnOne;
+            // Only the group the events count becomes 1: the group the formation and the
+            // launcher are handed stays.
+            (rt.event_group, rt.times) = (1, 1);
+            let now = self.spawner_clock;
+            self.direct_spawn(i, now, &mut Vec::new());
+            return self.last_spawned(spawner);
+        }
         let setup = self.spawner_setups.get(&spawner)?;
         let (template, extras) = (Arc::clone(&setup.template), Arc::clone(&setup.extras));
         let base = extras.origin.unwrap_or(Placement {
@@ -1152,11 +1180,10 @@ impl GameplayWorld {
         });
         let total = setup.ct_total.max(1) as usize;
         let group = setup.ct_group.max(1) as usize;
-        let counted = self.spawners.iter().all(|s| s.entity != spawner);
         // Each `SpawnOne` counts as a spawn for the formation's slot (`en_ctSpawned`).
         let k = self.spawn_one_count.entry(spawner).or_insert(0);
         let index = *k as usize;
-        if counted && index >= total {
+        if index >= total {
             return None;
         }
         *k += 1;
@@ -1182,12 +1209,10 @@ impl GameplayWorld {
         } else {
             Some(self.make_spawnee(spawner, &template, origin, launch)?)
         };
-        if counted {
-            self.raise_spawner_event("OneSpawned", spawner);
-            self.raise_spawner_event("GroupSpawned", spawner);
-            if index + 1 == total {
-                self.raise_spawner_event("AllSpawned", spawner);
-            }
+        self.raise_spawner_event("OneSpawned", spawner);
+        self.raise_spawner_event("GroupSpawned", spawner);
+        if index + 1 == total {
+            self.raise_spawner_event("AllSpawned", spawner);
         }
         made
     }
@@ -1614,6 +1639,7 @@ impl GameplayWorld {
         match think {
             Think::StartSpawning => self.spawners[i].set_state(State::Slot, now),
             Think::CommonEntry => self.spawners[i].common_entry(now),
+            Think::Direct => self.direct_spawn(i, now, made),
             Think::Run(State::Slot) => {
                 let spawner = self.spawners[i].entity;
                 let next = if self.spawners[i].limit_type != 3 || self.spawning_allowed(spawner) {
@@ -1627,7 +1653,7 @@ impl GameplayWorld {
                 if self.spawn_source_of(self.spawners[i].entity).is_some() {
                     self.spawners[i].set_state(State::Source, now);
                 } else {
-                    self.spawn_one(i, now, made, None);
+                    self.spawn_one(i, now, made, None, false);
                 }
             }
             Think::Run(State::Source) => {
@@ -1637,7 +1663,7 @@ impl GameplayWorld {
                 match source.and_then(|s| Some((s, self.source_placement(s, &extras)?))) {
                     Some((source, at)) => {
                         if !self.wait_for_source(i, source, now) {
-                            self.spawn_one(i, now, made, Some(at));
+                            self.spawn_one(i, now, made, Some(at), false);
                         }
                     }
                     None => self.lose_spawn_source(i, now),
@@ -1697,6 +1723,7 @@ impl GameplayWorld {
         now: f64,
         made: &mut Vec<EntityId>,
         from_source: Option<Placement>,
+        direct: bool,
     ) {
         let rt = &self.spawners[i];
         let (spawner, extras, template) =
@@ -1732,7 +1759,9 @@ impl GameplayWorld {
             let (limit_type, lag) = (self.spawners[i].limit_type, self.spawners[i].lag_factor);
             self.slots.lag = (self.slots.lag - lag).max(0.0);
             self.wake_first_waiting(limit_type);
-            self.spawners[i].common_entry(now);
+            if !direct {
+                self.spawners[i].common_entry(now);
+            }
             return;
         }
         // `CountOneSpawned`: the handlers above may have changed the runtime, so look it up again.
@@ -1767,7 +1796,23 @@ impl GameplayWorld {
         };
         let curves = self.slots.curves;
         self.spawners[i].after_spawn_events(now, &curves);
-        self.spawners[i].common_entry(now);
+        if !direct {
+            self.spawners[i].common_entry(now);
+        }
+    }
+
+    /// `SpawnOne`'s direct path on a runtime: one spawnee, leaving whatever think is pending.
+    fn direct_spawn(&mut self, i: usize, now: f64, made: &mut Vec<EntityId>) {
+        let rt = &mut self.spawners[i];
+        rt.state = State::Idle;
+        if rt.spawned >= rt.total {
+            return;
+        }
+        let (spawner, extras) = (rt.entity, Arc::clone(&rt.extras));
+        let from_source = self
+            .spawn_source_of(spawner)
+            .and_then(|source| self.source_placement(source, &extras));
+        self.spawn_one(i, now, made, from_source, true);
     }
 }
 

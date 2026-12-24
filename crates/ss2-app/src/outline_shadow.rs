@@ -53,8 +53,8 @@ pub(crate) fn style(quality: ShadowQuality) -> Option<Style> {
     }
 }
 
-/// The most surface triangles one shadow is laid on.
-const MAX_SURFACES: usize = 1024;
+/// The most surface triangles one shadow is laid on. That of Kwongo falls on some 3200 of his arena's.
+const MAX_SURFACES: usize = 4096;
 /// A surface turned further from the light than this (the cosine) takes no shadow.
 const GRAZING: f32 = 0.1;
 /// The margin around the bones, as a share of their box's diagonal.
@@ -130,6 +130,13 @@ impl View {
         squash * self.to_light
     }
 
+    /// Whether the shadow can fall on `triangle`: `false` when it is wholly on the far side of one side of the space.
+    fn can_reach(&self, triangle: &[Vec3; 3]) -> bool {
+        let (low, high) = bounds(triangle.map(|p| self.to_light.transform_point3(p)));
+        let floor = self.min - Vec3::Z * self.reach;
+        high.cmpge(floor).all() && low.cmple(self.max).all()
+    }
+
     /// The world box of the space the shadow can fall in.
     fn region(&self) -> (Vec3, Vec3) {
         let back = self.to_light.transpose();
@@ -149,13 +156,20 @@ impl View {
     }
 }
 
-/// The surfaces of `world`'s static part near `view`, as triangles.
+/// The least and the greatest corner of a triangle.
+fn bounds(points: [Vec3; 3]) -> (Vec3, Vec3) {
+    let [a, b, c] = points;
+    (a.min(b).min(c), a.max(b).max(c))
+}
+
+/// The surfaces of `world`'s static part the shadow of `view` can fall on, as triangles.
 pub(crate) fn surfaces(world: &QueryWorld, view: &View) -> Vec<[Vec3; 3]> {
     let (min, max) = view.region();
     let mut out = Vec::new();
     let region = Region { min, max };
     world.static_triangles(&region, QueryFilter::default().mask, &mut |t| {
-        if out.len() < MAX_SURFACES {
+        // Most of what is near a character is outside the space its shadow falls in.
+        if out.len() < MAX_SURFACES && view.can_reach(&t) {
             out.push(t);
         }
     });
@@ -196,6 +210,7 @@ pub(crate) fn project(
     let (left, top) = (corner(tile % tiles), corner(tile / tiles));
     for triangle in surfaces {
         let points = triangle.map(|p| view.to_light.transform_point3(p));
+        let (low, high) = bounds(points);
         let Some(normal) = (points[1] - points[0])
             .cross(points[2] - points[0])
             .try_normalize()
@@ -216,7 +231,11 @@ pub(crate) fn project(
             (2, view.max.z, -1.0),
             (2, view.min.z - view.reach, 1.0),
         ] {
-            polygon = cut(&polygon, axis, at, sign);
+            // A side the whole triangle is on the right side of cuts nothing.
+            let farthest = if sign > 0.0 { low[axis] } else { high[axis] };
+            if (farthest - at) * sign < 0.0 {
+                polygon = cut(&polygon, axis, at, sign);
+            }
         }
         // Whole beside the character, fading below it: two parts, so that each fades evenly over its corners.
         for part in [

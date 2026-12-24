@@ -1124,7 +1124,7 @@ fn scene_of_world(
     }
 
     // The flares' images are read with the other textures, too.
-    let flares = flares::flares(&mut loader, &world.flares, world.sky.as_ref());
+    let (flares, flare_parents) = flares::flares(&mut loader, &world.flares, world.sky.as_ref());
 
     // The sky's faces are read with the other textures; a face whose image needs turning gets
     // its own turned copy after them.
@@ -1281,6 +1281,7 @@ fn scene_of_world(
         hazes,
         blooms,
         flares,
+        flare_parents,
         name,
         gravity: if world.gravity.is_finite() {
             world.gravity

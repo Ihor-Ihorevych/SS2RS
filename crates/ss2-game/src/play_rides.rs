@@ -111,6 +111,9 @@ pub(super) struct RideDrive {
     /// A hovercraft's spring, jump timer and tilt (T09-243).
     #[serde(default)]
     hover: crate::hover::Suspension,
+    /// The heading a rolling ball's seat was last sent to (T09-838).
+    #[serde(default)]
+    aim: Option<f32>,
     /// The primary and the secondary fire buttons on the ride's guns (T09-168: the second).
     guns: [GunClock; 2],
     /// Each gun's looping shooting clip while it plays (T09-233).
@@ -271,7 +274,7 @@ impl PlaySession {
             self.gameplay.fix_ride(ride, camera.position);
             return Some(ride);
         }
-        if !self.enter_ride(ride, seat) {
+        if !self.enter_climbing(ride, seat) {
             return None;
         }
         self.start_sequence(false);
@@ -349,6 +352,15 @@ impl PlaySession {
     /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
     /// names them).
     pub fn enter_ride(&mut self, ride: EntityId, seat: usize) -> bool {
+        let entered = self.enter_climbing(ride, seat);
+        if entered {
+            self.gameplay.sit_down(self.me());
+        }
+        entered
+    }
+
+    /// [`Self::enter_ride`] with the climb still to play (T09-838).
+    fn enter_climbing(&mut self, ride: EntityId, seat: usize) -> bool {
         // The world must know the player as a rider before it has ticked.
         self.gameplay.sync_player(
             self.active_slot(),
@@ -356,7 +368,7 @@ impl PlaySession {
             self.vitals.is_alive(),
             self.health(),
         );
-        self.gameplay.board(self.me(), ride, seat) && self.take_the_wheel(ride)
+        self.gameplay.board_climbing(self.me(), ride, seat) && self.take_the_wheel(ride)
     }
 
     /// Start driving `ride`, which the world already seats the player in (the use key just did, or
@@ -398,6 +410,7 @@ impl PlaySession {
             },
             turning: crate::facing::Turning::default(),
             thrust: true,
+            aim: None,
             hover: match self.gameplay.ride_profile(ride).map(|p| p.kind) {
                 Some(RideKind::Ground(Mobility {
                     hover: Some(hover), ..
@@ -526,6 +539,13 @@ impl PlaySession {
     /// One tick in the ride instead of walking.
     pub(super) fn step_ride(&mut self, input: &PlayInput, dt: f32) {
         let seated = self.gameplay.ride_of(self.me());
+        // T09-838: a script's `ExitAllRidersFromRide`. The original drops it for one who is
+        // getting on or off.
+        if self.gameplay.take_told_off(self.me())
+            && self.drive.as_ref().is_some_and(|d| d.sequence.is_none())
+        {
+            self.start_sequence(true);
+        }
         let Some(mut drive) = self.drive.take() else {
             return;
         };
@@ -548,6 +568,10 @@ impl PlaySession {
             self.dismount();
             return;
         };
+        // T09-838: sat down, once there is no climb left to play.
+        if drive.sequence.as_ref().is_none_or(|s| s.exiting) {
+            self.gameplay.sit_down(self.me());
+        }
         // Getting on or off.
         if let Some(sequence) = drive.sequence.as_mut() {
             sequence.elapsed += dt.max(0.0);
@@ -626,12 +650,32 @@ impl PlaySession {
                     drive.thrust = out.thrust || want.is_none();
                     out.turned
                 } else {
-                    let heading = if mobility.turns_to_walk {
+                    let heading = if mobility.seat_follows_keys {
+                        // The look's pitch shortens the way ahead, not the way aside.
+                        let flat = input.movement
+                            * Vec3::new(1.0, 1.0, self.camera.pitch().cos().max(0.0));
+                        drive.aim = key_heading(wanted, flat).or(drive.aim);
+                        drive.aim.unwrap_or(drive.yaw)
+                    } else if mobility.turns_to_walk {
                         wanted + walk_offset(input.movement, mobility.backward > 0.0)
                     } else {
                         wanted
                     };
-                    let turned = crate::turret::turn_step(drive.yaw, heading, mobility.turn * dt);
+                    // T09-838: a hovercraft's turn speeds up and slows down.
+                    let turned = if let Some(accel) = mobility.turn_accel {
+                        let (step, spin) = crate::turret::spin_step(
+                            drive.yaw,
+                            heading,
+                            drive.spin,
+                            mobility.turn,
+                            (accel, accel),
+                            dt,
+                        );
+                        drive.spin = spin;
+                        step
+                    } else {
+                        crate::turret::turn_step(drive.yaw, heading, mobility.turn * dt)
+                    };
                     drive.yaw += turned;
                     turned
                 };

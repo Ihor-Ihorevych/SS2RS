@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
 - **Menu size and wide screens:** Options, Video has "Menu size" (50 to 100 %) and "HUD on wide screens", which keeps the HUD near the middle of an ultrawide monitor instead of out at 21:9 (T10-057).
@@ -80,9 +81,8 @@ mod author.
 
 ### Fixed
 
-- Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
-- The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
-- The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
+- Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
 - The game no longer uses up more and more memory while its window is minimised or hidden and the game goes on, as in co-op (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
@@ -202,9 +202,6 @@ mod author.
 - An effect a level starts again is seen again, a projectile that raises dust is heard, a prop's landing does not carry as far, and lowered or raised ambient sounds are no longer cut or faded at the wrong moment (T06-067).
 - A prop put down or thrown keeps the motion of your hands; you can no longer pick up the thing you stand on; comets, rocks and snowballs break to pieces and shake the view where they hit; a barrel kicked apart blasts once (T09-828).
 - Every enemy that leaves something behind when it dies now does: only the first one of each kind did (T09-825).
-- A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
-- A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
-- The footballer now carries his ball (T09-849).
 - A homing shot that gets stuck, such as one of the Klodovik creatures, now blows up within about half a second, as in the original, instead of lying there until its time runs out (T09-846).
 - "Restart Chapter" now takes the playing time back with the chapter, so the time spent on the lost attempt no longer counts against the level's time bonus (T09-852).
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
@@ -219,6 +216,19 @@ mod author.
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
+- The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
+- The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
+- A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
+- The footballer now carries his ball (T09-849).
+- On the easiest difficulty, enemies that heal start healing at the same share of their health as on the others, not earlier, and a boss script that forbids healing now ends it (T09-855).
+- A script that asks a busy enemy spawner for one more enemy now ends that spawner's wave as the original does, instead of adding an extra enemy and letting the wave go on (T09-827).
+- Enemies that weave towards you now do so in the levels that place this order on them (before they ran straight), and the swing grows with the distance left as their files say (T09-832).
+- Vehicles: a hovercraft's turn now speeds up instead of starting at once, the seat on a rolling ball turns to the way you steer instead of where you look, and a level that orders you off a ride shows you climbing off (T09-838).
+- The pieces of a moving thing that breaks, or of a running enemy that bursts, fly on with its speed.
+- Co-op "Restart Chapter" gives every player back his own weapons, ammunition and health, not the host's.
+- A lamp's glow goes out when the lamp breaks, and goes with a model that moves.
 - Enemies that lob look up before they throw, and their high lobs are no longer flattened (T09-823).
 - HUD bars stack as in the original: for example a second power-up also drops by the height of the air, frost and boss bars (T10-162).
 - A freezing player's screen frosts over from the edges with the original's frost picture, instead of four whitened edges (T10-161).

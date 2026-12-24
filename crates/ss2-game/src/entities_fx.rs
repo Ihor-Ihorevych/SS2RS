@@ -165,6 +165,17 @@ impl GameplayWorld {
         std::mem::take(&mut self.death_bursts)
     }
 
+    /// How fast the puppet `entity` that exploded as it died was moving (T09-829: what flies from it moves on);
+    /// zero for one not known.
+    #[must_use]
+    pub fn death_velocity(&self, entity: EntityId) -> Vec3 {
+        self.death_velocities
+            .iter()
+            .rev()
+            .find(|(id, _)| *id == entity)
+            .map_or(Vec3::ZERO, |(_, velocity)| *velocity)
+    }
+
     /// The corpses that started to sink since the last call, for the presentation.
     pub fn take_corpse_sinks(&mut self) -> Vec<CorpseSink> {
         std::mem::take(&mut self.corpse_sinks)

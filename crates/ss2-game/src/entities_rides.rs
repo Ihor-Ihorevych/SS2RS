@@ -92,6 +92,12 @@ pub(super) struct RideState {
     #[serde(default)]
     approaching: BTreeMap<EntityId, Approach>,
     riders: BTreeMap<EntityId, Seated>,
+    /// The riders still climbing onto their seat: the ride has not heard of them yet (T09-838).
+    #[serde(default)]
+    climbing: BTreeSet<EntityId>,
+    /// The players a script told to get off, until their exit starts (T09-838).
+    #[serde(default)]
+    told_off: BTreeSet<EntityId>,
     /// The players whose ride died under them on a seat that takes its rider along (T09-837).
     #[serde(default)]
     wrecked: BTreeSet<EntityId>,
@@ -587,6 +593,17 @@ impl GameplayWorld {
     /// Sit `rider` (a puppet or a player) in seat `seat` of `ride`. `false` when it rides already,
     /// there is no such seat or it is taken.
     pub fn board(&mut self, rider: EntityId, ride: EntityId, seat: usize) -> bool {
+        let seated = self.board_climbing(rider, ride, seat);
+        if seated {
+            self.sit_down(rider);
+        }
+        seated
+    }
+
+    /// [`Self::board`] of a rider that has yet to climb on: the seat is his, but `StartedRiding`,
+    /// `NewRider` and `AllRidersSittingInRide` wait for [`Self::sit_down`], as the original waits
+    /// until he sits (T09-838).
+    pub(crate) fn board_climbing(&mut self, rider: EntityId, ride: EntityId, seat: usize) -> bool {
         let Some(name) = self
             .ride_profile(ride)
             .and_then(|p| p.seats.get(seat).map(|s| s.name.clone()))
@@ -631,11 +648,22 @@ impl GameplayWorld {
                 self.place_upright(rider, at, yaw);
             }
         }
-        // A rider that is still climbing on makes the ride say it again when everyone sits.
+        self.rides.climbing.insert(rider);
+        true
+    }
+
+    /// A rider that was climbing on has sat down; nothing for one that is not climbing.
+    pub(crate) fn sit_down(&mut self, rider: EntityId) {
+        if !self.rides.climbing.remove(&rider) {
+            return;
+        }
+        let Some(&Seated { ride, .. }) = self.rides.riders.get(&rider) else {
+            return;
+        };
+        // A new rider makes the ride say it again when everyone sits.
         self.rides.announced.remove(&ride);
         self.raise_spawner_event("StartedRiding", rider);
         self.raise_spawner_event("NewRider", ride);
-        true
     }
 
     /// `EnableUsage` / `DisableUsage` of a ride (T09-170): a ride a script closed is not offered
@@ -648,24 +676,35 @@ impl GameplayWorld {
         }
     }
 
+    /// Whether a script has told the player `rider` to get off since last asked.
+    pub(crate) fn take_told_off(&mut self, rider: EntityId) -> bool {
+        self.rides.told_off.remove(&rider)
+    }
+
     /// Take `rider` out of its seat; a puppet is put at the seat's enter point.
     pub fn leave_ride(&mut self, rider: EntityId) -> Option<Vec3> {
         // T09-771: one still on its way to the seat is called back.
         if self.rides.approaching.contains_key(&rider) {
             self.stop_walking(rider);
         }
+        // One thrown off before it sat never started riding (T09-838).
+        let sat = !self.rides.climbing.contains(&rider);
         let seated = self.unseat(rider)?;
         let exit = self.exit_point(seated.ride, seated.seat);
         if let Some(at) = exit {
             self.place_upright(rider, at, None);
         }
-        self.raise_spawner_event("StoppedRiding", rider);
+        if sat {
+            self.raise_spawner_event("StoppedRiding", rider);
+        }
         self.raise_spawner_event("RiderLost", seated.ride);
         exit
     }
 
     fn unseat(&mut self, rider: EntityId) -> Option<Seated> {
         let seated = self.rides.riders.remove(&rider)?;
+        self.rides.climbing.remove(&rider);
+        self.rides.told_off.remove(&rider);
         self.rides.motion.remove(&seated.ride);
         self.rides.announced.remove(&seated.ride);
         if let Some(fixed) = self.rides.walked.remove(&rider)
@@ -954,6 +993,12 @@ impl GameplayWorld {
             .values()
             .map(|s| s.ride)
             .filter(|ride| !self.rides.announced.contains(ride))
+            .filter(|&ride| {
+                self.rides
+                    .riders
+                    .iter()
+                    .all(|(r, s)| s.ride != ride || !self.rides.climbing.contains(r))
+            })
             .collect();
         for ride in full {
             self.rides.announced.insert(ride);
@@ -1434,7 +1479,7 @@ impl GameplayWorld {
 
     /// The script commands of rides: `ExitAllRidersFromRide`, `EnterRide`, `macMountRide` and
     /// `ExitRide`. `None` when `name` is none of them.
-    pub(super) fn ride_action(
+    pub(crate) fn ride_action(
         &mut self,
         targets: &[EntityId],
         name: &str,
@@ -1444,7 +1489,13 @@ impl GameplayWorld {
             "ExitAllRidersFromRide" => {
                 for &ride in targets {
                     for rider in self.riders_of(ride) {
-                        self.leave_ride(rider);
+                        // T09-838: a player climbs off as by his own key (his session plays it);
+                        // a puppet has no exit sequence here (stand-in).
+                        if self.players.contains_key(&rider) {
+                            self.rides.told_off.insert(rider);
+                        } else {
+                            self.leave_ride(rider);
+                        }
                     }
                 }
             }

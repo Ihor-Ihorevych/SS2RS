@@ -5,7 +5,8 @@
 //! * **Healing** (`php_slHealingStart`/`End`/`PerSec`): while recharging is allowed
 //!   (`macAllowRecharging`), a puppet under the start health begins to heal
 //!   (`HealingStarted`) and heals until it reaches the end health (`HealingStopped`),
-//!   invulnerable or not.
+//!   invulnerable or not. The two thresholds scale with the difficulty as the health does, and
+//!   forbidding it ends the healing under way.
 //! * **Flight**: a flying boss moves in three dimensions with the acceleration, deceleration and
 //!   speed of its air record. To a marker (its tactic's, or a scripted patrol's) it flies
 //!   straight; at its foe the movers keep it at the behaviour's altitude over him
@@ -605,20 +606,21 @@ impl GameplayWorld {
                 continue;
             };
             if puppet.script.no_recharge {
+                // Forbidding it ends the healing under way: allowed again, it starts anew.
+                vigour.healing = false;
                 continue;
             }
-            // Both thresholds move with the nominal health, as the difficulty scales it
-            // (`puppet-record-members.md` 3.2, T09-849).
-            let ratio = puppet
-                .body
-                .and_then(|b| b.max_health)
-                .filter(|file| *file > 0.0 && puppet.alignment == super::Alignment::Evil)
-                .map_or(1.0, |file| {
+            // The two thresholds scale with the difficulty as the health does, cut to whole
+            // points; the rate does not.
+            let scale = match puppet.body.and_then(|b| b.max_health) {
+                Some(file) if file > 0.0 && puppet.alignment == super::Alignment::Evil => {
                     super::enemy_nominal_health(file, enemy_health) / file
-                });
+                }
+                _ => 1.0,
+            };
             let (start, end) = (
-                (healing.start * ratio).trunc(),
-                (healing.end * ratio).trunc(),
+                (healing.start * scale).trunc(),
+                (healing.end * scale).trunc(),
             );
             if !vigour.healing {
                 if puppet.health < start {

@@ -61,6 +61,8 @@ The runtime source is a **copy of the editor record** (all of these equalities h
 
 `SFlareEntity` (2,501): `.1` → `CFlareRenderable`, `.2` → parent entity (a `CStaticModelEntity` in 2,288, null in 213), `.4` a list of two. The flare renderable's parent aspect is the parent model's renderable (2,278), null (215) or a `CDynamicBody` (8); its first member names the **flare configuration**: an embedded `CFlareConfiguration` (1,074) or an external file (1,427; the `.lfx` flare configuration, now specified in full in `fx.md`, T01-017 — confirmed: `.lfx` is referenced only from worlds, 62 `RFIL` entries to all 37 files). The property record links the flare to another entity in `CEntityProperties.7`: a `CPointLightProperties` (616), a `SFlareProperties` (609), a `CEffectProperties` (439), a `CStaticModelProperties` (65), one sound entity, or null (771). When it links to a point light, the **flare renderable's next sibling aspect (`CAspect.3`) is that light's source** in 599 of the 616 cases: the flare and its light are siblings under the same model.
 
+**A flare goes with its parent** (T06-068, `CFlareEntity`'s `OnBoot`, `OnShutDown`, `ExecuteDestruction`; medium): the destruction and the shutdown of the flare hide its renderable; a boot shows it again, places it where it was first and attaches it to the parent's part, so it moves with the parent.
+
 ## Environment entities
 
 `CBloomEntity` (0 to 2 per world), `CHazeEntity` (0 to 5; its renderable `CHazeEffectRenderable` is `CRenderingDomain.9`), `CCubeBackgroundEntity` (1 in 58 of the 59 worlds; the sky cube, `CCubeRenderable`): single post-processing and background effects. Their members were not analysed here (part h).

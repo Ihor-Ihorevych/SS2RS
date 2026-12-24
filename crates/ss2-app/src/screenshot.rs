@@ -163,6 +163,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             }
         }
         ScreenId::Pause | ScreenId::PauseOriginal => menu.open_pause(),
+        ScreenId::PauseHost => {
+            menu.set_coop_role(ss2_ui::CoopRole::Host);
+            menu.open_pause();
+        }
         ScreenId::Cheats => {
             menu.open_pause();
             menu.open_cheats();
@@ -537,6 +541,7 @@ fn slots_shot(
     use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
     let movies = mode == "movies";
     let mods = mode == "mods";
+    let players = mode == "players";
     let mode = if mode == "save" {
         SlotMode::Save
     } else {
@@ -615,8 +620,25 @@ fn slots_shot(
             screen.handle(UiInput::Nav(NavInput::Down));
         }
     }
+    if players {
+        // T10-018b: a host's list of players, asked about the second one with `SS2_SHOT_SLOTS_ASK`.
+        let row = |slot: u8, name: &str, ping: &str| {
+            let mut entry = SlotEntry::new(&format!("{slot}:{name}"), name, "", "");
+            entry.age = ping.to_string();
+            entry
+        };
+        screen = SlotScreen::new(
+            SlotMode::Players,
+            vec![row(1, "Ann", "34 ms"), row(2, "Bo", "81 ms")],
+        );
+        if std::env::var("SS2_SHOT_SLOTS_ASK").is_ok() {
+            screen.handle(UiInput::Nav(NavInput::Down));
+            screen.handle(UiInput::Nav(NavInput::Activate));
+        }
+    }
     let picture = screen
         .focused()
+        .filter(|_| !players)
         .and_then(|e| crate::loading_screen::level_picture(renderer, &levels, &e.level_id));
     view.set_level_picture(renderer, picture);
     let mut list = DrawList::default();
