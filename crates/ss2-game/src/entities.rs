@@ -7084,7 +7084,7 @@ impl GameplayWorld {
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                 let yaw = facing::heading_of(puppet_forward(puppet));
                 let patrol_turn = puppet.patrol.turn_multiplier();
-                let result = puppet.turning.step(&facing::TurnInput {
+                let input = facing::TurnInput {
                     yaw,
                     dt,
                     want: walk.map(facing::heading_of),
@@ -7098,7 +7098,13 @@ impl GameplayWorld {
                         look_ahead || patrol.face.is_some(),
                         motion.look_cone.to_radians(),
                     ),
-                });
+                };
+                // T09-858: an aircraft's turn slows as it comes round.
+                let result = if motion.turn_ease > 0.0 {
+                    puppet.turning.step_eased(&input, motion.turn_ease)
+                } else {
+                    puppet.turning.step(&input)
+                };
                 turned = result.turned;
                 // A body in the air and a flier on its pass go on while they turn.
                 let committed = matches!(
