@@ -263,10 +263,7 @@ impl LevelSounds {
                     if e.looping && e.voice.is_some_and(|v| audio.is_playing(v)) {
                         // The loop that is playing finishes, then it stops: just short of the next multiple of the
                         // time one round takes at its pitch, so that no next round is heard to start.
-                        match length_of(e.sound)
-                            .map(|l| l / e.pitch)
-                            .filter(|l| *l > 0.0)
-                        {
+                        match length_of(e.sound).map(|l| l / e.pitch).filter(|l| *l > 0.0) {
                             Some(length) => {
                                 let into = (self.clock - e.started).max(0.0);
                                 let rest = length - into % length - LOOP_END_MARGIN;

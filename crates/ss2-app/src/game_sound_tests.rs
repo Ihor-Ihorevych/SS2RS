@@ -796,9 +796,17 @@ fn a_static_sounds_times_follow_its_pitch_as_the_originals_do() {
     // A 4 s file at half pitch loops in 8 s and stops 0.05 s short of the end of its round.
     let mut audio = NullAudio::new();
     let mut sounds = LevelSounds::register(&mut audio, &[slow(7)]);
-    command(&mut audio, &mut sounds, StaticSoundCommand::PlayLooping(ENTITY));
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::PlayLooping(ENTITY),
+    );
     wait(&mut audio, &mut sounds, 1.0);
-    command(&mut audio, &mut sounds, StaticSoundCommand::StopLooping(ENTITY));
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::StopLooping(ENTITY),
+    );
     wait(&mut audio, &mut sounds, 6.9);
     assert_eq!(audio.playing_count(), 1, "still in its round at 7.9 s");
     wait(&mut audio, &mut sounds, 0.06);
@@ -820,7 +828,11 @@ fn a_static_sounds_times_follow_its_pitch_as_the_originals_do() {
 
     let mut audio = NullAudio::new();
     let mut sounds = LevelSounds::register(&mut audio, &[slow(7)]);
-    command(&mut audio, &mut sounds, StaticSoundCommand::PlayOnce(ENTITY));
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::PlayOnce(ENTITY),
+    );
     wait(&mut audio, &mut sounds, 3.9);
     assert_eq!(audio.playing_count(), 1);
     wait(&mut audio, &mut sounds, 0.2);

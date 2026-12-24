@@ -583,6 +583,7 @@ impl ContactAudio {
 
     /// Play what `surface` has for `event` at `point`, `gain` times as loud (T09-299: a prop's
     /// landing).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn play_at_volume(
         &mut self,
         audio: &mut dyn Audio,

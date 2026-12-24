@@ -182,7 +182,7 @@ fn choose_or_silence(
 /// `Dust`; a hit on a puppet or a model raises none, as for the particles.
 fn dust_of(burst: &ProjectileBurst, surface_event: &str) -> Option<WeaponContact> {
     let contact = burst.contact.filter(|c| c.collider.is_none())?;
-    (surface_event == PROP_LAND_EVENT).then(|| WeaponContact {
+    (surface_event == PROP_LAND_EVENT).then_some(WeaponContact {
         event: PROP_LAND_EVENT,
         impact: SurfaceImpact {
             surface: Surface::World(contact.material),
