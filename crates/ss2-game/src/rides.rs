@@ -221,9 +221,12 @@ impl Lean {
     }
 }
 
-/// How fast a hovercraft or a rolling ball turns to the way the player looks, radians per second
+/// How fast a hovercraft turns to the way the player looks, radians per second
 /// (`hpp_fMaxHVelocity` of the hover fighter, 150 degrees a second).
 pub const VEHICLE_TURN: f32 = 150.0 * std::f32::consts::PI / 180.0;
+
+/// The same for the seat of a rolling ball whose file does not say (`rbpp_fSeatRotationVelocity`).
+const SEAT_TURN: f32 = std::f32::consts::TAU;
 
 /// What moving the ride means.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -681,7 +684,8 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         accel,
         decel: accel,
         jump: number(root, "rbpp_fMaxJumpVelocity").unwrap_or(0.0),
-        turn: VEHICLE_TURN,
+        // The seat on the ball turns at its own speed (T09-837).
+        turn: number(root, "rbpp_fSeatRotationVelocity").map_or(SEAT_TURN, f32::to_radians),
         lean: None,
         hover: None,
         turns_to_walk: false,
