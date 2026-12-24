@@ -3120,13 +3120,20 @@ impl App {
                         "script message"
                     );
                     // T10-141: the Game options' boxes say which speakers are written and which are heard.
-                    if self.game.speech.subtitles_of(line.speaker) {
+                    // T10-160: and a dead player gets neither, nor the icon.
+                    let alive = playing.session.vitals().is_alive();
+                    let (written, heard) = hud_view::line_reaches(
+                        alive,
+                        self.game.speech.subtitles_of(line.speaker),
+                        self.game.speech.voice_of(line.speaker),
+                    );
+                    if written {
                         self.hud
                             .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
                     }
                     // T06-030: and heard.
                     if let Some(sound) = &line.sound
-                        && self.game.speech.voice_of(line.speaker)
+                        && heard
                     {
                         self.sound.say(&mut playing.sounds, line.speaker, sound);
                     }
@@ -3134,7 +3141,9 @@ impl App {
                     if let Some(jingle) = &line.jingle {
                         self.sound.jingle(&mut playing.sounds, jingle);
                         // T09-092: the finder's Netricsa icon stays for the message and half a second.
-                        self.hud.show_netricsa_for(line.stay + 0.5);
+                        if alive {
+                            self.hud.show_netricsa_for(line.stay + 0.5);
+                        }
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.

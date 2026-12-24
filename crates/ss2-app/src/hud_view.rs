@@ -575,15 +575,19 @@ impl HudView {
 
     /// Advance the HUD by `dt` seconds with this frame's values.
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
-        self.hud.update(dt, state);
         // T04-031b: a player back from the dead comes out of black with no old flashes, however he was respawned (a
         // co-op respawn in place puts no chapter back, and a client only sees his health return).
         let dead = state.health <= 0.0;
         if self.was_dead && !dead {
             self.restart_fade();
-            self.hud.damage.clear();
+            self.hud.player_booted();
+        }
+        if dead && !self.was_dead {
+            self.hud.player_died();
+            self.netricsa_left = 0.0;
         }
         self.was_dead = dead;
+        self.hud.update(dt, state);
         self.boot_age += dt;
         self.target_age += dt;
         self.netricsa_left = (self.netricsa_left - dt).max(0.0);
@@ -679,6 +683,7 @@ impl HudView {
         // T09-582: the icon is one of the elements drawn over a cutscene camera's shot too.
         if (state.visible || state.on_camera)
             && let Some(m) = &metrics
+            && !self.was_dead
             && (self.netricsa || self.netricsa_left > 0.0)
             && let Some((w, h)) = assets.image_size(HudImage::NetricsaIcon)
         {
@@ -1029,6 +1034,12 @@ fn ammo_name(kind: AmmoKind) -> &'static str {
     }
 }
 
+/// Whether a script's line is written and whether it is heard: a player who is not alive gets neither
+/// (`SayNetricsaInternal` and its two siblings), else the options of its speaker decide.
+pub(crate) fn line_reaches(alive: bool, subtitles: bool, voice: bool) -> (bool, bool) {
+    (alive && subtitles, alive && voice)
+}
+
 /// A speaker of `ss2_game` as the HUD's talker.
 pub(crate) fn talker_of(speaker: ss2_game::entities::Speaker) -> Talker {
     match speaker {
@@ -1140,6 +1151,27 @@ mod tests {
         view.hit(5.0, None);
         view.update(0.1, &alive);
         assert!(view.hud.damage.any());
+    }
+
+    /// T10-160: the dead are told nothing, and what was on the screen for them is gone when they are back.
+    #[test]
+    fn a_dead_player_hears_no_lines_and_returns_to_an_empty_screen() {
+        assert_eq!(line_reaches(true, true, false), (true, false));
+        assert_eq!(line_reaches(false, true, true), (false, false));
+        let alive = HudState::default();
+        let dead = HudState {
+            health: 0.0,
+            ..HudState::default()
+        };
+        let mut view = HudView::new();
+        view.say(Talker::Netricsa, "Watch the plane", 30.0);
+        view.picked(&ItemEffect::Treasure { score: 10 }, false);
+        view.update(0.1, &alive);
+        assert!(view.hud.messages.shown().is_some());
+        view.update(0.1, &dead);
+        assert!(view.hud.messages.shown().is_none());
+        view.update(0.1, &alive);
+        assert!(view.hud.pickup.shown().is_none());
     }
 
     #[test]

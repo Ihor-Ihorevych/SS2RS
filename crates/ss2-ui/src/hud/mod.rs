@@ -545,6 +545,22 @@ impl Hud {
         self.since = [SHAKE_END; SHAKING];
     }
 
+    /// The player died: the conversation element wants to be shown only for a living one, and the lines of the dead
+    /// are gone by the time he is back (`CHudElement::Reset` at the boot).
+    pub fn player_died(&mut self) {
+        self.messages.clear();
+    }
+
+    /// The player was booted again: every element is reset, so no pickup or extra life line stays and no number
+    /// shakes for having changed with the boot.
+    pub fn player_booted(&mut self) {
+        self.pickup.clear();
+        self.damage.clear();
+        self.extra_life = None;
+        self.last = [None; SHAKING];
+        self.since = [SHAKE_END; SHAKING];
+    }
+
     /// What [`overlays::boss`] takes as its flash for a boss that is or is not `invulnerable` now.
     #[must_use]
     pub fn boss_flash(&self, invulnerable: bool) -> Option<f32> {
