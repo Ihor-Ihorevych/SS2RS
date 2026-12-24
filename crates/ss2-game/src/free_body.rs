@@ -43,7 +43,7 @@
 //!   for the coarser substeps). The solver's softness
 //!   (an iterative, spring-like contact) is not reproduced: the contact here is exact.
 //! - One ball stands for the hulls of an item's or a puppet's body (a prop's are swept as
-//!   themselves, [`crate::prop_body`]); a body takes the material of the first hull on a body. A
+//!   themselves, `crate::prop_body`); a body takes the material of the first hull on a body. A
 //!   hit collider with several hulls counts as its model's one material, and a corpse's or a piece
 //!   of debris' as the default surface.
 //! - "Random friction" bodies (with `phy_bFrictionRandomized` on) have their two friction
@@ -420,7 +420,7 @@ pub struct Surfaces<'a> {
 
 impl Surfaces<'_> {
     /// The same for a body that rolls about the level axis `axis`: across it the friction is
-    /// [`ROLLING`] of what it is along it.
+    /// `ROLLING` of what it is along it.
     #[must_use]
     pub fn rolling(mut self, axis: Option<Vec3>) -> Self {
         self.roll = axis;
@@ -467,7 +467,7 @@ fn holds(normal: Vec3, mu: f32) -> bool {
 }
 
 /// [`holds`] of a body that may roll about `roll`: the part of the slope across that axis is held
-/// by [`ROLLING`] of the friction only.
+/// by `ROLLING` of the friction only.
 fn holds_rolling(normal: Vec3, mu: f32, roll: Option<Vec3>) -> bool {
     let Some(axis) = roll else {
         return holds(normal, mu);
