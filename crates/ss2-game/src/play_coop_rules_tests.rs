@@ -705,3 +705,36 @@ fn a_player_who_comes_back_is_protected_from_his_next_action() {
         assert!(!shielded(&mut s), "3 s are over: {slot:?}");
     }
 }
+
+#[test]
+fn a_blast_of_the_second_player_turns_a_puppet_on_him() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    let at = s.gameplay_mut().puppet(id).unwrap().position;
+    let blast = Explosion {
+        position: at + Vec3::Y,
+        ..blast_at(&s, 1)
+    };
+    let mut targets = s.gameplay_mut().damage_targets_mut();
+    crate::play::apply_seat_explosion(&blast, &ss2_physics::query::QueryWorld::new(), &mut targets);
+    drop(targets);
+    assert_eq!(s.gameplay_mut().puppet(id).unwrap().damaged_by_seat, 1);
+}
+
+#[test]
+fn a_hunt_ordered_while_nobody_is_seen_goes_for_that_seat() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    s.update(&PlayInput::default(), DT);
+    s.cheat_notarget = true;
+    s.update(&PlayInput::default(), DT);
+    // With nobody in the list a hunt names the seat.
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(1));
+    puppet.foes.rank = crate::foe::Rank::Hunting;
+    // The first one seen again is seat 1: seat 0 lies dead.
+    kill(&mut s);
+    s.cheat_notarget = false;
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(foe_of(&mut s, id), Some(crate::foe::Foe::Player(0)));
+}

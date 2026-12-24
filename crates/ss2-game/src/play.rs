@@ -73,6 +73,19 @@ use crate::{campaign::PlayerCarry, chapter_start::PlayerBoot};
 /// level spawns can ever collide with it).
 pub const PLAYER_TARGET: TargetId = TargetId(0);
 
+/// [`projectile::apply_explosion`] in the turn of the seat that launched it: what it hurts learns
+/// which player that was, whoever's turn the session is in.
+fn apply_seat_explosion(
+    explosion: &projectile::Explosion,
+    physics: &dyn ss2_physics::query::SpatialQuery,
+    targets: &mut [&mut dyn crate::projectile::DamageTarget],
+) -> Vec<crate::damage::KillCredit> {
+    let before = GameplayWorld::blame_seat(u32::from(explosion.shooter));
+    let kills = projectile::apply_explosion(explosion, physics, targets);
+    GameplayWorld::blame_seat(before);
+    kills
+}
+
 /// How close a puppet-owned projectile must come to the axis of the player's hull
 /// ([`PlayerHull::axis_distance`]: 0.1 m off its surface) before
 /// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
@@ -1080,7 +1093,7 @@ impl PlaySession {
                 let mut shooters: Vec<u8> = Vec::new();
                 for explosion in &applied {
                     let before = self.last_kills.len();
-                    self.last_kills.extend(projectile::apply_explosion(
+                    self.last_kills.extend(apply_seat_explosion(
                         explosion,
                         &self.physics,
                         &mut targets,
@@ -1230,8 +1243,11 @@ impl PlaySession {
                         new_slots.iter().position(|s| s == slot)
                     });
                 } else if new_slots != self.foe_slots {
-                    // T09-322: the first player came; nobody holds a player foe yet.
-                    self.gameplay.wake_foe_managers();
+                    // T09-322: the first player is there (again). While nobody was, a script named
+                    // its hunted players by seat: each moves to its place in the list.
+                    self.gameplay.remap_foe_players(|seat| {
+                        new_slots.iter().position(|s| usize::from(s.0) == seat)
+                    });
                 }
                 self.gameplay
                     .set_ai_player_slots(new_slots.iter().map(|s| u32::from(s.0)).collect());
