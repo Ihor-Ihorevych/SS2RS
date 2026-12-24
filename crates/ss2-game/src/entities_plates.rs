@@ -658,7 +658,11 @@ impl GameplayWorld {
         let distance = Ray::new(eye, forward)
             .and_then(|ray| physics.raycast(&ray, distance + room, &solid_filter()))
             .map_or(distance, |hit| (hit.distance - room).clamp(0.0, distance));
-        let mut to = eye + forward * distance - bounds.center();
+        // A prop the grip cannot carry, or one with "disable centering", hangs from where it was taken hold of;
+        // every other is held by its middle (`puppet-carry-rides.md` 1.5).
+        let by_grab = prop.by_grip || prop.mass >= limits.max_carrying_mass;
+        let held = bounds.center() + if by_grab { prop.grab } else { Vec3::ZERO };
+        let mut to = eye + forward * distance - held;
         let mut speed = limits.carry_speed(prop.mass);
         if dragged {
             // Too heavy to lift: it goes along the floor, the slower the heavier, and stays on

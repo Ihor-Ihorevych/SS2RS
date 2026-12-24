@@ -742,3 +742,34 @@ fn a_prop_that_breaks_in_the_hands_is_told_as_thrown() {
     assert_eq!(world.carried_prop(), None);
     assert_eq!(world.named_event_counts.get("ObjectThrown"), Some(&1));
 }
+
+/// T09-829: a heavy prop, or one with "disable centering", hangs from the point it was taken hold of; another is
+/// brought by its middle.
+#[test]
+fn a_heavy_prop_hangs_from_where_it_was_taken_hold_of() {
+    for (mass, by_grip, off) in [
+        (33.3_f32, false, false),
+        (33.3, true, true),
+        (300.0, false, true),
+    ] {
+        let (mut world, ids) = world();
+        let stone = ids[2];
+        world.props.get_mut(&stone).unwrap().mass = mass;
+        world.props.get_mut(&stone).unwrap().by_grip = by_grip;
+        let eye = Vec3::new(20.4, 2.0, 0.0);
+        assert!(world.take_prop_from(stone, eye, Vec3::NEG_Y));
+        let grab = world.props.get(&stone).unwrap().grab;
+        assert!(grab.x > 0.2, "{grab}");
+        let physics = QueryWorld::default();
+        for _ in 0..600 {
+            world.carry_prop(&physics, eye, Vec3::NEG_Z, 2.0, 1.0 / 60.0);
+        }
+        let prop = world.props.get(&stone).unwrap();
+        let middle = bounds_of(prop.hulls()).unwrap().center();
+        let held = middle + if off { prop.grab } else { Vec3::ZERO };
+        assert!(
+            (held.x - eye.x).abs() < 0.05,
+            "{mass} kg, {by_grip}: {middle}, grab {grab}"
+        );
+    }
+}
