@@ -237,6 +237,18 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Co-op: a player who joins in the place of one who left finds the items that one had picked up.
+- Co-op: the "press to use" prompt shows while a teammate carries something.
+- A fast enemy shot that passes through you on its way to a wall now hits you.
+- A rider who dies in his seat no longer goes on firing the ride's guns.
+- Co-op: an enemy rocket that hits one player now also hurts the teammates standing next to him.
+- Co-op: the Serious Score power-up applies to the kills of the player who has it, also with rockets and other projectiles.
+- Co-op: kills made with a ride count for the rider in the statistics.
+- Co-op: an extra life earned while you are out of lives now lets you respawn.
+- Enemy gunfire now hits you in a high-hovering ride.
+- Co-op: while a teammate carries something you can still use levers and rides and throw grenades.
+- Co-op: a player who leaves while carrying something drops it, so the others can use things and throw grenades again.
+- Co-op: enemies no longer lose track of who is who once a player is dead or unseen: they strike at and keep out of the right player's body, and turn on the player who shot, was heard or was named by the level, not always the first one. A boss a script tells to die stays. A burn counts for the player who lit it, a kill with a ride counts for its driver, and on a dedicated server the level no longer thinks an absent first player stands in its areas.
 - In co-op a dead player's body now goes limp as enemies' do.
 - Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
 - Ice and snow are now slippery under the player.
@@ -247,7 +259,6 @@ mod author.
 - A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
 - A crouched player leaning on a wall no longer stands up into a low ceiling.
 - Particle effects left far behind no longer keep places in the particle budget.
-- Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
 - Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
 - An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
 - Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.

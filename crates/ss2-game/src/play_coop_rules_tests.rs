@@ -705,3 +705,204 @@ fn a_player_who_comes_back_is_protected_from_his_next_action() {
         assert!(!shielded(&mut s), "3 s are over: {slot:?}");
     }
 }
+
+// ---- T09-855: a second seat ----------------------------------------------------------------
+
+/// A prop in the hands of the player in `slot`.
+fn give_a_prop(s: &mut PlaySession, slot: u32) {
+    use ss2_sim::{Record, Transform};
+    let at = s.feet() + Vec3::new(0.0, 1.0, -2.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(7, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        ss2_sim::RecordValue::File("Models/Box.mdl".into()),
+    );
+    let id = s.gameplay_mut().spawn_records(&[record]).entities[0]
+        .1
+        .unwrap();
+    s.gameplay_mut().set_carrier_slot(slot);
+    assert!(s.gameplay_mut().take_prop(id));
+}
+
+#[test]
+fn a_teammate_who_leaves_lets_go_of_what_he_carried() {
+    let mut s = team();
+    give_a_prop(&mut s, 1);
+    s.unseat_player(PlayerSlot(1));
+    assert_eq!(s.gameplay_mut().carried_prop(), None);
+}
+
+#[test]
+fn an_extra_life_brings_back_the_player_at_play_who_was_out() {
+    let mut s = team();
+    s.as_player(PlayerSlot(0), kill);
+    s.game_mode.set_lives_state(0, true);
+    s.game_mode.add_score(crate::rules::EXTRA_LIFE_SCORE);
+    s.as_player(PlayerSlot(1), |_| {});
+    assert_eq!(s.seat_lives(PlayerSlot(0)), (0, false));
+}
+
+#[test]
+fn a_shot_that_ends_on_one_player_blasts_the_other_too() {
+    use crate::projectile::{ProjectileSpawn, TargetId};
+    // Whichever of the two it meets.
+    for (met, beside) in [(0, 1), (1, 0)] {
+        let mut s = team();
+        let health = |s: &PlaySession, slot| s.player_info(PlayerSlot(slot)).unwrap().health;
+        let feet = |s: &PlaySession, slot| s.player_info(PlayerSlot(slot)).unwrap().feet;
+        let mut class = crate::play::tests::test_projectile(5.0, 0.01);
+        class.area_damage = crate::projectile::Pair::flat(20.0);
+        class.damage_hotspot = crate::projectile::Pair::flat(4.0);
+        class.damage_falloff = crate::projectile::Pair::flat(10.0);
+        // On the far side of the one it meets from the other.
+        let away = (feet(&s, met) - feet(&s, beside)).normalize() * 0.4;
+        s.projectiles.spawn(ProjectileSpawn {
+            class,
+            position: feet(&s, met) + away + Vec3::Y,
+            direction: Vec3::Y,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: TargetId(99),
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        s.spawn_protection = 0.0;
+        s.as_player(PlayerSlot(1), |s| s.spawn_protection = 0.0);
+        let before = [health(&s, 0), health(&s, 1)];
+        s.step_seats(&[], DT);
+        let after = [health(&s, 0), health(&s, 1)];
+        assert!(after[met as usize] < before[met as usize], "the one it met");
+        assert!(after[beside as usize] < before[beside as usize], "beside");
+        // Once: the shot is gone.
+        s.step_seats(&[], DT);
+        assert_eq!(after, [health(&s, 0), health(&s, 1)]);
+    }
+}
+
+#[test]
+fn a_shot_through_two_players_in_line_meets_the_first_of_them() {
+    use crate::projectile::{ProjectileSpawn, TargetId};
+    for (first, behind) in [(0, 1), (1, 0)] {
+        let mut s = team();
+        let health = |s: &PlaySession, slot| s.player_info(PlayerSlot(slot)).unwrap().health;
+        let feet = |s: &PlaySession, slot| s.player_info(PlayerSlot(slot)).unwrap().feet;
+        let way = (feet(&s, behind) - feet(&s, first)).normalize();
+        s.projectiles.spawn(ProjectileSpawn {
+            class: crate::play::tests::test_projectile(20.0, 3600.0),
+            position: feet(&s, first) - way * 3.0 + Vec3::Y,
+            direction: way,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: TargetId(99),
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        s.spawn_protection = 0.0;
+        s.as_player(PlayerSlot(1), |s| s.spawn_protection = 0.0);
+        let before = [health(&s, 0), health(&s, 1)];
+        s.step_seats(&[], DT);
+        assert!(
+            health(&s, first) < before[first as usize],
+            "the first {first}"
+        );
+        assert_eq!(health(&s, behind), before[behind as usize], "behind");
+    }
+}
+
+#[test]
+fn serious_score_is_the_shooters_own() {
+    use crate::items::PowerUpIndex;
+    use crate::projectile::DamageTarget as _;
+    use crate::projectile::ProjectileSpawn;
+    let mut s = team();
+    let victim = hunter(&mut s);
+    let puppet = s.gameplay_mut().puppet_mut(victim).unwrap();
+    puppet.kill_score = 100;
+    puppet.health = 1.0;
+    puppet.alignment = crate::entities::Alignment::Evil;
+    let (target, at) = (puppet.target_id(), puppet.position);
+    s.as_player(PlayerSlot(1), |s| {
+        s.power_ups.receive(PowerUpIndex::Score, s.play_time, false);
+    });
+    s.projectiles.set_launch_slot(1);
+    let id = s.projectiles.spawn(ProjectileSpawn {
+        class: crate::play::tests::test_projectile(50.0, 1.0),
+        position: at + Vec3::Y,
+        direction: Vec3::NEG_Z,
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: PLAYER_TARGET,
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    });
+    s.projectiles.hit_at_once_on(id, target);
+    s.projectiles.set_launch_slot(0);
+    s.step_seats(&[], DT);
+    let theirs = s.player_stats(PlayerSlot(1)).unwrap();
+    assert_eq!((theirs.kills, theirs.score), (1, 500));
+}
+
+#[test]
+fn a_blast_of_the_second_player_turns_a_puppet_on_him() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    let at = s.gameplay_mut().puppet(id).unwrap().position;
+    let blast = Explosion {
+        position: at + Vec3::Y,
+        ..blast_at(&s, 1)
+    };
+    let mut targets = s.gameplay_mut().damage_targets_mut();
+    crate::play::apply_seat_explosion(&blast, &ss2_physics::query::QueryWorld::new(), &mut targets);
+    drop(targets);
+    assert_eq!(s.gameplay_mut().puppet(id).unwrap().damaged_by_seat, 1);
+}
+
+#[test]
+fn a_hunt_ordered_while_nobody_is_seen_goes_for_that_seat() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    s.update(&PlayInput::default(), DT);
+    s.cheat_notarget = true;
+    s.update(&PlayInput::default(), DT);
+    // With nobody in the list a hunt names the seat.
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(1));
+    puppet.foes.rank = crate::foe::Rank::Hunting;
+    // The first one seen again is seat 1: seat 0 lies dead.
+    kill(&mut s);
+    s.cheat_notarget = false;
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(foe_of(&mut s, id), Some(crate::foe::Foe::Player(0)));
+}
+
+/// T09-855: a burn goes on in the name of who lit it, not of whoever's turn steps the world.
+#[test]
+fn a_fire_of_the_second_player_turns_and_scores_for_him() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    let target = crate::projectile::DamageTarget::target_id(s.gameplay_mut().puppet(id).unwrap());
+    let before = crate::entities::GameplayWorld::blame_seat(1);
+    s.flames.ignite(target, Vec3::Y);
+    crate::entities::GameplayWorld::blame_seat(before);
+    for _ in 0..70 {
+        s.step_seats(&[], DT);
+    }
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    assert_eq!(puppet.damaged_by_seat, 1);
+    puppet.health = 1.0;
+    for _ in 0..70 {
+        s.step_seats(&[], DT);
+    }
+    assert_eq!(s.player_stats(PlayerSlot(1)).unwrap().kills, 1);
+    assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().kills, 0);
+}

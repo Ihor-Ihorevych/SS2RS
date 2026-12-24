@@ -89,3 +89,24 @@ fn a_reset_to_the_chapter_ends_the_wait_between_two_grenades() {
     let theirs = s.as_seat(PlayerSlot(1), |s| throw(s, &mut ammo));
     assert_eq!(theirs, Some(true), "his teammate");
 }
+
+/// T09-855: a teammate with a prop in his hands does not stop the others throwing.
+#[test]
+fn what_a_teammate_carries_does_not_stop_a_grenade() {
+    use ss2_sim::{Record, RecordValue, Transform};
+    let (mut s, mut ammo) = armed(1);
+    assert!(s.seat_player(crate::coop::PlayerSlot(1), "Two"));
+    let record = Record {
+        placement: Some(Transform::from_translation([30.0, 1.0, 30.0])),
+        ..Record::new(9, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let prop = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.set_carrier_slot(1);
+    assert!(s.gameplay.take_prop(prop));
+    assert!(throw(&mut s, &mut ammo));
+}

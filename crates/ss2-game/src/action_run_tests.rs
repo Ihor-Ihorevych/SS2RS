@@ -843,6 +843,15 @@ fn die_kills_the_puppet_and_a_dead_puppet_leaves_the_roster() {
     assert_eq!(world.corpses().count(), 1, "it leaves a corpse");
 }
 
+/// T09-855: `SBADie` is a lethal hit, which the level's registered boss ignores.
+#[test]
+fn die_does_not_kill_the_level_s_boss() {
+    let (mut world, id) = world_doing(CbAction::Die, 0.0);
+    world.puppet_mut(id).unwrap().script.boss = true;
+    step(&mut world, Vec3::new(2.0, 0.0, 0.0), 0.1);
+    assert!(world.puppet(id).is_some_and(|p| p.alive));
+}
+
 #[test]
 fn lose_foe_makes_the_puppet_forget_and_wait_before_looking_again() {
     // The band thinks at every tick, so each time the puppet perceives the player again it loses

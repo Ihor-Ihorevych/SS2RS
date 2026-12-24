@@ -106,6 +106,7 @@ session_state! {
         view: PlayerView,
         last_fall_damage: Option<u32>,
         projectiles: ProjectileWorld,
+        seat_takers: [Option<String>; crate::coop::MAX_PLAYERS],
         flames: Flames,
         fire_before: bool,
         throw_wound: Option<f32>,
@@ -232,6 +233,8 @@ impl PlaySession {
         // T08-022c: the players of the saved co-op game who are not here leave no body to hunt and no share in the
         // enemies' strength; those who are (or come) are seated anew.
         for slot in 1..crate::coop::MAX_PLAYERS {
+            // T09-855: the saved takes may be another's than of him who sits here now.
+            self.take_over_seat(slot);
             if self.seat_info[slot].is_none() {
                 self.gameplay.remove_player(slot as u32);
             }

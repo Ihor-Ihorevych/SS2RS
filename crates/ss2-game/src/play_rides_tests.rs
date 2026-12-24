@@ -1246,6 +1246,40 @@ fn a_ride_gun_stops_when_its_shots_run_out() {
     assert_eq!(clicks(&mut s), 0);
 }
 
+/// T09-855: a rider who lies dead in his seat does not go on firing the ride's gun.
+#[test]
+fn a_dead_rider_does_not_fire_the_rides_gun() {
+    // An open seat: what hits the rider hurts him and not the craft.
+    let profile = RideProfile {
+        seats: vec![Seat {
+            flags: crate::rides::SEAT_PLAYER_DAMAGED,
+            ..seat()
+        }],
+        ..aircraft(Some(one_ray_gun()))
+    };
+    let (mut s, ride) = session_of(profile, "SAircraftCharacterEntity");
+    s.respawn_on_fire = true;
+    press_use(&mut s);
+    s.gameplay.puppet_mut(ride).unwrap().script.ammo[0] = Some(3);
+    s.apply_damage_to_player(Damage {
+        amount: 100_000.0,
+        damage_type: DamageType::Unset,
+        dealer: Dealer::World,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+    assert!(!s.vitals.is_alive());
+    assert_eq!(s.riding(), Some(ride));
+    let fire = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    for _ in 0..30 {
+        s.update(&fire, DT);
+    }
+    assert_eq!(s.gameplay.ride_ammo(ride, 0), Some(3));
+}
+
 #[test]
 fn only_a_legged_mount_jumps_by_itself() {
     let walk = ss2_physics::controller::WalkConfig::PROVISIONAL;
@@ -1699,11 +1733,19 @@ fn a_co_op_client_knows_that_his_hands_are_full() {
 #[test]
 fn a_flown_kicker_kicks_what_it_flies_into() {
     for nose in [None, Some(Vec3::new(0.0, 1.0, -2.0))] {
-        flies_into_an_enemy(nose);
+        flies_into_an_enemy(nose, 5000.0);
     }
 }
 
-fn flies_into_an_enemy(nose: Option<Vec3>) {
+/// T09-855: what a ride kills is its rider's on the team's board.
+#[test]
+fn a_kill_by_a_ride_is_the_riders() {
+    let s = flies_into_an_enemy(None, 50.0);
+    let stats = s.player_stats(crate::coop::PlayerSlot(0)).unwrap();
+    assert_eq!(stats.kills, 1);
+}
+
+fn flies_into_an_enemy(nose: Option<Vec3>, health: f32) -> PlaySession {
     use crate::puppet_body::{Kick, PuppetBody};
     let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
     s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
@@ -1753,8 +1795,16 @@ fn flies_into_an_enemy(nose: Option<Vec3>) {
         ..Record::new(2, "SLeggedCharacterEntity")
     }
     .member("CEntity", "1", RecordValue::Int(2))
-    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(5000))
-    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(5000));
+    .member(
+        "SPuppetEntity",
+        "en_slHealth",
+        RecordValue::Int(health as i64),
+    )
+    .member(
+        "SPuppetEntity",
+        "en_slHealthMax",
+        RecordValue::Int(health as i64),
+    );
     let victim = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
     s.gameplay.puppet_mut(victim).unwrap().alignment = crate::entities::Alignment::Evil;
     let ahead = PlayInput {
@@ -1764,7 +1814,8 @@ fn flies_into_an_enemy(nose: Option<Vec3>) {
     for _ in 0..60 {
         s.update(&ahead, DT);
     }
-    assert!(s.gameplay.puppet(victim).unwrap().health < 5000.0);
+    assert!(s.gameplay.puppet(victim).is_none_or(|p| p.health < health));
+    s
 }
 
 /// One ray bullet a tenth of a second, from a gun ahead of the ride's middle.
@@ -2060,4 +2111,64 @@ fn restarting_the_chapter_does_not_move_a_teammates_ride_to_where_he_drove_it() 
     assert!(seated.is_none(), "{seated:?}");
     let now = s.gameplay.puppet(ride).unwrap().model_transform;
     assert!(now.abs_diff_eq(placed_as, 1e-2), "{now} from {placed_as}");
+}
+
+/// T09-855: a teammate with a prop in his hands does not take the others' use key.
+#[test]
+fn what_a_teammate_carries_does_not_stop_the_use_key() {
+    use crate::coop::PlayerSlot;
+    let (mut s, ride) = session();
+    assert!(s.seat_player(PlayerSlot(1), "Two"));
+    let record = Record {
+        placement: Some(Transform::from_translation([30.0, 1.0, 30.0])),
+        ..Record::new(9, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let prop = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.set_carrier_slot(1);
+    assert!(s.gameplay.take_prop(prop));
+    assert_eq!(s.use_object(), Some(ride));
+    assert_eq!(s.riding(), Some(ride));
+    assert_eq!(s.gameplay.carried_prop(), Some(prop), "still in his hands");
+}
+
+/// T09-855 (T09-270): an enemy's bullets meet a rider where his craft hovers, not on the ground.
+#[test]
+fn a_bullet_meets_a_rider_where_his_ride_hovers() {
+    use super::super::EnemyShot;
+    use crate::aim::ShotAim;
+    use crate::enemy_bullets::{BulletKind, BulletShot};
+    let (mut s, ride) = session();
+    press_use(&mut s);
+    s.gameplay.puppet_mut(ride).unwrap().position += Vec3::Y * 12.0;
+    let craft = s.gameplay.puppet(ride).unwrap().position;
+    let eye = craft + Vec3::Y;
+    s.camera.set_position(eye);
+    let at = eye + Vec3::new(0.0, -1.6, -12.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let shooter = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.puppet_mut(shooter).unwrap().model_transform *=
+        ss2_core::math::Mat4::from_rotation_y(std::f32::consts::PI);
+    let health = s.gameplay.puppet(ride).unwrap().health;
+    let shot = BulletShot {
+        count: 1,
+        damage: 10.0,
+        damage_type: DamageType::Bullet,
+        kind: BulletKind::RayStaticTrail,
+        velocity: 80.0,
+        reach: 160.0,
+    };
+    s.fire_enemy_shot(shooter, EnemyShot::Bullets(shot), ShotAim::STAND_IN);
+    assert!(s.gameplay.puppet(ride).unwrap().health < health);
 }

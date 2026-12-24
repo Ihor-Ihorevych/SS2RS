@@ -45,7 +45,7 @@ impl PlaySession {
     ) -> Result<Option<ProjectileId>, String> {
         if !self.vitals.is_alive()
             || self.riding().is_some()
-            || self.gameplay.carried_prop().is_some()
+            || self.carrying()
             // A rounding's worth of slack, so that whole ticks add up.
             || self.grenade.wait > 1.0e-4
         {
@@ -78,7 +78,7 @@ impl PlaySession {
         if self.replica.is_none()
             || !self.vitals.is_alive()
             || self.riding().is_some()
-            || self.gameplay.carried_prop().is_some()
+            || self.carrying()
             || self.grenade.wait > 1.0e-4
         {
             return Ok(None);

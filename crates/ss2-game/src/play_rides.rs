@@ -822,7 +822,8 @@ impl PlaySession {
             if !held {
                 drive.clicked[slot] = false;
             }
-            let fire = held && !busy && loaded;
+            // T09-855: a rider who lies dead in his seat presses the key only to come back.
+            let fire = held && !busy && loaded && self.vitals.is_alive();
             let (started, due) = drive.guns[slot].step(gun, fire, dt);
             let ended = drive.guns[slot].ended(fire, gun.wait_after);
             if started.is_some() {
@@ -882,9 +883,10 @@ impl PlaySession {
             return;
         }
         for victim in kicks.killed {
-            let score = self.gameplay.kill_score_of(victim);
-            self.game_mode.add_score(self.scored(score));
+            let score = self.scored(self.gameplay.kill_score_of(victim));
+            self.game_mode.add_score(score);
             self.kills += 1;
+            self.credit_seat(self.active.0, score);
         }
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
@@ -1270,9 +1272,10 @@ impl PlaySession {
             })
             .collect();
         for victim in killed {
-            let score = self.gameplay.kill_score_of(victim);
-            self.game_mode.add_score(self.scored(score));
+            let score = self.scored(self.gameplay.kill_score_of(victim));
+            self.game_mode.add_score(score);
             self.kills += 1;
+            self.credit_seat(self.active.0, score);
         }
         for ray in &rays {
             self.impact_marks.record(ray.point);

@@ -845,6 +845,9 @@ pub struct PuppetRuntime {
     /// Who damaged it since the foe manager last looked.
     #[serde(default)]
     pub(crate) damaged_by: Option<TargetId>,
+    /// The seat whose turn it was at that damage: the players share one [`TargetId`].
+    #[serde(skip)]
+    pub(crate) damaged_by_seat: u32,
     /// The kicker that ran into it since the foe manager last looked (T09-750).
     #[serde(default)]
     pub(crate) touched_by: Option<TargetId>,
@@ -1874,6 +1877,7 @@ impl DamageTarget for PuppetRuntime {
         // T09-171: the brain learns who did it (`OnBrainDamaged`).
         if outcome.scaled_amount > 0.0 {
             self.damaged_by = Some(hit.dealer);
+            self.damaged_by_seat = breakables::acting_seat();
             // T09-020e: what `GetLastDamage` reads (`5_7_bossarena` plays the Dragon's wound
             // sound for a hit of 5000 or more).
             self.script.last_damage = (outcome.scaled_amount.round() as i64).max(1);
@@ -3474,6 +3478,7 @@ impl GameplayWorld {
             kind: crate::foe::Kind::default(),
             foes: crate::foe::FoeMemory::default(),
             damaged_by: None,
+            damaged_by_seat: 0,
             touched_by: None,
             coop_strength: damage::CoopEnemyStrength::SOLO,
             just_spawned: false,
@@ -4577,7 +4582,10 @@ impl GameplayWorld {
         let host_dead =
             self.players.len() > 1 && self.players.get(&player).is_some_and(|p| !p.alive);
         let mut touchers = Vec::new();
-        if !host_dead {
+        // T09-855: with no record of slot 0 among others (a dedicated server) there is nobody
+        // there to stand in an area.
+        let no_host = !self.players.is_empty() && !self.players.contains_key(&player);
+        if !host_dead && !no_host {
             touchers.push(Toucher::player(
                 player,
                 &PlayerHull::posed(player_position, crouched),
@@ -4670,6 +4678,18 @@ impl GameplayWorld {
         let _ = self.leave_ride(id);
         self.players.remove(&id);
         self.player_hulls.remove(&id);
+    }
+
+    /// What the player of `slot` took and others still can is there again for that seat: it is
+    /// another player's now (T09-855). A Serious Bomb that the rules hide stays hidden.
+    pub(crate) fn forget_takes(&mut self, slot: u32) {
+        let bit = items::seat_bit(slot);
+        for item in self.items.values_mut() {
+            if item.taken & bit != 0 && !item.effect.is_serious_bomb() {
+                item.taken &= !bit;
+                self.items_revision += 1;
+            }
+        }
     }
 
     /// Where `slot`'s hull really is this tick and whether it is crouched, from
@@ -6045,10 +6065,15 @@ impl GameplayWorld {
             .collect();
         // A player's position here is what the puppets look at (its eye); the body they keep out
         // of stands on its feet.
-        let player_feet: Vec<Vec3> = (0u32..)
-            .zip(player_positions)
-            .map(|(slot, &position)| {
-                let hull = self.player_hulls.get(&player_entity_id(slot));
+        // The list leaves out the dead and the unseen; the hulls are kept by seat.
+        let seats = &self.ai_player_slots;
+        let player_feet: Vec<Vec3> = player_positions
+            .iter()
+            .enumerate()
+            .map(|(index, &position)| {
+                let hull = self
+                    .player_hulls
+                    .get(&player_entity_id(foes_glue::seat_of(seats, index)));
                 hull.map_or(position, |h| h.feet)
             })
             .collect();
@@ -6266,6 +6291,7 @@ impl GameplayWorld {
                 eye,
                 now,
                 reaction_scale,
+                &self.ai_player_slots,
             );
             let sight_los = chosen_foe.is_some_and(|(_, _, line)| line);
             let seen = chosen_foe.map(|(foe, position, _)| (foe, position));
@@ -6340,9 +6366,8 @@ impl GameplayWorld {
                 foe_body: puppet.blackboard.foe.and_then(|foe| match foe {
                     crate::foe::Foe::Player(i) => {
                         let eye = *player_positions.get(i)?;
-                        let hull = u32::try_from(i)
-                            .ok()
-                            .and_then(|slot| self.player_hulls.get(&player_entity_id(slot)));
+                        let seat = foes_glue::seat_of(&self.ai_player_slots, i);
+                        let hull = self.player_hulls.get(&player_entity_id(seat));
                         Some(hull.map_or_else(
                             || crate::enemy_bullets::PlayerBody::below_eye(eye),
                             crate::enemy_bullets::PlayerBody::of,
