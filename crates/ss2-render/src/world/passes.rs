@@ -450,7 +450,8 @@ impl PassesGpu {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: self.format,
                     blend: blend_state(blend_mode),
-                    write_mask: wgpu::ColorWrites::ALL,
+                    // The frame's alpha stays the cleared one, as under the first config (`world.rs`).
+                    write_mask: wgpu::ColorWrites::COLOR,
                 })],
             }),
             primitive: wgpu::PrimitiveState::default(),

@@ -237,6 +237,7 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Glass and other see-through surfaces no longer come out darker below full render scale, the "sky fog" setting is no longer lost when anti-aliasing or texture options are applied, and a resized window can no longer crash the game on a "suboptimal" picture; the shine on a model fades out with it in the distance (T09-855).
 - On a phone, a touch that the system takes away (a back gesture, the notification shade) no longer presses the menu button under it (T09-855).
 - Alt+Tab with the mouse button held over a menu no longer clicks what is under it (T09-855).
 - In big fights, enemies with a lasting effect (smoke, flames) no longer go without it because plain enemies took every place (T09-855).
