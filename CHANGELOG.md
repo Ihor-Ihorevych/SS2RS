@@ -237,6 +237,9 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- In co-op a dead player's body now goes limp as enemies' do.
+- Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
+- Ice and snow are now slippery under the player.
 - Smoke, glows and grass tufts that belong to such a group go with it, so no effect floats where its building is gone (T04-145).
 - A character's effect meant for the first round of a repeating animation no longer starts again every round (T09-844).
 - Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).

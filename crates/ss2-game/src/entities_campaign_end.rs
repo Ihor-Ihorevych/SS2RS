@@ -13,10 +13,9 @@
 //!   itself is not changed. The world keeps the movie asked for until the session takes it
 //!   ([`GameplayWorld::take_end_sequence`]).
 //!
-//! **Stand-ins**: the original clears the born player right after the event is sent (a script
-//! reads it in its handler, which runs within the send); here it stays the last one born, since
-//! the event reaches a waiting script on a later step. Single player: the born player is always
-//! the first player.
+//! The born player is cleared when the tick's scripts have run (the original clears him right
+//! after the event is sent; a script reads him in its handler). In a team he is the seat born
+//! last (T08-055).
 
 use ss2_sim::EntityId;
 
@@ -48,6 +47,12 @@ impl GameplayWorld {
         self.campaign_end.born_pending = false;
         self.campaign_end.born = true;
         self.raise_spawner_event("PlayerBorn", world_info);
+    }
+
+    /// The born player is nobody's again once the scripts that waited for him have run
+    /// (T09-270: the original clears him right after the event).
+    pub(super) fn forget_born_player(&mut self) {
+        self.campaign_end.born = false;
     }
 
     /// `macTheEndSequence` on the world info; `None` for anything else.
@@ -127,6 +132,12 @@ mod tests {
             [("PlayerBorn".to_string(), Some(info))]
         );
         assert_eq!(world.born_player(), Some(player_entity_id(0)));
+        world.forget_born_player();
+        assert_eq!(
+            world.born_player(),
+            None,
+            "T09-270: named for that tick only"
+        );
     }
 
     #[test]

@@ -145,6 +145,8 @@ The action in `.cb` (10 objects, 7 files) holds 1.5..1.5 (2 and 3 for `footballe
 
 The generic base's `OnThisBehaviorFinished`, **only when the behaviour is an attack kind** (`IsThisAttackBehavior`: shoot, melee, leap, run-over), with a foe manager present: draw `u` in [0, 1); **when `u` < `fad_fAutoChangeFoeChance` of the character behaviour** the foe manager is asked to `TrySwitchingToAnotherFoe` (`behavior-entity-classes.md` 7). The chance is a probability capped at 1 by the comparison: **0 in 58 of 82 files (never)**, 0.25 in 2, 0.5 in 1, 1.0 in 1, 1.5 in 1, 2.0 in 11, 3.0 in 7 and 10.0 in 1 (script block 4): in **21 files an attack is always followed by a foe-change attempt** (the value is at least 1).
 
+**A shot ordered by a script (T09-841, read 2026-12-24; medium).** `AttackShoot` reaches the brain's `CommandGenericShooting`, which asks the puppet to shoot and enters `BS_EXECUTE_GENERIC_ATTACK` without spawning a behaviour. The draw above is the only caller of `TrySwitchingToAnotherFoe` and belongs to the generic behaviour entity, so the end of an ordered shot draws nothing (unless an attack behaviour was still in place; that case is not ported). Ported.
+
 ## Invariants
 
 1. For the 10 stored `SBARunOverFoe` actions the action's time pair and run-through distance differ from the record's of the same id: 10 of 10 (script).
