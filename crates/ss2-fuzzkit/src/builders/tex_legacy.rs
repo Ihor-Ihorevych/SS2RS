@@ -1,4 +1,4 @@
-//! The legacy (container version 4 to 7) texture builder of `crates/ss2-format-tex/src/testing.rs` (`tex-legacy.md`).
+// The legacy (container version 4 to 7) texture builder of `crates/ss2-format-tex/src/testing.rs` (`tex-legacy.md`).
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;

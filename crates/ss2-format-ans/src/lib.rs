@@ -14,13 +14,27 @@
 //! identifier-table index as [`TranslationTrack::target_id`]): this crate does not depend on the
 //! skeleton loader, the caller binds track names to bones.
 //!
-//! ```ignore
-//! let set = ss2_format_ans::AnimSet::from_bytes(&bytes)?;
-//! let anim = set.animation("Boss_Kleerofski_Alive").unwrap();
-//! // Pose at 0.4 s of a looping animation, then the events passed in the last tick.
-//! let pose = anim.sample(0.4, LoopMode::Loop);
-//! for (track, t) in anim.translations.iter().zip(&pose.translations) { /* track.target, t */ }
-//! for fired in anim.events_between(0.3, 0.4, LoopMode::Loop) { /* fired.event.class */ }
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/ans.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of an `.ans` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::file(fixture::Flaws::default());
+//! use ss2_format_ans::{AnimSet, LoopMode};
+//! let set = AnimSet::from_bytes(&bytes)?;
+//! # assert!(!set.animations.is_empty());
+//! for anim in &set.animations {
+//!     // Pose at 0.4 s of a looping animation, then the events passed in the last tick.
+//!     let pose = anim.sample(0.4, LoopMode::Loop);
+//!     for (track, value) in anim.translations.iter().zip(&pose.translations) {
+//!         let _ = (&track.target, value);
+//!     }
+//!     for fired in anim.events_between(0.3, 0.4, LoopMode::Loop) {
+//!         println!("{}", fired.event.class);
+//!     }
+//! }
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! # What the spec leaves open (see `docs/ANIMATION_SAMPLING.md`)

@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ss2_game::save_game::{SaveInfo, backup_path};
+use ss2_game::save_game::{SaveInfo, SaveTotals, backup_path};
 use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
 use ss2_ui::{DrawList, UiInput};
@@ -92,10 +92,17 @@ fn details(info: &SaveInfo) -> Vec<String> {
         first.push(crate::level_end::difficulty_name(difficulty).to_string());
     }
     let mut lines = Vec::new();
-    if let Some(p) = &info.progress {
-        let (h, m, s) = (p.seconds / 3600, p.seconds / 60 % 60, p.seconds % 60);
+    // T10-155: the time and the score over all levels; a save of an older build has its own.
+    let own = info.progress.map(|p| SaveTotals {
+        seconds: p.seconds,
+        score: p.score,
+    });
+    if let Some(all) = info.totals.or(own) {
+        let (h, m, s) = (all.seconds / 3600, all.seconds / 60 % 60, all.seconds % 60);
         first.push(format!("played {h}:{m:02}:{s:02}"));
-        lines.push(format!("score {}", p.score));
+        lines.push(format!("score {}", all.score));
+    }
+    if let Some(p) = &info.progress {
         lines.push(format!(
             "kills {}/{}   secrets {}/{}",
             p.kills[0], p.kills[1], p.secrets[0], p.secrets[1]
@@ -377,6 +384,12 @@ mod tests {
                 "kills 3/40   secrets 1/5"
             ]
         );
+        // T10-155: with the totals over all levels, those are told.
+        info.totals = Some(SaveTotals {
+            seconds: 7200,
+            score: 5000,
+        });
+        assert_eq!(details(&info)[..2], ["HARD   played 2:00:00", "score 5000"]);
     }
 
     #[test]
@@ -401,6 +414,7 @@ mod tests {
             name: String::new(),
             progress: None,
             mods: Vec::new(),
+            totals: None,
         };
         let save = ss2_game::save_game::SaveGame {
             info,

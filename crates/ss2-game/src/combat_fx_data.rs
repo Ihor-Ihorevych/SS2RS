@@ -593,6 +593,10 @@ pub struct PuppetEffects {
     pub surface: Option<String>,
     /// What plays when it explodes.
     pub death: Vec<BurstEffect>,
+    /// Its model's `UnderWaterBubbles` effects (T09-410).
+    pub bubbles: Vec<Weighted>,
+    /// Its model's `Drown` effects.
+    pub drown: Vec<Weighted>,
     /// What trails the pieces it bursts into.
     pub trails: Vec<String>,
     /// How high over its feet its model's box ends at stretch 1, metres: what the flames' size grows
@@ -610,8 +614,11 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
     let bytes = read(vfs, &model)?;
     let surface = ss2_format_mdl::mechanism_material(&bytes, &|path| read(vfs, path).ok());
     let mut death = Vec::new();
+    let (mut bubbles, mut drown) = (Vec::new(), Vec::new());
     match ParticleScheme::of_model(&bytes) {
         Ok(scheme) => {
+            bubbles = event_effects(vfs, &scheme, "UnderWaterBubbles", 0);
+            drown = event_effects(vfs, &scheme, "Drown", 0);
             let alternatives = event_effects(vfs, &scheme, DEATH_EVENT, 0);
             if !alternatives.is_empty() {
                 death.push(BurstEffect {
@@ -661,6 +668,8 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
         model,
         surface,
         death,
+        bubbles,
+        drown,
         trails,
         top,
     })

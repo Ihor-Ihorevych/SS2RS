@@ -16,15 +16,21 @@
 //! them into the same [`Texture`] (T02-041), with [`Texture::format_version`], the stored
 //! [`Texture::frames`] count and the [`Texture::palette`] array kept for inspection.
 //!
-//! ```ignore
-//! use ss2_format_tex::{PixelFormat, TexLoader, Texture};
-//! // `bytes` is the content of a `.tex` file, for example read through the VFS:
-//! let tex = Texture::from_bytes(&bytes)?;
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/tex_legacy.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.tex` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::Legacy::layout5(4, 2, 1, &[7; 32]).build();
+//! let tex = ss2_format_tex::Texture::from_bytes(&bytes)?;
 //! println!("{} x {} {:?}, {} mip levels", tex.width, tex.height, tex.format, tex.mip_levels);
-//! let largest = tex.level(0, 0).unwrap();         // face 0, level 0: the largest
-//! let rgba = tex.decode_level(0)?;                 // the same level as RGBA8 bytes
-//! // or through the asset manager:  assets.register_loader(TexLoader)?;
-//! //                               let h = assets.load::<Texture>("Content/.../X.tex")?;
+//! # assert_eq!((tex.width, tex.height), (4, 2));
+//! let largest = tex.level(0, 0); // face 0, level 0
+//! let rgba = tex.decode_level(0)?; // the same level as RGBA8
+//! # assert!(largest.is_some());
+//! // With the asset manager: `assets.register_loader(ss2_format_tex::TexLoader)?;`
+//! # Ok(())
+//! # }
 //! ```
 
 use std::io::Read;

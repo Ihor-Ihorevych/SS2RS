@@ -385,6 +385,8 @@ pub struct TextEffects {
     pub pickup: Option<TextFx>,
     /// `ExtraLife.tfx`.
     pub extra_life: Option<TextFx>,
+    /// `ChangeLeftWeapon.tfx`.
+    pub choose_left: Option<TextFx>,
     /// The three conversation files: the player's, a puppet's and Netricsa's.
     pub player: Option<TextFx>,
     /// See `player`.

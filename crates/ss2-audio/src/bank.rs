@@ -112,6 +112,8 @@ pub struct BankStats {
     pub streamed: usize,
     /// Could not be loaded.
     pub failed: usize,
+    /// The memory the registered sounds' samples take, in bytes (the engine holds them as 32-bit floats).
+    pub decoded_bytes: u64,
 }
 
 struct Entry {
@@ -208,7 +210,12 @@ impl SoundBank {
         for entry in state.entries.values() {
             match entry.status {
                 SoundStatus::Pending => stats.pending += 1,
-                SoundStatus::Ready { .. } => stats.ready += 1,
+                SoundStatus::Ready {
+                    frames, channels, ..
+                } => {
+                    stats.ready += 1;
+                    stats.decoded_bytes += frames as u64 * u64::from(channels) * 4;
+                }
                 SoundStatus::Streamed { .. } => stats.streamed += 1,
                 SoundStatus::Failed(_) => stats.failed += 1,
             }

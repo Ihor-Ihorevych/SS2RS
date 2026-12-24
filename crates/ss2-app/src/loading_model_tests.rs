@@ -115,7 +115,7 @@ fn the_level_s_file_says_what_stands_on_the_screen() {
             clip: "Guard".into(),
             turns: true,
             distance: 0.65,
-            name: "A name".into(),
+            name: "TTRS:X.Name=A name".into(),
         })
     );
     let bare = nfo("LEVEL\r\nLOADING_MODEL=\"a/b.mdl\"\r\nMODEL_ROTATE=\"NO\"\r\n").unwrap();

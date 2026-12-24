@@ -52,11 +52,20 @@
 //! `(x, y, z, w)`; the matrix of a placement is the rotation matrix with the translation as a
 //! column, and a model's matrix is `translation Ã— rotation Ã— scale` ([`StaticModel::transform`]).
 //!
-//! ```ignore
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/wld.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.wld` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::world_file(fixture::NORMAL);
 //! let world = ss2_format_wld::World::from_bytes(&bytes)?;
-//! for m in &world.static_models {
-//!     if let Some(path) = m.model.path() { /* load the .mdl, draw it with m.transform() */ }
+//! # assert!(!world.static_models.is_empty());
+//! println!("{} entities, gravity {:?}", world.entity_count, world.gravity);
+//! for model in &world.static_models {
+//!     println!("{}: {:?}", model.serial, model.model);
 //! }
+//! # Ok(())
+//! # }
 //! ```
 
 use std::collections::HashMap;

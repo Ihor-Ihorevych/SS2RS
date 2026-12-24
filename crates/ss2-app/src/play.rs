@@ -336,6 +336,16 @@ impl Levels {
         read().unwrap_or_default()
     }
 
+    /// The level's `.nfo` `NAME` as it is written, text key and all, so it can be translated; empty for a level that
+    /// is not the install's.
+    pub(crate) fn tagged_name_of(&self, id: &str) -> String {
+        self.game
+            .as_ref()
+            .and_then(|game| game.levels().iter().find(|l| l.id == id))
+            .map(|level| level.name.clone())
+            .unwrap_or_default()
+    }
+
     /// The description text of the level `id` (its `.dsc` next to its `.nfo`, T10-052), empty without one.
     pub(crate) fn description_of(&self, id: &str) -> String {
         self.game

@@ -65,7 +65,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, ThinkQueue, World, due_tick_after};
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
@@ -182,7 +182,8 @@ pub struct StaticSoundSetup {
     pub entity: EntityId,
     /// The sound's game-data path (`en_pbs`).
     pub sound: String,
-    /// `en_ulSoundFlags`: bit 0 means looping.
+    /// `en_ulSoundFlags` (`SndFlags`, `docs/re/audio.md`): 1 looping, 2 positional (without it the sound is flat), 4 centred
+    /// inside the hot spot, 8 on the music slider.
     pub flags: u32,
     /// `en_bAutoPlay`: starts by itself at boot (the script commands are refused for it).
     pub autoplay: bool,
@@ -200,6 +201,44 @@ pub struct StaticSoundSetup {
     pub fall_off: f32,
     /// Where it is, in the world.
     pub position: Vec3,
+    /// Its cone; `None` for a sound heard alike all around.
+    #[serde(default)]
+    pub cone: Option<SoundCone>,
+}
+
+/// The cone of a static sound entity ("Cone angle", "Soft angle" and "Outside cone volume" of its properties).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SoundCone {
+    /// The way the entity looks, a unit vector.
+    pub forward: Vec3,
+    /// The full angle, degrees, inside which the sound has its own volume.
+    pub inner: f32,
+    /// The full angle, degrees, outside which it has `outside`.
+    pub outer: f32,
+    /// The volume outside the cone, 0 to 1: the volume itself, not a share of the sound's.
+    pub outside: f32,
+}
+
+impl SoundCone {
+    /// The volume of a sound of `volume` at `source`, as heard at `listener`: `volume` inside the inner angle, `outside`
+    /// beyond the outer one, and between them a blend by the cosine of the angle from `forward`.
+    #[must_use]
+    pub fn volume(&self, source: Vec3, listener: Vec3, volume: f32) -> f32 {
+        let toward = (listener - source).normalize_or_zero();
+        if toward == Vec3::ZERO {
+            return volume;
+        }
+        let cos = self.forward.dot(toward);
+        let full = (self.inner.to_radians() * 0.5).cos();
+        let none = (self.outer.to_radians() * 0.5).cos();
+        if cos >= full {
+            volume
+        } else if cos <= none {
+            self.outside
+        } else {
+            self.outside + (volume - self.outside) * (cos - none) / (full - none)
+        }
+    }
 }
 
 impl StaticSoundSetup {
@@ -484,6 +523,9 @@ pub(super) struct LevelFlow {
     emitting: BTreeMap<EntityId, bool>,
     /// The effects with a sound of their own, and whether it loops.
     effect_sounds: BTreeMap<EntityId, bool>,
+    /// The effects that hang on each parent: they end when it is destroyed.
+    #[serde(default)]
+    effect_children: BTreeMap<EntityId, Vec<EntityId>>,
     /// Each particle effect entity that names a `.pfx` file, in record order.
     effect_setups: Vec<ParticleEffectSetup>,
     /// The length in seconds of each static sound entity's sound, once known.
@@ -550,6 +592,7 @@ fn effect_sound(
         hot_spot: number("pes_fHotSpot", 5.0).max(0.0),
         fall_off: number("pes_fFallOff", 10.0).max(0.0),
         position,
+        cone: None,
     })
 }
 
@@ -634,6 +677,10 @@ impl GameplayWorld {
                     flow.secret_notices.insert(id, secret_notice(record));
                 }
                 Kind::Effect => {
+                    if let Some(&parent) = record.parent.and_then(|p| self.entity_of_record.get(&p))
+                    {
+                        flow.effect_children.entry(parent).or_default().push(id);
+                    }
                     let auto = matches!(
                         record.find(&MemberKey::named("CEffectEntity", "en_bAutoStart")),
                         Some(RecordValue::Int(v)) if *v != 0
@@ -707,6 +754,19 @@ impl GameplayWorld {
                                 .max(0.0),
                             fall_off: number(entity, "23").unwrap_or(0.0).max(0.0),
                             position: Vec3::new(t[0], t[1], t[2]),
+                            cone: {
+                                let properties = "SStaticSoundProperties";
+                                let inner =
+                                    number(properties, "17").unwrap_or(360.0).clamp(0.0, 360.0);
+                                (inner < 360.0).then(|| SoundCone {
+                                    forward: Quat::from_array(transform.rotation) * Vec3::NEG_Z,
+                                    inner,
+                                    outer: number(properties, "18")
+                                        .unwrap_or(360.0)
+                                        .clamp(inner, 360.0),
+                                    outside: number(properties, "9").unwrap_or(0.0).clamp(0.0, 1.0),
+                                })
+                            },
                         });
                     }
                 }
@@ -1132,6 +1192,22 @@ impl GameplayWorld {
             }
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// `parent` is destroyed: every effect that hangs on it goes to state 2, terminating, and its sound stops
+    /// (`CParticleEffectEntity::ExecuteDestruction`), auto start or not.
+    pub(super) fn flow_parent_destroyed(&mut self, parent: EntityId) {
+        let Some(effects) = self.flow.effect_children.get(&parent).cloned() else {
+            return;
+        };
+        for id in effects {
+            self.flow.effects.insert(id, EffectState::Terminating);
+            self.flow.emitting.insert(id, false);
+            if self.flow.effect_sounds.contains_key(&id) {
+                self.flow.sounds.insert(id, StaticSoundMode::Stopped);
+                self.flow.sound_commands.push(StaticSoundCommand::Stop(id));
+            }
+        }
     }
 
     /// `PlayOnce`/`PlayLooping`/`Stop`/`StopLooping` of the static sound: refused when autoplay

@@ -8,6 +8,23 @@
 //! name at the index equal to the bone's id (`docs/re/ans.md`, "Target ids"). Animation tracks
 //! name their bones by string, so a track binds to the bone of the same name
 //! ([`SkeletonLod::bone_by_name`]), never by treating its identifier index as a bone id.
+//!
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/mod.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.skl` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::skeleton(&[&[(1, 0), (2, 1)]], [0.0, 0.0, 0.0, 1.0], "CSkeleton");
+//! let skeleton = ss2_format_skl::Skeleton::parse(&bytes)?;
+//! # assert_eq!(skeleton.lods()[0].bones().len(), 2);
+//! for lod in skeleton.lods() {
+//!     for bone in lod.bones() {
+//!         println!("{} {} (parent {:?})", bone.id, bone.name, bone.parent);
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
 
 use std::collections::BTreeMap;
 

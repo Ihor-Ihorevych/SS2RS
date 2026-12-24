@@ -129,7 +129,7 @@ Grouped by role. "(name)" = only the name was used. Parameter lists are not reco
 | `OnDamage`, `RouteOnDamage` | The puppet reports damage; the brain tells the foe manager (damage dealer), the current behavior and raises the `Damage` moment (only for positive damage). |
 | `OnBehaviorFinished`, `OnBehaviorCanceled`, `OnActionFinished`, `OnActionFinishedInternal`, `OnGenericActionBehaviorFinished` | Completion hooks of behaviors and actions: after a patrol step sends the macro events `MarkerReached` or `LastPatrolMarkerReached`; after a ride entry sets the "entered ride" flag; otherwise re-enters the default state (`ReconsiderBehavior`). `OnBehaviorCanceled` and `OnActionFinishedInternal` are very small (name). |
 | `OnShouldDie` | The puppet died: finishes the brain (drops the foe manager and the behavior, emits a threat sound at the puppet, and enters `BS_DEAD`). |
-| `GetMovePeriod` | The time until the next movement update: the current mover's own period when it has one, else the behavior's, else the global graph of move periods evaluated for the foe distance; never below 0.00001 s; a fixed default without a foe (values of the graph: T01-126). |
+| `GetMovePeriod` | The time until the next movement update: the current mover's own period when it has one, else the behavior's, else the global graph of move periods evaluated for the foe distance; never below 0.00001 s; 1.0 s without a foe (section 4.6). |
 
 **3.3 Foes and senses**
 
@@ -144,7 +144,7 @@ Grouped by role. "(name)" = only the name was used. Parameter lists are not reco
 | `IBecomeFoe` | Another brain has made this one its foe (name; the body was not read). |
 | `OnIKilledFoe` | Tells the foe manager the foe was killed (it then raises the celebrate calls below). |
 | `CelebrateIKillSomeFoe`, `CelebrateIKillMyFoe`, `CelebrateFoeDied`, `CelebrateAllFoesDied` | Raise the moments `IKilledSomeFoe`, `IKilledMyFoe`, `MyFoeDied`, `AllFoesDied`. |
-| `GetSeeDistance` | The sight distance in world units: the global standard see distance (**100**, `rsc-ctl.md`); a puppet that carries a special sight setting can replace it by its own value or by the global short-sighted distance (**40**) and in one setting uses a fixed larger constant (which setting and which constant: T01-126). |
+| `GetSeeDistance` | The sight distance in world units: the global standard see distance (**100**, `rsc-ctl.md`); a puppet that carries a special sight setting can replace it by its own value or by the global short-sighted distance (**40**) and in one setting uses a fixed larger constant (sensitivity 6, long sighted: 3.0e38; section 4.6). |
 | `GetFoeSeekingFOVDeg` | The field of view in degrees for seeking a foe: the puppet's own value when it is at least a small threshold, otherwise the global character field of view (**360**); a fixed value while examining a sound. |
 | `ExamineSoundSource` | A sound was heard at a position: unless the puppet's `en_fAllowedMovingRange` is 0 or more, orders the puppet to **walk to the position** (a go-to-point behaviour) and enters `BS_EXAMINE_THREAT_SOUND` (corrected by T01-129, `brain-senses.md` 5.3). |
 | `OnToolPicked` | Raises the moment `ToolPicked`. |
@@ -245,15 +245,47 @@ The default mover when a band has none (57 of the 381 bands in the data have a n
 
 #### 4.3 The AI moments the brain raises
 
-A moment is an identifier that selects an action list of the `.cb` behavior. The brain raises: **`Action`** (the periodic one; the brain's initial action set), **`BeginState`**, **`EndState`**, **`FoeAssigned`**, **`Damage`**, **`AllFoesDied`**, **`ToolPicked`**, **`StartRiding`**, **`StopRiding`**, and seven that **no `.cb` file uses**: `IKilledSomeFoe`, `IKilledMyFoe`, `MyFoeDied`, `TurnedOn`, `TurnedOff`, `FoeTouched`, `CantPossesRide` (script, section 6: 9 of 16 names are used; the 82 files use 12 identifiers). The data also uses **`Idle`** (13 lists), **`Born`** (6) and the empty identifier (3) which the brain code does not name as a string (T01-126: another path or a computed name). Besides moments the brain sends **macro events** to the level script: `MarkerReached`, `LastPatrolMarkerReached`, `TacticEnded` and one for a failed ride (`CantPossesRide` is both).
+A moment is an identifier that selects an action list of the `.cb` behavior. The brain raises: **`Action`** (the periodic one; the brain's initial action set), **`BeginState`**, **`EndState`**, **`FoeAssigned`**, **`Damage`**, **`AllFoesDied`**, **`ToolPicked`**, **`StartRiding`**, **`StopRiding`**, and seven that **no `.cb` file uses**: `IKilledSomeFoe`, `IKilledMyFoe`, `MyFoeDied`, `TurnedOn`, `TurnedOff`, `FoeTouched`, `CantPossesRide` (script, section 6: 9 of 16 names are used; the 82 files use 12 identifiers). The data also uses **`Idle`** (13 lists), **`Born`** (6) and the empty identifier (3) (`Idle` and `Born` are raised by the brain, the empty one by nothing found: section 4.6). Besides moments the brain sends **macro events** to the level script: `MarkerReached`, `LastPatrolMarkerReached`, `TacticEnded` and one for a failed ride (`CantPossesRide` is both).
 
 #### 4.4 Execution abilities
 
-The member `en_ulExecutionAbilities` is a set of flags, **all set** after construction. Two flags are used: **bit 0 "AI moments may be handled"** (without it `HandleAIMoment` does nothing and `ForceHandleAIMoment` queues) and **bit 2 "a generic action may run"** (the two generic states only act with it). Entering a generic action or attack clears bit 0, leaving restores it (`SetExecutionAbilities(all)`); `OnBeginDeadState` clears all, `OnEndDeadState` sets all. The binary that was read has no names for the flags (the bits are described here by use, **ours**).
+The member `en_ulExecutionAbilities` is a set of flags (`EAF_`), **all set** after construction. Names and values from the DLL's enumeration table (**high**): **1 `EAF_AI_MOMENT_HANDLING`** ("AI moment handling": without it `HandleAIMoment` does nothing, `ForceHandleAIMoment` queues and no desired state is entered), **2 `EAF_FOE_MANAGER`** ("Foe manager"; no brain method that was read tests it) and **4 `EAF_MOVER_ENABLED`** ("Mover enabled": the mover and the two generic-state loops run only with it; `SetExecutionAbilities` calls the puppet's `StopMoving` when it goes from set to clear). Entering a generic action or attack clears flag 1, leaving restores all; `OnBeginDeadState` clears all, `OnEndDeadState` sets all.
 
 #### 4.5 Net behaviour
 
 `CBrainEntity` and its kinds do **not** override `GetNetBehavior`, `GetRelevantDistance` or `GetUpdatePriority`: they inherit **`NEB_NONE`**, default relevance and priority 2 (`replication.md`; the player brain is the only brain with overrides: predicted, unlimited, priority 10). The table of `SBrainEntity` has **1 replicated member of 31: `en_henPuppet`**; `en_hmcCharacterMover` is flagged owned and `en_asd` temporary (`replication.md` 3.4). All decisions are taken on the host; `PostReceiveUpdate` re-links the puppet to a received brain link. Whether a client creates brains for the puppets it receives, or runs `CreateBrain` at all, is **not read** (T01-125). `ExitFromRide` checks the remote flag, so some brain logic is skipped on clients (name-level, **low**).
+
+#### 4.6 The decision loop (T01-126; **medium**, nothing run)
+
+Read: `CBrainEntity::ThinkPoint`, `SetState`, `SetNewState`, `OnCreatedByPuppet`, `ReconsiderBehavior`, `ReconsiderBehavior2`, `DefaultCharacterMovingState`, the two generic-state routines, `WaitingAnimToEndState`, `BeIdle`, `DoEnable`, `DoDisable`, `SetExecutionAbilities`, `GetMovePeriod`, `GetSeeDistance`, the `HandleAIMoment` callers and the DLL's enumeration table of the ability flags. Virtual calls were named through the DLL's virtual function tables.
+
+**Two loops.** A brain with a `.cb` runs a **think** loop (the think-point oscillator behaviour calls `ThinkPoint`; its period is [`behavior-action-choice.md`](behavior-action-choice.md) section 7) and, separately, a **move** loop (the brain's own scheduled calls, at `GetMovePeriod`).
+
+**`ThinkPoint`**, in order (it does not test the brain state):
+
+1. A moment queued by `ForceHandleAIMoment` is handled and cleared, if moment handling is allowed.
+2. A desired `.cb` state that differs from the current one is entered (`SetNewState`: `EndState`, the change, `BeginState`), if moment handling is allowed.
+3. With a foe manager that has a foe: the current action set (`Action` by default). Otherwise: `Idle`.
+4. When that moment started no action, the action timer restarts (`ResetActionTime`).
+
+**The other moments.** `Born` is raised once, by `OnCreatedByPuppet`, after the puppet's default state is entered (`EndState` and `BeginState` first) and before any think point. `Idle` is step 3. No brain code names the empty identifier: the 3 band lists with it are reached by nothing that was found (**low**: only the current action set could be empty, and no stored file changes it).
+
+**Think routine of each state** (`SetState` first cancels the pending call, then runs the old state's exit hook and the new state's entry hook; "next instant" is 1e-5 s):
+
+| Entered state | Scheduled call | What the call does |
+|---|---|---|
+| `BS_DEFAULT_CHARACTER_MOVING` | `DefaultCharacterMovingState`, next instant | spawns a think-point oscillator if there is no behaviour, runs `MoveCharacter`, re-arms after the period it returns |
+| `BS_ENTERING_RIDE` | `PossessingRideState`, next instant | [`brain-rides.md`](brain-rides.md) |
+| `BS_EXECUTING_GENERIC_ACTION`, `BS_EXECUTE_GENERIC_ATTACK` | `ExecutingGenericActionState`, `ExecutingGenericAttackState`, next instant (by the entry hook) | while the "mover enabled" flag is set: `MoveCharacter`, re-arm after its period; otherwise the loop ends |
+| `BS_PATROLLING_MARKERS` | `SendPuppetTowardsCurrentMarker`, next instant | [`brain-movement.md`](brain-movement.md) 5 |
+| `BS_WAITING_ANIM_TO_END` | `WaitingAnimToEndState`, next instant | schedules `WaitingAnimFinished` after `en_fAnimToWaitLen` |
+| all others (0, 1, 7 to 11, 13 to 15) | none | |
+
+`BeIdle(t)` (called by the puppet and the aircraft puppet) enters `BS_IDLE` (drops the behaviour, clears all flags), tells the puppet to idle for `t` seconds and schedules `StopIdle` after `t`; `StopIdle` is the same code as `GenericBehaviorNotStarted`: `ReconsiderBehavior`. `DoDisable` drops the behaviour, clears the flags and enters `BS_DISABLED`; `DoEnable` sets all flags and calls `ReconsiderBehavior`.
+
+**`GetMovePeriod`** (seconds): **1.0** when the brain has no foe manager or no foe. Otherwise, with `d` = the 3-D distance from the brain to the foe's **last seen position**: the current mover's override graph at `d` when it has one (its answer -1 means none); else the behaviour's `cb_pgrThinkPeriodOveride` at `d`; else `ggp_ghMovePeriodOverDistance` at `d` (retail: 0.1 s at 0, 0.25 s at 20, 2 s at 100, linear between). The result is never below 1e-5.
+
+**`GetSeeDistance`** reads the puppet's current threat sensitivity: 4 (short sighted) takes the puppet's own short-sight distance, or `ggp_fShortsightedDistance` when that is negative; 6 (long sighted) returns 3.0e38; everything else `ggp_fStandardSeeDistance` ([`brain-senses.md`](brain-senses.md) 2).
 
 ### 5. Members (`SBrainEntity`, 31; confidence per row)
 
@@ -305,7 +337,7 @@ After construction (**medium**): state `BS_DEFAULT`, `.cb` state `Default`, acti
 ## Open questions
 
 1. **Which brain class each shipped puppet kind really gets, and when `CreateBrain` runs**: **answered by T01-125** in [`brain-assignment.md`](brain-assignment.md) (second reading of the rule, the one caller and its conditions, no brain on a client, the behaviorless brain, how a puppet gets its `.cb`, why the four kinds are dead, the two shells; **medium**, nothing run). Only the run-time confirmation stays open (T01-130, T01-240, T01-241).
-2. **The decision loop in full** (T01-126): the think period and its graph, the order inside `ThinkPoint`, the exact use of `GetMovePeriod`, the sight setting behind `GetSeeDistance`, the moments `Idle`, `Born` and the empty one, the meaning and names of the execution ability flags, the think routine of each state. Ties to T01-076 (enemy run time) and T01-038.
+2. **The decision loop**: **answered by T01-126** in section 4.6. Still open: what the band and state lookup does with a `.cb` state id that the behaviour lacks (101 placed puppets, `brain-assignment.md` 8; the lookup is an unexported function that was not read), and the run-time check (T01-130).
 3. **Mover choice, patrol and tactics**: **answered by T01-127** in [`brain-movement.md`](brain-movement.md) (band lookup, mover choice and keep rule, results and periods, tactic taking, patrol start, resume and stop, goal points, the macro events; **medium**, nothing run). Corrections there: the movement record holds the foe's last seen position, not a distance; ability bit 2 is the "may move" ability. Still open: T01-242, T01-243, T01-126.
 4. **Rides**: **answered by T01-128** in [`brain-rides.md`](brain-rides.md) (seat choice, `PossesRide` and its refusals, the possession and exit behaviours, teleport, abilities while entering, unregistering; **medium**, nothing run). Still open: T01-245 to T01-247.
 5. **Foe and sense rules**: **answered by T01-129** in [`brain-senses.md`](brain-senses.md) (registration, the split of work, the eight threat sensitivities, see distance, field of view, the foe search, the sound rules and thresholds, the alignment rule; **medium**, nothing run). Still open: T01-244, T01-156, T01-130.

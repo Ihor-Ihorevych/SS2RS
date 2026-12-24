@@ -88,6 +88,18 @@ Scenery that breaks (houses, palms, rocks) is part of the static mesh. `QueryWor
 keeps its index. The builder of the world (`ss2-world`, RFC 0013 amendment 21) includes the triangles of the later destruction phases
 from the start and takes them out until their turn. Additive.
 
+## Amendment 4 (T07-046): turned boxes and capsules as probes
+
+No new variants: the ones of amendment 2 are now answered where they were refused.
+
+- **`TurnedBox` and `TurnedCapsule` probe** casts and overlaps, against the static world and every moving collider. A turned box meets a
+  triangle in the box's own frame, where the separating axis sweep of the upright box applies; a turned capsule is the segment sweep the
+  static world already had. `Hit::point` of a box cast stays the box's centre at the hit.
+- **A box probe (turned or not) meets turned colliders.** `QueryError::Unsupported` is gone for it: box against box by the separating
+  axes in motion (15 of them), box against sphere or capsule by sweeping the collider the other way, box against cylinder by the distance
+  between the two and advancing by it (converges to 0.1 mm; an overlap at the start gives a near, not necessarily shortest, way out).
+- **A `Cylinder` probe stays `Unsupported`.** No body of ours is a cylinder that moves through the world.
+
 ## Alternatives considered
 
 - **Return a list of all hits** instead of the nearest: more general (penetration, piercing bullets) but every caller then sorts and filters. A `raycast_all` can be added without changing these calls.
@@ -103,6 +115,6 @@ New code only: `ss2_physics::query` (and `spatial`, `geometry`, which it builds 
 ## Open questions
 
 - ~~Should a hit carry the **triangle index**?~~ Yes: Amendment 1.
-- Rotated boxes and capsules: moving colliders since Amendment 2; as probes, for ragdolls and vehicles (T07-008, T07-022), decided when those start.
+- ~~Rotated boxes and capsules~~: moving colliders since Amendment 2, probes since Amendment 4.
 - ~~`raycast_all` (piercing)~~: Amendment 1.
 - Whether queries need a **time** argument for lag compensation (T08-010 rewinds colliders to a past tick: probably a second `QueryWorld` built from the history, not a parameter).

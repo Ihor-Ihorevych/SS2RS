@@ -630,7 +630,8 @@ fn the_mellon_swings_away_from_the_foe_and_fades_with_time() {
         let d = point - world.position;
         d.x.atan2(-d.z).to_degrees()
     };
-    let early = heading(&world, &mut run).abs();
+    // Allowed direction 1 is right: east of a foe in the north (T01-281).
+    let early = heading(&world, &mut run);
     world.now = 5.0;
     let middle = heading(&world, &mut run).abs();
     world.now = 9.9;

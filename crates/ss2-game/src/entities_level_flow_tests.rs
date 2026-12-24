@@ -1307,3 +1307,35 @@ fn a_portal_takes_who_walks_into_its_doorway_and_not_who_passes_it() {
     assert!(!taken(&world, 0.0, 1.4), "in front of it");
     assert!(!taken(&world, 0.0, -1.4), "and behind");
 }
+
+/// T06-066: the cone of a static sound, from its properties record: full angles, the outside volume as it is.
+#[test]
+fn a_static_sound_with_a_cone_is_quieter_behind_it() {
+    let entity = "SStaticSoundEntity";
+    let properties = "SStaticSoundProperties";
+    let placed = |id, inner: i64| {
+        let mut record = plain(id, entity)
+            .member(entity, "3", RecordValue::File("Sounds/Wind.wav".into()))
+            .member(properties, "17", RecordValue::Int(inner))
+            .member(properties, "18", RecordValue::Int(180))
+            .member(properties, "9", RecordValue::Float(0.25));
+        record.placement = Some(Transform::from_translation([0.0; 3]));
+        record
+    };
+    let (world, _) = spawn(&[placed(1, 120), placed(2, 360)]);
+    let cone = world.static_sounds()[0].cone.expect("a cone");
+    assert_eq!(world.static_sounds()[1].cone, None, "360 is all around");
+    assert_eq!(cone.forward, Vec3::NEG_Z);
+    assert_eq!((cone.inner, cone.outer, cone.outside), (120.0, 180.0, 0.25));
+    let at = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        cone.volume(Vec3::ZERO, Vec3::new(sin, 0.0, -cos) * 10.0, 1.0)
+    };
+    assert_eq!(at(0.0), 1.0);
+    assert_eq!(at(59.0), 1.0, "half of the 120 degrees");
+    assert_eq!(at(91.0), 0.25);
+    assert_eq!(at(180.0), 0.25);
+    // Between: by the cosine, from 0.5 at 60 degrees to 0 at 90.
+    let between = 0.25 + 0.75 * 75.0_f32.to_radians().cos() / 0.5;
+    assert!((at(75.0) - between).abs() < 1e-5);
+}

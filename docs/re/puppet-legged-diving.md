@@ -18,13 +18,23 @@ A legged puppet is **"diving" while the fluid ratio of its body is above 0.99**.
 
 - **Binary:** `Sam2Game.dll` of the install used for the other specs. Read in full: the legged `OnStep` (the whole dive and drowning part; the listing was read for the periodic tests and the thresholds), `OnStartedDiving`, `OnStoppedDiving`, `OnFluidTouched`, `GetDipContent`. The meaning of the virtual calls was taken from the puppet's virtual table (`GetNominalHealth`, `GetFreeSoundSource`, `GetPuppetModel`).
 - **Data:** `tools/re/legged_diving_verify.py` reads all `.ep` files: the breath period of the 86 legged parameter files, and evaluates the periodic tests of the page (a 12 s dive at 30 steps/s) for the test vectors.
-- **Not checked:** nothing was run; the fluid contact itself (which body part, how the ratio is computed, buoyancy: `physics.md`, T01-141 for the swim and dive poses of the movement step); the scheme sounds and effects named here (`Diving`, `DiveIn`, `DiveOut`, `InhaleEasy/Medium/Hard`, `UnderWaterBubbles`, `Drown`: their content is in the sound and effect schemes of the models).
+- **Not checked:** nothing was run; the fluid's drag operands (section 1a); the swim and dive poses of the movement step (T01-141); the scheme sounds and effects named here (`Diving`, `DiveIn`, `DiveOut`, `InhaleEasy/Medium/Hard`, `UnderWaterBubbles`, `Drown`: their content is in the sound and effect schemes of the models).
 
 ## 1. Fluid ratio and `GetDipContent`
 
 - **`OnFluidTouched(own hull, fluid hull, ratio)`** (physics hook, read): `en_fFluidRatio` := `ratio` (the submerged fraction the physics reports; **0 to 1** as the code uses it) and `en_fFluidDensity` := the density member of the fluid hull's entity (0 when the other hull is not such a fluid). The base entity's hook is empty, so only legged puppets keep these values.
-- **At the end of every `OnStep`** both members are **reset to 0 when the puppet has no body or the body is active** (T01-269, **medium**: the tested body flag is the one `CBody::Activate` sets and `Deactivate` clears, so it marks a body that is being simulated). By inference (the caller of the fluid hook was not found) the physics reports the contact again in each simulation step in which the puppet is in a fluid; a deactivated body keeps its last values.
+- **At the end of every `OnStep`** both members are **reset to 0 when the puppet has no body or the body is active** (T01-269, **medium**: the tested body flag is the one `CBody::Activate` sets and `Deactivate` clears, so it marks a body that is being simulated). The engine's contact handler (section 1a) reports the contact again each time it processes the pair; a deactivated body keeps its last values.
 - **`GetDipContent`** (read): **pose `PP_FLY` (5) -> 1 (air), `PP_DIVE` (3) or `PP_SWIM` (4) -> 2 (water), every other pose -> 0 (land)**. The pose itself is set by the movement step (T01-141).
+
+## 1a. The fluid contact in the engine (T01-269; **medium**, the drag **low**)
+
+Read in `Engine.dll`: the handler of a primitive hull touching a fluid hull. It does nothing when the primitive hull has no body, when one body flag (meaning not read) or one engine-wide switch (not read) is set, or when the two boxes do not overlap or the submerged volume is not above a small constant (value not read).
+
+- **Submerged volume and its centre:** the hull's shape is cut by the fluid box. Four shape types are handled by three volume routines (sphere, box, and one cylinder-like routine shared by two types); any other type gets none.
+- **Ratio** = submerged volume / whole volume of the hull. It is what `OnFluidTouched` receives.
+- **Buoyancy force** = -gravity x submerged volume x fluid density x the hull's **buoyancy adjustment**. The adjustment is (mass / hull volume) / material density, set with the hull's material (material density 10000 when there is none), so a fully submerged body's lift over its weight is **fluid density / material density**. `CMechanism::SetBuoyancyMultiplier(m)` divides the adjustment by `m`. No other use of the fluid density was found in this handler; the puppet keeps it for its pose rule.
+- **Turning:** when the centre of the submerged volume is away from the hull's own position (more than a small constant), the force also turns the body (arm x force).
+- **Drag:** the body's **linear and angular velocity** are both multiplied by one factor, a power worked from a second number of the fluid hull and the simulation step, limited to at most 1 (and 0.1 if it comes out negative). The operands of the power are hidden in the decompiled text.
 
 ## 2. The dive in `OnStep` (read)
 
@@ -44,9 +54,9 @@ Applies **only when the puppet has legged parameters and its body and mechanism 
 
 ## What the engine does
 
-The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (T09-410): the same clock in `GameplayWorld::step_puppet_breath`, for every living puppet whose legged body record has a breath period, whatever its moving abilities (the dive test of section 2 asks for no pose). The damage goes through the ordinary damage rule with no attacker. Not done for puppets: the looped `Diving` sound and the two effects.
+The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (T09-410): the same clock in `GameplayWorld::step_puppet_breath`, for every living puppet whose legged body record has a breath period, whatever its moving abilities (the dive test of section 2 asks for no pose). The damage goes through the ordinary damage rule with no attacker. The looped `Diving` sound is the app's (`ss2-app` `puppet_loops`, while the dive lasts), and the two effects are queued at the view origin (`CombatFx::PuppetWater`). **Data:** of the 124 puppet records with a model in the retail files only the cut-scene player's model (`Player/Player.ep`) has these sounds and the bubbles effect (and none a `Drown` effect), so under water an enemy is silent and shows nothing, as its schemes say.
 
-**Buoyancy (T09-411).** The movement step (`LerpToDesiredVelocityAndLook`, read, medium) sets the mechanism's buoyancy multiplier only when the pose goes into, out of or between the water poses, and only a puppet with `MA_SWIM` ever gets one (a flier never does): a puppet without it has no water pose and no changed lift, so it stays on the bed and drowns. A swim or dive puppet moves in three dimensions (`MovingIn3DArea`). The engine: a living swimmer in a water pose is held by the player's lift (`ss2_physics::controller::buoyancy_lift`) instead of the floor probe (`ss2_game::ground::Immersion`): it floats about half under and walks ashore where the bed rises. **Stand-ins:** the damping of the bobbing; the swim pose is kept while a floating body touches the water; a diver swims straight up (its lift is nothing); no dive after a foe.
+**Buoyancy (T09-411).** The movement step (`LerpToDesiredVelocityAndLook`, read, medium) sets the mechanism's buoyancy multiplier only when the pose goes into, out of or between the water poses, and only a puppet with `MA_SWIM` ever gets one (a flier never does): a puppet without it has no water pose and no changed lift, so it stays on the bed and drowns. A swim or dive puppet moves in three dimensions (`MovingIn3DArea`). The engine: a living swimmer in a water pose is held by the player's lift (`ss2_physics::controller::buoyancy_lift`) instead of the floor probe (`ss2_game::ground::Immersion`): it floats about half under and walks ashore where the bed rises. A puppet on its way drives in three dimensions (`ground::water_drive`): a diver straight at its goal (the marker it is sent to, or the foe's feet), a swimmer over the ground at the flat part of its speed until the goal is more than 30 degrees below, then straight at it. So a diver whose foe is level or lower stays under and can drown after its breath. **Stand-ins:** the damping of the bobbing; the swim pose is kept while a floating body touches the water; a diver with nowhere to go swims straight up (the original's, neutrally buoyant, hangs); the original's re-weighing of the 3D direction by the puppet's front is not ported; the goal of a route is the foe, not the route's next point.
 
 ## Invariants
 
@@ -57,7 +67,7 @@ The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (
 
 ## Open questions
 
-1. **The fluid contact itself:** how the physics computes the ratio and what else the density does there (not read; the pose limits and buoyancy multiplier are in `puppet-legged-movement.md`): **T01-269**.
+1. **The fluid's drag** (section 1a): the two operands of the power. The rest of the contact is answered there (T01-269). No roadmap row tracks the operands.
 2. **Run-time check** of the periods (3 s bubbles, 2 s warning, 1 s damage), the 0.99 threshold and the damage per second on the running original: **T01-270** (with T01-146).
 3. The contents of the sound and effect schemes named here (`Diving`, `DiveIn`, `DiveOut`, `Inhale*`, `UnderWaterBubbles`, `Drown`): T01-057 (schemes) and the audio specs.
 4. The co-op scaling of `GetNominalHealth` (`puppet-entity-classes.md` section 7): T01-140.

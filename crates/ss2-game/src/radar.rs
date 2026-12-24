@@ -59,6 +59,17 @@ impl RadarPlace {
             .map(|&(_, p)| p)
     }
 
+    /// [`RadarPlace::corner`] moved `offset` down (up when negative), the original's "Puppet radar offset Y": a moved
+    /// dial is kept between 10 and 405 down the canvas, one that is not moved stands where its place puts it.
+    #[must_use]
+    pub fn corner_moved(self, offset: i16) -> Option<(f32, f32)> {
+        let (x, y) = self.corner()?;
+        if offset == 0 {
+            return Some((x, y));
+        }
+        Some((x, (y + f32::from(offset)).clamp(10.0, 405.0)))
+    }
+
     /// The dial's top left corner on the 640 x 480 HUD canvas (`shep_vRightTop` and the four after it); `None` when
     /// the radar is off.
     #[must_use]
@@ -349,6 +360,17 @@ mod tests {
     fn the_radar_is_off_unless_chosen() {
         assert_eq!(RadarPlace::default(), RadarPlace::Off);
         assert_eq!(RadarPlace::Off.corner(), None);
+        assert_eq!(RadarPlace::Off.corner_moved(50), None);
+        assert_eq!(
+            RadarPlace::RightTop.corner_moved(0),
+            RadarPlace::RightTop.corner()
+        );
+        assert_eq!(RadarPlace::RightTop.corner_moved(100), Some((560.0, 145.0)));
+        assert_eq!(RadarPlace::RightTop.corner_moved(-200), Some((560.0, 10.0)));
+        assert_eq!(
+            RadarPlace::RightBottom.corner_moved(200),
+            Some((560.0, 405.0))
+        );
         let none = radar(
             RadarPlace::default(),
             FEET,

@@ -20,12 +20,18 @@
 //! Textures and fonts are returned as paths (as listed in the file's `RFIL`) for the asset manager
 //! to load; the loaders request them as dependencies.
 //!
-//! ```ignore
-//! let fx = ss2_format_fx::pfx::Effect::from_bytes(&bytes)?;
-//! for p in &fx.particle_effects {
-//!     // p.texture.texture is a `.tex` path; p.kind is Machine / Clouds / Atomic
-//! }
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/fx_lfx.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of an `.lfx` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::flare_file(2);
 //! let flare = ss2_format_fx::lfx::FlareConfiguration::from_bytes(&bytes)?;
+//! println!("{flare:#?}");
+//! // `.pfx`, `.tfx` and `.vfx` read the same way: `pfx::Effect`, `tfx::TextEffectConfiguration`,
+//! // `vfx::VibrationEffect`.
+//! # Ok(())
+//! # }
 //! ```
 
 pub mod graph;

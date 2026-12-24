@@ -569,8 +569,8 @@ pub trait DamageTarget {
     }
     /// [`Self::blast_points`] as a blast at `centre` sees them: a target as big as a house is
     /// met at its nearest.
-    fn blast_points_at(&self, _centre: Vec3) -> [Vec3; 3] {
-        self.blast_points()
+    fn blast_points_at(&self, _centre: Vec3) -> Vec<Vec3> {
+        self.blast_points().to_vec()
     }
     /// The point of this target a kicker at `centre` touches (T09-204): the nearest of
     /// [`Self::blast_points_at`] unless the target has a body to measure to.
@@ -717,8 +717,10 @@ pub fn apply_explosion(
                 + explosion.area_damage * own(explosion.range_damage_owner_multiplier)
         } else {
             let centre = explosion.position;
-            let reached = t
-                .blast_points_at(centre)
+            // Nearest first, so that rays are cast only until one arrives.
+            let mut points = t.blast_points_at(centre);
+            points.sort_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)));
+            let reached = points
                 .into_iter()
                 .map(|p| ((p - centre).length(), p))
                 .filter(|&(d, _)| {
@@ -726,9 +728,8 @@ pub fn apply_explosion(
                         && explosion.area_damage != 0.0
                         && (d < explosion.damage_falloff || d <= explosion.damage_hotspot)
                 })
-                .filter(|&(_, p)| blast_reaches(world, centre, p, Some(&**t)))
-                .map(|(d, _)| d)
-                .min_by(f32::total_cmp);
+                .find(|&(_, p)| blast_reaches(world, centre, p, Some(&**t)))
+                .map(|(d, _)| d);
             let area = reached.map_or(0.0, |distance| {
                 area_damage_at(
                     distance,

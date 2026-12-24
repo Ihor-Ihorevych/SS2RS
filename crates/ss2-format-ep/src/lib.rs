@@ -18,11 +18,22 @@
 //! Which numbers mean what (damage, speed, ranges) belongs to the gameplay specs; typed structs
 //! for one class can be built on top with [`ParamObject::get`].
 //!
-//! ```ignore
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/ep.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of an `.ep` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::params_file(true);
 //! let ep = ss2_format_ep::EntityParams::from_bytes(&bytes)?;
-//! assert!(ep.class_chain.contains(&"CEntityParams".to_string()));
-//! let model = ep.root.get("SBaseProjectileParams", "bp_pmcModel");
-//! for path in ep.referenced_files() { /* load_any(path) */ }
+//! assert!(ep.class_chain.iter().any(|c| c == "CEntityParams"));
+//! for member in &ep.root.members {
+//!     println!("{}.{}", member.owner, member.name);
+//! }
+//! for path in ep.referenced_files() {
+//!     println!("uses {path}");
+//! }
+//! # Ok(())
+//! # }
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};

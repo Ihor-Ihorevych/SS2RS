@@ -1,4 +1,4 @@
-//! **A STAND-IN** for the hanging platforms (T09-145; the faithful hinged rigid body is T09-146),
+//! The hanging platforms as a hinged body (T09-145, T09-146), parts of it **stand-ins**,
 //! and for a prop hung from a fixed point that a boss walks into ([`Pendulum`], T09-267).
 //!
 //! **What the data and the original say.** `Platform_01.mdl` (the campaign's hanging platforms) is a
@@ -11,18 +11,22 @@
 //! with a body of its own, tied to it by a ball joint of the level; one platform is instead tied
 //! to the world by two such joints, and three are driven by motor entities of the level.
 //!
-//! **What this module does instead.** No solver, no contacts, no impulse:
+//! **What this module does instead.** No solver and no contacts: the slab is the one body, with
+//! the one degree of freedom the hinge leaves it.
 //!
 //! - A platform that the level neither ties to the world nor drives is **released** by any hit that
 //!   damages its slab, by any hit on its stick and by the stick breaking.
-//! - A released slab swings about the hinge as a free pendulum of one angle under the level's
-//!   gravity ([`Swing`]), from level to the hinge's limit, and stops there: no bounce, no friction,
-//!   the strength of the hit plays no part.
+//! - A released slab turns about the hinge under the level's gravity ([`Swing`]) between level
+//!   and the hinge's limit, and stops at either without bouncing; no friction in the hinge.
+//! - A hit on the slab passes it its impulse ([`Swing::kick`]): the moment about the hinge over
+//!   the slab's inertia, the mass being the mechanism template's (T09-146). A hit on the stick
+//!   only lets it go.
 //! - A stick that is still whole swings with the slab's end to hang straight down from it
 //!   ([`Brace`]). Whether the original's stick would in fact hold the slab up after a hit on the
 //!   slab alone depends on how its foot rests against the level and **was not established**.
-//! - What lay on the slab is carried by nothing any more: the free bodies of the items
-//!   ([`crate::free_body`]) fall as their support turns away.
+//! - What lay on the slab keeps lying while the slope holds it: the free bodies of the items
+//!   ([`crate::free_body`]) slide off once it is too steep for their friction, or fall when it
+//!   turns away from under them.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -34,6 +38,9 @@ use crate::prop_hulls::{HullKind, PlacedHull};
 const SUBSTEP: f32 = 1.0 / 120.0;
 /// The most steps of one call (a longer call swings less far).
 const MAX_SUBSTEPS: u32 = 60;
+/// The fastest a hit sets a slab turning, radians per second (**stand-in**, against a blast on a
+/// light slab).
+const MAX_RATE: f32 = 8.0;
 
 /// A slab on its hinge (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -90,6 +97,21 @@ impl Swing {
         })
     }
 
+    /// A hit's `impulse` (kilogram metres per second) at `point` of the slab, whose mass is
+    /// `mass` kilograms: it changes the slab's turning about the hinge by the impulse's moment
+    /// about the axis over the slab's moment of inertia. It only moves a slab that has been let go
+    /// ([`Self::release`]); one that is held or driven loses it.
+    pub fn kick(&mut self, point: Vec3, impulse: Vec3, mass: f32) {
+        if !(mass > 0.0 && mass.is_finite()) {
+            return;
+        }
+        let moment = (point - self.pivot).cross(impulse).dot(self.axis);
+        let change = moment / (mass * self.gyration);
+        if change.is_finite() {
+            self.rate = (self.rate + change).clamp(-MAX_RATE, MAX_RATE);
+        }
+    }
+
     /// Let go. Returns whether it was still holding.
     pub fn release(&mut self) -> bool {
         !std::mem::replace(&mut self.released, true)
@@ -116,7 +138,12 @@ impl Swing {
     /// Swing for `dt` seconds under a pull of `gravity` metres per second squared. Returns
     /// whether it moved.
     pub fn tick(&mut self, dt: f32, gravity: f32) -> bool {
-        if !self.released || self.angle >= self.limit || !(dt > 0.0 && gravity > 0.0) {
+        if !self.released || !(dt > 0.0 && gravity > 0.0) {
+            return false;
+        }
+        if self.angle >= self.limit && self.rate >= 0.0 {
+            // What drives it into the stop is lost there.
+            self.rate = 0.0;
             return false;
         }
         let before = self.angle;
@@ -126,7 +153,12 @@ impl Swing {
             let arm = self.turn() * self.arm;
             let pull = arm.cross(Vec3::NEG_Y * gravity).dot(self.axis) / self.gyration;
             self.rate += pull * h;
-            self.angle = (self.angle + self.rate * h).max(0.0);
+            self.angle += self.rate * h;
+            // The hinge's two stops: no bounce.
+            if self.angle <= 0.0 {
+                self.angle = 0.0;
+                self.rate = self.rate.max(0.0);
+            }
             if self.angle >= self.limit {
                 self.angle = self.limit;
                 self.rate = 0.0;

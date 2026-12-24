@@ -25,11 +25,15 @@
 //! (`macSetMaxAltitude`; none by default) the up key does nothing.
 //!
 //! **Here** the motors are arithmetic on the velocity ([`Flight::step`]), the angular ones the
-//! turret's accelerating turn ([`crate::turret::spin_step`]) at `app_fAngAccel*`; the body is a
-//! ball swept through the level ([`fly_through`]).
+//! turret's accelerating turn ([`crate::turret::spin_step`]) at `app_fAngAccel*`; the body is its
+//! mechanism's hulls swept through the level ([`fly_through`]), and what it flies into takes the
+//! kick of a kicker (T09-247). An aircraft nobody flies stays where it is, as the original's joint
+//! holds it at no speed.
 //!
-//! **Stand-ins, labelled.** The body is one ball of the ride's hull radius, not its mechanism's
-//! shapes, and it slides along what it meets without bouncing; the heading's turning speed up is
+//! **Stand-ins, labelled.** A turned hull or a cylinder is swept as the box round it, the hulls
+//! are swept without turning (a turn into a wall is only kept from going deeper), and it slides
+//! along what it meets without bouncing or taking damage (whether the original hurts it there was
+//! not established); the heading's turning speed up is
 //! `app_fAngAccelH` as an angular acceleration (the original's motor force over an inertia that
 //! was not read); which way the lean pitches and banks is chosen so that the aircraft tilts
 //! towards where it speeds up (the original's joint angle sign was not read); the pitch controls
@@ -395,64 +399,91 @@ impl Flight {
     }
 }
 
-/// How far short of what it meets the flying ball stops, metres.
+/// How far short of what it meets a flying body stops, metres.
 const SKIN: f32 = 0.05;
 
-/// Move a ball of `radius` centred at `center` by `velocity` for `dt` seconds through what
-/// `filter` lets `physics` see, sliding along what it meets: the part of the move and of the
-/// velocity into a surface is taken away. Returns the new centre. A ball that starts inside
-/// something may still leave it, never go deeper.
+/// The radius of a ball well inside `shape`, one [`fly_through`] can sweep.
+fn core_radius(shape: &Shape) -> f32 {
+    let half = shape.bounds_at(Vec3::ZERO).half_extents();
+    half.x.min(half.y).min(half.z) * 0.5
+}
+
+/// Move a body made of `parts` (each a shape and where its middle is from `origin`) by `velocity`
+/// for `dt` seconds through what `filter` lets `physics` see, sliding along what any part meets:
+/// the part of the move and of the velocity into a surface is taken away. Returns the new origin.
+/// A part that starts inside something may still leave it, never go deeper. A shape that cannot
+/// be swept (a turned one, a cylinder) is swept as the box round it (**stand-in**).
 pub fn fly_through<S: SpatialQuery>(
     physics: &S,
-    center: Vec3,
-    radius: f32,
+    origin: Vec3,
+    parts: &[(Vec3, Shape)],
     velocity: &mut Vec3,
     dt: f32,
     filter: &QueryFilter,
 ) -> Vec3 {
-    if !(center.is_finite() && velocity.is_finite() && dt.is_finite() && dt > 0.0) {
-        return center;
+    if !(origin.is_finite() && velocity.is_finite() && dt.is_finite() && dt > 0.0) {
+        return origin;
     }
-    let shape = Shape::Sphere {
-        radius: radius.max(0.05),
-    };
-    let mut at = center;
+    let parts: Vec<(Vec3, Shape)> = parts
+        .iter()
+        .map(|&(offset, shape)| match shape {
+            Shape::Sphere { .. } | Shape::Capsule { .. } | Shape::Box { .. } => (offset, shape),
+            _ => {
+                let half_extents = shape.bounds_at(Vec3::ZERO).half_extents();
+                (offset, Shape::Box { half_extents })
+            }
+        })
+        .collect();
+    let mut at = origin;
     let mut left = *velocity * dt;
-    for _ in 0..4 {
+    for _ in 0..6 {
         let length = left.length();
         if length < 1e-6 {
             break;
         }
-        let Ok(Some(hit)) = physics.shapecast(&shape, at, left, filter) else {
+        // The first thing any part meets; what a part is already in only forbids going deeper.
+        let mut first: Option<(f32, Vec3)> = None;
+        let mut turned = false;
+        for &(offset, shape) in &parts {
+            let Ok(Some(hit)) = physics.shapecast(&shape, at + offset, left, filter) else {
+                continue;
+            };
+            if hit.started_overlapping {
+                let into = left.dot(hit.normal);
+                if into < -1e-6 {
+                    left -= hit.normal * into;
+                    *velocity -= hit.normal * velocity.dot(hit.normal).min(0.0);
+                    turned = true;
+                    break;
+                }
+                // The cast says nothing beyond what the part is in: what else lies ahead is
+                // found with a ball inside the part (**stand-in**).
+                let core = Shape::Sphere {
+                    radius: core_radius(&shape),
+                };
+                if let Ok(Some(hit)) = physics.shapecast(&core, at + offset, left, filter)
+                    && !hit.started_overlapping
+                    && first.is_none_or(|(d, _)| hit.distance < d)
+                {
+                    first = Some((hit.distance, hit.normal));
+                }
+            } else if first.is_none_or(|(d, _)| hit.distance < d) {
+                first = Some((hit.distance, hit.normal));
+            }
+        }
+        if turned {
+            continue;
+        }
+        let Some((distance, normal)) = first else {
             at += left;
             break;
         };
-        let normal = hit.normal;
-        if hit.started_overlapping {
-            // Inside already: only the way out, or along.
-            let into = left.dot(normal);
-            if into < 0.0 {
-                left -= normal * into;
-            }
-            let v_into = velocity.dot(normal);
-            if v_into < 0.0 {
-                *velocity -= normal * v_into;
-            }
-            at += left;
-            break;
-        }
         let direction = left / length;
-        let travel = (hit.distance - SKIN).clamp(0.0, length);
+        let travel = (distance - SKIN).clamp(0.0, length);
         at += direction * travel;
         left = direction * (length - travel);
-        let into = left.dot(normal);
-        if into < 0.0 {
-            left -= normal * into;
-        }
-        let v_into = velocity.dot(normal);
-        if v_into < 0.0 {
-            *velocity -= normal * v_into;
-        }
+        left -= normal * left.dot(normal).min(0.0);
+        *velocity -= normal * velocity.dot(normal).min(0.0);
     }
     at
 }

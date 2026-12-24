@@ -47,10 +47,9 @@
 //! - **Materials** (`mtr.md`): the base colour texture ([`ss2_format_mtr::Material::base_color_texture`]);
 //!   the alpha mode from the common parameters of the config that supplies it: blend type above
 //!   `0x1F4` blends, `0x1F4` with the alpha test switch (`.5`) set masks at `.6` (0.5 by
-//!   default), otherwise opaque. Both readings are "medium" in the spec. The tint colours are
-//!   not used (their byte order is not confirmed), a material without base colour texture is
-//!   mid grey. Every material is double-sided: the front-face winding is not verified
-//!   (`bmf.md`) and mirrored placements flip it.
+//!   default), otherwise opaque. Both readings are "medium" in the spec. The colours of a
+//!   shade config tint its passes; a material without a texture is mid grey. Without the switch
+//!   `.7` ("double sided") a surface has no back; mirrored placements flip the winding.
 //! - **Textures** (`tex.md`): DXT1/3/5 become BC1/2/3 with their mip chain, the 24- and 32-bit
 //!   layouts become RGBA8 (from BGR/BGRA). Top levels are dropped (block formats) or the image
 //!   is halved (RGBA8) until both sides fit [`LoadOptions::max_texture_size`]. Wrap code `0x51`
@@ -4194,8 +4193,14 @@ fn surfaces_of_mesh(mesh: &CollisionMesh) -> CollisionSurfaces {
         out.triangles = triangles;
     }
     // Also those whose surface is flagged double-sided: the original's bullet does not look at the flag. Its flying
-    // projectiles do; a stand-in, for 84 triangles of the seven levels looked at.
+    // projectiles do (84 triangles of the seven levels looked at).
     out.one_sided = vec![true; mesh.triangle_count()];
+    let double: Vec<bool> = (0..mesh.triangle_count())
+        .map(|t| mesh.surface_of(t).is_some_and(|s| s.double_sided))
+        .collect();
+    if double.contains(&true) {
+        out.double_sided = double;
+    }
     out
 }
 

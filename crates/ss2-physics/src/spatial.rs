@@ -14,7 +14,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::geometry::{Aabb, Capsule, Ray, SweepHit, closest_points_segment_segment};
+use crate::geometry::{Aabb, Capsule, Obb, Ray, SweepHit, closest_points_segment_segment};
 use ss2_core::math::Vec3;
 
 /// A set of up to 32 layers, as bits. Things are on layers and a query has a mask: a thing is
@@ -1091,6 +1091,8 @@ pub struct TriMesh {
     layers: Vec<Layers>,
     /// The triangles that stop a shot at their front only ([`TriMesh::set_one_sided`]); empty: none.
     one_sided: Vec<bool>,
+    /// The one-sided triangles a moving shape touches from both sides ([`TriMesh::set_double_sided`]); empty: none.
+    double_sided: Vec<bool>,
     bvh: Bvh<u32>,
     dropped_degenerate: usize,
 }
@@ -1134,6 +1136,7 @@ impl TriMesh {
             triangles,
             layers,
             one_sided: Vec::new(),
+            double_sided: Vec::new(),
             bvh: Bvh::build(Vec::new()),
             dropped_degenerate,
         };
@@ -1204,6 +1207,13 @@ impl TriMesh {
     /// sides, and a triangle without an entry has two.
     pub fn set_one_sided(&mut self, one_sided: Vec<bool>) {
         self.one_sided = one_sided;
+    }
+
+    /// Say which triangles' surfaces are double-sided, one entry per triangle (T07-062). Such a triangle of those
+    /// [`TriMesh::set_one_sided`] names still lets a ray pass from behind, but [`TriMesh::sweep_sphere_front`] touches
+    /// it from both sides: the original turns it towards whatever body meets it.
+    pub fn set_double_sided(&mut self, double_sided: Vec<bool>) {
+        self.double_sided = double_sided;
     }
 
     /// Whether what comes along `dir` meets triangle `i` from behind, where it has no face.
@@ -1342,7 +1352,8 @@ impl TriMesh {
     }
 
     /// [`TriMesh::sweep_sphere`] for a projectile: a one-sided triangle ([`TriMesh::set_one_sided`]) is touched only
-    /// while the middle of the sphere starts in front of it.
+    /// while the middle of the sphere starts in front of it, unless its surface is double-sided
+    /// ([`TriMesh::set_double_sided`]).
     pub fn sweep_sphere_front(
         &self,
         center: Vec3,
@@ -1357,6 +1368,7 @@ impl TriMesh {
         }
         self.first_touch(center, Vec3::splat(radius), delta, mask, |i, t| {
             let behind = self.one_sided.get(i as usize) == Some(&true)
+                && self.double_sided.get(i as usize) != Some(&true)
                 && t.turned_normal()
                     .try_normalize()
                     .is_some_and(|n| n.dot(center - t.a) < -GIVE);
@@ -1418,6 +1430,63 @@ impl TriMesh {
         self.first_touch(center, half, delta, mask, |_, t| {
             t.sweep_aabb(center, half, delta)
         })
+    }
+
+    /// [`TriMesh::sweep_aabb`] for a turned box: the sweep is done in the box's own frame, where
+    /// the box is axis aligned. [`SweepHit::position`] is the box's centre at the hit.
+    pub fn sweep_obb(&self, probe: &Obb, delta: Vec3, mask: Layers) -> Option<(SweepHit, u32)> {
+        let (center, half, turn) = (probe.center, probe.half_extents, probe.rotation);
+        if !center.is_finite()
+            || !delta.is_finite()
+            || !half.is_finite()
+            || !half.cmpge(Vec3::ZERO).all()
+            || !turn.is_finite()
+        {
+            return None;
+        }
+        let back = turn.inverse();
+        let local_delta = back * delta;
+        let start = probe.bounding_aabb().expanded(1e-3);
+        let swept = start.union(&Aabb::new(start.min + delta, start.max + delta));
+        self.first_touch(
+            center,
+            probe.bounding_aabb().half_extents(),
+            delta,
+            mask,
+            |_, t| {
+                if !t.aabb().overlaps(&swept) {
+                    return None;
+                }
+                let local = Triangle::new(
+                    back * (t.a - center),
+                    back * (t.b - center),
+                    back * (t.c - center),
+                );
+                let hit = local.sweep_aabb(Vec3::ZERO, half, local_delta)?;
+                Some(SweepHit {
+                    position: center + turn * hit.position,
+                    normal: turn * hit.normal,
+                    ..hit
+                })
+            },
+        )
+    }
+
+    /// [`TriMesh::query_box`] for a turned box.
+    pub fn query_obb(&self, probe: &Obb, mask: Layers, visit: &mut impl FnMut(u32)) {
+        let back = probe.rotation.inverse();
+        let local_box = Aabb::from_center_half(Vec3::ZERO, probe.half_extents);
+        self.bvh.query_aabb(&probe.bounding_aabb(), mask, &mut |i| {
+            let t = &self.triangles[*i as usize];
+            let local = Triangle::new(
+                back * (t.a - probe.center),
+                back * (t.b - probe.center),
+                back * (t.c - probe.center),
+            );
+            if local.overlaps_aabb(&local_box) {
+                visit(*i);
+            }
+        });
     }
 
     /// Call `visit` with every triangle (by index) the capsule around the segment `a..b` with

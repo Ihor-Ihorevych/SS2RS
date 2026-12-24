@@ -377,6 +377,7 @@ impl FightAudio {
                 // The ground's step sound is the step's own (`anim_sound`, `player_sound`).
                 | CombatFx::Step { .. }
                 | CombatFx::Bubbles { .. }
+                | CombatFx::PuppetWater(_)
                 // A prop's splash has no sound in the original (T07-064).
                 | CombatFx::PropSplash { .. }
                 | CombatFx::Broke(_)

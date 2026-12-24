@@ -10,14 +10,22 @@
 //! [`Font::glyph_index`], [`Font::glyph`], [`Font::layout`] and [`Font::text_width`]. Wrapping,
 //! shaping and colour are the UI's job (T10-002).
 //!
-//! ```ignore
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/fnt.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.fnt` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::sample();
 //! let font = ss2_format_fnt::Font::from_bytes(&bytes)?;
-//! for p in font.layout("Hello") {
+//! let placed = font.layout("AB");
+//! # assert_eq!(placed.len(), 2);
+//! for p in placed {
 //!     let g = &font.glyphs[p.glyph];
-//!     // copy the rectangle (g.x, g.y, g.width, g.height) of `font.atlas` to (p.x, p.y)
+//!     // Copy the rectangle of `font.atlas` to the place of the glyph.
+//!     println!("{}x{} at {},{} -> {},{}", g.width, g.height, g.x, g.y, p.x, p.y);
 //! }
-//! // or through the asset manager:  assets.register_loader(FntLoader)?;
-//! //                               let h = assets.load::<Font>("Content/Fonts/GameConsoleFont.fnt")?;
+//! # Ok(())
+//! # }
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};

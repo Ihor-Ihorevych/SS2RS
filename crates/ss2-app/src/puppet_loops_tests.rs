@@ -12,6 +12,7 @@ fn body(params: &str, x: f32, ratio: f32) -> Body<'_> {
         position: Vec3::new(x, 0.0, 0.0),
         evil: true,
         ratio,
+        diving: false,
     }
 }
 
@@ -102,4 +103,24 @@ fn a_retail_charge_is_sometimes_silent() {
         }
     }
     assert!(yells > 0 && quiet > 0, "{yells} yells, {quiet} quiet");
+}
+
+/// The retail files (data-gated): a puppet's dive sound starts when it goes under and stops when it comes up. Of
+/// the puppets' models only the player character's has one.
+#[test]
+fn a_retail_puppet_s_dive_sound_lasts_while_it_is_under() {
+    const PLAYER: &str = "Content/SeriousSam2/Databases/Puppets/Player/Player.ep";
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let mut audio = NullAudio::new();
+    let mut loops = PuppetLoops::new();
+    let id = EntityId::new(1, 0);
+    let under = |diving| Body {
+        diving,
+        ..body(PLAYER, 0.0, 0.0)
+    };
+    loops.frame(&mut audio, &vfs, Vec3::ZERO, [under(true)].into_iter());
+    assert!(loops.dive_voice(id).is_some());
+    loops.frame(&mut audio, &vfs, Vec3::ZERO, [under(false)].into_iter());
+    assert_eq!(loops.dive_voice(id), None);
 }

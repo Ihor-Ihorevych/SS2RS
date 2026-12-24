@@ -72,6 +72,9 @@ pub struct CollisionSurfaces {
     /// One entry per triangle: it has a front only, and a shot passes it from behind (T07-062). Empty: every triangle
     /// has two sides.
     pub one_sided: Vec<bool>,
+    /// One entry per triangle: its surface is flagged double-sided, so a flying projectile meets it from behind too
+    /// (a ray still passes, [`Self::one_sided`]). Empty: none is.
+    pub double_sided: Vec<bool>,
 }
 
 impl CollisionData {

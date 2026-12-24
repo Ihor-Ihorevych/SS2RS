@@ -1,4 +1,4 @@
-//! Copied from the unit tests of `ss2-format-mdl` (`crates/ss2-format-mdl/src/tests.rs`).
+// Copied from the unit tests of `ss2-format-mdl` (`crates/ss2-format-mdl/src/tests.rs`).
 use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
 
 /// What a mesh instance of the synthetic model refers to.

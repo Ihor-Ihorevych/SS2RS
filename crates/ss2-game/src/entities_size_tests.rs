@@ -11,6 +11,7 @@ use ss2_sim::{Record, RecordValue, Transform};
 use super::*;
 use crate::hull::{Hull, Primitive};
 use crate::model_attach::Placement;
+use crate::projectile::{DamageTarget, blast_reaches};
 use crate::puppet_body::PuppetBody;
 
 /// The parameter file's stretch and the placed puppet's: together 3.
@@ -161,7 +162,7 @@ fn a_wide_low_body_is_a_box_of_its_own_height() {
 }
 
 /// A mechanism's parts are what a shot meets: each stretched and turned with the puppet, a lying
-/// capsule as a row of spheres along it.
+/// capsule as a turned one (T09-151).
 #[test]
 fn the_parts_of_a_mechanism_scale_and_turn_with_the_puppet() {
     let (mut world, id) = world(PLACED_STRETCH, body());
@@ -189,11 +190,26 @@ fn the_parts_of_a_mechanism_scale_and_turn_with_the_puppet() {
             half_extents: Vec3::new(1.0, 0.25, 1.0) * s
         }
     );
-    // The barrel: spheres from one end of its straight part to the other.
-    assert!(volumes.len() > 3);
-    assert!(close(volumes[1].0, AT + Vec3::new(0.0, 2.0, 0.0) * s));
+    // The barrel: one lying capsule.
+    assert_eq!(volumes.len(), 2);
+    let (centre, shape) = volumes[1];
+    assert!(close(centre, AT + Vec3::new(0.0, 2.0, -1.0) * s));
+    let Shape::TurnedCapsule {
+        half_height,
+        radius,
+        rotation,
+    } = shape
+    else {
+        panic!("a lying barrel: {shape:?}");
+    };
+    assert!((half_height - s).abs() < 1e-4 && (radius - 0.25 * s).abs() < 1e-4);
+    assert!(close(rotation * Vec3::Y, Vec3::NEG_Z));
+    // As an obstacle it is still a row of spheres from one end to the other.
+    let rows = p.upright_volumes();
+    assert!(rows.len() > 3);
+    assert!(close(rows[1].0, AT + Vec3::new(0.0, 2.0, 0.0) * s));
     assert!(close(
-        volumes[volumes.len() - 1].0,
+        rows[rows.len() - 1].0,
         AT + Vec3::new(0.0, 2.0, -2.0) * s
     ));
     let (low, high) = p.hit_extent();
@@ -206,6 +222,118 @@ fn the_parts_of_a_mechanism_scale_and_turn_with_the_puppet() {
     assert!(!shot_hits(&world, id, 2.25 * s + 0.1));
     assert!(!shot_hits(&world, id, 1.0 * s));
     assert_eq!(world.colliders().len(), volumes.len());
+}
+
+/// T09-151: a turned box and a tipped cylinder are met where they are, not by the upright box
+/// round them.
+#[test]
+fn turned_hulls_are_met_as_they_are() {
+    let (mut world, id) = world(1.0, body());
+    let p = world.puppet_mut(id).unwrap();
+    let s = p.puppet_stretch();
+    let slope = std::f32::consts::FRAC_PI_4;
+    let turn = Quat::from_rotation_z(slope);
+    let axes = [turn * Vec3::X, turn * Vec3::Y, Vec3::Z];
+    let part = |kind, size| Primitive {
+        kind,
+        centre: Vec3::Y,
+        axes,
+        size,
+        part: 7,
+    };
+    // A plank at 45 degrees, and a drum.
+    for (kind, size) in [(1, [3.0, 0.2, 0.2]), (3, [0.4, 3.0, 0.0])] {
+        p.solids = vec![part(kind, size)].into();
+        let [(centre, shape)] = p.hit_volumes()[..] else {
+            panic!("one volume");
+        };
+        assert!(
+            matches!(shape, Shape::TurnedBox { .. } | Shape::Cylinder { .. }),
+            "{shape:?}"
+        );
+        let along = if kind == 1 { axes[0] } else { axes[1] };
+        let across = if kind == 1 { axes[1] } else { axes[0] };
+        assert_eq!(p.part_at(centre + along * 1.3 * s), Some(7));
+        // Inside the upright box round it, well off the thing itself.
+        assert_eq!(p.part_at(centre + across * 0.8 * s), None);
+    }
+}
+
+/// T09-151: a blast measures to the ends and the middle of each hull's longest side.
+#[test]
+fn a_blast_measures_to_the_nearest_point_of_any_hull() {
+    let (mut world, id) = world(1.0, body());
+    let p = world.puppet_mut(id).unwrap();
+    let s = p.puppet_stretch();
+    let part = |centre, size| Primitive {
+        kind: 1,
+        centre,
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size,
+        part: 0,
+    };
+    // A body, and an arm reaching six units to the side.
+    p.solids = vec![
+        part(Vec3::Y, [1.0, 2.0, 1.0]),
+        part(Vec3::new(3.0, 1.0, 0.0), [6.0, 0.5, 0.5]),
+    ]
+    .into();
+    let centre = AT + Vec3::new(7.0, 1.0, 0.0) * s;
+    let points = p.blast_points_at(centre);
+    // The arm's end, much nearer than the vertical axis 7 units off.
+    let end = AT + Vec3::new(6.0, 1.0, 0.0) * s;
+    assert_eq!(points.len(), 6);
+    assert!(points.iter().any(|p| close(*p, end)), "{points:?}");
+    assert!(points.iter().all(|p| p.distance(centre) >= s - 1e-4));
+    // A kick still goes by the vertical axis.
+    assert!((p.kick_point_at(centre).x - AT.x).abs() < 1e-4);
+}
+
+/// T09-151: every point of every hull is tried, so a boss behind a wall but for one far part
+/// is still hurt through that part.
+#[test]
+fn a_blast_reaches_a_far_hull_when_the_near_ones_are_behind_a_wall() {
+    let (mut world, id) = world(1.0, body());
+    let p = world.puppet_mut(id).unwrap();
+    let s = p.puppet_stretch();
+    let ball = |x: f32, y: f32| Primitive {
+        kind: 0,
+        centre: Vec3::new(x, y, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [0.2, 0.2, 0.2],
+        part: 0,
+    };
+    // Three small hulls low and near, one high up and farther off.
+    p.solids = vec![
+        ball(0.0, 0.5),
+        ball(0.0, 0.7),
+        ball(0.0, 0.9),
+        ball(0.0, 6.0),
+    ]
+    .into();
+    let centre = AT + Vec3::new(4.0, 0.5, 0.0) * s;
+    // A wall between them, up to the height of 1.5 units.
+    let x = AT.x + 2.0 * s;
+    let (low, high) = (AT.y - 5.0, AT.y + 1.5 * s);
+    let corners = [
+        Vec3::new(x, low, AT.z - 9.0),
+        Vec3::new(x, high, AT.z - 9.0),
+        Vec3::new(x, high, AT.z + 9.0),
+        Vec3::new(x, low, AT.z + 9.0),
+    ];
+    let mesh = TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(mesh, vec![PhysMaterialId::default(); 2])
+        .unwrap();
+    let far = AT + Vec3::Y * 6.0 * s;
+    let seen: Vec<Vec3> = p
+        .blast_points_at(centre)
+        .into_iter()
+        .filter(|&point| blast_reaches(&physics, centre, point, None))
+        .collect();
+    assert!(!seen.is_empty(), "the far hull is in view");
+    assert!(seen.iter().all(|point| point.distance(far) < 0.2 * s));
 }
 
 /// Whether a shot straight at the puppet's axis, `height` above its feet, meets it.
