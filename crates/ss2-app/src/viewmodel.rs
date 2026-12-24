@@ -62,6 +62,7 @@ use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_render_api::skinning::{BoneTransform, SkeletonData, attachment_transform};
 use ss2_vfs::{Vfs, VfsPath};
+#[cfg(test)]
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
@@ -699,6 +700,11 @@ impl ViewModelCache {
     }
 }
 
+/// The model of weapon `index`'s view model, as [`load_hand_viewmodel`] reads it first (for reading ahead, T02-047).
+pub(crate) fn weapon_model_path(vfs: &dyn Vfs, index: u16) -> Option<String> {
+    read_weapon_view(vfs, index).ok().map(|(model, _)| model)
+}
+
 /// [`load_weapon_viewmodel`] for one hand: the `left` one is mirrored and shows that hand's muzzle effects.
 pub(crate) fn load_hand_viewmodel(
     renderer: &mut Renderer,
@@ -720,7 +726,7 @@ pub(crate) fn load_hand_viewmodel(
             return None;
         }
     };
-    let built = match load_standalone_model(vfs, &path, &LoadOptions::default()) {
+    let built = match crate::load_ahead::standalone(vfs, &path) {
         Ok(b) => b,
         Err(e) => {
             tracing::warn!(weapon = index, model = %model_path, error = %e, "model not loaded");
