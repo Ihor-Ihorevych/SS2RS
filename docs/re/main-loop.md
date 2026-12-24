@@ -51,7 +51,7 @@ The executable `Sam2.exe` is a thin shell. After start-up (configuration scripts
    1. frame-limiter set-up: `gfxLimitFrameRate(0)` (see 3);
    2. a virtual "enter" hook that makes this project instance's simulation and network interface the current ones and sets the animation clock to its `Now` (called here and again just before the simulation step);
    3. world loading bookkeeping (waits for the resource loader when a local game is starting; shows a failure message when the world did not load);
-   4. **input**: exclusive input mode is started or stopped depending on window focus and an overlay flag; device values are polled; the key bindings are polled and the player's and the menu's binding sets are each given their values;
+   4. **input**: exclusive input mode is started or stopped depending on window focus and an overlay flag; device values are polled, and only while exclusive mode is on, so a window without the focus reads no device, the pad included; the key bindings are polled and the player's and the menu's binding sets are each given their values;
    5. the **pause decision** (see 6): the local pause flag is set or cleared;
    6. **network receive phase**: `netStep` with sending disallowed (`ser_bAllowSend = 0`), executed when the session is not remote or is connected;
    7. the **simulation step** (`CSimulation::Step`, see 4), only when the project instance's block counter is zero (the loading screen raises and lowers it, T01-086), the simulation is **started**, and the session is not remote or is connected;

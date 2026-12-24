@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- A controller no longer controls a window that does not have the focus, and Alt+Tab with next or previous weapon held no longer switches weapon (T09-855).
 - F9 pressed over the save list no longer leaves the list open behind the game (T09-855).
 - A D-pad direction released while a movie or a demo plays no longer keeps scrolling the next menu (T09-855).
 - Co-op: Escape on a joined player's loading screen now leaves the game, and a host that goes back to the level list keeps its players (T09-855).
