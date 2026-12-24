@@ -317,6 +317,16 @@ times. Measured on 2026-12-23 on the same laptop with a temporary test that call
 (collision, session and particle effects included, no GPU upload) on `1_1_jungle` four times in one process,
 release profile, median of runs 2 to 4: **3.81 s before, 2.37 s after**. Peak memory was not measured.
 
+**What is left of the load phase (T02-044).** The upload no longer happens in one frame (T03-095: the loading
+screen uploads for about 80 ms a frame) and the first pictures are drawn under it (T03-046). Measured on
+2026-12-24 on the same laptop, other builds running, with `load_memory_measure` (`ss2-app`, release, the app's own
+load to the level entered, a 64 x 64 offscreen renderer, one process a run, three runs): peak working set 551, 522
+and 553 MiB and peak private 1,425, 1,159 and 1,299 MiB in `1_1_jungle`, `1_2_approachingvillage` and
+`3_2_chifang_city` (medians). The same runs with each texture dropped as soon as it was uploaded: working set 543,
+534 and 559 MiB, private 1,424, 1,157 and 1,299 MiB, which is within the spread of the runs, so the change was not
+kept. Not measured: dropping textures while the worker is still decoding, which needs the loader to hand them over
+one at a time.
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine
