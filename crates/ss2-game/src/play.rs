@@ -1757,7 +1757,9 @@ impl PlaySession {
         }
     }
 
-    /// A melee blow of a puppet lands on its foe (T09-171). On the player (T09-041, T09-113): damage truncated to a
+    /// A melee blow of a puppet lands. One whose attachment is known goes to everything in its
+    /// reach ([`Self::land_script_blow`]); what follows is the blow without one, on the foe only
+    /// (T09-171). On the player (T09-041, T09-113): damage truncated to a
     /// whole number as `puppet-attacks.md` section 7 step 6 has it, of the blast's damage type
     /// (`DMT_PUNCH`), dealt by the puppet, with the blast's own kick direction (the puppet's
     /// frame turned by `mb_fLaunchHeading` and `mb_fLaunchPitch`); the body is pushed by
@@ -1770,6 +1772,19 @@ impl PlaySession {
         geometry: AttackGeometry,
     ) {
         let foe = self.gameplay.attack_target(attacker);
+        // `puppet-attacks.md` section 7: with a target, a blast hits everything its sphere
+        // meets, other enemies, props and every player in it (T09-822).
+        if let AttackGeometry::Blow(blow) = geometry
+            && blow.origin.is_some()
+            && foe != AttackTarget::Nobody
+        {
+            self.land_script_blow(&crate::entities::ScriptBlow {
+                attacker,
+                damage,
+                blow,
+            });
+            return;
+        }
         let eye = self.camera.position();
         let Some(puppet) = self.gameplay.puppet(attacker) else {
             return;

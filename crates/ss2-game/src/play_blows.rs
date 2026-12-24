@@ -1,5 +1,7 @@
-//! Where a melee blow lands: on the player, and for a swing a level script ordered (T09-198) on
-//! everything within the blast's reach (`docs/re/puppet-attacks.md` section 7).
+//! Where a melee blow lands: on everything within the blast's reach of its attachment, the
+//! players, the other characters and the props, whether an enemy swung (T09-822) or a level script
+//! ordered the swing (T09-198); `docs/re/puppet-attacks.md` section 7. A blast without an
+//! attachment's place (a leap's touch, a hand-built puppet) lands on the foe alone.
 //!
 //! A thing that is not a character (a prop, a house) takes the blast's
 //! `mb_slEnvironmentDamageOverride` instead of its damage when the blast has one (T09-267: the
@@ -46,8 +48,8 @@ impl PlaySession {
         });
     }
 
-    /// A blow of a scripted swing: every character, prop and breakable static model within the
-    /// blast's radius of its attachment takes it, the attacker excepted, and so does the player.
+    /// A blow of a swing: every character, prop and breakable static model within the
+    /// blast's radius of its attachment takes it, the attacker excepted, and so does every player.
     pub(super) fn land_script_blow(&mut self, swing: &ScriptBlow) {
         let Some(puppet) = self.gameplay.puppet(swing.attacker) else {
             return;
@@ -107,10 +109,14 @@ impl PlaySession {
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
-        if self.vitals.is_alive()
-            && PlayerBody::of(&self.player_hull()).distance_to(centre) <= radius
-        {
-            self.blow_hits_player(owner, swing.damage, &swing.blow, direction);
+        for slot in self.seated() {
+            self.as_player(slot, |s| {
+                if s.vitals.is_alive()
+                    && PlayerBody::of(&s.hit_hull()).distance_to(centre) <= radius
+                {
+                    s.blow_hits_player(owner, swing.damage, &swing.blow, direction);
+                }
+            });
         }
     }
 }
