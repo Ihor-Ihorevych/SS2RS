@@ -10,6 +10,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_wld::World;
 use ss2_game::entities::GameplayError;
 use ss2_game::play::SpawnedLevel;
+use ss2_game::settings::AA_FXAA_LEVEL;
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
@@ -18,6 +19,7 @@ use ss2_render::{
 };
 use ss2_render_api::model_lod::MeshLod;
 use ss2_render_api::particles::ParticleBlend;
+use ss2_render_api::quality::QualityTier;
 use ss2_render_api::scene_data::{
     AlphaMode, MaterialData, MaterialLayer, MeshData, RefractionMaterial, TextureData,
 };
@@ -970,14 +972,10 @@ pub(crate) fn install_lod_bias(vfs: &dyn Vfs) -> f32 {
 }
 
 /// The anti-aliasing level the original runs with: `gfx_iAntiAliasing` in the install's options file, clamped to 0 to
-/// 4 as the original clamps it, or its shipped 2 when the file or the line is missing. `SS2_ANTI_ALIASING` overrides it
-/// (a diagnostic, to compare pictures).
+/// 4 as the original clamps it, or its shipped 2 when the file or the line is missing.
 pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
     /// What the install's `Sam2.ini` holds (the video options' middle step).
     const DEFAULT_LEVEL: i64 = 2;
-    let from_env = std::env::var("SS2_ANTI_ALIASING")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok());
     let from_file = || {
         ss2_vfs::VfsPath::new(OPTIONS_FILE)
             .ok()
@@ -993,25 +991,56 @@ pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
     } else {
         from_file().unwrap_or(DEFAULT_LEVEL)
     };
-    from_env.unwrap_or(default).clamp(0, 4) as u32
+    default.clamp(0, 4) as u32
+}
+
+/// The anti-aliasing level of a player who has not chosen one (T04-150): the install's ([`anti_aliasing_level`]), but where
+/// multisampling costs too much or is not to be had, FXAA in its place, and nothing on the weakest devices. The install's level
+/// was chosen for a card of its own memory: on an integrated GPU 4x adds 30 to 80 % to the world's time (30 ms for 17
+/// at 1920x1080 on an Intel UHD), and dynamic resolution would pay for it with a blurred picture. `tier` is what the adapter
+/// suggests, `counts` the sample counts it offers. `SS2_ANTI_ALIASING` (0 to 5, 5 for FXAA) overrides it, a diagnostic to
+/// compare pictures.
+pub(crate) fn unchosen_anti_aliasing(tier: QualityTier, counts: &[u32], vfs: &dyn Vfs) -> u8 {
+    let from_env = std::env::var("SS2_ANTI_ALIASING")
+        .ok()
+        .and_then(|v| v.trim().parse::<u8>().ok());
+    from_env.map_or_else(
+        || affordable_anti_aliasing(tier, counts, anti_aliasing_level(vfs) as u8),
+        |level| level.min(AA_FXAA_LEVEL),
+    )
+}
+
+/// `level` (of the install) as a device of `tier` with these sample `counts` takes it ([`unchosen_anti_aliasing`]).
+fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
+    let multisamples = counts.iter().any(|&n| n > 1);
+    match tier {
+        _ if level == 0 => 0,
+        QualityTier::Low => 0,
+        QualityTier::Medium => AA_FXAA_LEVEL,
+        QualityTier::High | QualityTier::Ultra if multisamples => level,
+        QualityTier::High | QualityTier::Ultra => AA_FXAA_LEVEL,
+    }
 }
 
 /// The anti-aliasing level a phone starts with: none (the player can raise it on the options screen).
 const ANDROID_DEFAULT_LEVEL: i64 = 0;
 
 /// Make the renderer draw with the anti-aliasing level: the player's choice on the options screen when they have made
-/// one (`chosen`), else the original's option (see [`anti_aliasing_level`]). A level `n` means `1 << n` samples, which
+/// one (`chosen`), else what suits the device (see [`unchosen_anti_aliasing`]). A level `n` means `1 << n` samples, which
 /// the renderer lowers to what the device supports; the FXAA level draws without multisampling and smooths the picture. Call before the level is uploaded (a change drops the world).
 pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs, chosen: Option<u8>) {
+    let level = chosen.unwrap_or_else(|| {
+        let tier = renderer.report().default_quality_tier();
+        unchosen_anti_aliasing(tier, &renderer.msaa_counts(), vfs)
+    });
     // The options screen's FXAA word: no multisampling, a smoothing pass over the finished world instead (T04-029b).
-    if chosen == Some(ss2_game::settings::AA_FXAA_LEVEL) {
+    if level == AA_FXAA_LEVEL {
         renderer.set_msaa(1);
         renderer.set_fxaa(true);
         return;
     }
     renderer.set_fxaa(false);
-    let level = chosen.map_or_else(|| anti_aliasing_level(vfs), u32::from);
-    let wanted = 1u32 << level;
+    let wanted = 1u32 << level.min(4);
     let used = renderer.set_msaa(wanted);
     if used != renderer.msaa() || used != wanted {
         tracing::info!(wanted, used, "anti-aliasing samples");
@@ -2713,9 +2742,6 @@ mod tests {
     #[test]
     fn the_anti_aliasing_level_is_the_original_s_option_clamped() {
         let mut vfs = MemoryVfs::new();
-        if std::env::var_os("SS2_ANTI_ALIASING").is_some() {
-            return;
-        }
         assert_eq!(anti_aliasing_level(&vfs), 2);
         vfs.insert(OPTIONS_FILE, b"gfx_iAntiAliasing = 3;\r\n".to_vec())
             .unwrap();
@@ -2726,6 +2752,23 @@ mod tests {
         vfs.insert(OPTIONS_FILE, b"gfx_iAntiAliasing = 0;\r\n".to_vec())
             .unwrap();
         assert_eq!(anti_aliasing_level(&vfs), 0);
+    }
+
+    #[test]
+    fn anti_aliasing_nobody_chose_is_what_the_device_can_afford() {
+        let all = [2, 4, 8];
+        let of = affordable_anti_aliasing;
+        assert_eq!(of(QualityTier::High, &all, 2), 2, "a card of its own");
+        assert_eq!(of(QualityTier::Medium, &all, 2), AA_FXAA_LEVEL);
+        assert_eq!(of(QualityTier::Low, &all, 2), 0);
+        assert_eq!(
+            of(QualityTier::High, &[], 2),
+            AA_FXAA_LEVEL,
+            "OpenGL multisamples nothing"
+        );
+        for tier in QualityTier::ALL {
+            assert_eq!(of(tier, &all, 0), 0, "{tier:?}: off in the install is off");
+        }
     }
 
     #[test]

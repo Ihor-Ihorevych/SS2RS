@@ -90,8 +90,8 @@ pub struct VideoSettings {
     pub fov: f32,
     /// How the UI meets the window (aspect mode and the player's smaller-UI scale).
     pub ui: ScaleSettings,
-    /// The multisampling level of the original's `gfx_iAntiAliasing` (0 to 4, `1 << level` samples), or `None` when the player has not chosen one: the level
-    /// then comes from the install's `Sam2.ini`, as the original reads it. Applied when the next level loads.
+    /// The multisampling level of the original's `gfx_iAntiAliasing` (0 to 4, `1 << level` samples; [`AA_FXAA_LEVEL`]), or `None` when the player has not chosen
+    /// one: the level then comes from the install's `Sam2.ini`, as the original reads it, or is a cheaper one where the graphics chip is slow. Applied when the next level loads.
     pub anti_aliasing: Option<u8>,
     /// The most frames a second the game draws (the original's "Maximum FPS" box: 30, 60, 90, 120, 144 or 240), or `0` for no limit. The game waits out
     /// the rest of a frame's time (T10-130).
@@ -162,8 +162,18 @@ fn max_fps_of(text: &str) -> Option<u32> {
 pub const AA_LEVEL_WORDS: [&str; 6] = ["off", "2x", "4x", "8x", "16x", "FXAA"];
 /// The level of the FXAA word: no multisampling, a pass over the finished picture instead.
 pub const AA_FXAA_LEVEL: u8 = 5;
-/// The level the row shows before the player has chosen one: the one the install's `Sam2.ini` ships with (`4x`).
+/// The level the install's `Sam2.ini` ships with (`4x`): what the row shows before the player has chosen one, until the host says
+/// which level it draws with then ([`offer_anti_aliasing`]).
 pub const DEFAULT_AA_LEVEL: u8 = 2;
+
+/// The level the row shows before the player has chosen one.
+static UNCHOSEN_AA_LEVEL: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(DEFAULT_AA_LEVEL);
+
+/// The word of the row before the player has chosen a level.
+fn unchosen_aa_word() -> &'static str {
+    shown_aa_word(UNCHOSEN_AA_LEVEL.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Which multisampling levels (bit `n` for `1 << n` samples) the anti-aliasing row offers: all of them until the host says what the device has.
 static OFFERED_AA_LEVELS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b1_1111);
@@ -177,8 +187,9 @@ fn aa_level_bits(counts: &[u32]) -> u8 {
 
 /// Tell the anti-aliasing row which sample counts the device can multisample the world with (`Renderer::msaa_counts`): the row then lists "off", those levels
 /// and FXAA, so that each word does what it says (T04-029b). Call before the options screen is built. A level the player saved that the device lacks shows
-/// as the nearest lower one, as the renderer lowers it.
-pub fn offer_anti_aliasing(counts: &[u32]) {
+/// as the nearest lower one, as the renderer lowers it. `unchosen` is the level the host draws with while the player has chosen none.
+pub fn offer_anti_aliasing(counts: &[u32], unchosen: u8) {
+    UNCHOSEN_AA_LEVEL.store(unchosen, std::sync::atomic::Ordering::Relaxed);
     OFFERED_AA_LEVELS.store(aa_level_bits(counts), std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -1196,7 +1207,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             RowKind::Choice(aa_words(
                 OFFERED_AA_LEVELS.load(std::sync::atomic::Ordering::Relaxed),
             )),
-            shown_aa_word(DEFAULT_AA_LEVEL),
+            unchosen_aa_word(),
         )
         .hint("Multisampling (2x to 16x) or FXAA; takes effect when the next level loads."),
         // The original's texture size and quality boxes (its Video page lists them after the anti-aliasing box); the texture row is the same setting the
@@ -1743,7 +1754,9 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         ("max_fps".to_owned(), max_fps_text(v.max_fps).to_owned()),
         (
             "msaa".to_owned(),
-            shown_aa_word(v.anti_aliasing.unwrap_or(DEFAULT_AA_LEVEL)).to_owned(),
+            v.anti_aliasing
+                .map_or_else(unchosen_aa_word, shown_aa_word)
+                .to_owned(),
         ),
         (
             "crumbs".to_owned(),

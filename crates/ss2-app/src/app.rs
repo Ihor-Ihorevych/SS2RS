@@ -2441,7 +2441,15 @@ impl App {
             .unwrap_or_default();
         // The anti-aliasing row lists the multisampling this device has (T04-029b).
         if let Some(r) = &self.renderer {
-            ss2_game::settings::offer_anti_aliasing(&r.msaa_counts());
+            let counts = r.msaa_counts();
+            let unchosen = self
+                .levels
+                .vfs()
+                .map_or(ss2_game::settings::DEFAULT_AA_LEVEL, |vfs| {
+                    let tier = r.report().default_quality_tier();
+                    crate::level_session::unchosen_anti_aliasing(tier, &counts, vfs)
+                });
+            ss2_game::settings::offer_anti_aliasing(&counts, unchosen);
         }
         // The crosshair rows show the profile's values until the player picks something.
         let shown = self.shown_settings();
