@@ -125,6 +125,7 @@ mod author.
 - Co-op: in a busy fight, sounds, explosions and messages no longer reach the other players up to two seconds late, or not at all (T08-094).
 - Co-op: every player now sees the flash an enemy appears in, bullet tracers, the sparks of the others' saw and beam, bubbles, splashes and thrown-away weapons, and no longer sees and hears the hits of their own bullets twice (T08-093).
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
+- `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
 - Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
