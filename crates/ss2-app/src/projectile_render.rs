@@ -566,15 +566,16 @@ impl ProjectileModels {
         self.files(vfs).keys().copied().collect()
     }
 
-    /// Read and upload the body of the file of `source` now.
+    /// Read and upload the body of the file of `source` now. Returns its model, which may break as it bursts.
     pub(crate) fn load(
         &mut self,
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         source: ProjectileSource,
-    ) {
+    ) -> Option<String> {
         self.keep_up(renderer);
-        self.body(renderer, vfs, source);
+        self.body(renderer, vfs, source)
+            .map(|body| body.visual.model.clone())
     }
 
     /// Forget the uploads of a renderer world that is gone.

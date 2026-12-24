@@ -571,6 +571,21 @@ impl ContactAudio {
         }
     }
 
+    /// The same for the material of the puppets of the parameter file `params` (T03-099).
+    pub(crate) fn prepare_puppet(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        params: &str,
+        events: &[&'static str],
+    ) {
+        if let Some(material) = self.material_of(vfs, &Surface::Puppet(params.to_owned())) {
+            for event in events {
+                self.choices(audio, vfs, &material, event);
+            }
+        }
+    }
+
     /// Play what the material of `contact`'s surface has for its event, there (nothing when it
     /// has nothing).
     pub(crate) fn play(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, contact: &WeaponContact) {

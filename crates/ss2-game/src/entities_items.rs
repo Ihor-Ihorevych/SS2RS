@@ -264,11 +264,7 @@ impl GameplayWorld {
         self.items
             .values()
             .filter_map(|i| i.model_path.clone())
-            .chain(
-                self.spawner_setups
-                    .values()
-                    .filter_map(|s| template_model(&s.template)),
-            )
+            .chain(self.spawner_templates().filter_map(template_model))
             .collect()
     }
 

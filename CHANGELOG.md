@@ -102,6 +102,7 @@ mod author.
 - Co-op: the Use key of the player who joined shows the markers of the way (beacon and objectives) on his screen too (T08-111).
 - Less stutter in play: the weapons that a later chapter of a level hands out are read while the level loads, not in the frame they are first held (T08-112).
 - Co-op: when the player who joined dies, his view sinks over the body as the host's does, and after a fall out of the level it stays where he fell and watches the body fall (T08-111).
+- Fights no longer stutter when an enemy is blown apart for the first time or a weapon, ammunition or armour first drops: what they need is read behind the loading screen, which takes a moment longer (T03-099).
 - Kleerofski's arena (`4_4`): if the last circle closes while his hand is closing a diamond, he now keeps seeing through walls for the second part of the fight, as in the original, instead of being set back to normal sight a moment later (T09-857).
 - Co-op: the others no longer hear and see a gun fired while a player throws a prop or fires the guns of a vehicle (T08-111).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
