@@ -80,8 +80,34 @@ enum Step {
     Pipeline,
 }
 
+/// What one frame of an entry does besides the loading screen. Making the entry and reading the HUD's pictures are
+/// long pieces that cannot be cut, so each has a frame to itself (T02-044): in the frame that takes the loaded level
+/// they were the longest of the whole load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// Nothing: the entry was made this frame.
+    Made,
+    /// The HUD's pictures.
+    Hud,
+    /// A frame's share of the steps.
+    Work,
+}
+
+impl Turn {
+    /// The turn of an entry that has had `turns` frames.
+    pub(super) fn of(turns: u8) -> Self {
+        match turns {
+            0 => Self::Made,
+            1 => Self::Hud,
+            _ => Self::Work,
+        }
+    }
+}
+
 /// A level on its way to the GPU.
 pub(super) struct Entry {
+    /// The frames it has had, as far as [`Turn::of`] tells them apart.
+    turns: u8,
     /// The renderer's world the uploads so far belong to.
     generation: u64,
     /// The level's textures, dropped once they are uploaded.
@@ -105,6 +131,7 @@ impl Entry {
     ) -> Result<Self, String> {
         let upload = TextureUpload::begin(renderer, playing.session.scene())?;
         Ok(Self {
+            turns: 0,
             generation: renderer.world_generation(),
             textures,
             upload: Some(upload),
@@ -418,10 +445,6 @@ impl super::App {
                 if textures.is_empty() && again {
                     textures = self.levels.reload_textures(&playing.level_id);
                 }
-                // T03-046: the HUD's pictures too, not in the first picture that shows them.
-                if let Some(vfs) = vfs {
-                    self.hud.preload(renderer, vfs);
-                }
                 // The original's anti-aliasing option, before the level (a change of the count drops the world).
                 if let Some(vfs) = vfs {
                     crate::level_session::apply_anti_aliasing(
@@ -442,7 +465,16 @@ impl super::App {
         let combo = combo_option(self.combo_weapons, &self.state.settings);
         let bodies = self.coop.is_some() || playing.session.renders_in_third_person();
         let asked = self.start_key == StartKey::Asked && entry.finished();
-        if !asked
+        let turn = Turn::of(entry.turns);
+        entry.turns = entry.turns.saturating_add(1);
+        // T03-046: the HUD's pictures are read here, not in the first picture that shows them.
+        if turn == Turn::Hud
+            && let Some(vfs) = vfs
+        {
+            self.hud.preload(renderer, vfs);
+        }
+        if turn == Turn::Work
+            && !asked
             && entry
                 .frame(renderer, vfs, playing, &mut self.sound, combo, bodies)
                 .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
