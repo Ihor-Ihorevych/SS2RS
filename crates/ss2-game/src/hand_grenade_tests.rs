@@ -17,7 +17,7 @@ pub(crate) fn retail() -> HandGrenade {
             source: ProjectileSource::NONE,
             body: crate::free_body::Surface::DEFAULT,
             falls_under_gravity: true,
-            mass: 0.0,
+            mass: 5.0,
             homing: false,
             add_shooter_velocity: false,
             horizontal_launch: false,
@@ -83,6 +83,9 @@ fn the_install_s_own_numbers_are_the_ones_above() {
     assert!(read.class.push.is_some(), "a grenade's blast pushes");
     want.class.push = read.class.push;
     want.class.piercing = read.class.piercing;
+    // The hull it could be shot down by comes from its model; a grenade cannot be.
+    want.class.shot_down = read.class.shot_down;
+    assert_eq!(read.class.shot_down.health, 0.0);
     assert_eq!(read, want);
     assert_ne!(read.class.source, ProjectileSource::NONE);
 }
