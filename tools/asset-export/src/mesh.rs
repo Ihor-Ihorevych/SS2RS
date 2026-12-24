@@ -1026,10 +1026,11 @@ pub(crate) fn write(
         let first = nodes.len();
         let bones = k.skeleton.bones();
         let mut children = vec![Vec::new(); bones.len()];
+        let mut roots = Vec::new();
         for (i, bone) in bones.iter().enumerate() {
             match bone.parent.and_then(|id| k.skeleton.index_of(id)) {
                 Some(p) => children[p].push(first + i),
-                None => scene.push(first + i),
+                None => roots.push(first + i),
             }
         }
         for (i, (bone, children)) in bones.iter().zip(children).enumerate() {
@@ -1050,6 +1051,13 @@ pub(crate) fn write(
             nodes.push(node);
         }
         doc.info.joints = bones.len();
+        // The joints of a glTF skin need a common root: several root bones hang on one node.
+        if roots.len() > 1 {
+            scene.push(nodes.len());
+            nodes.push(json!({ "name": format!("{}_skeleton", ctx.name), "children": roots }));
+        } else {
+            scene.append(&mut roots);
+        }
         if doc.info.skinned_primitives > 0 {
             let binds: Vec<[f32; 16]> = bones
                 .iter()
@@ -1913,12 +1921,23 @@ mod tests {
         palette_names: [&'static str; 2],
         clip: &Animation,
     ) -> (Value, Vec<u8>, MeshInfo) {
+        let (bytes, info) = skinned_with(&two_bones(), weights, palette_names, clip);
+        let (doc, bin) = split_glb(&bytes);
+        (doc, bin, info)
+    }
+
+    fn skinned_with(
+        skeleton: &SkeletonData,
+
+        weights: [u8; 4],
+        palette_names: [&'static str; 2],
+        clip: &Animation,
+    ) -> (Vec<u8>, MeshInfo) {
         let mut mesh = Mesh::from_bytes(&quad_file()).unwrap();
         let surface = &mut mesh.lods[0].surfaces[0];
         surface.bone_palette = vec![0, 1];
         surface.bone_weights = Some(vec![weights; 4]);
         surface.bone_indices = Some(vec![[0, 1, 0, 0]; 4]);
-        let skeleton = two_bones();
         let part = Part {
             mesh: &mesh,
             material: Box::new(|_, _| None),
@@ -1929,12 +1948,11 @@ mod tests {
             }),
         };
         let skinning = Skinning {
-            skeleton: &skeleton,
+            skeleton,
             clips: vec![clip],
         };
         let out = write(&[part], Some(&skinning), Vec::new(), &ctx(), &glb_opts()).unwrap();
-        let (doc, bin) = split_glb(&out.bytes);
-        (doc, bin, out.info)
+        (out.bytes, out.info)
     }
 
     /// The model-space matrix of every node, with `local` replacing a node's transform.
@@ -2112,6 +2130,68 @@ mod tests {
             info.warnings.iter().any(|w| w.starts_with("4 vertices")),
             "{:?}",
             info.warnings
+        );
+    }
+
+    #[test]
+    fn several_root_bones_hang_on_one_node_and_keep_their_bind_pose() {
+        let at = |x| BoneTransform::new(Quat::from_rotation_z(0.4), Vec3::new(x, 0.0, 0.0));
+        let bone = |id, rest: BoneTransform| SkeletonBone {
+            id,
+            parent: None,
+            rest,
+            inverse_bind: rest.to_mat4().inverse(),
+        };
+        let skeleton = SkeletonData::new(vec![bone(1, at(1.0)), bone(2, at(-2.0))])
+            .unwrap()
+            .with_bone_names(["Root", "Tip"])
+            .unwrap();
+        let (bytes, _) = skinned_with(&skeleton, [128, 127, 0, 0], ["Root", "Tip"], &bend(0.0));
+        let (doc, bin) = split_glb(&bytes);
+        assert_eq!(doc["scenes"][0]["nodes"], json!([0, 3]));
+        assert_eq!(doc["nodes"][3]["children"], json!([1, 2]));
+        assert_eq!(doc["skins"][0]["joints"], json!([1, 2]));
+        let quad = Mesh::from_bytes(&quad_file()).unwrap().lods[0].surfaces[0]
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .collect::<Vec<_>>();
+        close(&skin(&doc, &bin, &globals(&doc, &BTreeMap::new())), &quad);
+    }
+
+    #[test]
+    fn an_independent_reader_validates_and_reads_the_skin_and_the_animation() {
+        let (bytes, _) = skinned_with(&two_bones(), [51, 204, 0, 0], ["Root", "Tip"], &bend(1.0));
+        // `from_slice` validates the document.
+        let gltf = gltf::Gltf::from_slice(&bytes).unwrap();
+        let data = |_: gltf::Buffer<'_>| gltf.blob.as_deref();
+        let primitive = gltf.meshes().next().unwrap().primitives().next().unwrap();
+        let reader = primitive.reader(data);
+        let joints: Vec<[u16; 4]> = reader.read_joints(0).unwrap().into_u16().collect();
+        let weights: Vec<[f32; 4]> = reader.read_weights(0).unwrap().into_f32().collect();
+        assert_eq!(joints, vec![[0, 1, 0, 0]; 4]);
+        assert_eq!(weights, vec![[0.2, 0.8, 0.0, 0.0]; 4]);
+        let skin = gltf.skins().next().unwrap();
+        let binds: Vec<Mat4> = skin
+            .reader(data)
+            .read_inverse_bind_matrices()
+            .unwrap()
+            .map(|m| Mat4::from_cols_array_2d(&m))
+            .collect();
+        let expected: Vec<Mat4> = two_bones().bones().iter().map(|b| b.inverse_bind).collect();
+        assert_eq!(binds, expected);
+        let animation = gltf.animations().next().unwrap();
+        let channel = animation.channels().next().unwrap();
+        assert_eq!(channel.target().node().index(), 2, "the bone Tip");
+        let keys = channel.reader(data);
+        assert_eq!(keys.read_inputs().unwrap().collect::<Vec<_>>(), [0.0, 1.0]);
+        let gltf::animation::util::ReadOutputs::Translations(moves) = keys.read_outputs().unwrap()
+        else {
+            panic!("a translation channel");
+        };
+        assert_eq!(
+            moves.collect::<Vec<_>>(),
+            [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0]]
         );
     }
 }
