@@ -12,6 +12,8 @@ mod author.
 
 ### Added
 
+- The in-game menu has "Profile Settings", as in the original: change your name, controls, options or character without leaving the game (T10-163).
+- The right mouse button goes back in the menus, as in the original (T10-163).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
 - **Menu size and wide screens:** Options, Video has "Menu size" (50 to 100 %) and "HUD on wide screens", which keeps the HUD near the middle of an ultrawide monitor instead of out at 21:9 (T10-057).
@@ -19,7 +21,7 @@ mod author.
 - About page in the look of the other menu pages (logo, caption, button bar, small font).
 - Menus: the yes/no and OK popups, the level-end statistics page and the game-over menu are drawn in the original's look and places (the in-game menu's box and title font).
 - "Profile Settings" on the main menu, as in the original: choose your player, then change its name, open the keyboard and mouse controls, the controller control, the game's advanced options or the page of multiplayer characters from one page. The name is no longer changed with F2 on the player list.
-- Mods: the main menu has a MODS page that lists the mods of your install, tells which can run and switches them on or off for the next start; `ss2-app --mod NAME` starts with a mod for one run (`--mod none` is the plain game). Sam 2 Renovation runs; a mod that needs program code of its own (InSamnity! 2) is named and the game starts without it, and so does a mod that is broken or missing. Saves remember their mods and the game says so when they are loaded with other ones, and a co-op host with a mod no longer lets in a player without it.
+- Mods: the main menu has a SELECT MOD page that lists the mods of your install, tells which can run and switches them on or off for the next start; `ss2-app --mod NAME` starts with a mod for one run (`--mod none` is the plain game). Sam 2 Renovation runs; a mod that needs program code of its own (InSamnity! 2) is named and the game starts without it, and so does a mod that is broken or missing. Saves remember their mods and the game says so when they are loaded with other ones, and a co-op host with a mod no longer lets in a player without it.
 - Far things now disappear where the original makes them disappear: every model is gone past its own distance (a Kleer at 150 m, the swamp's trees at 30 to 250 m) after fading out over its last metres, and the quality settings move that distance.
 - Developer console: change the sound volumes and "Max sounds" with the original's variable names, `play <path>` hears a sound of the game, and `sfxInfo` (or `snd_show_info 1`) shows the sound device, voices and underruns.
 - `ss2-app --gpu-report` prints your graphics cards, what each offers and what the game asks of them, then exits; if the card runs out of memory or the driver refuses something while a level loads, the log now says so plainly.
@@ -77,6 +79,7 @@ mod author.
 
 ### Fixed
 
+- Menus behave as the original's: the difficulty screen starts on your stored difficulty, the main menu remembers the row you left it on, "Load Game" is always on the single player screen, "Select Mod" stands above "Extras", overwriting a save starts on "yes", going on after the last life asks first, and every clicked button makes its sound (T10-163).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
