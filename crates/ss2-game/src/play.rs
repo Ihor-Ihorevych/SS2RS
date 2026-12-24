@@ -2410,12 +2410,12 @@ impl PlaySession {
             .gameplay
             .throw_description(from, throw.description.as_deref())
             .launch_velocity(origin, aim, Vec3::ZERO, self.scene.gravity.length());
-        if self
+        match self
             .gameplay
             .throw_item(class, model.as_deref(), origin, velocity)
-            .is_none()
         {
-            tracing::warn!(class, "a thrown tool's item class is unknown");
+            Some(item) => self.gameplay.set_item_stretch(item, throw.stretch),
+            None => tracing::warn!(class, "a thrown tool's item class is unknown"),
         }
     }
 

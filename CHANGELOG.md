@@ -46,6 +46,7 @@ mod author.
 - The character choice page shows each character's picture (T09-783).
 - Menus: F1 in the pause menu opens the cheat panel when `sv_cheats` is on; Extras lists the movies by episode; up to 64 profiles. "Restart Chapter" left the pause menu, as the PC original has none (T10-157).
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
+- Items that enemies and friends throw are as big as in the original (the double shotgun a Simba throws you is 1.75 times its size) (T09-818).
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
@@ -172,6 +173,8 @@ mod author.
 - Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
 - Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
 - Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
+- The platform in Sky Islands that a secret target lets go now falls (T09-146).
+- Enemies and friends jump at a door in their way as they do at a wall they can climb (T09-148).
 - Some props, platforms and walls showed their baked light and shadows in the wrong places, and a few had none at all: the lightmap is now read on the coordinates the level names (T04-143).
 - Menus: the move and back sounds play on every press, as in the original, also when nothing changes.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.

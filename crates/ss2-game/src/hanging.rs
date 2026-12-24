@@ -17,7 +17,9 @@
 //! - A platform that the level neither ties to the world nor drives is **released** by any hit that
 //!   damages its slab, by any hit on its stick and by the stick breaking.
 //! - A released slab turns about the hinge under the level's gravity ([`Swing`]) between level
-//!   and the hinge's limit, and stops at either without bouncing; no friction in the hinge.
+//!   and the hinge's limit, and stops at either without bouncing; no friction in the hinge. Both are
+//!   the original's (T09-146): its limit only takes away the speed into the stop, and its joint friction
+//!   (`phy_fJointFriction`) is 0.
 //! - A hit on the slab passes it its impulse ([`Swing::kick`]): the moment about the hinge over
 //!   the slab's inertia, the mass being the mechanism template's (T09-146). A hit on the stick
 //!   only lets it go.
