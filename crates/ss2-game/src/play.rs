@@ -1747,7 +1747,11 @@ impl PlaySession {
                         centre,
                         delta / distance,
                         distance,
-                        &crate::hull::past_characters(),
+                        &QueryFilter {
+                            // Not what a broken model left where it stood.
+                            exclude: Some(blast.collider),
+                            ..crate::hull::past_characters()
+                        },
                     ) {
                         None => true,
                         Some(hit) => victim.is_some_and(|v| projectile::met(v, &hit)),

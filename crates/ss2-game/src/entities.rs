@@ -6614,6 +6614,14 @@ impl GameplayWorld {
                     .iter()
                     .map(|name| (puppet.entity, (*name).to_string())),
             );
+            // The marker's `Die` or `Disappear`: its events are told, nothing else is done.
+            if !puppet.alive || puppet.hidden {
+                puppet.moments.discard_hits();
+                puppet.actions.interrupt();
+                path_budget.cancel(puppet.entity.to_u64());
+                puppet.nav.reset();
+                continue;
+            }
             if patrol.suppress_navigation && (puppet.nav.is_navigating() || puppet.nav.is_failed())
             {
                 path_budget.cancel(puppet.entity.to_u64());
