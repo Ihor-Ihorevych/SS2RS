@@ -695,6 +695,8 @@ fn seeker_class() -> ProjectileClass {
             ang_vs_dist_ratio: 0.0,
             max_distance: 60.0,
             more_times: false,
+            moved_period: 0.2,
+            moved_ratio: 0.2,
         },
         ..rocket_class(25.0)
     }
@@ -2105,4 +2107,54 @@ fn only_a_projectile_with_piercing_power_pierces_at_all() {
     let ball = world.spawn(basic_spawn(class, at, Vec3::NEG_Z));
     assert!(!world.pierces_at_all(plain));
     assert!(world.pierces_at_all(ball));
+}
+
+/// Flies one shot of `class` from the origin at a wall 2 m ahead for `seconds`; whether it has burst.
+fn bursts_against_a_wall(class: ProjectileClass, launch: Option<f32>, seconds: f32) -> bool {
+    let world = wall_at_z(-2.0);
+    let mut projectiles = ProjectileWorld::default();
+    let mut spawn = basic_spawn(class, Vec3::ZERO, Vec3::NEG_Z);
+    spawn.launch_velocity = launch;
+    spawn.max_bounces = u32::MAX;
+    projectiles.spawn(spawn);
+    (0..(seconds * 60.0) as u32).any(|_| {
+        !projectiles
+            .step(1.0 / 60.0, &world, Vec3::ZERO, &[])
+            .is_empty()
+    })
+}
+
+/// A shot that lies against what it flew into: it neither bursts on the touch nor bounces off.
+fn lying_class(homing: bool) -> ProjectileClass {
+    ProjectileClass {
+        homing,
+        explodes_on_first_touch: false,
+        life_time: 6.0,
+        body: crate::free_body::Surface::LEGGED_BODY,
+        ..seeker_class()
+    }
+}
+
+/// T09-846: the original bursts a homing shot that has stopped getting anywhere.
+#[test]
+fn a_stuck_homing_shot_bursts_long_before_its_life_time() {
+    assert!(bursts_against_a_wall(lying_class(true), Some(25.0), 1.0));
+    assert!(!bursts_against_a_wall(lying_class(false), Some(25.0), 1.0));
+}
+
+/// The distance it must cover goes by the speed it was launched with.
+#[test]
+fn a_homing_shot_that_keeps_moving_flies_on() {
+    let world = QueryWorld::default();
+    let mut projectiles = ProjectileWorld::default();
+    let mut spawn = basic_spawn(lying_class(true), Vec3::ZERO, Vec3::NEG_Z);
+    spawn.launch_velocity = Some(2.0);
+    projectiles.spawn(spawn);
+    for _ in 0..120 {
+        assert!(
+            projectiles
+                .step(1.0 / 60.0, &world, Vec3::ZERO, &[])
+                .is_empty()
+        );
+    }
 }

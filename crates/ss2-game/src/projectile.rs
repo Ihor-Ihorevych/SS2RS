@@ -65,8 +65,11 @@
 //!   the best one inside its seeking cone and range and outside its own turning circles, aims ahead
 //!   of it by `seek.prediction_ratio`, and gives the target up once it is gone, closer than
 //!   `stop_seeking_distance` or behind it. The plasma rifle, the Klodovik gun and the zap gun
-//!   launch homing projectiles. **Not found** in `OnStep`: the "has it moved" check of
-//!   `bp_fSeekMovedCheckPeriod`; a stopped projectile only stops steering there.
+//!   launch homing projectiles.
+//! - **A stuck homing shot bursts** (T09-846): once more than `bp_fSeekMovedCheckPeriod` seconds have
+//!   passed since its last checkpoint, a homing projectile that has got less than
+//!   `bp_fSeekMovedCheckDistanceRatio` of that period's flight at its launch speed away from it
+//!   explodes; else the checkpoint moves to where it is.
 //! - **Piercing** (T09-787): [`DamageTarget::piercing_resilience`].
 //! - **Not modelled**: the random spin a model gets at creation (a rendering
 //!   concern, out of scope here).
@@ -520,6 +523,10 @@ pub struct SeekParams {
     /// `bp_bSeekMoreTimes`: pick a new target after the first one is lost (otherwise the
     /// projectile flies straight on once its target is gone or passed).
     pub more_times: bool,
+    /// `bp_fSeekMovedCheckPeriod`: seconds between two looks at how far the shot has got.
+    pub moved_period: f32,
+    /// `bp_fSeekMovedCheckDistanceRatio`: the share of the period's flight it must have covered.
+    pub moved_ratio: f32,
 }
 
 /// One launch, replication-friendly by itself: a client that receives this (and the same static
@@ -912,6 +919,13 @@ struct Projectile {
     looking_toward: bool,
     /// The age at which the last target search ran (`en_tmLastSeekTime`).
     last_seek_age: f32,
+    /// The speed it was launched with, without the shooter's own velocity.
+    #[serde(default)]
+    launch_speed: f32,
+    /// Where and at what age a homing shot was last found to have moved; `None` (a loaded shot of
+    /// an older save) takes one at the next step.
+    #[serde(default)]
+    moved_checkpoint: Option<(Vec3, f32)>,
     /// The radius of the ball that stands for its body ([`ProjectileWorld::set_ball`]).
     #[serde(default = "probe_radius")]
     ball: f32,
@@ -1550,6 +1564,8 @@ impl ProjectileWorld {
             target_missed: false,
             looking_toward: false,
             last_seek_age: 0.0,
+            launch_speed: speed,
+            moved_checkpoint: Some((event.position, 0.0)),
             spin: Vec3::ZERO,
             turned: Quat::IDENTITY,
             touched_at: None,
@@ -1871,6 +1887,24 @@ impl ProjectileWorld {
         p.position += delta * share;
     }
 
+    /// Whether the homing shot `p` has hardly moved since its checkpoint, looked at once the
+    /// check's period is over; a shot that has moved gets a new checkpoint.
+    fn stuck(p: &mut Projectile) -> bool {
+        let seek = p.class.seek;
+        let Some((from, since)) = p.moved_checkpoint else {
+            p.moved_checkpoint = Some((p.position, p.age));
+            return false;
+        };
+        if p.age - since <= seek.moved_period {
+            return false;
+        }
+        if p.position.distance(from) < seek.moved_ratio * seek.moved_period * p.launch_speed {
+            return true;
+        }
+        p.moved_checkpoint = Some((p.position, p.age));
+        false
+    }
+
     fn step_one(
         p: &mut Projectile,
         dt: f32,
@@ -1883,6 +1917,9 @@ impl ProjectileWorld {
         p.age += dt;
         if p.hit_at_once {
             return StepOutcome::Explode(p.hit_at_once_on, None);
+        }
+        if p.class.homing && Self::stuck(p) {
+            return StepOutcome::Explode(None, None);
         }
         if p.spin != Vec3::ZERO {
             p.turned = (Quat::from_scaled_axis(p.spin * dt) * p.turned).normalize();
