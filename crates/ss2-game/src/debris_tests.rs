@@ -552,6 +552,10 @@ fn a_piece_that_collides_with_nothing_falls_through_the_floor() {
     for _ in 0..30 {
         debris.step(&world, gravity, 0.05);
     }
-    assert!(debris.pieces()[0].position.y < -1.0, "{:?}", debris.pieces()[0]);
+    assert!(
+        debris.pieces()[0].position.y < -1.0,
+        "{:?}",
+        debris.pieces()[0]
+    );
     assert!(debris.take_broken().is_empty());
 }

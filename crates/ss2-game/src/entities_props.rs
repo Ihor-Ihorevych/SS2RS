@@ -646,7 +646,13 @@ impl GameplayWorld {
             grip: None,
             grab: Vec3::ZERO,
             hand_velocity: Vec3::ZERO,
-            effects_off: flag_off(record, [("SPropEntity", "en_bSpawnEffects"), ("SPropProperties", "ep_bSpawnEffects")]),
+            effects_off: flag_off(
+                record,
+                [
+                    ("SPropEntity", "en_bSpawnEffects"),
+                    ("SPropProperties", "ep_bSpawnEffects"),
+                ],
+            ),
             spin: Vec3::ZERO,
             tumbling: false,
             casts_shadow: casts_dynamic_shadow(record),
