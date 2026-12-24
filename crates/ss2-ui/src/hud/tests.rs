@@ -1683,6 +1683,48 @@ fn the_saving_text_shows_for_one_second_after_a_save() {
     assert!(!says(&hud));
 }
 
+/// T10-160: the elements the data flags "render on camera" show over a cutscene camera's shot: the save message and
+/// the Invisibility power-up, besides the conversation line.
+#[test]
+fn a_cutscene_camera_shows_the_saving_text_and_only_the_invisibility_power_up() {
+    let size_of = |_| Some((64, 64));
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let state = HudState {
+        visible: false,
+        on_camera: true,
+        ..HudState::default()
+    };
+    let mut hud = Hud::new();
+    hud.saving("Saving...");
+    let mut out = HudFrame::default();
+    hud.draw((640, 480), &state, &res, &mut out);
+    assert!(
+        out.cmds
+            .iter()
+            .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("Saving")))
+    );
+
+    let m = HudMetrics::new(640, 480).unwrap();
+    let power = |index| overlays::PowerUpShown {
+        index,
+        left: 10.0,
+        duration: 30.0,
+    };
+    let mut over_shot = HudFrame::default();
+    overlays::power_ups_on_camera(&m, &res, &mut over_shot, &[power(0), power(6)]);
+    let mut alone = HudFrame::default();
+    overlays::power_ups(&m, &res, &mut alone, &[power(6)]);
+    assert!(!alone.cmds.is_empty());
+    assert_eq!(over_shot, alone);
+    over_shot.clear();
+    overlays::power_ups_on_camera(&m, &res, &mut over_shot, &[power(0)]);
+    assert!(over_shot.cmds.is_empty());
+}
+
 #[test]
 fn reduced_flashing_softens_the_damage_flash_and_the_default_does_not() {
     let mut f = DamageFlashes::default();

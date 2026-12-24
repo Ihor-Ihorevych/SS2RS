@@ -705,7 +705,10 @@ impl Hud {
         let m = *m;
         if !state.visible {
             if state.on_camera {
+                // The simple text elements flagged "render on camera" (`hep_bRenderOnCamera`): over a shot
+                // the save message shows as the conversation line does.
                 self.conversation_line(&m, res, out);
+                self.saving_line(&m, res, out);
             }
             return;
         }

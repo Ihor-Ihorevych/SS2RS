@@ -664,6 +664,12 @@ impl HudView {
                 way_mark(&mut self.frame, m, &res, mark, self.way_pulse);
             }
         }
+        if state.on_camera
+            && !state.visible
+            && let Some(m) = &metrics
+        {
+            overlays::power_ups_on_camera(m, &res, &mut self.frame, &self.power_ups);
+        }
         // The use key's prompt, or over a cutscene's shot the one that says how to skip it (T10-021).
         if (state.visible || state.on_camera)
             && let (Some(m), Some(prompt)) = (&metrics, &self.prompt)
