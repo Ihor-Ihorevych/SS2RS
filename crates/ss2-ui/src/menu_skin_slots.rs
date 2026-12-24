@@ -197,10 +197,7 @@ impl MenuSkin {
         );
 
         if let Some(ask) = &view.confirm {
-            out.quad(
-                stretched(0.0, 0.0, 640.0, 480.0),
-                Color([0.0, 0.0, 0.0, 0.6]),
-            );
+            out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
             out.quad(
                 stretched(150.0, 190.0, 340.0, 110.0),
                 Color([0.0, 0.0, 0.0, 0.85]),

@@ -745,3 +745,37 @@ fn the_panel_s_own_sentences_are_said_in_the_language_in_force() {
     assert_eq!(skin.say("Panel", "Press a key..."), "Taste druecken...");
     assert_eq!(skin.button_word("Apply (2)"), "Apply (2)");
 }
+
+#[test]
+fn the_questions_of_the_slot_list_and_the_countdown_dim_a_wide_window_to_its_edges() {
+    use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    let wide = Rect {
+        x: -320.0,
+        y: 0.0,
+        w: CANVAS_W + 640.0,
+        h: CANVAS_H,
+    };
+    let skin = skin();
+    skin.set_visible_area(wide);
+    let dimmed = |frame: &HudFrame| {
+        frame.cmds.iter().any(|c| {
+            matches!(c, HudCmd::Quad { rect, color } if *rect == wide && color.0 == [0.0, 0.0, 0.0, 0.6])
+        })
+    };
+
+    let entry = SlotEntry::new("a.ss2save", "SAVE 0001", "1_1_jungle", "Jungle");
+    let mut slots = SlotScreen::new(SlotMode::Save, vec![entry]);
+    slots.handle(UiInput::Nav(NavInput::Down));
+    slots.handle(UiInput::Nav(NavInput::Activate));
+    assert!(slots.asking());
+    let mut frame = HudFrame::default();
+    skin.draw_slots(&slots.view(), 0.25, &mut frame);
+    assert!(dimmed(&frame), "OVERWRITE?");
+
+    let menu = options_menu();
+    let mut view = menu.options_panel().unwrap().view();
+    view.confirm = Some("Keep these settings?".to_owned());
+    let mut frame = HudFrame::default();
+    skin.draw_options(&view, 0.25, &mut frame);
+    assert!(dimmed(&frame), "Keep these settings?");
+}

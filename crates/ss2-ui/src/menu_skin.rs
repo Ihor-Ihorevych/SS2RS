@@ -905,10 +905,7 @@ impl MenuSkin {
         );
 
         if let Some(prompt) = &view.confirm {
-            out.quad(
-                stretched(0.0, 0.0, 640.0, 480.0),
-                Color([0.0, 0.0, 0.0, 0.6]),
-            );
+            out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
             let panel = stretched(120.0, 170.0, 400.0, 130.0);
             out.quad(panel, Color([0.0, 0.0, 0.0, 0.85]));
             let middle = HAlign::Center;
