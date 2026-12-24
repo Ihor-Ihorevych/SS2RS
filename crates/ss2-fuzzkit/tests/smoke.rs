@@ -339,8 +339,6 @@ fn the_audio_and_state_seeds_are_valid() {
         .expect("carry");
     ss2_game::campaign::UnlockSet::from_bytes(&seed("game_state_bytes", "unlocks_empty"))
         .expect("unlocks");
-    ss2_game::level_progress::LevelProgress::from_bytes(&seed("game_state_bytes", "progress"))
-        .expect("progress");
     ss2_game::difficulty::CampaignDifficulty::from_bytes(&seed("game_state_bytes", "difficulty"))
         .expect("difficulty");
     ss2_game::campaign::CampaignNote::from_bytes(&seed("game_state_bytes", "note")).expect("note");

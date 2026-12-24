@@ -35,6 +35,14 @@ fn moves(target: &str, from: [f32; 3], to: [f32; 3]) -> TranslationTrack {
     }
 }
 
+fn turns(target: &str, from: [f32; 4], to: [f32; 4]) -> RotationTrack {
+    RotationTrack {
+        target: target.into(),
+        target_id: 0,
+        keys: vec![key(0, from), key(30, to)],
+    }
+}
+
 fn scalar(target: &str, from: f32, to: f32) -> ScalarTrack {
     ScalarTrack {
         target: target.into(),
@@ -200,6 +208,45 @@ fn a_camera_with_a_target_looks_at_it() {
     );
 }
 
+/// A relative camera with the target flag, its path at `from` turned a quarter to the left.
+fn turned_to_target(from: [f32; 3], target: Option<[f32; 3]>) -> CameraShot {
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let mut translations = vec![moves("Camera", from, from)];
+    translations.extend(target.map(|t| moves("Target", t, t)));
+    let anim = clip(
+        translations,
+        vec![turns(
+            "Camera",
+            [0.0, half, 0.0, half],
+            [0.0, half, 0.0, half],
+        )],
+        Vec::new(),
+    );
+    let defaults = CameraDefaults {
+        use_target: true,
+        relative: true,
+        ..CameraDefaults::default()
+    };
+    sample_camera(&anim, 0.0, &defaults)
+}
+
+#[test]
+fn the_target_turns_the_path_s_rotation() {
+    // The target is straight ahead of the track, so only the path's quarter turn (to -X) is left...
+    let shot = turned_to_target([0.0; 3], Some([0.0, 0.0, -5.0]));
+    assert!(close(forward(shot.rotation), [-1.0, 0.0, 0.0]));
+    // ...and a target to the side adds its own quarter to it.
+    let shot = turned_to_target([0.0; 3], Some([-5.0, 0.0, 0.0]));
+    assert!(close(forward(shot.rotation), [0.0, 0.0, 1.0]));
+}
+
+#[test]
+fn without_a_target_track_the_camera_turns_to_the_tracks_origin() {
+    let shot = turned_to_target([0.0, 0.0, -5.0], None);
+    // The origin is behind (+Z), and the path's quarter turn carries that to +X.
+    assert!(close(forward(shot.rotation), [1.0, 0.0, 0.0]));
+}
+
 #[test]
 fn look_at_points_up_and_down_and_refuses_a_zero_distance() {
     assert!(close(
@@ -215,4 +262,14 @@ fn look_at_points_up_and_down_and_refuses_a_zero_distance() {
         [0.0, -1.0, 0.0]
     ));
     assert_eq!(look_at([1.0, 1.0, 1.0], [1.0, 1.0, 1.0]), None);
+    assert_eq!(look_at([0.0; 3], [0.0, 0.0, -0.003]), None);
+}
+
+#[test]
+fn a_target_nearly_overhead_gives_no_heading() {
+    // Past 0.99 of straight up the side the target is on is not looked at.
+    let f = forward(look_at([0.0; 3], [1.0, 10.0, 0.0]).unwrap());
+    assert!(f[0].abs() < 1.0e-4 && f[2] < 0.0, "{f:?}");
+    let f = forward(look_at([0.0; 3], [3.0, 10.0, 0.0]).unwrap());
+    assert!(f[0] > 0.2, "{f:?}");
 }

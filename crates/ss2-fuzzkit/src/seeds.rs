@@ -364,25 +364,16 @@ pub fn audio_event() -> Vec<Seed> {
         .collect()
 }
 
-/// The seeds of `game_state_bytes`: the empty carry-over and unlocks, a difficulty, a level progress, a campaign note.
+/// The seeds of `game_state_bytes`: the empty carry-over and unlocks, a difficulty, a campaign note.
 pub fn game_state_bytes() -> Vec<Seed> {
     use ss2_game::campaign::{
         Campaign, CarryOver, LevelEntry, LevelList, Next, Progress, UnlockSet,
     };
     use ss2_game::difficulty::CampaignDifficulty;
-    use ss2_game::level_progress::{LevelProgress, LevelSetup};
     let mut out = vec![
         seed("carry_empty", CarryOver::new().to_bytes()),
         seed("unlocks_empty", UnlockSet::new().to_bytes()),
     ];
-    if let Ok(p) = LevelProgress::new(LevelSetup {
-        players: 2,
-        secrets: 3,
-        checkpoints: 2,
-        ..LevelSetup::default()
-    }) {
-        out.push(seed("progress", p.to_bytes()));
-    }
     if let Ok(d) = CampaignDifficulty::from_bytes(&[1, 1, 0, 0]) {
         out.push(seed("difficulty", d.to_bytes().to_vec()));
         if let Ok(list) = LevelList::new(vec![

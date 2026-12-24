@@ -365,7 +365,7 @@ fn the_fingerprint_of_a_known_list_is_pinned() {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(b"l0\0\x01\x01\x00");
     bytes.extend_from_slice(b"l1\0\x01\xff\xff");
-    assert_eq!(l.fingerprint(), crate::level_progress::crc32(&bytes));
+    assert_eq!(l.fingerprint(), crate::checksum::crc32(&bytes));
 }
 
 #[test]

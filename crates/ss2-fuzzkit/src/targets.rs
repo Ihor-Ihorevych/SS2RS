@@ -483,13 +483,11 @@ pub fn audio_event(data: &[u8]) {
 // Game state, text files, addresses, transfers
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// `ss2-game`: the byte forms of the campaign carry-over, the unlocks, the campaign note, the difficulty and the level
-/// progress. What reads writes again to bytes that read again to the same bytes. The level progress also gets a copy with
-/// a correct trailing checksum, because a wrong one hides every other check.
+/// `ss2-game`: the byte forms of the campaign carry-over, the unlocks, the campaign note and the difficulty. What reads
+/// writes again to bytes that read again to the same bytes.
 pub fn game_state_bytes(data: &[u8]) {
     use ss2_game::campaign::{CampaignNote, CarryOver, UnlockSet};
     use ss2_game::difficulty::CampaignDifficulty;
-    use ss2_game::level_progress::LevelProgress;
     let data = cap(data);
     if let Ok(v) = CarryOver::from_bytes(data) {
         let bytes = v.to_bytes();
@@ -511,20 +509,6 @@ pub fn game_state_bytes(data: &[u8]) {
             CampaignDifficulty::from_bytes(&v.to_bytes()).map(|d| d.to_bytes()),
             Ok(v.to_bytes())
         );
-    }
-    let check_progress = |bytes: &[u8]| {
-        if let Ok(v) = LevelProgress::from_bytes(bytes) {
-            let written = v.to_bytes();
-            let again = LevelProgress::from_bytes(&written).expect("what was written reads");
-            assert_eq!(written, again.to_bytes(), "level progress is not stable");
-        }
-    };
-    check_progress(data);
-    if data.len() >= 4 {
-        let (body, _) = data.split_at(data.len() - 4);
-        let mut sealed = body.to_vec();
-        sealed.extend_from_slice(&ss2_testkit::fixtures::crc32(body).to_le_bytes());
-        check_progress(&sealed);
     }
 }
 

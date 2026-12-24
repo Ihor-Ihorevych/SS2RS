@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::level_progress::crc32;
+use crate::checksum::crc32;
 
 /// The most levels a list may have.
 pub const MAX_LEVELS: usize = 1024;

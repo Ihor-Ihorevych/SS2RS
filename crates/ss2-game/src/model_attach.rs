@@ -25,8 +25,10 @@
 //! **A slot's stretch carries down** (T04-061): the slots inside a stretched held model are as far from it as the
 //! stretched model shows them.
 //!
-//! **Not exact**: an attached model is placed at *its own* rest pose (a held gun that has an
-//! animation of its own is not animated). Everything here is in **model space**: the
+//! An attached model is placed at *its own* rest pose. For the enemies' own guns and staffs that is exact: they
+//! have no clips (T09-122). The player's weapon models that characters carry (the Zap gun, also built into the
+//! bride soldier's model; the Uzi) have clips; the original's puppet was not seen to play one on a tool it holds,
+//! and which pose such a model then shows was not read, so for them the rest pose is a stand-in. Everything here is in **model space**: the
 //! puppet's stretch comes in with the matrix a placement is taken through
 //! ([`crate::entities::PuppetRuntime::world_from_model`], T09-147).
 

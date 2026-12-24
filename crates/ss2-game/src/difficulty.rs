@@ -16,7 +16,7 @@
 //! health recharging (`crate::player::Recharge`). The reaction delay is live (`crate::foe::reaction_delay`, T09-096), auto-aim is T09-236. `docs/DIFFICULTY.md` says which helper of this module is used
 //! where and which are not.
 
-use crate::level_progress::MAX_PLAYERS;
+use crate::campaign::MAX_PLAYERS;
 
 #[path = "difficulty_file.rs"]
 mod file;

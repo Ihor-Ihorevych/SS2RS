@@ -135,6 +135,17 @@ fn host_port(app: &CoopApp) -> u16 {
     }
 }
 
+/// Whether a tunnel program can reach this host over TCP.
+fn takes_tunnels(app: &CoopApp) -> bool {
+    let Live::Host { rt, .. } = &app.live else {
+        return false;
+    };
+    matches!(
+        rt.link().endpoint().transport(),
+        crate::coop_impair::AppTransport::Plain(crate::coop_net::Socket::Host(..))
+    )
+}
+
 fn client_app(port: u16) -> CoopApp {
     let args = CoopArgs {
         role: CoopRole::Client {
@@ -150,7 +161,11 @@ fn client_app(port: u16) -> CoopApp {
 /// T08-086: a player who comes in through the TCP port (as a tunnel program connects) gets a seat like one on UDP.
 #[test]
 fn a_client_joins_through_a_tcp_tunnel_address() {
-    let mut app = host_app("room");
+    // The host takes the TCP port of its UDP port's number, which another program may hold: then it plays without.
+    let mut app = (0..20)
+        .map(|_| host_app("room"))
+        .find(takes_tunnels)
+        .expect("a port that is free for UDP and TCP");
     let mut game = session();
     app.level_started(&mut game, "room");
     let mut client = ClientSide::new(host_port(&app), Duration::ZERO);
