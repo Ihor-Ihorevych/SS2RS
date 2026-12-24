@@ -301,21 +301,31 @@ fn a_change_of_band_times_the_pending_think_again() {
     let at = |d| plan(&brain, 0, Some(d), 8.0, 1.0, 0.5, Medium::Land);
     let mut ai = AiState::default();
     // Thinking in `Middle` (period 3), one second ago.
-    retime_think(&mut ai, &at(30.0), 0, false, 0.5, 0.5, 1.0, &mut rng);
+    retime_think(&mut ai, &at(30.0), 0, false, || {
+        next_think(&at(30.0), 0.5, 0.5, 1.0, &mut rng)
+    });
     ai.start_think(3.0);
     ai.attack_cooldown -= 1.0;
-    retime_think(&mut ai, &at(31.0), 0, false, 0.5, 0.5, 1.0, &mut rng);
+    retime_think(&mut ai, &at(31.0), 0, false, || {
+        next_think(&at(31.0), 0.5, 0.5, 1.0, &mut rng)
+    });
     assert_eq!(ai.attack_cooldown, 2.0, "same band: nothing is timed again");
     // Into `Slash`, which thinks as fast as the engine can.
-    retime_think(&mut ai, &at(2.0), 0, false, 0.5, 0.5, 1.0, &mut rng);
+    retime_think(&mut ai, &at(2.0), 0, false, || {
+        next_think(&at(2.0), 0.5, 0.5, 1.0, &mut rng)
+    });
     assert_eq!(ai.attack_cooldown, 0.0);
     // Back out, with a think pending: its period, less the time already waited.
     ai.start_think(1.5);
     ai.attack_cooldown -= 1.0;
-    retime_think(&mut ai, &at(30.0), 0, false, 0.5, 0.5, 1.0, &mut rng);
+    retime_think(&mut ai, &at(30.0), 0, false, || {
+        next_think(&at(30.0), 0.5, 0.5, 1.0, &mut rng)
+    });
     assert!((ai.attack_cooldown - 2.0).abs() < 1e-5, "{ai:?}");
     // While a generic behaviour runs there is no think point to move.
-    retime_think(&mut ai, &at(2.0), 0, true, 0.5, 0.5, 1.0, &mut rng);
+    retime_think(&mut ai, &at(2.0), 0, true, || {
+        next_think(&at(2.0), 0.5, 0.5, 1.0, &mut rng)
+    });
     assert!((ai.attack_cooldown - 2.0).abs() < 1e-5, "{ai:?}");
 }
 

@@ -381,19 +381,12 @@ pub fn retime_think(
     plan: &BrainPlan,
     state: u16,
     behaviour_running: bool,
-    area_ratio: f32,
-    puppet_rnd: f32,
-    think_multiplier: f32,
-    rng: &mut dyn UnitRng,
+    period: impl FnOnce() -> f32,
 ) {
-    let area = (
-        state,
-        plan.medium as u8,
-        plan.matched.map(|m| m.id.raw()),
-    );
+    let area = (state, plan.medium as u8, plan.matched.map(|m| m.id.raw()));
     let changed = ai.think_area.replace(area).is_some_and(|old| old != area);
     if changed && !behaviour_running {
-        ai.retime_think(next_think(plan, area_ratio, puppet_rnd, think_multiplier, rng));
+        ai.retime_think(period());
     }
 }
 

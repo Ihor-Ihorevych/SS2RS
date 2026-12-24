@@ -6785,10 +6785,15 @@ impl GameplayWorld {
                     plan,
                     puppet.blackboard.state,
                     action_tick.blocking,
-                    steering.area_ratio,
-                    puppet_rnd,
-                    think_multiplier,
-                    &mut *rng,
+                    || {
+                        brain::next_think(
+                            plan,
+                            steering.area_ratio,
+                            puppet_rnd,
+                            think_multiplier,
+                            &mut *rng,
+                        )
+                    },
                 );
                 if action_tick.finished {
                     puppet.ai.start_think(brain::next_think(
