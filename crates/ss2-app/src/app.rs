@@ -1990,6 +1990,7 @@ impl App {
                 MenuCommand::OpenCoop => self.open_coop_menu(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
+                MenuCommand::OpenPlayers => self.open_players(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
