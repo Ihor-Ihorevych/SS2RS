@@ -4645,8 +4645,15 @@ impl App {
                 // frame (a paused game holds them still) and seen from the final camera.
                 // T06-030: what the fight sounds like, from the same events the particles show.
                 frame_stats::step(&mut self.stats, "HUD and debug lines", &mut step);
-                let events = playing.session.take_combat_fx();
+                let mut events = playing.session.take_combat_fx();
                 if let Some(vfs) = self.levels.vfs() {
+                    let broke = playing
+                        .particles
+                        .as_ref()
+                        .map_or_else(Vec::new, |p| p.projectile_breaks(&events));
+                    self.sound
+                        .projectiles_broke(&mut playing.sounds, vfs, &broke);
+                    events.extend(broke.into_iter().map(ss2_game::combat_fx::CombatFx::Broke));
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
                     let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
