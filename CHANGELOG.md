@@ -129,6 +129,7 @@ mod author.
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
 - `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
 - The dropships of `1_1` and `1_4` open their doors before the troops come out, ZumZum of `2_6` no longer stays away from his healing flower for ever when something is in his way, and the phone booth of `7_6` counts as a secret (T09-863).
+- The secret lift of `2_3 Branchester` goes up and down as often as you use it (it stopped for good after one trip each way), the stall of `5_6` where you throw balls at cans gives its reward in every round and not only the first, the press of `6_3` works each time, and the tank general of `7_2` comes 220 seconds after you enter his area and not at once (T09-866).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
 - Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
