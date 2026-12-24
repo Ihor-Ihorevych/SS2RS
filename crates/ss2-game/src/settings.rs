@@ -32,6 +32,7 @@ use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
 use ss2_ui::options_hub::{OptionsHub, OptionsPage};
+use ss2_ui::options_panel::PAD_ROW_PREFIX;
 use ss2_ui::scale::{AspectMode, ScaleSettings};
 use ss2_ui::settings_model::{
     Change, PresetSpec, RowKind, RowSpec, SettingsError, SettingsScreen, TabSpec, ValueFormat,
@@ -98,6 +99,9 @@ pub struct VideoSettings {
     /// The original's "Crumbs" box (0 none, 1 low, 2 optimal, 3 high, 4 maximum): how far and how thick grass and pebbles are
     /// drawn, or `None` when the player has not chosen: the install's `Sam2.ini` then decides. Applied when the next level loads.
     pub crumbs: Option<u8>,
+    /// The most pieces of broken things that lie about (the original's `sam_ctMaxDebris`, 15 to 40), or `0` for none
+    /// (its `sam_bEnableDebris` off). [`DEBRIS_WORDS`] lists the choices.
+    pub max_debris: u32,
 }
 
 impl Default for VideoSettings {
@@ -111,7 +115,25 @@ impl Default for VideoSettings {
             anti_aliasing: None,
             max_fps: 0,
             crumbs: None,
+            max_debris: crate::debris::MAX_PIECES as u32,
         }
+    }
+}
+
+/// The values of the "Debris pieces" row: none, then the numbers the original's menu offers.
+pub const DEBRIS_WORDS: [&str; 7] = ["off", "15", "20", "25", "30", "35", "40"];
+
+/// The row text of a debris limit; a number the row does not list reads as the default.
+fn debris_text(max_debris: u32) -> String {
+    let text = if max_debris == 0 {
+        DEBRIS_WORDS[0].to_owned()
+    } else {
+        max_debris.to_string()
+    };
+    if DEBRIS_WORDS.contains(&text.as_str()) {
+        text
+    } else {
+        crate::debris::MAX_PIECES.to_string()
     }
 }
 
@@ -789,13 +811,14 @@ const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 pub const VOICE_WORDS: [&str; 2] = ["low", "high"];
 
 /// The names of the rows of the Video tab, in screen order.
-pub const VIDEO_ROWS: [&str; 12] = [
+pub const VIDEO_ROWS: [&str; 13] = [
     "window_mode",
     "resolution",
     "msaa",
     "texture_detail",
     "quality_preset",
     "crumbs",
+    "debris",
     "vsync",
     "max_fps",
     "fov",
@@ -949,6 +972,10 @@ pub const CONTROLS_ROWS: [&str; 4] = [
 ];
 /// What the id of a key row starts with (`RowKind::Key`, added by the host).
 pub const KEY_ROW_PREFIX: &str = "key_";
+/// The title of the tab of the pad's buttons, the original's "controller controls". It is there only when the
+/// host gives key rows whose ids start with [`PAD_ROW_PREFIX`], is the
+/// last one, and takes the pad's dead zone with it. Its rows are of [`Section::Controls`].
+pub const CONTROLLER_TAB: &str = "Controller";
 
 fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
@@ -1116,7 +1143,7 @@ fn accessibility_row(id: &str) -> Option<RowSpec> {
         "high_contrast" => ("High contrast", RowKind::Toggle, ValueFormat::Plain),
         "crouch" => ("Crouch", hold(), ValueFormat::Plain),
         "sprint" => ("Sprint", hold(), ValueFormat::Plain),
-        "aim" => ("Aim down sights", hold(), ValueFormat::Plain),
+        "scope" => ("Sniper scope", hold(), ValueFormat::Plain),
         _ => return None,
     };
     let default = AccessibilitySettings::default().get(id)?;
@@ -1187,6 +1214,13 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         )
         .hint("Grass and pebbles. From the next level."),
         RowSpec::new(
+            "debris",
+            "Debris pieces",
+            RowKind::Choice(DEBRIS_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            &debris_text(defaults.max_debris),
+        )
+        .hint("How many pieces of broken things lie about."),
+        RowSpec::new(
             "vsync",
             "Vertical sync",
             RowKind::Toggle,
@@ -1212,13 +1246,18 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         slider_row("gamma", "Gamma"),
         RowSpec::new(
             "aspect",
-            "UI on wide screens",
+            "HUD on wide screens",
             RowKind::Choice(ASPECTS.iter().map(|(n, _)| (*n).to_owned()).collect()),
             name_of(&ASPECTS, defaults.ui.aspect),
-        ),
+        )
+        .format(ValueFormat::Words(&[
+            ("letterbox", "Centred"),
+            ("expand", "Spread out"),
+        ]))
+        .hint("Where the HUD sits on a screen wider than 16:9: near the middle, or out to 21:9."),
         RowSpec::new(
             "ui_scale",
-            "UI size",
+            "Menu size",
             RowKind::Range {
                 min: UI_SCALE_RANGE.0,
                 max: UI_SCALE_RANGE.1,
@@ -1226,7 +1265,8 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             },
             &defaults.ui.user_scale.to_string(),
         )
-        .format(ValueFormat::Percent),
+        .format(ValueFormat::Percent)
+        .hint("The size of the menus, the chat and the scoreboard. The HUD keeps its size."),
     ]
 }
 
@@ -1681,6 +1721,7 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             "crumbs".to_owned(),
             CRUMB_WORDS[v.crumbs.map_or(0, |level| usize::from(level.min(4)) + 1)].to_owned(),
         ),
+        ("debris".to_owned(), debris_text(v.max_debris)),
         ("fov".to_owned(), v.fov.to_string()),
         (
             "gamma".to_owned(),
@@ -1875,7 +1916,7 @@ pub fn build_screen_without(
 }
 
 /// [`build_screen_without`] with the key rows of the host (`RowKind::Key`, ids starting with [`KEY_ROW_PREFIX`]) after the mouse rows of the Controls
-/// tab. Their current values are the host's to [`SettingsScreen::load`]; [`applied_settings_over`] does not read them.
+/// tab, those of pad buttons on [`CONTROLLER_TAB`]. Their current values are the host's to [`SettingsScreen::load`]; [`applied_settings_over`] does not read them.
 ///
 /// # Errors
 /// As [`build_screen_without`]; also if a key row's id does not start with [`KEY_ROW_PREFIX`].
@@ -1954,7 +1995,22 @@ pub fn build_screen_with_all_rows(
             .filter(|r| quality_row_fits || r.id != QUALITY_PRESET_ROW)
             .collect()
     };
-    let tabs = vec![
+    let (pad_rows, key_rows): (Vec<RowSpec>, Vec<RowSpec>) = key_rows
+        .into_iter()
+        .partition(|r| r.id.starts_with(PAD_ROW_PREFIX));
+    let mut controls = visible(controls_rows());
+    // The pad's dead zone goes where the pad's buttons are.
+    let dead_zone = if pad_rows.is_empty() {
+        None
+    } else {
+        controls
+            .iter()
+            .position(|r| r.id == "controller_dead_zone")
+            .map(|at| controls.remove(at))
+    };
+    controls.extend(host_rows);
+    controls.extend(key_rows);
+    let mut tabs = vec![
         TabSpec::new(
             Section::Video.title(),
             visible(video_rows(resolutions, current.video.resolution)),
@@ -1982,12 +2038,7 @@ pub fn build_screen_with_all_rows(
             Section::Gameplay.title(),
             visible(gameplay_rows(&current.language)),
         ),
-        TabSpec::new(Section::Controls.title(), {
-            let mut rows = visible(controls_rows());
-            rows.extend(host_rows);
-            rows.extend(key_rows);
-            rows
-        }),
+        TabSpec::new(Section::Controls.title(), controls),
         TabSpec::new(
             Section::Accessibility.title(),
             visible(
@@ -2003,6 +2054,10 @@ pub fn build_screen_with_all_rows(
             rows
         }),
     ];
+    if !pad_rows.is_empty() {
+        let rows = dead_zone.into_iter().chain(pad_rows).collect();
+        tabs.push(TabSpec::new(CONTROLLER_TAB, rows));
+    }
     let mut screen = SettingsScreen::new(tabs, confirm_secs)?;
     for (id, text) in values_of(current) {
         if screen.row(&id).is_some() {
@@ -2039,16 +2094,29 @@ pub fn options_hub(screen: &SettingsScreen) -> Result<OptionsHub, String> {
             links,
         })
     };
-    // Pages, by index: 0 video, 1 advanced video, 2 audio, 3 game, 4 controls, 5 accessibility, 6 network.
-    let pages = vec![
+    // Pages, by index: 0 video, 1 advanced video, 2 audio, 3 game, 4 controls, 5 accessibility, 6 network,
+    // 7 controller (with the pad's rows only), which opens from the controls.
+    let controller = tabs.iter().position(|t| *t == CONTROLLER_TAB);
+    let mut pages = vec![
         page(Section::Video, "VIDEO OPTIONS", vec![1])?,
         page(Section::Graphics, "ADVANCED VIDEO OPTIONS", vec![])?,
         page(Section::Audio, "AUDIO OPTIONS", vec![])?,
         page(Section::Gameplay, "GAME OPTIONS", vec![4, 5])?,
-        page(Section::Controls, "CONTROLS", vec![])?,
+        page(
+            Section::Controls,
+            "CONTROLS",
+            controller.iter().map(|_| 7).collect(),
+        )?,
         page(Section::Accessibility, "ACCESSIBILITY", vec![])?,
         page(Section::Network, "NETWORK OPTIONS", vec![])?,
     ];
+    if let Some(tab) = controller {
+        pages.push(OptionsPage {
+            title: "CONTROLLER".to_owned(),
+            tab,
+            links: Vec::new(),
+        });
+    }
     OptionsHub::new(vec![3, 0, 2, 6], pages)
 }
 
@@ -2121,6 +2189,11 @@ fn read_back(
     s.video.crumbs = word
         .checked_sub(1)
         .and_then(|level| u8::try_from(level).ok());
+    let debris = get("debris")?;
+    if !DEBRIS_WORDS.contains(&debris.as_str()) {
+        return Err(format!("debris {debris:?} is not a number of pieces"));
+    }
+    s.video.max_debris = debris.parse().unwrap_or(0);
     let aspect = get("aspect")?;
     s.video.ui.aspect = ASPECTS
         .iter()

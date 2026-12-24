@@ -65,6 +65,18 @@ const ORIGINAL_VISIBLE_ROWS: usize = 10;
 /// The original's screens are 640 by 480 units stretched to the canvas.
 const SX: f32 = CANVAS_W / 640.0;
 const SY: f32 = CANVAS_H / 480.0;
+/// What the id of a key row of pad buttons starts with: while it waits, the host takes a button of the pad.
+pub const PAD_ROW_PREFIX: &str = "key_pad_";
+
+/// What a row shows while it waits for something to bind.
+fn press_text(id: &str) -> &'static str {
+    if id.starts_with(PAD_ROW_PREFIX) {
+        "Press a button..."
+    } else {
+        "Press a key..."
+    }
+}
+
 /// What separates the names of the keys of one row (`RowKind::Key`).
 pub const KEY_SEPARATOR: &str = " / ";
 /// How many keys of a row are kept: a newly captured key goes first and pushes the oldest out.
@@ -795,6 +807,8 @@ impl OptionsPanel {
             size: 80.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         if matches!(self.slot, Slot::Hub(_)) {
             self.draw_hub_entries(list);
@@ -830,6 +844,8 @@ impl OptionsPanel {
             size: TEXT_SIZE,
             color: theme::TEXT,
             align,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 
@@ -921,7 +937,7 @@ impl OptionsPanel {
                 if let Some((_, typed)) = self.editing.as_ref().filter(|(id, _)| *id == row.id) {
                     format!("{typed}_")
                 } else if waiting {
-                    "Press a key...".to_owned()
+                    press_text(&row.id).to_owned()
                 } else if row.changed {
                     format!("{} *", row.value)
                 } else {
@@ -940,6 +956,8 @@ impl OptionsPanel {
                     theme::TEXT
                 },
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }
@@ -955,6 +973,8 @@ impl OptionsPanel {
                 size: TEXT_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         if first + self.visible() < total {
@@ -967,6 +987,8 @@ impl OptionsPanel {
                 size: TEXT_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }
@@ -1006,6 +1028,8 @@ impl OptionsPanel {
             size: 26.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 
@@ -1013,6 +1037,12 @@ impl OptionsPanel {
     fn hint(&self) -> &'static str {
         if self.editing.is_some() {
             "Type the text. Enter keeps it, Esc leaves it as it was."
+        } else if self
+            .capturing
+            .as_deref()
+            .is_some_and(|id| id.starts_with(PAD_ROW_PREFIX))
+        {
+            "Press the pad button to use. Start or Esc keeps the old one, Delete takes it away."
         } else if self.capturing.is_some() {
             "Press the key or mouse button to use. Delete takes the keys away, Esc keeps them."
         } else if self.slot == Slot::Row
@@ -1029,6 +1059,8 @@ impl OptionsPanel {
             .is_some_and(|r| matches!(r.kind, RowKind::Text { .. }))
         {
             "Enter then type; Enter keeps the text."
+        } else if self.slot == Slot::Row && self.screen.focused().starts_with(PAD_ROW_PREFIX) {
+            "Enter, then a pad button rebinds it: the new one goes first, the one before stays second, and no other action keeps it."
         } else if self.focused_is_key() {
             "Enter then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it."
         } else if self.screen.has_changes() {
@@ -1090,7 +1122,7 @@ impl OptionsPanel {
                 {
                     format!("{typed}_")
                 } else if self.capturing.as_deref() == Some(row.id.as_str()) {
-                    "Press a key...".to_owned()
+                    press_text(&row.id).to_owned()
                 } else if row.changed {
                     format!("{} *", row.value)
                 } else {
@@ -1136,14 +1168,14 @@ impl OptionsPanel {
         }
     }
 
+    /// Whether a slider is being dragged: a setting that moves the page itself waits for the release (T10-057).
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
     fn draw_confirm(&self, list: &mut DrawList) {
         list.quads.push(Quad {
-            rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: CANVAS_W,
-                h: CANVAS_H,
-            },
+            rect: crate::geometry::COVER,
             color: theme::SHADE,
         });
         let panel = Rect {
@@ -1169,6 +1201,8 @@ impl OptionsPanel {
             size: 44.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         list.texts.push(TextRun {
             pos: Vec2 {
@@ -1179,6 +1213,8 @@ impl OptionsPanel {
             size: 32.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 }

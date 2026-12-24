@@ -498,6 +498,37 @@ fn a_picked_tool_raises_tool_picked_and_has_tool_holds_while_it_is_held() {
 }
 
 #[test]
+fn has_tool_sees_a_tool_the_puppet_holds_at_birth() {
+    // T09-094: `CBAVTHasTool` asks the attached tools by id, the file's name; `Born` sees them.
+    for (asked, expected) in [("NeanderthalClub", Some(1)), ("NeanderthalShield", None)] {
+        let mut gated = action(
+            CbAction::ChangeState {
+                state: "Shooter".into(),
+            },
+            1.0,
+        );
+        gated.term = Some(Term {
+            not_true: false,
+            kind: CbTerm::HasTool(asked.into()),
+        });
+        let cb = behavior_with(vec![list(CbMoment::Born, vec![gated])]);
+        let (mut world, id) = world_running(&cb);
+        let club = crate::puppet_tools::test_spec("Tools/NeanderthalClub.ctl", "R_Hand");
+        world
+            .puppet_mut(id)
+            .unwrap()
+            .tools
+            .take(club.into(), crate::puppet_tools::ToolState::Drawn);
+        tick(&mut world, &[FOE], 0.1);
+        assert_eq!(
+            world.puppet(id).unwrap().moments.desired_state(),
+            expected,
+            "{asked}"
+        );
+    }
+}
+
+#[test]
 fn a_puppet_without_a_foe_raises_idle_every_one_to_two_seconds() {
     // T09-078: the brain with no foe thinks every 1 to 2 s and raises `Idle`.
     let cb = behavior_with(vec![list(CbMoment::Idle, vec![action(say("Idle"), 1.0)])]);
@@ -913,6 +944,7 @@ fn getting_on_and_off_a_ride_raises_start_riding_and_stop_riding() {
             ammo_icon: None,
             gun_pivot: None,
             gun_limits: None,
+            shooting: false,
         },
     );
     let report = world.spawn_records(&[puppet_record(8).member(

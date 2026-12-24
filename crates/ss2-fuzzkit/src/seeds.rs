@@ -457,3 +457,57 @@ pub fn net_chunks() -> Vec<Seed> {
         seed("long", crate::mutate::random_bytes(&mut rng, 700)),
     ]
 }
+
+/// The seeds of `video_cues`: a subtitle cue with a voice-over, a credits cue with a place, and broken time lines.
+pub fn video_cues() -> Vec<Seed> {
+    vec![
+        text(
+            "subtitles",
+            "1\n00:00:01,000 --> 00:00:02,500\n<B sound=\"Content/a.wav\">Hello\nthere\n\n2\n00:00:03,000 --> 00:00:04,000\nBye\n",
+        ),
+        text(
+            "credits",
+            "\u{feff}1\r\n00:00:00,000 --> 00:00:05,000\r\n<B pos=\"320,240\">CREDITS\r\n",
+        ),
+        text(
+            "broken",
+            "1\n99:99:99,999 --> x\n00:00:01,0 -->\n<B pos=\"nan,inf\n",
+        ),
+        seed(
+            "latin1",
+            b"00:00:01,000 --> 00:00:02,000\n<B pos=\"nan,1\">caf\xe9\n".to_vec(),
+        ),
+    ]
+}
+
+/// The seeds of `preload_list`: a list with and without a byte-order mark, and lines that are not entries.
+pub fn preload_list() -> Vec<Seed> {
+    vec![
+        text(
+            "list",
+            "158491:Content/A/Fonts/a.fnt\r\n-1:\r\n12:Content\\A\\b.wav\r\n",
+        ),
+        text("bom", "\u{feff}3:Content/A/Models/c.mdl\n"),
+        text("bad", "no colon\nx:Content/C.tex\n7:../up\n"),
+    ]
+}
+
+/// The seeds of `server_config`: the annotated example, every key set, and files that are refused.
+pub fn server_config() -> Vec<Seed> {
+    vec![
+        text(
+            "example",
+            &ss2_server::config::ServerSettings::example_toml(),
+        ),
+        text(
+            "full",
+            "name = \"a\"\nbind = \"[::1]:1\"\nmax_players = 64\ntick_hz = 1000\npassword = \"secret\"\nlevel = \"L\"\n\
+             data_dir = \"d\"\nlog_dir = \"l\"\nmetrics_bind = \"127.0.0.1:9100\"\nlog_level = \"OFF\"\nconsole = false\nmotd = \"hi\"\n",
+        ),
+        text("typo", "max_player = 4\n"),
+        text(
+            "out_of_range",
+            "max_players = 200\ntick_hz = 0\nbind = \"host:1\"\n",
+        ),
+    ]
+}

@@ -1779,3 +1779,37 @@ fn a_push_stays_on_a_homing_projectile_that_missed_its_target() {
     world.push_free(|_, v, _| Some(v + Vec3::new(7.0, 0.0, 0.0)));
     assert!((world.velocity(missed).unwrap().x - 7.0).abs() < 1e-4);
 }
+
+/// Two projectiles 10 m apart that fly at each other, after half a second.
+fn head_on(a: ProjectileClass, b: ProjectileClass) -> (usize, usize) {
+    let mut world = ProjectileWorld::new();
+    let open = QueryWorld::new();
+    world.spawn(basic_spawn(a, Vec3::ZERO, Vec3::X));
+    world.spawn(basic_spawn(b, Vec3::X * 10.0, Vec3::NEG_X));
+    let mut burst = 0;
+    for _ in 0..30 {
+        burst += world.step(DT, &open, GRAVITY, &[]).len();
+    }
+    (burst, world.live.len())
+}
+
+#[test]
+fn solid_projectiles_meet_and_magic_ones_pass() {
+    let solid = || ProjectileClass {
+        shot_down: crate::shot_down::ShotDown {
+            health: 0.0,
+            radius: 0.3,
+        },
+        ..rocket_class(20.0)
+    };
+    assert_eq!(head_on(solid(), solid()), (2, 0));
+    // Without a solid body (magic) it is met by nothing.
+    assert_eq!(head_on(solid(), rocket_class(20.0)), (0, 2));
+    // A piercing one destroys the other and flies on.
+    let ball = ProjectileClass {
+        piercing: Pair::flat(300.0),
+        ..solid()
+    };
+    assert_eq!(head_on(ball, solid()), (1, 1));
+    assert_eq!(head_on(ball, ball), (2, 0));
+}

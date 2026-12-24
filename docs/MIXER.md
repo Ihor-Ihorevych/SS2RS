@@ -36,6 +36,8 @@ At most 1,024 voices may be alive; `play` refuses the next.
 `f32` (the cursor `f64`), so the same calls give the same samples on one machine and build (a test compares bit for bit); across architectures the last bits may differ, which is why golden tests use a tolerance. The golden test in the repository has **no stored file**: two sines in two places are rendered and compared with the
 sum computed independently from the source samples; stored reference files are for scenes that have no closed form (follow-up).
 
+**Stored golden files** (T06-013b, `crates/ss2-audio/tests/golden.rs`, `testdata/audio/golden/`): three scenes with no closed form (a reverb tail, a band-limited resampled voice, a front-blended voice passing the listener), made only from noise and sines, 22,050 Hz stereo 16-bit, about 33 KiB each. A rendering is put through the same 16-bit coding before it is compared, with `AudioTolerance::default` (1e-4, 2e-5 RMS): 0 difference on the machine that wrote the file, at most odd steps of 1/32767 elsewhere; a level change of 0.5% fails. CI's macOS job (aarch64, on pushes to main) is the cross-architecture check. `SS2_AUDIO_REGOLDEN=1` rewrites them.
+
 ## Cost
 
 One machine (12th Gen Intel i5-12450HX, release, one thread), linearly interpolated mono sources with pitch and position, blocks of 512 frames (10.7 ms): **8 voices 20 us per block (0.2 % of the time the block lasts), 32 voices 83 us (0.8 %), 128 voices 325 us (3.0 %)**. Not measured on a phone, and the 3D and music parts do not exist yet.
@@ -56,5 +58,4 @@ slowly faded out; the first run of the tests showed levels at 79 % of the expect
 - **The device and its thread** are built (T06-001, `docs/AUDIO_DEVICE.md`; `Mixer::play_as` lets the engine's handle name a voice before the mixer thread has seen it), and so are the **decoders** (T06-002). Not here: **streaming** (T06-009), **music** (T06-005), **reverb** (T06-007), the Doppler effect and occlusion, and the original's attenuation curves (T06-003).
 - **`impl Audio`** is `ss2_audio::GameAudio` (T06-017b, `docs/AUDIO_DEVICE.md`, "The game's `Audio`"): the engine plus the sound bank, so the contract's `sound(path)` resolves by path. Still not here: the settings screen and file (T10-012); the app suspends on a lost focus (T06-024).
 - **Voice tiers wired to quality settings** and **mobile cost** (T06-006b): `max_voices` is a parameter; nothing sets it from a tier, and nothing was measured on a phone.
-- **Stored golden files** and a cross-architecture check of the tolerance (T06-013b).
 - **A limiter** (the output is hard-clamped and the clipped samples are counted; a soft limiter would sound better).

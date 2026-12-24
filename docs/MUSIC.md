@@ -63,6 +63,6 @@ Read in the decompiled `Sam2Game.dll` as a reference (`CWorldInfoEntity`: `Creat
 ## What is not done
 
 - The music of **co-op clients** (the original replicates the current slot) and of **cutscenes** (the original does nothing special in either).
-- `Audio::play_music` (the generic contract) still plays only decoded tracks: the game's music goes through the slot player, not through it.
+- Nothing calls `Audio::play_music` (the generic contract; it streams long tracks and crossfades): the level's and the menu's music go through the slot player.
 - Opening tracks ahead: measured and left out (T06-009): the stream's own thread opens a track, and the archive no longer holds its lock while it inflates one, so the game's thread does not wait for it. Streaming for long speech (T06-030), the `Voice`-bus ducking against the original's 0.9/0.6 attenuation (T06-022).
 - The music volume cvar of the options screen against the shipped 0.8 (T06-029): the settings' own `music_volume` is the bus.

@@ -42,6 +42,11 @@ mod author.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
 - Options, Game: "Puppet radar offset Y" moves the radar up or down. The words in the options boxes and the buttons under them follow the game's language tables, and a quality preset you pick now sets the anti-aliasing too. Sliders and key bindings are drawn with the game's own box and marker pictures. "Choose left weapon" is shown while you pick the left hand's weapon.
+- With more enemies a level starts you with more ammunition, ammunition carried over the single player cap is no longer lost at a level change, and a level change no longer hands you Serious Bombs (T09-809).
+- The character choice page shows each character's picture (T09-783).
+- Menus: F1 in the pause menu opens the cheat panel when `sv_cheats` is on; Extras lists the movies by episode; up to 64 profiles. "Restart Chapter" left the pause menu, as the PC original has none (T10-157).
+- **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
+- Mod makers: `ss2-app --hot-reload` serves the loose files of the install's `Content` folder and reads sounds and weapon timings (not damage or ammunition) again when you save them.
 - Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).
 - Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Co-op: the host sets the rules before the game starts, on COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS: lives, friendly fire, respawn in place, infinite ammo, how many and how tough the enemies are, which items stay for the others, and whether there are Serious Bombs.
@@ -63,6 +68,7 @@ mod author.
 
 ### Fixed
 
+- "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
 - On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
@@ -141,10 +147,22 @@ mod author.
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
 - The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
+- Shots meet the tilted and turned parts of enemies where they are drawn, and explosions measure their distance to the nearest part of a big enemy, not to its middle line (T09-151).
+- Flying projectiles no longer pass through the back of a surface the game marks as two-sided (T07-062).
+- Auto aim works in vehicles: the ride's guns bend towards the enemy you look near.
+- A vehicle's guns fire as their files say: a shot cannot leave further than the barrel turns from where the vehicle faces, and lobbed shots arc onto what you look at.
+- The helicopter and the air fighter you fly collide with the shape of the craft instead of a ball, hurt what they fly into if they kick, and the helicopter waits half a second after its rockets before you can fire again.
+- A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
 - Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
-- The plasma rifle's ampules now show how much plasma you have and drain and refill as you fire.
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
-- "Continue playing" after running out of lives no longer fills your lives up: as in the original you go on without them, and your score and playing time stop counting until the level ends.
+- Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
+- Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
+- Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
+- Carriers that let other enemies out now usually keep moving while they do, and those that stop turn to where they throw.
+- God mode now also saves you from deadly pits and killer zones, and things that can be used (not picked up) are used by the use key.
+- Enemies of the formations that turn them round now face the way they do in the original.
+- Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
+- Many sounds close to you (hits, steps, enemies) no longer swing from ear to ear, and a sound whose range is shorter than its full-volume radius is heard out to that radius (T06-066).
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - Ambient sounds behave as in the original: near ones no longer swing from ear to ear, the ones without a place are heard everywhere, music-like ones follow the music volume, the few with a direction are quieter off it, and the fire or smoke (and its sound) on something you destroy stops.
 - The game stands still while the developer console is open in single player, as in the original.

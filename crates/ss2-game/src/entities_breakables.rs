@@ -300,8 +300,8 @@ impl DamageTarget for StaticBreakable {
         (self.nearest(centre) - centre).length()
     }
 
-    fn blast_points_at(&self, centre: Vec3) -> [Vec3; 3] {
-        [self.nearest(centre); 3]
+    fn blast_points_at(&self, centre: Vec3) -> Vec<Vec3> {
+        vec![self.nearest(centre)]
     }
 
     fn takes_area_damage(&self) -> bool {

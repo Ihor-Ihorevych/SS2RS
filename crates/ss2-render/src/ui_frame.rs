@@ -210,6 +210,8 @@ impl UiFrame {
             size,
             color,
             align,
+            wrap: None,
+            spans: Vec::new(),
         }))
     }
 
@@ -457,6 +459,8 @@ mod tests {
             size: 10.0,
             color: Color([1.0; 4]),
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         let frame = UiFrame::from(&list);
         assert_eq!(frame.commands().len(), 3);

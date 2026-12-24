@@ -330,6 +330,9 @@ pub struct PlaySession {
     /// How many times the player has died and respawned (T09-006) — distinct from
     /// [`PlaySession::respawns`], which counts falling out of the level, not a kill.
     deaths: u32,
+    /// Serious Bombs this player has set off (T09-326): the original counts them for an
+    /// achievement, so nothing takes one back.
+    serious_bombs_used: u32,
     /// Seconds left to report [`PlaySession::just_died`] (T09-006): set to
     /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
     /// Cosmetic only (module docs); does not delay the respawn itself.
@@ -543,6 +546,7 @@ impl PlaySession {
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
+            serious_bombs_used: 0,
             death_message: 0.0,
             fell: 0,
             respawn_on_fire: false,
@@ -1716,13 +1720,13 @@ impl PlaySession {
                 }
                 // The nearest of the target's blast points that the blast reaches (T09-147: a
                 // big puppet is met by its body, not only by the point of its placement).
-                let nearest = target
-                    .blast_points_at(centre)
+                let mut points = target.blast_points_at(centre);
+                points.sort_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)));
+                let nearest = points
                     .into_iter()
                     .filter(|p| (*p - centre).length() <= e.falloff)
-                    .filter(|p| reaches(physics, *p, Some(&**target)))
-                    .map(|p| (p - centre).length())
-                    .min_by(f32::total_cmp);
+                    .find(|p| reaches(physics, *p, Some(&**target)))
+                    .map(|p| (p - centre).length());
                 let Some(distance) = nearest else {
                     continue;
                 };
@@ -2449,7 +2453,14 @@ impl PlaySession {
     /// died. The white-out glare (`ggp_fSeriousBombGlarePeriod`, 1 s) is the app's ([`crate::bomb_glare`]) and is not
     /// modelled here.
     pub fn explode_serious_bomb(&mut self) -> usize {
+        self.serious_bombs_used = self.serious_bombs_used.saturating_add(1);
         self.kill_every_enemy(projectile::DamageType::SeriousBomb)
+    }
+
+    /// How many Serious Bombs the player at play has set off.
+    #[must_use]
+    pub fn serious_bombs_used(&self) -> u32 {
+        self.serious_bombs_used
     }
 
     /// Hit every enemy with the kill sentinel of `damage_type`. Returns how many died.
@@ -2665,8 +2676,11 @@ impl PlaySession {
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
         // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
-        let blocked = self.cheat_god
-            || self.is_power_up_active(PowerUpIndex::Invulnerability)
+        // T09-807: the god cheat stops every hit, the lethal ones too (`trigger-area-rules.md` 6).
+        if self.cheat_god {
+            return;
+        }
+        let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
             || self.spawn_protection > 0.0
             || self.gameplay.current_camera().is_some()
             // T09-773: a script's `BeInvulnerable`.
@@ -3084,7 +3098,11 @@ impl PlaySession {
             let model = scene.skinned_models.get(animated.model as usize)?;
             Some(model.bounds()?.transformed(animated.transform.matrix()))
         });
-        placed.unwrap_or_else(|| {
+        let prop = || {
+            let (min, max) = self.gameplay.prop_box(target.entity)?;
+            Some(Aabb { min, max })
+        };
+        placed.or_else(prop).unwrap_or_else(|| {
             let half = Vec3::new(0.75, 0.0, 0.75);
             Aabb {
                 min: target.position - half,
@@ -3415,6 +3433,14 @@ impl PlaySession {
         picked
     }
 
+    /// How many times the enemies the session's rules ask for, for this many players.
+    #[must_use]
+    pub fn enemy_multiplier(&self) -> i32 {
+        self.game_mode
+            .rules()
+            .enemy_multiplier(self.player_count.max(1))
+    }
+
     /// Tell `weapons` what the session's rules say about ammunition (T09-774,
     /// [`crate::weapon_data::Inventory::set_session_rules`]). A co-op client takes the host's counts.
     pub fn sync_weapon_rules(&self, weapons: &mut PlayerWeapons) {
@@ -3422,10 +3448,9 @@ impl PlaySession {
             return;
         }
         let rules = self.game_mode.rules();
-        weapons.ammo_mut().set_session_rules(
-            rules.enemy_multiplier(self.player_count.max(1)),
-            rules.infinite_ammo(),
-        );
+        weapons
+            .ammo_mut()
+            .set_session_rules(self.enemy_multiplier(), rules.infinite_ammo());
         // T10-151: whatever gave it (a chapter's start too), nobody keeps a disabled bomb.
         if self.player_count > 1 && rules.coop().disable_serious_bombs {
             weapons.lose_weapon(crate::weapon_data::SERIOUS_BOMB_INDEX);
@@ -3543,7 +3568,7 @@ impl PlaySession {
 
     /// "Continue Playing" from the game-over screen (`docs/re/chapter-restore-players.md`
     /// section 5a, T09-802). Alone, it gives no life back: the statistics stop counting
-    /// ([`crate::rules::SinglePlayerCampaign::go_on_frozen`]) and the player respawns as after a
+    /// ([`crate::rules::SinglePlayerCampaign::continue_without_lives`]) and the player respawns as after a
     /// death. In a team it fills the lives and puts the level back to the current chapter, with
     /// the treasure taken since (T09-209, T09-210, module `checkpoint`). Calling it without a game
     /// over in progress is harmless (an extra respawn, nothing frozen). A caller that wants a full "new game"
@@ -3552,10 +3577,7 @@ impl PlaySession {
     pub fn continue_after_game_over(&mut self) {
         // T09-802: alone, the menu only freezes the statistics and the respawn is a death's.
         if !self.is_coop() {
-            // Only a player out of lives is asked whether to go on.
-            if self.game_mode.is_game_over() {
-                self.game_mode.go_on_frozen(self.play_time);
-            }
+            self.game_mode.continue_without_lives(self.play_time);
             self.return_to_chapter(ResetKind::Death);
             self.boot = Some(PlayerBoot::Respawn);
             return;
@@ -3600,6 +3622,7 @@ impl PlaySession {
         if boot == PlayerBoot::Restart && saved.is_some() {
             return saved.cloned();
         }
+        let chapter = chapter.clone().for_enemies(self.enemy_multiplier());
         Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 
@@ -3626,6 +3649,12 @@ impl PlaySession {
         &self.last_kills
     }
 
+    /// The playing time the statistics tell: the session's clock, standing still while they are frozen
+    /// (T09-802).
+    fn playing_time(&self) -> f32 {
+        self.game_mode.frozen_at().unwrap_or(self.play_time)
+    }
+
     /// A snapshot of this session's own running stats (T09-050, `docs/re/players-session-
     /// classes.md`'s `CGameStats`): kills, play time and the score [`Self::game_mode`] already
     /// tracks. Secrets are not modelled anywhere in this codebase yet (no secret entity or
@@ -3637,7 +3666,7 @@ impl PlaySession {
         Stats {
             kills: self.kills,
             secrets: None,
-            time: self.game_mode.frozen_at().unwrap_or(self.play_time),
+            time: self.playing_time(),
             score: self.game_mode.score(),
         }
     }
@@ -3654,11 +3683,7 @@ impl PlaySession {
             secrets: self.gameplay.secrets_found(),
             secrets_total: u32::try_from(self.gameplay.secrets_total()).unwrap_or(u32::MAX),
             lives: self.game_mode.lives_left(),
-            playing_seconds: self
-                .game_mode
-                .frozen_at()
-                .unwrap_or(self.play_time)
-                .max(0.0) as u32,
+            playing_seconds: self.playing_time().max(0.0) as u32,
             par_seconds,
             cheated: self.cheated,
         }

@@ -58,7 +58,7 @@ impl AppState {
             MenuCommand::QuitToMenu | MenuCommand::ChooseGameFolder => self.scene = Scene::Menu,
             MenuCommand::Quit => fx.exit = true,
             // The options screen's own business (`App::run_menu_commands`): nothing in the scene or the file settings changes here.
-            MenuCommand::OpenOptions | MenuCommand::OptionsApplied => {}
+            MenuCommand::OpenOptions | MenuCommand::OptionsApplied | MenuCommand::Cheat(_) => {}
             // The profile list opens over the menu (T10-094); choosing a profile opens the single player screen.
             MenuCommand::OpenProfiles
             | MenuCommand::OpenProfileSettings

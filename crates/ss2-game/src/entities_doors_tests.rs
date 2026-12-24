@@ -1,7 +1,7 @@
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::ColliderId;
+use ss2_physics::query::{ColliderId, QueryWorld};
 use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData};
-use ss2_sim::EntityId;
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
 use ss2_world::scene::{AnimKey, BoneTrack, SkeletalAnimation};
 
 use super::DoorBody;
@@ -28,6 +28,8 @@ fn sliding_door(world: &mut GameplayWorld, locked: bool, detector: bool) -> Enti
         rig: None,
         posed: None,
         detector,
+        reach: Default::default(),
+        model_box: None,
     };
     body.pose();
     world.door_bodies.insert(id, body);
@@ -126,4 +128,136 @@ fn a_walker_on_a_sliding_leaf_is_carried_by_it() {
     // The same call again from the new place carries nothing more.
     let (again, _) = world.carry_door_rider(riding, to).unwrap();
     assert!((again - to).length() < 1e-4, "{again}");
+}
+
+/// T09-806: over every level, how many doors get the box of their model, and which of them
+/// detect on one side only. Run by name with `--nocapture`.
+#[test]
+fn door_boxes_over_the_levels() {
+    use ss2_vfs::Vfs as _;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut models = std::collections::BTreeMap::new();
+    let [mut doors, mut boxed, mut ball, mut none] = [0_usize; 4];
+    for level in &ss2_vfs::levels::discover_levels(&vfs).unwrap() {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        let Ok(records) = ss2_sim::wld_records::world_records(&bytes) else {
+            continue;
+        };
+        let mut world = GameplayWorld::new();
+        world.spawn_records(&records);
+        let ids: Vec<EntityId> = world.doors.keys().copied().collect();
+        for id in ids {
+            doors += 1;
+            let path = world.door_placement(id).and_then(|p| p.model_path.clone());
+            let bounds = path.and_then(|path| {
+                *models.entry(path.clone()).or_insert_with(|| {
+                    let model = ss2_world::load::load_standalone_model(
+                        &vfs,
+                        &ss2_vfs::VfsPath::new(&path).ok()?,
+                        &ss2_world::load::LoadOptions::default(),
+                    )
+                    .ok()?;
+                    let animated = model.skinned.as_ref();
+                    match animated.filter(|s| !s.animations.is_empty()) {
+                        Some(skinned) => skinned.bounds(),
+                        None => model
+                            .model
+                            .parts
+                            .iter()
+                            .filter_map(|p| p.mesh.bounds())
+                            .reduce(|a, b| {
+                                ss2_render_api::Aabb::new(a.min.min(b.min), a.max.max(b.max))
+                            }),
+                    }
+                })
+            });
+            if let Some(b) = bounds {
+                world.set_door_model_bounds(id, b.min, b.max);
+            }
+            let reach = world.door_bodies[&id].reach();
+            let Some(area) = world.triggers.area(id) else {
+                none += 1;
+                if !reach.none() {
+                    println!("{} {id:?}: sides set but the box has no depth", level.id);
+                }
+                continue;
+            };
+            let crate::triggers::AreaShape::Box {
+                half_extents,
+                rotation,
+            } = area.shape
+            else {
+                ball += 1;
+                println!("{} {id:?}: no model box, keeps the ball", level.id);
+                continue;
+            };
+            boxed += 1;
+            if reach.one_sided() {
+                let door = world.door_placement(id).unwrap().position;
+                let start = world.player_starts().first().map(|s| {
+                    let l = rotation.inverse() * (s.position - door);
+                    (l.z, l.length())
+                });
+                println!(
+                    "{} {id:?}: {} only, locked {}, players only {}, size {:?}, at {door:?}, \
+                     first start (z in door axes, distance) {start:?}",
+                    level.id,
+                    reach.side(),
+                    world.doors[&id].locked,
+                    world.doors[&id].players_only,
+                    half_extents * 2.0,
+                );
+            }
+        }
+    }
+    println!("doors {doors}: box {boxed}, ball {ball}, no hull {none}");
+    assert!(boxed > 0);
+}
+
+/// T09-132: a puppet that stands on a door's own hull stands there, and goes with it.
+#[test]
+fn a_puppet_on_a_sliding_leaf_stands_on_it_and_is_carried_by_it() {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.5, 2.0, 0.0])),
+        ..Record::new(10, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(10))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let report = world.spawn_records(&[record]);
+    let puppet = report.entities[0].1.unwrap();
+    let door = sliding_door(&mut world, false, true);
+    let mut physics = QueryWorld::new();
+    let far = [Vec3::new(500.0, 0.0, 500.0)];
+    let mut tick = |world: &mut GameplayWorld| {
+        world.think_mechanisms(1.0 / 60.0);
+        physics.set_dynamic(world.colliders());
+        world.think_ai(&physics, &far, &crate::ai::AiProfile::default(), 1.0 / 60.0);
+    };
+    for _ in 0..30 {
+        tick(&mut world);
+    }
+    let landed = world.puppet(puppet).unwrap();
+    assert_eq!(landed.ground.door(), Some(door.to_u64()));
+    assert!(
+        (landed.position.y - 2.0).abs() < 1e-3,
+        "{:?}",
+        landed.position
+    );
+    let before = landed.position.x;
+    world.door_open(door);
+    for _ in 0..90 {
+        tick(&mut world);
+    }
+    let carried = world.puppet(puppet).unwrap().position;
+    assert!(
+        (carried.x - before - 4.0).abs() < 0.1,
+        "{before} -> {carried:?}"
+    );
+    assert!((carried.y - 2.0).abs() < 1e-3, "{carried:?}");
 }

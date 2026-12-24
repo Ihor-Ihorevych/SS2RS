@@ -52,6 +52,20 @@ pub(crate) fn binding_of(event: &InputEvent) -> Option<(Binding, bool, bool)> {
     }
 }
 
+/// Whether `event` shows that a pad is in use (`Some(true)`) or that the keyboard, mouse or screen is
+/// (`Some(false)`); `None` says nothing. The mouse moving does not count, so a nudged mouse changes no picture.
+pub(crate) fn device_of(event: &InputEvent) -> Option<bool> {
+    match *event {
+        InputEvent::GamepadButton { pressed: true, .. } => Some(true),
+        InputEvent::GamepadAxis { value, .. } if value.abs() >= TRIGGER_PRESS => Some(true),
+        InputEvent::GamepadDisconnected(_)
+        | InputEvent::Key { pressed: true, .. }
+        | InputEvent::MouseButton { pressed: true, .. }
+        | InputEvent::Touch { .. } => Some(false),
+        _ => None,
+    }
+}
+
 /// A frame's mouse movement `current` after the smoothing: the original averages it with the frame before's `previous` when "Mouse smoothing" is on.
 fn smoothed(current: Vec2, previous: Vec2, on: bool) -> Vec2 {
     if on {
@@ -162,29 +176,34 @@ impl PlayControls {
             .any(|b| self.held.contains(b))
     }
 
+    /// What one press of `binding` asks for once, however long it stays down.
+    fn pressed_once(&mut self, binding: Binding) {
+        if self.keys.has(FLY, binding) {
+            self.toggle_fly = true;
+        }
+        if self.keys.has(USE, binding) {
+            self.use_object = true;
+        }
+        if self.keys.has(THIRD_PERSON, binding) {
+            self.toggle_view = true;
+        }
+        if self.keys.has(GRENADE, binding) {
+            self.throw_grenade = true;
+        }
+        if self.keys.has(crate::controls::PING, binding) {
+            self.ping = true;
+        }
+        if self.keys.has(crate::controls::CHAT, binding) {
+            self.chat = true;
+        }
+    }
+
     /// Take one input event.
     pub(crate) fn on_event(&mut self, event: &InputEvent) {
         if let Some((binding, pressed, repeat)) = binding_of(event) {
             if pressed {
                 if !repeat && !self.held.contains(&binding) {
-                    if self.keys.has(FLY, binding) {
-                        self.toggle_fly = true;
-                    }
-                    if self.keys.has(USE, binding) {
-                        self.use_object = true;
-                    }
-                    if self.keys.has(THIRD_PERSON, binding) {
-                        self.toggle_view = true;
-                    }
-                    if self.keys.has(GRENADE, binding) {
-                        self.throw_grenade = true;
-                    }
-                    if self.keys.has(crate::controls::PING, binding) {
-                        self.ping = true;
-                    }
-                    if self.keys.has(crate::controls::CHAT, binding) {
-                        self.chat = true;
-                    }
+                    self.pressed_once(binding);
                 }
                 self.held.insert(binding);
             } else {
@@ -218,6 +237,9 @@ impl PlayControls {
                         };
                         let down = self.held.contains(&binding);
                         if value >= TRIGGER_PRESS || (down && value > TRIGGER_RELEASE) {
+                            if !down {
+                                self.pressed_once(binding);
+                            }
                             self.held.insert(binding);
                         } else {
                             self.held.remove(&binding);
@@ -719,5 +741,62 @@ next_weapon = [{ Key = \"N\" }]
         c.release_all();
         assert!(c.is_weapon_key(n), "the bindings stay");
         assert_eq!(c.weapon_event(n, false, false), None);
+    }
+
+    #[test]
+    fn a_button_or_a_pull_means_a_pad_and_a_key_or_click_does_not() {
+        let pad = GamepadId(0);
+        let button = |pressed| InputEvent::GamepadButton {
+            pad,
+            button: GamepadButton::South,
+            pressed,
+        };
+        let axis = |value| InputEvent::GamepadAxis {
+            pad,
+            axis: GamepadAxis::LeftStickX,
+            value,
+        };
+        assert_eq!(device_of(&button(true)), Some(true));
+        assert_eq!(device_of(&button(false)), None);
+        assert_eq!(device_of(&axis(-0.9)), Some(true));
+        assert_eq!(device_of(&axis(0.1)), None, "a resting stick");
+        assert_eq!(device_of(&key(KeyCode::W, true)), Some(false));
+        assert_eq!(
+            device_of(&InputEvent::MouseMotion { dx: 3.0, dy: 0.0 }),
+            None
+        );
+        assert_eq!(
+            device_of(&InputEvent::GamepadDisconnected(pad)),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_trigger_bound_to_a_single_press_action_asks_once_a_pull() {
+        let trigger = Binding::GamepadAxis {
+            axis: GamepadAxis::RightTrigger,
+            positive: true,
+        };
+        let keys = KeyMap::standard().with_rows(|id| {
+            (id == crate::controls::pad_row_id(GRENADE) || id == crate::controls::pad_row_id(USE))
+                .then(|| "Right Trigger".to_owned())
+        });
+        assert!(keys.has(GRENADE, trigger) && keys.has(USE, trigger));
+        let mut controls = PlayControls::with_keys(keys);
+        let mut pull = |value| {
+            controls.on_event(&InputEvent::GamepadAxis {
+                pad: GamepadId(0),
+                axis: GamepadAxis::RightTrigger,
+                value,
+            });
+            (
+                controls.take_throw_grenade(),
+                std::mem::take(&mut controls.use_object),
+            )
+        };
+        assert_eq!(pull(0.9), (true, true));
+        assert_eq!(pull(1.0), (false, false), "held");
+        assert_eq!(pull(0.0), (false, false));
+        assert_eq!(pull(0.9), (true, true), "pulled again");
     }
 }

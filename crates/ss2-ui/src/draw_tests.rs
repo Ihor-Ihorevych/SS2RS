@@ -118,6 +118,7 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
         ScreenId::SingleContinue,
         ScreenId::Difficulty,
         ScreenId::PauseOriginal,
+        ScreenId::Cheats,
     ] {
         let mut m = Menu::new(Settings::default());
         match screen {
@@ -146,6 +147,11 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
             ScreenId::PauseOriginal => {
                 m.set_original(true);
                 m.open_pause();
+            }
+            ScreenId::Cheats => {
+                m.set_original(true);
+                m.open_pause();
+                assert!(m.open_cheats());
             }
         }
         for _ in 0..200 {

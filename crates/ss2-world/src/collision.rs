@@ -240,6 +240,7 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
     let table = physical_materials(scene);
     let mut materials: Vec<PhysMaterialId> = Vec::new();
     let mut one_sided: Vec<bool> = Vec::new();
+    let mut double_sided: Vec<bool> = Vec::new();
     let mut later: Vec<(Range<u32>, bool)> = Vec::new();
     for p in &placed(scene)? {
         let base = u32::try_from(positions.len())
@@ -268,6 +269,7 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
             indices.extend(corners.map(|x| base + x));
             let surfaces = &p.collision.surfaces;
             one_sided.push(surfaces.one_sided.get(t).copied().unwrap_or(false));
+            double_sided.push(surfaces.double_sided.get(t).copied().unwrap_or(false));
             let local = surfaces.triangles.get(t).copied().unwrap_or(0);
             materials.push(
                 usize::from(local)
@@ -283,6 +285,7 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
     }
     let mut mesh = TriMesh::new(&positions, &indices).map_err(|e| bad(e.to_string()))?;
     mesh.set_one_sided(one_sided);
+    mesh.set_double_sided(double_sided);
     let mut world = QueryWorld::new();
     world
         .set_static(mesh, materials)
@@ -323,6 +326,33 @@ mod tests {
             .raycast(&down, 100.0, &QueryFilter::default())
             .unwrap();
         assert_eq!(hit.material, PhysMaterialId(0));
+    }
+
+    /// T07-062: the double-sided surfaces of a model reach the collision world: a flying sphere meets such a face from
+    /// behind.
+    #[test]
+    fn a_double_sided_surface_stops_a_flying_sphere_from_behind() {
+        let mut room = LevelScene::test_room();
+        for c in room.models.iter_mut().filter_map(|m| m.collision.as_mut()) {
+            c.surfaces.one_sided = vec![true; c.indices.len() / 3];
+        }
+        let shot = QueryFilter {
+            front_only: true,
+            ..QueryFilter::default()
+        };
+        // Up from inside the mirrored pillar, at the back of its top.
+        let ball = Shape::Sphere { radius: 0.05 };
+        let cast = |scene: &LevelScene| {
+            build_static(scene)
+                .unwrap()
+                .shapecast(&ball, Vec3::new(-6.0, 1.0, 5.0), Vec3::Y * 3.0, &shot)
+                .unwrap()
+        };
+        assert_eq!(cast(&room), None);
+        for c in room.models.iter_mut().filter_map(|m| m.collision.as_mut()) {
+            c.surfaces.double_sided = vec![true; c.indices.len() / 3];
+        }
+        assert!(cast(&room).is_some());
     }
 
     /// T07-094: a shot meets the front of a mirrored model's faces and passes them from behind, as it

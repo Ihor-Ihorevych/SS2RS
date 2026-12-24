@@ -841,6 +841,8 @@ impl DataWizard {
             size,
             color,
             align,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 

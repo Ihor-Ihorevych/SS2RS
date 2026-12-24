@@ -181,7 +181,11 @@ pub(crate) struct LoadingScreen {
 }
 
 /// The picture of the first of `paths` that can be read, on the GPU.
-fn upload(renderer: &mut Renderer, vfs: &dyn Vfs, paths: &[&str]) -> Option<ImageHandle> {
+pub(crate) fn upload(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    paths: &[&str],
+) -> Option<ImageHandle> {
     for path in paths {
         match read_texture(vfs, path) {
             Ok(image) => match renderer.create_image(&image) {
@@ -534,6 +538,11 @@ impl LoadingScreen {
                 }
             }
         }
+    }
+
+    /// Whether the pictures of a level being loaded are still held: its frame can be drawn.
+    pub(crate) fn is_up(&self) -> bool {
+        self.level.is_some()
     }
 
     /// The frame last built.

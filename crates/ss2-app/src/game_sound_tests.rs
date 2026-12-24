@@ -222,9 +222,14 @@ fn every_range_the_levels_have_makes_valid_play_params() {
         let params = audio.voice(voice).unwrap().1;
         assert_eq!(
             params.spatial.is_some(),
-            fall > 0.0,
+            hot > 0.0 || fall > 0.0,
             "hot {hot} fall {fall}"
         );
+        // T06-066: a fall-off at or below the hot spot is a hard edge at the hot spot.
+        if let Some(s) = params.spatial.filter(|_| fall <= hot) {
+            assert!((s.min_distance - hot).abs() < 1e-4, "hot {hot} fall {fall}");
+            assert!(s.max_distance > hot && s.max_distance <= hot * 1.02);
+        }
     }
 }
 
@@ -249,6 +254,7 @@ fn the_weapon_has_four_sound_sources() {
                     pitch: 1.0,
                     variation: 0.05,
                     looped: false,
+                    front_blend: false,
                 },
             )],
         }],
@@ -287,6 +293,7 @@ fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
                     pitch: 1.0,
                     variation: 0.0,
                     looped: false,
+                    front_blend: false,
                 },
             )],
         }],
@@ -330,6 +337,7 @@ fn reloading_is_heard_and_putting_down_drops_the_rest() {
                 pitch: 1.0,
                 variation: 0.0,
                 looped: false,
+                front_blend: false,
             },
         )],
     };
@@ -403,6 +411,7 @@ fn the_zoom_sound_starts_at_the_end_of_the_ramp_and_stops_with_the_zoom() {
             pitch: 1.0,
             variation: 0.0,
             looped: false,
+            front_blend: false,
         },
     )]);
     let vfs = ss2_vfs::MemoryVfs::new();
@@ -753,4 +762,17 @@ fn a_cone_follows_the_listener() {
     assert_eq!(volume(2, behind), 0.0);
     assert_eq!(volume(6, at + Vec3::Z * 5.0), 0.5, "inside the hot spot");
     assert_eq!(volume(6, behind), 0.0);
+    // A fall-off at or below the hot spot: the hot spot still keeps the cone away.
+    (entity.hot_spot, entity.fall_off) = (10.0, 5.0);
+    let mut audio = NullAudio::new();
+    entity.flags = 6;
+    let mut sounds = LevelSounds::register(&mut audio, &[entity]);
+    sounds.hear(at + Vec3::Z * 5.0);
+    let looped = [StaticSoundCommand::PlayLooping(ENTITY)];
+    step(&mut sounds, &mut audio, &looped, 0.0);
+    step(&mut sounds, &mut audio, &[], 0.1);
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!("{:?}", audio.calls())
+    };
+    assert_eq!(audio.voice(voice).unwrap().1.volume, 0.5);
 }

@@ -14,6 +14,7 @@
 //!
 //! Not here: what the weapon file itself names (the minigun's and the saw's sounds) and the particle events.
 
+use ss2_audio_api::PlayParams;
 use ss2_core::{Error, Result};
 use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
 use ss2_format_ep::{EntityParams, ParamValue};
@@ -23,10 +24,14 @@ use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_meta::{Container, Decoded, MetaDeserialize, ObjectRef};
 use ss2_vfs::{Vfs, VfsPath};
 
+use crate::game_sound::vary_pitch;
+
 /// The platform bit of an `EPlatform` mask that the PC build plays.
 const PC: u32 = 1;
 /// The bit of a scheme alternative's `SndFlags` that makes it loop.
 const LOOPING: u32 = 1;
+/// `SndFlags`: centred while the listener is inside the hot spot (`docs/re/audio.md`).
+const FRONT_BLEND: u32 = 4;
 /// Deepest chain of base schemes followed.
 const MAX_BASES: usize = 8;
 
@@ -46,6 +51,20 @@ pub(crate) struct Alternative {
     /// A sound that goes on until it is stopped. Only the puppets' loops
     /// (`crate::puppet_loops`) play it as one.
     pub looped: bool,
+    /// The alternative's `SndFlags` bit 4: inside the hot spot it is heard from straight ahead (T06-066).
+    pub front_blend: bool,
+}
+
+impl Alternative {
+    /// How to play it: its volume, its pitch varied by `u` (0 to 1) and its own flag 4, which counts once the sound is
+    /// placed in the world. The priority and whether it loops are the caller's.
+    pub(crate) fn params(&self, u: f32) -> PlayParams {
+        let mut params = PlayParams::sfx()
+            .with_volume(self.volume)
+            .with_pitch(vary_pitch(self.pitch, self.variation, u).clamp(0.1, 4.0));
+        params.front_blend = self.front_blend;
+        params
+    }
 }
 
 /// A sound a weapon plays when it fires: `delay` seconds after the shot, one of `alternatives`.
@@ -289,6 +308,7 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
                     pitch: a.pitch,
                     variation: a.variation,
                     looped: a.flags & LOOPING != 0,
+                    front_blend: a.flags & FRONT_BLEND != 0,
                 })
             })
             .collect(),
@@ -396,6 +416,7 @@ fn own_sound(event: &AnimEvent) -> Option<Alternative> {
             pitch: number("ae_fPitch", 1.0),
             variation: number("ae_fPitchRnd", 0.0),
             looped: false,
+            front_blend: false,
         }),
         _ => None,
     }
@@ -508,4 +529,37 @@ fn try_weapon_cues(
         return Ok(cues);
     }
     Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T06-066: an alternative's flag 4 goes into how it is played.
+    #[test]
+    fn an_alternatives_flag_4_is_played_as_the_front_blend() {
+        let alternative = |flags| SoundAlternative {
+            weight: 1,
+            sound: Some("Sounds/a.wav".into()),
+            flags,
+            pitch: 1.0,
+            variation: 0.0,
+            volume: 0.5,
+            platform_mask: PC,
+        };
+        let scheme = SoundScheme {
+            events: vec![SoundEvent {
+                name: "BulletHit".into(),
+                alternatives: vec![alternative(2), alternative(6)],
+                platform_mask: PC,
+            }],
+            base: SchemeRef::None,
+        };
+        let vfs = ss2_vfs::MemoryVfs::new();
+        let heard: Vec<bool> = in_scheme(&vfs, &scheme, "BulletHit", 0)
+            .iter()
+            .map(|a| a.params(0.5).front_blend)
+            .collect();
+        assert_eq!(heard, [false, true]);
+    }
 }

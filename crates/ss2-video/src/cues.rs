@@ -137,7 +137,9 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 fn parse_pos(v: &str) -> Option<(f32, f32)> {
     let (x, y) = v.split_once(',')?;
-    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+    let (x, y): (f32, f32) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+    // `nan` and `inf` read as numbers but are no place on a screen.
+    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 /// The path of the subtitle file that belongs to a movie: the movie's name with `.srt`, in the folder above the movie's
@@ -157,6 +159,14 @@ pub fn companion_path(movie: &str, extension: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_place_that_is_not_a_number_is_no_place() {
+        for pos in ["nan,1", "1,inf", "-inf,-inf"] {
+            let file = format!("00:00:01,000 --> 00:00:02,000\n<B pos=\"{pos}\">x\n");
+            assert_eq!(super::parse_cues(file.as_bytes())[0].pos, None, "{pos}");
+        }
+    }
+
     use super::*;
 
     const SAMPLE: &str = "\u{feff}1\r\n00:00:13,914 --> 00:00:17,584\r\n<B sound=\"Content/SeriousSam2/Sounds/Netricsa/NG_Hi_Sam_No_No.wav\">Hi Sam! No no, don't look around.\r\nIt's me, Nettie.\r\n\r\n2\r\n00:00:17,751 --> 00:00:18,452\r\nNettie?\r\n\r\n3\r\n00:01:00,000 --> 00:01:01,500\r\n<B pos=\"140,200\">TECHNICAL DIRECTOR\r\nAlen Ladavac\r\n\r\n\r\n";

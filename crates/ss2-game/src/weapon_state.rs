@@ -364,12 +364,6 @@ impl WeaponMachine {
         }
     }
 
-    /// Whether the trigger was held at the last step.
-    #[must_use]
-    pub fn trigger_held(&self) -> bool {
-        self.trigger_was_held
-    }
-
     /// The current state.
     pub fn state(&self) -> WeaponState {
         self.state

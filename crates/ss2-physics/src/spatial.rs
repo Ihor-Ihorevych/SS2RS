@@ -14,7 +14,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::geometry::{Aabb, Capsule, Ray, SweepHit, closest_points_segment_segment};
+use crate::geometry::{Aabb, Capsule, Obb, Ray, SweepHit, closest_points_segment_segment};
 use ss2_core::math::Vec3;
 
 /// A set of up to 32 layers, as bits. Things are on layers and a query has a mask: a thing is
@@ -62,6 +62,75 @@ const BOX_PADDING: f32 = 1e-4;
 
 /// How much larger the nodes of a tree may get before [`Bvh::refit`] asks for a new one. Our own choice.
 const REFIT_LIMIT: f32 = 1.5;
+
+/// More nodes than a walk ever has waiting: the build halves the items at every level, so a tree of
+/// `u32::MAX` of them is 31 levels deep, and a walk leaves at most one node behind per level.
+const STACK: usize = 40;
+
+/// The nodes a walk has still to visit, without a heap allocation per query.
+struct Stack<N> {
+    nodes: [N; STACK],
+    len: usize,
+}
+
+impl<N: Copy + Default> Stack<N> {
+    fn new() -> Self {
+        Self {
+            nodes: [N::default(); STACK],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, node: N) {
+        self.nodes[self.len] = node;
+        self.len += 1;
+    }
+
+    #[inline]
+    fn pop(&mut self) -> Option<N> {
+        self.len = self.len.checked_sub(1)?;
+        Some(self.nodes[self.len])
+    }
+}
+
+/// A ray made ready to be tested against many boxes, each grown by `pad`.
+struct BoxRay<'a> {
+    ray: &'a Ray,
+    /// One over the direction; `None` when the ray runs along an axis plane (the general test then).
+    inverse: Option<Vec3>,
+    pad: Vec3,
+}
+
+impl<'a> BoxRay<'a> {
+    fn new(ray: &'a Ray, pad: f32) -> Self {
+        let inverse = ray.dir.recip();
+        Self {
+            ray,
+            inverse: inverse.is_finite().then_some(inverse),
+            pad: Vec3::splat(pad),
+        }
+    }
+
+    /// Where the ray enters the grown box, if before `limit` (0 from inside): the distance of
+    /// [`Aabb::raycast`], without the point and the normal nobody asks for here.
+    #[inline]
+    fn entry(&self, b: &Aabb, limit: f32) -> Option<f32> {
+        let (lo, hi) = (b.min - self.pad, b.max + self.pad);
+        let Some(inverse) = self.inverse else {
+            return Aabb::new(lo, hi).raycast(self.ray, limit).map(|h| h.t);
+        };
+        let one = (lo - self.ray.origin) * inverse;
+        let other = (hi - self.ray.origin) * inverse;
+        let near = one.min(other).max_element();
+        let far = one.max(other).min_element();
+        if near < 0.0 {
+            (far > 0.0).then_some(0.0)
+        } else {
+            (near < far.min(limit)).then_some(near)
+        }
+    }
+}
 
 struct Item<T> {
     bounds: Aabb,
@@ -127,7 +196,9 @@ impl<T> Bvh<T> {
             .iter()
             .map(|s| s.as_ref().expect("filled").layers)
             .collect();
-        tree.build_node(&mut order, 0, &bounds, &layers);
+        let centers: Vec<Vec3> = bounds.iter().map(Aabb::center).collect();
+        tree.nodes.reserve(order.len());
+        tree.build_node(&mut order, 0, &bounds, &centers, &layers);
         for index in order {
             tree.items
                 .push(slots[index].take().expect("each item once"));
@@ -143,6 +214,7 @@ impl<T> Bvh<T> {
         order: &mut [usize],
         offset: usize,
         bounds: &[Aabb],
+        centers: &[Vec3],
         layers: &[Layers],
     ) -> u32 {
         let node_bounds = order
@@ -168,9 +240,9 @@ impl<T> Bvh<T> {
             kind: Kind::Leaf { first: 0, count: 0 },
         });
         // The longest axis of the centres.
-        let (mut lo, mut hi) = (bounds[order[0]].center(), bounds[order[0]].center());
+        let (mut lo, mut hi) = (centers[order[0]], centers[order[0]]);
         for i in order.iter() {
-            let c = bounds[*i].center();
+            let c = centers[*i];
             lo = lo.min(c);
             hi = hi.max(c);
         }
@@ -182,15 +254,23 @@ impl<T> Bvh<T> {
         } else {
             2
         };
-        order.sort_by(|a, b| {
-            bounds[*a].center()[axis]
-                .total_cmp(&bounds[*b].center()[axis])
+        // No two items compare equal, so the halves are those of a full sort whatever the order inside
+        // them; only a leaf keeps the order it is given, so only a leaf's items are sorted.
+        let along = |a: &usize, b: &usize| {
+            centers[*a][axis]
+                .total_cmp(&centers[*b][axis])
                 .then(a.cmp(b))
-        });
+        };
         let mid = order.len() / 2;
+        order.select_nth_unstable_by(mid, along);
         let (left_order, right_order) = order.split_at_mut(mid);
-        let left = self.build_node(left_order, offset, bounds, layers);
-        let right = self.build_node(right_order, offset + mid, bounds, layers);
+        for half in [&mut *left_order, &mut *right_order] {
+            if half.len() <= LEAF_SIZE {
+                half.sort_unstable_by(along);
+            }
+        }
+        let left = self.build_node(left_order, offset, bounds, centers, layers);
+        let right = self.build_node(right_order, offset + mid, bounds, centers, layers);
         self.nodes[index as usize].kind = Kind::Inner { left, right };
         index
     }
@@ -358,11 +438,10 @@ impl<T> Bvh<T> {
     /// Call `visit` with the value of every item whose box overlaps `region` and whose layers
     /// share a bit with `mask`, in tree order.
     pub fn query_aabb(&self, region: &Aabb, mask: Layers, visit: &mut impl FnMut(&T)) {
-        let mut stack = if self.nodes.is_empty() {
-            Vec::new()
-        } else {
-            vec![0_u32]
-        };
+        let mut stack = Stack::<u32>::new();
+        if !self.nodes.is_empty() {
+            stack.push(0);
+        }
         while let Some(i) = stack.pop() {
             let node = &self.nodes[i as usize];
             if !node.layers.intersects(mask) || !node.bounds.overlaps(region) {
@@ -415,12 +494,12 @@ impl<T> Bvh<T> {
         // A box with no thickness (a floor or a wall triangle that is axis aligned) would be
         // missed by the slab test, since the ray enters and leaves it at the same instant: pad
         // every box a little. The caller's exact test makes the final decision.
-        let pad = inflate.max(BOX_PADDING);
-        let entry = |b: &Aabb, limit: f32| b.expanded(pad).raycast(ray, limit).map(|h| h.t);
+        let boxes = BoxRay::new(ray, inflate.max(BOX_PADDING));
         let mut best_t = max_t;
         let mut best: Option<(f32, &T)> = None;
-        let root_t = entry(&self.nodes[0].bounds, best_t)?;
-        let mut stack: Vec<(u32, f32)> = vec![(0, root_t)];
+        let root_t = boxes.entry(&self.nodes[0].bounds, best_t)?;
+        let mut stack = Stack::<(u32, f32)>::new();
+        stack.push((0, root_t));
         while let Some((i, t_enter)) = stack.pop() {
             if t_enter > best_t {
                 continue;
@@ -435,7 +514,7 @@ impl<T> Bvh<T> {
                         if !item.layers.intersects(mask) {
                             continue;
                         }
-                        let Some(t_item) = entry(&item.bounds, best_t) else {
+                        let Some(t_item) = boxes.entry(&item.bounds, best_t) else {
                             continue;
                         };
                         if t_item > best_t {
@@ -451,8 +530,8 @@ impl<T> Bvh<T> {
                     }
                 }
                 Kind::Inner { left, right } => {
-                    let l = entry(&self.nodes[left as usize].bounds, best_t);
-                    let r = entry(&self.nodes[right as usize].bounds, best_t);
+                    let l = boxes.entry(&self.nodes[left as usize].bounds, best_t);
+                    let r = boxes.entry(&self.nodes[right as usize].bounds, best_t);
                     match (l, r) {
                         (Some(lt), Some(rt)) => {
                             // Push the farther child first so the nearer pops first.
@@ -1012,6 +1091,8 @@ pub struct TriMesh {
     layers: Vec<Layers>,
     /// The triangles that stop a shot at their front only ([`TriMesh::set_one_sided`]); empty: none.
     one_sided: Vec<bool>,
+    /// The one-sided triangles a moving shape touches from both sides ([`TriMesh::set_double_sided`]); empty: none.
+    double_sided: Vec<bool>,
     bvh: Bvh<u32>,
     dropped_degenerate: usize,
 }
@@ -1055,6 +1136,7 @@ impl TriMesh {
             triangles,
             layers,
             one_sided: Vec::new(),
+            double_sided: Vec::new(),
             bvh: Bvh::build(Vec::new()),
             dropped_degenerate,
         };
@@ -1125,6 +1207,13 @@ impl TriMesh {
     /// sides, and a triangle without an entry has two.
     pub fn set_one_sided(&mut self, one_sided: Vec<bool>) {
         self.one_sided = one_sided;
+    }
+
+    /// Say which triangles' surfaces are double-sided, one entry per triangle (T07-062). Such a triangle of those
+    /// [`TriMesh::set_one_sided`] names still lets a ray pass from behind, but [`TriMesh::sweep_sphere_front`] touches
+    /// it from both sides: the original turns it towards whatever body meets it.
+    pub fn set_double_sided(&mut self, double_sided: Vec<bool>) {
+        self.double_sided = double_sided;
     }
 
     /// Whether what comes along `dir` meets triangle `i` from behind, where it has no face.
@@ -1263,7 +1352,8 @@ impl TriMesh {
     }
 
     /// [`TriMesh::sweep_sphere`] for a projectile: a one-sided triangle ([`TriMesh::set_one_sided`]) is touched only
-    /// while the middle of the sphere starts in front of it.
+    /// while the middle of the sphere starts in front of it, unless its surface is double-sided
+    /// ([`TriMesh::set_double_sided`]).
     pub fn sweep_sphere_front(
         &self,
         center: Vec3,
@@ -1278,6 +1368,7 @@ impl TriMesh {
         }
         self.first_touch(center, Vec3::splat(radius), delta, mask, |i, t| {
             let behind = self.one_sided.get(i as usize) == Some(&true)
+                && self.double_sided.get(i as usize) != Some(&true)
                 && t.turned_normal()
                     .try_normalize()
                     .is_some_and(|n| n.dot(center - t.a) < -GIVE);
@@ -1339,6 +1430,63 @@ impl TriMesh {
         self.first_touch(center, half, delta, mask, |_, t| {
             t.sweep_aabb(center, half, delta)
         })
+    }
+
+    /// [`TriMesh::sweep_aabb`] for a turned box: the sweep is done in the box's own frame, where
+    /// the box is axis aligned. [`SweepHit::position`] is the box's centre at the hit.
+    pub fn sweep_obb(&self, probe: &Obb, delta: Vec3, mask: Layers) -> Option<(SweepHit, u32)> {
+        let (center, half, turn) = (probe.center, probe.half_extents, probe.rotation);
+        if !center.is_finite()
+            || !delta.is_finite()
+            || !half.is_finite()
+            || !half.cmpge(Vec3::ZERO).all()
+            || !turn.is_finite()
+        {
+            return None;
+        }
+        let back = turn.inverse();
+        let local_delta = back * delta;
+        let start = probe.bounding_aabb().expanded(1e-3);
+        let swept = start.union(&Aabb::new(start.min + delta, start.max + delta));
+        self.first_touch(
+            center,
+            probe.bounding_aabb().half_extents(),
+            delta,
+            mask,
+            |_, t| {
+                if !t.aabb().overlaps(&swept) {
+                    return None;
+                }
+                let local = Triangle::new(
+                    back * (t.a - center),
+                    back * (t.b - center),
+                    back * (t.c - center),
+                );
+                let hit = local.sweep_aabb(Vec3::ZERO, half, local_delta)?;
+                Some(SweepHit {
+                    position: center + turn * hit.position,
+                    normal: turn * hit.normal,
+                    ..hit
+                })
+            },
+        )
+    }
+
+    /// [`TriMesh::query_box`] for a turned box.
+    pub fn query_obb(&self, probe: &Obb, mask: Layers, visit: &mut impl FnMut(u32)) {
+        let back = probe.rotation.inverse();
+        let local_box = Aabb::from_center_half(Vec3::ZERO, probe.half_extents);
+        self.bvh.query_aabb(&probe.bounding_aabb(), mask, &mut |i| {
+            let t = &self.triangles[*i as usize];
+            let local = Triangle::new(
+                back * (t.a - probe.center),
+                back * (t.b - probe.center),
+                back * (t.c - probe.center),
+            );
+            if local.overlaps_aabb(&local_box) {
+                visit(*i);
+            }
+        });
     }
 
     /// Call `visit` with every triangle (by index) the capsule around the segment `a..b` with
@@ -1590,6 +1738,84 @@ mod tests {
             }
         }
         assert!(hits > 100 && misses > 50, "hits {hits}, misses {misses}");
+    }
+
+    /// T07-017b: the quick box test of the tree is the general one's distance, to the bit.
+    #[test]
+    fn the_quick_box_test_answers_as_the_general_one() {
+        let mut rng = Lcg(31);
+        let (mut hits, mut inside) = (0, 0);
+        for k in 0..20_000 {
+            let origin = rng.vec(12.0);
+            let b = Aabb::from_center_half(rng.vec(8.0), rng.vec(3.0).abs());
+            let mut dir = b.center() + rng.vec(2.0) - origin;
+            // Every fourth ray runs along a plane of two axes, some along one axis.
+            if k % 4 == 0 {
+                dir[k / 4 % 3] = 0.0;
+            }
+            if k % 12 == 0 {
+                dir[(k / 4 + 1) % 3] = 0.0;
+            }
+            let Some(ray) = Ray::new(origin, dir) else {
+                continue;
+            };
+            let (pad, limit) = (rng.range(0.0, 0.5), rng.range(0.0, 30.0));
+            let want = b.expanded(pad).raycast(&ray, limit).map(|h| h.t);
+            assert_eq!(
+                BoxRay::new(&ray, pad).entry(&b, limit),
+                want,
+                "{ray:?} {b:?}"
+            );
+            hits += usize::from(want.is_some());
+            inside += usize::from(want == Some(0.0));
+        }
+        assert!(hits > 1000 && inside > 50, "hits {hits}, inside {inside}");
+    }
+
+    /// T07-017b: the selection makes the tree a full sort at every level would.
+    #[test]
+    fn the_build_keeps_the_order_of_a_sorted_one() {
+        fn sorted(order: &mut [usize], centers: &[Vec3]) {
+            if order.len() <= LEAF_SIZE {
+                return;
+            }
+            let (lo, hi) = order
+                .iter()
+                .fold((centers[order[0]], centers[order[0]]), |(lo, hi), i| {
+                    (lo.min(centers[*i]), hi.max(centers[*i]))
+                });
+            let e = hi - lo;
+            let axis = if e.x >= e.y && e.x >= e.z {
+                0
+            } else if e.y >= e.z {
+                1
+            } else {
+                2
+            };
+            order.sort_by(|a, b| {
+                centers[*a][axis]
+                    .total_cmp(&centers[*b][axis])
+                    .then(a.cmp(b))
+            });
+            let (left, right) = order.split_at_mut(order.len() / 2);
+            sorted(left, centers);
+            sorted(right, centers);
+        }
+        let mut rng = Lcg(32);
+        for count in [1, 4, 5, 9, 63, 700] {
+            let mut items = random_boxes(&mut rng, count);
+            // Several at one place, so the ties are met too.
+            for k in (0..count).step_by(3) {
+                items[k].0 = items[0].0;
+            }
+            let centers: Vec<Vec3> = items.iter().map(|i| i.0.center()).collect();
+            let mut want: Vec<usize> = (0..count).collect();
+            sorted(&mut want, &centers);
+            let want: Vec<u32> = want.iter().map(|i| items[*i].2).collect();
+            let tree = Bvh::build(items);
+            let got: Vec<u32> = tree.items.iter().map(|i| i.value).collect();
+            assert_eq!(got, want, "{count} items");
+        }
     }
 
     #[test]

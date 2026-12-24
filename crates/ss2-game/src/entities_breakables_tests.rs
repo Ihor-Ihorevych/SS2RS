@@ -519,6 +519,8 @@ fn a_tall_kicker_s_walking_kick_reaches_a_low_model() {
     puppet.body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,

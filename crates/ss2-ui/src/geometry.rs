@@ -34,6 +34,15 @@ impl Rect {
     }
 }
 
+/// A rectangle in canvas units that covers any window, whatever its shape and the player's UI size (T10-057): what a
+/// full-screen shade is drawn with, since the 1920 by 1080 area is only the middle of a wide window or a small UI.
+pub const COVER: Rect = Rect {
+    x: -4.0 * CANVAS_W,
+    y: -4.0 * CANVAS_H,
+    w: 9.0 * CANVAS_W,
+    h: 9.0 * CANVAS_H,
+};
+
 /// Maps the 1920x1080 virtual canvas onto a window of any size (uniform scale, letterboxed).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Canvas {

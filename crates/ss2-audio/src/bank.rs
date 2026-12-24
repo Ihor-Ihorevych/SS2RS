@@ -241,6 +241,29 @@ impl SoundBank {
         true
     }
 
+    /// Read the file of `path` again, if the bank has handed out a sound for it (a developer changed it, T02-011b).
+    /// The id stays, the old sound plays until the new one is decoded, and a file that cannot be read or decoded
+    /// (saved half way, say) leaves the old one in place. Voices already playing keep what they started with.
+    pub fn reload(&self, path: &VfsPath) -> bool {
+        let mut state = lock(&self.shared);
+        let Some(id) = state.by_path.get(path.as_str()).copied() else {
+            return false;
+        };
+        let generation = state.generation;
+        let sent = self.tx.as_ref().is_some_and(|tx| {
+            tx.send(Job {
+                id,
+                path: path.clone(),
+                generation,
+            })
+            .is_ok()
+        });
+        if sent {
+            state.pending += 1;
+        }
+        sent
+    }
+
     /// Read from `vfs` from now on (the player chose another game folder) and drop every sound, which came from the old one.
     pub fn set_vfs(&mut self, vfs: Arc<dyn Vfs>) {
         *self.shared.vfs.lock().unwrap_or_else(|e| e.into_inner()) = vfs;
@@ -336,6 +359,17 @@ impl Worker {
             if state.generation == job.generation
                 && let Some(entry) = state.entries.get_mut(&job.id)
             {
+                // A reload that fails keeps the sound that was good.
+                let good = matches!(
+                    entry.status,
+                    SoundStatus::Ready { .. } | SoundStatus::Streamed { .. }
+                );
+                if let (true, Loaded::Failed(why)) = (good, &loaded) {
+                    tracing::warn!("audio: {}: not reloaded: {why}", job.path);
+                    drop(state);
+                    self.shared.idle.notify_all();
+                    continue;
+                }
                 entry.status = match loaded {
                     Loaded::Buffer(buffer) => {
                         let status = SoundStatus::Ready {

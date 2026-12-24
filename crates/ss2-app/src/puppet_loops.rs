@@ -26,7 +26,7 @@ use ss2_game::entities::{Alignment, GameplayWorld};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
-use crate::game_sound::{SoundRng, vary_pitch};
+use crate::game_sound::SoundRng;
 use crate::puppet_render::resolve_model_path;
 use crate::weapon_loops::pick;
 use crate::world_sound::{Choices, SchemeBook, placed};
@@ -329,9 +329,7 @@ fn draw(
         return None;
     }
     let (sound, alt) = pick(choices, at / voiced as f32)?;
-    let mut params = PlayParams::sfx()
-        .with_volume(alt.volume)
-        .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0));
+    let mut params = alt.params(u);
     params.looped = alt.looped;
     Some((*sound, params))
 }

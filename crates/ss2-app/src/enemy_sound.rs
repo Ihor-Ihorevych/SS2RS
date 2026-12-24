@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
+use ss2_audio_api::{Audio, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
 use ss2_core::math::Vec3;
 use ss2_format_mat::{SchemeRef, SoundScheme};
 use ss2_game::action_run::SoundRequest;
@@ -30,7 +30,7 @@ use ss2_game::world_sounds::{DEATH_EVENT, WorldSound};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
-use crate::game_sound::{SoundRng, vary_pitch};
+use crate::game_sound::SoundRng;
 use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme};
 use crate::puppet_render::resolve_model_path;
 
@@ -227,6 +227,7 @@ impl EnemyAudio {
                 pitch: *pitch,
                 variation: *variation,
                 looped: false,
+                front_blend: false,
             };
             let sound = audio.resources().sound(sound);
             self.speak(
@@ -291,10 +292,7 @@ impl EnemyAudio {
         range: (f32, f32),
     ) -> bool {
         let u = self.rng.next_f32();
-        let mut params = PlayParams::sfx()
-            .with_volume(alt.volume)
-            .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0))
-            .with_priority(Priority::NORMAL);
+        let mut params = alt.params(u).with_priority(Priority::NORMAL);
         if position.is_finite() {
             params.spatial = Some(Spatial {
                 position,

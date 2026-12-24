@@ -38,6 +38,8 @@ pub(crate) struct HudView {
     frame: HudFrame,
     /// The strips of the window a notch or rounded corners cover, which the HUD stays out of (T03-008).
     insets: Insets,
+    /// Whether a wide window's HUD keeps to the 16:9 middle ([`HudView::set_narrow`]).
+    narrow: bool,
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
@@ -205,6 +207,7 @@ impl HudView {
             assets: None,
             frame: HudFrame::default(),
             insets: Insets::default(),
+            narrow: false,
             ui: UiFrame::new(),
             boss: None,
             boss_invulnerable: false,
@@ -284,6 +287,13 @@ impl HudView {
     pub(crate) fn tick_netricsa(&mut self, dt: f32) {
         if let Some(page) = &mut self.page {
             page.tick(dt);
+        }
+    }
+
+    /// Show the pad's buttons on the open page, or the keyboard's.
+    pub(crate) fn set_netricsa_pad(&mut self, pad: Option<ss2_ui::hud::PadPrompts>) {
+        if let Some(page) = &mut self.page {
+            page.set_pad(pad);
         }
     }
 
@@ -510,6 +520,12 @@ impl HudView {
         self.netricsa_left = (self.netricsa_left - dt).max(0.0);
     }
 
+    /// Read the HUD's pictures now, behind the loading screen, not in the first picture that shows them.
+    pub(crate) fn preload(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) {
+        self.assets
+            .get_or_insert_with(|| HudAssets::load(renderer, vfs));
+    }
+
     /// Lay the HUD out for a window of `window` pixels and fill [`HudView::frame`]; `renderer` and `vfs` are what
     /// the assets load from the first time (and a crosshair the first time it is wanted). With no renderer the
     /// frame stays empty.
@@ -541,7 +557,16 @@ impl HudView {
         let size_of = |image| assets.image_size(image);
         let res = assets.resources(&size_of);
         // T03-008: the HUD lies inside the window less the strips a notch or rounded corners cover.
-        let metrics = HudMetrics::with_insets(window.0, window.1, self.insets);
+        let metrics = HudMetrics::within(
+            window.0,
+            window.1,
+            self.insets,
+            if self.narrow {
+                ss2_ui::hud::NARROW_ASPECT
+            } else {
+                ss2_ui::hud::MAX_ASPECT
+            },
+        );
         if let Some(m) = &metrics {
             self.hud.draw_in(m, state, &res, &mut self.frame);
         }
@@ -675,6 +700,11 @@ impl HudView {
     /// Keep the HUD out of the window's edges, `insets` deep, from the next [`HudView::build`] on.
     pub(crate) fn set_insets(&mut self, insets: Insets) {
         self.insets = insets;
+    }
+
+    /// Whether the HUD keeps to the 16:9 middle of a wider window (T10-057) instead of spreading to 21:9.
+    pub(crate) fn set_narrow(&mut self, narrow: bool) {
+        self.narrow = narrow;
     }
 
     /// The renderer's commands for this frame (empty when the HUD is hidden).
@@ -852,7 +882,11 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
             i64::from(*score),
         ),
         // T10-099: a life has its own message ([`HudView::extra_life`]), not a pickup line.
-        ItemEffect::Life | ItemEffect::PowerUp(_) | ItemEffect::Key | ItemEffect::Repair { .. } => {
+        ItemEffect::Life
+        | ItemEffect::PowerUp(_)
+        | ItemEffect::Key
+        | ItemEffect::Repair { .. }
+        | ItemEffect::ComboWeapons { .. } => {
             return None;
         }
         ItemEffect::Ammo { kind, amount } => (

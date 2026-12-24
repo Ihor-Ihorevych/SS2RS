@@ -57,7 +57,6 @@ use ss2_ui::hud::{
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::profile_screen::ProfileScreen;
-use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::{SlotMode, SlotScreen};
 use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
@@ -410,6 +409,8 @@ fn hud_state_of(
             icon: crate::hud_assets::ride_ammo_icon(icon.as_deref()),
         })
     });
+    let mode = playing.session.game_mode();
+    let frozen = mode.frozen_at().is_some();
     HudState {
         visible: !cutscene,
         on_camera: cutscene,
@@ -440,11 +441,9 @@ fn hud_state_of(
             .as_ref()
             .filter(|_| playing.session.riding().is_none())
             .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
-        // T09-802: frozen statistics hide the lives and the score.
-        lives: (playing.session.game_mode().lives_left())
-            .filter(|_| playing.session.game_mode().frozen_at().is_none()),
-        score: (playing.session.game_mode().frozen_at().is_none())
-            .then(|| playing.session.game_mode().score()),
+        // T09-802: a player who went on without lives sees neither element, as in the original.
+        lives: if frozen { None } else { mode.lives_left() },
+        score: (!frozen).then(|| mode.score()),
         crosshair: (crosshair.show && alive && !zoomed && playing.session.riding().is_none())
             .then_some(CrosshairShown {
                 index: crosshair.index,
@@ -572,6 +571,7 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
         vfs,
     );
     weapons.set_combo_weapons(combo_weapons);
+    playing.session.sync_weapon_rules(&mut weapons);
     tracing::info!(?boot, ammo = ?start.ammo, "the chapter's inventory after a death");
     playing.weapons = Some(weapons);
 }
@@ -638,6 +638,8 @@ struct App {
     asks_key: bool,
     /// Where the level being entered is with that key.
     start_key: entry::StartKey,
+    /// How many more pictures of the level just entered are drawn under the loading screen (T03-046).
+    covered: u8,
     /// The program's own opening movies (`boot.ogv`) have not played yet: set at the start of an interactive run that opens on
     /// the menu, taken by the first frame that can show them.
     boot_movies: bool,
@@ -729,10 +731,14 @@ struct App {
     /// T08-061: the lines of a dead co-op player watching a teammate (else `None`).
     spectating: Option<[String; 2]>,
     levels: Arc<Levels>,
+    /// The developer mode's watch over loose files (T02-011b).
+    hot_reload: crate::app_hot_reload::Watch,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
     phase: Option<Phase>,
     controls: PlayControls,
+    /// Whether the last key or button pressed was a pad's: the on-screen button pictures follow it (T10-054).
+    pad_in_use: bool,
     /// What the Controls tab's **Defaults** return to: the standard keys with the player's profile over them.
     key_defaults: KeyMap,
     /// Where the player's rebound keys are saved (`bindings.toml`).
@@ -1045,6 +1051,7 @@ impl App {
             chat: Default::default(),
             asks_key: false,
             start_key: entry::StartKey::Off,
+            covered: 0,
             boot_movies: false,
             pending_end_movie: None,
             campaign_ending: false,
@@ -1112,9 +1119,11 @@ impl App {
             spectating: None,
             scoreboard: Vec::new(),
             levels: Arc::new(levels),
+            hot_reload: Default::default(),
             sound: AppAudio::none(),
             phase: None,
             controls: PlayControls::with_keys(keys),
+            pad_in_use: false,
             key_defaults,
             bindings_path,
             crosshair: profile_crosshair.chosen(&loaded.game.crosshair),
@@ -1422,10 +1431,14 @@ impl App {
         // (the test room) has the default weapons and the Colt up.
         let carried = self.pending_carry.take();
         let mut team = std::mem::take(&mut self.pending_team);
+        // T09-809: the ammunition a chapter gives follows the enemy multiplier, so the rules first.
+        self.set_session_rules(&mut session);
+        let multiplier = session.enemy_multiplier();
         let chapter = session.gameplay().chapter_start();
         let mut start = chapter
             .cloned()
             .unwrap_or_default()
+            .for_enemies(multiplier)
             .level_start(carried.as_ref());
         if chapter.is_none() && start.preferred_weapon.is_none() {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
@@ -1445,6 +1458,10 @@ impl App {
             weapons.set_combo_weapons(combo_weapons);
             weapons
         });
+        // Before any switch sets a cap: more enemies mean larger ones (T09-809).
+        if let Some(weapons) = &mut weapons {
+            session.sync_weapon_rules(weapons);
+        }
         if weapons.is_some() {
             tracing::info!(
                 health = start.health,
@@ -1949,6 +1966,7 @@ impl App {
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
                 MenuCommand::RestartChapter => self.restart_chapter(),
+                MenuCommand::Cheat(button) => self.cheat_button(button),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
@@ -2307,35 +2325,18 @@ impl App {
             self.run_menu_commands(commands);
             return true;
         }
-        let (name, clear) = match *input {
-            InputEvent::Key {
-                key: KeyCode::Escape,
-                pressed: true,
-                ..
-            } => (None, false),
-            InputEvent::Key {
-                key: KeyCode::Delete,
-                pressed: true,
-                ..
-            } => (None, true),
-            InputEvent::Key {
-                key,
-                pressed: true,
-                repeat: false,
-            } => match controls::name_of(Binding::Key(key)) {
-                Some(name) => (Some(name), false),
-                // A key the game has no name for: keep waiting.
-                None => return true,
-            },
-            InputEvent::MouseButton {
-                button,
-                pressed: true,
-            } => match controls::name_of(Binding::Mouse(button)) {
-                Some(name) => (Some(name), false),
-                None => return true,
-            },
-            _ => return false,
+        let pad = self
+            .menu
+            .options_capturing_row()
+            .is_some_and(|row| row.starts_with(ss2_ui::options_panel::PAD_ROW_PREFIX));
+        let (name, clear) = match controls::capture_of(input, pad) {
+            controls::Capture::Pass => return false,
+            controls::Capture::Wait => return true,
+            controls::Capture::Take(name) => (name, false),
+            controls::Capture::Clear => (None, true),
         };
+        // A direction of the D-pad that was bound must not then move the focus while it is held.
+        self.dpad_xy = (0.0, 0.0);
         let commands = self.menu.options_capture(name.as_deref(), clear);
         self.run_menu_commands(commands);
         true
@@ -2359,6 +2360,11 @@ impl App {
                 self.state.scene = Scene::Playing;
                 self.quick_load();
             }
+        } else if key == KeyCode::F1
+            && self.state.scene == Scene::Menu
+            && self.slots.is_none()
+            && self.open_cheats_page()
+        {
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
         } else if let Some(nav) = nav_for_key(key) {
@@ -2478,6 +2484,15 @@ impl App {
                     self.toggle_dual_wielding();
                 }
             }
+        }
+        // T10-010b: the scope of a player who holds it goes with the button.
+        if !pressed
+            && self.controls.is_bound(ALT_FIRE, binding)
+            && self.game.accessibility.scope == ss2_ui::accessibility::HoldMode::Hold
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(zoom) = playing.sniper_zoom.as_mut()
+        {
+            zoom.deactivate();
         }
         if self.controls.is_bound(CHOOSE_LEFT, binding)
             && let Some(Phase::Playing(playing)) = &mut self.phase
@@ -3302,10 +3317,6 @@ impl App {
                             let mut barrel = None;
                             if let Some(vm) = vm {
                                 vm.note_fired(time, recoil);
-                                if let Some(weapons) = playing.weapons.as_ref() {
-                                    let rounds = weapons.ammo().count(AmmoKind::Plasma);
-                                    vm.note_rounds_fired(count, rounds);
-                                }
                                 // T04-050: what the shot shows at the muzzle.
                                 let view = playing.session.view();
                                 let posed = Posed { model: vm, view };
@@ -3651,7 +3662,12 @@ impl App {
                 let prompt = if camera.is_some() {
                     hint.map(|pad| {
                         let key = if pad {
-                            "RT".to_owned()
+                            self.controls
+                                .keys()
+                                .pad_names(controls::FIRE)
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(|| "RT".to_owned())
                         } else {
                             self.controls
                                 .keys()
@@ -3699,7 +3715,7 @@ impl App {
         // T03-095: a level just loaded goes to the GPU a few steps a frame.
         let entering = if self.is_playing() && self.wizard.is_none() {
             let visible =
-                ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
+                crate::window_metrics(window_now.0, window_now.1).map(|m| m.visible_area());
             match self.enter_step(visible) {
                 Ok(more) => more,
                 Err(e) => {
@@ -3784,7 +3800,7 @@ impl App {
                         .prepare(renderer, &self.levels, &loading.id);
                 }
                 let visible =
-                    ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
+                    crate::window_metrics(window_now.0, window_now.1).map(|m| m.visible_area());
                 let share = loading.displayed() * entry::READING_SHARE;
                 self.loading_screen.build(
                     &loading.name,
@@ -4144,7 +4160,7 @@ impl App {
                     // T07-064: the pieces float or sink in the level's water.
                     let gameplay = playing.session.gameplay();
                     let water = |feet, height| gameplay.soak_at(feet, height);
-                    playing.debris.set_density(self.quality.particle_density);
+                    playing.debris.set_limit(self.game.video.max_debris);
                     // T09-415: a force field in the level pushes the pieces.
                     playing.debris.push(gameplay, dt.min(0.1));
                     playing.debris.draw(
@@ -4306,10 +4322,6 @@ impl App {
                         let cache = &mut playing.weapon_cache;
                         let spin = weapons.spin_ratio(cache, vfs);
                         vm.set_state(state, spin, playing.animation_time as f32);
-                        // T09-803: the plasma rifle's ampules.
-                        let held = weapons.machine().is_some_and(|m| m.trigger_held());
-                        let rounds = weapons.ammo().count(AmmoKind::Plasma);
-                        vm.set_ammo(rounds, held, playing.animation_time as f32);
                         vm.set_charge(weapons.charge_clock(cache, vfs));
                     }
                     if let Some(vm) = playing.left_viewmodel.as_mut()
@@ -4794,8 +4806,7 @@ impl App {
         // T09-775: the team's deaths.
         if self.state.scene == Scene::Playing
             && let Some(Phase::Playing(playing)) = &self.phase
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             playing
                 .team_notes
@@ -4808,8 +4819,7 @@ impl App {
         // T08-044: the other players' names, over the picture.
         if self.state.scene == Scene::Playing
             && !self.name_tags.is_empty()
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             let area = metrics.visible_area();
             crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
@@ -4817,8 +4827,7 @@ impl App {
         // T08-061 begin: the watched teammate's name and the switch keys.
         if self.state.scene == Scene::Playing
             && let Some(lines) = &self.spectating
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), lines);
         }
@@ -4826,8 +4835,7 @@ impl App {
         // T08-048: the co-op scoreboard.
         if self.state.scene == Scene::Playing
             && !self.scoreboard.is_empty()
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             crate::scoreboard::draw(
                 &mut self.draw_list,
@@ -4852,6 +4860,18 @@ impl App {
         }
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
         let dev_overlay = self.with_keyboard(self.dev.overlay());
+        // T03-046: the first pictures of a level are drawn for the driver, and the player still sees the loading
+        // screen, or black when a movie came in between.
+        let cover = (world.is_some() && self.covered > 0).then(|| {
+            self.covered -= 1;
+            if self.loading_screen.is_up() {
+                self.loading_screen.frame().clone()
+            } else {
+                let mut black = ss2_render::UiFrame::new();
+                black.quad(ss2_ui::geometry::COVER, Color([0.0, 0.0, 0.0, 1.0]));
+                black
+            }
+        });
         let (rendered, picture) = {
             profiling::profile_scope!("render");
             if let Some(overlay) = &dev_overlay
@@ -4865,7 +4885,11 @@ impl App {
                 self.draw_list.texts.extend(overlay.texts.iter().cloned());
                 self.draw_list.titles.extend(overlay.titles.iter().cloned());
             }
-            if let Some(renderer) = self.renderer.as_mut().filter(|_| !loading_shown) {
+            if let Some(renderer) = self
+                .renderer
+                .as_mut()
+                .filter(|_| !loading_shown && cover.is_none())
+            {
                 self.loading_screen.leave(renderer);
                 if self.coop_screen.is_none() {
                     self.coop_ux.page.set(renderer, &self.levels, None);
@@ -4887,6 +4911,12 @@ impl App {
                 .renderer
                 .as_mut()
                 .map(|renderer| match (&world, &picture) {
+                    (Some(camera), _) if cover.is_some() => renderer.render_world_with_frame(
+                        camera,
+                        &DrawList::default(),
+                        cover.as_ref().unwrap_or(self.loading_screen.frame()),
+                        clear,
+                    ),
                     (Some(camera), Picture::WorldFrame(frame)) => {
                         renderer.render_world_with_frame(camera, &self.draw_list, frame, clear)
                     }
@@ -4897,6 +4927,9 @@ impl App {
             (rendered, picture)
         };
         frame_stats::lap(&mut self.stats, Stage::Render, rendering);
+        if let (Some(stats), Some(renderer)) = (&mut self.stats, &self.renderer) {
+            stats.record_wait(renderer.picture_wait());
+        }
         if let Some(Err(e)) = rendered {
             self.failure = Some(format!("rendering failed: {e}"));
             self.exit = true;
@@ -4943,6 +4976,12 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        if let PlatformEvent::Input(input) = &event
+            && let Some(pad) = crate::play_input::device_of(input)
+        {
+            self.pad_in_use = pad;
+            self.show_netricsa_buttons();
+        }
         // T10-007b: the developer console opens on the back quote and then takes the keyboard.
         if let PlatformEvent::Input(input) = &event {
             let text_field = self.wizard.is_some()
@@ -5173,7 +5212,7 @@ impl AppHandler for App {
         profiling::frame();
         let started = Instant::now();
         // The frame that enters a level (spawning, the first upload) is not one of play.
-        let was_playing = self.is_playing() && !self.entering();
+        let was_playing = self.is_playing() && !self.entering() && self.covered == 0;
         // T10-123: the options' controller dead zone reaches the pad reader at once, in menus and in play.
         ss2_platform::gamepad::shared_stick_dead_zone().set(
             ss2_platform::gamepad::stick_dead_zone_of_slider(
@@ -5205,6 +5244,17 @@ impl AppHandler for App {
         self.run_console_requests();
         self.cheats_tick();
         self.console_audio_tick();
+        if let Some(loose) = self.levels.loose() {
+            // Weapon numbers are not read again in a co-op game, where each side would get its own.
+            let weapons = match (&mut self.phase, self.levels.vfs()) {
+                (Some(Phase::Playing(playing)), Some(vfs)) if self.coop.is_none() => {
+                    Some((&mut playing.weapon_cache, vfs))
+                }
+                _ => None,
+            };
+            let dt = frame.delta.as_secs_f32();
+            self.hot_reload.tick(dt, loose, &self.sound, weapons);
+        }
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
@@ -5223,6 +5273,19 @@ impl AppHandler for App {
                 self.quality.render_scale
             };
             renderer.set_render_scale(scale);
+            // T10-010b: the colour-blind player's correction of the whole picture.
+            renderer.set_color_correction(ss2_ui::accessibility::correction(
+                self.game.accessibility.colorblind,
+            ));
+            // T10-057: the UI size, for the layout and the drawing at once, and how far a wide HUD spreads.
+            let ui = self.game.video.ui;
+            // A slider in hand would run away from the pointer: the new size waits for its release.
+            if !self.menu.options_dragging() {
+                crate::set_ui_scale(ui.user_scale);
+                renderer.set_ui_scale(ui.user_scale);
+            }
+            self.hud
+                .set_narrow(ui.aspect == ss2_ui::scale::AspectMode::Letterbox);
             // T04-107: the display gamma ramp, the options screen's sliders over the install's own biases.
             renderer.set_gamma_ramp(crate::display_ramp::ramp(
                 &self.install_ramp,

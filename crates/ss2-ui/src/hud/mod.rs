@@ -28,10 +28,10 @@ pub mod textfx;
 pub mod weapons;
 
 pub use damage::{DamageFlashes, Edge, edge_for};
-pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
+pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage, PadPicture};
 pub use messages::{MessageLog, PickupLine, Talker};
-pub use metrics::{HUD_H, HUD_W, HudMetrics, Insets};
-pub use netricsa::{NetricsaLevel, NetricsaPage, ObjectiveLine};
+pub use metrics::{HUD_H, HUD_W, HudMetrics, Insets, MAX_ASPECT, NARROW_ASPECT};
+pub use netricsa::{NetricsaLevel, NetricsaPage, ObjectiveLine, PadPrompts};
 pub use overlays::PowerUpShown;
 pub use radar::{RadarDot, RadarShown};
 pub use scope::ScopeShown;

@@ -1,0 +1,19 @@
+# ss2-server configuration. Every key is optional; the values below are the defaults.
+# A key that is not listed here is an error, so a typo is caught.
+
+name = "SS2RS Server"
+# An IP address and port, not a host name.
+bind = "0.0.0.0:27960"
+max_players = 8
+tick_hz = 60
+# off, error, warn, info, debug or trace; the RUST_LOG variable wins when it is set.
+log_level = "info"
+console = true
+motd = ""
+
+# Leave the next keys out for the default of none.
+# password = "a session password"
+# level = "Levels/Egypt/Sirius"
+# data_dir = "/srv/ss2"
+# log_dir = "/var/log/ss2"
+# metrics_bind = "127.0.0.1:9100"   # off unless set; do not expose it without authentication in front

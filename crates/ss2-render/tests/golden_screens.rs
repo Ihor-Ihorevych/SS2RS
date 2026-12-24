@@ -850,7 +850,9 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
     let canvas = Canvas::fit(size.0, size.1).unwrap();
     let background = background_bytes();
 
-    // The bars outside the canvas (left and right on 21:9, top and bottom on 4:3) are the background.
+    // The bars outside the canvas (left and right on 21:9, top and bottom on 4:3) are the background; the console alone
+    // runs out to the window's edges (T10-057), so of its bars only the one below it is looked at.
+    let console = matches!(shot, Shot::Console);
     let left = canvas.offset.x.floor() as i64 - 2;
     let top = canvas.offset.y.floor() as i64 - 2;
     let mut bars = 0;
@@ -858,12 +860,12 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
         for y in (0..size.1).step_by(7) {
             for x in [0, (left / 2) as u32, left as u32] {
                 assert!(
-                    near(pixel(img, x, y), background, 1),
+                    console || near(pixel(img, x, y), background, 1),
                     "{what}: left bar at {x},{y}"
                 );
                 let mirrored = size.0 - 1 - x;
                 assert!(
-                    near(pixel(img, mirrored, y), background, 1),
+                    console || near(pixel(img, mirrored, y), background, 1),
                     "{what}: right bar at {mirrored},{y}"
                 );
             }
@@ -874,7 +876,7 @@ fn check_geometry(shot: Shot, size: (u32, u32), list: &DrawList, img: &ImageRgba
         for x in (0..size.0).step_by(7) {
             for y in [0, (top / 2) as u32, top as u32] {
                 assert!(
-                    near(pixel(img, x, y), background, 1),
+                    console || near(pixel(img, x, y), background, 1),
                     "{what}: top bar at {x},{y}"
                 );
                 let mirrored = size.1 - 1 - y;

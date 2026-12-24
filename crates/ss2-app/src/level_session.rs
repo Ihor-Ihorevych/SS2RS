@@ -74,6 +74,8 @@ pub(crate) struct GameData {
     crumbs_level: AtomicU8,
     /// The mods this run plays with and what was said about the choice (T13-001b).
     mods: crate::mod_choice::ModsInUse,
+    /// The watched loose files of the developer mode (`--hot-reload`, T02-011b).
+    loose: Option<ss2_vfs::LooseContent>,
 }
 
 /// No crumbs level chosen: the install's `Sam2.ini` decides.
@@ -114,6 +116,8 @@ impl GameData {
         mut vfs: ss2_vfs::LayeredVfs,
         mods: crate::mod_choice::ModsInUse,
     ) -> Result<Self, String> {
+        // Under the player's own files, which stay on top.
+        let loose = crate::app_hot_reload::mount(dir, &mut vfs, crate::app_hot_reload::enabled());
         if let Ok(bytes) = std::fs::read(dir.join(OPTIONS_FILE)) {
             let mut loose = ss2_vfs::MemoryVfs::new();
             loose
@@ -126,7 +130,13 @@ impl GameData {
         }
         let mut game = Self::from_vfs(Arc::new(vfs))?;
         game.mods = mods;
+        game.loose = loose;
         Ok(game)
+    }
+
+    /// The loose files watched in the developer mode; `None` without it.
+    pub(crate) fn loose(&self) -> Option<&ss2_vfs::LooseContent> {
+        self.loose.as_ref()
     }
 
     /// The mods this run plays with, and what was said about the choice.
@@ -143,6 +153,7 @@ impl GameData {
             levels,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
             mods: crate::mod_choice::ModsInUse::default(),
+            loose: None,
         })
     }
 
@@ -2046,6 +2057,11 @@ fn shot_hud(
         if shot.netricsa_description {
             hud.toggle_netricsa_left();
         }
+        // A diagnostic (T10-054): the button bar as a pad in use has it.
+        if std::env::var_os("SS2_SHOT_PAD").is_some() {
+            let keys = crate::controls::KeyMap::standard();
+            hud.set_netricsa_pad(Some(crate::app::netricsa::pad_prompts(&keys)));
+        }
     }
     // The first frame starts the first line; then the HUD runs for `age` seconds.
     hud.update(0.0, &state);
@@ -2449,6 +2465,12 @@ pub(crate) fn take_level_screenshot(
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
     renderer.set_bloom_bias(bloom_bias(game.vfs()));
     // T04-107: the install's display gamma ramp (`SS2_GAMMA`, `SS2_BRIGHTNESS` and `SS2_CONTRAST` replace one value for a comparison).
+    // A diagnostic: `SS2_SHOT_COLORBLIND=deuteranopia` corrects the picture as the option does (T10-010b).
+    let mut vision = ss2_ui::accessibility::AccessibilitySettings::default();
+    if let Ok(mode) = std::env::var("SS2_SHOT_COLORBLIND") {
+        vision.set("colorblind", &mode).map_err(|e| e.to_string())?;
+    }
+    renderer.set_color_correction(ss2_ui::accessibility::correction(vision.colorblind));
     renderer.set_gamma_ramp(crate::display_ramp::with_env_override(
         crate::display_ramp::from_install(game.vfs()),
     ));

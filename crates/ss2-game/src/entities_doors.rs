@@ -28,7 +28,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId};
 use ss2_physics::spatial::Layers;
 use ss2_render_api::skinning::SkeletonData;
-use ss2_sim::{EntityId, Record};
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::scene::SkeletalAnimation;
 
@@ -36,6 +36,7 @@ use super::anim_hulls::{BoneHulls, Rig};
 use super::{DOOR_COLLIDER_HALF_EXTENTS, GameplayWorld, MacroAnimMode, vec3_member};
 use crate::mechanisms::DoorState;
 use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism, TemplateHull};
+use crate::triggers::{AreaShape, TriggerArea};
 
 /// The layers of a closed door's colliders: [`Layers::BODY`] for the puppets, the shots and the
 /// props, and [`Layers::PLATFORM`], the moving layer the player's walking body collides with
@@ -70,6 +71,83 @@ pub(super) struct DoorBody {
     posed: Option<(BoneHulls, Arc<Rig>)>,
     /// Whether the door has a detection hull: without one no touch opens it.
     pub(super) detector: bool,
+    /// What the record says of the detection hull.
+    #[serde(default)]
+    reach: DoorReach,
+    /// The model's box, unstretched, once the app gave it ([`GameplayWorld::set_door_model_bounds`]).
+    #[serde(default)]
+    model_box: Option<(Vec3, Vec3)>,
+}
+
+/// The numbers of a door's detection box (`door-mover-rules.md` section 7).
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct DoorReach {
+    /// `ep_fExtraArea`, metres; negative narrows the box.
+    extra: f32,
+    /// `ep_fSafetyOffset`, metres: how far past the middle plane a side that is off ends.
+    safety: f32,
+    /// `ep_bDetectorFront` is stored as 0: nothing detects on the +z side.
+    no_front: bool,
+    /// `ep_bDetectorBack` is stored as 0: nothing detects on the -z side.
+    no_back: bool,
+}
+
+impl DoorReach {
+    fn of(record: &Record) -> Self {
+        let number = |name: &str| match record.find(&MemberKey::named("SDoorProperties", name)) {
+            Some(&RecordValue::Float(v)) if v.is_finite() => v as f32,
+            _ => 0.0,
+        };
+        let off = |name: &str| {
+            matches!(
+                record.find(&MemberKey::named("SDoorProperties", name)),
+                Some(RecordValue::Int(0))
+            )
+        };
+        Self {
+            extra: number("5"),
+            safety: number("18"),
+            no_front: off("2"),
+            no_back: off("3"),
+        }
+    }
+
+    /// Whether neither side detects: no hull at all.
+    pub(super) fn none(self) -> bool {
+        self.no_front && self.no_back
+    }
+
+    /// Exactly one side detects.
+    #[cfg(test)]
+    pub(super) fn one_sided(self) -> bool {
+        self.no_front != self.no_back
+    }
+
+    /// The side of a one-sided door that detects.
+    #[cfg(test)]
+    pub(super) fn side(self) -> &'static str {
+        if self.no_front { "back" } else { "front" }
+    }
+
+    /// The detection box in the door's own axes, from the model's (stretched) box; `None` when it
+    /// has no depth.
+    fn area(self, mut min: Vec3, mut max: Vec3) -> Option<(Vec3, Vec3)> {
+        let e = self.extra;
+        min.x -= e;
+        max.x += e;
+        let width = max.x - min.x;
+        max.z = if self.no_front {
+            -self.safety
+        } else {
+            max.z.max(width) + e
+        };
+        min.z = if self.no_back {
+            self.safety
+        } else {
+            min.z.min(-width) - e
+        };
+        (max.z - min.z > 0.0).then_some((min, max))
+    }
 }
 
 impl DoorBody {
@@ -86,6 +164,8 @@ impl DoorBody {
             rig: None,
             posed: None,
             detector: false,
+            reach: DoorReach::of(record),
+            model_box: None,
         }
     }
 
@@ -108,6 +188,11 @@ impl DoorBody {
             .first()
             .map(|c| (c.name.as_str(), openness * c.duration, MacroAnimMode::Stay));
         Some(posed.placed(matrix, clip))
+    }
+
+    /// The record's numbers for the detection hull.
+    pub(super) fn reach(&self) -> DoorReach {
+        self.reach
     }
 
     /// The record's stretch: what the model and its mechanism are made at.
@@ -153,6 +238,61 @@ impl GameplayWorld {
                 (body.at, body.turn) = (translation, rotation);
                 body.template = mechanism.hulls;
                 body.pose();
+            }
+        }
+    }
+
+    /// The box of door `id`'s model (in the model's own axes, unstretched): its collider where
+    /// the model gives no hull, and its detection hull, a box built from it and the record
+    /// (`door-mover-rules.md` section 7) in place of the ball a door has until then. The box is
+    /// turned as the door was placed, not as its leaf moves. A box with a size that is not a
+    /// finite number is ignored.
+    pub fn set_door_model_bounds(&mut self, id: EntityId, min: Vec3, max: Vec3) {
+        if !min.is_finite() || !max.is_finite() || !(max - min).cmpgt(Vec3::ZERO).all() {
+            return;
+        }
+        self.set_door_collider_half_extents(id, (max - min) * 0.5);
+        let Ok(placed) = self.model.world_transform(id) else {
+            return;
+        };
+        let Some(players_only) = self.doors.get(&id).map(|d| d.players_only) else {
+            return;
+        };
+        let Some(body) = self.door_bodies.get_mut(&id) else {
+            return;
+        };
+        body.model_box = Some((min, max));
+        if body.reach.none() {
+            return;
+        }
+        let area = body.reach.area(min * body.stretch, max * body.stretch);
+        body.detector = area.is_some();
+        let Some((low, high)) = area else {
+            self.triggers.remove_area(id);
+            return;
+        };
+        let [x, y, z, w] = placed.rotation;
+        let rotation = Quat::from_xyzw(x, y, z, w);
+        // An extra area below the model's own width turns the width round; take its size.
+        let half_extents = ((high - low) * 0.5).abs();
+        let centre = Vec3::from_array(placed.translation) + rotation * ((low + high) * 0.5);
+        let mut area = TriggerArea::new(centre, half_extents.length());
+        area.shape = AreaShape::Box {
+            half_extents,
+            rotation,
+        };
+        area.target = Some(id);
+        area.players_only = players_only;
+        area.door = true;
+        area.last_activator = self.triggers.area(id).and_then(|a| a.last_activator);
+        self.triggers.add_area(id, area);
+    }
+
+    /// Give the doors of `next`, the same level put back, the model boxes this world's doors had.
+    pub(super) fn carry_door_boxes(&self, next: &mut Self) {
+        for (&id, body) in &self.door_bodies {
+            if let Some((min, max)) = body.model_box {
+                next.set_door_model_bounds(id, min, max);
             }
         }
     }
@@ -225,6 +365,75 @@ impl GameplayWorld {
         let to = feet + (now - riding.at);
         to.is_finite()
             .then_some((to, DoorRiding { at: now, ..riding }))
+    }
+
+    /// The collider ids of the doors that have colliders, ascending: what a puppet's floor probe takes for a
+    /// door's top (T09-132).
+    pub(super) fn door_floor_ids(&self) -> Vec<u64> {
+        if !self.door_collision {
+            return Vec::new();
+        }
+        self.doors
+            .keys()
+            .map(|id| id.to_u64())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// T09-132: every puppet that stood on a door's hull at the end of the last AI tick goes with that hull's
+    /// move since, as the walker does ([`Self::door_rider_on`], the same stand-in).
+    pub(super) fn carry_puppet_door_riders(&mut self) {
+        let riders: Vec<(EntityId, DoorRiding)> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && p.walks_on_ground())
+            .filter_map(|p| Some((p.entity, p.door_riding?)))
+            .collect();
+        for (id, riding) in riders {
+            let Some(puppet) = self.puppets.get(&id) else {
+                continue;
+            };
+            let carried = self.carry_door_rider(riding, puppet.position);
+            let Some(puppet) = self.puppets.get_mut(&id) else {
+                continue;
+            };
+            let Some((to, riding)) = carried else {
+                puppet.door_riding = None;
+                continue;
+            };
+            puppet.door_riding = Some(riding);
+            if to != puppet.position {
+                super::place_puppet(&mut self.model, puppet, to, 0.0);
+                puppet.ground.carried_to(puppet.position);
+            }
+        }
+    }
+
+    /// T09-132: which door each puppet stands on now, for the next tick's
+    /// [`Self::carry_puppet_door_riders`].
+    pub(super) fn note_puppet_door_riders(&mut self) {
+        if self.doors.is_empty() {
+            return;
+        }
+        let standing: Vec<(EntityId, Option<DoorRiding>)> = self
+            .puppets
+            .values()
+            .map(|p| {
+                let door = p
+                    .ground
+                    .door()
+                    .filter(|_| p.present() && p.walks_on_ground());
+                let riding =
+                    door.and_then(|door| self.door_rider_on(Some(ColliderId(door)), p.position));
+                (p.entity, riding)
+            })
+            .collect();
+        for (id, riding) in standing {
+            if let Some(puppet) = self.puppets.get_mut(&id) {
+                puppet.door_riding = riding;
+            }
+        }
     }
 
     /// Whether the view ray that hit `collider` rests on a door that answers the use key with
@@ -327,6 +536,8 @@ impl GameplayWorld {
             rig: None,
             posed: None,
             detector: false,
+            reach: DoorReach::default(),
+            model_box: None,
         };
         body.pose();
         self.door_bodies.insert(id, body);

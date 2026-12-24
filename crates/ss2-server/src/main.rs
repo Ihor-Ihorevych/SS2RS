@@ -6,7 +6,6 @@
 //! network yet** (the transport does not exist): the server runs an empty world and nobody can
 //! join. See `docs/DEDICATED_SERVER.md`.
 
-mod config;
 mod metrics;
 mod runtime;
 
@@ -19,9 +18,10 @@ use std::sync::{Arc, Mutex};
 use ss2_core::cli::{Parsed, Role, parse_launch_options, usage};
 use ss2_core::logfile::FileLogConfig;
 
-use config::ServerSettings;
 use metrics::{Metrics, MetricsServer};
 use runtime::{Runtime, SystemClock};
+use ss2_server::config;
+use ss2_server::config::ServerSettings;
 
 /// What a run of the server binary should do.
 #[derive(Debug)]

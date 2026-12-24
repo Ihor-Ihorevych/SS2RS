@@ -2397,6 +2397,12 @@ fn the_serious_bomb_kills_every_living_puppet_and_scores_each() {
     assert_eq!(s.gameplay.puppet_count(), 0);
     assert_eq!(s.stats().kills, 3);
     assert_eq!(s.explode_serious_bomb(), 0, "nothing left to kill");
+    // T09-326: every bomb set off is counted, and the count is saved with the game.
+    assert_eq!(s.serious_bombs_used(), 2);
+    let bytes = s.save_state().expect("encodes");
+    let mut loaded = session();
+    loaded.load_state(&bytes).expect("loads");
+    assert_eq!(loaded.serious_bombs_used(), 2);
 }
 
 /// T09-015: a flame that hits a puppet leaves it burning: the 6 heat damage of the hit, then 5 more
@@ -4105,6 +4111,9 @@ fn god_mode_takes_no_hit_until_it_is_off_and_marks_the_level_cheated() {
     assert!(s.level_statistics(0).cheated);
     let health = s.health();
     s.apply_damage_to_player(bullet(20.0));
+    assert_eq!(s.health(), health);
+    // T09-807: the lethal amount too.
+    s.apply_damage_to_player(bullet(crate::entities::INSTAKILL_DAMAGE));
     assert_eq!(s.health(), health);
     s.set_cheats(false, false);
     s.apply_damage_to_player(bullet(20.0));

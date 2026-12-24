@@ -56,6 +56,29 @@ pub fn simulate(mode: ColorblindMode, rgb: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|i| clamp01(m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2]))
 }
 
+/// The matrix that makes a picture easier to read for a person with this kind of colour blindness (linear RGB, rows by
+/// columns; T10-010b), or `None` for typical vision. What the person cannot see of a colour (the colour less how it
+/// looks to them, [`simulate`]) is moved into the channels they do see, seven tenths of it into each; greys do not
+/// change. This is the usual "daltonizing" step (Fidaner, Lin and Ozguven, 2005), over the matrices above.
+pub fn correction(mode: ColorblindMode) -> Option<[[f32; 3]; 3]> {
+    const SHARE: f32 = 0.7;
+    const FROM_RED: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [SHARE, 1.0, 0.0], [SHARE, 0.0, 1.0]];
+    const FROM_BLUE: [[f32; 3]; 3] = [[1.0, 0.0, SHARE], [0.0, 1.0, SHARE], [0.0, 0.0, 0.0]];
+    let (seen, shift) = match mode {
+        ColorblindMode::None => return None,
+        ColorblindMode::Protanopia => (&PROTAN, &FROM_RED),
+        ColorblindMode::Deuteranopia => (&DEUTAN, &FROM_RED),
+        ColorblindMode::Tritanopia => (&TRITAN, &FROM_BLUE),
+    };
+    let one = |i: usize, j: usize| if i == j { 1.0 } else { 0.0 };
+    Some([0, 1, 2].map(|i| {
+        [0, 1, 2].map(|j| {
+            let moved: f32 = (0..3).map(|k| shift[i][k] * (one(k, j) - seen[k][j])).sum();
+            one(i, j) + moved
+        })
+    }))
+}
+
 fn to_srgb(l: f32) -> f32 {
     let l = clamp01(l);
     if l <= 0.003_130_8 {
@@ -385,8 +408,9 @@ pub struct AccessibilitySettings {
     pub crouch: HoldMode,
     /// Sprint: held or toggled.
     pub sprint: HoldMode,
-    /// Aim down sights: held or toggled.
-    pub aim: HoldMode,
+    /// The sniper rifle's scope: held or toggled (as the original has it). It was `aim`, held by default and without
+    /// effect, so the old name in a settings file says nothing about what the player wants.
+    pub scope: HoldMode,
 }
 
 impl Default for AccessibilitySettings {
@@ -401,7 +425,7 @@ impl Default for AccessibilitySettings {
             high_contrast: false,
             crouch: HoldMode::Hold,
             sprint: HoldMode::Hold,
-            aim: HoldMode::Hold,
+            scope: HoldMode::Toggle,
         }
     }
 }
@@ -417,7 +441,7 @@ pub const OPTION_NAMES: [&str; 10] = [
     "high_contrast",
     "crouch",
     "sprint",
-    "aim",
+    "scope",
 ];
 
 fn pick<T: Copy>(table: &[(&str, T)], text: &str) -> Option<T> {
@@ -487,7 +511,7 @@ impl AccessibilitySettings {
             "high_contrast" => onoff(self.high_contrast),
             "crouch" => name_of(&HOLD_NAMES, self.crouch).to_owned(),
             "sprint" => name_of(&HOLD_NAMES, self.sprint).to_owned(),
-            "aim" => name_of(&HOLD_NAMES, self.aim).to_owned(),
+            "scope" => name_of(&HOLD_NAMES, self.scope).to_owned(),
             _ => return None,
         })
     }
@@ -533,8 +557,8 @@ impl AccessibilitySettings {
                 self.sprint =
                     pick(&HOLD_NAMES, value).ok_or_else(|| bad("hold or toggle".to_owned()))?
             }
-            "aim" => {
-                self.aim =
+            "scope" => {
+                self.scope =
                     pick(&HOLD_NAMES, value).ok_or_else(|| bad("hold or toggle".to_owned()))?
             }
             _ => {
@@ -691,6 +715,44 @@ mod tests {
         }
         let bw = perceived_difference(ColorblindMode::None, [0.0; 3], [1.0; 3]);
         assert!(close(bw, 765.0, 15.0), "{bw}");
+    }
+
+    #[test]
+    fn the_correction_keeps_greys_and_pulls_apart_what_the_player_confuses() {
+        assert_eq!(correction(ColorblindMode::None), None);
+        let apply = |mode, c: [f32; 3]| {
+            let m = correction(mode).unwrap();
+            m.map(|row| clamp01(row[0] * c[0] + row[1] * c[1] + row[2] * c[2]))
+        };
+        // A red and a green, and a blue and a green, a person with that kind of vision takes for each other.
+        for (mode, a, b) in [
+            (
+                ColorblindMode::Protanopia,
+                [0.5, 0.05, 0.05],
+                [0.02, 0.12, 0.05],
+            ),
+            (
+                ColorblindMode::Deuteranopia,
+                [0.4, 0.05, 0.05],
+                [0.05, 0.25, 0.02],
+            ),
+            (
+                ColorblindMode::Tritanopia,
+                [0.05, 0.3, 0.6],
+                [0.05, 0.4, 0.1],
+            ),
+        ] {
+            for grey in [0.0, 0.2, 0.5, 1.0] {
+                let out = apply(mode, [grey; 3]);
+                assert!(
+                    out.iter().all(|v| (v - grey).abs() < 1e-4),
+                    "{mode:?} {out:?}"
+                );
+            }
+            let before = perceived_difference(mode, a, b);
+            let after = perceived_difference(mode, apply(mode, a), apply(mode, b));
+            assert!(after > before * 1.1, "{mode:?}: {before} to {after}");
+        }
     }
 
     #[test]
@@ -968,7 +1030,7 @@ mod tests {
             ("high_contrast", "on"),
             ("crouch", "toggle"),
             ("sprint", "toggle"),
-            ("aim", "toggle"),
+            ("scope", "hold"),
         ] {
             s.set(name, value)
                 .unwrap_or_else(|e| panic!("{name}={value}: {e}"));
@@ -1006,7 +1068,7 @@ mod tests {
             ("high_contrast", "2"),
             ("crouch", "press"),
             ("sprint", ""),
-            ("aim", "hold please"),
+            ("scope", "hold please"),
         ] {
             let err = s.set(name, value).unwrap_err();
             assert!(err.to_string().starts_with(name), "{err}");

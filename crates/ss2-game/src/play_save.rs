@@ -125,6 +125,7 @@ session_state! {
         vitals: PlayerVitals,
         game_mode: SinglePlayerCampaign,
         deaths: u32,
+        serious_bombs_used: u32,
         death_message: f32,
         respawn_on_fire: bool,
         dying: Option<f32>,

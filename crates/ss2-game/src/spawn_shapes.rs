@@ -321,6 +321,9 @@ pub struct Formation {
     pub shape: Shape,
     /// `CFormation.1`: reverse the order.
     pub reverse: bool,
+    /// `CFormation.3`: turn the spawnee by half a turn; its position is unchanged.
+    #[serde(default)]
+    pub turned: bool,
     /// `CFormation.2`: permute the index (not for markers, which permute inside their list).
     pub permute: bool,
     /// `CFormation.5`: ignore the index and take fresh random numbers.
@@ -343,8 +346,9 @@ impl Formation {
 
     /// The placement of spawnee `index` of `count` around `base` (the spawner's origin), for a
     /// spawner with random base `rnd`. `closest` is the position of the player nearest the
-    /// spawner, `fresh` the generator behind the "random" flag. The orientation is always the
-    /// base's; the position is the base's plus the shape's offset turned by the base orientation.
+    /// spawner, `fresh` the generator behind the "random" flag. The orientation is the base's,
+    /// turned by half a turn with [`Self::turned`]; the position is the base's plus the shape's
+    /// offset turned by the base orientation.
     pub fn placement(
         &self,
         ctx: &SpawnCtx,
@@ -418,8 +422,13 @@ impl Formation {
             }
             Shape::Markers(_) => Vec3::ZERO,
         };
+        let rotation = if self.turned {
+            base.rotation * Quat::from_rotation_y(std::f32::consts::PI)
+        } else {
+            base.rotation
+        };
         Placement {
-            rotation: base.rotation,
+            rotation,
             position: base.local_point(offset),
         }
     }

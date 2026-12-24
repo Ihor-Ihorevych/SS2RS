@@ -19,13 +19,24 @@ A model-checked test generates 300 random snapshots of five files (with stamps a
 
 A hot reload of the settings file is then: poll the watcher; on a `Changed` for the file, read it, call `apply_text`; on `errors`, show them (the old settings stay) and wait for the next save.
 
+## Loose files of an install (T02-011b)
+
+`ss2-app --hot-reload` (off by default, a developer mode) mounts `ss2_vfs::LooseContent` over the archives: every `content/...` file lying loose in the install, a mod's folder included, is served instead of the packed one. The player's own settings and profiles stay on top. Once a second the app asks it what changed (`FileWatcher` with `settle` 1, so a change shows after one to two seconds).
+
+Read again while the game runs:
+
+- **Sounds** the level has already asked for. The sound keeps its id; voices already playing finish with the old one; a file that does not decode leaves the old sound.
+- **Weapon timings**: a changed `.ep`, `.mdl` or `.ans` reads every weapon used so far again (recoil, reload, charge and spin times, animation lengths, the beam gun's periods). Damage and ammunition are not: the weapon code does not take them from these files. Not in a co-op game.
+
+Not read again: textures, models as drawn, levels, weapon damage and ammunition, enemy numbers (loading the level again reads them from the loose files), music and other streamed sounds, a sound served through a mod's `ReplaceHistory.txt` redirect (the sound bank knows the old path, the watcher the new one), and a `.mod` choice. Without the flag the layer is not mounted: only the few loose files the mod start already reads (`CurrentMod.txt`, `ReplaceHistory.txt`) are read, as before. With it, loose files of mods that are not switched on are served too.
+
 ## How it was tested
 
 Eleven tests of the watcher (plus a doctest) and six of the settings text (plus a doctest). **Twenty-two deliberate breakages: nineteen failed a test at once.** Two survived: a baseline entry's `stable` count (**equivalent**: it only matters when the stamp differs from the reported one, and a difference resets it, so I simplified it to 0), and `known()` counting the stamp last seen instead of the one last reported (**real**: no test looked at `known()` while a change was unsettled; I added those assertions). One mutation (the order of duplicate paths) did not apply the first time because rustfmt had reflowed the line; redone, it failed a test, and so did `known()` once the new assertions were in.
 
 ## Not covered (follow-up T04-033b)
 
-- **No file system**: nothing reads real modification times, lists a directory, or calls `poll` on a timer; the app has no file for these settings yet, and `ss2_core::settings` (the engine's own TOML settings) is a different file with its own overrides.
+- **No file system in the watcher itself** (the loose-file layer above reads it for T02-011b): the app has no file for these settings yet, and `ss2_core::settings` (the engine's own TOML settings) is a different file with its own overrides.
 - **Shader hot reload is not done**: this only says *when* a shader file has changed. Recompiling it, rebuilding the pipelines that use it, and keeping the old pipeline if the new source does not compile need the shader and pipeline code (T05, T04-007), which does not exist yet.
 - **Applying a changed setting** (rebuilding render targets for a new scale, changing the MSAA count) is the renderer's; `apply_text` only reports what changed.
 - **No change events for directories**, renames as renames (a rename is a removal and an addition), or file contents (a stamp that does not change but a content that does, on a file system with coarse timestamps, is missed: the size helps, a hash would be a follow-up).

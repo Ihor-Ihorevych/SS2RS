@@ -1,6 +1,6 @@
 //! A spawn source's own animation (T09-114; `docs/re/spawner-spawn-side.md` section 8): a puppet
 //! whose spawn effect configuration names an animation its model has does not let go of a spawnee
-//! at once. It finishes the attack it is in, plays the clip standing still, and each release event
+//! at once. It finishes the attack it is in, then plays the clip, and each release event
 //! of the clip (`CPuppetReleaseSpawneeAnimEvent`) serves one spawner that waits for it; the clip
 //! is played again while spawners still wait when it ends.
 //!
@@ -8,15 +8,27 @@
 //! (`OnSpawnSourceDied`); a clip that ends without having released anything (the dropship's
 //! `Spawn`, 0.07 s) releases one then (**stand-in**); a source that is still attacking after [`BUSY_LIMIT_SECONDS`] starts anyway (**stand-in**).
 //!
+//! Before the clip (T09-804, `puppet-spawning.md` section 2) a draw at or under the configuration's
+//! stop chance makes the source brake and stand while it releases; else it goes on moving. Either
+//! way it starts no attack, and with "match the throw direction" it first turns to the launch.
+//!
 //! **Stand-ins**: each waiting spawner is served in the order it asked (the original remembers only
-//! the last one that asked); the source stands still whether or not the stop chance says so, without
-//! the braking time, and is not turned to the throw direction; the prepare animation (none in the
-//! data) is not played.
+//! the last one that asked); a source that stops does so at once and then waits the braking time;
+//! it turns in heading only; a source without a spawn animation releases at once, with neither;
+//! the prepare animation (none in the data) is not played.
 
+use ss2_core::math::Vec3;
+use ss2_format_cb::VelocityAdjuster;
 use ss2_sim::EntityId;
 
 use super::{GameplayWorld, Placement, SpawnExtras, State, Think};
+use crate::facing;
 use crate::model_clips::BlastKind;
+use crate::spawn_shapes::SpawnCtx;
+
+/// A launch slower than this gives a source nothing to turn to (the original's threshold was not
+/// read).
+const LEAST_THROW_SPEED: f32 = 0.1;
 
 /// How long an attack is waited for before the source starts its spawn animation anyway.
 const BUSY_LIMIT_SECONDS: f64 = 10.0;
@@ -31,12 +43,43 @@ pub(in super::super) struct SourceRun {
     since: f64,
     /// The clip being played.
     round: Option<Round>,
+    /// How the source gets ready, from before its first clip until its line is served.
+    start: Option<Start>,
+}
+
+/// `DoSpawnSource`: whether it stops, and when and which way the clip starts.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Start {
+    stops: bool,
+    /// When it has braked and turned, on the spawners' clock.
+    at: f64,
+    /// The heading it turns to, and how fast, radians a second.
+    heading: Option<f32>,
+    turn_rate: f32,
 }
 
 impl SourceRun {
-    /// Whether the source is playing its spawn animation, so its brain is held.
+    /// Whether the source is playing its spawn animation.
+    #[cfg(test)]
     pub(in super::super) const fn is_playing(&self) -> bool {
         self.round.is_some()
+    }
+
+    /// Whether the source is letting spawnees go, so it starts no attack.
+    pub(in super::super) const fn is_releasing(&self) -> bool {
+        self.start.is_some()
+    }
+
+    /// Whether the source stands for it, its brain held.
+    pub(in super::super) fn stands(&self) -> bool {
+        self.start.is_some_and(|s| s.stops)
+    }
+
+    /// The heading the source turns to, and how fast, radians a second.
+    pub(in super::super) fn facing(&self) -> Option<(f32, f32)> {
+        let s = self.start?;
+        Some((s.heading?, s.turn_rate))
     }
 }
 
@@ -105,7 +148,10 @@ impl GameplayWorld {
                     continue;
                 }
                 let attacking = puppet.is_some_and(|p| p.actions.is_attacking());
-                if !attacking || end - run.since >= BUSY_LIMIT_SECONDS {
+                if run.start.is_none() && (!attacking || end - run.since >= BUSY_LIMIT_SECONDS) {
+                    run.start = Some(self.ready_source(source, run.waiting[0], end));
+                }
+                if run.start.is_some_and(|s| end >= s.at) {
                     self.start_round(source, &mut run, end);
                 }
             }
@@ -137,6 +183,86 @@ impl GameplayWorld {
             self.spawners[i].think = Some((Think::Run(next), now));
             false
         });
+    }
+
+    /// How `source` gets ready to let the spawnee of `spawner` go.
+    fn ready_source(&mut self, source: EntityId, spawner: EntityId, now: f64) -> Start {
+        let mut start = Start {
+            at: now,
+            ..Start::default()
+        };
+        let Some(i) = self.runtime_index(spawner) else {
+            return start;
+        };
+        let extras = std::sync::Arc::clone(&self.spawners[i].extras);
+        let Some(effect) = self.spawn_effect(&extras) else {
+            return start;
+        };
+        let (chance, matches) = (effect.source_stop_chance, effect.source_matches_throw);
+        start.stops = self.spawn_fresh.next_fraction() <= chance;
+        let velocity = if matches {
+            self.throw_velocity(i, source, &extras)
+        } else {
+            Vec3::ZERO
+        };
+        let Some(puppet) = self.puppets.get_mut(&source) else {
+            return start;
+        };
+        puppet.actions.interrupt();
+        let environment = puppet
+            .motion
+            .as_ref()
+            .and_then(|m| m.environment(puppet.medium()));
+        if start.stops {
+            let deceleration = environment.map_or(0.0, |e| e.deceleration);
+            let speed = puppet.death_motion.velocity().length();
+            if deceleration > 0.0 {
+                start.at += f64::from(speed / deceleration);
+            }
+        }
+        let flat = Vec3::new(velocity.x, 0.0, velocity.z);
+        if flat.length() > LEAST_THROW_SPEED {
+            let heading = facing::heading_of(flat);
+            let rate = environment.map_or(0.0, |e| {
+                let rnd = crate::enemy_attacks::deterministic_unit(puppet.entity);
+                e.turn_rate(false, rnd, &VelocityAdjuster::default())
+                    * puppet.patrol.turn_multiplier()
+            });
+            if rate > 0.0 {
+                let turn = facing::wrap(
+                    heading - facing::heading_of(super::super::puppet_forward(puppet)),
+                );
+                start.at += f64::from(turn.abs() / rate);
+                (start.heading, start.turn_rate) = (Some(heading), rate);
+            }
+        }
+        start
+    }
+
+    /// The velocity the launcher of spawner `i` gives its next spawnee from `source`; zero
+    /// without a launcher.
+    fn throw_velocity(&self, i: usize, source: EntityId, extras: &SpawnExtras) -> Vec3 {
+        // From the spawner's own placement, as `SpawnSourceAndSpawnEffect` asks the launcher;
+        // from the source where the spawner has none.
+        let (Some(launcher), Some(at)) = (
+            extras.launcher.as_ref(),
+            self.marker_now(self.spawners[i].entity)
+                .or_else(|| self.source_placement(source, extras)),
+        ) else {
+            return Vec3::ZERO;
+        };
+        let rt = &self.spawners[i];
+        let ctx = SpawnCtx {
+            table: &self.spawn_table,
+            rnd: extras.rnd,
+            closest: self
+                .closest_player(at.position, f32::MAX)
+                .and_then(|id| self.players.get(&id))
+                .map(|p| p.position),
+            gravity: self.spawn_gravity,
+        };
+        let (k, total) = (rt.spawned as usize, rt.total as usize);
+        launcher.velocity(&ctx, at, std::f32::consts::FRAC_PI_4, k, total.max(1))
     }
 
     fn start_round(&mut self, source: EntityId, run: &mut SourceRun, now: f64) {

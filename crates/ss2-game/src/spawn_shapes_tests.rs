@@ -26,6 +26,7 @@ fn plain(shape: Shape) -> Formation {
     Formation {
         shape,
         reverse: false,
+        turned: false,
         permute: false,
         random: false,
     }
@@ -385,4 +386,30 @@ fn spawnees_that_picked_a_marker_with_its_own_formation_are_spread_by_it() {
     let f = plain(Shape::Markers(list));
     let at = f.placement(&ctx, &mut fresh, Placement::at(Vec3::ZERO), 5, 6);
     assert!((at.position.x - 103.0).abs() < 1e-3);
+}
+
+/// T09-805: `CFormation.3` turns the spawnee round and leaves it where it was.
+#[test]
+fn a_turned_formation_faces_its_spawnee_the_other_way_in_the_same_place() {
+    let pie = plain(Shape::PieSlice {
+        inner: 2.0,
+        outer: 4.0,
+        width: 90.0,
+    });
+    let turned = Formation {
+        turned: true,
+        ..pie.clone()
+    };
+    let table = SpawnTable::new(SPAWN_TABLE_SEED);
+    let ctx = ctx(&table);
+    let base = Placement {
+        rotation: Quat::from_rotation_y(0.5),
+        position: Vec3::new(1.0, 0.0, 2.0),
+    };
+    let of = |f: &Formation| f.placement(&ctx, &mut SpawnRng::new(1), base, 1, 3);
+    let (a, b) = (of(&pie), of(&turned));
+    assert_eq!(a.position, b.position);
+    assert_eq!(a.rotation, base.rotation);
+    let ahead = a.rotation * Vec3::NEG_Z;
+    assert!((b.rotation * Vec3::NEG_Z + ahead).length() < 1e-5);
 }

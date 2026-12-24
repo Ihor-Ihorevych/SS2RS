@@ -283,6 +283,8 @@ impl LevelPicker {
             size: 56.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         if self.focus.is_none() {
             out.texts.push(TextRun {
@@ -294,6 +296,8 @@ impl LevelPicker {
                 size: 36.0,
                 color: HINT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         for (slot, row) in self
@@ -314,6 +318,8 @@ impl LevelPicker {
                     size: 30.0,
                     color: HEADER,
                     align: TextAlign::Left,
+                    wrap: None,
+                    spans: Vec::new(),
                 }),
                 Row::Level(i) => {
                     let focused = self.focus == Some(slot);
@@ -332,6 +338,8 @@ impl LevelPicker {
                         size: 32.0,
                         color: theme::TEXT,
                         align: TextAlign::Left,
+                        wrap: None,
+                        spans: Vec::new(),
                     });
                 }
             }
@@ -356,6 +364,8 @@ impl LevelPicker {
             size: 28.0,
             color: HINT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 

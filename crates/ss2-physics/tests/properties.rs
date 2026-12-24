@@ -14,8 +14,8 @@
 //!   box casts);
 //! * the same queries asked from **several threads** give the same bits as from one.
 //!
-//! What they do **not** check: "no stuck in corners" and "no tunneling at maximum speed" of the character controller,
-//! which does not exist yet (T07-005); the property of tunneling here is about the sweep itself.
+//! The properties of the player's walker (no tunnelling, no sticking in corners, the same trace) are in
+//! `walker_properties.rs` (T07-025b); the property of tunneling here is about the sweep itself.
 //! A failing case is shrunk and printed with its minimal input; **it is not saved to a file** (proptest cannot find a
 //! `lib.rs` next to an integration test, so its regression files do not work here): copy the printed input into an ordinary
 //! test next to the bug's fix. `PROPTEST_CASES=20000` runs more cases than the default 256.

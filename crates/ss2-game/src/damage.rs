@@ -313,7 +313,7 @@ pub fn rocket_jump_push(pitch: f32, area_damage: f32, away: Vec3) -> Vec3 {
 ///    decompiled original: the multiplier sits behind a "more than zero" test).
 /// 2. The sniper multiplier, for a `DMT_SNIPER_BULLET` hit of non-negative D, floored again.
 /// 3. If the target was already dead when this call began: no further change, no knockback.
-/// 4. The health/armour change: the kill sentinel zeroes both; a negative D raises health alone
+/// 4. The health/armour change: the kill sentinel zeroes health and leaves armour; a negative D raises health alone
 ///    (armour's setter is never called, `docs/re/puppet-damage.md` section 2); otherwise
 ///    [`crate::entities::apply_armor_split`].
 /// 5. The knockback impulse (module docs: a position offset), for a strictly positive D of a

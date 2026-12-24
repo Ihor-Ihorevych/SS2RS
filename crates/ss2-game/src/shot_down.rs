@@ -12,7 +12,7 @@
 //!
 //! **What reaches one here:** the player's bullets, beam and saw, the ray bullets of what the
 //! player drives, and the blasts of the player's side. **Not here:** the enemies' own shots and
-//! blasts, and a projectile that flies into another. The player's auto-aim may also choose an
+//! blasts. A projectile that flies into another is the projectiles' own rule (T09-786, [`crate::projectile`]). The player's auto-aim may also choose an
 //! enemy's solid projectile under the view ray ([`crate::auto_aim`], T09-240). Its body is a ball as wide as the model's collision body.
 
 use ss2_core::math::Vec3;
