@@ -1346,6 +1346,9 @@ pub(crate) fn upload_world(
                         .set_mesh_cull(mesh, cull.clone())
                         .map_err(|e| e.to_string())?;
                 }
+                renderer
+                    .set_mesh_fade_distance(mesh, model.fade_distance)
+                    .map_err(|e| e.to_string())?;
             }
             for (material_id, all) in water_groups {
                 let material = &scene.materials[material_id as usize];
@@ -1745,6 +1748,11 @@ fn upload_skinned(
             .map(|p| create_skinned_part_mesh(renderer, p))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("animated model {}: {e}", model.name))?;
+        for &mesh in &handles {
+            renderer
+                .set_skinned_mesh_fade_distance(mesh, model.fade_distance)
+                .map_err(|e| e.to_string())?;
+        }
         meshes.push(handles);
     }
     let bounds: Vec<Aabb> = scene.skinned_models.iter().map(culling_bounds).collect();

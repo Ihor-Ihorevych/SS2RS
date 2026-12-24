@@ -1679,3 +1679,28 @@ fn shared_biped_animations_keep_a_smaller_skeleton_its_own_height() {
     }
     assert!(heights.len() >= 4, "{heights:?}");
 }
+
+/// A model's fade distance (T04-085) reaches the scene: the jungle's big waterfall has one past any level's size, so
+/// its blended surfaces are drawn with the ordinary ones.
+#[test]
+fn the_jungle_waterfall_carries_its_fade_distance() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let info = level(&levels, "1_1_jungle");
+    let scene = load_level(&vfs, &info.wld, &LoadOptions::default(), &mut |_| {}).unwrap();
+    for wanted in ["waterfall_new.mdl", "waterfall_02/water.mdl"] {
+        let model = scene
+            .models
+            .iter()
+            .find(|m| m.name.to_ascii_lowercase().ends_with(wanted))
+            .unwrap_or_else(|| panic!("no {wanted}"));
+        eprintln!("{wanted}: fade distance {}", model.fade_distance);
+    }
+    let fall = scene
+        .models
+        .iter()
+        .find(|m| m.name.to_ascii_lowercase().ends_with("waterfall_new.mdl"))
+        .unwrap();
+    assert!(fall.fade_distance > 500.0, "{}", fall.fade_distance);
+}

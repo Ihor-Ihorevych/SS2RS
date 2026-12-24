@@ -26,7 +26,7 @@ use ss2_render_api::skinning::{MAX_BONES, SkinnedMeshData, SkinnedVertex};
 use ss2_render_api::{Aabb, Camera, DebugLine, Frustum, Visibility};
 use wgpu::util::DeviceExt;
 
-use crate::blend_order::{PlacedBox, far_to_near};
+use crate::blend_order::{PlacedBox, blend_order};
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
 use crate::flares::FlaresGpu;
@@ -334,6 +334,8 @@ struct GpuSky {
 }
 
 struct GpuMesh {
+    /// The fade distance of the model the mesh is of ([`Renderer::set_mesh_fade_distance`]); 0 by default.
+    fade_distance: f32,
     vertices: wgpu::Buffer,
     /// One lightmap UV per vertex (zeros for a mesh without them).
     lightmap_uvs: wgpu::Buffer,
@@ -359,6 +361,8 @@ struct WideUvs {
 }
 
 struct GpuSkinnedMesh {
+    /// [`GpuMesh::fade_distance`] of a skinned mesh.
+    fade_distance: f32,
     vertices: wgpu::Buffer,
     /// One lightmap UV per vertex (zeros for a mesh without them; T04-047), like [`GpuMesh::lightmap_uvs`].
     lightmap_uvs: wgpu::Buffer,
@@ -1349,6 +1353,7 @@ impl WorldGpu {
         let index = u32::try_from(self.meshes.len())
             .map_err(|_| RenderError::World("too many meshes".into()))?;
         self.meshes.push(GpuMesh {
+            fade_distance: 0.0,
             vertices,
             lightmap_uvs,
             indices,
@@ -1975,6 +1980,7 @@ impl WorldGpu {
             self.blank_uvs = blank_uv_buffer(device, self.blank_uv_vertices);
         }
         self.skinned_meshes.push(GpuSkinnedMesh {
+            fade_distance: 0.0,
             vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("skinned mesh vertices"),
                 contents: bytemuck::cast_slice(&mesh.vertices),
@@ -3060,13 +3066,13 @@ impl WorldGpu {
         let blended = draws
             .iter()
             .filter(|d| d.blend.is_some() && !order_dependent(d.blend));
-        let sorted = far_to_near(
+        let sorted = blend_order(
             &draws
                 .iter()
                 .filter(|d| order_dependent(d.blend))
                 .map(|d| {
-                    let placed = PlacedBox::new(d.transform, d.lit_box);
-                    (placed.distance_sq(camera.position), d)
+                    let (distance, fade) = self.skinned_blend_key(d, camera.position);
+                    (distance, fade, d)
                 })
                 .collect::<Vec<_>>(),
         );
@@ -3101,10 +3107,41 @@ impl WorldGpu {
         }
     }
 
+    /// A blended skinned draw's squared distance from `eye` and its fade distance in the world
+    /// ([`crate::blend_order`]).
+    fn skinned_blend_key(&self, d: &GpuSkinnedDraw, eye: Vec3) -> (f32, f32) {
+        let placed = PlacedBox::new(d.transform, d.lit_box);
+        let fade = self.skinned_meshes[d.mesh as usize].fade_distance;
+        (placed.distance_sq(eye), fade * placed.stretch())
+    }
+
+    /// Set [`GpuMesh::fade_distance`]; a value that is not a positive number counts as 0.
+    pub(crate) fn set_mesh_fade_distance(
+        &mut self,
+        mesh: MeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        let index = self.mesh_index(mesh)?;
+        self.meshes[index as usize].fade_distance = distance.max(0.0);
+        Ok(())
+    }
+
+    /// [`WorldGpu::set_mesh_fade_distance`] for a skinned mesh.
+    pub(crate) fn set_skinned_mesh_fade_distance(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        let index = self.skinned_mesh_index(mesh)?;
+        self.skinned_meshes[index as usize].fade_distance = distance.max(0.0);
+        Ok(())
+    }
+
     /// The blended static batches and skinned draws, each with its blend mode's pipeline: first those of the order-free
     /// modes in the order they were given (static, then skinned), then those blended with alpha or premultiplied alpha
-    /// back to front, each static instance and skinned draw by the distance from `eye` to its placement's box
-    /// (RFC 0013 amendment 29; the original sorts its objects by that distance, [`crate::blend_order`]).
+    /// each static instance and skinned draw by the distance from `eye` to its placement's box: nearest first below
+    /// its model's fade distance, else back to front after those (RFC 0013 amendment 29 and T04-085; the original
+    /// sorts its objects so, [`crate::blend_order`]).
     fn encode_blended(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -3134,7 +3171,7 @@ impl WorldGpu {
                 self.draw_blended_skinned(pass, d);
             }
         }
-        let mut sorted: Vec<(f32, Sorted)> = Vec::new();
+        let mut sorted: Vec<(f32, f32, Sorted)> = Vec::new();
         if self.instances.is_some() {
             for (batch, b) in self.batches.iter().enumerate() {
                 for (instance, placed) in (b.instances.start..).zip(&b.boxes) {
@@ -3144,17 +3181,19 @@ impl WorldGpu {
                     {
                         continue;
                     }
-                    sorted.push((placed.distance_sq(eye), Sorted::Static { batch, instance }));
+                    let fade = self.meshes[b.mesh as usize].fade_distance * placed.stretch();
+                    let item = Sorted::Static { batch, instance };
+                    sorted.push((placed.distance_sq(eye), fade, item));
                 }
             }
         }
         for (i, d) in self.skinned.iter().enumerate() {
             if order_dependent(d.blend) && visible(d) {
-                let placed = PlacedBox::new(d.transform, d.lit_box);
-                sorted.push((placed.distance_sq(eye), Sorted::Skinned(i)));
+                let (distance, fade) = self.skinned_blend_key(d, eye);
+                sorted.push((distance, fade, Sorted::Skinned(i)));
             }
         }
-        for item in far_to_near(&sorted) {
+        for item in blend_order(&sorted) {
             match item {
                 Sorted::Static { batch, instance } => {
                     if let Some(instances) = &self.instances {
@@ -3413,6 +3452,7 @@ fn sky_cube(device: &wgpu::Device, wall_depth: f32, wall_v: f32) -> GpuMesh {
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     GpuMesh {
+        fade_distance: 0.0,
         bounds: Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5)),
         lightmap_uvs: lightmap_uv_buffer(device, None, vertices.len()),
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
