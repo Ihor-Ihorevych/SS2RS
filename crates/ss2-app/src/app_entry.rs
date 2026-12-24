@@ -363,9 +363,10 @@ impl super::App {
             return false;
         };
         // T09-855: under a menu the press is the menu's, whatever waits behind it.
-        if self.state.scene != Scene::Playing {
+        if self.state.scene != Scene::Playing && is_press(input) {
             return false;
         }
+        // A release still ends what was held on the screen before the menu came.
         let loading = matches!(self.phase, Some(super::Phase::Loading(_)));
         if loading || self.entering() {
             let at = match *input {

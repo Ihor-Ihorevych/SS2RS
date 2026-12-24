@@ -3064,3 +3064,23 @@ fn what_gathered_while_a_level_was_entered_is_dropped() {
     }
     assert_eq!(a.controls.frame(0.016).look, ss2_core::math::Vec2::ZERO);
 }
+
+/// T09-855: a loading screen's arrow let go under the pause menu (the releases of a lost focus) is let go.
+#[test]
+fn an_arrow_of_the_loading_screen_let_go_under_the_menu_is_let_go() {
+    let mut a = app();
+    a.start_loading(TEST_ROOM_ID);
+    a.loading_screen.overflow();
+    let arrow = |pressed| {
+        PlatformEvent::Input(InputEvent::Key {
+            key: KeyCode::ArrowDown,
+            pressed,
+            repeat: false,
+        })
+    };
+    assert!(a.start_event(&arrow(true)) && a.loading_screen.arrow_held());
+    a.state.scene = Scene::Menu;
+    assert!(!a.start_event(&arrow(true)), "a press is the menu's");
+    a.start_event(&arrow(false));
+    assert!(!a.loading_screen.arrow_held());
+}
