@@ -9,6 +9,7 @@ const GRAVITY: Vec3 = Vec3::new(0.0, -30.0, 0.0);
 /// The player's helicopter as `PlayerHelicopter.ep` has it (`docs/re/vehicles.md`).
 fn helicopter() -> Flight {
     Flight {
+        turns_in_place: true,
         controls: Controls {
             move_lr: action::RIGHT,
             move_fb: action::FRONT,

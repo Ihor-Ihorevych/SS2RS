@@ -64,6 +64,16 @@ impl App {
         self.profile_screen = Some(screen);
     }
 
+    /// T09-855: the level is left, or another begins: the page of the player's settings closes, and so does the way back
+    /// to it from a page it had opened.
+    pub(super) fn forget_profile_pages(&mut self) {
+        let trip = std::mem::take(&mut self.profile_trip);
+        if trip.stash.is_some() && !trip.via_options {
+            self.coop_screen = None;
+        }
+        self.profile_screen = None;
+    }
+
     /// Back from an options page or the page of characters that the page of settings opened: show the page of settings again.
     pub(super) fn profile_trip_return(&mut self) {
         let trip = &mut self.profile_trip;
@@ -306,6 +316,7 @@ impl App {
         game.display = self.game.display;
         game.quality = self.game.quality.clone();
         game.audio = self.game.audio;
+        game.output_device = self.game.output_device.clone();
 
         let keys = self
             .key_defaults
@@ -324,6 +335,7 @@ impl App {
             tracing::warn!("could not save the options: {e}");
         }
         self.game = game;
+        self.load_language();
         self.settings_path = Some(paths.settings);
         self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
         self.settings_in_force();

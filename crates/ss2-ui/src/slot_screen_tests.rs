@@ -252,3 +252,21 @@ fn the_question_goes_when_the_player_it_is_about_leaves() {
     screen.set_entries(Vec::new());
     assert_eq!(nav(&mut screen, NavInput::Activate), None);
 }
+
+/// T09-855: a list redone every frame (the players of a co-op game) stays where the wheel left it.
+#[test]
+fn a_redone_list_keeps_its_scroll_and_its_focus() {
+    let mut screen = SlotScreen::new(SlotMode::Players, entries(VISIBLE_ROWS + 5));
+    screen.wheel(-2.0);
+    let scrolled = screen.scroll;
+    assert!(scrolled > 0);
+    screen.refresh_entries(entries(VISIBLE_ROWS + 5));
+    assert_eq!((screen.scroll, screen.focus()), (scrolled, 0));
+    // The focus follows its player when one above him leaves, and a shorter list is not scrolled past its end.
+    nav(&mut screen, NavInput::Down);
+    nav(&mut screen, NavInput::Down);
+    screen.wheel(-10.0);
+    screen.refresh_entries(entries(VISIBLE_ROWS + 5).split_off(1));
+    assert_eq!(screen.focused().unwrap().file, "save_0002.ss2save");
+    assert_eq!(screen.scroll, screen.max_scroll());
+}

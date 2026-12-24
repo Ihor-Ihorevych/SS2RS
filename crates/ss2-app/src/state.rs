@@ -66,6 +66,7 @@ impl AppState {
             MenuCommand::OpenProfiles
             | MenuCommand::OpenProfileSettings
             | MenuCommand::OpenCoop
+            | MenuCommand::OpenDemos
             | MenuCommand::OpenExtras
             | MenuCommand::OpenMods
             | MenuCommand::OpenPlayers => {}

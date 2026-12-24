@@ -24,6 +24,11 @@ impl Throwing {
     pub(super) fn step(&mut self, dt: f32) {
         self.wait = (self.wait - dt).max(0.0);
     }
+
+    /// A new world: the next throw waits for nothing (the numbers read stay).
+    pub(super) fn forget_the_wait(&mut self) {
+        self.wait = 0.0;
+    }
 }
 
 impl PlaySession {

@@ -162,7 +162,8 @@ fn options_menu() -> Menu {
     ];
     let screen = SettingsScreen::new(vec![TabSpec::new("Video", rows)], 15.0).unwrap();
     let mut menu = original();
-    // Title -> Options: the third row of the original's main menu.
+    // Title -> Options: the fourth row of the original's main menu.
+    menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Activate));
@@ -247,6 +248,7 @@ fn leaving_an_options_page_with_a_change_waiting_draws_the_question_over_it() {
     )
     .unwrap();
     let mut menu = original();
+    menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Activate));
@@ -572,17 +574,18 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         })
         .collect();
     assert_eq!(
-        &labels[..6],
+        &labels[..7],
         [
             "SINGLE PLAYER",
             "MULTIPLAYER",
+            "PLAY DEMOS",
             "OPTIONS",
             "PROFILE SETTINGS",
             "SELECT MOD",
             "EXTRAS"
         ]
     );
-    for _ in 0..3 {
+    for _ in 0..4 {
         nav(&mut menu, NavInput::Down);
     }
     assert_eq!(
@@ -590,10 +593,10 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         vec![MenuCommand::OpenProfileSettings]
     );
     assert_eq!(menu.screen(), ScreenId::Title, "the host shows the list");
-    // The rows stand 25 units apart from 185, Quit at 360 as in the original's layout; our two rows push it down by one.
+    // The rows stand 25 units apart from 170 (the original's from 185): our own two rows must stay above the button bar.
     let rects = menu.item_rects();
     let quit = rects.last().expect("rows");
-    assert!((quit.y / SY - (385.0 - 16.0)).abs() < 1e-3);
+    assert!((quit.y / SY - (395.0 - 16.0)).abs() < 1e-3);
 }
 
 #[test]

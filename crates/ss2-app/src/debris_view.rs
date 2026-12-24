@@ -23,6 +23,8 @@ use crate::projectile_render::Bodies;
 
 /// Where the named bones of a puppet that burst were: bone-to-model matrices by lower-case name.
 pub(crate) type BonePoses<'a> = dyn Fn(&DeathBurst, &[String]) -> Vec<(String, Mat4)> + 'a;
+/// How fast a puppet that burst apart was moving.
+pub(crate) type DeathSpeeds<'a> = dyn Fn(&DeathBurst) -> Vec3 + 'a;
 
 /// Where an exploding body's blast acts above its feet, metres (T09-303).
 const BLAST_LIFT: f32 = 0.2;
@@ -142,7 +144,13 @@ impl DebrisView {
     /// among them), and the tools that flew off
     /// the characters (T09-215). `poses(death, bones)` gives where the named bones of the puppet that burst were as
     /// it did (bone-to-model matrices, lower-case names): the debris its model places on a bone starts there.
-    pub(crate) fn take(&mut self, events: &[CombatFx], vfs: &dyn Vfs, poses: &BonePoses) {
+    pub(crate) fn take(
+        &mut self,
+        events: &[CombatFx],
+        vfs: &dyn Vfs,
+        poses: &BonePoses,
+        speeds: &DeathSpeeds,
+    ) {
         for event in events {
             if let CombatFx::ToolFlew(tool) = event {
                 let body = *self
@@ -171,6 +179,7 @@ impl DebrisView {
                             death.transform.to_scale_rotation_translation();
                         let mark = self.debris.thrown();
                         let mut broke = ModelBreak::new(model, position, rotation, death.stretch);
+                        broke.velocity = speeds(death);
                         let mut on_bones: Vec<String> = self
                             .effects_of(vfs, &broke.model)
                             .iter()

@@ -644,7 +644,6 @@ impl GameplayWorld {
         for child in self.scenery.children.get(&id).cloned().unwrap_or_default() {
             self.break_static(child, every_phase);
         }
-        self.flow_parent_destroyed(id);
         let mut made = 0;
         if !disabled {
             // T08-037: a replica's break spawns nothing; the host's spawnees come in a snapshot.
@@ -683,6 +682,10 @@ impl GameplayWorld {
                     break;
                 }
             }
+        }
+        // T09-855: what hangs on the model ends with it only when a phase really broke.
+        if made > 0 {
+            self.flow_parent_destroyed(id);
         }
         self.raise_spawner_event("Destroyed", id);
         made

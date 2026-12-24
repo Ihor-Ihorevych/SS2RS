@@ -790,6 +790,9 @@ pub struct PuppetRuntime {
     /// it over the puppet's drawn pose.
     #[serde(default)]
     pub opening_clip: Option<String>,
+    /// T09-850: the attachment slots its clips' events have hidden or shown; the app draws by it.
+    #[serde(default)]
+    pub slot_shows: puppet_anim::SlotShows,
     /// T09-440: the mechanism parts the clips it shows now have moved from their rest pose, for a
     /// puppet whose hulls follow its bones (`pbp_bBonesMoveHulls`): a shot meets their hulls where
     /// they are drawn. T09-450: the simulation works it out from the puppet's own clips
@@ -2812,6 +2815,8 @@ pub struct GameplayWorld {
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
+    /// How fast each puppet that exploded was moving, oldest first ([`Self::death_velocity`]).
+    death_velocities: std::collections::VecDeque<(EntityId, Vec3)>,
     /// The sinking corpses not yet taken by the presentation ([`Self::take_corpse_sinks`]).
     corpse_sinks: Vec<crate::combat_fx::CorpseSink>,
     /// Bubbles and `Drown` effects not yet taken ([`Self::take_water_fx`]).
@@ -3184,6 +3189,7 @@ impl GameplayWorld {
             no_auto_aim: std::collections::BTreeSet::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
+            death_velocities: std::collections::VecDeque::new(),
             corpse_sinks: Vec::new(),
             water_fx: Vec::new(),
             model_breaks: Vec::new(),
@@ -3438,6 +3444,7 @@ impl GameplayWorld {
             drawn_parts: Vec::new(),
             action_clock: crate::bone_pose::ActionClock::default(),
             opening_clip: None,
+            slot_shows: puppet_anim::SlotShows::default(),
             death_motion: Default::default(),
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
@@ -4340,6 +4347,11 @@ impl GameplayWorld {
                 && puppet.explodes()
             {
                 fx_glue::note_death_burst(&mut self.death_bursts, puppet);
+                if self.death_velocities.len() >= crate::combat_fx::MAX_QUEUED {
+                    self.death_velocities.pop_front();
+                }
+                self.death_velocities
+                    .push_back((puppet.entity, puppet.velocity));
                 self.pending_explosions.push(PuppetExplosion {
                     entity: puppet.entity,
                     dealer: puppet.target_id,
@@ -6773,6 +6785,7 @@ impl GameplayWorld {
             // T09-831: a puppet tied to a place does not leave it after its foe. The marker
             // movers, a patrol and a path are not held (`ValidateAndSetGoalPoint`).
             let range = puppet.senses.allowed_moving_range;
+            let mut tied = false;
             if range >= 0.0 {
                 let centre = puppet
                     .moving_range
@@ -6784,7 +6797,7 @@ impl GameplayWorld {
                         patrol_glue::Drive::Stand => false,
                     };
                 if held {
-                    steering.confine(
+                    tied = steering.confine(
                         puppet.position,
                         target,
                         engagement.chase_speed,
@@ -6994,7 +7007,7 @@ impl GameplayWorld {
             // T09-086: a running animation, wait, local move or list overrules the mover.
             let new_position = match action_tick.movement {
                 action_run::Movement::Free | action_run::Movement::Forced(_) => new_position,
-                action_run::Movement::Halt => puppet.position,
+                action_run::Movement::Halt | action_run::Movement::FaceFoe => puppet.position,
                 action_run::Movement::Step { by, .. } | action_run::Movement::Leap { by, .. } => {
                     puppet.position + by
                 }
@@ -7024,6 +7037,7 @@ impl GameplayWorld {
                         (step.heading, mover_looks_ahead)
                     }
                     action_run::Movement::Halt => (None, mover_looks_ahead),
+                    action_run::Movement::FaceFoe => (None, false),
                     action_run::Movement::Step { by, look_ahead } => (
                         Vec3::new(by.x, 0.0, by.z).try_normalize().filter(|_| {
                             Vec3::new(by.x, 0.0, by.z).length() / dt > facing::MIN_WANTED_SPEED
@@ -7074,11 +7088,11 @@ impl GameplayWorld {
                     standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
                     allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
-                    cone: if look_ahead || patrol.face.is_some() {
-                        0.0
-                    } else {
-                        motion.look_cone.to_radians()
-                    },
+                    cone: facing::body_cone(
+                        action_tick.movement,
+                        look_ahead || patrol.face.is_some(),
+                        motion.look_cone.to_radians(),
+                    ),
                 });
                 turned = result.turned;
                 // A body in the air and a flier on its pass go on while they turn.
@@ -7137,6 +7151,11 @@ impl GameplayWorld {
                 // T09-020d: a scripted patrol flies its markers even with the AI off (Kleerofski
                 // to his diamond), as the brain's patrol does not need the AI.
                 let goal = match (steering.mover, steering.movement_goal_override) {
+                    // T09-855: a clipped goal keeps the mover's altitude.
+                    (_, Some(point)) if tied => Some((
+                        aloft.map_or(point, |(feet, h)| adjust(point, feet, h)),
+                        false,
+                    )),
                     (_, Some(marker)) => Some((marker, puppet.patrol.air.is_some())),
                     (MoverKind::DontMove, _) => None,
                     // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
@@ -7172,7 +7191,8 @@ impl GameplayWorld {
                     None => puppet.vigour.coast(puppet.position, thrust.1, dt),
                 };
                 // A scripted flight to a marker goes where it is sent.
-                if steering.movement_goal_override.is_some() && puppet.patrol.air.is_none() {
+                if steering.movement_goal_override.is_some() && !tied && puppet.patrol.air.is_none()
+                {
                     to
                 } else {
                     let floor = aloft.map_or(to.y, |(feet, _)| feet.y - puppet.hull.bottom);
@@ -7330,6 +7350,7 @@ impl GameplayWorld {
                         action_run::Movement::Free
                             | action_run::Movement::Forced(_)
                             | action_run::Movement::Halt
+                            | action_run::Movement::FaceFoe
                     );
                 let env = puppet
                     .motion
@@ -7443,7 +7464,10 @@ impl GameplayWorld {
                     let flight = crate::air_flight::Flight {
                         from,
                         step: new_position - from,
-                        marker: pass.or(steering.movement_goal_override),
+                        marker: pass.or(steering.movement_goal_override.map(|p| match altitude {
+                            Some(y) if tied => Vec3::new(p.x, y, p.z),
+                            _ => p,
+                        })),
                         foe: target,
                         towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
                         altitude,
@@ -7484,7 +7508,11 @@ impl GameplayWorld {
                         // Thrown by a launcher (T09-250), it is steered or braked on from that velocity.
                         puppet.vigour.end_coast();
                         let radius = puppet.motion.map_or(0.0, |m| m.steer_radius);
-                        puppet.vigour.fly_motors(&motors, from, &drive, radius, dt)
+                        let adjust = puppet.motion.and_then(|m| m.steer_limit);
+                        let adjust = adjust.map(|limit| (limit, turned));
+                        puppet
+                            .vigour
+                            .fly_motors(&motors, from, &drive, radius, adjust, dt)
                     } else if let Some(aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
                         puppet.vigour.end_coast();
                         air::fly(
@@ -7516,6 +7544,7 @@ impl GameplayWorld {
                     // flying boss. T09-789: and as his, its scripted flight to a marker goes
                     // where it is sent.
                     let sent = steering.movement_goal_override.is_some()
+                        && !tied
                         && pass.is_none()
                         && puppet.patrol.air.is_none();
                     let kept = if sent {
@@ -7584,8 +7613,16 @@ impl GameplayWorld {
                 ),
                 turned,
             );
-            if puppet.actions.animation().is_some() {
+            if let Some(clip) = puppet.actions.animation() {
                 puppet.anim = AnimIntent::Scripted;
+                puppet.slot_shows.advance(
+                    clip,
+                    puppet.actions.animation_play(),
+                    puppet.actions.animation_events(),
+                    dt,
+                );
+            } else {
+                puppet.slot_shows.stop();
             }
             if puppet.fixed_mount {
                 // T09-225: the gun speeds up and slows down at its record's acceleration, and

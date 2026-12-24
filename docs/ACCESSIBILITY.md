@@ -105,7 +105,7 @@ Every row starts as **Open**.
 |---|---|---|---|---|---|
 | MO-1 | Option to reduce or disable camera shake (shaker entities are data) | spec: environment.md (`SShakerEffectEntity`) | T09-008 (no toggle task) | should | Open |
 | MO-2 | Option to reduce or disable head bob and sway | new requirement (named in T09-008) | T09-008 (no toggle task) | should | Open |
-| MO-3 | Option to disable screen flashes: damage flashes, fades and effect flashes | spec: environment.md (not stored in data); new requirement | T10-010, T04-031 | must | In progress |
+| MO-3 | Option to disable screen flashes: damage flashes, fades and effect flashes | spec: environment.md (not stored in data); new requirement | T10-010, T04-031 | must | Done |
 | MO-4 | Bloom and haze strength can be lowered or turned off | spec: environment.md (bloom and haze entities) | T04-020 | should | Open |
 | MO-5 | Field-of-view setting; default 80 degrees horizontal | spec: player-rules.md (`gpp_fFOV`) | T10-012 | must | Open |
 | MO-6 | Weapon viewmodel keeps its own FOV so a wide view does not distort the weapon | new requirement (T04-030 has a separate FOV pass) | T04-030 | could | Open |
@@ -154,7 +154,8 @@ Every row starts as **Open**.
   ([TESTING.md](TESTING.md), section 3.4). UI golden images for each screen are planned (T10-015).
   The logic behind IN-4, SU-3, VC-2 and MO-3 (contrast ratios, a palette checked to stay distinguishable for colour-blind
   players, a limit of three flashes a second, hold or toggle) is unit-tested in `ss2_ui::accessibility`; see
-  [ACCESSIBILITY_OPTIONS.md](ACCESSIBILITY_OPTIONS.md). Nothing checks a drawn screen for contrast or flashing yet.
+  [ACCESSIBILITY_OPTIONS.md](ACCESSIBILITY_OPTIONS.md). MO-3: unit tests of the damage flashes (`ss2_ui::hud`), the bomb's
+  white-out (`ss2-app` `hud_view`) and the cutscene's fade to white (`options_tests`). Nothing checks a drawn screen for contrast or flashing yet.
 
 ## 6. Gaps (items with no task yet)
 

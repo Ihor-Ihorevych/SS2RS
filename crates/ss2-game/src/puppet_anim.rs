@@ -33,7 +33,9 @@
 //! ran on), the same "provisional constant, not a guess dressed as a reading" convention
 //! `crate::entities::KNOCK_OUT_GET_UP_SECONDS` already uses for its own unmodelled number.
 
+use crate::action_run::ClipPlay;
 use crate::entities::PuppetRuntime;
+use crate::model_clips::{BlastEvent, BlastKind};
 
 /// Which family of clip a puppet should be showing, resolved fresh every [`crate::entities::
 /// GameplayWorld::think_ai`] tick (module docs). `Default` is [`AnimIntent::Idle`] (a freshly
@@ -150,6 +152,51 @@ pub fn run_threshold_of(puppet: &PuppetRuntime, fallback_chase_speed: f32) -> f3
     chase_speed * WALK_RUN_SPEED_SPLIT
 }
 
+/// T09-850: which attachment slots of a puppet's model its clips have hidden or shown (the
+/// footballer's ball leaves his hand when he throws it and is back when he reloads). A slot no
+/// event has named is as the model and its parameter file have it. An event comes only when its
+/// clip plays up to it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SlotShows {
+    /// The clip playing and which start of it.
+    play: Option<(String, u64)>,
+    /// How far into that clip it has played, seconds of the clip.
+    at: f32,
+    /// The slots events have named, and whether the last one showed them.
+    pub shown: std::collections::BTreeMap<String, bool>,
+}
+
+impl SlotShows {
+    /// Play `clip` (its events in time order) `dt` seconds on.
+    pub fn advance(&mut self, clip: &str, play: ClipPlay, events: &[BlastEvent], dt: f32) {
+        let same = matches!(&self.play, Some((c, s)) if c == clip && *s == play.serial);
+        let after = if same {
+            self.at
+        } else {
+            self.play = Some((clip.to_string(), play.serial));
+            self.at = 0.0;
+            -1.0
+        };
+        self.at += dt.max(0.0) * play.speed.max(0.0);
+        for event in events {
+            let show = match event.kind {
+                BlastKind::ShowAttachment => true,
+                BlastKind::HideAttachment => false,
+                _ => continue,
+            };
+            if event.seconds > after && event.seconds <= self.at {
+                self.shown.insert(event.id.clone(), show);
+            }
+        }
+    }
+
+    /// No clip is playing: the next one starts from its beginning.
+    pub fn stop(&mut self) {
+        self.play = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +259,39 @@ mod tests {
     fn a_zero_run_threshold_never_divides_by_zero() {
         // `run_threshold.max(IDLE_SPEED_EPSILON)` keeps the walk band from vanishing to nothing.
         assert_eq!(resolve_intent(false, None, 10.0, 0.0), AnimIntent::Run);
+    }
+
+    /// T09-850: the throw hides the ball at its frame and not before, the reload shows it again,
+    /// and a clip cut short before its event changes nothing.
+    #[test]
+    fn a_clips_events_hide_and_show_a_slot_as_it_plays() {
+        let event = |kind, seconds| BlastEvent {
+            kind,
+            id: "Ball".into(),
+            seconds,
+            period: 0.0,
+            places: Vec::new(),
+            first_pass_only: false,
+        };
+        let throw = [event(BlastKind::HideAttachment, 0.9)];
+        let reload = [event(BlastKind::ShowAttachment, 0.2)];
+        let play = |serial| ClipPlay {
+            serial,
+            speed: 1.0,
+            looping: false,
+            snap: false,
+        };
+        let mut slots = SlotShows::default();
+        slots.advance("Fire", play(1), &throw, 0.5);
+        assert!(slots.shown.is_empty());
+        slots.advance("Fire", play(1), &throw, 0.5);
+        assert_eq!(slots.shown.get("Ball"), Some(&false));
+        slots.advance("Reload", play(2), &reload, 0.1);
+        assert_eq!(slots.shown.get("Ball"), Some(&false));
+        slots.advance("Reload", play(2), &reload, 0.2);
+        assert_eq!(slots.shown.get("Ball"), Some(&true));
+        slots.advance("Fire", play(3), &throw, 0.5);
+        slots.stop();
+        assert_eq!(slots.shown.get("Ball"), Some(&true));
     }
 }

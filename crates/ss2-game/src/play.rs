@@ -3622,7 +3622,7 @@ impl PlaySession {
             self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
-                    self.as_player(slot, |s| s.respawn_in_team());
+                    self.as_player(slot, |s| s.boot_at_the_start(slot));
                 }
             }
         }
@@ -3657,6 +3657,17 @@ impl PlaySession {
     /// without chapters, which leaves the inventory as it is.
     #[must_use]
     pub fn boot_inventory(&self, boot: PlayerBoot, before: &PlayerCarry) -> Option<PlayerCarry> {
+        self.boot_inventory_of(self.local_player(), boot, before)
+    }
+
+    /// [`Self::boot_inventory`] for the player in `slot` of a co-op game (T09-835).
+    #[must_use]
+    pub fn boot_inventory_of(
+        &self,
+        slot: crate::coop::PlayerSlot,
+        boot: PlayerBoot,
+        before: &PlayerCarry,
+    ) -> Option<PlayerCarry> {
         let chapter = self.gameplay.current_chapter_start()?;
         // T09-834: a team's respawn resets no world and takes no weapon: what the player holds, the
         // earlier chapters' and this one's (`chapter-restore-players.md` section 1, boot type 6),
@@ -3668,7 +3679,11 @@ impl PlaySession {
         };
         // A death goes back to the weapons the chapter began with; a continue adds to what the
         // player held (`chapter-restore-players.md` section 1, column C).
-        let saved = self.checkpoint.as_ref().and_then(|c| c.carry.as_ref());
+        let saved = self.saved_carry(slot);
+        // A restart gives a player who was not there what one who joins the chapter gets.
+        if boot == PlayerBoot::Restart && saved.is_none() && slot != self.local_player() {
+            return self.join_inventory();
+        }
         let before = match boot {
             PlayerBoot::Respawn => saved.unwrap_or(before),
             PlayerBoot::Continue => before,

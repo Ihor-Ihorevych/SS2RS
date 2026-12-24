@@ -161,7 +161,7 @@ fn load_body(
     path: &str,
 ) -> bool {
     if !cache.models.contains_key(path) {
-        let model = load_and_upload(renderer, vfs, path);
+        let model = load_and_upload(renderer, vfs, path, &[]);
         cache.models.insert(path.to_string(), model);
     }
     cache.models[path].is_some()

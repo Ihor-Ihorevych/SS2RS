@@ -10,6 +10,7 @@ mod data_wizard_tests;
 pub mod devconsole;
 pub mod draw;
 pub mod geometry;
+pub mod high_contrast;
 pub mod hud;
 pub mod import_screen;
 pub mod l10n;
@@ -44,6 +45,7 @@ pub mod session_screens;
 #[cfg(test)]
 mod session_screens_tests;
 pub mod settings_model;
+pub mod single_setup;
 mod skin;
 pub mod slot_screen;
 pub mod statistics_screen;

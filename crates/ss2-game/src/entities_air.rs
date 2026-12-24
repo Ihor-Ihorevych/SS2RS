@@ -5,7 +5,8 @@
 //! * **Healing** (`php_slHealingStart`/`End`/`PerSec`): while recharging is allowed
 //!   (`macAllowRecharging`), a puppet under the start health begins to heal
 //!   (`HealingStarted`) and heals until it reaches the end health (`HealingStopped`),
-//!   invulnerable or not.
+//!   invulnerable or not. The two thresholds scale with the difficulty as the health does, and
+//!   forbidding it ends the healing under way.
 //! * **Flight**: a flying boss moves in three dimensions with the acceleration, deceleration and
 //!   speed of its air record. To a marker (its tactic's, or a scripted patrol's) it flies
 //!   straight; at its foe the movers keep it at the behaviour's altitude over him
@@ -107,6 +108,9 @@ pub struct Vigour {
     /// Seconds an aircraft still slows down for a goal it cannot turn to (T09-815).
     #[serde(default)]
     slow_left: f32,
+    /// The steering radius an aircraft has measured (T09-849).
+    #[serde(default)]
+    steering: crate::air_flight::SteerRadius,
 }
 
 impl Vigour {
@@ -248,8 +252,23 @@ impl Vigour {
         from: Vec3,
         drive: &crate::air_flight::Drive,
         steer_radius: f32,
+        // `ma_fHorAngleForMaxSteering` of one that measures its radius, radians, and how far it
+        // turned in this step.
+        adjust: Option<(f32, f32)>,
         dt: f32,
     ) -> Vec3 {
+        let steer_radius = match adjust.filter(|_| !drive.strafes && dt > 0.0) {
+            Some((limit, turned)) => {
+                let off = drive.to.map_or(0.0, |aim| {
+                    let way = aim.point - from;
+                    let wanted = (-way.x).atan2(-way.z) - drive.yaw;
+                    wanted.sin().atan2(wanted.cos()).abs()
+                });
+                let turning = (off >= limit).then(|| (self.velocity.length(), turned / dt));
+                self.steering.step(steer_radius, turning, dt)
+            }
+            None => steer_radius,
+        };
         if motors.cannot_turn_to(self.velocity, from, drive, steer_radius) {
             self.slow_left = crate::air_flight::SLOW_FOR;
         } else {
@@ -596,6 +615,7 @@ impl GameplayWorld {
     /// Healing and kicking of this tick (part of [`Self::think_ai`]).
     pub(super) fn step_vigour(&mut self, dt: f32) {
         let mut events = Vec::new();
+        let enemy_health = self.enemy_health_multiplier();
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             let vigour = &mut puppet.vigour;
             vigour.kick_wait = (vigour.kick_wait - dt).max(0.0);
@@ -604,10 +624,24 @@ impl GameplayWorld {
                 continue;
             };
             if puppet.script.no_recharge {
+                // Forbidding it ends the healing under way: allowed again, it starts anew.
+                vigour.healing = false;
                 continue;
             }
+            // The two thresholds scale with the difficulty as the health does, cut to whole
+            // points; the rate does not.
+            let scale = match puppet.body.and_then(|b| b.max_health) {
+                Some(file) if file > 0.0 && puppet.alignment == super::Alignment::Evil => {
+                    super::enemy_nominal_health(file, enemy_health) / file
+                }
+                _ => 1.0,
+            };
+            let (start, end) = (
+                (healing.start * scale).trunc(),
+                (healing.end * scale).trunc(),
+            );
             if !vigour.healing {
-                if puppet.health < healing.start {
+                if puppet.health < start {
                     vigour.healing = true;
                     vigour.heal_clock = 0.0;
                     events.push((puppet.entity, "HealingStarted"));
@@ -621,7 +655,7 @@ impl GameplayWorld {
             }
             vigour.heal_clock -= points / healing.per_second;
             puppet.health = (puppet.health + points).min(puppet.max_health);
-            if puppet.health >= healing.end.min(puppet.max_health) {
+            if puppet.health >= end.min(puppet.max_health) {
                 vigour.healing = false;
                 events.push((puppet.entity, "HealingStopped"));
             }

@@ -54,6 +54,7 @@ fn a_retail_soldier_s_animation_is_heard() {
             clip: &clip,
             phase,
             looped: false,
+            pass: 0,
             position: Vec3::ZERO,
             evil: true,
             alive: true,
@@ -96,7 +97,7 @@ fn a_retail_switch_and_footstep_are_heard() {
             .clips
             .values()
             .flatten()
-            .any(|(_, c)| matches!(c, AnimCue::Step(_))),
+            .any(|(_, c, _)| matches!(c, AnimCue::Step(_))),
         "the soldier's walk has footsteps"
     );
     let ranges = grunt.ranges.ranges(true);
@@ -116,7 +117,7 @@ fn a_puppet_s_step_in_water_splashes_by_its_own_stretch() {
         "walker.ep".into(),
         Some(Table {
             model: "walker.mdl".into(),
-            clips: BTreeMap::from([("walk".to_string(), vec![(0.1, AnimCue::Step(None))])]),
+            clips: BTreeMap::from([("walk".to_string(), vec![(0.1, AnimCue::Step(None), false)])]),
             ranges: PuppetSoundOverrides::default(),
             step_stretch: 2.5,
         }),
@@ -128,6 +129,7 @@ fn a_puppet_s_step_in_water_splashes_by_its_own_stretch() {
             clip: "walk",
             phase,
             looped: true,
+            pass: 0,
             position: Vec3::new(4.0, 1.0, -2.0),
             evil: true,
             alive: true,
@@ -190,6 +192,7 @@ fn a_retail_turret_s_fire_loop_goes_on_until_its_clip_ends() {
             clip,
             phase,
             looped,
+            pass: 0,
             position: Vec3::ZERO,
             evil: false,
             alive: true,
@@ -242,7 +245,7 @@ fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
             model: "walker.mdl".into(),
             clips: BTreeMap::from([(
                 "walk".to_string(),
-                vec![(0.1, AnimCue::Step(Some("FootL".into())))],
+                vec![(0.1, AnimCue::Step(Some("FootL".into())), false)],
             )]),
             ranges: PuppetSoundOverrides::default(),
             step_stretch: 2.5,
@@ -258,6 +261,7 @@ fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
                 clip: "walk",
                 phase,
                 looped: true,
+                pass: 0,
                 position: at,
                 evil: true,
                 alive: true,
@@ -303,4 +307,67 @@ fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn a_first_pass_event_of_a_loop_is_heard_in_its_first_round_only() {
+    // Plain spans of the first and a later round.
+    assert!(in_first_pass(0.5, 0.4, 0.6, 0));
+    assert!(!in_first_pass(0.5, 0.4, 0.6, 1));
+    // The span that wraps into the second round: the event at the end still belongs to the first, the one at the
+    // start does not.
+    assert!(in_first_pass(0.95, 0.9, 0.05, 1));
+    assert!(!in_first_pass(0.02, 0.9, 0.05, 1));
+    assert!(!in_first_pass(0.95, 0.9, 0.05, 2));
+    let pass = crate::puppet_render::pass_of;
+    assert_eq!((pass(0.9, 1.0, true), pass(2.5, 1.0, true)), (0, 2));
+    assert_eq!((pass(2.5, 1.0, false), pass(2.5, 0.0, true)), (0, 0));
+}
+
+/// A looping clip's event flagged "first pass only" sounds once; one without the flag every round.
+#[test]
+fn a_looping_puppet_clip_leaves_its_first_pass_events_out_of_later_rounds() {
+    let mut anims = AnimAudio::new(Vec::new());
+    let step = |name: &str| AnimCue::Step(Some(name.to_owned()));
+    anims.tables.insert(
+        GRUNT.to_owned(),
+        Some(Table {
+            model: String::new(),
+            clips: BTreeMap::from([(
+                "run".to_owned(),
+                vec![(0.5, step("once"), true), (0.5, step("always"), false)],
+            )]),
+            ranges: PuppetSoundOverrides::default(),
+            step_stretch: 1.0,
+        }),
+    );
+    let mut heard = Vec::new();
+    for (phase, pass) in [(0.4, 0), (0.6, 0), (0.4, 1), (0.6, 1)] {
+        let now = Playing {
+            id: EntityId::new(1, 0),
+            ep_path: GRUNT,
+            clip: "Run",
+            phase,
+            looped: true,
+            pass,
+            position: Vec3::ZERO,
+            evil: true,
+            alive: true,
+            wading: None,
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        anims.hear(
+            &mut NullAudio::new(),
+            &ss2_vfs::MemoryVfs::new(),
+            Vec3::ZERO,
+            &|_| Some(PhysMaterialId(0)),
+            &|_, slot| {
+                asked.borrow_mut().push(slot.to_owned());
+                None
+            },
+            std::iter::once(now),
+        );
+        heard.extend(asked.into_inner());
+    }
+    assert_eq!(heard, ["once", "always", "always"]);
 }

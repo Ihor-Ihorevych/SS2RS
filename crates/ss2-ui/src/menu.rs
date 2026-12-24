@@ -93,6 +93,8 @@ pub enum MenuCommand {
     OpenProfileSettings,
     /// "Co-op" of the main menu (T08-044): the host shows the host and join screen.
     OpenCoop,
+    /// "Play Demos" of the main menu (T10-165, the original's `lnkPlayDemos`): the host shows the list of the demos.
+    OpenDemos,
     /// "Extras" of the main menu (T10-091): the host shows the list of the game's movies.
     OpenExtras,
     /// "Select Mod" of the main menu (T13-007, the original's `lnkSelectMod`): the host shows the list of the install's mods.
@@ -166,6 +168,8 @@ pub(crate) enum Action {
     ProfileSettings,
     /// The co-op screen (T08-044).
     Coop,
+    /// The demos (T10-165).
+    Demos,
     /// The movies (T10-091).
     Extras,
     /// The mods of the install (T13-007).
@@ -361,6 +365,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "MULTIPLAYER",
                 action: Coop,
+            },
+            Item::Button {
+                label: "PLAY DEMOS",
+                action: Demos,
             },
             Item::Button {
                 label: "OPTIONS",
@@ -740,7 +748,7 @@ impl Menu {
 
     /// Show the original's screens and flow (main menu, single player, difficulty), for a host that draws them
     /// with [`crate::menu_skin::MenuSkin`]; off, the placeholder's. A change while the main or pause menu is up
-    /// shows that menu again.
+    /// shows that menu again; a screen opened over the main menu stays.
     pub fn set_original(&mut self, original: bool) {
         if self.original == original {
             return;
@@ -751,7 +759,10 @@ impl Menu {
         }
         match self.stack.first() {
             Some(&screen) if is_pause(screen) => self.open_pause(),
-            Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => self.open_main(),
+            Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => {
+                self.stack[0] = self.main_screen();
+                self.reset_focus();
+            }
             _ => {}
         }
     }
@@ -1118,6 +1129,7 @@ impl Menu {
             Action::Profiles => vec![MenuCommand::OpenProfiles],
             Action::ProfileSettings => vec![MenuCommand::OpenProfileSettings],
             Action::Coop => vec![MenuCommand::OpenCoop],
+            Action::Demos => vec![MenuCommand::OpenDemos],
             Action::Extras => vec![MenuCommand::OpenExtras],
             Action::Mods => vec![MenuCommand::OpenMods],
             Action::Players => vec![MenuCommand::OpenPlayers],
@@ -1182,6 +1194,17 @@ mod tests {
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Title);
         assert_eq!(m.focused(), Some(2));
+    }
+
+    #[test]
+    fn a_screen_over_the_main_menu_stays_when_the_original_screens_come_back() {
+        let mut m = Menu::new(Settings::default());
+        m.open_main();
+        m.open_single();
+        m.set_original(true);
+        assert_eq!(m.screen(), ScreenId::SingleNew);
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.screen(), ScreenId::Title);
     }
 
     #[test]

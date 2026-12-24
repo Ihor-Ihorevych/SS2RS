@@ -3,7 +3,7 @@
 //! The matrix is `SHOTS` x `SIZES`: the four menu screens (main, options, pause, about), the developer console
 //! with some scrollback and typed text, the frame-time overlay over the main menu, the death, summary, co-op overlay,
 //! first-run wizard and co-op lobby (T10-018) screens, the tabbed settings and the multiplayer menu (the built-in look,
-//! drawn without the game's data), at 1280x720, 1920x1080
+//! drawn without the game's data), the loading screen without its pictures, at 1280x720, 1920x1080
 //! and 2560x1440 (16:9), and at 2560x1080 (21:9, pillarboxed) and 1024x768 (4:3, letterboxed). The screens of
 //! `PORTRAIT_SHOTS` are also taken upright, at 720x1280.
 //! Besides the golden comparison, each image is checked **without** a golden (so a regenerated golden cannot
@@ -59,7 +59,8 @@ const SIZES: [(u32, u32); 5] = [
 const PORTRAIT: (u32, u32) = (720, 1280);
 
 /// The screens also photographed upright.
-const PORTRAIT_SHOTS: [Shot; 7] = [
+const PORTRAIT_SHOTS: [Shot; 8] = [
+    Shot::Loading,
     Shot::Menu(ScreenId::Main),
     Shot::Menu(ScreenId::Pause),
     Shot::DeathSolo,
@@ -79,6 +80,8 @@ fn sizes(shot: Shot) -> impl Iterator<Item = (u32, u32)> {
 /// One thing to photograph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shot {
+    /// The loading screen without the game's pictures: the bar and the two labels.
+    Loading,
     Menu(ScreenId),
     Console,
     Overlay,
@@ -112,7 +115,8 @@ enum Shot {
     MultiplayerNotice,
 }
 
-const SHOTS: [Shot; 34] = [
+const SHOTS: [Shot; 35] = [
+    Shot::Loading,
     Shot::Menu(ScreenId::Main),
     Shot::Menu(ScreenId::Options),
     Shot::Menu(ScreenId::Pause),
@@ -181,6 +185,7 @@ fn name(shot: Shot, (w, h): (u32, u32)) -> String {
 
 fn word(shot: Shot) -> &'static str {
     match shot {
+        Shot::Loading => "loading",
         Shot::Menu(ScreenId::Main) => "main",
         Shot::Menu(ScreenId::MainContinue) => "main_continue",
         Shot::Menu(ScreenId::Options) => "options",
@@ -883,6 +888,7 @@ fn multiplayer_draw(shot: Shot) -> DrawList {
 
 fn draw(shot: Shot) -> DrawList {
     match shot {
+        Shot::Loading => ss2_ui::loading::plain_screen("Test level", "Loading...", 0.4),
         Shot::Settings | Shot::SettingsConfirm => settings_draw(shot),
         Shot::MultiplayerHub
         | Shot::MultiplayerGames
@@ -1116,6 +1122,11 @@ fn one_shot(shot: Shot) {
         check_geometry(shot, size, &list, &img);
         check_golden(&name(shot, size), &img);
     }
+}
+
+#[test]
+fn loading_screen_matches_its_goldens_at_every_size() {
+    one_shot(Shot::Loading);
 }
 
 #[test]
@@ -2220,7 +2231,7 @@ fn every_screen_has_a_golden_at_every_size() {
     );
     assert_eq!(
         SHOTS.iter().map(|&shot| sizes(shot).count()).sum::<usize>(),
-        177,
-        "thirty-four screens by five sizes, and seven of them upright"
+        183,
+        "thirty-five screens by five sizes, and eight of them upright"
     );
 }

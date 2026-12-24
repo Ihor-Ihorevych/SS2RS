@@ -29,9 +29,12 @@ fn session_profile() -> RideProfile {
             decel: 15.0,
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: false,
+            ball_jump: None,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -335,9 +338,12 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             decel: 200.0,
             jump: 10.0,
             turn: 360f32.to_radians(),
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: true,
+            ball_jump: None,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
@@ -581,9 +587,12 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             decel: 15.0,
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: false,
+            ball_jump: None,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
@@ -600,8 +609,14 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         "Ride".to_string(),
         0.5,
     )])));
+    s.gameplay.set_event_log(true);
+    let said = |s: &PlaySession| {
+        ["StartedRiding", "NewRider", "AllRidersSittingInRide"]
+            .map(|name| s.gameplay.named_event_counts().get(name).copied())
+    };
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
+    assert_eq!(said(&s), [None; 3], "T09-838: not before he sits");
     let pose = s.rider_pose().unwrap();
     assert_eq!((pose.clip.as_deref(), pose.looping), (Some("Ride"), false));
     assert!(pose.on < 0.1, "{}", pose.on);
@@ -624,6 +639,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
     for _ in 0..20 {
         s.update(&PlayInput::default(), DT);
     }
+    assert_eq!(said(&s), [Some(1); 3], "he sits");
     let pose = s.rider_pose().unwrap();
     assert_eq!(
         (pose.clip.as_deref(), pose.looping, pose.on),
@@ -646,6 +662,21 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
     }
     assert_eq!(s.riding(), None);
     assert!(s.rider_pose().is_none());
+
+    // T09-838: a script's `ExitAllRidersFromRide` plays the same exit.
+    assert!(s.enter_ride(ride, 0));
+    s.update(&PlayInput::default(), DT);
+    let told = s
+        .gameplay
+        .ride_action(&[ride], "ExitAllRidersFromRide", &[]);
+    assert!(told.is_some());
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.riding(), Some(ride), "climbing off");
+    assert!(!s.rider_pose().unwrap().looping);
+    for _ in 0..40 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None);
 }
 
 /// T09-169: the player's turret gun speeds up and slows down at its acceleration.
@@ -786,9 +817,12 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             decel: 15.0,
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: Some(lean),
             hover: None,
             turns_to_walk: false,
+            ball_jump: None,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -882,6 +916,7 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
             decel: 15.0,
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: Some(lean),
             hover: Some(crate::hover::Hover {
                 spring: 50.0,
@@ -889,6 +924,8 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
                 ..crate::hover::Hover::default()
             }),
             turns_to_walk: false,
+            ball_jump: None,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -1040,6 +1077,7 @@ fn aircraft(gun: Option<crate::rides::RideGun>) -> RideProfile {
     RideProfile {
         seats: vec![seat()],
         kind: RideKind::Air(Flight {
+            turns_in_place: true,
             controls: Controls {
                 move_lr: action::RIGHT,
                 move_fb: action::FRONT,
@@ -1219,9 +1257,12 @@ fn only_a_legged_mount_jumps_by_itself() {
         decel: 15.0,
         jump: 20.0,
         turn: crate::rides::VEHICLE_TURN,
+        turn_accel: None,
         lean: None,
         hover: None,
         turns_to_walk: false,
+        ball_jump: None,
+        seat_follows_keys: false,
         footing: None,
     };
     let ball = super::ground_config(&walk, mobility, 1.44, false);
@@ -1253,9 +1294,12 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
             decel: 15.0,
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: None,
             hover: Some(hover),
             turns_to_walk: false,
+            ball_jump: None,
+            seat_follows_keys: false,
             footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -1302,6 +1346,52 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
     assert!(bank_of(&s, ride).abs() < 1e-4);
 }
 
+/// T09-849: a standing rolling ball jumps at its least jump speed, a rolling one higher, and not
+/// again within half a second.
+#[test]
+fn a_rolling_ball_jumps_higher_the_faster_it_rolls() {
+    let mut profile = session_profile();
+    let RideKind::Ground(mobility) = &mut profile.kind else {
+        unreachable!()
+    };
+    mobility.jump = 20.0;
+    mobility.ball_jump = Some(crate::hover::BallJump {
+        jump: (10.0, 20.0),
+        slope_cos: 60f32.to_radians().cos(),
+    });
+    let (mut s, _) = session_with(profile);
+    press_use(&mut s);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let jump = PlayInput {
+        jump: true,
+        ..PlayInput::default()
+    };
+    s.update(&jump, DT);
+    let standing = s.drive.as_ref().unwrap().body.velocity.y;
+    assert!((standing - 10.0).abs() < 1.0, "{standing}");
+    for _ in 0..180 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let forward = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&forward, DT);
+    }
+    s.update(
+        &PlayInput {
+            jump: true,
+            ..forward
+        },
+        DT,
+    );
+    let rolling = s.drive.as_ref().unwrap().body.velocity.y;
+    assert!(rolling > 17.0, "{rolling}");
+}
+
 /// A ridden walker with the numbers of the small dinosaur (T09-495): 12 m/s, 360 degrees a second
 /// walking, `standing` degrees a second standing, a 90 degree look cone, free to walk at any
 /// angle; it may back up and may not strafe.
@@ -1320,9 +1410,12 @@ fn dino_like(
             decel: 200.0,
             jump: 10.0,
             turn: 360f32.to_radians(),
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: true,
+            ball_jump: None,
+            seat_follows_keys: false,
             footing: Some(crate::rides::Footing {
                 standing_turn: standing.to_radians(),
                 look_cone: 90f32.to_radians(),
@@ -1851,4 +1944,120 @@ fn a_seat_may_leave_its_rider_his_own_weapons() {
         assert_eq!(s.seat_weapons_put_down(PlayerSlot(0)), down);
         assert!(!s.seat_weapons_put_down(PlayerSlot(1)));
     }
+}
+
+/// T09-838: a hovercraft's turn speeds up at `hpp_fAngAccelH` instead of starting at its full rate.
+#[test]
+fn a_hovercraft_s_turn_speeds_up() {
+    let mut profile = session_profile();
+    if let RideKind::Ground(mobility) = &mut profile.kind {
+        mobility.turn_accel = Some(500f32.to_radians());
+    }
+    let (mut s, ride) = session_with(profile);
+    press_use(&mut s);
+    let start = body_yaw(&s, ride);
+    s.look_at(s.camera().position + Vec3::X * 10.0);
+    for _ in 0..3 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let turned = crate::facing::wrap(body_yaw(&s, ride) - start).abs();
+    // Three ticks from rest: about 500 / 2 * 0.1 * 0.1 degrees, not 150 * 0.1.
+    assert!(turned > 0.0 && turned < 7f32.to_radians(), "{turned}");
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let turned = crate::facing::wrap(body_yaw(&s, ride) - start).abs();
+    assert!(
+        (turned - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+        "{turned}"
+    );
+}
+
+/// T09-838: the seat of a rolling ball turns to the way the keys point, not to the look, and
+/// finishes that turn with them let go.
+#[test]
+fn a_rolling_ball_s_seat_turns_to_the_keys() {
+    let mut profile = session_profile();
+    if let RideKind::Ground(mobility) = &mut profile.kind {
+        mobility.seat_follows_keys = true;
+    }
+    let (mut s, ride) = session_with(profile);
+    press_use(&mut s);
+    let start = body_yaw(&s, ride);
+    let turned = |s: &PlaySession| crate::facing::wrap(body_yaw(s, ride) - start);
+    s.look_at(s.camera().position + Vec3::X * 10.0);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(turned(&s).abs() < 1e-3, "the look alone: {}", turned(&s));
+    let forward = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    s.update(&forward, DT);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(
+        (turned(&s).abs() - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+        "{}",
+        turned(&s)
+    );
+}
+
+/// T09-855: a teammate's banked craft stays where the reset world has it after "Restart Chapter".
+#[test]
+fn restarting_the_chapter_does_not_move_a_teammates_ride_to_where_he_drove_it() {
+    use crate::coop::PlayerSlot;
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    s.gameplay.set_ride_profile(RIDE, session_profile());
+    let start = s.feet();
+    let placed = |id, class: &str, at: Vec3| Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, class)
+    };
+    let records = [
+        Record::new(1, "CWorldInfoEntity").member(
+            "CWorldInfoEntity",
+            "2",
+            RecordValue::Ref(Some(10)),
+        ),
+        placed(10, "CChapterInfoEntity", start),
+        placed(
+            20,
+            "SLeggedCharacterEntity",
+            start + Vec3::new(0.0, 0.0, -3.0),
+        )
+        .member("CEntity", "1", RecordValue::Int(1))
+        .member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File(RIDE.into()),
+        )
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(50))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(50))
+        .member(
+            "SPuppetProperties",
+            "ep_pcbCharacterBehavior",
+            RecordValue::Ref(None),
+        ),
+    ];
+    let ride = s.gameplay.spawn_records(&records).entities[2].1.unwrap();
+    assert!(s.seat_player(PlayerSlot(1), "Second"));
+    s.update(&PlayInput::default(), DT);
+    let placed_as = s.gameplay.puppet(ride).unwrap().model_transform;
+    s.as_seat(PlayerSlot(1), |s| {
+        assert!(s.enter_ride(ride, 0));
+        let drive = s.drive.as_mut().unwrap();
+        drive.bank = 0.3;
+        drive.yaw += 1.5;
+        drive.body.position += Vec3::new(8.0, 0.0, 0.0);
+    });
+    assert!(s.restart_chapter());
+    let seated = s.gameplay.ride_of(crate::entities::player_entity_id(1));
+    assert!(seated.is_none(), "{seated:?}");
+    let now = s.gameplay.puppet(ride).unwrap().model_transform;
+    assert!(now.abs_diff_eq(placed_as, 1e-2), "{now} from {placed_as}");
 }

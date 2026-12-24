@@ -342,6 +342,7 @@ fn stand_in_series(s: &ShootAttack) -> ShootSeries {
             looping: false,
             period: 0.0,
             scale_speed: false,
+            snap: false,
         }],
         blasts: (0..s.blast_count.max(1))
             .map(|_| ShootBlast::new(String::new(), s.projectile, s.bullets))
@@ -577,6 +578,7 @@ impl ShootRun {
             serial: self.play.serial + 1,
             speed,
             looping,
+            snap: false,
         };
     }
 
@@ -737,6 +739,7 @@ impl ShootRun {
                 self.clip = None;
                 if self.series.aim_time > 0.0 && !is_unset_id(&self.series.aim_animation) {
                     self.show(Some(self.series.aim_animation.clone()), 1.0, false);
+                    self.play.snap = self.series.aim_snap;
                     Self::timer(self.series.aim_time, After::Aim)
                 } else {
                     self.after_timer(After::Aim, ctx)
@@ -861,6 +864,7 @@ impl ShootRun {
         // A looping clip goes on over the later shots; any other starts again with each.
         if !(self.shot_looping && self.index > 0 && self.clip == clip) {
             self.show(clip, speed, self.shot_looping);
+            self.play.snap = anim.snap;
         }
         if self.shot_looping {
             // A looping clip starts with the first shot and its events recur each pass.

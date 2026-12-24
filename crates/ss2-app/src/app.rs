@@ -27,7 +27,7 @@ use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
-use ss2_game::settings::{GameSettings, applied_settings_over};
+use ss2_game::settings::{GameSettings, SpeechSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache, weapon_ammo};
 use ss2_game::weapon_state::{WeaponEvent, recoil_duration};
@@ -67,7 +67,7 @@ use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
-use crate::frame_limit::FrameLimiter;
+use crate::frame_limit::{self, FrameLimiter};
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
@@ -106,6 +106,8 @@ mod console_audio;
 mod coop_flow;
 #[path = "app_dedicated.rs"]
 mod dedicated;
+#[path = "app_demos.rs"]
+pub(crate) mod demos;
 #[path = "app_entry.rs"]
 mod entry;
 #[path = "app_keyboard.rs"]
@@ -124,6 +126,8 @@ pub(crate) mod netricsa;
 mod profile_flow;
 #[path = "app_saves.rs"]
 mod saves;
+#[path = "app_setup.rs"]
+mod setup_screen;
 #[path = "app_slots.rs"]
 mod slots_screen;
 #[path = "app_touch.rs"]
@@ -139,6 +143,177 @@ enum Phase {
     Loading(Loading),
     /// Playing one.
     Playing(Box<Playing>),
+}
+
+/// A frame's sounds of the level (T06-024): the ears at the camera, the sound entities' commands, the weapon's delayed
+/// sounds, and the lines a script made the players say, written and heard. The playing frame runs it, and in a co-op
+/// game so does the frame under the pause menu or Netricsa's page (T09-853).
+fn level_sounds(
+    sound: &mut AppAudio,
+    hud: &mut HudView,
+    speech: &SpeechSettings,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    playing: &mut Playing,
+    dt: f32,
+) {
+    // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
+    let ears = playing
+        .cutscene
+        .listener(playing.session.gameplay(), playing.animation_time as f32);
+    sound.frame(
+        &mut playing.sounds,
+        &mut playing.session,
+        playing.weapons.as_ref().and_then(PlayerWeapons::current),
+        vfs,
+        dt,
+        ears.as_ref(),
+    );
+    // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
+    // queued on the HUD (T10-003), which shows each for its stay.
+    let me = playing.session.local_slot();
+    for line in playing.session.gameplay_mut().take_script_messages() {
+        // T08-055: a line to another seat is not for this screen.
+        if !line.clear && !line.is_for(me) {
+            continue;
+        }
+        // T09-538: `ClearConversation`.
+        if line.clear {
+            hud.clear_conversation();
+            sound.clear_speech(&mut playing.sounds);
+            continue;
+        }
+        tracing::info!(
+            speaker = ?line.speaker,
+            text = %line.text,
+            stay = line.stay,
+            "script message"
+        );
+        // T10-141: the Game options' boxes say which speakers are written and which are heard.
+        // T10-160: and a dead player gets neither. The icon goes with the writing.
+        let alive = playing.session.vitals().is_alive();
+        let (written, heard) = hud_view::line_reaches(
+            alive,
+            speech.subtitles_of(line.speaker),
+            speech.voice_of(line.speaker),
+        );
+        if written {
+            hud.say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+        }
+        // T06-030: and heard.
+        if let Some(spoken) = &line.sound
+            && heard
+        {
+            sound.say(&mut playing.sounds, line.speaker, spoken);
+        }
+        // T09-286: a found secret's jingle.
+        if let Some(jingle) = &line.jingle {
+            sound.jingle(&mut playing.sounds, jingle);
+            // T09-092: the finder's Netricsa icon stays for the message and half a second.
+            if written {
+                hud.show_netricsa_for(line.stay + 0.5);
+            }
+        }
+    }
+}
+
+/// The host's events that have no queue of their own, on a client (a host has none). The playing frame takes them, and so
+/// does the frame under the pause menu or Netricsa's page, so that nothing piles up to play at once when it closes
+/// (T09-853). Gives the movie of the campaign's end when the host has ended it.
+fn client_events(
+    sound: &mut AppAudio,
+    hud: &mut HudView,
+    chat: &mut crate::chat::Chat,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    playing: &mut Playing,
+    coop: &mut crate::coop_app::CoopApp,
+) -> Option<String> {
+    use ss2_game::play::coop_replication::NetEvent;
+    let local = coop
+        .client_slot()
+        .unwrap_or_else(|| playing.session.local_player());
+    let mut end = None;
+    for event in playing.session.take_replica_events() {
+        match event {
+            NetEvent::PlayerHurt { slot, amount, from } if slot == local => {
+                // T08-079: the flash is on the side the harm came from, as in one's own game.
+                let camera = playing.session.camera();
+                let towards = from.map(|d| {
+                    [
+                        d.dot(camera.right()),
+                        d.dot(camera.up()),
+                        d.dot(camera.forward()),
+                    ]
+                });
+                hud.hit(f32::from(amount), towards);
+            }
+            // T10-014b: what somebody said.
+            NetEvent::Chat { slot, text } => {
+                let name = playing.session.player_name(slot).unwrap_or("");
+                chat.heard(name, &text);
+                sound.menu_sound(crate::menu_view::MOVE_SOUND);
+            }
+            // T09-012: a place somebody marked.
+            NetEvent::Ping { slot, at, enemy } => {
+                let name = playing.session.player_name(slot).unwrap_or("");
+                playing.ping_marks.add(slot, name, at, enemy);
+                sound.menu_sound(crate::menu_view::MOVE_SOUND);
+            }
+            // T10-077: who died, and of what.
+            NetEvent::PlayerDied { slot, cause } => {
+                let name = |s| playing.session.player_name(s);
+                let line = crate::team_notes::death_line(hud.strings(), slot, cause, name);
+                playing.team_notes.tell(line);
+            }
+            // T08-045: what the host seat took, with the amount it gave.
+            NetEvent::ItemTaken { slot, effect, full } if slot == local => {
+                hud.picked(&effect, full);
+            }
+            // T08-049: the host's next level is announced by the host loop; this client follows it.
+            // T08-048: the host's statistics screen follows: its silence is not a lost connection.
+            NetEvent::LevelExit(_) => coop.note_host_level_over(),
+            // T08-023b: every player is out of lives; the host's screen decides what next.
+            NetEvent::TeamOutOfLives => playing.team_out = true,
+            NetEvent::ChapterRestored { .. } => playing.team_out = false,
+            NetEvent::PlayerRespawned { slot } if slot == local => {
+                playing.team_out = false;
+            }
+            // T09-269: the host ended the campaign: this screen plays the same sequence.
+            NetEvent::CampaignEnd(movie) => {
+                coop.note_host_level_over();
+                end = Some(movie);
+            }
+            // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
+            NetEvent::BombExploded { slot } => {
+                if let Some(vfs) = vfs {
+                    let scale = if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
+                    playing.bomb_glare = Some((SeriousBombGlare::read_or_retail(vfs), 0.0, scale));
+                }
+            }
+            // T08-043: the other players' shots are heard where they stand.
+            NetEvent::WeaponFired { slot, weapon }
+                if !playing.session.suppress_host_weapon_event(slot) =>
+            {
+                if let Some(info) = playing.session.player_info(slot)
+                    && let Some(vfs) = vfs
+                {
+                    let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                    sound.weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+                    // T08-048: and the flash at their muzzle.
+                    if let Some(body) = playing.seat_bodies.get_mut(&slot) {
+                        let now = playing.animation_time as f32;
+                        body.remote_fired(now);
+                        // T09-730: the word of a held trigger comes before the
+                        // beam does.
+                        let data = playing.weapon_cache.get(vfs, weapon);
+                        let delay = data.map_or(0.0, |d| d.timing.spin_up_time);
+                        body.remote_beam(weapon, now, delay);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    end
 }
 
 /// Whether the combo wielding switch is refused now: while riding, with the hands full or
@@ -807,6 +982,10 @@ struct App {
     profile_trip: profile_flow::ProfileTrip,
     /// T10-033: the save or load list, while it is up over a menu.
     slots: Option<SlotScreen>,
+    /// The single player set-up screen (T10-164), over the level list or the difficulty screen.
+    setup: Option<setup_screen::Setup>,
+    /// The demo being watched (T10-165); it has the whole screen.
+    demo: Option<demos::Demo>,
     /// The level whose picture the list shows now.
     slots_picture: Option<String>,
     /// T10-045: where the saves are; `None` in a run that keeps nothing.
@@ -1167,6 +1346,8 @@ impl App {
             profile_screen: None,
             profile_trip: Default::default(),
             slots: None,
+            setup: None,
+            demo: None,
             slots_picture: None,
             save_dir: None,
             mods_page: mods_flow::ModsPage::default(),
@@ -1296,10 +1477,6 @@ impl App {
         }
     }
 
-    fn new_picker(&self) -> LevelPicker {
-        LevelPicker::new(self.levels.shown_entries())
-    }
-
     /// T10-007b: what the developer console asked for (`map`, `quit`).
     fn run_console_requests(&mut self) {
         for request in self.dev.take_requests() {
@@ -1390,6 +1567,9 @@ impl App {
         self.pending_load = None;
         self.autosave_due = false;
         self.close_slots();
+        self.forget_profile_pages();
+        self.setup = None;
+        self.stop_demo();
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1397,6 +1577,19 @@ impl App {
             id,
             self.game.gameplay.difficulty,
         )));
+    }
+
+    /// T10-164: the profile's last level, which the level list opens on. A co-op level is not the profile's own.
+    fn keep_last_level(&mut self, id: &str) {
+        if self.coop.is_some() || self.game.last_level == id {
+            return;
+        }
+        self.game.last_level = id.to_string();
+        if let Some(path) = &self.options_path
+            && let Err(e) = options::save(path, &self.game)
+        {
+            tracing::warn!("could not save the options: {e}");
+        }
     }
 
     fn enter_play(&mut self, level: LoadedLevel, level_id: String, name: String) {
@@ -1588,6 +1781,8 @@ impl App {
         if let Some(coop) = &mut self.coop {
             coop.level_started(&mut session, &level_id);
         }
+        // T10-164: here, after the co-op game of a hosted level has been made.
+        self.keep_last_level(&level_id);
         let static_casters = crate::blob_shadow::static_casters(session.scene());
         self.forget_dropped_input();
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
@@ -1677,7 +1872,9 @@ impl App {
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
-        if let Some(dir) = &self.save_dir {
+        // A client's own records are of its own games (T10-155).
+        let client = self.coop.as_ref().is_some_and(|c| c.is_client());
+        if let Some(dir) = self.save_dir.as_ref().filter(|_| !client) {
             let level = playing
                 .session
                 .level_statistics(self.levels.par_seconds(&playing.level_id));
@@ -1704,7 +1901,7 @@ impl App {
         // T08-022c: the others keep what they hold too.
         self.pending_team = playing.seat_weapons.team();
         // T10-077: a client's own campaign is not where the host's game is.
-        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
+        if !client {
             self.autosave_next_level(id, carry);
         }
     }
@@ -1806,10 +2003,22 @@ impl App {
             _ => self.menu.open_pause(),
         }
         self.controls.release_all();
+        self.drop_held_scope();
         self.release_play_touch();
         self.menu_keys.clear();
         self.stick_armed = false;
         self.capture_cursor(false);
+    }
+
+    /// T09-855: a player who holds the scope (T10-010b) loses it when the game is held: the button's release is not
+    /// heard under a menu, the console or Netricsa.
+    fn drop_held_scope(&mut self) {
+        if self.game.accessibility.scope == ss2_ui::accessibility::HoldMode::Hold
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(zoom) = playing.sniper_zoom.as_mut()
+        {
+            zoom.deactivate();
+        }
     }
 
     fn leave_game(&mut self) {
@@ -1820,6 +2029,7 @@ impl App {
             self.coop_done = true;
             self.coop_wait = false;
         }
+        self.stop_demo();
         self.stop_movies();
         self.hud.close_netricsa();
         self.sound.end_level();
@@ -1830,6 +2040,7 @@ impl App {
         self.pending_team.clear();
         self.autosave_due = false;
         self.close_slots();
+        self.forget_profile_pages();
         self.phase = None;
         self.refresh_continue();
         self.controls.release_all();
@@ -1850,6 +2061,9 @@ impl App {
         if let Some(slots) = &self.slots {
             return Some(Place::Slots(slots.focus()));
         }
+        if let Some(setup) = &self.setup {
+            return Some(Place::Slots(setup.screen.focus()));
+        }
         match (self.state.scene, &self.phase) {
             (Scene::Menu, _) => {
                 // The buttons of an open question count as rows past the screen's own.
@@ -1869,18 +2083,28 @@ impl App {
     fn new_campaign(&mut self, difficulty: u8) {
         if let Some(chosen) = Difficulty::ALL.get(usize::from(difficulty)) {
             self.game.gameplay.difficulty = *chosen;
-            let mut core = self.state.settings.clone();
-            self.game.write_core(&mut core);
-            let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
-            effects.save_settings = true;
-            // The options file is read over the settings file at start: it must agree.
-            if let Some(path) = &self.options_path
-                && let Err(e) = options::save(path, &self.game)
-            {
-                tracing::warn!("could not save the options: {e}");
-            }
-            self.run_effects(effects);
+            self.keep_gameplay_options();
         }
+        self.start_campaign();
+    }
+
+    /// Keep the gameplay options chosen before a game: in the settings in force and in the files.
+    fn keep_gameplay_options(&mut self) {
+        let mut core = self.state.settings.clone();
+        self.game.write_core(&mut core);
+        let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
+        effects.save_settings = true;
+        // The options file is read over the settings file at start: it must agree.
+        if let Some(path) = &self.options_path
+            && let Err(e) = options::save(path, &self.game)
+        {
+            tracing::warn!("could not save the options: {e}");
+        }
+        self.run_effects(effects);
+    }
+
+    /// Load the campaign's first level for a new game.
+    fn start_campaign(&mut self) {
         // T09-579: nothing of an earlier game.
         self.pending_carry = None;
         self.pending_team.clear();
@@ -1898,6 +2122,10 @@ impl App {
 
     /// An input, and the sound it made if a menu took it.
     fn dispatch(&mut self, input: UiInput) {
+        // T10-012b: while a pad types, its inputs are the on-screen keyboard's.
+        if self.keyboard_nav(input) {
+            return;
+        }
         let before = self.menu_place();
         let on_button = matches!(
             (&before, input),
@@ -1917,8 +2145,8 @@ impl App {
     }
 
     fn take_input(&mut self, input: UiInput) {
-        // A movie takes the screen: the menus behind it hear nothing.
-        if self.movie.is_some() {
+        // A movie or a demo takes the screen: the menus behind it hear nothing.
+        if self.movie.is_some() || self.demo.is_some() {
             return;
         }
         if let Some(wizard) = &mut self.wizard {
@@ -1943,15 +2171,15 @@ impl App {
             self.slots_input(input);
             return;
         }
+        if self.setup.is_some() {
+            self.setup_input(input);
+            return;
+        }
         match self.state.scene {
             Scene::Playing => match &mut self.phase {
                 Some(Phase::Picking(picker)) => match picker.handle(input) {
-                    Some(PickerCommand::Start(id)) => {
-                        // T09-579: a level picked on its own starts from its chapter alone.
-                        self.pending_carry = None;
-                        self.pending_team.clear();
-                        self.start_loading(&id);
-                    }
+                    // T10-164: the set-up screen comes before the game.
+                    Some(PickerCommand::Start(id)) => self.open_setup(Some(id)),
                     Some(PickerCommand::Back) => {
                         self.leave_game();
                         self.state.scene = Scene::Menu;
@@ -2011,6 +2239,7 @@ impl App {
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
+                MenuCommand::OpenDemos => self.open_demos(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OpenPlayers => self.open_players(),
@@ -2190,7 +2419,7 @@ impl App {
             if let Some(r) = self.renderer.as_mut() {
                 r.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
                 r.set_view_distance(self.quality.view_distance);
-                r.set_lod_bias(self.quality.lod_bias);
+                r.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
             }
         }
         if (old.audio.voice, old.audio.ui) != (self.game.audio.voice, self.game.audio.ui) {
@@ -2436,6 +2665,14 @@ impl App {
             && self.slots.is_none()
             && self.open_cheats_page()
         {
+        } else if key == KeyCode::F1
+            && self.state.scene == Scene::Menu
+            && self.slots.is_none()
+            && self.setup.is_none()
+            && self.menu.screen() == ss2_ui::ScreenId::Difficulty
+        {
+            // T10-164: the original's way from the difficulty screen to the set-up.
+            self.open_setup(None);
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
         } else if let Some(nav) = nav_for_key(key) {
@@ -2726,6 +2963,9 @@ impl App {
         #[cfg(not(test))]
         crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
         self.levels = Arc::new(levels);
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
+        }
         // The profile of the newly chosen install may have other keys.
         let imported = self
             .levels
@@ -2790,6 +3030,11 @@ impl App {
             return;
         }
         let time_factor = self.time_factor();
+        // T10-165: a demo has the screen.
+        if self.demo.is_some() {
+            self.advance_demo(dt);
+            return;
+        }
         // A story movie stands over everything, the world included.
         if self.movie.is_some() {
             if let Some(coop) = &mut self.coop {
@@ -2878,6 +3123,34 @@ impl App {
                         self.coop_leave = Some(reason);
                     }
                     follow_level = coop.level_to_follow();
+                }
+                // T09-853: the world goes on behind the screen, and is heard. The player holds no trigger, so no
+                // weapon's loop goes on; with the pause menu up nothing else takes the fight's sounds.
+                self.sound.hush_weapons(&mut playing.sounds);
+                if let Some(coop) = &mut self.coop {
+                    client_end = client_events(
+                        &mut self.sound,
+                        &mut self.hud,
+                        &mut self.chat,
+                        self.levels.vfs(),
+                        playing,
+                        coop,
+                    );
+                }
+                level_sounds(
+                    &mut self.sound,
+                    &mut self.hud,
+                    &self.game.speech,
+                    self.levels.vfs(),
+                    playing,
+                    dt,
+                );
+                if self.state.scene != Scene::Playing {
+                    let fights = playing.session.take_combat_fx();
+                    if let Some(vfs) = self.levels.vfs() {
+                        let live: Vec<_> = playing.session.projectiles().views().collect();
+                        self.sound.fight(&mut playing.sounds, vfs, &fights, &live);
+                    }
                 }
             }
             // T10-008: the world stands while Netricsa's page or the console is open (as in the original, which pauses the
@@ -3005,108 +3278,15 @@ impl App {
                     }
                     // T08-049: the host changed level (or restarted it): load it, the connection stays.
                     follow_level = coop.level_to_follow();
-                    // The host's events that have no queue of their own (the sounds, effects and script lines
-                    // are in the normal queues). Stand-in: the local player's hurt edge and pickup line only;
-                    // other players' weapon sounds wait for a later task.
-                    if let Some(local) = coop.client_slot() {
-                        use ss2_game::play::coop_replication::NetEvent;
-                        for event in playing.session.take_replica_events() {
-                            match event {
-                                NetEvent::PlayerHurt { slot, amount, from } if slot == local => {
-                                    // T08-079: the flash is on the side the harm came from, as in one's own game.
-                                    let camera = playing.session.camera();
-                                    let towards = from.map(|d| {
-                                        [
-                                            d.dot(camera.right()),
-                                            d.dot(camera.up()),
-                                            d.dot(camera.forward()),
-                                        ]
-                                    });
-                                    self.hud.hit(f32::from(amount), towards);
-                                }
-                                // T10-014b: what somebody said.
-                                NetEvent::Chat { slot, text } => {
-                                    let name = playing.session.player_name(slot).unwrap_or("");
-                                    self.chat.heard(name, &text);
-                                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
-                                }
-                                // T09-012: a place somebody marked.
-                                NetEvent::Ping { slot, at, enemy } => {
-                                    let name = playing.session.player_name(slot).unwrap_or("");
-                                    playing.ping_marks.add(slot, name, at, enemy);
-                                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
-                                }
-                                // T10-077: who died, and of what.
-                                NetEvent::PlayerDied { slot, cause } => {
-                                    let name = |s| playing.session.player_name(s);
-                                    let line = crate::team_notes::death_line(
-                                        self.hud.strings(),
-                                        slot,
-                                        cause,
-                                        name,
-                                    );
-                                    playing.team_notes.tell(line);
-                                }
-                                // T08-045: what the host seat took, with the amount it gave.
-                                NetEvent::ItemTaken { slot, effect, full } if slot == local => {
-                                    self.hud.picked(&effect, full);
-                                }
-                                // T08-049: the host's next level is announced by the host loop; this client follows it.
-                                // T08-048: the host's statistics screen follows: its silence is not a lost connection.
-                                NetEvent::LevelExit(_) => coop.note_host_level_over(),
-                                // T08-023b: every player is out of lives; the host's screen decides what next.
-                                NetEvent::TeamOutOfLives => playing.team_out = true,
-                                NetEvent::ChapterRestored { .. } => playing.team_out = false,
-                                NetEvent::PlayerRespawned { slot } if slot == local => {
-                                    playing.team_out = false;
-                                }
-                                // T09-269: the host ended the campaign: this screen plays the same sequence.
-                                NetEvent::CampaignEnd(movie) => {
-                                    coop.note_host_level_over();
-                                    client_end = Some(movie);
-                                }
-                                // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
-                                NetEvent::BombExploded { slot } => {
-                                    if let Some(vfs) = self.levels.vfs() {
-                                        let scale =
-                                            if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
-                                        playing.bomb_glare = Some((
-                                            SeriousBombGlare::read_or_retail(vfs),
-                                            0.0,
-                                            scale,
-                                        ));
-                                    }
-                                }
-                                // T08-043: the other players' shots are heard where they stand.
-                                NetEvent::WeaponFired { slot, weapon }
-                                    if !playing.session.suppress_host_weapon_event(slot) =>
-                                {
-                                    if let Some(info) = playing.session.player_info(slot)
-                                        && let Some(vfs) = self.levels.vfs()
-                                    {
-                                        let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
-                                        self.sound.weapon_fired_at(
-                                            &mut playing.sounds,
-                                            vfs,
-                                            weapon,
-                                            at,
-                                        );
-                                        // T08-048: and the flash at their muzzle.
-                                        if let Some(body) = playing.seat_bodies.get_mut(&slot) {
-                                            let now = playing.animation_time as f32;
-                                            body.remote_fired(now);
-                                            // T09-730: the word of a held trigger comes before the
-                                            // beam does.
-                                            let data = playing.weapon_cache.get(vfs, weapon);
-                                            let delay = data.map_or(0.0, |d| d.timing.spin_up_time);
-                                            body.remote_beam(weapon, now, delay);
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
+                    client_end = client_events(
+                        &mut self.sound,
+                        &mut self.hud,
+                        &mut self.chat,
+                        self.levels.vfs(),
+                        playing,
+                        coop,
+                    )
+                    .or(client_end);
                     let status = coop.status();
                     if status != self.coop_status {
                         tracing::info!("co-op: {status}");
@@ -3118,65 +3298,14 @@ impl App {
                 } else {
                     playing.session.update(&input, dt);
                 }
-                // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
-                let ears = playing
-                    .cutscene
-                    .listener(playing.session.gameplay(), playing.animation_time as f32);
-                self.sound.frame(
-                    &mut playing.sounds,
-                    &mut playing.session,
-                    playing.weapons.as_ref().and_then(PlayerWeapons::current),
+                level_sounds(
+                    &mut self.sound,
+                    &mut self.hud,
+                    &self.game.speech,
                     self.levels.vfs(),
+                    playing,
                     dt,
-                    ears.as_ref(),
                 );
-                // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
-                // queued on the HUD (T10-003), which shows each for its stay.
-                let me = playing.session.local_slot();
-                for line in playing.session.gameplay_mut().take_script_messages() {
-                    // T08-055: a line to another seat is not for this screen.
-                    if !line.clear && !line.is_for(me) {
-                        continue;
-                    }
-                    // T09-538: `ClearConversation`.
-                    if line.clear {
-                        self.hud.clear_conversation();
-                        self.sound.clear_speech(&mut playing.sounds);
-                        continue;
-                    }
-                    tracing::info!(
-                        speaker = ?line.speaker,
-                        text = %line.text,
-                        stay = line.stay,
-                        "script message"
-                    );
-                    // T10-141: the Game options' boxes say which speakers are written and which are heard.
-                    // T10-160: and a dead player gets neither. The icon goes with the writing.
-                    let alive = playing.session.vitals().is_alive();
-                    let (written, heard) = hud_view::line_reaches(
-                        alive,
-                        self.game.speech.subtitles_of(line.speaker),
-                        self.game.speech.voice_of(line.speaker),
-                    );
-                    if written {
-                        self.hud
-                            .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
-                    }
-                    // T06-030: and heard.
-                    if let Some(sound) = &line.sound
-                        && heard
-                    {
-                        self.sound.say(&mut playing.sounds, line.speaker, sound);
-                    }
-                    // T09-286: a found secret's jingle.
-                    if let Some(jingle) = &line.jingle {
-                        self.sound.jingle(&mut playing.sounds, jingle);
-                        // T09-092: the finder's Netricsa icon stays for the message and half a second.
-                        if written {
-                            self.hud.show_netricsa_for(line.stay + 0.5);
-                        }
-                    }
-                }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 if drop_what_was_restored(playing) {
                     // T09-492: the player was booted again, and the view comes out of black.
@@ -3190,6 +3319,11 @@ impl App {
                     playing.session.set_checkpoint_carry(carry);
                     // T09-577: the original saves as every chapter starts.
                     self.autosave_due = true;
+                }
+                // T09-835: and what the other players hold, each for himself.
+                if playing.session.checkpoint_wants_team() {
+                    let team = playing.seat_weapons.here();
+                    playing.session.set_checkpoint_team(team);
                 }
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
@@ -3730,20 +3864,22 @@ impl App {
                         .subtitles_of(ss2_game::entities::Speaker::Netricsa),
                 );
                 let vertical = self.state.settings.vertical_weapons_list;
-                let state = hud_state_of(
+                let mut state = hud_state_of(
                     playing,
                     self.levels.vfs(),
                     aimed.as_ref(),
                     vertical,
                     &self.crosshair,
                 );
-                self.hud.set_reduce_flashing(
-                    self.game.accessibility.flash_strength(),
-                    self.game.accessibility.reduce_flashing,
-                );
-                // T06-012b: the subtitle size and box of the options.
-                self.hud
-                    .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
+                // T09-191's health colour of the crosshair, in the player's status colours (T10-010b).
+                if aimed.is_some()
+                    && let Some(crosshair) = &mut state.crosshair
+                {
+                    let palette = hud_view::status_palette(&self.game.accessibility);
+                    crosshair.color = hud_view::status_color(crosshair.color, palette);
+                }
+                // T06-012b, T10-010b: the options' flashes, subtitles, text size, contrast and status colours.
+                self.hud.set_accessibility(&self.game.accessibility);
                 self.hud.update(real_dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
@@ -3817,6 +3953,10 @@ impl App {
             self.start_loading(&level);
         }
         if let Some(movie) = client_end {
+            // T09-853: the end may come while a menu is up: its movies and statistics take the screen.
+            self.state.scene = Scene::Playing;
+            self.hud.close_netricsa();
+            self.close_slots();
             self.leave_level(None);
             self.level_over(None, Some(movie));
         }
@@ -3824,6 +3964,10 @@ impl App {
 
     fn redraw(&mut self) {
         profiling::profile_scope!("redraw");
+        if self.demo.is_some() {
+            self.redraw_demo();
+            return;
+        }
         let mut world = None;
         // The fog where the camera is (RFC 0013 amendment 4); none outside a level.
         let mut fog = None;
@@ -3844,6 +3988,18 @@ impl App {
         }
         let window_now = self.window.as_ref().map_or((1280, 720), |w| w.size());
         self.menu_view.set_window(window_now);
+        self.menu_view.set_accessibility(&self.game.accessibility);
+        // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
+        // Not on a phone: it reports 2.5 to 3.5, and nobody has looked at lines that tall on its small canvas.
+        let dpi = match &self.window {
+            Some(window) if !cfg!(target_os = "android") => window.scale_factor(),
+            _ => 1.0,
+        };
+        self.menu_view.set_system_scale(dpi, window_now);
+        self.hud.set_system_scale(dpi);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_system_scale(dpi);
+        }
         // T03-095: a level just loaded goes to the GPU a few steps a frame.
         let entering = if self.is_playing() && self.wizard.is_none() {
             let visible =
@@ -3886,6 +4042,14 @@ impl App {
                     let page = &self.coop_ux.page;
                     self.menu_view
                         .draw_over(|fonts, frame| page.draw(fonts, frame));
+                }
+                theme::BACKGROUND
+            }
+            _ if self.setup.is_some() => {
+                self.draw_list.clear();
+                if let Some(setup) = &self.setup {
+                    setup.screen.draw(&mut self.draw_list);
+                    skinned = self.menu_view.build_list(&self.draw_list);
                 }
                 theme::BACKGROUND
             }
@@ -4159,12 +4323,21 @@ impl App {
                 }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(vfs) = self.levels.vfs()
-                    && let Some(world) = playing.world.as_ref()
+                    && let Some(world) = playing.world.as_mut()
                 {
+                    // T06-068: what hangs on a model that broke or moved goes with it.
+                    let gameplay = playing.session.gameplay();
+                    let parents = &playing.session.scene().flare_parents;
+                    let now = crate::diamond_glow::standing(&world.flares, parents, |serial| {
+                        gameplay.hung_on_static(serial)
+                    });
+                    playing
+                        .diamond_glow
+                        .follow(renderer, &mut world.flares_shown, now);
                     playing.diamond_glow.update(
                         renderer,
                         vfs,
-                        &world.flares,
+                        &world.flares_shown,
                         &playing.session.gameplay().diamond_flares(),
                         playing.animation_time as f32,
                     );
@@ -4689,6 +4862,7 @@ impl App {
                     near,
                 ) {
                     camera = shot.camera;
+                    let shot = shot.soften_flash(self.game.accessibility.flash_strength());
                     if let Some(canvas) = crate::window_canvas(window.0 as u32, window.1 as u32) {
                         shot.draw_into(&canvas, &mut self.draw_list);
                     }
@@ -4730,7 +4904,11 @@ impl App {
                             at,
                         )
                     };
-                    playing.debris.take(&events, vfs, &poses);
+                    let gameplay = playing.session.gameplay();
+                    let speeds = |death: &ss2_game::combat_fx::DeathBurst| {
+                        gameplay.death_velocity(death.entity)
+                    };
+                    playing.debris.take(&events, vfs, &poses, &speeds);
                     // T09-201: a breaking model's camera shake.
                     for (place, params) in playing.debris.shakes(&events, vfs) {
                         playing.session.gameplay_mut().shake_from(place, params);
@@ -5029,6 +5207,10 @@ impl App {
                 black
             }
         });
+        // T10-010b: the placeholder screens; the skinned ones and the HUD take the option where they are built.
+        if self.game.accessibility.high_contrast && world.is_none() && !skinned {
+            ss2_ui::high_contrast::list(&mut self.draw_list);
+        }
         let (rendered, picture) = {
             profiling::profile_scope!("render");
             if let Some(overlay) = &dev_overlay
@@ -5158,6 +5340,7 @@ impl AppHandler for App {
                 if opened {
                     // What the game holds when the console opens is let go, so a key does not stay down behind it.
                     self.controls.release_all();
+                    self.drop_held_scope();
                 }
                 return self.control();
             }
@@ -5169,10 +5352,14 @@ impl AppHandler for App {
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
         }
-        if self.keyboard_mouse(&event) {
+        if self.keyboard_mouse(&event) || self.keyboard_pad(&event) {
             return self.control();
         }
         if self.mouse_as_finger(&event) {
+            return self.control();
+        }
+        // T10-165: a demo takes the keys and the mouse.
+        if self.demo.is_some() && self.demo_event(&event) {
             return self.control();
         }
         // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
@@ -5313,6 +5500,7 @@ impl AppHandler for App {
                 } else if let Some(slots) = &mut self.slots {
                     slots.wheel(dy);
                 } else if self.wizard.is_none()
+                    && self.setup.is_none()
                     && matches!(self.state.scene, Scene::Playing)
                     && let Some(Phase::Picking(picker)) = &mut self.phase
                 {
@@ -5496,7 +5684,9 @@ impl AppHandler for App {
         }
         let menu = (self.menu_view.ready() && self.phase.is_none()
             || matches!(self.phase, Some(Phase::Picking(_))))
-            && self.movie.is_none();
+            && self.movie.is_none()
+            // T10-165: a demo has no menu music over it.
+            && self.demo.is_none();
         if self.menu_view.ready() {
             self.sound.load_menu_sounds(&[
                 menu_view::MOVE_SOUND,
@@ -5507,12 +5697,17 @@ impl AppHandler for App {
             self.sound
                 .menu_music(menu_view::MUSIC, menu && self.game.audio.menu_music);
         }
+        let shared = self.coop.is_some()
+            && self.level_end.is_none()
+            && self.movie.is_none()
+            && matches!(&self.phase, Some(Phase::Playing(p)) if p.entry.is_none());
         self.sound.sync(
             &self.state.settings,
             netricsa::world_sound_heard(
                 self.is_playing(),
                 self.netricsa_open(),
                 self.console_holds_the_world(),
+                shared,
             ),
             menu,
         );
@@ -5528,8 +5723,16 @@ impl AppHandler for App {
             self.redraw();
         }
         self.end_stats_frame(was_playing, drawing.elapsed(), started.elapsed());
-        // T10-130: the options' maximum frame rate.
-        self.frame_limiter.wait(self.game.video.max_fps);
+        // T10-130: the options' maximum frame rate; T09-854: and 20 for a window without the focus.
+        let keeps_rate = self.hosting_coop()
+            || self.dedicated.is_some()
+            || self.frames_left.is_some()
+            || self.stats.as_ref().is_some_and(FrameStats::reports);
+        self.frame_limiter.wait(frame_limit::in_force(
+            self.game.video.max_fps,
+            self.window_focused,
+            keeps_rate,
+        ));
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {
@@ -5572,7 +5775,7 @@ impl PlatformApp for App {
             self.rebuild_dynamic_resolution();
             renderer.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
             renderer.set_view_distance(self.quality.view_distance);
-            renderer.set_lod_bias(self.quality.lod_bias);
+            renderer.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
             renderer.set_render_scale(if self.quality.dynamic_resolution {
                 self.dynres.scale()
             } else {
@@ -5645,6 +5848,25 @@ mod campaign_tests;
 /// scale is the cheapest thing to give up (the UI is drawn at the screen's own resolution either way). Dynamic resolution may still
 /// go lower. Any other platform keeps the tier's own scale.
 pub(crate) const PHONE_RENDER_SCALE: f32 = 0.75;
+
+/// The bias the models' levels are chosen by: the quality's own on top of the install's `ren_fLODBias`
+/// ([`crate::level_session::install_lod_bias`]), as the particle amount of the install is kept under the quality's.
+fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
+    with_install_bias(
+        quality.lod_bias,
+        vfs.map_or(0.0, crate::level_session::install_lod_bias),
+    )
+}
+
+/// A quality that saves on the models (a bias above 0) is not made finer by the install's value, which its owner may have
+/// chosen for the original on a card that has little trouble with it.
+fn with_install_bias(quality: f32, install: f32) -> f32 {
+    if quality > 0.0 {
+        quality + install.max(0.0)
+    } else {
+        quality + install
+    }
+}
 
 /// `tier` as a player on a phone starts with it: the render scale no higher than [`PHONE_RENDER_SCALE`].
 pub(crate) fn phone_default_quality(mut tier: QualitySettings) -> QualitySettings {

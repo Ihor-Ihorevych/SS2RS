@@ -77,6 +77,8 @@ pub enum SlotMode {
     Load,
     /// The Extras page (T10-091): the entries are the game's movies; choosing one gives [`SlotCommand::Load`] with it.
     Movies,
+    /// The demos (T10-165): choosing one gives [`SlotCommand::Load`] with its file, and the host plays it.
+    Demos,
     /// The mod page (T13-007): the entries are the install's mods, the row's right text says on or off, the details
     /// describe the mod; choosing one gives [`SlotCommand::Load`] with its id and the host turns it on or off. Left
     /// and right give [`SlotCommand::Move`]: the host changes the load order (T13-007b).
@@ -91,6 +93,7 @@ impl SlotMode {
     pub(crate) fn nothing(self) -> &'static str {
         match self {
             Self::Movies => "No movies.",
+            Self::Demos => "No demos.",
             Self::Mods => "No mods are installed.",
             Self::Players => "Nobody else is in the game.",
             _ => "No saved games.",
@@ -293,6 +296,17 @@ impl SlotScreen {
         });
         self.entries = entries;
         self.set_focus(self.focus);
+    }
+
+    /// The same list anew, as the game goes on under it: the focus stays on its entry and the list where it was scrolled.
+    pub fn refresh_entries(&mut self, entries: Vec<SlotEntry>) {
+        let kept = self.focused().map(|e| e.file.clone());
+        let scroll = self.scroll;
+        self.set_entries(entries);
+        if let Some(kept) = kept {
+            self.focus_file(&kept);
+        }
+        self.scroll = scroll.min(self.max_scroll());
     }
 
     /// Which screen it is.
@@ -585,6 +599,7 @@ impl SlotScreen {
             SlotMode::Save => "Save game",
             SlotMode::Load => "Load game",
             SlotMode::Movies => "Movies",
+            SlotMode::Demos => "Play demos",
             SlotMode::Mods => "Mods",
             SlotMode::Players => "Players",
         };

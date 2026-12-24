@@ -1,5 +1,6 @@
 //! Tests of the static models that break (hand-built records and setups).
 
+use ss2_core::math::Mat4;
 use ss2_sim::{RecordMember, Transform};
 
 use super::*;
@@ -100,6 +101,19 @@ fn shots_break_a_model_into_its_next_phase_and_then_away() {
     assert_eq!(world.settle_scenery(), [(2..4, false)]);
     assert!(world.is_hidden(ids[0]));
     assert!(world.damage_targets_mut().is_empty());
+}
+
+/// T06-068: a flare on a model goes with it.
+#[test]
+fn what_hangs_on_a_model_is_gone_once_it_breaks() {
+    let (mut world, ids) = world(&[model(1), model(2)], vec![palm(1), palm(2)]);
+    assert_eq!(world.hung_on_static(1), Some(Mat4::IDENTITY));
+    world.action_for_test(MacroValue::Entity(ids[0]), "macDestroyOnePhase", &[]);
+    world.action_for_test(MacroValue::Entity(ids[1]), "Disappear", &[]);
+    world.settle_scenery();
+    assert_eq!(world.hung_on_static(1), None, "broken");
+    assert_eq!(world.hung_on_static(2), None, "made to disappear");
+    assert_eq!(world.hung_on_static(99), Some(Mat4::IDENTITY), "not known");
 }
 
 #[test]
@@ -599,4 +613,27 @@ fn a_kick_through_every_phase_blasts_once() {
     world.settle_scenery();
     assert_eq!(world.take_model_breaks().len(), 2);
     assert_eq!(world.take_death_explosions().len(), 1);
+}
+
+/// T09-855: the effects on a model end when a phase of it breaks, not on one that stays.
+#[test]
+fn an_effect_on_a_model_that_stays_goes_on() {
+    let effect = |parent| {
+        Record {
+            parent: Some(parent),
+            ..Record::new(2, "CEffectEntity")
+        }
+        .member("CEffectEntity", "en_bAutoStart", RecordValue::Int(1))
+    };
+    let kept = model(1).member(
+        "CStaticModelProperties",
+        "ep_bDisableDestruction",
+        RecordValue::Int(1),
+    );
+    for (record, emits) in [(kept, true), (model(1), false)] {
+        let (mut world, ids) = world(&[record, effect(1)], vec![palm(1)]);
+        hit(&mut world, 1000.0, DamageType::Piercing);
+        let _ = world.settle_scenery();
+        assert_eq!(world.effect_emitting(ids[1]), Some(emits));
+    }
 }

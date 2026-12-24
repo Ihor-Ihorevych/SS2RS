@@ -105,13 +105,13 @@ fn line(
         out.cmds.push(HudCmd::Text {
             pos: at,
             text: Cow::Owned(text.to_owned()),
-            px: m.len(FALLBACK_PX),
+            px: m.font_px(FALLBACK_PX, 1, m.text),
             color,
             align,
         });
         return;
     };
-    let px = m.len(scale);
+    let px = m.font_px(scale, font.line_height(), m.text);
     let drop = m.len(1.0);
     let shadow_at = Vec2 {
         x: at.x + drop,
@@ -248,10 +248,10 @@ pub fn respawn_prompt(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame
     let centre = m.center();
     let (w, h) = match res.messages {
         Some(font) => {
-            let px = m.len(RESPAWN_SCALE);
+            let px = m.font_px(RESPAWN_SCALE, font.line_height(), m.text);
             (font.width(text) as f32 * px, font.line_height() as f32 * px)
         }
-        None => (m.len(200.0), m.len(FALLBACK_PX * 1.3)),
+        None => (m.len(200.0) * m.text, m.len(FALLBACK_PX * 1.3) * m.text),
     };
     let pad = m.len(4.0);
     out.quad(
@@ -294,10 +294,10 @@ pub fn game_over(
     let gap = m.len(3.0);
     let measure = |text: &str| match res.messages {
         Some(font) => {
-            let px = m.len(RESPAWN_SCALE);
+            let px = m.font_px(RESPAWN_SCALE, font.line_height(), m.text);
             (font.width(text) as f32 * px, font.line_height() as f32 * px)
         }
-        None => (m.len(200.0), m.len(FALLBACK_PX * 1.3)),
+        None => (m.len(200.0) * m.text, m.len(FALLBACK_PX * 1.3) * m.text),
     };
     let ((title_w, title_h), (hint_w, hint_h)) = (measure(title), measure(hint));
     let w = title_w.max(hint_w);

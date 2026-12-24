@@ -159,6 +159,56 @@ fn a_team_respawn_keeps_the_weapons_the_player_holds() {
     assert!(!given.weapons.contains_key("2"), "{given:?}");
 }
 
+/// T09-835: a restart gives every player of a team his own inventory back, also from a saved game.
+#[test]
+fn a_team_restart_gives_each_player_his_own_inventory() {
+    use crate::coop::PlayerSlot;
+    let (mut s, _, _) = level();
+    let (mut loaded, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.set_checkpoint_carry(carry("2"));
+    assert!(s.checkpoint_wants_team());
+    let mut client = carry("5");
+    client.health = 40;
+    s.set_checkpoint_team(vec![("Client".into(), client)]);
+    assert!(!s.checkpoint_wants_team());
+    loaded
+        .load_state(&s.save_state().expect("encodes"))
+        .expect("loads");
+    assert!(loaded.seat_player(PlayerSlot(1), "Client"));
+    for s in [&mut s, &mut loaded] {
+        assert!(s.restart_chapter());
+        let host = s.boot_inventory(PlayerBoot::Restart, &carry("9")).unwrap();
+        assert!(host.weapons.contains_key("2"), "{host:?}");
+        let client = s
+            .boot_inventory_of(PlayerSlot(1), PlayerBoot::Restart, &carry("9"))
+            .unwrap();
+        assert!(client.weapons.contains_key("5"), "{client:?}");
+        assert!(!client.weapons.contains_key("2"), "{client:?}");
+        let health = s.as_seat(PlayerSlot(1), |s| s.health());
+        assert_eq!(health, Some(40.0));
+    }
+    // One whose inventory is made after the chapter began is kept from then, once.
+    assert!(s.seat_player(PlayerSlot(3), "Slow"));
+    s.add_checkpoint_seat("Slow", carry("7"));
+    s.add_checkpoint_seat("Slow", carry("8"));
+    s.add_checkpoint_seat("Client", carry("8"));
+    for (slot, weapon) in [(3, "7"), (1, "5")] {
+        let given = s
+            .boot_inventory_of(PlayerSlot(slot), PlayerBoot::Restart, &carry("9"))
+            .unwrap();
+        assert!(given.weapons.contains_key(weapon), "{given:?}");
+        assert!(!given.weapons.contains_key("8"), "{given:?}");
+    }
+    // One who was not there when the chapter began is not handed the host's.
+    assert!(s.seat_player(PlayerSlot(2), "Late"));
+    let late = s
+        .boot_inventory_of(PlayerSlot(2), PlayerBoot::Restart, &carry("9"))
+        .unwrap();
+    assert_eq!(Some(late), s.join_inventory());
+}
+
 /// T09-834: who joins gets the current chapter's loadout with the earlier chapters' weapons.
 #[test]
 fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
@@ -475,4 +525,100 @@ fn the_scripts_of_a_chapter_find_the_player_again_after_a_death() {
 
     s.return_to_chapter(crate::entities::ResetKind::Death);
     assert_eq!(found(&s), 1, "and after a death");
+}
+
+/// T09-855: "Restart Chapter" and the team's "Continue Playing" put every player at the chapter,
+/// not only the one whose machine asked.
+#[test]
+fn a_reset_to_the_chapter_brings_the_whole_team_to_its_start() {
+    use crate::coop::PlayerSlot;
+    for restart in [true, false] {
+        let (mut s, _, _) = level();
+        assert!(s.seat_player(PlayerSlot(1), "Client"));
+        s.update(&PlayInput::default(), DT);
+        let away = s.scene().start().position + Vec3::new(-12.0, 0.0, -12.0);
+        s.as_seat(PlayerSlot(1), |s| s.teleport(away));
+        if restart {
+            assert!(s.restart_chapter());
+        } else {
+            s.continue_after_game_over();
+        }
+        let start = s.feet();
+        let client = s.as_seat(PlayerSlot(1), |s| s.feet()).expect("seated");
+        assert!(
+            client.distance(start) < 2.0,
+            "restart {restart}: {client} from {start}"
+        );
+        assert!(client.distance(start) > 0.3, "not on top of each other");
+    }
+}
+
+/// T09-855: what a seat had of the old world is gone in every seat alike.
+#[test]
+fn a_restart_takes_the_old_worlds_things_from_every_seat_alike() {
+    use crate::coop::PlayerSlot;
+    #[derive(serde::Serialize)]
+    struct Open {
+        held: f32,
+        open: std::collections::BTreeMap<u64, f32>,
+    }
+    let bytes = rmp_serde::to_vec_named(&Open {
+        held: 0.5,
+        open: [(7, 1.0)].into(),
+    })
+    .unwrap();
+    let grip: crate::solid_bodies::Grip = rmp_serde::from_slice(&bytes).unwrap();
+    let (mut s, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    let dirty = |s: &mut PlaySession| {
+        s.pickups.add_score(5);
+        s.grip = grip.clone();
+    };
+    dirty(&mut s);
+    s.as_seat(PlayerSlot(1), dirty);
+    assert!(s.restart_chapter());
+    let clean = |s: &mut PlaySession| (s.pickups.score(), s.grip.passes(7));
+    assert_eq!(clean(&mut s), (0, false), "the host");
+    assert_eq!(
+        s.as_seat(PlayerSlot(1), clean),
+        Some((0, false)),
+        "the client"
+    );
+}
+
+/// T09-855: the app drops its scope when the level is put back, so the session's view does too.
+#[test]
+fn a_level_put_back_is_seen_without_the_scope() {
+    let (mut s, _, _) = level();
+    s.update(&PlayInput::default(), DT);
+    s.set_sniper_zoom(0.25, 4.0);
+    assert!(s.restart_chapter());
+    assert!(s.take_restored());
+    assert!(!s.is_zoomed());
+}
+
+/// T09-855: "Restart Chapter" is not a level's start: statistics frozen by "Continue Playing"
+/// stay frozen, at the chapter's time.
+#[test]
+fn a_restart_leaves_the_statistics_frozen() {
+    let (mut s, _, _) = level();
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+    }
+    s.game_mode_mut().set_lives_state(0, true);
+    s.continue_after_game_over();
+    assert!(s.game_mode().frozen_at().is_some_and(|t| t > 1.0));
+    assert!(s.restart_chapter());
+    assert!(
+        s.game_mode().frozen_at().is_some_and(|t| t < 0.5),
+        "{:?}",
+        s.game_mode().frozen_at()
+    );
+    // A chapter saved before "Continue Playing" gives lives back: a death takes one, as ever.
+    use crate::rules::GameMode as _;
+    s.game_mode_mut().set_lives_state(2, false);
+    let mut mode = *s.game_mode();
+    assert_eq!(mode.on_player_death(), crate::rules::DeathOutcome::Respawn);
+    assert_eq!(mode.lives_left(), Some(1));
 }

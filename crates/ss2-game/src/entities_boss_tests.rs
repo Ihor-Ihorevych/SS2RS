@@ -458,6 +458,18 @@ fn a_moment_s_blasts_are_those_of_the_attack_run_last() {
     }
 }
 
+/// T09-855: `macDisableAI` on an AI already off does nothing more: what it took up since stays.
+#[test]
+fn disabling_an_ai_that_is_off_forgets_nothing() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_at(1, [0.0; 3])]);
+    let id = report.entities[0].1.unwrap();
+    world.boss_action(&[id], "macDisableAI", &[]);
+    world.puppet_mut(id).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(0));
+    world.boss_action(&[id], "macDisableAI", &[]);
+    assert!(world.puppet(id).unwrap().blackboard.foe.is_some());
+}
+
 /// T09-259: `macNotifyAIEnabled` is owed until the AI is on.
 #[test]
 fn an_ai_enabled_notice_waits_for_the_ai() {

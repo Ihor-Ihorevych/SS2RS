@@ -261,3 +261,49 @@ fn a_puppet_on_a_sliding_leaf_stands_on_it_and_is_carried_by_it() {
     );
     assert!((carried.y - 2.0).abs() < 1e-3, "{carried:?}");
 }
+
+/// T09-855: a door's hulls go from under a puppet that stands still: it falls at once.
+#[test]
+fn a_puppet_whose_door_goes_falls_although_it_stands_still() {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.5, 2.0, 0.0])),
+        ..Record::new(10, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(10))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let report = world.spawn_records(&[record]);
+    let puppet = report.entities[0].1.unwrap();
+    let door = sliding_door(&mut world, false, true);
+    let mut physics = QueryWorld::new();
+    // A floor under the door.
+    let (a, b) = (Vec3::new(-20.0, -3.0, -20.0), Vec3::new(20.0, -3.0, 20.0));
+    let mesh = ss2_physics::spatial::TriMesh::new(
+        &[a, Vec3::new(a.x, -3.0, b.z), b, Vec3::new(b.x, -3.0, a.z)],
+        &[0, 1, 2, 0, 2, 3],
+    )
+    .unwrap();
+    let materials = vec![ss2_physics::query::PhysMaterialId(0); mesh.triangle_count()];
+    physics.set_static(mesh, materials).unwrap();
+    let far = [Vec3::new(500.0, 0.0, 500.0)];
+    let mut tick = |world: &mut GameplayWorld| {
+        world.think_mechanisms(1.0 / 60.0);
+        physics.set_dynamic(world.colliders());
+        world.think_ai(&physics, &far, &crate::ai::AiProfile::default(), 1.0 / 60.0);
+    };
+    for _ in 0..30 {
+        tick(&mut world);
+    }
+    assert_eq!(
+        world.puppet(puppet).unwrap().ground.door(),
+        Some(door.to_u64())
+    );
+    world.doors.remove(&door);
+    for _ in 0..90 {
+        tick(&mut world);
+    }
+    let y = world.puppet(puppet).unwrap().position.y;
+    assert!((y + 3.0).abs() < 1e-3, "on the floor: {y}");
+}

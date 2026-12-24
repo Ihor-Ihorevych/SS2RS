@@ -67,6 +67,11 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         }
         return coop_shot(&what, game, &mut renderer, &mut view, size, out);
     }
+    // A diagnostic: `SS2_SHOT_SETUP=1` draws the single player set-up screen (T10-164), `warn` with the multipliers
+    // changed and the warning shown.
+    if let Ok(what) = std::env::var("SS2_SHOT_SETUP") {
+        return setup_shot(&what, &mut renderer, &mut view, out);
+    }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
         return statistics_shot(&mut renderer, &mut view, out);
@@ -94,8 +99,8 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             }
         }
         ScreenId::Options => {
-            // The original's main menu has "MULTIPLAYER" above it (T10-150).
-            for _ in 0..1 + usize::from(menu.is_original()) {
+            // The original's main menu has "MULTIPLAYER" and "PLAY DEMOS" above it (T10-150, T10-165).
+            for _ in 0..1 + 2 * usize::from(menu.is_original()) {
                 menu.handle(UiInput::Nav(NavInput::Down));
             }
             menu.handle(UiInput::Nav(NavInput::Activate));
@@ -172,9 +177,9 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             menu.open_cheats();
         }
         ScreenId::About => {
-            // About is the fourth row of the placeholder's main menu, the eighth of the original's (after Profile Settings, Extras, Mods and the game
-            // folder).
-            for _ in 0..if menu.is_original() { 7 } else { 3 } {
+            // About is the fourth row of the placeholder's main menu, the ninth of the original's (after Play Demos, Profile Settings, Extras, Mods
+            // and the game folder).
+            for _ in 0..if menu.is_original() { 8 } else { 3 } {
                 menu.handle(UiInput::Nav(NavInput::Down));
             }
             menu.handle(UiInput::Nav(NavInput::Activate));
@@ -529,7 +534,33 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
-/// Write `image` to `out` as a PNG, creating the folder; an existing file is replaced.
+fn setup_shot(
+    what: &str,
+    renderer: &mut Renderer,
+    view: &mut MenuView,
+    out: &Path,
+) -> Result<(), String> {
+    use ss2_ui::single_setup::{SetupOptions, SetupScreen};
+    let warn = what == "warn";
+    let options = SetupOptions {
+        difficulty: 2,
+        enemy_multiplier: if warn { 4 } else { -1 },
+        enemy_max_multiplier: 1000,
+        rocket_jumping: true,
+        combo_weapons: true,
+        sprinting: true,
+        use_lives: true,
+    };
+    let mut list = DrawList::default();
+    SetupScreen::new(options, "Approaching the Village").draw(&mut list);
+    let image = if view.build_list(&list) {
+        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+    } else {
+        renderer.render_to_image(&list, theme::BACKGROUND)
+    };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
 fn slots_shot(
     mode: &str,
     game: Option<GameData>,
@@ -542,6 +573,7 @@ fn slots_shot(
     let movies = mode == "movies";
     let mods = mode == "mods";
     let players = mode == "players";
+    let demos = mode == "demos";
     let mode = if mode == "save" {
         SlotMode::Save
     } else {
@@ -636,9 +668,14 @@ fn slots_shot(
             screen.handle(UiInput::Nav(NavInput::Activate));
         }
     }
+    if demos {
+        // T10-165: the PLAY DEMOS list of this install.
+        let entries = levels.data_folder().map(crate::app::demos::demo_list);
+        screen = SlotScreen::new(SlotMode::Demos, entries.unwrap_or_default());
+    }
     let picture = screen
         .focused()
-        .filter(|_| !players)
+        .filter(|_| !players && !demos)
         .and_then(|e| crate::loading_screen::level_picture(renderer, &levels, &e.level_id));
     view.set_level_picture(renderer, picture);
     let mut list = DrawList::default();
@@ -651,6 +688,7 @@ fn slots_shot(
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
+/// Write `image` to `out` as a PNG, creating the folder; an existing file is replaced.
 pub fn save_png(out: &Path, image: &ImageRgba8) -> Result<(), String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)

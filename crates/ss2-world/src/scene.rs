@@ -685,6 +685,8 @@ pub struct LevelScene {
     pub blooms: Vec<BloomVolume>,
     /// The lens flares and lamp glows (T04-089), their textures indices into [`LevelScene::textures`].
     pub flares: Vec<ss2_render_api::flares::Flare<u32>>,
+    /// The flares that hang on an entity (T06-068): the index in `flares` and the entity's serial.
+    pub flare_parents: Vec<(usize, u32)>,
     /// Animated models the skinned instances refer to (RFC 0013 amendment 8).
     pub skinned_models: Vec<SkinnedModelData>,
     /// Placed animated models: drawn skinned and posed every frame by the app; they are not in `instances`.
@@ -713,6 +715,13 @@ pub struct LevelScene {
     /// by the entity's serial, in the model's own space like [`ModelData::collision`]. Read it through
     /// [`LevelScene::static_collision`] and [`LevelScene::animated_collision`].
     pub own_hulls: std::collections::BTreeMap<u32, OwnHulls>,
+    /// The level's vis boxes (`docs/re/wld-visibility.md`; RFC 0013 amendment 57): what is in one's group is not drawn
+    /// beyond its cull distance.
+    pub vis_boxes: Vec<ss2_render_api::model_cull::VisBox>,
+    /// The vis box of each placement that is in a group, by its entity ([`Instance::entity`]).
+    pub vis_members: std::collections::BTreeMap<u32, usize>,
+    /// The position and the vis box of each flare that is in a group.
+    pub vis_flares: Vec<(Vec3, usize)>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -1789,6 +1798,9 @@ impl LevelScene {
             surfaces: CollisionSurfaces::default(),
         };
         Self {
+            vis_boxes: Vec::new(),
+            vis_members: Default::default(),
+            vis_flares: Vec::new(),
             name: "test room".to_string(),
             gravity: Vec3::new(0.0, -30.0, 0.0),
             models: vec![ModelData {
@@ -1844,6 +1856,7 @@ impl LevelScene {
             hazes: vec![TEST_HAZE],
             blooms: vec![TEST_BLOOM],
             flares: Vec::new(),
+            flare_parents: Vec::new(),
             skinned_models: Vec::new(),
             skinned_instances: Vec::new(),
             movable: MovablePlacements::default(),

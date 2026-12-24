@@ -40,6 +40,7 @@ fn plank(spread: Spread) -> DestructionDebris {
         rotation: Quat::IDENTITY,
         bone: String::new(),
         spread,
+        transfer_velocity: true,
     }
 }
 
@@ -71,6 +72,23 @@ fn a_piece_flies_falls_lies_and_goes() {
         debris.step(&world, gravity, 0.05);
     }
     assert!(debris.pieces().is_empty());
+}
+
+#[test]
+fn a_piece_takes_the_breakers_velocity_when_its_effect_says_so() {
+    let mut moving = broke();
+    moving.velocity = Vec3::new(3.0, 0.0, -1.0);
+    for (transfer, velocity) in [
+        (true, Vec3::new(3.0, 5.0, -1.0)),
+        (false, Vec3::new(0.0, 5.0, 0.0)),
+    ] {
+        let mut effect = plank(Spread::Point);
+        effect.transfer_velocity = transfer;
+        let mut debris = Debris::default();
+        debris.spawn(&effect, &moving);
+        let flying = debris.pieces()[0].flying().unwrap();
+        assert!((flying - velocity).length() < 1e-4, "{transfer}: {flying}");
+    }
 }
 
 /// The plank's piece with its toughness and whether it breaks with its time.

@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use crate::accessibility::TEXT_SCALE_RANGE;
 use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
 
@@ -280,15 +281,45 @@ pub enum HudCmd {
     },
 }
 
+/// The most the text size makes a line of the menus bigger: their rows are where the original put them.
+const MAX_MENU_TEXT: f32 = 1.25;
+
 /// The HUD of one frame. [`HudFrame::clear`] keeps the capacity, so filling it again every frame does not
 /// allocate (`docs/UI_BUDGET.md`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HudFrame {
     /// The commands, back to front.
     pub cmds: Vec<HudCmd>,
+    /// How many times as big the menus' letters are drawn into this frame (the accessibility option, T10-010b); 0, the
+    /// default, is as authored.
+    pub text_scale: f32,
+    /// The lowest line of text the menus draw into this frame, in their canvas units (T10-057b); 0 is none.
+    pub min_text: f32,
 }
 
 impl HudFrame {
+    /// A line of the menus' text `height` canvas units high, as this frame draws it: its new height, and how far up
+    /// it moves so that its middle stays. A row has room for a quarter more, no further.
+    pub fn menu_line(&self, height: f32) -> (f32, f32) {
+        let grow = if self.text_scale > 0.0 {
+            self.text_scale.clamp(TEXT_SCALE_RANGE.0, MAX_MENU_TEXT)
+        } else {
+            1.0
+        };
+        let new = (height * grow).max(self.min_text);
+        (new, (new - height) / 2.0)
+    }
+
+    /// How many times as wide and high the letters of a line `height` canvas units high come out: what text broken into
+    /// lines before it is drawn has to leave room for.
+    pub fn menu_grow(&self, height: f32) -> f32 {
+        if height > 0.0 {
+            self.menu_line(height).0 / height
+        } else {
+            1.0
+        }
+    }
+
     /// Empty the frame, keeping its capacity.
     pub fn clear(&mut self) {
         self.cmds.clear();

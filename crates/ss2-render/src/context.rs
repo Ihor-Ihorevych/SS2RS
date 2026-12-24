@@ -581,6 +581,7 @@ impl Renderer {
         fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.set_fxaa(self.fxaa);
         fresh.ui_scale = self.ui_scale;
+        fresh.text.min_px = self.text.min_px;
         fresh.world = WorldGpu::new(
             &fresh.device,
             &fresh.queue,
@@ -733,6 +734,12 @@ impl Renderer {
         if scale.is_finite() {
             self.ui_scale = scale.clamp(0.5, 1.0);
         }
+    }
+
+    /// The display's system scale factor (1.0 for 100 %, the default): above it no line of the embedded font is drawn
+    /// smaller than `ss2_ui::scale::min_text_px` (T10-057b).
+    pub fn set_system_scale(&mut self, scale: f32) {
+        self.text.min_px = ss2_ui::scale::min_text_px(scale);
     }
 
     /// The canvas the UI is drawn on in a window of `size` pixels (neither side 0).
@@ -1986,6 +1993,19 @@ impl Renderer {
         self.world.set_skinned_mesh_fade_distance(mesh, distance)
     }
 
+    /// The level's vis boxes and the group each placement (by its model-to-world matrix) and flare (by its position) is
+    /// in (RFC 0013 amendment 57, T04-145): past a box's cull distance from the eye its group is not drawn
+    /// (`ss2_render_api::model_cull::vis_groups_drawn`). Give every placement, the ones in no group with `None`.
+    /// Replaces the earlier lists; call it before [`Renderer::set_world`].
+    pub fn set_vis_boxes(
+        &mut self,
+        boxes: &[ss2_render_api::model_cull::VisBox],
+        placements: &[(ss2_core::math::Mat4, Option<usize>)],
+        flares: &[(ss2_core::math::Vec3, Option<usize>)],
+    ) {
+        self.world.set_vis_boxes(boxes, placements, flares);
+    }
+
     /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their
     /// model-to-world matrix: a static instance placed by exactly that matrix takes the values, which can only shorten
     /// its mesh's distance. Replaces the earlier list; call it before [`Renderer::set_world`].
@@ -1999,7 +2019,7 @@ impl Renderer {
         self.world.set_placement_culls(placements);
     }
 
-    /// Set the quality's `lod_bias` (-1 to 3; [`ss2_render_api::quality::QualitySettings::lod_bias`]): every model is
+    /// Set the quality's `lod_bias` (-4 to 4; [`ss2_render_api::quality::QualitySettings::lod_bias`]): every model is
     /// judged at 2 to the power of it times its distance, so a higher bias draws coarser levels sooner and 0 is the
     /// original's own distances. It takes effect on the next frame. A caller that has the original's multiplier
     /// (`ren_fLODBias`) passes its base-2 logarithm.

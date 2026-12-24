@@ -18,7 +18,7 @@
 //! [`QualitySettings::view_distance`](crate::quality::QualitySettings) multiplies the distances, so the highest
 //! settings never cull nearer than the original does.
 
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 
 use crate::Aabb;
 
@@ -55,6 +55,70 @@ impl PlacementCull {
     pub fn is_set(&self) -> bool {
         self.cull.is_some() || self.fade_length.is_some()
     }
+}
+
+/// A vis box of a level: a hand-placed box naming a group of placements, none of which is drawn once the eye is
+/// farther from the box than its cull distance (`docs/re/wld-visibility.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisBox {
+    /// The world rotation of the box.
+    pub rotation: Quat,
+    /// The world position of its centre.
+    pub center: Vec3,
+    /// Half of its edge lengths.
+    pub half: Vec3,
+    /// The group's cull distance in metres; `None` without a limit.
+    pub cull: Option<f32>,
+    /// The box this one is a member of: beyond that one's distance this group is gone too.
+    pub parent: Option<usize>,
+}
+
+impl VisBox {
+    /// The distance in metres from `eye` to the box, 0 inside it.
+    pub fn distance(&self, eye: Vec3) -> f32 {
+        let local = self.rotation.inverse() * (eye - self.center);
+        (local - local.clamp(-self.half.abs(), self.half.abs())).length()
+    }
+}
+
+/// Whether the group of each of `boxes` is drawn from `eye`, into `drawn`: the eye is nearer to the box, and to every
+/// box it is nested in, than that box's cull distance times the `view_distance` option. The distance is cut at once,
+/// without a fade. `scale` multiplies the measured distance: the view's zoom times the quality bias's
+/// [`cull_factor`], the latter never above 1, so that no setting cuts a group nearer than the level says.
+pub fn vis_groups_drawn(
+    boxes: &[VisBox],
+    eye: Vec3,
+    scale: f32,
+    view_distance: f32,
+    drawn: &mut Vec<bool>,
+) {
+    let view = if view_distance.is_finite() && view_distance > 0.0 {
+        view_distance
+    } else {
+        1.0
+    };
+    // A NaN distance leaves the group drawn.
+    let near = |b: &VisBox| {
+        b.cull.is_none_or(|cull| {
+            let distance = b.distance(eye) * scale;
+            distance.is_nan() || distance < limit(cull) * view
+        })
+    };
+    drawn.clear();
+    drawn.extend((0..boxes.len()).map(|start| {
+        let mut at = Some(start);
+        // Bounded by the list's length, so that a circle ends.
+        for _ in 0..boxes.len() {
+            let Some(b) = at.and_then(|i| boxes.get(i)) else {
+                break;
+            };
+            if !near(b) {
+                return false;
+            }
+            at = b.parent;
+        }
+        true
+    }));
 }
 
 /// The multiplier the cull distances are compared with, for a quality `lod_bias` (the base-2 logarithm of
@@ -252,6 +316,63 @@ mod tests {
         assert!(cull_factor(f32::MAX).is_finite());
         // A finer setting (Ultra's -0.5) keeps things farther, never nearer.
         assert!(cull_factor(-0.5) < 1.0);
+    }
+
+    fn vis(center: Vec3, cull: Option<f32>, parent: Option<usize>) -> VisBox {
+        VisBox {
+            rotation: Quat::IDENTITY,
+            center,
+            half: Vec3::new(10.0, 2.0, 1.0),
+            cull,
+            parent,
+        }
+    }
+
+    fn drawn(boxes: &[VisBox], eye: Vec3, scale: f32, view: f32) -> Vec<bool> {
+        let mut out = Vec::new();
+        vis_groups_drawn(boxes, eye, scale, view, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_vis_group_is_cut_past_its_distance_to_the_box() {
+        let boxes = [
+            vis(Vec3::ZERO, Some(100.0), None),
+            vis(Vec3::ZERO, None, None),
+        ];
+        let at = |x: f32| drawn(&boxes, Vec3::new(x, 0.0, 0.0), 1.0, 1.0);
+        // Inside, and just short of and past 100 m from the face at x = 10.
+        assert_eq!(at(3.0), [true, true]);
+        assert_eq!(at(109.9), [true, true]);
+        assert_eq!(at(110.1), [false, true]);
+        assert_eq!(at(1.0e9), [false, true]);
+        // The view-distance option and the zoom move it.
+        let far = Vec3::new(150.0, 0.0, 0.0);
+        assert_eq!(drawn(&boxes, far, 1.0, 2.0), [true, true]);
+        assert_eq!(drawn(&boxes, far, 0.5, 1.0), [true, true]);
+        assert_eq!(drawn(&boxes, Vec3::splat(f32::NAN), 1.0, 1.0), [true, true]);
+    }
+
+    #[test]
+    fn a_turned_vis_box_is_measured_along_its_own_edges() {
+        let mut b = vis(Vec3::new(5.0, 0.0, 0.0), Some(20.0), None);
+        b.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        // The long edge now lies along z.
+        assert!((b.distance(Vec3::new(5.0, 0.0, 30.0)) - 20.0).abs() < 1e-3);
+        assert!((b.distance(Vec3::new(35.0, 0.0, 0.0)) - 29.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_nested_vis_group_needs_its_outer_box_too() {
+        let boxes = [
+            vis(Vec3::new(500.0, 0.0, 0.0), Some(50.0), None),
+            vis(Vec3::ZERO, Some(50.0), Some(0)),
+            vis(Vec3::ZERO, None, Some(2)),
+        ];
+        // Beside the inner box, far from the outer one; a box that is its own parent ends.
+        assert_eq!(drawn(&boxes, Vec3::ZERO, 1.0, 1.0), [false, false, true]);
+        let between = Vec3::new(500.0, 0.0, 0.0);
+        assert_eq!(drawn(&boxes, between, 1.0, 1.0), [true, false, true]);
     }
 
     #[test]
