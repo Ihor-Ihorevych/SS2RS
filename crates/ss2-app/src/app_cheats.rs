@@ -16,6 +16,14 @@ impl App {
         !locked && self.dev.cheats_on() && self.menu.open_cheats()
     }
 
+    /// How fast the world runs now (T09-817): the time commands' factor, in a single-player game with cheats on.
+    pub(super) fn time_factor(&mut self) -> f32 {
+        if self.coop.is_some() || self.coop_wait || !self.dev.cheats_on() {
+            return 1.0;
+        }
+        self.dev.cheats().time_factor()
+    }
+
     /// A button of the cheat panel: the console's own command, so the two share their rules.
     pub(super) fn cheat_button(&mut self, button: CheatButton) {
         self.dev.run(match button {

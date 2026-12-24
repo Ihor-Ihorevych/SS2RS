@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
+- Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - Mini-bosses carry a health bar over their heads, as in the original (T09-817).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
