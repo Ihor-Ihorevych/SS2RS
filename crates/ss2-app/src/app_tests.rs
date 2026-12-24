@@ -2115,6 +2115,22 @@ fn a_level_end_without_a_playable_movie_goes_straight_to_the_statistics() {
     }
 }
 
+/// T09-855: a co-op game goes on behind the host's pause menu, so the level can end under it: the statistics take
+/// the screen, and the key that leaves them is heard by them and not by the hidden menu.
+#[test]
+fn a_level_that_ends_under_the_pause_menu_shows_its_statistics() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.movies_on = false;
+    a.pause();
+    a.level_over(None, None);
+    assert_eq!(a.state.scene, Scene::Playing);
+    assert!(a.level_end.is_some());
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(a.level_end.is_none() && a.is_playing());
+}
+
 /// T10-047: "Single Player, New Game, Hard" keeps the difficulty and starts loading the campaign's first level.
 #[test]
 fn new_game_with_a_difficulty_sets_it_and_loads() {
