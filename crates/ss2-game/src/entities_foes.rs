@@ -165,6 +165,7 @@ fn auto_change_chance(puppet: &PuppetRuntime) -> f32 {
 ///
 /// The manager sleeps between looks ([`foe::sleep_time`]): in between, a held foe is answered from
 /// the last look. Damage, a scream, a first spawn step and a waiting reaction delay wake it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn choose_foe<S: SpatialQuery>(
     puppet: &mut PuppetRuntime,
     roster: &Roster,
@@ -230,6 +231,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
 }
 
 /// One look of the foe manager, awake.
+#[allow(clippy::too_many_arguments)]
 fn look<S: SpatialQuery>(
     puppet: &mut PuppetRuntime,
     roster: &Roster,

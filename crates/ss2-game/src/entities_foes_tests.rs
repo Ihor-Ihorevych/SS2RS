@@ -523,3 +523,13 @@ fn a_foe_that_only_moved_in_the_list_is_no_new_foe() {
     let puppet = world.puppet(ids[0]).unwrap();
     assert_eq!(puppet.moments.known_foe(), puppet.blackboard.foe);
 }
+
+#[test]
+fn a_shot_is_heard_as_the_shooter_s_not_seat_zero_s() {
+    let mut world = GameplayWorld::new();
+    world.set_ai_player_slots(vec![0, 1]);
+    world.set_acting_slot(1);
+    world.emit_player_shot(Vec3::ZERO);
+    let about = format!("{:?}", world.threat_sounds[0].about);
+    assert_eq!(about, "Foe(Player(1))");
+}
