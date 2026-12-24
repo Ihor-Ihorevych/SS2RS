@@ -143,6 +143,9 @@ mod author.
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
 - The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
+- Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
+- Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
+- Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
 - Carriers that let other enemies out now usually keep moving while they do, and those that stop turn to where they throw.
 - God mode now also saves you from deadly pits and killer zones, and things that can be used (not picked up) are used by the use key.
 - Enemies of the formations that turn them round now face the way they do in the original.

@@ -78,6 +78,9 @@ use crate::damage::{Dealer, KillCredit};
 use crate::free_body::{Surface, SurfaceTable, bounce_over, solid_filter};
 use crate::shot_down::{Missile, ShotDown};
 
+/// How long the carriers of spawners' spawnees pass each other, seconds (T09-786).
+const CARRIERS_PASS_SECONDS: f32 = 2.0;
+
 /// The sphere this module casts each step to detect a touch against the world. **Provisional**
 /// (module docs): the real projectile's own collision radius is not a number the clean-room specs
 /// give.
@@ -1960,30 +1963,100 @@ impl ProjectileWorld {
                     i += 1;
                 }
                 StepOutcome::Explode(direct_hit, contact) => {
-                    let p = self.live.swap_remove(i);
-                    self.note_burst(&p, p.position, contact);
-                    explosions.push(Explosion {
-                        push: p.class.push,
-                        position: p.position,
-                        owner: p.owner,
-                        direct_hit: direct_hit.map(|target| DirectHit { target }),
-                        direct_damage: p.class.direct_damage.lerp(p.fire_power)
-                            * p.damage_multiplier,
-                        area_damage: p.class.area_damage.lerp(p.fire_power) * p.damage_multiplier,
-                        damage_hotspot: p.class.damage_hotspot.lerp(p.fire_power),
-                        damage_falloff: p.class.damage_falloff.lerp(p.fire_power),
-                        damage_type: p.class.damage_type,
-                        range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
-                        direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
-                        shooter: p.shooter,
-                    });
+                    explosions.push(self.burst(i, direct_hit, contact));
                     // `swap_remove` moved the last element into `i`; re-examine it next iteration
                     // without incrementing (it has not been stepped yet this tick if it was not
                     // `i` itself).
                 }
             }
         }
+        self.meet_each_other(dt, &mut explosions);
         explosions
+    }
+
+    /// Take projectile `i` away as it bursts where it is.
+    fn burst(
+        &mut self,
+        i: usize,
+        direct_hit: Option<TargetId>,
+        contact: Option<ProjectileContact>,
+    ) -> Explosion {
+        let p = self.live.swap_remove(i);
+        self.note_burst(&p, p.position, contact);
+        Explosion {
+            push: p.class.push,
+            position: p.position,
+            owner: p.owner,
+            direct_hit: direct_hit.map(|target| DirectHit { target }),
+            direct_damage: p.class.direct_damage.lerp(p.fire_power) * p.damage_multiplier,
+            area_damage: p.class.area_damage.lerp(p.fire_power) * p.damage_multiplier,
+            damage_hotspot: p.class.damage_hotspot.lerp(p.fire_power),
+            damage_falloff: p.class.damage_falloff.lerp(p.fire_power),
+            damage_type: p.class.damage_type,
+            range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
+            direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
+            shooter: p.shooter,
+        }
+    }
+
+    /// The solid projectiles that flew into each other this step (T09-786). In the original's table of
+    /// collision categories a solid projectile meets a solid one (and the bullets that are bodies); a magic one
+    /// meets no projectile. A piercing one destroys what it meets and flies on, and two piercing ones burst both;
+    /// otherwise each takes it as a touch: it bursts if it bursts on its first touch, or starts its countdown.
+    /// Spawners' carriers pass each other for their first [`CARRIERS_PASS_SECONDS`].
+    ///
+    /// **Stand-ins:** the bodies are their balls on straight paths over the step; only two that come nearer
+    /// meet (a volley that starts in one place and spreads does not); one that does not burst is not bounced
+    /// off the other.
+    fn meet_each_other(&mut self, dt: f32, explosions: &mut Vec<Explosion>) {
+        let solid = |p: &Projectile| p.class.shot_down.radius > 0.0 && !p.hit_at_once;
+        let mut burst = Vec::new();
+        for i in 0..self.live.len() {
+            for j in i + 1..self.live.len() {
+                let (a, b) = (&self.live[i], &self.live[j]);
+                if !solid(a) || !solid(b) {
+                    continue;
+                }
+                let carried = |p: &Projectile| p.delivery.is_some();
+                if carried(a) && carried(b) && a.age.min(b.age) < CARRIERS_PASS_SECONDS {
+                    continue;
+                }
+                // Where one is from the other at the step's start, and how that changes over it.
+                let way = a.velocity - b.velocity;
+                let was = a.position - b.position - way * dt;
+                let reach = a.class.shot_down.radius + b.class.shot_down.radius;
+                if way.length_squared() <= 0.0 || was.dot(way) >= 0.0 {
+                    continue;
+                }
+                let nearest = (-was.dot(way) / way.length_squared()).clamp(0.0, dt);
+                if (was + way * nearest).length_squared() > reach * reach {
+                    continue;
+                }
+                let pierces = |p: &Projectile| p.class.piercing_power(p.fire_power) >= 1.0;
+                let (pa, pb) = (pierces(a), pierces(b));
+                for (at, me, other) in [(i, pa, pb), (j, pb, pa)] {
+                    let p = &mut self.live[at];
+                    if me && !other {
+                        continue;
+                    }
+                    if !other {
+                        if p.life_after_touch >= 0.0 {
+                            p.explode_at.get_or_insert(p.age + p.life_after_touch);
+                            continue;
+                        }
+                        if !p.class.explodes_on_first_touch || p.age < p.class.dont_explode_period {
+                            continue;
+                        }
+                    }
+                    burst.push(at);
+                }
+            }
+        }
+        burst.sort_unstable();
+        burst.dedup();
+        for i in burst.into_iter().rev() {
+            explosions.push(self.burst(i, None, None));
+        }
     }
 
     /// The touches of puppets a flame flew on through since the last call (T09-328), each as the

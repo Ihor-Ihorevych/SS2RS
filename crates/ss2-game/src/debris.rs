@@ -48,6 +48,9 @@ pub struct ModelBreak {
     /// model that was animated (a puppet) has any; an effect on a bone not listed sits at the model's origin.
     #[serde(default)]
     pub bones: Vec<(String, Mat4)>,
+    /// It breaks without pieces of its own: a piece that made room for a new one ([`Debris::set_limit`]).
+    #[serde(default)]
+    pub bare: bool,
 }
 
 impl ModelBreak {
@@ -60,6 +63,7 @@ impl ModelBreak {
             rotation,
             stretch,
             bones: Vec::new(),
+            bare: false,
         }
     }
 
@@ -153,8 +157,9 @@ pub fn piece_body(vfs: &dyn Vfs, path: &str) -> Option<PieceBody> {
     })
 }
 
-/// The most pieces at once at full detail ([`Debris::set_limit`]); the oldest goes first.
-pub const MAX_PIECES: usize = 256;
+/// The most pieces at once unless the player chose otherwise ([`Debris::set_limit`]): the original's
+/// `sam_ctMaxDebris`.
+pub const MAX_PIECES: usize = 20;
 /// The most speed a blast's impulse adds to a piece, metres a second. A safety bound for the
 /// stepping (a piece must not cross a thin wall in one tick), not a rule of the original: the
 /// push is the impulse over the piece's mass, and the masses of the pieces' models (5 to 300 kg)
@@ -376,11 +381,27 @@ impl Debris {
         &self.pieces
     }
 
-    /// Keep at most this share (0 to 1) of [`MAX_PIECES`], at least one piece in eight; the oldest over it go now.
-    pub fn set_limit(&mut self, share: f32) {
-        self.limit = (MAX_PIECES as f32 * share.clamp(0.125, 1.0)) as usize;
-        let over = self.pieces.len().saturating_sub(self.limit);
+    /// Keep at most `limit` pieces; 0 makes no pieces at all (the original's `sam_bEnableDebris` off).
+    /// The oldest over a lowered limit just go.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        let over = self.pieces.len().saturating_sub(limit);
         self.pieces.drain(..over);
+    }
+
+    /// Whether one more piece may be made. At the limit the oldest makes room: it breaks at once,
+    /// with its model's effects and without pieces of its own ([`ModelBreak::bare`]).
+    fn make_room(&mut self) -> bool {
+        if self.limit == 0 {
+            return false;
+        }
+        if self.pieces.len() >= self.limit {
+            let old = self.pieces.remove(0);
+            let mut broke = ModelBreak::new(old.model, old.position, old.rotation, old.stretch);
+            broke.bare = true;
+            self.broken.push(broke);
+        }
+        true
     }
 
     /// Throw the pieces of `effect` of the model that broke `at`.
@@ -420,8 +441,8 @@ impl Debris {
             {
                 continue;
             }
-            if self.pieces.len() >= self.limit {
-                self.pieces.remove(0);
+            if !self.make_room() {
+                return;
             }
             let own = body(&what.model);
             self.made += 1;
@@ -508,8 +529,8 @@ impl Debris {
         {
             return;
         }
-        if self.pieces.len() >= self.limit {
-            self.pieces.remove(0);
+        if !self.make_room() {
+            return;
         }
         self.made += 1;
         self.pieces.push(Piece {

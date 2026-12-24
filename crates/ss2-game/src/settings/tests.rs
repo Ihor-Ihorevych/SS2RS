@@ -868,8 +868,8 @@ fn the_window_request_carries_the_mode_and_the_resolution() {
 fn the_screen_can_be_driven_with_navigation_inputs_alone() {
     use ss2_core::input::NavInput;
     let mut screen = default_screen();
-    // Video tab: focus the vsync row (seventh) and flip it, then change the tab and lower the music volume
-    for _ in 0..6 {
+    // Video tab: focus the vsync row (eighth) and flip it, then change the tab and lower the music volume
+    for _ in 0..7 {
         screen.press(NavInput::Down).unwrap();
     }
     assert_eq!(screen.focused(), "vsync");
@@ -2229,4 +2229,26 @@ fn a_hidden_anti_aliasing_row_keeps_the_level_nobody_chose() {
     let screen = build_screen_without(&base, &SIZES, 15.0, &["msaa"]).unwrap();
     let back = applied_settings_over(&screen, &base).unwrap();
     assert_eq!(back.video.anti_aliasing, None);
+}
+
+#[test]
+fn the_debris_row_keeps_the_number_of_pieces() {
+    let mut screen = default_screen();
+    assert_eq!(screen.row("debris").unwrap().default, "20");
+    for (word, want) in [("off", 0), ("40", 40)] {
+        screen.set_text("debris", word).unwrap();
+        assert_eq!(pending_settings(&screen).unwrap().video.max_debris, want);
+    }
+    assert!(screen.set_text("debris", "256").is_err());
+    let mut s = GameSettings::default();
+    s.video.max_debris = 0;
+    let text = s.options_text();
+    assert!(options_text_has_row(&text, "debris"));
+    assert_eq!(
+        GameSettings::default()
+            .with_options_text(&text)
+            .video
+            .max_debris,
+        0
+    );
 }

@@ -174,6 +174,34 @@ fn only_so_many_pieces_are_kept() {
     assert_eq!(debris.pieces().len(), MAX_PIECES);
 }
 
+#[test]
+fn one_piece_more_breaks_the_oldest_without_pieces_of_its_own() {
+    let mut debris = Debris::default();
+    let one = plank(Spread::Point);
+    for _ in 0..MAX_PIECES {
+        debris.spawn(&one, &broke());
+    }
+    let oldest = debris.pieces()[0].clone();
+    assert!(debris.take_broken().is_empty());
+    debris.spawn(&one, &broke());
+    let gone = debris.take_broken();
+    assert_eq!(gone.len(), 1);
+    assert!(gone[0].bare);
+    assert_eq!(gone[0].model, oldest.model);
+    assert_eq!(debris.pieces().len(), MAX_PIECES);
+    assert!(debris.pieces().iter().all(|p| p.id != oldest.id));
+}
+
+#[test]
+fn debris_switched_off_makes_no_pieces() {
+    let mut debris = Debris::default();
+    debris.spawn(&plank(Spread::Point), &broke());
+    debris.set_limit(0);
+    assert!(debris.pieces().is_empty());
+    debris.spawn(&plank(Spread::Point), &broke());
+    assert!(debris.pieces().is_empty() && debris.take_broken().is_empty());
+}
+
 /// Data-gated: a house of the first level throws its timbers.
 #[test]
 fn a_retail_house_throws_debris() {
@@ -475,18 +503,17 @@ fn a_tough_enough_box_breaks_as_it_lands_hard() {
 }
 
 #[test]
-fn fewer_pieces_are_kept_at_a_lower_detail() {
+fn a_lowered_limit_keeps_the_newest_pieces() {
     let mut debris = Debris::default();
+    debris.set_limit(40);
     let many = Spread::Box {
         size: Vec3::ONE,
-        count: 200,
+        count: 40,
     };
     debris.spawn(&plank(many), &broke());
-    debris.set_limit(0.5);
-    assert_eq!(debris.pieces().len(), 128);
-    assert_eq!(debris.pieces()[0].id, 73, "the oldest went");
-    debris.spawn(&plank(many), &broke());
-    assert_eq!(debris.pieces().len(), 128);
+    debris.set_limit(15);
+    assert_eq!(debris.pieces().len(), 15);
+    assert_eq!(debris.pieces()[0].id, 26, "the oldest went");
 }
 
 #[test]

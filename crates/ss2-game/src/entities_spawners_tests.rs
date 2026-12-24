@@ -2226,3 +2226,12 @@ fn a_spawn_source_turns_to_where_it_throws() {
     );
     assert!(playing(&world, source));
 }
+
+#[test]
+fn a_markers_launcher_has_the_power_its_data_gives() {
+    let object = Record::new(1, "SMarkersLauncher")
+        .member("SMarkersLauncher", "1", RecordValue::Struct(Vec::new()))
+        .member("SMarkersLauncher", "2", RecordValue::Float(0.5));
+    let launcher = launcher_of(&object, &[], &BTreeMap::new(), &|_| None);
+    assert!(matches!(launcher, Some(Launcher::Markers { power, .. }) if power == 0.5));
+}

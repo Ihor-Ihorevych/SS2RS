@@ -1,7 +1,7 @@
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::ColliderId;
+use ss2_physics::query::{ColliderId, QueryWorld};
 use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData};
-use ss2_sim::EntityId;
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
 use ss2_world::scene::{AnimKey, BoneTrack, SkeletalAnimation};
 
 use super::DoorBody;
@@ -215,4 +215,49 @@ fn door_boxes_over_the_levels() {
     }
     println!("doors {doors}: box {boxed}, ball {ball}, no hull {none}");
     assert!(boxed > 0);
+}
+
+/// T09-132: a puppet that stands on a door's own hull stands there, and goes with it.
+#[test]
+fn a_puppet_on_a_sliding_leaf_stands_on_it_and_is_carried_by_it() {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.5, 2.0, 0.0])),
+        ..Record::new(10, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(10))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let report = world.spawn_records(&[record]);
+    let puppet = report.entities[0].1.unwrap();
+    let door = sliding_door(&mut world, false, true);
+    let mut physics = QueryWorld::new();
+    let far = [Vec3::new(500.0, 0.0, 500.0)];
+    let mut tick = |world: &mut GameplayWorld| {
+        world.think_mechanisms(1.0 / 60.0);
+        physics.set_dynamic(world.colliders());
+        world.think_ai(&physics, &far, &crate::ai::AiProfile::default(), 1.0 / 60.0);
+    };
+    for _ in 0..30 {
+        tick(&mut world);
+    }
+    let landed = world.puppet(puppet).unwrap();
+    assert_eq!(landed.ground.door(), Some(door.to_u64()));
+    assert!(
+        (landed.position.y - 2.0).abs() < 1e-3,
+        "{:?}",
+        landed.position
+    );
+    let before = landed.position.x;
+    world.door_open(door);
+    for _ in 0..90 {
+        tick(&mut world);
+    }
+    let carried = world.puppet(puppet).unwrap().position;
+    assert!(
+        (carried.x - before - 4.0).abs() < 0.1,
+        "{before} -> {carried:?}"
+    );
+    assert!((carried.y - 2.0).abs() < 1e-3, "{carried:?}");
 }

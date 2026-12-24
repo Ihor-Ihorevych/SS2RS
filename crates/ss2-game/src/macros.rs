@@ -35,10 +35,12 @@
 //!   order the instances were added (the world's entity order), and runs each thread until it
 //!   blocks (`main-loop.md` 5.1, vector 25: `CExecuteMacrosIterator` from
 //!   `ResetWorldToChapter_internal`). Nothing ever sweeps the instances per frame afterwards.
-//! * **Threads and the think queue.** Every thread is resumed only through one
+//! * **Threads and the think queue.** A stand-in of ours: the original steps a thread from the
+//!   macro entity's per-step call, a sent event and the end of a latent action, not from the think
+//!   queue (`main-loop.md` 7). Here every thread is resumed only through one
 //!   [`ss2_sim::ThinkQueue`] (the engine-generic think queue, `main-loop.md` 7), keyed by a
-//!   per-thread id: `Wait N sec` is `Sleep_t` (due = now + round(N × tick rate), vector 26), a
-//!   latent action that has to suspend is `Yield_t` (due = now + 1 tick: never this step, always
+//!   per-thread id: `Wait N sec` is due = now + round(N × tick rate) (vector 26), a
+//!   latent action that has to suspend is due = now + 1 tick (never this step, always
 //!   the next, vector 27), and anything that wakes a thread (a matching event, a condition, a
 //!   finished `Run`) schedules it at the current tick. Ties run in scheduling order (FIFO,
 //!   vector 28) because that is the queue's own rule. A non-`Async` `Action` runs inline

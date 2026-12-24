@@ -31,6 +31,7 @@ fn run(fall: &mut CorpseFall, mut at: Vec3, seconds: f32) -> (Vec3, bool) {
         nav: None,
         gravity: 30.0,
         platforms: false,
+        doors: &[],
     };
     let mut rests = false;
     for _ in 0..(seconds / DT) as u32 {
@@ -219,6 +220,7 @@ fn go_limp(body: &LimpBody, velocity: Vec3) -> (Vec3, Quat, f32, f32) {
         nav: None,
         gravity: 30.0,
         platforms: false,
+        doors: &[],
     };
     let way = body.fall("Fall").unwrap();
     let mut fall = CorpseFall::new(velocity, Hull::STAND_IN);

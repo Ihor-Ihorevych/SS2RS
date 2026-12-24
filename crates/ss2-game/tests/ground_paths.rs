@@ -221,6 +221,7 @@ fn run(dir: &std::path::Path, step_up: Option<f32>) -> Tally {
             nav: Some(&nav),
             gravity: DEFAULT_GRAVITY,
             platforms: false,
+            doors: &[],
         };
         let centres: Vec<Vec3> = nav.mesh().nodes.iter().map(|n| n.center()).collect();
         let mut rng = Lcg(0x55AA_1234 ^ centres.len() as u64);

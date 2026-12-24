@@ -27,9 +27,6 @@ pub(crate) type BonePoses<'a> = dyn Fn(&DeathBurst, &[String]) -> Vec<(String, M
 /// Where an exploding body's blast acts above its feet, metres (T09-303).
 const BLAST_LIFT: f32 = 0.2;
 
-/// The particle density of the High quality preset.
-const HIGH_DENSITY: f32 = 0.85;
-
 /// The pieces of the level being played and what they are drawn with.
 #[derive(Default)]
 pub(crate) struct DebrisView {
@@ -131,10 +128,9 @@ impl DebrisView {
         self.debris.take_broken()
     }
 
-    /// Keep fewer pieces at a lower particle density (the quality settings, T07-007): all of them from the High preset
-    /// up.
-    pub(crate) fn set_density(&mut self, density: f32) {
-        self.debris.set_limit(density / HIGH_DENSITY);
+    /// The most pieces kept, 0 for none (the Video page's "Debris pieces" row).
+    pub(crate) fn set_limit(&mut self, limit: u32) {
+        self.debris.set_limit(limit as usize);
     }
 
     /// The pieces there are.
@@ -207,6 +203,9 @@ impl DebrisView {
 
     /// Throw the pieces of the model that broke `at`.
     fn throw(&mut self, at: &ModelBreak, vfs: &dyn Vfs) {
+        if at.bare {
+            return;
+        }
         self.effects_of(vfs, &at.model);
         let effects = &self.effects[&at.model.to_ascii_lowercase()];
         // What the pieces of this model weigh, read once (a model with no mechanism: unknown).

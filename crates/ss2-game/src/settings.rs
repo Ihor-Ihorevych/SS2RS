@@ -98,6 +98,9 @@ pub struct VideoSettings {
     /// The original's "Crumbs" box (0 none, 1 low, 2 optimal, 3 high, 4 maximum): how far and how thick grass and pebbles are
     /// drawn, or `None` when the player has not chosen: the install's `Sam2.ini` then decides. Applied when the next level loads.
     pub crumbs: Option<u8>,
+    /// The most pieces of broken things that lie about (the original's `sam_ctMaxDebris`, 15 to 40), or `0` for none
+    /// (its `sam_bEnableDebris` off). [`DEBRIS_WORDS`] lists the choices.
+    pub max_debris: u32,
 }
 
 impl Default for VideoSettings {
@@ -111,7 +114,25 @@ impl Default for VideoSettings {
             anti_aliasing: None,
             max_fps: 0,
             crumbs: None,
+            max_debris: crate::debris::MAX_PIECES as u32,
         }
+    }
+}
+
+/// The values of the "Debris pieces" row: none, then the numbers the original's menu offers.
+pub const DEBRIS_WORDS: [&str; 7] = ["off", "15", "20", "25", "30", "35", "40"];
+
+/// The row text of a debris limit; a number the row does not list reads as the default.
+fn debris_text(max_debris: u32) -> String {
+    let text = if max_debris == 0 {
+        DEBRIS_WORDS[0].to_owned()
+    } else {
+        max_debris.to_string()
+    };
+    if DEBRIS_WORDS.contains(&text.as_str()) {
+        text
+    } else {
+        crate::debris::MAX_PIECES.to_string()
     }
 }
 
@@ -789,13 +810,14 @@ const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 pub const VOICE_WORDS: [&str; 2] = ["low", "high"];
 
 /// The names of the rows of the Video tab, in screen order.
-pub const VIDEO_ROWS: [&str; 12] = [
+pub const VIDEO_ROWS: [&str; 13] = [
     "window_mode",
     "resolution",
     "msaa",
     "texture_detail",
     "quality_preset",
     "crumbs",
+    "debris",
     "vsync",
     "max_fps",
     "fov",
@@ -1186,6 +1208,13 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             CRUMB_WORDS[0],
         )
         .hint("Grass and pebbles. From the next level."),
+        RowSpec::new(
+            "debris",
+            "Debris pieces",
+            RowKind::Choice(DEBRIS_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            &debris_text(defaults.max_debris),
+        )
+        .hint("How many pieces of broken things lie about."),
         RowSpec::new(
             "vsync",
             "Vertical sync",
@@ -1687,6 +1716,7 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             "crumbs".to_owned(),
             CRUMB_WORDS[v.crumbs.map_or(0, |level| usize::from(level.min(4)) + 1)].to_owned(),
         ),
+        ("debris".to_owned(), debris_text(v.max_debris)),
         ("fov".to_owned(), v.fov.to_string()),
         (
             "gamma".to_owned(),
@@ -2127,6 +2157,11 @@ fn read_back(
     s.video.crumbs = word
         .checked_sub(1)
         .and_then(|level| u8::try_from(level).ok());
+    let debris = get("debris")?;
+    if !DEBRIS_WORDS.contains(&debris.as_str()) {
+        return Err(format!("debris {debris:?} is not a number of pieces"));
+    }
+    s.video.max_debris = debris.parse().unwrap_or(0);
     let aspect = get("aspect")?;
     s.video.ui.aspect = ASPECTS
         .iter()

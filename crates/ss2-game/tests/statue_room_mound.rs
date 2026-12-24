@@ -40,6 +40,7 @@ fn bodies_dropped_on_the_mounds_under_the_statue_room_hatches_slide_down_to_the_
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let limits = Limits::default();
     let cfg = WalkConfig::default();
