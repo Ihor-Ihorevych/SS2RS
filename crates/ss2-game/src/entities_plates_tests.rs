@@ -650,4 +650,11 @@ fn a_prop_that_can_be_used_is_not_taken() {
     assert!(world.takeable_prop(eye, Vec3::NEG_Y, 4.0).is_none());
     world.flow.usage.remove(&stone);
     assert_eq!(world.takeable_prop(eye, Vec3::NEG_Y, 4.0).unwrap().1, stone);
+
+    // A broken one is no use target.
+    world.flow.usage.insert(stone);
+    let used = |w: &GameplayWorld| w.usage_targets().iter().any(|t| t.entity == stone);
+    assert!(used(&world));
+    world.props.get_mut(&stone).unwrap().destroyed = true;
+    assert!(!used(&world));
 }
