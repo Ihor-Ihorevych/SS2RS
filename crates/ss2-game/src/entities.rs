@@ -5605,12 +5605,9 @@ impl GameplayWorld {
     /// makes copies of. One may be named more than once.
     #[must_use]
     pub fn level_weapons(&self) -> Vec<u16> {
-        let made = self.spawner_setups.values().flat_map(|setup| {
-            let multi = setup.extras.multi.iter().flat_map(|m| &m.templates);
-            std::iter::once(&setup.template)
-                .chain(multi.map(|(template, _)| template))
-                .filter_map(|template| items::effect_for_class(&template.class))
-        });
+        let made = self
+            .spawner_templates()
+            .filter_map(|template| items::effect_for_class(&template.class));
         self.item_effects()
             .chain(made)
             .flat_map(|effect| match effect {

@@ -1904,6 +1904,28 @@ fn the_level_s_weapons_are_those_lying_in_it_and_those_its_spawners_make() {
     assert_eq!(found, [2, 6]);
 }
 
+/// T03-099: the app loads these behind the loading screen, so what a spawner makes must be among them.
+#[test]
+fn the_items_spawners_make_are_among_the_models_to_load() {
+    let item = |id: u32, model: &str| {
+        health_item(id, [1.0, 0.0, 0.0]).member(
+            "SBaseItemEntity",
+            "en_strBodyPath",
+            RecordValue::File(model.into()),
+        )
+    };
+    let of_100 = |r: Record| r.member("SBaseItemEntity", "30", RecordValue::Ref(Some(100)));
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[
+        raised_spawner(0.0, 201, &[]),
+        of_100(item(201, "made.mdl")),
+        item(202, "lying.mdl"),
+    ]);
+    assert_eq!(world.item_count(), 1, "the template is dormant");
+    let items = ["lying.mdl".to_string(), "made.mdl".to_string()];
+    assert_eq!(world.flying_models().items, items.into());
+}
+
 #[test]
 fn the_kills_total_counts_placed_enemies_and_what_the_spawners_will_make() {
     let mut world = GameplayWorld::new();

@@ -63,7 +63,7 @@ pub struct FlyingModels {
     pub breaking: BTreeSet<String>,
     /// The tools that fly off the characters as pieces.
     pub pieces: BTreeSet<String>,
-    /// The items that tools drop.
+    /// The items that tools drop, and those that lie in the level or that its spawners make.
     pub items: BTreeSet<String>,
     /// The models a broken prop shows in place of itself (its next phase), so that a break does not read one.
     pub substitutes: BTreeSet<String>,
@@ -74,7 +74,10 @@ impl GameplayWorld {
     /// read so far (all of them once the session has resolved the level's data).
     #[must_use]
     pub fn flying_models(&self) -> FlyingModels {
-        let mut out = FlyingModels::default();
+        let mut out = FlyingModels {
+            items: self.item_model_paths(),
+            ..FlyingModels::default()
+        };
         out.breaking.extend(
             self.prop_models
                 .iter()

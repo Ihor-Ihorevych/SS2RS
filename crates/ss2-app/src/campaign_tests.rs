@@ -16,7 +16,7 @@ use ss2_game::weapon_data::{self, AmmoKind};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
-use ss2_platform_api::{ScriptStep, run_script};
+use ss2_platform_api::run_script;
 use ss2_sim::EntityId;
 use std::time::Instant;
 
@@ -101,8 +101,12 @@ impl Driver {
         let until = Instant::now() + Duration::from_secs(60);
         while !self.a.is_playing() {
             assert!(Instant::now() < until, "the level never finished loading");
-            // A zero time step: the clock of the level must not run while it loads.
-            run_script(&mut self.a, [ScriptStep::Frame]);
+            // A zero time step (asked for outright: `run_script` frames always let time pass): the
+            // clock of the level must not run while it loads.
+            let _ = self.a.frame(&FrameInfo {
+                index: self.frames,
+                delta: Duration::ZERO,
+            });
             std::thread::sleep(Duration::from_millis(5));
         }
         let gameplay = self.playing_mut().session.gameplay_mut();
