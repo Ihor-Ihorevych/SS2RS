@@ -2416,3 +2416,35 @@ fn a_client_looks_where_the_host_turned_him() {
     deliver(&mut host, &mut replica);
     assert_eq!((replica.camera.yaw(), replica.camera.pitch()), seen);
 }
+
+/// T08-098: who joins at a later chapter looks the way that chapter does, and only then: the view is his own after it.
+#[test]
+fn a_late_joiner_looks_as_the_current_chapter_does() {
+    let (mut host, mut replica) = pair();
+    let turned = ss2_core::math::Quat::from_rotation_y(2.0);
+    let records = [(90, [0.0, 0.0, 0.0, 1.0]), (91, turned.to_array())].map(|(id, rotation)| {
+        let mut at = Transform::from_translation([id as f32 - 90.0, 0.0, 0.0]);
+        at.rotation = rotation;
+        let next = (id == 90).then_some(91);
+        Record {
+            placement: Some(at),
+            ..Record::new(id, "CChapterInfoEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(id.into()))
+        .member("CChapterInfoEntity", "2", RecordValue::Ref(next))
+    });
+    let mut second = None;
+    for s in [&mut host, &mut replica] {
+        second = s.gameplay_mut().spawn_records(&records).entities[1].1;
+    }
+    assert!(host.gameplay_mut().activate_chapter(second.unwrap()));
+    host.seat_player(PlayerSlot(1), "Late");
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &bytes);
+    assert_eq!(replica.gameplay().current_chapter(), second);
+    assert!((replica.camera.yaw() - 2.0).abs() < 1.0e-3);
+    replica.camera.set_view(0.5, 0.1);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    assert_eq!((replica.camera.yaw(), replica.camera.pitch()), (0.5, 0.1));
+}
