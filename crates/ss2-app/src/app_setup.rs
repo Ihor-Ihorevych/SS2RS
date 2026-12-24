@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(a.game.last_level, "");
     }
 
-    /// A level for deathmatch alone is not listed; one that says nothing is.
+    /// A level for deathmatch alone is not listed; one for a single player alone and one that says nothing are.
     #[test]
     fn the_custom_level_list_leaves_out_levels_without_co_op() {
         let mut vfs = MemoryVfs::new();
@@ -201,6 +201,7 @@ mod tests {
             ("both", "LEVEL\nMAP_TYPE = \"DM; COOP;\"\n"),
             ("dm", "LEVEL\nMAP_TYPE = \"DM\"\n"),
             ("silent", "LEVEL\n"),
+            ("single", "LEVEL\nMAP_TYPE = \"SINGLE\"\n"),
         ] {
             let dir = format!("content/serioussam2/levels/{id}");
             vfs.insert(&format!("{dir}/{id}.wld"), Vec::new()).unwrap();
@@ -213,7 +214,11 @@ mod tests {
             .into_iter()
             .map(|e: PickerEntry| e.id)
             .collect();
-        assert_eq!(ids[..ids.len() - 1], ["both", "silent"], "{ids:?}");
+        assert_eq!(
+            ids[..ids.len() - 1],
+            ["both", "silent", "single"],
+            "{ids:?}"
+        );
     }
 
     #[test]
