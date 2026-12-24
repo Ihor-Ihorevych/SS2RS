@@ -506,11 +506,12 @@ pub fn unregister_custom(area: &mut TriggerArea, entity: EntityId) -> bool {
 /// A registered entity touching a **custom-mode** area (`trigger-area-rules.md` section 2, step
 /// 3): `true` (and removes it from the list — each registered entity fires once, "multi" across
 /// the area as a whole) exactly when `toucher` was registered; `false` for an unregistered
-/// toucher or a normal-mode area (always records [`TriggerArea::last_activator`] either way, like
+/// toucher, a normal-mode area or one [`deactivate`]d and not [`recharge`]d since (always records [`TriggerArea::last_activator`] either way, like
 /// [`enter_point`]).
 pub fn touch_custom(area: &mut TriggerArea, toucher: EntityId) -> bool {
     area.last_activator = Some(toucher);
-    if !area.custom {
+    // A deactivated area has no hull until it is recharged (T09-827).
+    if !area.custom || area.activated {
         return false;
     }
     let before = area.registered.len();
@@ -961,6 +962,18 @@ mod tests {
         let mut area = TriggerArea::new(Vec3::ZERO, 1.0);
         assert!(!enter_point(&mut area, Vec3::new(5.0, 0.0, 0.0), None));
         assert!(!area.activated);
+    }
+
+    /// T09-827: registering does not bring a deactivated custom area back; only `Recharge` does.
+    #[test]
+    fn a_deactivated_custom_area_detects_only_after_recharge() {
+        let mut area = TriggerArea::new(Vec3::ZERO, 2.0);
+        area.custom = true;
+        deactivate(&mut area);
+        assert!(register_custom(&mut area, eid(1)));
+        assert!(!touch_custom(&mut area, eid(1)));
+        recharge(&mut area);
+        assert!(touch_custom(&mut area, eid(1)));
     }
 
     #[test]
