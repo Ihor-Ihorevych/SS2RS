@@ -60,6 +60,14 @@ fn level() -> (PlaySession, Vec<EntityId>) {
     (s, ids)
 }
 
+/// [`level`] with nobody to hit the player while he waits for a state.
+fn quiet() -> (PlaySession, Vec<EntityId>) {
+    let (mut s, ids) = level();
+    s.gameplay
+        .action_for_test(MacroValue::Entity(ids[3]), "macDisableAI", &[]);
+    (s, ids)
+}
+
 /// What a player sees and hears of the session now.
 fn observe(s: &mut PlaySession, ids: &[EntityId]) -> String {
     let mut out = String::new();
@@ -157,7 +165,7 @@ fn compare(case: Case, then: Then) -> Option<String> {
             Then::GoOn => {}
             Then::Die => kill(s),
             Then::Restart => {
-                s.restart_chapter();
+                assert!(s.restart_chapter(), "{}", case.name);
             }
         }
     }
@@ -200,13 +208,13 @@ fn flood(s: &mut PlaySession, surface: f32) {
 }
 
 fn deep_water() -> (PlaySession, Vec<EntityId>) {
-    let (mut s, ids) = level();
+    let (mut s, ids) = quiet();
     flood(&mut s, 4.0);
     (s, ids)
 }
 
 fn cold() -> (PlaySession, Vec<EntityId>) {
-    let (mut s, ids) = level();
+    let (mut s, ids) = quiet();
     s.gameplay.insert_zone(crate::hazards::Zone {
         min: Vec3::splat(-500.0),
         max: Vec3::splat(500.0),
@@ -268,7 +276,7 @@ fn kill_enemy(s: &mut PlaySession, seconds: f32) {
 }
 
 fn thrower() -> (PlaySession, Vec<EntityId>) {
-    let (mut s, ids) = level();
+    let (mut s, ids) = quiet();
     s.grenade.data = Some(crate::hand_grenade::tests::retail());
     (s, ids)
 }
@@ -327,36 +335,48 @@ const CASES: &[Case] = &[
     Case {
         name: "deep water, little air",
         build: deep_water,
-        drive: |s, _| run(s, &still(), 58.0),
+        drive: |s, _| {
+            run(s, &still(), 58.0);
+            assert!(s.air_bar().is_some_and(|a| a < 0.1) && s.health() == 100.0);
+        },
         input: still,
     },
     Case {
         name: "drowning",
         build: deep_water,
-        drive: |s, _| run(s, &still(), 61.5),
+        drive: |s, _| {
+            run(s, &still(), 61.5);
+            assert!(s.health() < 100.0 && s.health() > 0.0);
+        },
         input: still,
     },
     Case {
         name: "half way to freezing",
         build: cold,
-        drive: |s, _| run(s, &still(), 30.0),
+        drive: |s, _| {
+            run(s, &still(), 30.0);
+            assert!(s.freezing_ratio() > 0.3 && s.freezing_ratio() < 0.7);
+        },
         input: forward,
     },
     Case {
         name: "frozen through",
         build: cold,
-        drive: |s, _| run(s, &still(), 62.0),
+        drive: |s, _| {
+            run(s, &still(), 62.0);
+            assert!(s.freezing_ratio() > 0.99 && s.health() > 0.0);
+        },
         input: forward,
     },
     Case {
         name: "walking on",
-        build: level,
+        build: quiet,
         drive: |s, _| run(s, &forward(), 0.4),
         input: forward,
     },
     Case {
         name: "a jump",
-        build: level,
+        build: quiet,
         drive: |s, _| {
             run(s, &still(), 0.5);
             let jump = PlayInput {
@@ -385,14 +405,6 @@ const CASES: &[Case] = &[
             let enemy = *ids.last().unwrap();
             s.gameplay
                 .action_for_test(MacroValue::Entity(enemy), "BeInvulnerable", &[]);
-        },
-        input: still,
-    },
-    Case {
-        name: "dying",
-        build: level,
-        drive: |s, _| {
-            run(s, &still(), 1.0);
         },
         input: still,
     },
@@ -458,4 +470,28 @@ fn the_boss_and_the_player_dying_in_one_tick_leaves_the_chapter_as_it_began() {
     assert!(s.gameplay.puppet(enemy).is_some_and(|p| p.alive));
     assert_eq!(s.gameplay.boss_bar(), None);
     assert!(!s.gameplay.boss_invulnerable());
+}
+
+/// A game saved under water and loaded has the diving loop again: a fresh session never heard of
+/// the dive.
+#[test]
+fn a_load_under_water_starts_the_diving_loop_again() {
+    use crate::world_sounds::WorldSound;
+    let (mut on, _) = deep_water();
+    run(&mut on, &still(), 35.0);
+    assert!(on.air_bar().is_some(), "under water");
+    let bytes = on.save_state().expect("encodes");
+    let (mut loaded, _) = deep_water();
+    loaded.load_state(&bytes).expect("loads");
+    let heard = loaded.gameplay.take_world_sounds();
+    assert!(
+        heard.contains(&WorldSound::PlayerDiving { on: true }),
+        "{heard:?}"
+    );
+    run(&mut loaded, &still(), 1.0);
+    let heard = loaded.gameplay.take_world_sounds();
+    assert!(
+        !heard.contains(&WorldSound::Player { event: "DiveIn" }),
+        "no second splash: {heard:?}"
+    );
 }

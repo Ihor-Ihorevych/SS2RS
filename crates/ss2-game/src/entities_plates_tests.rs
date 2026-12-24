@@ -828,7 +828,7 @@ fn a_plate_held_down_by_stones_stays_down_across_a_load() {
     assert!(offset(&world, ids[0]) < -0.29);
     let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
     let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
-    loaded.adopt_level_data(&world);
+    loaded.adopt_level_data(&self::world().0);
     let mut their = QueryWorld::default();
     their.set_dynamic(loaded.colliders());
     let same = |world: &GameplayWorld, loaded: &GameplayWorld, when: &str| {
