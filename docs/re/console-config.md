@@ -83,6 +83,48 @@ Two details matter for a reimplementation:
 - `SafeMode.cfg` documents the **minimum-quality values of the 112 most important settings**: a ready list of what a "safe mode" must reset (windowed 1024 × 768 at 4:3 with `gfx_fAspectRatio` 1.3333, no anti-aliasing, no HDR, no refractions, anisotropy 1, texture and light-map quality 0, 20 active sounds, no ragdolls, subtitles and voices on).
 - One safe-mode name, **`sha_bAllowOffsetMapping`**, appears in **no** module, while `Shaders.dll` and `Sam2Game.dll` contain `sha_bNoOffsetMapping` (the opposite sense): the script is stale for that setting (unknown names are presumably ignored or reported; the data does not say which).
 
+### Initial values in the modules (T01-081, medium)
+
+The variables that `Engine.dll` and `Sam2Game.dll` **export** have their initial value read from the module image. A start-up script, the profile or the module's own start-up code may change it afterwards, so this is the value before any of that. Booleans are 0 or 1. The names below drop the family prefix of the first column.
+
+| Family | Name and initial value |
+|---|---|
+| `bkr_` | `fLowLightMapCoverageReportThreshold` 0.2, `iMaxOcclusionMapSize` 2048 |
+| `bmk_` | `bOnScreenReport` 1 |
+| `ccn_` | `fChatFontScale` 1, `fHeightRatio` 0.333, `fLineFadeTime` 2, `fLineLifeTime` 5, `iLastLines` 5 |
+| `cld_` | `bUseCollisionGrid` 1, `bUseCollisionMeshTree` 1 |
+| `cli_` | `iBPSQualityTreshold` 110000, `iHighQualityBPS` 100000, `iLowQualityBPS` 12000, `iMaxBPS` 100000, `iMaxOutBPS` 7500 |
+| `con_` | `fHeightRatio` 0.333, `fLineFadeTime` 2, `fLineLifeTime` 5, `iLastLines` 0 |
+| `dbg_` | `bAtHome` 1, `bDumpStackOnError` 1 |
+| `dsd_` | `bAllowEmulation` 1 |
+| `efx_` | `bFog` 1, `iLensFlareQuality` 3 |
+| `gfx_` | `bDisableMultiMonSupport` 1, `bRenderParticles` 1, `ctAntiAliasingSamples` 1, `ctMaxOcclusionQueries` 1024, `fBlueBias` 1, `fContrast` 1, `fGamma` 1, `fGreenBias` 1, `fMaxLineWidth` 1, `fMaxPointSize` 1, `fRedBias` 1, `fSubPixelPrecision` 1, `iAPI` 2, `iCurrentAdapter` -1, `iFrameNumber` 1, `iLevels` 256, `iMaxFPSActive` 10000, `iMaxFPSInactive` 20, `iMaxTextureAnisotropy` 1, `pixResHeight` 720, `pixResWidth` 1280, `pixWinHeight` 720, `pixWinWidth` 1280 |
+| `inp_` | `bMouseSmoothing` 1, `fMouseSensitivity` 1, `iControllerDeadzone` 12000 |
+| `lmp_` | `iMaxSize` 11, `iRenderingMode` -1 |
+| `mdl_` | `bCacheAnimations` 1, `bHardwareSkinning` 1, `ctMaxCachedModels` 64, `iMaxWeightsPerVertex` 2 |
+| `msh_` | `iEnableCollisionMeshOnAllModels` -1 |
+| `net_` | `bUseVAC` 1, `iPort` 27015 |
+| `onl_` | `bCheckForUpdates` 1, `fVoiceThroughSpeakersVolume` 0.9 |
+| `phy_` | `bAdaptiveIterations` 1, `bBouncing` 1, `bContactReduction` 1, `bDepthCorrection` 1, `bFrictionIndex` 1, `bFrictionRandomized` 1, `bSleeping` 1, `bTunnelingProtection` 1, `bWarmStarting` 1, `fAngularVelocityThreshold` 0.0316228, `fGlobalSp` 0.2, `fLimitSp` 0.2, `fLinearVelocityThreshold` 0.0316228, `fQuickSleepAngularVelocityThreshold` 0.707107, `fQuickSleepLinearVelocityThreshold` 0.1, `fSORFactor` 1, `fSleepDelta` 0.5, `fSleepThresholdBaseFPS` 90, `fSolutionThreshold` 0.1, `fSubstepSize` 0.01, `fWarmStartFactor` 0.9, `iAccIterations` 10, `iContactClusters` 3, `iEquationOrder` 2, `iMaxThreads` 2, `iSolverSubsteps` 10 |
+| `plp_` | `iMaxPlayerProfiles` 64 |
+| `ray_` | `fHitDistance` 3e38, `fMaxDistance` 3e38 |
+| `rcon_` | `slMaxBufferSize` 131072 |
+| `ren_` | `bFrustumCulling` 1, `bOcclusionCulling` 1, `bVisibilityGroups` 1, `ctOcclusionPassThreshold` 8, `fCullBiasSizeTreshold` 10, `fDynamicShadowCullSize` 0.02, `fDynamicShadowFadeSize` 0.1, `fDynamicShadowSlanting` 0.75, `fLODBias` 1, `fNearClipPlaneDistance` 0.1, `fOcclusionSizeTreshold` 0.25, `iDynamicShadowQuality` 3, `pixDynamicShadowSize` 256 |
+| `sam_` | `ctAmmoTypes` 12, `ctFavoriteWeapons` 10, `ctPowerUpTypes` 10, `ctWeapons` 17, `fEndOfRoundDelay` 10 |
+| `scc_` | `bSaveBinary` 1 |
+| `ser_` | `bAllowSend` 1 |
+| `sfx_` | `bAllowEAX` 1, `ctStreamingPackets` 8, `fAttenuationByVoice` 0.8, `fMasterVolume` 1, `iAPI` 2, `iCurrentAdapter` -1, `iMaxActiveSameSounds` 5, `iMaxActiveSounds` 25, `iStreamingPacketSize` 8 |
+| `shd_` | `fClipOffset` 0.1 |
+| `sim_` | `bCheckWorldVersion` 1, `fRealTimeFactor` 1, `fStepMax` 0.1, `fStepMin` 0.001 |
+| `snd_` | `fEffectsVolume` 0.85, `fMovieVolume` 0.9, `fMusicVolume` 0.8 |
+| `tex_` | `fLowCoverageThreshold` 0.2, `iAnisotropy` 1, `iFiltering` 22, `iMaxSize` 11 |
+
+Exported and **zero in the image** (zero, or set at start-up): `bmk_bAutoQuit`, `bmk_bBenchmarkDemos`, `cld_bDoNotGenerateContacts`, `cld_bHullsIntersect`, `cld_bRenderCollisionMeshFeatures`, `cld_bRenderSingleCollisionMeshNode`, `cld_bRenderSplitPlanes`, `cld_iCollisionMeshNodeToRender`, `dbg_bCallDebugFuncs`, `dbg_bLogTransitionStack`, `dbg_bShowFreeMemory`, `dbg_bShowMemConsumption`, `dbg_bShowReferences`, `drn_ctDepthBufferFaces`, `drn_pixDepthBufferHeight`, `drn_pixDepthBufferWidth`, `dsd_iDefaultAdapter`, `dsd_iSoftwareProcessing`, `en_bAllowClientDelete`, `gfu_colCurrentConstant`, `gfx_bFullScreen`, `gfx_bHDRRendering`, `gfx_bMaximized`, `gfx_bMultiMonDisabled`, `gfx_bNoAlphaBlending`, `gfx_bNoAlphaTesting`, `gfx_bNoStaticGeometry`, `gfx_bOutputGPUPrograms`, `gfx_bRelaxedOcclusionTest`, `gfx_bSimulatedFullScreen`, `gfx_ctMaxPixelProgramBooleanConstants`, `gfx_ctMaxPixelProgramFloatConstants`, `gfx_ctMaxPixelProgramIntegerConstants`, `gfx_ctMaxVertexProgramBooleanConstants`, `gfx_ctMaxVertexProgramFloatConstants`, `gfx_ctMaxVertexProgramIntegerConstants`, `gfx_ctMonitors`, `gfx_ctTextureUnits`, `gfx_ctTriangles`, `gfx_ctVertices`, `gfx_fBrightness`, `gfx_fMaxTextureLODBias`, `gfx_iAntiAliasing`, `gfx_iFinish`, `gfx_iMaxAllowedPixProgVer`, `gfx_iMaxInputStreams`, `gfx_iPixelProgramVersion`, `gfx_iRefreshRate`, `gfx_iVertexProgramVersion`, `gfx_iWaitVSyncs`, `gfx_pixCurrentResHeight`, `gfx_pixCurrentResWidth`, `gfx_pixMaxRenderTargetSize`, `gfx_pixMaxTextureSize`, `gfx_pixMaxVolumeTextureSize`, `gfx_pixWinPosX`, `gfx_pixWinPosY`, `inp_bInvertMouseY`, `lmp_bAllowAnisotropy`, `lmp_iBaseMip`, `lmp_iQuality`, `men_bShowHiddenKeys`, `net_bBlockStockCleanup`, `net_bClientsMayPause`, `net_bReadUpdateCollectStrings`, `net_bSteamGameserver`, `net_iServerPort`, `net_ulServerAddress`, `ogl_bForcePixelProgramPartialPrecision`, `onl_bAutoLogin`, `phy_bDisableSphereInertiaForcing`, `phy_bFrictionlessContact`, `phy_bTransferAngularMomentum`, `phy_fBallCsp`, `phy_fGlobalCsp`, `phy_fJointFriction`, `plp_bClearAchievementProgress`, `prf_bShowFPS`, `prf_bShowFPSGraph`, `prf_bShowGeomteryInfo`, `prf_iLineOffset`, `ray_fMinDistance`, `ray_fRayRadius`, `rcts_bDebugNegotiations`, `rcts_bLocalMode`, `ren_bEffectOcclusion`, `ren_bFreezeVisibility`, `ren_bInverseDepthSort`, `ren_bNoPuppets`, `ren_bOpaqueOnly`, `ren_bShowOccludees`, `sam_bSkipMovies`, `scc_bAllowCompile`, `scc_bForceCompile`, `sfx_ctAdapters`, `sfx_slMaxFrequency`, `sfx_slMinFrequency`, `sfx_ulFlags`, `shd_bShowLightbox`, `shd_bShowPolys`, `shd_bShowTexture`, `sim_bReportMemoryUsage`, `sim_bReportOpenedFiles`, `sim_fSyncRate`, `soni_ctSteamStats`, `tex_bColorizeMipmaps`, `tex_fLODBias`, `tex_iBaseMip`, `tex_iQuality`, `tex_iReportAnomalies`, `tga_bReportLoadingToTexture`.
+
+Variables that are registered but not exported (most `sam_` ones, `sam_iEnableCheats` among them) have no readable symbol and their initial values were not read.
+
+Where `SafeMode.cfg` differs from the module, for example `tex_iMaxSize` (8 there, 11 here), the file wins while safe mode is on.
+
 ## Commands (functions)
 
 The modules export **plain functions** with a lowercase module prefix. They are the console's command vocabulary (the editor's console line "cycles through commands that start with typed letters" and keeps a history: `help-digest.md`). Console-callability is **inferred** from the naming convention and from `svcStartService(...)` being used in scripts; the signatures are not recoverable from names alone. Groups (names only):
@@ -101,7 +143,16 @@ The modules export **plain functions** with a lowercase module prefix. They are 
 | `net…` | `netIsServer`, `netIsClient`, `netIsHost`, `netIsLocal`, `netIsRemote`, `netIsDemoPlayback`, `netGetServerName`, `netStep` | session role queries |
 | `onl…` (100) | online (Steam and lobby) functions | out of scope (`T08`, online services) |
 
-The **admin** set (kick/ban/vote) and the **cheat level** `sam_iEnableCheats` are the multiplayer-relevant commands; the full cheat list is in `T09-028`'s scope (cheat commands) and is not in the data: no cheat names appear in any script.
+The **admin** set (kick/ban/vote) and the **cheat level** `sam_iEnableCheats` are the multiplayer-relevant commands; no cheat names appear in any script; the cheat input commands are listed below.
+
+### Which functions the console knows, and the cheat commands (T01-081, medium)
+
+`Engine.dll` and `Sam2Game.dll` carry a symbol table that declares functions to the script system with their return type and parameter names; that is how the console can call them (the table is read from the module's strings, the calling itself was not traced). Declared there:
+
+- **Game:** `samNextMap`, `samRestartMap`, `samKickPlayer`, `samKickClient`, `samBanPlayer`, `samBanClient`, `samBanIP`, `samTimeBanPlayer`, `samTimeBanClient`, `samTimeBanIP`, `samUnBanPlayer`, `samUnBanClient`, `samUnBanIP`, `samShowBanList`, `samListPlayers`, `samEnableItem`, `samEnableAllItems`, `samDisableItem`, `samListAllItems`, `samListDisabledItems`, `samGetGameInfoEntity`, `samGetLocalPlayer`, `samGetClosestPlayer`, `samGetDistanceToClosestPlayer`, the `samVote...` family, `samStartGame`, `samStartServer`, `samStartClient`, `samRestartServer`, `samStopGame`, `samPauseGame`, `samSaveGame`, `samLoadGame`, `menShowScreenName`, `menStoreGadgets`, `gfxRestart`, `gfxTestPerformance`, and the `mac...` level-script functions.
+- **Engine:** the `mth...` mathematics, `res...` resource dumps, `prf...` profiler, `bmk...` benchmark, `net...` and `rcon...` dumps, `con...` messages, `texInfo`, `texReloadTextures`, `gfxInfo`, `strCurrentLocale`, `strReloadTransTables`, `strDemoFilename`, `macStartDemoRecording`, `macStopDemoRecording` and the `mac...` vector helpers.
+
+**Cheats are not console commands.** They are **input commands** bound to keys and read by the player brain each step: `plcmdGiveAll`, `plcmdGodMode`, `plcmdAddLife`, `plcmdGhost`, `plcmdFly`, `plcmdAutoAiming`, `plcmdInvisible`, `plcmdKillAll`, `plcmdTurbo`, `plcmdToggleSlomo`, `plcmdToggleScreenSize`, with `plcmdDoubleRTF` and `plcmdHalveRTF` for the time factor. The third person view is `plcmdThirdPersonView` and takes the same path. The cheat menu calls the same functions (`menu-classes-shell.md`).
 
 ## Remote console (RCON)
 
@@ -184,8 +235,8 @@ Read from the binding lists in the code (command, control, device). Confidence *
 ## What is not in the data
 
 1. Which default list a new profile takes, what the named controller presets change, and the value of `plp_iMaxPlayerProfiles` on PC.
-2. The default values of the variables that `SafeMode.cfg` does not set (they are initial values inside the modules, not read). Ranges have no central table: code clamps a value where it uses it, for example `tex_iQuality` and `lmp_iQuality` 0 to 3, `tex_iBaseMip` 0 to 4, `tex_iMaxSize` 5 to 15, `ren_iDynamicShadowQuality` 0 to 3, `ren_pixDynamicShadowSize` 64 to 1,024 rounded to a power of two.
-3. Which exported functions are callable from the console, their arguments, and the cheat command names.
+2. The initial values of the variables that are registered but **not exported** are not read (the exported ones are above). Ranges have no central table: code clamps a value where it uses it, for example `tex_iQuality` and `lmp_iQuality` 0 to 3, `tex_iBaseMip` 0 to 4, `tex_iMaxSize` 5 to 15, `ren_iDynamicShadowQuality` 0 to 3, `ren_pixDynamicShadowSize` 64 to 1,024 rounded to a power of two.
+3. The arguments the console passes to each declared function, and the access level of each.
 4. The wire format of the remote console (out of scope).
 
 ## Reader invariants

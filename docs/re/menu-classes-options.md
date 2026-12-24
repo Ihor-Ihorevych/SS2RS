@@ -55,7 +55,7 @@ Links `lnkVideoOptions` (to `CMSVideoOptions`), `lnkAudioOptions`, `lnkNetworkOp
 
 #### 3.1 The quality preset table (28 variables x 5 levels)
 
-The columns are the levels 0 to 4 of `opslQuality` (`MINIMUM`, `LOW`, `MEDIUM`, `HIGH`, `MAXIMUM`); the numbers are the values as read (floats written without trailing zeros). The unit of each variable is that of `console-variables.md`; the 5 levels of `tex_iMaxSize` are the integers 10 to 14 (the default of the variable is 8: the unit is below, under "The unit and bounds of the two size limits").
+The columns are the levels 0 to 4 of `opslQuality` (`MINIMUM`, `LOW`, `MEDIUM`, `HIGH`, `MAXIMUM`); the numbers are the values as read (floats written without trailing zeros). The unit of each variable is that of `console-variables.md`; the 5 levels of `tex_iMaxSize` are the integers 10 to 14 (`SafeMode.cfg` sets 8 and the engine's initial value is 11; the unit is below, under "The unit and bounds of the two size limits").
 
 | Variable | 0 | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|---|
