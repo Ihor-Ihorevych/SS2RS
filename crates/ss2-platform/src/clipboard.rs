@@ -1,7 +1,7 @@
 //! The system clipboard (T10-035, RFC 0003 amendment 1): [`SystemClipboard`] reads the text a player copied, so that it can be pasted
 //! into a text field (the folder path of the first-run wizard).
 //!
-//! On Windows it reads `CF_UNICODETEXT` through `windows-sys` (the only `unsafe` of this crate, in the small `win32` module below).
+//! On Windows it reads `CF_UNICODETEXT` through `windows-sys` (the crate's `unsafe` is in small `win32` modules: the one below, `locale.rs` and `local_time.rs`).
 //! `winit` has no clipboard, and the clipboard crates either bring a licence the workspace does not allow (`arboard` needs
 //! `clipboard-win`, BSL-1.0) or a much larger dependency tree. On Android the registered `SystemUi` reads it. On other systems there is no clipboard yet: [`SystemClipboard::text`]
 //! returns `None`, so pasting does nothing (X11 and Wayland need a connection to the display server, macOS the pasteboard; a task of
@@ -39,7 +39,7 @@ fn read_text() -> Option<String> {
     None
 }
 
-/// The whole `unsafe` of the crate (`docs/CODING_STANDARDS.md`): open the clipboard, copy its UTF-16 text out, close it again.
+/// This file's `unsafe` (`docs/CODING_STANDARDS.md`): open the clipboard, copy its UTF-16 text out, close it again.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win32 {
