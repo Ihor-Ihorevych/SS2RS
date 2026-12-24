@@ -6,6 +6,7 @@
 //! * [`sheet`]: many textures as thumbnails in one PNG, with a JSON list of the cells.
 //! * [`mesh`]: a `.bmf` mesh to a `.gltf` or `.glb` file: positions, normals, tangents, UV sets,
 //!   indices, materials with external texture references and the bounding box.
+//! * [`levels`]: the entity classes every level places (a table or JSON).
 //! * [`batch`]: a whole folder of an install (or on disk) with a deterministic manifest.
 //!
 //! Nothing here panics on damaged input: every problem is an [`ExportError`].
@@ -24,6 +25,7 @@ pub mod coverage;
 pub mod error;
 pub mod glob;
 pub mod image;
+pub mod levels;
 pub mod mesh;
 pub mod sheet;
 pub mod source;

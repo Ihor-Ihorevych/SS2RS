@@ -34,6 +34,16 @@ failed and the first errors. `--each-archive` reads every copy in every archive 
 On the owner's install (2026-12-24): 10,681 of 10,681 files of a type with a reader load. With `--each-archive` one does not: the `.tfx` in `All_PC_01.gro` that both patches replace (`ChangeLeftWeapon.tfx`, a letter
 effect class our reader lacks).
 
+## What does each level place? `levels`
+
+```
+asset-export levels --install DIR [--json]
+```
+
+Spawns every level of the install (every level `.nfo` with a `.wld` beside it) through the game's own class registry (`ss2_game::census`) and prints, per level, the records per entity class, then the classes the game does not register over all levels (most records first) and the totals. `--json` prints `{"levels": [{"level", "records", "refused", "classes", "unregistered"} or {"level", "error"}], "classes": [{"class", "records", "levels", "registered"}], "totals": {..}}`. A level that does not load is a row with its error, and the exit code is then 1. It writes nothing; do not commit its output.
+
+A `*` (or `"registered": false`) means the record is spawned as a placeholder. Some classes are left out on purpose, and a registered class is not thereby complete. The command counts classes only; the script commands the runtime cannot perform are counted by the data-gated test `campaign_unsupported.rs`, which simulates each level.
+
 ## Textures: `tex`
 
 ```

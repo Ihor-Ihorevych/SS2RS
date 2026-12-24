@@ -21,6 +21,7 @@ path = "src/main.rs"
 
 [dependencies]
 ss2-core = { path = "../../crates/ss2-core" }
+ss2-game = { path = "../../crates/ss2-game" }
 ss2-meta = { path = "../../crates/ss2-meta" }
 ss2-vfs = { path = "../../crates/ss2-vfs" }
 ss2-format-tex = { path = "../../crates/ss2-format-tex" }
