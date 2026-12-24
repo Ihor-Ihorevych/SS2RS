@@ -74,7 +74,7 @@
 //! - **Shot out of the air** (T09-785): [`crate::shot_down`].
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::ballistics::{ignore_collider, sweep_hit};
+use ss2_physics::ballistics::ignore_collider;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, Hit, QueryFilter, Shape, SpatialQuery};
 
@@ -1173,8 +1173,7 @@ impl ProjectileWorld {
                 front_only: true,
                 ..QueryFilter::default()
             };
-            let hit =
-                sweep_hit(world, p.ball, p.position, p.position + delta, &filter).unwrap_or(None);
+            let hit = meet(p, world, delta, &filter);
             if hit.is_some_and(|h| h.distance <= delta.length()) {
                 // The host says what its own does there (a burst, a bounce): it waits at the wall.
                 p.coasted = MAX_COAST;
@@ -1802,11 +1801,13 @@ impl ProjectileWorld {
         mut exclude: Option<ColliderId>,
         targets: &[&dyn DamageTarget],
     ) -> Option<ss2_physics::query::Hit> {
-        let skipped: Vec<ColliderId> = targets
+        let mut skipped: Vec<ColliderId> = targets
             .iter()
             .filter(|t| p.pierced.contains(&t.target_id()))
             .map(|t| t.collider_id())
             .collect();
+        // What was left out to begin with (the launcher) stays left out.
+        skipped.extend(exclude);
         let mut passed: Vec<ColliderId> = Vec::new();
         for _ in 0..=skipped.len() {
             let filter = ignore_collider(exclude);
@@ -1815,7 +1816,7 @@ impl ProjectileWorld {
                 Some(h) if h.collider.is_some_and(|c| skipped.contains(&c)) => {
                     let c = h.collider?;
                     if passed.contains(&c) {
-                        return None;
+                        break;
                     }
                     passed.push(c);
                     exclude = Some(c);
@@ -1823,7 +1824,13 @@ impl ProjectileWorld {
                 other => return other,
             }
         }
-        None
+        // The body is in more than one of them at once and a cast leaves out only one: the level
+        // still stops it (**stand-in**: a further mover is met once it is out of one of them).
+        let level = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        meet(p, world, delta, &level)
     }
 
     /// The rest of a step of a projectile that went through what it met: up to the next thing in

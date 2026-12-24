@@ -1976,3 +1976,54 @@ fn the_whole_body_still_meets_what_moves_when_the_level_holds_only_its_core() {
     );
     assert!(at.z > -4.0, "met it 0.7 m off the line: {at}");
 }
+
+#[test]
+fn a_predicted_missile_bigger_than_its_room_over_the_floor_flies_on() {
+    let mut world = ProjectileWorld::new();
+    world.set_launch_predicted(Some((1, 1)));
+    let id = world.spawn(basic_spawn(
+        with_hull(rocket_class(30.0), ball_hull(0.9)),
+        Vec3::Y * 0.2,
+        Vec3::NEG_Z,
+    ));
+    world.step_predicted(DT, &floor_world(), GRAVITY);
+    let at = world.position(id).expect("it is not dropped");
+    assert!((at.z + 30.0 * DT).abs() < 1e-3, "{at}");
+}
+
+fn mover(id: u64, at: Vec3) -> ss2_physics::query::DynamicCollider {
+    ss2_physics::query::DynamicCollider {
+        id: ColliderId(id),
+        shape: ss2_physics::query::Shape::Sphere { radius: 0.3 },
+        position: at,
+        material: PhysMaterialId(0),
+        layers: ss2_physics::spatial::Layers::ALL,
+    }
+}
+
+#[test]
+fn a_body_inside_two_it_passes_still_meets_the_wall_and_never_its_launcher() {
+    let mut qw = wall_at_z(-1.0);
+    qw.set_dynamic(vec![mover(1, Vec3::X * 0.3), mover(2, Vec3::X * -0.3)]);
+    let a = TestTarget::new(1, Vec3::X * 0.3).puppet();
+    let b = TestTarget::new(2, Vec3::X * -0.3).puppet();
+    let targets: [&dyn DamageTarget; 2] = [&a, &b];
+    let mut world = ProjectileWorld::new();
+    world.spawn(basic_spawn(
+        with_hull(rocket_class(60.0), ball_hull(0.5)),
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+    ));
+    let p = &mut world.live[0];
+    let way = Vec3::NEG_Z * 2.0;
+    for (pierced, launcher) in [
+        (vec![TargetId(1), TargetId(2)], None),
+        (vec![TargetId(2)], Some(ColliderId(1))),
+    ] {
+        p.pierced = pierced;
+        let hit =
+            ProjectileWorld::sweep_past_pierced(p, &qw, way, launcher, &targets).expect("the wall");
+        assert_eq!(hit.collider, None, "{launcher:?}");
+        assert!((hit.distance - 0.5).abs() < 1e-3, "{}", hit.distance);
+    }
+}
