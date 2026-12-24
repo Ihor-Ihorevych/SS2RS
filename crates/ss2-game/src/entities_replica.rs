@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
+use ss2_sim::{EntityId, MemberKey, RecordValue};
 
 use super::{Corpse, GameplayWorld, PuppetRuntime, moving_anim};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
@@ -307,16 +307,12 @@ impl GameplayWorld {
             );
         }
         let key = MemberKey::named("SPuppetEntity", "en_pppPuppetParams");
-        // A level's records name the file as a file, ours as text. A multi-spawner's own record
-        // names none and is no template.
-        let file = |r: &Record| match r.find(&key) {
-            Some(RecordValue::File(t) | RecordValue::Text(t)) => Some(kind_hash(t)),
-            _ => None,
-        };
         let template = candidates
             .iter()
-            .find(|r| kind != 0 && file(r) == Some(kind))
-            .or_else(|| candidates.iter().find(|r| file(r).is_some()))
+            .find(|r| {
+                kind != 0
+                    && matches!(r.find(&key), Some(RecordValue::Text(t)) if kind_hash(t) == kind)
+            })
             .or_else(|| candidates.first())
             .cloned()?;
         let (_, rotation, _) = transform.to_scale_rotation_translation();
