@@ -84,6 +84,7 @@ fn telling_setups(scene: &LevelScene, serials: &BTreeSet<u32>) -> Vec<StaticSetu
             let collision = scene
                 .own_hulls
                 .get(&serial)
+                .map(|own| &own.collision)
                 .or_else(|| fixed.and_then(|m| m.collision.as_ref()))
                 .or_else(|| animated.and_then(|m| m.collision.as_ref()));
             let bounds = bounds_of(collision, fixed, at)
@@ -283,7 +284,9 @@ fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
                     .iter()
                     .find(|m| m.name.eq_ignore_ascii_case(&phase.model));
                 // The hulls of the entity's own are those of its whole phase.
-                let collision = (scene.own_hulls.get(&serial).filter(|_| k == 0))
+                let own = scene.own_hulls.get(&serial).filter(|_| k == 0);
+                let collision = own
+                    .map(|own| &own.collision)
                     .or_else(|| model.and_then(|m| m.collision.as_ref()))
                     .or_else(|| animated.and_then(|m| m.collision.as_ref()));
                 bounds_of(collision, model, at)

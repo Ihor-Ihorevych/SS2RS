@@ -85,7 +85,7 @@ fn the_models_own_hulls_leave_the_floors_of_the_levels() {
             &scene
                 .own_hulls
                 .iter()
-                .map(|(s, c)| (*s, c))
+                .map(|(s, own)| (*s, &own.collision))
                 .collect::<Vec<_>>(),
         );
         let mut spots = vec![scene.start().position];

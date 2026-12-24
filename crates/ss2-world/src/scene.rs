@@ -599,6 +599,17 @@ pub struct SkinnedInstance {
     pub materials: Option<u32>,
 }
 
+/// The collision of one placement's own hulls ([`LevelScene::own_hulls`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnHulls {
+    /// Whether the placement they belong to is of an animated model.
+    pub animated: bool,
+    /// Its model: what the entity turns into when it breaks is another one and has none of these hulls.
+    pub model: u32,
+    /// What collides, in that model's space.
+    pub collision: CollisionData,
+}
+
 /// A place a player can start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpawnPoint {
@@ -694,7 +705,7 @@ pub struct LevelScene {
     /// The placements that collide with their own primitive hulls and not their model's collision mesh (T09-139),
     /// by the entity's serial, in the model's own space like [`ModelData::collision`]. Read it through
     /// [`LevelScene::static_collision`] and [`LevelScene::animated_collision`].
-    pub own_hulls: std::collections::BTreeMap<u32, CollisionData>,
+    pub own_hulls: std::collections::BTreeMap<u32, OwnHulls>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -1101,26 +1112,34 @@ impl LevelScene {
     /// What collides at `placement`, a placement of [`LevelScene::models`]: its own hulls, else its model's.
     #[must_use]
     pub fn static_collision(&self, placement: &Instance) -> Option<&CollisionData> {
-        self.own_hull(placement.entity).or_else(|| {
-            self.models
-                .get(placement.model as usize)?
-                .collision
-                .as_ref()
-        })
+        self.own_hull(placement.entity, false, placement.model)
+            .or_else(|| {
+                let model = self.models.get(placement.model as usize)?;
+                model.collision.as_ref()
+            })
     }
 
     /// [`LevelScene::static_collision`] for a placement of an animated model.
     #[must_use]
     pub fn animated_collision(&self, placement: &SkinnedInstance) -> Option<&CollisionData> {
-        self.own_hull(placement.entity).or_else(|| {
-            let model = self.skinned_models.get(placement.model as usize)?;
-            model.collision.as_ref()
-        })
+        self.own_hull(placement.entity, true, placement.model)
+            .or_else(|| {
+                let model = self.skinned_models.get(placement.model as usize)?;
+                model.collision.as_ref()
+            })
     }
 
-    /// The hulls of the entity's own, of the entity with serial `entity`.
-    fn own_hull(&self, entity: Option<u32>) -> Option<&CollisionData> {
-        self.own_hulls.get(&entity?)
+    /// The hulls of its own that the placement of entity `entity` with model `model` (`animated`: an animated
+    /// one) collides with.
+    #[must_use]
+    pub fn own_hull(
+        &self,
+        entity: Option<u32>,
+        animated: bool,
+        model: u32,
+    ) -> Option<&CollisionData> {
+        let own = self.own_hulls.get(&entity?)?;
+        (own.animated == animated && own.model == model).then_some(&own.collision)
     }
 
     /// Take the texels out of the scene (T02-021), so that whoever puts them on the GPU can drop them there: the

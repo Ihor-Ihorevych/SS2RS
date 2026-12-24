@@ -5,7 +5,7 @@ use ss2_render_api::Transform;
 
 use super::*;
 use crate::collision::{build_static, entity_triangles};
-use crate::scene::LevelScene;
+use crate::scene::{LevelScene, OwnHulls};
 
 fn hull(shape: HullShape, size: Vec3, at: Vec3) -> PrimitiveHull {
     PrimitiveHull {
@@ -31,7 +31,11 @@ fn room(hulls: &[PrimitiveHull]) -> LevelScene {
         scale: Vec3::new(-5.0, 2.0, 3.0),
     };
     let mesh = room.models[inst.model as usize].collision.as_ref();
-    let own = collision(hulls, inst.transform.matrix(), mesh).unwrap();
+    let own = OwnHulls {
+        animated: false,
+        model: inst.model,
+        collision: collision(hulls, inst.transform.matrix(), mesh).unwrap(),
+    };
     room.own_hulls.insert(7, own);
     room
 }

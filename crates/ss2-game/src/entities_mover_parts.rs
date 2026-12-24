@@ -316,7 +316,9 @@ impl GameplayWorld {
             };
         for inst in &scene.movable.instances {
             let collision = scene.static_collision(inst).filter(|_| inst.collidable);
-            let own = inst.entity.filter(|s| scene.own_hulls.contains_key(s));
+            let own = inst
+                .entity
+                .filter(|_| scene.own_hull(inst.entity, false, inst.model).is_some());
             let boxes = boxes_of((false, inst.model, own.unwrap_or(u32::MAX)), collision);
             let model = scene.models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
@@ -324,7 +326,9 @@ impl GameplayWorld {
         }
         for inst in &scene.movable.skinned_instances {
             let collision = scene.animated_collision(inst).filter(|_| inst.collidable);
-            let own = inst.entity.filter(|s| scene.own_hulls.contains_key(s));
+            let own = inst
+                .entity
+                .filter(|_| scene.own_hull(inst.entity, true, inst.model).is_some());
             let boxes = boxes_of((true, inst.model, own.unwrap_or(u32::MAX)), collision);
             let model = scene.skinned_models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
