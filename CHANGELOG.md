@@ -48,6 +48,7 @@ mod author.
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
 - "Menu size" is now "Menu and HUD size": it makes the HUD smaller too, each part staying in its corner (T10-080).
 - "Auto detect quality" on the Video page now tests how fast your graphics card is and picks the preset for it (T10-143).
+- The console `spawn` cheat works: it makes characters of the level in front of you.
 - Items that enemies and friends throw are as big as in the original (the double shotgun a Simba throws you is 1.75 times its size) (T09-818).
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).

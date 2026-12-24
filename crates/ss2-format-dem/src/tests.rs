@@ -395,6 +395,7 @@ fn every_demo_of_the_install_reads() {
             "{name_of}: the pitch is a look angle",
             name_of = path.display()
         );
+        assert!(tl.chapter.is_some(), "the player names its chapter");
         let game = tl.game.expect("one game info entity");
         println!("  {game:?}");
         assert!(
@@ -629,4 +630,23 @@ fn read_every_body(demo: &Demo) {
     }
     println!("  {partial} of {bodies} bodies do not read to their end");
     assert!(partial * 1000 < bodies, "{partial} of {bodies}");
+}
+
+/// T09-110: the player puppet's create names the current chapter by handle, the remap list its
+/// level-file id; the member sits at the same place from the end in both player tables.
+#[test]
+fn the_timeline_says_which_chapter_the_player_was_in() {
+    for member in [111u8, 108] {
+        let mut w = BitWriter::new();
+        w.put(u32::from(member), 8);
+        w.put(0, 8); // the handle's high byte
+        w.ulong(600);
+        let body = w.finish();
+        let kinds: &[_] = if member == 111 {
+            &crate::members::PLAYER_KINDS
+        } else {
+            &crate::members::PLAYER_KINDS_SHIPPED
+        };
+        assert_eq!(crate::timeline::chapter_handle(&body, kinds), Some(600));
+    }
 }

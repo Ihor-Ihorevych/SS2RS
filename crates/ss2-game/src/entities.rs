@@ -199,6 +199,12 @@ mod doors_glue;
 
 #[path = "entities_boss.rs"]
 mod boss;
+
+#[path = "entities_cheat_spawn.rs"]
+mod cheat_spawn;
+
+#[path = "entities_inspect.rs"]
+mod inspect;
 pub(crate) use boss::ScriptBlow;
 pub(crate) use boss::ThrowDescription;
 pub(crate) use boss::item_class;

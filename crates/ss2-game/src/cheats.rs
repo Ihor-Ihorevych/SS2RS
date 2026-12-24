@@ -50,7 +50,7 @@ pub enum CheatRequest {
         /// How many, 1 to [`MAX_GIVE_AMOUNT`].
         amount: u32,
     },
-    /// Create `count` enemies or objects of a class in front of the player.
+    /// Create `count` enemies of a character of the level in front of the player.
     Spawn {
         /// The class name.
         class: String,
@@ -69,8 +69,6 @@ struct Shared {
     queue: Vec<CheatRequest>,
     /// The session allows no cheats (a co-op game).
     locked: bool,
-    /// The game cannot create what `spawn` asks for.
-    no_spawn: bool,
     /// What the time commands made of the speed of the world; `None`: 1.
     time_factor: Option<f32>,
 }
@@ -232,22 +230,18 @@ impl Cheats {
         let shared = Rc::clone(&cheats.shared);
         console.register_command(
             "spawn",
-            "spawn <class> [count]: create enemies in front of the player",
+            "spawn <character> [count]: put enemies of this level in front of you",
             move |cvars, args| {
                 require_cheats(cvars, &shared)?;
-                if shared.borrow().no_spawn {
-                    return Err(Error::invalid(
-                        "cheat",
-                        "spawn is not available in this game yet",
-                    ));
-                }
                 let (class, count) = match args {
                     [class] => (name_arg("class", class)?, 1),
                     [class, count] => (
                         name_arg("class", class)?,
                         count_arg("count", count, MAX_SPAWN_COUNT)?,
                     ),
-                    _ => return Err(Error::invalid("cheat", "usage: spawn <class> [count]")),
+                    _ => {
+                        return Err(Error::invalid("cheat", "usage: spawn <character> [count]"));
+                    }
                 };
                 let reply = format!("spawn {class} x{count}");
                 shared
@@ -315,11 +309,6 @@ impl Cheats {
             state.queue.clear();
             state.time_factor = None;
         }
-    }
-
-    /// Make `spawn` say that it is not available, for a game that cannot create entities by name.
-    pub fn refuse_spawn(&self) {
-        self.shared.borrow_mut().no_spawn = true;
     }
 
     /// Tell the `noclip` switch what the player is really doing (the fly key changes it too), so
@@ -594,15 +583,6 @@ mod tests {
         cheats.set_locked(false);
         console.execute("god").unwrap();
         assert!(cheats.flags().god);
-    }
-
-    #[test]
-    fn a_game_that_cannot_spawn_says_so_and_queues_nothing() {
-        let (mut console, cheats) = enabled();
-        cheats.refuse_spawn();
-        let err = console.execute("spawn walker").unwrap_err().to_string();
-        assert!(err.contains("not available"), "{err}");
-        assert!(cheats.take_requests().is_empty());
     }
 
     #[test]

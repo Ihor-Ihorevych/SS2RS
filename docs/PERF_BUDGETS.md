@@ -55,13 +55,18 @@ HDD is not a reference tier.
 
 - Tick rate: **60 Hz** (a tick is 16.7 ms), physics sub-stepped at 120 Hz (T01-089, the owner's decision; the original has no
   fixed tick, `docs/re/main-loop.md`).
-- Sim budget: a share of one tick (share TBD). Workloads already named: 300 AI and
-  500 debris on a mid-range CPU (T07-017); a horde of hundreds (T09-017, T04-023).
-- **Physics queries of the named workload (MEASURED once, section 5.7):** one tick of 300 sight rays, 300 ground probes, 100 projectile
-  casts and 20 blasts over 800 moving colliders and a 131,000-triangle terrain took **about 0.9 ms** (T07-017b; 5.8 ms when first
-  measured), and the moving colliders 0.01 ms when they did not move, on one laptop that is not a reference tier. At 60 ticks per
-  second (a tick is 16.7 ms) that is about 5 %. **No
-  budget is set**: the share is still open, and the workload has no AI or gameplay in it yet.
+- **Sim budget per system (PROPOSED, T07-017c)**, per tick of 16.7 ms on the Mid tier. A 30 fps Low tier runs two ticks in a
+  33.3 ms frame, so the same per-tick shares hold there.
+
+  | System | Budget per tick | Share | What is known |
+  |---|---|---|---|
+  | Physics: moving colliders, queries, character controllers | 4 ms | 24 % | queries and rebuild of the named workload about 0.9 ms once, on a laptop (section 5.7) |
+  | AI think and movement | 4 ms | 24 % | not measured; the workload is in the bench |
+  | Everything else of the tick (mechanisms, projectiles, scripts, network) and the CPU side of the frame | 8.7 ms | 52 % | not measured |
+
+  The split is this project's choice, not a measurement and not the original's: physics gets about four times what the queries took
+  once, to leave room for gameplay that the measurement did not have. Workloads named: 300 AI and 500 debris on a mid-range CPU
+  (T07-017); a horde of hundreds (T09-017, T04-023). Nothing checks these budgets automatically.
 
 ## 4. Memory, load time, and what the original data implies
 
@@ -216,7 +221,11 @@ Findings (and what they do not say):
 - **The BVH build is not linear:** 0.76, 1.9 and 3.0 microseconds per box at 1,000, 10,000 and 100,000. The median split sorts at every level
   (`O(n log^2 n)`); a selection instead of a sort would remove a log. Rebuilding 800 colliders each tick (0.78 ms) is cheap enough now.
 - **No mobile numbers and no thread scaling**: the task asks for a re-run on mobile CPUs in Phase 2, and queries are single-threaded here.
-- The workload has **no gameplay** in it (no AI decisions, no animation, no character controller), so the real tick will cost more.
+- The queries workload has **no gameplay** in it. Since T07-017c the same group also times `controller_4_players` (four players'
+  character controllers, one tick) and `ai_think_300_puppets` (`GameplayWorld::think_ai` on 300 enemies with no behaviour file, so the
+  shared stand-in AI; the game's own pacing lets far quiet ones coast; one world is stepped over all iterations, so its state
+  drifts as the bench runs). **No times are recorded for these two**: the machine was busy
+  when they were added. No animation and no attack effects, so the real tick will cost more.
 
 ### 5.8 Loader throughput and working set (T02-032)
 
