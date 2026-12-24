@@ -15,6 +15,16 @@ use crate::geometry::{CANVAS_H, CANVAS_W, Canvas, Rect, Vec2};
 /// The smallest text the UI draws, in physical pixels at an operating-system scale of 100 %.
 pub const MIN_TEXT_PX: f32 = 12.0;
 
+/// The lowest line of text drawn on a display at the system scale factor `dpi_scale`, physical pixels: above 100 %
+/// [`MIN_TEXT_PX`] times the factor, else 0 (none), so that a plain display keeps the look as authored.
+pub fn min_text_px(dpi_scale: f32) -> f32 {
+    if dpi_scale.is_finite() && dpi_scale > 1.0 {
+        MIN_TEXT_PX * dpi_scale
+    } else {
+        0.0
+    }
+}
+
 /// The widest region the HUD is laid out in, as a ratio of width to height (21:9).
 const SAFE_ASPECT: f32 = 21.0 / 9.0;
 
@@ -535,6 +545,13 @@ mod tests {
             m.canvas, bigger_asked.canvas,
             "above 1 would cut the reference area off, so it is limited to 1"
         );
+    }
+
+    #[test]
+    fn only_a_scaled_up_display_lifts_small_text() {
+        assert_eq!(min_text_px(1.0), 0.0);
+        assert_eq!(min_text_px(f32::NAN), 0.0);
+        assert_eq!(min_text_px(1.5), MIN_TEXT_PX * 1.5);
     }
 
     #[test]

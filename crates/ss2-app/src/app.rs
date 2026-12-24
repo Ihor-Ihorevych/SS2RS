@@ -1898,6 +1898,10 @@ impl App {
 
     /// An input, and the sound it made if a menu took it.
     fn dispatch(&mut self, input: UiInput) {
+        // T10-012b: while a pad types, its inputs are the on-screen keyboard's.
+        if self.keyboard_nav(input) {
+            return;
+        }
         let before = self.menu_place();
         let on_button = matches!(
             (&before, input),
@@ -3735,20 +3739,22 @@ impl App {
                         .subtitles_of(ss2_game::entities::Speaker::Netricsa),
                 );
                 let vertical = self.state.settings.vertical_weapons_list;
-                let state = hud_state_of(
+                let mut state = hud_state_of(
                     playing,
                     self.levels.vfs(),
                     aimed.as_ref(),
                     vertical,
                     &self.crosshair,
                 );
-                self.hud.set_reduce_flashing(
-                    self.game.accessibility.flash_strength(),
-                    self.game.accessibility.reduce_flashing,
-                );
-                // T06-012b: the subtitle size and box of the options.
-                self.hud
-                    .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
+                // T09-191's health colour of the crosshair, in the player's status colours (T10-010b).
+                if aimed.is_some()
+                    && let Some(crosshair) = &mut state.crosshair
+                {
+                    let palette = hud_view::status_palette(&self.game.accessibility);
+                    crosshair.color = hud_view::status_color(crosshair.color, palette);
+                }
+                // T06-012b, T10-010b: the options' flashes, subtitles, text size, contrast and status colours.
+                self.hud.set_accessibility(&self.game.accessibility);
                 self.hud.update(real_dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
@@ -3849,6 +3855,18 @@ impl App {
         }
         let window_now = self.window.as_ref().map_or((1280, 720), |w| w.size());
         self.menu_view.set_window(window_now);
+        self.menu_view.set_accessibility(&self.game.accessibility);
+        // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
+        // Not on a phone: it reports 2.5 to 3.5, and nobody has looked at lines that tall on its small canvas.
+        let dpi = match &self.window {
+            Some(window) if !cfg!(target_os = "android") => window.scale_factor(),
+            _ => 1.0,
+        };
+        self.menu_view.set_system_scale(dpi, window_now);
+        self.hud.set_system_scale(dpi);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_system_scale(dpi);
+        }
         // T03-095: a level just loaded goes to the GPU a few steps a frame.
         let entering = if self.is_playing() && self.wizard.is_none() {
             let visible =
@@ -4703,6 +4721,7 @@ impl App {
                     near,
                 ) {
                     camera = shot.camera;
+                    let shot = shot.soften_flash(self.game.accessibility.flash_strength());
                     if let Some(canvas) = crate::window_canvas(window.0 as u32, window.1 as u32) {
                         shot.draw_into(&canvas, &mut self.draw_list);
                     }
@@ -5047,6 +5066,10 @@ impl App {
                 black
             }
         });
+        // T10-010b: the placeholder screens; the skinned ones and the HUD take the option where they are built.
+        if self.game.accessibility.high_contrast && world.is_none() && !skinned {
+            ss2_ui::high_contrast::list(&mut self.draw_list);
+        }
         let (rendered, picture) = {
             profiling::profile_scope!("render");
             if let Some(overlay) = &dev_overlay
@@ -5187,7 +5210,7 @@ impl AppHandler for App {
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
         }
-        if self.keyboard_mouse(&event) {
+        if self.keyboard_mouse(&event) || self.keyboard_pad(&event) {
             return self.control();
         }
         if self.mouse_as_finger(&event) {

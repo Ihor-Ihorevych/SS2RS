@@ -292,7 +292,7 @@ pub fn spawner_objects_in(parsed: &ParsedWld<'_>) -> Result<BTreeMap<u32, Record
 /// The classes of the movers a tactic holds (`STacticEntity.en_hmcCharacterMover`, T09-046; spec
 /// `docs/re/behavior-mover-classes.md`): the base `SMoveCharacter` and its 13 subclasses that
 /// the worlds store (`CMCMarkersMovingOrdered` 755, `CMCCircleAroundFoe` 32, `CMCDontMove` 32 ...).
-pub const MOVER_OBJECT_CLASSES: [&str; 14] = [
+pub const MOVER_OBJECT_CLASSES: [&str; 19] = [
     "SMoveCharacter",
     "CMCTowardsFoe",
     "CMCDontMove",
@@ -307,6 +307,12 @@ pub const MOVER_OBJECT_CLASSES: [&str; 14] = [
     "CMCMarkersMovingOrdered",
     "CMCMarkersMovingClosestToFoe",
     "CMCMarkersMovingRandom",
+    // The graphs a pattern mover's members point at.
+    "CValueGraph",
+    "CLinearGraph",
+    "CStepUpGraph",
+    "CStepDownGraph",
+    "CSineGraph",
 ];
 
 /// The mover objects of a world ([`MOVER_OBJECT_CLASSES`]) as records keyed by their object id,

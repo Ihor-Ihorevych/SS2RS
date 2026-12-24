@@ -426,6 +426,11 @@ impl MenuSkin {
         color: Color,
         room: f32,
     ) {
+        let (height, up) = out.menu_line(height);
+        let at = Vec2 {
+            x: at.x,
+            y: at.y - up,
+        };
         let mut k = height / font.line_height().max(1) as f32;
         let width = font.width(text) as f32 * k;
         if width > room && room > 0.0 {
@@ -975,6 +980,9 @@ impl MenuSkin {
         room: f32,
     ) {
         let text = run.text.as_ref();
+        // `line` scales a line without spans itself; this is the size of the others and of the line spacing.
+        let authored = height;
+        let (height, up) = out.menu_line(height);
         let k = height / font.line_height().max(1) as f32;
         let mut lines = Vec::new();
         match run.wrap {
@@ -990,7 +998,12 @@ impl MenuSkin {
                 y: run.pos.y + i as f32 * height,
             };
             if run.spans.is_empty() {
-                Self::line(out, font, line, at, height, align, run.color, room);
+                // Placed so that `line` puts it where this loop's spacing wants it.
+                let at = Vec2 {
+                    x: at.x,
+                    y: at.y + (height - authored) / 2.0 - up,
+                };
+                Self::line(out, font, line, at, authored, align, run.color, room);
                 continue;
             }
             let width = font.width(line) as f32 * k;
@@ -1004,6 +1017,10 @@ impl MenuSkin {
                 HAlign::Left => at.x,
                 HAlign::Center => at.x - width / 2.0,
                 HAlign::Right => at.x - width,
+            };
+            let at = Vec2 {
+                x: at.x,
+                y: at.y - up,
             };
             let shadow = Vec2 {
                 x: at.x + height * 0.06,

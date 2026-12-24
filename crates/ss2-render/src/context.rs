@@ -581,6 +581,7 @@ impl Renderer {
         fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.set_fxaa(self.fxaa);
         fresh.ui_scale = self.ui_scale;
+        fresh.text.min_px = self.text.min_px;
         fresh.world = WorldGpu::new(
             &fresh.device,
             &fresh.queue,
@@ -733,6 +734,12 @@ impl Renderer {
         if scale.is_finite() {
             self.ui_scale = scale.clamp(0.5, 1.0);
         }
+    }
+
+    /// The display's system scale factor (1.0 for 100 %, the default): above it no line of the embedded font is drawn
+    /// smaller than `ss2_ui::scale::min_text_px` (T10-057b).
+    pub fn set_system_scale(&mut self, scale: f32) {
+        self.text.min_px = ss2_ui::scale::min_text_px(scale);
     }
 
     /// The canvas the UI is drawn on in a window of `size` pixels (neither side 0).

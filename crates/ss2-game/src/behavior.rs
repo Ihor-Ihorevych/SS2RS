@@ -43,7 +43,7 @@ use crate::action_select::{
 };
 use crate::ai::{Band, BandId};
 use crate::enemy_attacks::AttackAction;
-use crate::movers::MoverKind;
+use crate::movers::{MoverKind, WeaveGraph};
 
 /// A band of a compiled state.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -590,16 +590,15 @@ pub fn mover_kind_of(mover: &Mover, puppet_rnd: f32) -> MoverKind {
             period,
             period_max,
             h_angle_min,
-            ..
+            h_angle_max,
+            multiplier,
         } => MoverKind::PatternMoving {
             period_min: *period,
             period_max: *period_max,
-            // The weave is `scale x sin(2 pi phase)`: the sine graph's own scale.
-            scale_degrees: match h_angle_min {
-                Some(Graph::Other { scale, .. }) => *scale,
-                Some(Graph::Constant(c)) => *c,
-                _ => 0.0,
-            },
+            angle_min: h_angle_min.as_ref().and_then(WeaveGraph::from_cb),
+            angle_max: h_angle_max.as_ref().and_then(WeaveGraph::from_cb),
+            multiplier: multiplier.as_ref().and_then(WeaveGraph::from_cb),
+            from: None,
         },
         CbMover::StayInArea { .. } => MoverKind::StayInArea,
     }

@@ -1,9 +1,100 @@
 //! The model behind a **loading screen**: weighted stages with a progress bar that never goes backwards, an estimate of the time left, the current status
 //! line, and tips that rotate without repeating (roadmap T10-009, `docs/LOADING.md`).
 //!
-//! No drawing and no clock: the caller reports work done ([`LoadingTracker::advance`]) and the time that passed ([`LoadingTracker::update`]), and reads what to
+//! No clock, and of drawing only the screen's own bar and its text without the game's fonts ([`plain_screen`]): the caller reports work done ([`LoadingTracker::advance`]) and the time that passed ([`LoadingTracker::update`]), and reads what to
 //! show ([`LoadingTracker::displayed`], [`LoadingTracker::status`], [`LoadingTracker::eta_seconds`]). Stages can be anything that takes time: reading archives,
 //! building the world, uploading textures, **compiling shaders and warming the pipeline cache**.
+
+use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
+use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
+
+/// Where things stand on the original's 640 by 480 loading screen, stretched to the canvas: the bar, the
+/// "Loading..." line and the level's name.
+pub const BAR_AT: [f32; 4] = [0.0, 384.0, 640.0, 11.0];
+/// Where "Loading..." stands.
+pub const MESSAGE_AT: [f32; 4] = [340.0, 382.0, 240.0, 16.0];
+/// Where the level's name stands.
+pub const NAME_AT: [f32; 4] = [49.0, 423.0, 542.0, 20.0];
+/// The colour of "Loading...".
+pub const MESSAGE_COLOR: Color = Color([202.0 / 255.0, 205.0 / 255.0, 1.0, 1.0]);
+const BAR_EDGE: Color = Color([6.0 / 255.0, 6.0 / 255.0, 6.0 / 255.0, 243.0 / 255.0]);
+const BAR: Color = Color([72.0 / 255.0, 104.0 / 255.0, 154.0 / 255.0, 226.0 / 255.0]);
+
+/// A rectangle given in the original's 640 by 480 units, on the canvas.
+pub fn place([x, y, w, h]: [f32; 4]) -> Rect {
+    let (sx, sy) = (CANVAS_W / 640.0, CANVAS_H / 480.0);
+    Rect {
+        x: x * sx,
+        y: y * sy,
+        w: w * sx,
+        h: h * sy,
+    }
+}
+
+/// The progress bar at `share` (0 to 1): a line of the edge's colour above and below, and what is done between them.
+pub fn bar_quads(share: f32) -> [Quad; 3] {
+    let whole = place(BAR_AT);
+    let quad = |rect, color| Quad { rect, color };
+    let share = if share.is_finite() {
+        share.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    [
+        quad(Rect { h: 2.0, ..whole }, BAR_EDGE),
+        quad(
+            Rect {
+                y: whole.y + whole.h - 2.0,
+                h: 2.0,
+                ..whole
+            },
+            BAR_EDGE,
+        ),
+        quad(
+            Rect {
+                y: whole.y + 2.0,
+                w: whole.w * share,
+                h: whole.h - 4.0,
+                ..whole
+            },
+            BAR,
+        ),
+    ]
+}
+
+/// A label of the screen without the game's fonts, over its own shadow: ending at `room`'s right edge (`right`) or in
+/// its middle.
+pub fn plain_label(text: &str, room: Rect, right: bool, color: Color) -> [TextRun; 2] {
+    let (align, x) = if right {
+        (TextAlign::Right, room.x + room.w)
+    } else {
+        (TextAlign::Center, room.x + room.w / 2.0)
+    };
+    let run = |off: f32, color| TextRun {
+        pos: Vec2 {
+            x: x + off,
+            y: room.y + off,
+        },
+        text: text.to_owned().into(),
+        size: 34.0,
+        color,
+        align,
+        wrap: None,
+        spans: Vec::new(),
+    };
+    [run(2.0, Color([0.0, 0.0, 0.0, 1.0])), run(0.0, color)]
+}
+
+/// The loading screen as it is without any of the game's pictures or fonts.
+pub fn plain_screen(name: &str, loading: &str, share: f32) -> DrawList {
+    let mut list = DrawList::default();
+    list.quads.extend(bar_quads(share));
+    list.texts
+        .extend(plain_label(loading, place(MESSAGE_AT), true, MESSAGE_COLOR));
+    list.texts
+        .extend(plain_label(name, place(NAME_AT), true, Color([1.0; 4])));
+    list
+}
 
 /// The most stages a tracker holds.
 pub const MAX_STAGES: usize = 32;

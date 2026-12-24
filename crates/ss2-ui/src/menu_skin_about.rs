@@ -24,8 +24,9 @@ impl MenuSkin {
                 _ => None,
             })
             .collect();
+        let grow = |scale: f32| out.menu_grow(verdana.line_height() as f32 * scale * SY);
         let wrapped = |scale: f32| -> Vec<Vec<String>> {
-            let texels = (WIDTH * SX / (scale * SY)) as i32;
+            let texels = (WIDTH * SX / (scale * SY * grow(scale))) as i32;
             notice
                 .iter()
                 .map(|text| {
@@ -35,7 +36,7 @@ impl MenuSkin {
                 })
                 .collect()
         };
-        let height = |scale: f32| verdana.line_height() as f32 * scale;
+        let height = |scale: f32| verdana.line_height() as f32 * scale * grow(scale);
         let used = |paragraphs: &[Vec<String>], scale: f32| {
             let lines: usize = paragraphs.iter().map(Vec::len).sum();
             lines as f32 * height(scale) + GAP * paragraphs.len() as f32
@@ -46,12 +47,14 @@ impl MenuSkin {
             scale *= 0.9;
             paragraphs = wrapped(scale);
         }
+        // The pitch is settled before the frame is drawn into.
+        let pitch = height(scale);
         let mut y = TOP;
         for paragraph in &paragraphs {
             for line in paragraph {
                 let left = HAlign::Left;
                 Self::text(out, verdana, scale, line, LEFT, y, left, PALE_BLUE);
-                y += height(scale);
+                y += pitch;
             }
             y += GAP;
         }

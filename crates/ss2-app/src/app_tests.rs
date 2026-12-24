@@ -2577,3 +2577,51 @@ fn the_pause_menus_profile_settings_opens_without_the_list_and_returns_to_the_pa
     assert_eq!(a.menu.screen(), ScreenId::PauseOriginal);
     assert!(matches!(a.phase, Some(Phase::Playing(_))));
 }
+
+/// T10-012b: a name edited with the pad gets the keyboard on the screen, which takes the pad until the name is done.
+#[test]
+fn a_name_edited_with_the_pad_is_typed_on_the_screens_keyboard() {
+    use ss2_platform_api::{AppHandler, GamepadButton, PlatformEvent};
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, saves) = (tmp.path().join("config"), tmp.path().join("saves"));
+    let mut a = app();
+    a.menu.set_original(true);
+    a.settings_path = Some(config.join("settings.toml"));
+    a.options_path = Some(config.join("options.toml"));
+    a.save_dir = Some(saves.clone());
+    a.profiles = Some(crate::profiles::ProfileStore::open(&config, &saves));
+    let pad = |a: &mut App, button| {
+        for pressed in [true, false] {
+            a.event(PlatformEvent::Input(InputEvent::GamepadButton {
+                pad: ss2_platform_api::GamepadId(0),
+                button,
+                pressed,
+            }));
+        }
+    };
+    // Single player, down to NEW PROFILE, and A opens its name.
+    pad(&mut a, GamepadButton::South);
+    a.dispatch(UiInput::Nav(NavInput::Down));
+    pad(&mut a, GamepadButton::South);
+    assert!(a.profile_naming() && a.pad_in_use);
+    let name = |a: &App| a.profile_screen.as_ref().and_then(|s| s.view().naming);
+    let preset = name(&a).expect("the popup").text;
+    // X deletes a letter, A types the focused one ("q"), then the one to its right.
+    pad(&mut a, GamepadButton::West);
+    pad(&mut a, GamepadButton::South);
+    a.dispatch(UiInput::Nav(NavInput::Right));
+    pad(&mut a, GamepadButton::South);
+    let typed = name(&a).expect("still up").text;
+    assert_eq!(typed, format!("{}qw", &preset[..preset.len() - 1]));
+    assert!(
+        a.pad_in_use,
+        "the keyboard's own keys do not put the pad away"
+    );
+    // Start finishes the name.
+    pad(&mut a, GamepadButton::Start);
+    assert!(!a.profile_naming());
+    assert_eq!(
+        a.profile_screen.as_ref().unwrap().names().last(),
+        Some(&typed)
+    );
+}

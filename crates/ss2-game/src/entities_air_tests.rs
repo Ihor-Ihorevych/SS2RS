@@ -4,6 +4,7 @@ use ss2_core::math::Vec3;
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
+use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
 use crate::entities::Alignment;
 use crate::macros::MacroValue;
 use crate::puppet_body::{Healing, PuppetBody};
@@ -132,6 +133,64 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
     assert!((some - 60.0).abs() <= 2.0, "10 a second for 2 s: {some}");
     let full = run(&mut world, 40);
     assert!((80.0..=81.0).contains(&full), "stops at the end: {full}");
+    assert!(!world.puppet(id).unwrap().vigour.healing());
+}
+
+/// The healing thresholds shrink with the enemies' health on an easier difficulty, and a script
+/// that forbids recharging ends the healing under way.
+#[test]
+fn healing_thresholds_follow_the_difficulty_and_forbidding_it_ends_it() {
+    let mut world = GameplayWorld::new();
+    world.set_spawn_effective(
+        Effective::new(
+            DifficultyTable::PC.get(Difficulty::Tourist),
+            &CoopScaling::NONE,
+            1,
+        )
+        .unwrap(),
+    );
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.alignment = Alignment::Evil;
+    puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
+        shoot_target: Vec3::ZERO,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        max_health: Some(100.0),
+        healing: Some(Healing {
+            start: 99.0,
+            end: 100.0,
+            per_second: 10.0,
+        }),
+        kick: None,
+    });
+    // Tourist halves the health and, with it, the two thresholds (49 and 50).
+    puppet.health = 49.0;
+    puppet.max_health = 50.0;
+    world.step_vigour(0.25);
+    assert!(!world.puppet(id).unwrap().vigour.healing(), "not under 49");
+    world.puppets.get_mut(&id).unwrap().health = 40.0;
+    world.step_vigour(0.25);
+    assert!(world.puppet(id).unwrap().vigour.healing());
+    world.action_for_test(
+        MacroValue::Entity(id),
+        "macAllowRecharging",
+        &[MacroValue::Bool(false)],
+    );
+    world.step_vigour(0.25);
     assert!(!world.puppet(id).unwrap().vigour.healing());
 }
 

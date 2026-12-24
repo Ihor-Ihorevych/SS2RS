@@ -31,14 +31,24 @@ fn fonts() -> FontSystem {
     FontSystem::new_with_locale_and_db("en-US".to_string(), db)
 }
 
+/// Pixels per canvas unit of `run`'s box: a line that is not wrapped has room for letters lifted to `min_px`; a
+/// wrapped one keeps the width it was given.
+fn fit(run: &TextRun, scale: f32, min_px: f32) -> f32 {
+    if run.wrap.is_none() && run.size > 0.0 {
+        scale.max(min_px / run.size)
+    } else {
+        scale
+    }
+}
+
 /// `run` shaped at `scale` pixels per canvas unit: its box, its wrapping and the colours of its spans.
-fn lay_out(font_system: &mut FontSystem, run: &TextRun, scale: f32) -> Buffer {
+fn lay_out(font_system: &mut FontSystem, run: &TextRun, scale: f32, min_px: f32) -> Buffer {
     let attrs = Attrs::new().family(Family::Name("Inter"));
-    let px = run.size * scale;
+    let px = (run.size * scale).max(min_px);
     let mut buffer = Buffer::new(font_system, Metrics::new(px, px * 1.25));
     // A wrapped run takes as many lines as it needs.
     let height = run.wrap.is_none().then_some(px * 2.0);
-    buffer.set_size(Some(box_width(run) * scale), height);
+    buffer.set_size(Some(box_width(run) * fit(run, scale, min_px)), height);
     let align = match run.align {
         TextAlign::Left => None,
         TextAlign::Center => Some(Align::Center),
@@ -65,6 +75,8 @@ pub(crate) struct TextPainter {
     viewport: Viewport,
     atlas: TextAtlas,
     renderers: Vec<TextRenderer>,
+    /// The lowest line of text, pixels (T10-057b); 0 is none.
+    pub(crate) min_px: f32,
 }
 
 impl TextPainter {
@@ -83,6 +95,7 @@ impl TextPainter {
             viewport,
             atlas,
             renderers: Vec::new(),
+            min_px: 0.0,
         }
     }
 
@@ -133,16 +146,17 @@ impl TextPainter {
             },
         };
         let scale = canvas.scale;
+        let min_px = self.min_px;
         let mut buffers = Vec::with_capacity(texts.len());
         for run in texts {
-            buffers.push(lay_out(&mut self.font_system, run, scale));
+            buffers.push(lay_out(&mut self.font_system, run, scale, min_px));
         }
         let areas: Vec<TextArea<'_>> = buffers
             .iter()
             .zip(texts)
             .map(|(buffer, run)| {
                 let p = canvas.to_screen(run.pos);
-                let width = box_width(run) * scale;
+                let width = box_width(run) * fit(run, scale, min_px);
                 let left = match run.align {
                     TextAlign::Left => p.x,
                     TextAlign::Center => p.x - width / 2.0,
@@ -206,9 +220,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn small_text_is_lifted_to_the_floor_and_its_line_gets_the_room() {
+        let lifted = lay_out(&mut fonts(), &run("Loading", None), 0.5, 24.0);
+        assert_eq!(lifted.metrics().font_size, 24.0);
+        assert_eq!(lifted.layout_runs().count(), 1);
+        let plain = lay_out(&mut fonts(), &run("Loading", None), 0.5, 0.0);
+        assert_eq!(plain.metrics().font_size, 10.0);
+    }
+
     /// The width of every line, in the order they stand.
     fn lines(run: &TextRun) -> Vec<f32> {
-        let buffer = lay_out(&mut fonts(), run, 1.0);
+        let buffer = lay_out(&mut fonts(), run, 1.0, 0.0);
         buffer.layout_runs().map(|line| line.line_w).collect()
     }
 
@@ -229,7 +252,7 @@ mod tests {
             range: 3..5,
             color: red,
         }];
-        let buffer = lay_out(&mut fonts(), &run, 1.0);
+        let buffer = lay_out(&mut fonts(), &run, 1.0, 0.0);
         for line in buffer.layout_runs() {
             for g in line.glyphs {
                 let own = if g.start >= 3 { red } else { run.color };
@@ -247,7 +270,7 @@ mod tests {
             .chain("ĄĆĘŁŃŚŹŻąćęłńśźżČĎĚŇŘŠŤŮŽčďěňřšťůžŐŰőűĞİŞğışÝý".chars())
             .chain("«»„“”‘’–—…№€".chars())
             .collect();
-        let buffer = lay_out(&mut fonts(), &run(&letters, Some(400.0)), 1.0);
+        let buffer = lay_out(&mut fonts(), &run(&letters, Some(400.0)), 1.0, 0.0);
         for line in buffer.layout_runs() {
             for g in line.glyphs {
                 let letter = &line.text[g.start..g.end];

@@ -248,6 +248,83 @@ fn a_silent_client_times_out_and_kick_reports_left() {
     );
 }
 
+/// A client's socket that, once the flag is set, loses what has arrived by the next look.
+struct LoseNext(UdpTransport, std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Transport for LoseNext {
+    fn send(
+        &mut self,
+        to: ss2_net::session::PeerId,
+        bytes: &[u8],
+    ) -> Result<(), ss2_transport::TransportError> {
+        self.0.send(to, bytes)
+    }
+    fn recv(&mut self) -> Option<(ss2_net::session::PeerId, Vec<u8>)> {
+        if self.1.take() {
+            while self.0.recv().is_some() {}
+        }
+        self.0.recv()
+    }
+    fn forget(&mut self, peer: ss2_net::session::PeerId) {
+        self.0.forget(peer);
+    }
+}
+
+/// T10-018b: over a real socket, whose datagram with the goodbye is lost: the client plays on, is told again, and does
+/// not take its seat back by itself. A new connection may join.
+#[test]
+fn a_kick_whose_goodbye_is_lost_still_throws_the_client_out() {
+    let ht = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let addr = ht.local_addr().unwrap();
+    let mut host = HostEndpoint::new(ht, HostConfig::new(hs()));
+    let lose = std::rc::Rc::new(std::cell::Cell::new(false));
+    let join = |now| {
+        let mut ct = UdpTransport::bind_for(addr).unwrap();
+        let server = ct.connect_to(addr);
+        let mut cc = ClientConfig::new(hs(), "Net");
+        cc.reconnect = Some(ss2_net::reconnect::BackoffPolicy::default());
+        ClientEndpoint::connect(LoseNext(ct, lose.clone()), server, cc, now)
+    };
+    let mut now = 0u64;
+    let mut client = join(now);
+    let run = |now: &mut u64,
+               host: &mut HostEndpoint<UdpTransport>,
+               client: &mut ClientEndpoint<LoseNext>,
+               steps: u32| {
+        let (mut told, mut left) = (Vec::new(), 0);
+        for _ in 0..steps {
+            *now += STEP;
+            host.poll(*now);
+            told.extend(client.poll(*now));
+            client.send_input((*now / STEP) as u32, &[1]);
+            host.flush(*now);
+            client.flush(*now);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            left = host.client_count();
+        }
+        (told, left)
+    };
+    assert_eq!(run(&mut now, &mut host, &mut client, 60).1, 1);
+    host.kick(1, "bye");
+    // What is on its way to the client now, the goodbye with it, is lost.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    lose.set(true);
+    let (told, left) = run(&mut now, &mut host, &mut client, 120);
+    assert!(
+        told.iter()
+            .any(|e| matches!(e, ClientEvent::Disconnected { reason } if reason.contains("bye"))),
+        "{told:?}"
+    );
+    assert!(!told.contains(&ClientEvent::Reconnecting));
+    assert_eq!(left, 0);
+    let mut again = join(now);
+    assert_eq!(
+        run(&mut now, &mut host, &mut again, 60).1,
+        1,
+        "a new connection joins"
+    );
+}
+
 #[test]
 fn real_sockets_on_localhost() {
     let ht = UdpTransport::bind("127.0.0.1:0").unwrap();

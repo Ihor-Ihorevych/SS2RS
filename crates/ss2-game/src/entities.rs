@@ -790,6 +790,9 @@ pub struct PuppetRuntime {
     /// it over the puppet's drawn pose.
     #[serde(default)]
     pub opening_clip: Option<String>,
+    /// T09-850: the attachment slots its clips' events have hidden or shown; the app draws by it.
+    #[serde(default)]
+    pub slot_shows: puppet_anim::SlotShows,
     /// T09-440: the mechanism parts the clips it shows now have moved from their rest pose, for a
     /// puppet whose hulls follow its bones (`pbp_bBonesMoveHulls`): a shot meets their hulls where
     /// they are drawn. T09-450: the simulation works it out from the puppet's own clips
@@ -3441,6 +3444,7 @@ impl GameplayWorld {
             drawn_parts: Vec::new(),
             action_clock: crate::bone_pose::ActionClock::default(),
             opening_clip: None,
+            slot_shows: puppet_anim::SlotShows::default(),
             death_motion: Default::default(),
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
@@ -7003,7 +7007,7 @@ impl GameplayWorld {
             // T09-086: a running animation, wait, local move or list overrules the mover.
             let new_position = match action_tick.movement {
                 action_run::Movement::Free | action_run::Movement::Forced(_) => new_position,
-                action_run::Movement::Halt => puppet.position,
+                action_run::Movement::Halt | action_run::Movement::FaceFoe => puppet.position,
                 action_run::Movement::Step { by, .. } | action_run::Movement::Leap { by, .. } => {
                     puppet.position + by
                 }
@@ -7033,6 +7037,7 @@ impl GameplayWorld {
                         (step.heading, mover_looks_ahead)
                     }
                     action_run::Movement::Halt => (None, mover_looks_ahead),
+                    action_run::Movement::FaceFoe => (None, false),
                     action_run::Movement::Step { by, look_ahead } => (
                         Vec3::new(by.x, 0.0, by.z).try_normalize().filter(|_| {
                             Vec3::new(by.x, 0.0, by.z).length() / dt > facing::MIN_WANTED_SPEED
@@ -7083,11 +7088,11 @@ impl GameplayWorld {
                     standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
                     allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
-                    cone: if look_ahead || patrol.face.is_some() {
-                        0.0
-                    } else {
-                        motion.look_cone.to_radians()
-                    },
+                    cone: facing::body_cone(
+                        action_tick.movement,
+                        look_ahead || patrol.face.is_some(),
+                        motion.look_cone.to_radians(),
+                    ),
                 });
                 turned = result.turned;
                 // A body in the air and a flier on its pass go on while they turn.
@@ -7345,6 +7350,7 @@ impl GameplayWorld {
                         action_run::Movement::Free
                             | action_run::Movement::Forced(_)
                             | action_run::Movement::Halt
+                            | action_run::Movement::FaceFoe
                     );
                 let env = puppet
                     .motion
@@ -7603,8 +7609,16 @@ impl GameplayWorld {
                 ),
                 turned,
             );
-            if puppet.actions.animation().is_some() {
+            if let Some(clip) = puppet.actions.animation() {
                 puppet.anim = AnimIntent::Scripted;
+                puppet.slot_shows.advance(
+                    clip,
+                    puppet.actions.animation_play(),
+                    puppet.actions.animation_events(),
+                    dt,
+                );
+            } else {
+                puppet.slot_shows.stop();
             }
             if puppet.fixed_mount {
                 // T09-225: the gun speeds up and slows down at its record's acceleration, and

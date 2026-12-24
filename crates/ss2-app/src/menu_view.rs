@@ -8,6 +8,8 @@ use std::collections::HashMap;
 
 use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::Rect;
+use ss2_ui::accessibility::AccessibilitySettings;
+use ss2_ui::high_contrast;
 use ss2_ui::hud::{HAlign, HudFrame, HudImage};
 use ss2_ui::l10n::StringTable;
 use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
@@ -99,6 +101,8 @@ pub(crate) struct MenuView {
     tried: bool,
     hud: HudFrame,
     frame: UiFrame,
+    /// The high-contrast option (T10-010b).
+    high_contrast: bool,
 }
 
 impl MenuView {
@@ -134,6 +138,31 @@ impl MenuView {
         }
         self.assets = None;
         self.tried = false;
+    }
+
+    /// The accessibility options the menus follow: the text size and the contrast.
+    pub(crate) fn set_accessibility(&mut self, access: &AccessibilitySettings) {
+        self.hud.text_scale = access.text_scale;
+        self.high_contrast = access.high_contrast;
+    }
+
+    /// A frame of its own that draws as the menus' does.
+    fn scratch(&self) -> HudFrame {
+        HudFrame {
+            text_scale: self.hud.text_scale,
+            min_text: self.hud.min_text,
+            ..HudFrame::default()
+        }
+    }
+
+    /// The smallest text for a display at the system scale factor `dpi` in a window of `window` pixels (T10-057b).
+    pub(crate) fn set_system_scale(&mut self, dpi: f32, window: (u32, u32)) {
+        let pixels = crate::window_canvas(window.0, window.1).map_or(0.0, |c| c.scale);
+        self.hud.min_text = if pixels > 0.0 {
+            ss2_ui::scale::min_text_px(dpi) / pixels
+        } else {
+            0.0
+        };
     }
 
     /// Tell the menus how big the window is: their backgrounds fill what it shows (T10-017b).
@@ -235,6 +264,9 @@ impl MenuView {
     }
 
     fn convert(&mut self) -> bool {
+        if self.high_contrast {
+            high_contrast::frame(&mut self.hud);
+        }
         self.frame.clear();
         if let Some(assets) = &self.assets {
             push_canvas_frame(&self.hud, assets, &mut self.frame);
@@ -257,8 +289,11 @@ impl MenuView {
         let Some(assets) = &self.assets else {
             return false;
         };
-        let mut hud = HudFrame::default();
+        let mut hud = self.scratch();
         (assets.skin).label(text, font, room, align, middle, color, &mut hud);
+        if self.high_contrast {
+            high_contrast::frame(&mut hud);
+        }
         push_canvas_frame(&hud, assets, out);
         true
     }
@@ -291,21 +326,26 @@ impl MenuView {
         let Some(assets) = &self.assets else {
             return 0.0;
         };
-        let lines = assets.skin.small_lines(text, room.w, height);
-        let mut hud = HudFrame::default();
+        let mut hud = self.scratch();
+        // Broken and spaced for the size the letters come out at.
+        let drawn = hud.menu_line(height).0;
+        let lines = assets.skin.small_lines(text, room.w, drawn);
         for (i, line) in lines.iter().enumerate() {
             let at = Vec2 {
                 x: room.x,
-                y: room.y - up + height * i as f32,
+                y: room.y - up + drawn * i as f32,
             };
-            if at.y + height > room.y && at.y < room.y + room.h {
+            if at.y + drawn > room.y && at.y < room.y + room.h {
                 (assets.skin).small_line(line, at, height, color, room.w, &mut hud);
             }
+        }
+        if self.high_contrast {
+            high_contrast::frame(&mut hud);
         }
         out.push_clip(room);
         push_canvas_frame(&hud, assets, out);
         out.pop_clip();
-        height * lines.len() as f32
+        drawn * lines.len() as f32
     }
 
     /// The frame last built.

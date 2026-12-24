@@ -404,3 +404,36 @@ fn the_rules_of_a_co_op_game_show_on_the_game_page_only_for_a_host() {
         assert!(has(&alone, id), "{id}");
     }
 }
+
+#[test]
+fn the_cutscene_white_flash_is_softened_and_a_fade_to_black_is_not() {
+    use crate::cutscene_view::{CutsceneFrame, fade_overlay};
+    let frame = |fade| CutsceneFrame {
+        camera: ss2_render_api::Camera {
+            position: ss2_core::math::Vec3::ZERO,
+            rotation: ss2_core::math::Quat::IDENTITY,
+            projection: ss2_render_api::Projection::Perspective {
+                fov_y: 1.0,
+                near: 0.1,
+            },
+        },
+        picture: crate::cutscene_view::PxRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        },
+        bars: Vec::new(),
+        fade: fade_overlay(fade),
+        entity: ss2_sim::EntityId::default(),
+    };
+    assert_eq!(
+        frame(2.0).soften_flash(0.25).fade,
+        Some([1.0, 1.0, 1.0, 0.25])
+    );
+    assert_eq!(
+        frame(0.0).soften_flash(0.25).fade,
+        Some([0.0, 0.0, 0.0, 1.0])
+    );
+    assert_eq!(frame(2.0).soften_flash(1.0), frame(2.0));
+}
