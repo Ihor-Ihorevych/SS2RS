@@ -1177,3 +1177,35 @@ fn a_series_spends_the_puppets_shots_and_ends_when_none_are_left() {
     assert_eq!(out.fires.len(), 2);
     assert_eq!(run.take_ammo_use(), AmmoUse::default());
 }
+
+/// T09-823: a series that lobs raises the puppet's aim by the throw's pitch from the pose on, the shot carries it,
+/// and the look comes down before the series ends.
+#[test]
+fn a_lobbing_series_raises_the_aim_while_it_prepares() {
+    let lob = ProjectileClass {
+        falls_under_gravity: true,
+        ..projectile(40.0)
+    };
+    let mut s = series();
+    s.adjust_pitch = true;
+    s.wait_before = 0.5;
+    s.blasts = vec![ShootBlast::new("Blast", Some(lob), None)];
+    let mut run = start_series(s.clone(), 1, true);
+    let raised = std::f32::consts::FRAC_PI_4;
+    assert!(
+        (run.added_pitch() - raised).abs() < 1e-6,
+        "no graph: 45 degrees"
+    );
+    let out = run_series(&mut run, 5.0, |_| ctx());
+    let Some((_, Fire::Shoot { aim, .. })) = out.fires.first() else {
+        panic!("{:?}", out.fires);
+    };
+    assert!((aim.pitch - raised).abs() < 1e-6);
+    assert_eq!(run.added_pitch(), 0.0);
+    // Without the process's flag, or with a blast that flies straight, the aim stays.
+    s.adjust_pitch = false;
+    assert_eq!(start_series(s.clone(), 1, true).added_pitch(), 0.0);
+    s.adjust_pitch = true;
+    s.blasts = series().blasts;
+    assert_eq!(start_series(s, 1, true).added_pitch(), 0.0);
+}

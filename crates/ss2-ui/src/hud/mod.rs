@@ -32,7 +32,7 @@ pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage, PadPicture};
 pub use messages::{MessageLog, PickupLine, Talker};
 pub use metrics::{HUD_H, HUD_W, HudMetrics, Insets, MAX_ASPECT, NARROW_ASPECT};
 pub use netricsa::{NetricsaLevel, NetricsaPage, ObjectiveLine, PadPrompts};
-pub use overlays::PowerUpShown;
+pub use overlays::{BossShown, PowerUpShown, StackExtras};
 pub use radar::{RadarDot, RadarShown};
 pub use scope::ScopeShown;
 pub use text::{
@@ -237,6 +237,31 @@ const FROZEN: SimpleCfg = SimpleCfg {
         flip: false,
     }),
 };
+
+/// The running height of the flagged simple elements (T10-162): an element stands lower by it only when the element
+/// drawn last has the same place, and then by the heights of all drawn before it, whatever their places.
+#[derive(Default)]
+pub(crate) struct SimpleStack {
+    height: f32,
+    last: Option<(f32, f32)>,
+}
+
+impl SimpleStack {
+    /// How far under `pos` the next element of that place is drawn, canvas units.
+    pub(crate) fn under(&self, pos: (f32, f32)) -> f32 {
+        if self.last == Some(pos) {
+            self.height
+        } else {
+            0.0
+        }
+    }
+
+    /// An element of place `pos` and `height` was drawn.
+    pub(crate) fn drew(&mut self, pos: (f32, f32), height: f32) {
+        self.last = Some(pos);
+        self.height += height;
+    }
+}
 
 /// `STimeSimpleHudElementParams`: the clock, one bar of the time left and the seconds as its text. It stacks under
 /// the air element (the same position, `docs/re/hud-classes.md` section 8).
@@ -715,6 +740,19 @@ impl Hud {
         res: &HudResources<'_>,
         out: &mut HudFrame,
     ) {
+        self.draw_in_with(m, state, &StackExtras::default(), res, out);
+    }
+
+    /// Like [`Hud::draw_in`], with the elements of the stacks that are not part of the state: the boss' bar and the
+    /// power-ups.
+    pub fn draw_in_with(
+        &self,
+        m: &HudMetrics,
+        state: &HudState,
+        extras: &StackExtras<'_>,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+    ) {
         out.clear();
         let m = *m;
         if !state.visible {
@@ -829,74 +867,7 @@ impl Hud {
                 Some(value),
             );
         }
-        // The frozen and counter elements share a position (`hud-classes.md` 8): the counter sits under the frost.
-        let mut under_frost = 0.0;
-        if state.freezing > 0.0 {
-            let fill = state.freezing.clamp(0.0, 1.0);
-            let frost = Some(HudImage::Frost);
-            under_frost += self.bar_element(
-                &m.anchored((HUD_W / 2.0, FROZEN.pos.1)),
-                res,
-                out,
-                &FROZEN,
-                frost,
-                fill,
-                None,
-                HAlign::Left,
-            );
-        }
-        if let Some(c) = state.counter {
-            let fill = if c.target > 0 {
-                c.count as f32 / c.target as f32
-            } else {
-                0.0
-            };
-            let at = SimpleCfg {
-                pos: (COUNTER.pos.0, COUNTER.pos.1 + under_frost),
-                ..COUNTER
-            };
-            let icon = Some(HudImage::Counter);
-            let count = Some(i64::from(c.count));
-            self.bar_element(
-                &m.anchored((HUD_W / 2.0, COUNTER.pos.1)),
-                res,
-                out,
-                &at,
-                icon,
-                fill.clamp(0.0, 1.0),
-                count,
-                HAlign::Right,
-            );
-        }
-        // The air and time elements share a position, so the second sits under the first (`hud-classes.md` 8).
-        let mut stacked = 0.0;
-        if let Some(air) = state.air {
-            stacked += self.air(
-                &m.anchored((HUD_W / 2.0, AIR.pos.1)),
-                res,
-                out,
-                air.clamp(0.0, 1.0),
-            );
-        }
-        if let Some(t) = state.timer {
-            let fill = if t.total > 0.0 { t.left / t.total } else { 0.0 };
-            let seconds = Some(t.left.max(0.0).ceil() as i64);
-            let at = SimpleCfg {
-                pos: (TIME.pos.0, TIME.pos.1 + stacked),
-                ..TIME
-            };
-            let clock = Some(HudImage::Clock);
-            self.bar_element(
-                &m.anchored((HUD_W / 2.0, TIME.pos.1)),
-                res,
-                out,
-                &at,
-                clock,
-                fill.clamp(0.0, 1.0),
-                seconds,
-                HAlign::Left,
-            );
-        }
+        self.stacked(&m, state, extras, res, out);
         if let Some(score) = state.score {
             self.points(&m.anchored(POINTS_POS), res, out, score);
         }
@@ -969,6 +940,89 @@ impl Hud {
         }
     }
 
+    /// T10-162: the elements flagged to stand under the one before (`hud-classes.md` 8), in the original's order of
+    /// creation, on one running height: Air, Frozen, Boss, Time, the power-ups, Counter.
+    fn stacked(
+        &self,
+        m: &HudMetrics,
+        state: &HudState,
+        extras: &StackExtras<'_>,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+    ) {
+        // Health is drawn just before and is not flagged, so every frame starts from nothing.
+        let mut stack = SimpleStack::default();
+        if let Some(air) = state.air {
+            let dy = stack.under(AIR.pos);
+            let at = m.anchored((HUD_W / 2.0, AIR.pos.1));
+            let height = self.air(&at, res, out, air.clamp(0.0, 1.0), dy);
+            stack.drew(AIR.pos, height);
+        }
+        if state.freezing > 0.0 {
+            let cfg = SimpleCfg {
+                pos: (FROZEN.pos.0, FROZEN.pos.1 + stack.under(FROZEN.pos)),
+                ..FROZEN
+            };
+            let height = self.bar_element(
+                &m.anchored((HUD_W / 2.0, FROZEN.pos.1)),
+                res,
+                out,
+                &cfg,
+                Some(HudImage::Frost),
+                state.freezing.clamp(0.0, 1.0),
+                None,
+                HAlign::Left,
+            );
+            stack.drew(FROZEN.pos, height);
+        }
+        if let Some(boss) = &extras.boss {
+            let dy = stack.under(overlays::BOSS_POS);
+            let height = overlays::boss_under(m, res, out, boss, dy);
+            stack.drew(overlays::BOSS_POS, height);
+        }
+        if let Some(t) = state.timer {
+            let fill = if t.total > 0.0 { t.left / t.total } else { 0.0 };
+            let cfg = SimpleCfg {
+                pos: (TIME.pos.0, TIME.pos.1 + stack.under(TIME.pos)),
+                ..TIME
+            };
+            let height = self.bar_element(
+                &m.anchored((HUD_W / 2.0, TIME.pos.1)),
+                res,
+                out,
+                &cfg,
+                Some(HudImage::Clock),
+                fill.clamp(0.0, 1.0),
+                Some(t.left.max(0.0).ceil() as i64),
+                HAlign::Left,
+            );
+            stack.drew(TIME.pos, height);
+        }
+        overlays::power_ups_under(m, res, out, extras.power_ups, &mut stack);
+        if let Some(c) = state.counter {
+            let fill = if c.target > 0 {
+                c.count as f32 / c.target as f32
+            } else {
+                0.0
+            };
+            let cfg = SimpleCfg {
+                pos: (COUNTER.pos.0, COUNTER.pos.1 + stack.under(COUNTER.pos)),
+                ..COUNTER
+            };
+            let height = self.bar_element(
+                &m.anchored((HUD_W / 2.0, COUNTER.pos.1)),
+                res,
+                out,
+                &cfg,
+                Some(HudImage::Counter),
+                fill.clamp(0.0, 1.0),
+                Some(i64::from(c.count)),
+                HAlign::Right,
+            );
+            stack.drew(COUNTER.pos, height);
+        }
+    }
+
     /// An element of an icon, one bar of `fill` (0 to 1) and optionally a number at the text's place (the frozen, time,
     /// counter and air elements); returns the height it takes in its stack, canvas units.
     #[allow(clippy::too_many_arguments)]
@@ -1001,9 +1055,17 @@ impl Hud {
         icon_bottom.max(BAR_HEIGHT + 14.0)
     }
 
-    /// The air element: an icon and one bar, coloured by how full it is; returns its height.
-    fn air(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, left: f32) -> f32 {
+    /// The air element: an icon and one bar, coloured by how full it is, `dy` under its place; returns its height.
+    fn air(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        left: f32,
+        dy: f32,
+    ) -> f32 {
         let mut cfg = AIR;
+        cfg.pos.1 += dy;
         if let Some(bar) = &mut cfg.bar {
             bar.phase1 = gradient(&AIR_GRADIENT, left);
         }

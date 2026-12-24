@@ -147,6 +147,8 @@ The weapon elements add slots after 10: `CWeaponsListHudElement` 11 `TryToChange
 - an element is moved down only if the **last drawn** element has its position, and then by the heights of **all** flag-set elements drawn so far. Time therefore sits under Air or Adrenaline only when neither Frozen nor Boss is shown (they are drawn between them); otherwise it is drawn at (195, 55) itself. Counter and ComboWeapons come after the power-ups, so they sit under Frozen only when no power-up, Boss or Time was drawn;
 - the second and later power-ups are also pushed down by the heights of whatever Air, Adrenaline, Frozen, Boss and Time drew in that frame (the first power-up is not).
 
+**Ours** (T10-162): the same single running height (`ss2_ui`, `Hud::stacked`). We draw no Adrenaline or ComboWeapons element; over a cutscene camera Invisibility stands at its own place.
+
 ### 9. HUD commands and net behaviour
 
 `HudCommand` (23 values, **high**: the table was read as value, name pairs): 1 to 10 `HC_SLOT_1` to `HC_SLOT_10`, 11 `HC_WEAPON_RIGHT`, 12 `HC_WEAPON_DOWN_RIGHT`, 13 `HC_WEAPON_DOWN`, 14 `HC_WEAPON_DOWN_LEFT`, 15 `HC_WEAPON_LEFT`, 16 `HC_WEAPON_UP_LEFT`, 17 `HC_WEAPON_UP`, 18 `HC_WEAPON_UP_RIGHT`, 19 `HC_DESC_SCROLL_UP`, 20 `HC_DESC_SCROLL_DOWN`, 21 `HC_OBJ_SCROLL_UP`, 22 `HC_OBJ_SCROLL_DOWN`, 23 `HC_NETRICSA_USE`.

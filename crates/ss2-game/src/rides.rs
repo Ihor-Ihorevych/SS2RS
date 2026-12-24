@@ -923,7 +923,14 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             let on_gun = gun_bone.is_some_and(|gun| rig.hangs_on(&attachment, gun));
             Seat {
                 name: text(seat, "psd_idSeatName"),
-                flags: flags_of(seat, "psd_sfSeatFlags"),
+                // A seat operated from another one leaves its rider his weapons as the flag does
+                // (`CanFireFromOwnWeapons`, `puppet-carry-rides.md` 3.4).
+                flags: flags_of(seat, "psd_sfSeatFlags")
+                    | if crate::enemy_attacks::is_unset_id(&text(seat, "psd_idOperatedFromSeat")) {
+                        0
+                    } else {
+                        SEAT_OWN_WEAPON
+                    },
                 at: place(&attachment).unwrap_or(Vec3::Y),
                 enter: way.and_then(|way| place(&text(way, "wts_idEnterPointAttachment"))),
                 attachment,

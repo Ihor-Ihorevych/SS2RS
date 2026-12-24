@@ -51,8 +51,8 @@ use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, DamageType, ProjectileSpawn, TargetId};
 use crate::ride_flight::{self, Flight, FlightState};
 use crate::rides::{
-    GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED,
-    SEAT_RIDER_DIES,
+    GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_OWN_WEAPON,
+    SEAT_PLAYER_DAMAGED, SEAT_RIDER_DIES,
 };
 use crate::third_person;
 
@@ -217,6 +217,29 @@ impl PlaySession {
     pub fn seat_rides(&self, slot: crate::coop::PlayerSlot) -> bool {
         let rider = crate::entities::player_entity_id(u32::from(slot.0));
         self.gameplay.ride_of(rider).is_some()
+    }
+
+    /// Whether the player's seat makes him put his own weapons down: he sits in a ride on a seat without
+    /// `SF_RIDER_CAN_SHOOT_OWN_WEAPON` (T09-821).
+    #[must_use]
+    pub fn weapons_put_down(&self) -> bool {
+        self.puts_down(self.me())
+    }
+
+    /// [`Self::weapons_put_down`] of the player in `slot`: whether nothing shows in his hands.
+    #[must_use]
+    pub fn seat_weapons_put_down(&self, slot: crate::coop::PlayerSlot) -> bool {
+        self.puts_down(crate::entities::player_entity_id(u32::from(slot.0)))
+    }
+
+    fn puts_down(&self, rider: EntityId) -> bool {
+        self.gameplay.ride_of(rider).is_some_and(|(ride, seat)| {
+            self.gameplay.ride_profile(ride).is_some_and(|p| {
+                p.seats
+                    .get(seat)
+                    .is_some_and(|s| s.flags & SEAT_OWN_WEAPON == 0)
+            })
+        })
     }
 
     /// The use key as far as rides go: get out of the ride, or into the one whose free seat the

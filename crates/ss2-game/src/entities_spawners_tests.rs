@@ -2433,3 +2433,32 @@ fn a_death_spawner_waits_for_its_spawn_effect() {
     assert_eq!(world.puppet_count(), before, "the effect is playing");
     assert_eq!(run_for(&mut world, 1.0).len(), 1);
 }
+
+/// T09-827: the source dies while the spawner waits for its next `SpawnGroup`: the rest counts as killed.
+#[test]
+fn a_group_spawner_between_commands_hears_of_its_source_s_death() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([(300, object(300, "CSpawnEffectConfiguration", &[]))].into());
+    let two_groups = with_member(
+        spawner(100, 200, &Spec::new(4, 2)),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(300)),
+    );
+    let report = world.spawn_records(&[two_groups, puppet(200), puppet(201)]);
+    let (id, source) = (report.entities[0].1.unwrap(), report.entities[2].1.unwrap());
+    world.set_spawn_source(id, Some(source));
+    assert!(world.trigger_spawner_group(id, &effective()));
+    let made = run_for(&mut world, 60.0);
+    assert_eq!(
+        made.len(),
+        2,
+        "one group, the other waits for the next command"
+    );
+    world.puppets.get_mut(&source).unwrap().alive = false;
+    run_for(&mut world, 0.1);
+    for (_, spawnee) in made {
+        world.credit_spawnee_death(spawnee);
+    }
+    assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
+}

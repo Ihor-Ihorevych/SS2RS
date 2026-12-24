@@ -186,6 +186,11 @@ mod author.
 - Some props, platforms and walls showed their baked light and shadows in the wrong places, and a few had none at all: the lightmap is now read on the coordinates the level names (T04-143).
 - Menus: the move and back sounds play on every press, as in the original, also when nothing changes.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
+- A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- Enemies that lob look up before they throw, and their high lobs are no longer flattened (T09-823).
+- HUD bars stack as in the original: for example a second power-up also drops by the height of the air, frost and boss bars (T10-162).
+- A freezing player's screen frosts over from the edges with the original's frost picture, instead of four whitened edges (T10-161).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A helicopter shot down with you in it now kills you, as in the original; before you could walk away from it.
 - A door that the level opens for good no longer swings shut because you had walked up to it first.
 - The seat on the rolling ball turns as fast as in the original.
