@@ -73,6 +73,19 @@ use crate::{campaign::PlayerCarry, chapter_start::PlayerBoot};
 /// level spawns can ever collide with it).
 pub const PLAYER_TARGET: TargetId = TargetId(0);
 
+/// [`projectile::apply_explosion`] in the turn of the seat that launched it: what it hurts learns
+/// which player that was, whoever's turn the session is in.
+fn apply_seat_explosion(
+    explosion: &projectile::Explosion,
+    physics: &dyn ss2_physics::query::SpatialQuery,
+    targets: &mut [&mut dyn crate::projectile::DamageTarget],
+) -> Vec<crate::damage::KillCredit> {
+    let before = GameplayWorld::blame_seat(u32::from(explosion.shooter));
+    let kills = projectile::apply_explosion(explosion, physics, targets);
+    GameplayWorld::blame_seat(before);
+    kills
+}
+
 /// How close a puppet-owned projectile must come to the axis of the player's hull
 /// ([`PlayerHull::axis_distance`]: 0.1 m off its surface) before
 /// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
@@ -1100,7 +1113,7 @@ impl PlaySession {
                 let mut shooters: Vec<u8> = Vec::new();
                 for explosion in &applied {
                     let before = self.last_kills.len();
-                    self.last_kills.extend(projectile::apply_explosion(
+                    self.last_kills.extend(apply_seat_explosion(
                         explosion,
                         &self.physics,
                         &mut targets,
@@ -1159,7 +1172,9 @@ impl PlaySession {
                         if !burns {
                             continue;
                         }
+                        let before = GameplayWorld::blame_seat(u32::from(explosion.shooter));
                         self.flames.ignite(hit.target, explosion.position - feet);
+                        GameplayWorld::blame_seat(before);
                         if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
                             let point = explosion.position;
                             self.fx.push(CombatFx::Ignite { entity, point });
@@ -1174,6 +1189,12 @@ impl PlaySession {
                     .burning()
                     .map(|(id, _)| (id, self.gameplay.target_wading(id)))
                     .collect();
+                // Read before the step: a fire that kills is put out with its puppet.
+                let lit: std::collections::BTreeMap<TargetId, u32> = self
+                    .flames
+                    .burning()
+                    .filter_map(|(id, _)| Some((id, self.flames.lit_by(id)?)))
+                    .collect();
                 let mut targets = self.gameplay.damage_targets_mut();
                 let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets, &|id| {
                     wet.get(&id).copied().unwrap_or(0.0)
@@ -1183,7 +1204,8 @@ impl PlaySession {
                     let score = self.scored(self.gameplay.kill_score_of(*victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
-                    self.credit_seat(self.active.0, score);
+                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
+                    self.credit_seat(seat, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
                     self.physics.set_dynamic(self.gameplay.colliders());
@@ -1250,8 +1272,11 @@ impl PlaySession {
                         new_slots.iter().position(|s| s == slot)
                     });
                 } else if new_slots != self.foe_slots {
-                    // T09-322: the first player came; nobody holds a player foe yet.
-                    self.gameplay.wake_foe_managers();
+                    // T09-322: the first player is there (again). While nobody was, a script named
+                    // its hunted players by seat: each moves to its place in the list.
+                    self.gameplay.remap_foe_players(|seat| {
+                        new_slots.iter().position(|s| usize::from(s.0) == seat)
+                    });
                 }
                 self.gameplay
                     .set_ai_player_slots(new_slots.iter().map(|s| u32::from(s.0)).collect());

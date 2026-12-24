@@ -152,7 +152,22 @@ thread_local! {
     static ACTING_SLOT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// The seat whose turn it is, for a hit that names the shared player dealer only.
+pub(super) fn acting_seat() -> u32 {
+    ACTING_SLOT.with(std::cell::Cell::get)
+}
+
 impl GameplayWorld {
+    /// Name `seat` as whoever the next hits of the player's dealer come from; answers the one
+    /// named before. The session's turn itself ([`Self::set_acting_slot`]) is not changed.
+    pub(crate) fn acting_seat_now() -> u32 {
+        acting_seat()
+    }
+
+    pub(crate) fn blame_seat(seat: u32) -> u32 {
+        ACTING_SLOT.with(|c| c.replace(seat))
+    }
+
     /// T08-055: the seat whose turn it is; picks and hits from now on are credited to it.
     pub fn set_acting_slot(&mut self, slot: u32) {
         self.acting_slot = slot;

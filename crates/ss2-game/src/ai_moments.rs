@@ -200,6 +200,17 @@ impl MomentLog {
         self.ride_change.is_some()
     }
 
+    /// The players of the list the AI is given moved (`map`, as for the blackboard's foe): the
+    /// same player at another index is no new foe, and raises no `FoeAssigned`.
+    pub(crate) fn remap_known_foe(&mut self, map: impl Fn(Foe) -> Option<Foe>) {
+        self.known_foe = self.known_foe.and_then(map);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn known_foe(&self) -> Option<Foe> {
+        self.known_foe
+    }
+
     /// `SetDesiredState`: the state the brain switches to when it next moves.
     pub fn request_state(&mut self, state: u16) {
         self.desired_state = Some(state);

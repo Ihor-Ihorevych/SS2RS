@@ -98,6 +98,7 @@ mod author.
 - Enemy gunfire now hits you in a high-hovering ride.
 - Co-op: while a teammate carries something you can still use levers and rides and throw grenades.
 - Co-op: a player who leaves while carrying something drops it, so the others can use things and throw grenades again.
+- Co-op: enemies no longer lose track of who is who once a player is dead or unseen: they strike at and keep out of the right player's body, and turn on the player who shot, was heard or was named by the level, not always the first one. A boss a script tells to die stays. A burn counts for the player who lit it, a kill with a ride counts for its driver, and on a dedicated server the level no longer thinks an absent first player stands in its areas.
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
