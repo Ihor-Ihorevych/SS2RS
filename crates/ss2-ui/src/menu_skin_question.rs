@@ -24,8 +24,9 @@ impl MenuSkin {
         out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
         // A line's height on the canvas; the text keeps its shape, so its width is counted in the font's own units.
         let height = zurich.line_height() as f32 * ZURICH_SCALE * SY;
+        let grow = out.menu_grow(height);
         let wrap = |room: f32| {
-            let texels = (room * SX / (ZURICH_SCALE * SY)) as i32;
+            let texels = (room * SX / (ZURICH_SCALE * SY * grow)) as i32;
             let mut lines = Vec::new();
             zurich.wrap(text, texels, |line: &str| lines.push(line.to_string()));
             lines
@@ -39,7 +40,7 @@ impl MenuSkin {
             box_width = BOX_WIDTH_LARGE;
         }
         menu_box(out, box_width);
-        let step = height * 1.1;
+        let step = height * grow * 1.1;
         let total = step * lines.len().saturating_sub(1) as f32 + height;
         let top = LABEL_MIDDLE.1 * SY - total / 2.0;
         for (i, line) in lines.iter().enumerate() {

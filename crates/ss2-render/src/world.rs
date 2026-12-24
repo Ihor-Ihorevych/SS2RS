@@ -2668,7 +2668,9 @@ impl WorldGpu {
                 bytemuck::cast_slice(&around_camera.to_cols_array()),
             );
         }
-        self.flares.prepare(device, queue, camera, size);
+        let lod = &self.lod;
+        self.flares
+            .prepare(device, queue, camera, size, |p| lod.flare_drawn(p));
         self.ensure_msaa_colour(device, view, size);
         let Some((depth, _)) = &self.depth else {
             return;

@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use ss2_platform_api::{GamepadButton, InputEvent, KeyCode, MouseButton, TouchPhase};
 use ss2_render::{Filter, ImageHandle, Renderer, UiFrame, UvRect};
 use ss2_ui::hud::HAlign;
+use ss2_ui::loading;
 use ss2_ui::menu_skin::LayoutFont;
-use ss2_ui::{CANVAS_H, CANVAS_W, Color, Rect, TextAlign, Vec2};
+use ss2_ui::{CANVAS_H, CANVAS_W, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
 
 use crate::hud_assets::read_texture;
@@ -77,13 +78,7 @@ const SCROLL_HOLD: Duration = Duration::from_millis(300);
 const WHEEL_STEPS: f32 = 3.0;
 /// Where the labels stand.
 const MODEL_NAME: [f32; 4] = [339.0, 326.0, 248.0, 32.0];
-const MESSAGE_ROOM: [f32; 4] = [340.0, 382.0, 240.0, 16.0];
 const CONTINUE_ROOM: [f32; 4] = [50.5, 393.0, 539.0, 32.0];
-const LEVEL_NAME: [f32; 4] = [49.0, 423.0, 542.0, 20.0];
-/// The bar: its place, its edge and its colour.
-const BAR_AT: [f32; 4] = [0.0, 384.0, 640.0, 11.0];
-const BAR_EDGE: Color = Color([6.0 / 255.0, 6.0 / 255.0, 6.0 / 255.0, 243.0 / 255.0]);
-const BAR: Color = Color([72.0 / 255.0, 104.0 / 255.0, 154.0 / 255.0, 226.0 / 255.0]);
 /// The size of the model's picture, pixels.
 const MODEL_SIZE: (u32, u32) = if cfg!(target_os = "android") {
     (504, 369)
@@ -96,7 +91,6 @@ pub(crate) const SX: f32 = CANVAS_W / 640.0;
 pub(crate) const SY: f32 = CANVAS_H / 480.0;
 
 /// The colour of "Loading..." (the layout's `CACDFF`).
-const MESSAGE: Color = Color([202.0 / 255.0, 205.0 / 255.0, 1.0, 1.0]);
 const WHITE: Color = Color([1.0, 1.0, 1.0, 1.0]);
 
 const CONTINUE: &str = if cfg!(target_os = "android") {
@@ -420,42 +414,18 @@ impl LoadingScreen {
         self.build_panels(fonts, strings);
         let title = translated_name(strings, &self.title);
         let frame = &mut self.frame;
-        // A line of the edge's colour round the whole bar, one unit wide, and what is done inside it.
-        let whole = rect_of(BAR_AT);
-        for edge in [
-            Rect { h: 2.0, ..whole },
-            Rect {
-                y: whole.y + whole.h - 2.0,
-                h: 2.0,
-                ..whole
-            },
-        ] {
-            frame.quad(edge, BAR_EDGE);
+        for quad in loading::bar_quads(share) {
+            frame.quad(quad.rect, quad.color);
         }
-        let done = Rect {
-            y: whole.y + 2.0,
-            w: whole.w * share.clamp(0.0, 1.0),
-            h: whole.h - 4.0,
-            ..whole
-        };
-        frame.quad(done, BAR);
         let mut label = |text: &str, font, room: [f32; 4], align, middle, color| {
             let room = rect_of(room);
             if text.is_empty() || fonts.label(frame, text, font, room, align, middle, color) {
                 return;
             }
             // Without the game's fonts.
-            let (align, x) = match align {
-                HAlign::Right => (TextAlign::Right, room.x + room.w),
-                _ => (TextAlign::Center, room.x + room.w / 2.0),
-            };
-            let at = |off: f32| Vec2 {
-                x: x + off,
-                y: room.y + off,
-            };
-            let black = Color([0.0, 0.0, 0.0, 1.0]);
-            frame.text(at(2.0), text.to_owned(), 34.0, black, align);
-            frame.text(at(0.0), text.to_owned(), 34.0, color, align);
+            for run in loading::plain_label(text, room, align == HAlign::Right, color) {
+                frame.text(run.pos, run.text, run.size, run.color, run.align);
+            }
         };
         let (small, large) = (LayoutFont::Verdana, LayoutFont::Zurich);
         if asks {
@@ -472,14 +442,14 @@ impl LoadingScreen {
             label(
                 &strings.translate(LOADING),
                 small,
-                MESSAGE_ROOM,
+                loading::MESSAGE_AT,
                 HAlign::Right,
                 false,
-                MESSAGE,
+                loading::MESSAGE_COLOR,
             );
         }
         let name = if title.is_empty() { name } else { &title };
-        label(name, large, LEVEL_NAME, HAlign::Right, false, WHITE);
+        label(name, large, loading::NAME_AT, HAlign::Right, false, WHITE);
     }
 
     /// The description's box and the model in its frame, each only when the level has one.
@@ -656,7 +626,7 @@ mod tests {
         assert!(
             commands
                 .iter()
-                .any(|c| matches!(c, UiCommand::Quad(q) if (q.rect.w - CANVAS_W).abs() < 1.0 && q.color == BAR)),
+                .any(|c| matches!(c, UiCommand::Quad(q) if (q.rect.w - CANVAS_W).abs() < 1.0 && q.color == loading::bar_quads(1.0)[2].color)),
             "the bar is full when the result is handed over"
         );
         assert!(

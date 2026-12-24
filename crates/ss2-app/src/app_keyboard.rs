@@ -1,10 +1,16 @@
-//! The keyboard on the screen (T10-153): with the touch controls on, every text field gets
+//! The keyboard on the screen (T10-153): with the touch controls on, or a name edited with a gamepad (T10-012b), a text field gets
 //! [`ss2_ui::touch_keyboard::TouchKeyboard`] while it takes text: the co-op address, a player's, a profile's and a save's name,
 //! the data folder and the chat. What it types goes in as the events of a real keyboard, so the fields know nothing of it.
+//!
+//! With the pad: the D-pad and the stick move the focus, A types the key, B drops the text as Esc does, X deletes, Y is
+//! Shift and Start finishes. The chat does not open it for a pad: the pad is playing then.
 
-use ss2_platform_api::{AppHandler, InputEvent, KeyCode, MouseButton, PlatformEvent, TouchPhase};
+use ss2_core::input::NavInput;
+use ss2_platform_api::{
+    AppHandler, GamepadButton, InputEvent, KeyCode, MouseButton, PlatformEvent, TouchPhase,
+};
 use ss2_ui::touch_keyboard::Typed;
-use ss2_ui::{DrawList, Rect, Vec2};
+use ss2_ui::{DrawList, Rect, UiInput, Vec2};
 
 use super::App;
 use crate::wizard_scene::WizardScene;
@@ -33,17 +39,69 @@ pub(crate) fn key_events(typed: Typed) -> Vec<InputEvent> {
 impl App {
     /// The screen in canvas units while the keyboard is up.
     fn keyboard_screen(&self) -> Option<Rect> {
-        let typing = self.wizard.as_ref().is_some_and(WizardScene::typing)
-            || self.slots.as_ref().is_some_and(SlotScreen::naming)
-            || self.profile_naming()
-            || self.coop_typing()
-            || self.menu.options_typing()
-            || (self.is_playing() && self.coop.is_some() && self.chat.is_open());
-        if !typing || !self.touch_prefs.enabled {
+        let chatting = self.is_playing() && self.coop.is_some() && self.chat.is_open();
+        let fingers = self.touch_prefs.enabled && (self.naming_a_field() || chatting);
+        if !fingers && !self.pad_typing() {
             return None;
         }
         let (w, h) = self.window.as_ref()?.size();
         Some(crate::window_metrics(w, h)?.visible_area())
+    }
+
+    /// Whether a menu's text field takes text.
+    fn naming_a_field(&self) -> bool {
+        self.wizard.as_ref().is_some_and(WizardScene::typing)
+            || self.slots.as_ref().is_some_and(SlotScreen::naming)
+            || self.profile_naming()
+            || self.coop_typing()
+            || self.menu.options_typing()
+    }
+
+    /// Whether a text field is edited with a gamepad.
+    fn pad_typing(&self) -> bool {
+        self.pad_in_use && self.naming_a_field()
+    }
+
+    /// A menu input while the pad types: it works the keyboard and the screen behind hears nothing. `true` when it did.
+    pub(super) fn keyboard_nav(&mut self, input: UiInput) -> bool {
+        let UiInput::Nav(nav) = input else {
+            return false;
+        };
+        if !self.pad_typing() {
+            return false;
+        }
+        match nav {
+            NavInput::Activate => {
+                if let Some(typed) = self.keyboard.press_focus() {
+                    self.type_on(typed);
+                }
+            }
+            NavInput::Back => self.type_on(Typed::Close),
+            _ => self.keyboard.move_focus(nav),
+        }
+        true
+    }
+
+    /// The pad's buttons the menus have no input for, or another one: `true` when the keyboard took it.
+    pub(super) fn keyboard_pad(&mut self, event: &PlatformEvent) -> bool {
+        let PlatformEvent::Input(InputEvent::GamepadButton {
+            button,
+            pressed: true,
+            ..
+        }) = event
+        else {
+            return false;
+        };
+        if !self.pad_typing() {
+            return false;
+        }
+        match button {
+            GamepadButton::West => self.type_on(Typed::Backspace),
+            GamepadButton::North => self.keyboard.toggle_shift(),
+            GamepadButton::Start => self.type_on(Typed::Enter),
+            _ => return false,
+        }
+        true
     }
 
     /// One finger report: `true` when it is the keyboard's.
@@ -88,9 +146,12 @@ impl App {
     }
 
     fn type_on(&mut self, typed: Typed) {
+        let pad = self.pad_in_use;
         for event in key_events(typed) {
             self.event(PlatformEvent::Input(event));
         }
+        // These keys are the keyboard's own: they do not say the player put the pad down.
+        self.pad_in_use = pad;
     }
 
     /// Once a frame: a held Backspace goes on.
@@ -98,6 +159,10 @@ impl App {
         let up = self.keyboard_screen().is_some();
         if !up {
             self.keyboard.reset();
+        } else if self.pad_typing() {
+            self.keyboard.show_focus();
+        } else {
+            self.keyboard.hide_focus();
         }
         for _ in 0..self.keyboard.tick(dt) {
             if up {

@@ -715,6 +715,13 @@ pub struct LevelScene {
     /// by the entity's serial, in the model's own space like [`ModelData::collision`]. Read it through
     /// [`LevelScene::static_collision`] and [`LevelScene::animated_collision`].
     pub own_hulls: std::collections::BTreeMap<u32, OwnHulls>,
+    /// The level's vis boxes (`docs/re/wld-visibility.md`; RFC 0013 amendment 57): what is in one's group is not drawn
+    /// beyond its cull distance.
+    pub vis_boxes: Vec<ss2_render_api::model_cull::VisBox>,
+    /// The vis box of each placement that is in a group, by its entity ([`Instance::entity`]).
+    pub vis_members: std::collections::BTreeMap<u32, usize>,
+    /// The position and the vis box of each flare that is in a group.
+    pub vis_flares: Vec<(Vec3, usize)>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -1791,6 +1798,9 @@ impl LevelScene {
             surfaces: CollisionSurfaces::default(),
         };
         Self {
+            vis_boxes: Vec::new(),
+            vis_members: Default::default(),
+            vis_flares: Vec::new(),
             name: "test room".to_string(),
             gravity: Vec3::new(0.0, -30.0, 0.0),
             models: vec![ModelData {

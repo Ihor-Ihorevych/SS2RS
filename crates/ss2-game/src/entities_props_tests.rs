@@ -1128,3 +1128,20 @@ fn a_platform_falls_when_a_script_unlinks_its_last_tie_to_the_world() {
     world.external_joint_action(&joints[1..], "Unlink", &[]);
     assert!(released(&world, platform));
 }
+
+#[test]
+fn a_model_stored_in_the_world_gets_the_hulls_of_what_it_breaks_into() {
+    let record =
+        Record::new(1, "SPropEntity").member("SPropEntity", "200", RecordValue::Ref(Some(9)));
+    let next = Substitute::Model(BROKEN.to_string());
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(std::slice::from_ref(&record));
+    let id = report.entities[0].1.unwrap();
+    world
+        .prop_models
+        .insert("\nworld#9".to_string(), Some(data(100, 0, next)));
+    assert_eq!(world.props[&id].model_key().as_deref(), Some("\nworld#9"));
+    world.resolve_props(&ss2_vfs::MemoryVfs::new());
+    // Read (and here found missing): it is known when the first phase breaks.
+    assert!(world.prop_models.contains_key(BROKEN));
+}

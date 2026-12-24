@@ -1000,7 +1000,8 @@ impl Steering {
     /// Hold the mover's goal to the puppet's allowed moving range
     /// ([`crate::movers::within_range`], `(centre, range)`): a goal outside is cut to the range,
     /// and a puppet with nowhere to go does not move. `target`, `speed` and `dt` are what
-    /// [`step_moving`] is given.
+    /// [`step_moving`] is given. `true` when the goal is now the range's own, which is still the
+    /// mover's goal and no marker a script sends the puppet to.
     pub fn confine(
         &mut self,
         position: Vec3,
@@ -1008,7 +1009,7 @@ impl Steering {
         speed: f32,
         dt: f32,
         (centre, range): (Vec3, f32),
-    ) {
+    ) -> bool {
         let goal = match (self.movement_goal_override, target) {
             (Some(goal), _) => goal,
             (None, Some(target)) => {
@@ -1017,23 +1018,25 @@ impl Steering {
                     &self.mover_context(position, target, speed, dt),
                 );
                 if out.stop {
-                    return;
+                    return false;
                 }
                 out.goal
             }
-            (None, None) => return,
+            (None, None) => return false,
         };
         match crate::movers::within_range(position, goal, centre, range) {
             crate::movers::RangedGoal::Keep => {}
             crate::movers::RangedGoal::Clipped(point) => {
                 self.mover = crate::movers::MoverKind::TowardsFoe;
                 self.movement_goal_override = Some(point);
+                return true;
             }
             crate::movers::RangedGoal::Stop => {
                 self.mover = crate::movers::MoverKind::DontMove;
                 self.movement_goal_override = None;
             }
         }
+        false
     }
 
     fn mover_context(
