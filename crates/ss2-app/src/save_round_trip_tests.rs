@@ -80,7 +80,7 @@ fn alive_enemies(app: &mut App) -> usize {
 
 /// The state and weapons of `app`, the sound commands nobody has played yet left out: a load
 /// says again where the sounds stand.
-fn state(app: &mut App) -> (Vec<u8>, String) {
+pub(super) fn state(app: &mut App) -> (Vec<u8>, String) {
     let playing = playing(app);
     let _ = playing.session.gameplay_mut().take_static_sound_commands();
     (
@@ -90,7 +90,7 @@ fn state(app: &mut App) -> (Vec<u8>, String) {
 }
 
 /// Where two byte strings first part, for a failure that says something.
-fn first_difference(a: &[u8], b: &[u8]) -> String {
+pub(super) fn first_difference(a: &[u8], b: &[u8]) -> String {
     let at = a.iter().zip(b).position(|(x, y)| x != y);
     let at = at.unwrap_or_else(|| a.len().min(b.len()));
     let around = |bytes: &[u8]| {
@@ -109,14 +109,14 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
 
 /// A MessagePack value read back from a saved state, to say where two states first part.
 #[derive(PartialEq, Debug)]
-enum Node {
+pub(super) enum Node {
     Leaf(String),
     List(Vec<Node>),
     Map(Vec<(Node, Node)>),
 }
 
 /// Read one value of `b` from `i` on.
-fn mp(b: &[u8], i: &mut usize) -> Node {
+pub(super) fn mp(b: &[u8], i: &mut usize) -> Node {
     let t = b[*i];
     *i += 1;
     let take = |n: usize, i: &mut usize| -> u64 {
@@ -214,7 +214,7 @@ fn mp(b: &[u8], i: &mut usize) -> Node {
 }
 
 /// The paths and values where `a` and `b` differ (the first dozen).
-fn node_diff(path: &str, a: &Node, b: &Node, out: &mut Vec<String>) {
+pub(super) fn node_diff(path: &str, a: &Node, b: &Node, out: &mut Vec<String>) {
     if out.len() > 12 {
         return;
     }
