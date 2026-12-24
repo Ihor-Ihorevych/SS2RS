@@ -423,7 +423,7 @@ pub(crate) fn crossed(delay: f32, from: f32, mark: f32) -> bool {
 
 /// Whether the event at `delay`, crossed in the span `from`..`mark` of pass `pass`, is one of a looping play's first
 /// pass: when the loop wrapped in this span, the events after `from` are still the pass before's.
-fn in_first_pass(delay: f32, from: f32, mark: f32, pass: u32) -> bool {
+pub(crate) fn in_first_pass(delay: f32, from: f32, mark: f32, pass: u32) -> bool {
     let wrapped = from > mark && delay > from;
     pass.saturating_sub(u32::from(wrapped)) == 0
 }

@@ -222,6 +222,7 @@ mod author.
 - Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
 - Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).
 - Smoke, glows and grass tufts that belong to such a group go with it, so no effect floats where its building is gone (T04-145).
+- A character's effect meant for the first round of a repeating animation no longer starts again every round (T09-844).
 - The co-op host's Players list scrolls with the wheel.
 - Levels played as a co-op guest no longer count into the player's own total time and score.
 - A level change or a lost host closes the page of profile settings, which no longer comes back over the next pause menu.

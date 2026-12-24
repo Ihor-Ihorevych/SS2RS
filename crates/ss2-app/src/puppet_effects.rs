@@ -39,7 +39,7 @@ use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 
-use crate::anim_sound::{crossed, passed};
+use crate::anim_sound::{crossed, in_first_pass, passed};
 use crate::muzzle::owner_of;
 use crate::particles_view::{EffectFiles, load_file};
 use crate::puppet_render::{Playing, resolve_model_path};
@@ -71,6 +71,16 @@ pub(crate) struct Cue {
     pub(crate) attached: bool,
     /// The camera shake it starts, for a shake event.
     pub(crate) shake: Option<ShakingParams>,
+    /// Of a looping play's first pass only (`AnimEventFlags` bit 1).
+    pub(crate) first_pass_only: bool,
+}
+
+impl Cue {
+    /// Whether it starts now: the span `from`..`mark` of pass `pass` of the animation crossed it.
+    fn due(&self, from: f32, mark: f32, pass: u32) -> bool {
+        crossed(self.delay, from, mark)
+            && (!self.first_pass_only || in_first_pass(self.delay, from, mark, pass))
+    }
 }
 
 /// Where a slot is on a puppet: an offset from one of its model's attachment slots, or from the model itself.
@@ -280,6 +290,7 @@ fn cues_of(animation: &Animation, mut effects: impl FnMut(&str) -> Vec<Weighted>
                     effects: Vec::new(),
                     attached: false,
                     shake: Some(shake),
+                    first_pass_only: event.flags & 1 != 0,
                 });
             }
             continue;
@@ -307,6 +318,7 @@ fn cues_of(animation: &Animation, mut effects: impl FnMut(&str) -> Vec<Weighted>
                 Some(EventValue::Int(0))
             ),
             shake: None,
+            first_pass_only: event.flags & 1 != 0,
         });
     }
     out
@@ -427,7 +439,7 @@ impl PuppetEffectsView {
                 continue;
             };
             for cue in cues {
-                if !crossed(cue.delay, from, mark) {
+                if !cue.due(from, mark, now.pass) {
                     continue;
                 }
                 if let Some(shake) = cue.shake {

@@ -300,3 +300,17 @@ fn a_living_puppet_keeps_its_alive_effects_until_it_dies_or_is_gone() {
     frame(&mut view, &mut system, &mut files, true, 5000.0);
     assert!(view.living.is_empty());
 }
+
+#[test]
+fn a_first_pass_cue_of_a_looping_clip_starts_in_its_first_round_only() {
+    let mut animation = animation_with("CSamShakeEffectAnimEvent", shake_params(10.0));
+    let cue = |animation: &Animation| cues_of(animation, |_| Vec::new()).remove(0);
+    let every = cue(&animation);
+    animation.events[0].flags = 1;
+    let once = cue(&animation);
+    assert!(once.due(0.2, 0.4, 0) && !once.due(0.2, 0.4, 1));
+    assert!(every.due(0.2, 0.4, 1));
+    // The loop wrapped in this span: what lies after `from` is still the round before's.
+    assert!(once.due(0.25, 0.1, 1));
+    assert!(!once.due(0.25, 0.1, 2));
+}
