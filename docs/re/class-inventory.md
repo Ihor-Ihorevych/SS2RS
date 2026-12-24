@@ -26,7 +26,7 @@ Prerequisites: the twelve parts named in section 1, `classes.md` and `classes-ca
 2. **146 classes are covered only by a rule** (`C<Name>Properties` empty shells and similar families) and not by a line of their own; the rule and its partner class are on the page for all of them (section 3). **Medium**.
 3. **The survey's 427 / 505 split undercounts the data by 11**: eleven classes are saved under a name that is neither the exported name nor its `S` twin (a misspelling, a renaming, an editor name); earlier parts found nine of them and this part two (section 5). **High** for the nine named by earlier parts and the carry/throw record, **medium** for the environment record.
 4. **The 227 member tables are 199 tables of exported classes and 28 tables of menu gadget classes that are not exported** (`menu-gadget-members.md`); 12 of the 199 are registered under a name other than the class's (section 6). **High**.
-5. **36 tables name more members in the DLL than the pages spell out** (section 6): the gap is member-level naming, not classes; it is parked as `T01-216`. **Medium** (the measure matches member names as words on the pages and can over-count when a page names a member by its data number).
+5. **36 tables named more members in the DLL than the pages of the twelve parts spelled** (section 6): the gap was member-level naming, not classes, and `T01-216` has since listed the names. **Medium** (the measure matches member names as words on the pages and can over-count when a page names a member by its data number).
 
 ## Evidence
 
@@ -166,7 +166,7 @@ The DLL declares **227** class member tables (name, parent, members). **199** be
 
 **Tables whose members are not all spelled on the pages** (36; "k of n" = member names of the table that occur as words on some page of the twelve parts): `GoToPointEntity` (2 of 4), `GoToPointByPathEntity` (6 of 10), `SPuppetProperties` (22 of 40), `SGBActionListBehaviorProperties` (0 of 1), `SGBARunOverFoeBehaviorProperties` (5 of 7), `SGBARunOverFoeBehaviorEntity` (6 of 13), `SBAShoot` (4 of 7), `SSimpleEffectProperties` (3 of 16), `SSoundEffectProperties` (3 of 10), `SMissionObjectiveEntity` (7 of 26), `SPlayerPuppetParams` (11 of 24), `SBaseProjectileProperties` (1 of 11), `CTestJointEntity` (2 of 13), `SPropProperties` (16 of 25), `SStaticSoundProperties` (4 of 13), `SCameraEnvelopeProvider` (0 of 1), `SKillerEntity` (6 of 9), `SMoviePlayerProperties` (0 of 4), `STacticProperties` (1 of 7), `SAnimatedMoverEnvelopeProvider` (0 of 1), `SAircraftPuppetParams` (11 of 24), `SHovercraftPuppetParams` (4 of 18), `SCircularSawWeaponParams` (3 of 9), `SComboWeaponsItemProperties` (0 of 5), `SComboWeaponsItemEntity` (1 of 5), `SMiniGunWeaponParams` (2 of 6), `SSniperWeaponEntity` (11 of 15), `SDamageHudElement` (4 of 7), `SHorizontalWeaponsListHudElement` (4 of 18), `SScannerHudElementParams` (16 of 20), `SWeaponsListHudElementParams` (5 of 12), `SHorizontalWeaponsListHudElementParams` (12 of 22), `SSimpleHudElement` (12 of 21), `SScannerHudElement` (2 of 6), `SWeaponsListHudElement` (5 of 11), `CMenuGadgetImageSelectBoxLayout` (6 of 24). The measure counts a member as spelled when its declared name occurs on a page; pages that name a member by its data number or a variant spelling count as missing, so this is an **upper bound** of the real gap. The parked task is `T01-216` (list and name the missing members of these tables; the data-side ones are named by the data's own type tables).
 
-**Names read from the DLL's own member tables (T01-216, high).** `Sam2Game.dll` holds each table's member names as text. They were read in full for 35 of the 36 tables; for `CMenuGadgetImageSelectBoxLayout` only 12 of the 24 entries could be walked (all 12 already on pages). The other tables in the list above are fully spelled by the pages and the schema table below, except these members, which complete them. Names only: what each does is not claimed.
+**Names read from the DLL's own member tables (T01-216, high).** `Sam2Game.dll` holds each table's member names as text, with the declared count in the table's head. All 36 tables of the list above were walked entry by entry for exactly that count, and every name of each carries the table's own prefix. The members that neither the pages nor the schema table below had spelled are these; names only, what each does is not claimed.
 
 | Table | Members no page had spelled |
 |---|---|
@@ -176,10 +176,13 @@ The DLL declares **227** class member tables (name, parent, members). **199** be
 | `SGBARunOverFoeBehaviorProperties` | `ep_idRunOverFoe`, `ep_fRunAwayTime` |
 | `SGBARunOverFoeBehaviorEntity` | `en_idRunOverFoe`, `en_tmStartRunOver`, `en_tmRunOverTime`, `en_fRunTroughDistance`, `en_fKickAnimDistance`, `en_idKickAnim`, `en_fPostAttackWait` |
 | `SSimpleEffectProperties` | `ep_pfxEffect`, `ep_fEffectStretch`, `ep_fEffectPower`, `ep_pbsSound`, `ep_ulSoundFlags`, `ep_fVolume`, `ep_fPitch`, `ep_fPitchRnd`, `ep_iConeAngle`, `ep_iSoftAngle`, `ep_fConeVolume`, `ep_vCollisionPenetration`, `ep_vCollisionNormal` |
+| `SSoundEffectProperties` | `ep_pbsSound`, `ep_fVolume`, `ep_fPitch`, `ep_fRndPitch`, `ep_iConeAngle`, `ep_iSoftAngle`, `ep_fConeVolume` |
 | `SBaseProjectileProperties` | `bpp_fFireingPower`, `bpp_fLaunchVelocity`, `bpp_fDamageMultiplier`, `bpp_henOwner`, `bpp_henImmediatellyHit`, `bpp_henSpawner`, `bpp_iSpawnee`, `bpp_fStretch`, `bpp_fProjectileLifeAfterTouch`, `bpp_vLaunchAngularVelocity` |
 | `CTestJointEntity` | `en_pjoJoint`, `en_preJoint`, `en_pjtJoint` |
 | `SPropProperties` | `ep_henParentMechanism`, `ep_bPhysicsEnabled`, `ep_bSpawnEffects`, `ep_fMinCollisionSpeedFX`, `ep_fMaxCollisionSpeedFX`, `ep_idLoopingAnimation`, `ep_idPoseAnimation`, `ep_bActiveOnStart` |
+| `SStaticSoundProperties` | `ep_pbsSound`, `ep_fVolume`, `ep_fPitch`, `ep_fPitchRnd`, `ep_iConeAngle`, `ep_iSoftAngle`, `ep_fConeVolume`, `ep_bAutoPlay`, `ep_fDelayPlay` |
 | `SCameraEnvelopeProvider` | `m_henOwner` |
+| `SMoviePlayerProperties` | `ep_pbmSource`, `ep_ptxTarget`, `ep_pmsTarget`, `ep_bAutoPlay` |
 | `SAnimatedMoverEnvelopeProvider` | `m_mOwner` |
 | `SComboWeaponsItemProperties` | `ep_wiLeftHandWeapon`, `ep_slAmmoQuantityForLeftWeapon`, `ep_wiRightHandWeapon`, `ep_slAmmoQuantityForRightWeapon` |
 | `SComboWeaponsItemEntity` | `en_wiLeftHandWeapon`, `en_slAmmoQuantityForLeftWeapon`, `en_wiRightHandWeapon`, `en_slAmmoQuantityForRightWeapon` |
@@ -192,6 +195,7 @@ The DLL declares **227** class member tables (name, parent, members). **199** be
 | `SSimpleHudElement` | `hshe_ptxBarFillBoxCorner`, `hshe_ptxBarFillCorner`, `hshe_ptxBarTile`, `hshe_ptxBarCorner`, `hshe_ptxBarFillCorner2`, `hshe_ptxBarFillTile2`, `hshe_ptxBarHolder`, `hshe_ptxBarHolderTile`, `hshe_ptxBarHighlight` |
 | `SScannerHudElement` | `she_ptxScannerPoint`, `she_ptxOutline`, `she_ptxScannerDir`, `she_ptxScannerArrow` |
 | `SWeaponsListHudElement` | `wlhe_ptxBarTile`, `wlhe_ptxQuantityBack`, `wlhe_ptxNoAmmo`, `wlhe_ptxQuantityFill`, `wlhe_ptxBarCornerGlow`, `wlhe_ptxBarTileGlow` |
+| `CMenuGadgetImageSelectBoxLayout` | `mgl_ptexTexture01`, `mgl_ptexTexture02`, `mgl_ptexTexture03`, `mgl_ptexTexture04`, `mgl_ptexTexture05`, `mgl_ptexTexture06`, `mgl_ptexTexture07`, `mgl_ptexTexture08`, `mgl_ptexTexture09`, `mgl_ptexTexture10`, `mgl_ptexTexture11`, `mgl_ptexTexture12`, `mgl_ptexTexture13`, `mgl_ptexTexture14`, `mgl_ptexTexture15`, `mgl_ptexTexture16`, `mgl_ptexTexture17`, `mgl_ptexTexture18` |
 
 **Names taken from the data's type tables (T01-216).** For the tables whose data twin appears in the generated schema pages (`wld-entity-schema.md`, `ep-schema.md`, `misc-schema.md`, `wld-navigation-schema.md`), the members that no page of the twelve parts spelled are these. The schema lists only members the files store, so `SPuppetProperties` (33 of 40), `SPlayerPuppetParams` (19 of 24) and `SPropProperties` (5 of 25) are still short; `SAircraftPuppetParams`, `SCircularSawWeaponParams` and `SMiniGunWeaponParams` are by now fully spelled. Names only: what each member does is not claimed.
 
@@ -235,7 +239,7 @@ The first kind ("in the data, no export") are classes the data has and the DLL d
 | Gap | Size | Follow-up |
 |---|---|---|
 | Classes named on a page but described only by a family rule | 146 classes (mostly empty shells) | none needed unless a family turns out not to be empty; the parts' own open questions apply |
-| Member names of the DLL's tables that no page spells out | 12 members of one table | **T01-216** |
+| Member names of the DLL's tables that no page spells out | none left (section 6) | **T01-216** |
 | The 605 data classes with no export in this DLL (engine classes, `S` value classes, editor classes) | 605 | `classes.md` and `classes-catalog.md` list them; inventoried with their exporting modules in `class-inventory-engine.md` (T01-218, which counts 616 by its own rule) |
 | The engine and tool modules' own classes (`Engine.dll`, `Core.dll`, the GUI and graphics modules) | not surveyed | **T01-218** |
 | The depth of each part (each page lists its own open questions with follow-up tasks) | all | the parts' open questions (T01-114 to T01-206 and T01-207 to T01-219) |
@@ -251,7 +255,7 @@ The first kind ("in the data, no export") are classes the data has and the DLL d
 ## Open questions
 
 1. ~~Whether the engine and GUI modules' classes need their own inventory~~: `class-inventory-engine.md` (T01-218).
-2. The other 12 member names of `CMenuGadgetImageSelectBoxLayout` (section 6): **T01-216**.
+2. None for the member names: **T01-216** read them from the DLL (section 6).
 3. Whether the T01-026 line can be ticked: the owner decides after reading this page; this part does not tick it and does not touch the umbrella issue.
 
 ## Test vectors

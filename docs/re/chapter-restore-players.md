@@ -276,7 +276,7 @@ The `MarkStarted` of a last chapter adds the chapter's next level path to the pr
 - the level table (`menu-classes-play.md` section 2.1) has an entry with **exactly that world path**, and the entry was made from a level `.nfo`. An entry made for a `.wld` that has no `.nfo` (the `Custom` episode) carries a "no info file" mark and is refused, and so is a path that is not in the table at all;
 - the list does not hold the path yet.
 
-`LOCKED=no` plays no part in this test. The chapter's own creation requires the stored next level path to name an existing file, so it is the `.wld` path itself (inferred, no stored value was compared). The list therefore means "levels reached": the **next** level is added when a level ends, before it was played.
+`LOCKED=no` plays no part in this test. The comparison is exact and the table holds `.wld` paths. The chapter's creation reports a next level path that names no existing file and adds no extension, so the stored value should carry `.wld`; this page and `mechanism-classes-world-info.md` write such paths without one, and **no stored value was compared** (open, **low** until it is: without the extension nothing would match). The list therefore means "levels reached": the **next** level is added when a level ends, before it was played.
 
 The same function has two other callers. Building the single-player level list and the movie list first adds one fixed path (its value was not read). The cheat button that unlocks levels adds every table entry whose `MAP_TYPE` has `COOP`, through the same test.
 
