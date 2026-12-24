@@ -382,7 +382,7 @@ fn a_turret_under_a_multiplier_comes_at_once_and_takes_no_place() {
         initial: 5.0,
         single: 5.0,
         group_delay: 5.0,
-        ..Spec::new(3, 1)
+        ..Spec::new(3, 2)
     };
     let turret = Record {
         class: "STurretCharacterEntity".into(),
@@ -396,6 +396,8 @@ fn a_turret_under_a_multiplier_comes_at_once_and_takes_no_place() {
     assert!(world.trigger_spawner_simple(id, &effective()));
     let made = run_for(&mut world, 6.0);
     assert_eq!(made.len(), 3, "not multiplied, not held back");
+    // Its group is 1 from now on, for the events too.
+    assert_eq!(world.named_event_counts().get("GroupSpawned"), Some(&3));
     assert!(made[0].0 < 0.2, "no first wait: {}", made[0].0);
     assert_eq!(world.enemy_lag_factor(), 0.0);
 }
@@ -710,7 +712,7 @@ fn a_launcher_gives_a_flier_its_starting_velocity() {
 }
 
 #[test]
-fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_and_only_once() {
+fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_each_time() {
     let mut world = GameplayWorld::new();
     // Puppet 400 names spawner 100, whose template is puppet 200 (dormant: owned by the spawner).
     let dying = with_member(
@@ -734,13 +736,24 @@ fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_and_only_once() {
     assert_eq!(live.len(), 1, "the death spawner made its spawnee");
     assert_eq!(live[0].health, 77.0);
     assert_eq!(live[0].position, Vec3::new(1.0, 2.0, 3.0), "where it died");
-    // A second death spawn of the same spawner does nothing (`en_bDeathSpawningEnded`).
+    // Another enemy that shares the death spawner gets its spawnee too.
     let spawner_id = report.entities[0].1.unwrap();
     assert!(
         world
             .death_spawn(spawner_id, Placement::at(Vec3::ZERO))
-            .is_none()
+            .is_some()
     );
+}
+
+#[test]
+fn a_death_spawner_of_the_serious_bomb_spawns_once() {
+    let mut world = GameplayWorld::new();
+    let bomb = Record::new(200, "SSeriousBombItemEntity");
+    let report = world.spawn_records(&[spawner(100, 200, &Spec::new(1, 1)), bomb]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let at = Placement::at(Vec3::ZERO);
+    assert!(world.death_spawn(spawner_id, at).is_some());
+    assert!(world.death_spawn(spawner_id, at).is_none());
 }
 
 #[test]
@@ -2234,4 +2247,189 @@ fn a_markers_launcher_has_the_power_its_data_gives() {
         .member("SMarkersLauncher", "2", RecordValue::Float(0.5));
     let launcher = launcher_of(&object, &[], &BTreeMap::new(), &|_| None);
     assert!(matches!(launcher, Some(Launcher::Markers { power, .. }) if power == 0.5));
+}
+
+/// T09-825: a spawnee whose spawn configuration names an animation plays it first, and its brain
+/// takes no foe until the clip is over less the model's blend time.
+#[test]
+fn a_spawnee_rises_with_its_animation_before_its_brain_starts() {
+    let mut world = GameplayWorld::new();
+    let effect = object(
+        920,
+        "CSpawnEffectConfiguration",
+        &[(
+            "CSpawnEffectConfiguration",
+            "sfxc_idSpawneeAnimation",
+            RecordValue::Text("Getup".into()),
+        )],
+    );
+    world.set_spawner_objects([(920, effect)].into());
+    let report = world.spawn_records(&[
+        with_member(
+            spawner(100, 200, &Spec::new(1, 1)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(920)),
+        ),
+        with_member(
+            puppet(200),
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::File("content/test/puppet.ep".into()),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    world.set_puppet_model_clips(
+        "content/test/puppet.ep",
+        std::sync::Arc::new(ModelClips::with_full_clips([Clip::plain("Getup", 1.2)])),
+        0.2,
+    );
+    let made = world.trigger_spawner_spawn_one(id).expect("made at once");
+    assert_eq!(world.macro_animations(made).len(), 1, "the clip is playing");
+    world.puppet_mut(made).unwrap().passive = false;
+    let physics = QueryWorld::new();
+    let player = [Vec3::new(1.0, 3.7, -5.0)];
+    let profile = AiProfile::default();
+    for _ in 0..45 {
+        let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+    }
+    assert_eq!(world.puppet(made).unwrap().blackboard.foe, None, "rising");
+    for _ in 0..90 {
+        let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+    }
+    assert!(world.puppet(made).unwrap().blackboard.foe.is_some());
+}
+
+/// T09-825: `SpawnOne` is counted and announced like any spawn, makes no more than the total, and
+/// leaves the spawner to no other command.
+#[test]
+fn spawn_one_is_counted_and_stops_at_the_total() {
+    let (mut world, id) = world_with(&Spec::new(2, 2));
+    assert!(world.trigger_spawner_spawn_one(id).is_some());
+    assert!(world.trigger_spawner_spawn_one(id).is_some());
+    assert_eq!(world.trigger_spawner_spawn_one(id), None, "all made");
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneSpawned"), Some(&2));
+    assert_eq!(counts.get("GroupSpawned"), Some(&2), "its group is 1");
+    assert_eq!(counts.get("AllSpawned"), Some(&1));
+    assert!(!world.trigger_spawner_simple(id, &effective()));
+}
+
+/// T09-825: the spawn effect of the configuration plays before a `SpawnOne` spawnee.
+#[test]
+fn spawn_one_waits_for_its_spawn_effect() {
+    let mut world = GameplayWorld::new();
+    let effect = object(
+        920,
+        "CSpawnEffectConfiguration",
+        &[
+            (
+                "CSpawnEffectConfiguration",
+                "sfx_fSpawnDelay",
+                RecordValue::Float(0.9),
+            ),
+            (
+                "CSpawnEffectConfiguration",
+                "sfxc_pbsSound",
+                RecordValue::File("Appear.wav".into()),
+            ),
+        ],
+    );
+    world.set_spawner_objects([(920, effect)].into());
+    let report = world.spawn_records(&[
+        with_member(
+            spawner(100, 200, &Spec::new(1, 1)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(920)),
+        ),
+        puppet(200),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let before = world.puppet_count();
+    assert_eq!(world.trigger_spawner_spawn_one(id), None);
+    assert_eq!(world.puppet_count(), before, "the effect is playing");
+    assert_eq!(world.take_world_sounds().len(), 1);
+    assert_eq!(run_for(&mut world, 1.0).len(), 1);
+}
+
+/// T09-825: the `All...` events come when the count reaches the total, not again for every one
+/// past it (a death spawner that many enemies share goes on past its total).
+#[test]
+fn all_killed_is_raised_once_by_a_spawner_that_goes_past_its_total() {
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    let at = Placement::at(Vec3::ZERO);
+    for _ in 0..2 {
+        let made = world.death_spawn(id, at).expect("a spawnee");
+        world.credit_spawnee_death(made);
+    }
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneKilled"), Some(&2));
+    assert_eq!(counts.get("AllKilled"), Some(&1));
+}
+
+/// T09-825: a spawner that a co-op session doubles raises its `One...` events every second
+/// spawnee, its `Group...` events at the level's own group and its `All...` events at the doubled
+/// total.
+#[test]
+fn a_multiplied_spawner_thins_its_one_events() {
+    use crate::difficulty::Milli;
+    let doubled = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::new(Milli::ZERO, Milli::from_thousandths(1000)).unwrap(),
+        2,
+    )
+    .unwrap();
+    let (mut world, id) = world_with(&Spec::new(2, 2));
+    world.set_enemy_multiplier(2);
+    assert!(world.trigger_spawner_simple(id, &doubled));
+    let made = run_for(&mut world, 3.0);
+    assert_eq!(made.len(), 4);
+    for (_, spawnee) in made {
+        world.credit_spawnee_death(spawnee);
+    }
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneSpawned"), Some(&2));
+    assert_eq!(counts.get("GroupSpawned"), Some(&2));
+    assert_eq!(counts.get("AllSpawned"), Some(&1));
+    assert_eq!(counts.get("OneKilled"), Some(&2));
+    assert_eq!(counts.get("GroupKilled"), Some(&2));
+    assert_eq!(counts.get("AllKilled"), Some(&1));
+}
+
+/// T09-825: the spawn effect of the configuration plays before a death spawner's spawnee.
+#[test]
+fn a_death_spawner_waits_for_its_spawn_effect() {
+    let mut world = GameplayWorld::new();
+    let effect = object(
+        920,
+        "CSpawnEffectConfiguration",
+        &[
+            (
+                "CSpawnEffectConfiguration",
+                "sfx_fSpawnDelay",
+                RecordValue::Float(0.9),
+            ),
+            (
+                "CSpawnEffectConfiguration",
+                "sfxc_pbsSound",
+                RecordValue::File("Appear.wav".into()),
+            ),
+        ],
+    );
+    world.set_spawner_objects([(920, effect)].into());
+    let report = world.spawn_records(&[
+        with_member(
+            spawner(100, 200, &Spec::new(1, 1)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(920)),
+        ),
+        puppet(200),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let before = world.puppet_count();
+    assert_eq!(world.death_spawn(id, Placement::at(Vec3::ZERO)), None);
+    assert_eq!(world.puppet_count(), before, "the effect is playing");
+    assert_eq!(run_for(&mut world, 1.0).len(), 1);
 }
