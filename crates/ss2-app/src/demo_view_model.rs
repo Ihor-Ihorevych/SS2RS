@@ -676,6 +676,40 @@ mod tests {
     }
 
     #[test]
+    fn the_things_are_the_shots_and_the_pickups_only() {
+        use ss2_format_dem::{Block, Demo, Message};
+        let create = |handle: u32, class_code: u32| Message::CreateEntity {
+            handle,
+            level_id: u32::MAX,
+            module: 0,
+            class_code,
+            body: Vec::new(),
+        };
+        let demo = Demo {
+            recorder_slot: 16,
+            start_time: 0,
+            blocks: vec![Block {
+                time: 0,
+                // a projectile, a health pickup, debris, a prop, a weapon
+                messages: vec![
+                    create(1, 0x16017),
+                    create(2, 86_274),
+                    create(3, 0x16013),
+                    create(4, 0x19001),
+                    create(5, 0x17016),
+                ],
+            }],
+        };
+        let listed: Vec<(bool, String)> = things(&Timeline::build(&demo))
+            .into_iter()
+            .map(|(projectile, g)| (projectile, g.name))
+            .collect();
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert!(listed[0].0);
+        assert_eq!(listed[1], (false, "SHealthItemM".to_string()));
+    }
+
+    #[test]
     fn a_click_or_drag_on_the_scrub_bar_goes_to_that_moment() {
         let mut c = Controls::new(100.0);
         c.pointer_moved(BAR_X + BAR_W * 0.25, BAR_Y + 5.0);

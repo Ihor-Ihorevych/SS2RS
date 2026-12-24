@@ -383,7 +383,8 @@ impl Timeline {
         if code == PLAYER_PUPPET {
             for (hand, member) in [(0, TOOL_RIGHT), (1, TOOL_LEFT)] {
                 if let Some(ix) = m.get(member).and_then(Value::as_u32) {
-                    let file = self.strings.get(&ix).cloned();
+                    // an empty hand is sent as an empty string (or one the table lacks)
+                    let file = self.strings.get(&ix).filter(|s| !s.is_empty()).cloned();
                     if e.tool_at(hand, t) != file.as_deref() {
                         e.tool_track.push((t, hand, file));
                     }

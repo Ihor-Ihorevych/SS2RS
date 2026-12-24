@@ -374,32 +374,8 @@ fn every_demo_of_the_install_reads() {
             tl.puppets().filter(|e| e.role() == Role::Npc).count(),
             tl.player().map_or(0, |p| p.track.len()),
         );
-        // every body of the classes with a table reads to its end, apart from a few
-        let (mut bodies, mut partial) = (0usize, 0usize);
-        let mut classes: std::collections::BTreeMap<u32, u32> = Default::default();
-        for (_, m) in demo.messages() {
-            if let Message::CreateEntity {
-                handle, class_code, ..
-            } = m
-            {
-                classes.insert(*handle, *class_code);
-            }
-        }
-        for e in &tl.entities {
-            partial += e.partial_bodies as usize;
-        }
-        for (_, m) in demo.messages() {
-            if let Message::Update { handle, body, .. } = m
-                && !body.is_empty()
-                && classes
-                    .get(handle)
-                    .is_some_and(|c| crate::members::kinds_of(*c).is_some())
-            {
-                bodies += 1;
-            }
-        }
-        println!("  {partial} of {bodies} bodies do not read to their end");
-        assert!(partial * 1000 < bodies, "{partial} of {bodies}");
+        // every create and update body of the classes with a table reads to its end
+        read_every_body(&demo);
         let player = tl.player().unwrap();
         println!(
             "  pitch samples {}, tool samples {}, projectiles {}, items {}",
@@ -504,6 +480,8 @@ fn the_class_tables_have_the_members_the_spec_lists() {
     assert_eq!(members::PLAYER_KINDS_SHIPPED.len(), 128);
     assert_eq!(Thing::of(0x16017), Some(Thing::Projectile));
     assert_eq!(Thing::of(0x1c003), None);
+    // item classes whose size comes after "Item" count too
+    assert_eq!(Thing::of(86_274), Some(Thing::Item));
     // a prop's position follows the quaternion of its placement
     assert_eq!(members::PROP_KINDS[25..28], [Kind::Float; 3]);
 }
@@ -545,6 +523,9 @@ fn the_player_pitch_tools_and_projectiles_reach_the_timeline() {
     d.push(9);
     d.extend(s("Content/Projectiles/Rocket.ep"));
     d.extend(35u32.to_le_bytes());
+    d.push(9);
+    d.extend(s(""));
+    d.extend(36u32.to_le_bytes());
     let mut w = BitWriter::new();
     w.put(63, 8);
     w.ulong(34);
@@ -569,7 +550,7 @@ fn the_player_pitch_tools_and_projectiles_reach_the_timeline() {
     update(&mut d, 2, &w.finish());
     let mut w = BitWriter::new();
     w.put(63, 8);
-    w.ulong(99); // no such string: nothing named in the hand
+    w.ulong(36); // the empty string: nothing in the hand
     update(&mut d, 1, &w.finish());
     let mut w = BitWriter::new();
     w.put(10, 8);
@@ -595,4 +576,57 @@ fn the_player_pitch_tools_and_projectiles_reach_the_timeline() {
     // the create leaves y at the default, the update moves it
     assert_eq!(rocket.position_at(t0), Some([1.0, 0.0, 3.0]));
     assert_eq!(rocket.position_at(t1), Some([1.0, 2.0, 3.0]));
+}
+
+/// Decodes every create and update body with its class's member table and reports, per class,
+/// those that do not read to their end.
+fn read_every_body(demo: &Demo) {
+    use crate::members;
+    use std::collections::BTreeMap;
+    let mut player: &[Kind] = &members::PLAYER_KINDS;
+    let mut classes: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut counts: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
+    for (_, m) in demo.messages() {
+        let (handle, body) = match m {
+            Message::CreateEntity {
+                handle,
+                class_code,
+                body,
+                ..
+            } => {
+                // the handle may have been another entity's before
+                classes.insert(*handle, *class_code);
+                if *class_code == 0x11001 && !decode_members(body, player).complete {
+                    player = &members::PLAYER_KINDS_SHIPPED;
+                }
+                (handle, body)
+            }
+            Message::Update { handle, body, .. } => (handle, body),
+            _ => continue,
+        };
+        let Some(&class) = classes.get(handle) else {
+            continue;
+        };
+        let kinds = if class == 0x11001 {
+            Some(player)
+        } else {
+            members::kinds_of(class)
+        };
+        let Some(kinds) = kinds.filter(|_| !body.is_empty()) else {
+            continue;
+        };
+        let (bodies, partial) = counts.entry(class).or_default();
+        *bodies += 1;
+        *partial += usize::from(!decode_members(body, kinds).complete);
+    }
+    let (mut bodies, mut partial) = (0, 0);
+    for (class, (b, p)) in &counts {
+        bodies += b;
+        partial += p;
+        if *p > 0 {
+            println!("  class {class:#x}: {p} of {b} bodies do not read to their end");
+        }
+    }
+    println!("  {partial} of {bodies} bodies do not read to their end");
+    assert!(partial * 1000 < bodies, "{partial} of {bodies}");
 }

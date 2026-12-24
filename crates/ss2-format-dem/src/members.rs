@@ -126,7 +126,9 @@ impl Thing {
             0x16017 => Thing::Projectile,
             0x16013 => Thing::Debris,
             0x19001 => Thing::Prop,
-            _ if classes::class_name(code).is_some_and(|n| n.ends_with("ItemEntity")) => {
+            _ if classes::class_name(code)
+                .is_some_and(|n| n.contains("Item") && n.ends_with("Entity")) =>
+            {
                 Thing::Item
             }
             _ => return None,

@@ -140,11 +140,12 @@ impl Stage {
     /// `player`, looking `pitch` radians up.
     fn follow_camera(&self, player: &GhostState, pitch: f32) -> Camera {
         let yaw = Quat::from_rotation_y(player.yaw);
+        let look = view_rotation(player.yaw, pitch);
         let eye = player.pos + Vec3::Y * WalkConfig::PROVISIONAL.eye_height;
         if self.chase <= 0.0 {
             return Camera {
                 position: eye,
-                rotation: yaw * Quat::from_rotation_x(pitch),
+                rotation: look,
                 ..Camera::default()
             };
         }
@@ -439,6 +440,11 @@ impl Stage {
     }
 }
 
+/// The rotation of a view with heading `yaw`, looking `pitch` radians up.
+fn view_rotation(yaw: f32, pitch: f32) -> Quat {
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch)
+}
+
 /// The state of an entity outside its lifetime, for the camera: where it was first or last seen.
 fn held_state(g: &Ghost, t: f64) -> Option<GhostState> {
     let s = if t < g.appears {
@@ -515,6 +521,15 @@ mod tests {
             alive: since_death.is_none(),
             since_death,
             health: None,
+        }
+    }
+
+    #[test]
+    fn a_positive_pitch_looks_up_whatever_the_heading() {
+        for yaw in [0.0, 2.5] {
+            let ahead = view_rotation(yaw, 0.3) * Vec3::NEG_Z;
+            assert!((ahead.y - 0.3_f32.sin()).abs() < 1e-5, "{ahead}");
+            assert!(view_rotation(yaw, -0.3).mul_vec3(Vec3::NEG_Z).y < 0.0);
         }
     }
 

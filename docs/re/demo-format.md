@@ -200,23 +200,26 @@ kinds (every body reads to its end); the names are the member tables' own.
 | player brain (`0x11000`), 26 | the puppet it drives (handle) 0; look reset (byte) 1; auto aimed entity 2; hit distance 3; player index 4; name (string) 5; **look direction** 6-8 (heading, **pitch**, bank, radians); relative movement 9-11; velocity correction 12-14; position reset (byte) 15; last server position 16-18; floor and mover (handles) 19, 20; invulnerable (bit) 21; fire buttons (byte) 22; entity under the view ray (handle) 23, has one (bit) 24; usable entity (handle) 25 |
 | player weapon (`0x17006` and the other weapons), 4 | last fire power (float), weapon index, player, right hand (bit; default yes) |
 | projectile (`0x16017`), 22 | firing power, stretch (floats), owner (handle), parameter file 3 (string index, *seen*: `Rocket.ep`), damage multiplier, placement 5-11, velocity 12-14, original placement 15-21 |
-| item (classes whose name ends in `ItemEntity`), 21 | visibility, original placement 1-7, spawner (handle), no gravity (bit), desired velocity 10-12, placement 13-19, body model |
+| item (classes with `Item` in their name), 21 | visibility, original placement 1-7, spawner (handle), no gravity (bit), desired velocity 10-12, placement 13-19, body model |
 | debris (`0x16013`), 29 | stretch, life time, collision, toughness, trail, explode on timer (bit), launch velocity 6-8, launch rotation 9-11, owner, ignore the owner (bit), placement 14-20, original placement 21-27, model |
 | prop (`0x19001`), 34 | flags, manipulation flags, mechanism name, spawn effects (bit), two collision speeds (floats), original placement 6-12, looping animation, active at start (bit), stretch, default model, fade length, cull distance, shadows, physics (bit), placement 21-27, velocity 28-30, active (bit), current model, hidden (bit) |
 | simple effect (`0x13001`), 26 | sound flags, sound, particle effect, initial placement 3-9, stretch, power, collision normal and penetration, volume, pitch, pitch random, hot spot, fall-off, two cone angles, cone volume |
 
-**The shipped demos have a shorter player table.** `Demo_0001` to `Demo_0003` read only when three members between
-98 and 110 are absent; the two recorded on the installed build read with them. Which three cannot be told from the
+**The shipped demos have a shorter player table.** `Demo_0001` to `Demo_0003` read only when three members are
+absent (taken as contiguous, they start between 101 and 108); the two recorded on the installed build read with them. Which three cannot be told from the
 data (the members there were not sent). The reader takes them to be the combo weapons and the dual wielding flag
 (**low to medium**: an inference), and picks the table by whether the player's create reads to its end.
 
 Two things the data shows about these members:
 
 - **The view pitch** is brain member 7, positive looking up (**high**: for the player's own rockets the elevation of
-  the projectile's velocity equals the last sent pitch in every sample). An update that does not carry it leaves it
-  unchanged.
+  the projectile's velocity equals the last sent pitch in every sample).
+- **Exception to the fixed baseline** for the player's brain and puppet (**medium**): an update that does not carry
+  a member leaves the last value standing (the pitch holds between updates that omit it, and a wanted tool equal to
+  its created value is sent again). The rule of section 5 and `replication.md` 3.4 would put it back to the baseline;
+  what differs for these two classes was not traced.
 - **The held weapon** is player members 63 and 66: the string is the weapon's tool file, `PlayerWeapon_<name>_R.ctl`
-  or `_L.ctl`; an index the string table does not have means nothing in that hand (**medium**).
+  or `_L.ctl`; an empty string (or an index the table does not have) means nothing in that hand (**medium**).
 
 Not decoded: the static level entities that arrive by an initial update carry no class in the stream (their class is in
 the level file, by the id of the remap list), so doors and level props are not read; the external joint (`0xC`), the
@@ -289,7 +292,9 @@ has 2,331 position samples. `Demo_0002` (`5_1_Village`, 38.2 s): 37 enemies (13 
   items, debris, props, effects and weapons (section 6c).
 - **The remote call function ids are still open**: which number is which call (shots, pickups, deaths). The calls
   are few (about 100 to 250 in a demo) and their ids, targets and argument sizes read; nothing in the stream names
-  them.
+  them. An id seems to mean something only together with its target class (id 93 is reliable with 4 argument bytes
+  on a prop and unreliable with 8 on items), and the ids seen in the shipped demos and in the locally recorded ones
+  differ in part. How ids are assigned was not traced.
 - The member tables of the static level entities' classes (doors) in the stream, and level id to class from the world.
 - Which three player members the shipped demos lack.
 - The two unknown bytes of the session parameters.
