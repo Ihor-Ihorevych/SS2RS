@@ -52,6 +52,7 @@ mod author.
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
 - Items that enemies and friends throw are as big as in the original (the double shotgun a Simba throws you is 1.75 times its size) (T09-818).
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
+- Levels load faster: the models of the enemies, weapons, items and pieces a fight needs are read and prepared on several threads of your processor while the loading screen runs, not one after another. On a 4-core PC the second half of the wait is about half as long (the jungle 2.9 s to 1.2 s, the village 3.3 s to 1.5 s); the picture, the sound and the game are the same (T02-047).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
 - The console `spawn` cheat works: it makes characters of the level in front of you.

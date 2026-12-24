@@ -1158,6 +1158,7 @@ fn a_level_is_entered_in_steps_with_the_world_standing() {
         a.renderer.as_mut().unwrap(),
         p,
         ss2_world::scene::LevelScene::test_room().textures,
+        None,
     )
     .unwrap();
     p.entry = Some(entry);

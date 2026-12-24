@@ -148,7 +148,11 @@ impl PlayerParts {
     fn animation(&mut self, vfs: &dyn Vfs, path: &str) -> Option<BodyAnimation> {
         self.animations
             .entry(path.to_string())
-            .or_insert_with(|| BodyAnimation::load(vfs, path, PLAYER_PARAMS))
+            .or_insert_with(|| {
+                crate::load_ahead::memo("body animation", &crate::load_ahead::key_of(path), || {
+                    BodyAnimation::load(vfs, path, PLAYER_PARAMS)
+                })
+            })
             .clone()
     }
 }
