@@ -176,29 +176,34 @@ impl PlayControls {
             .any(|b| self.held.contains(b))
     }
 
+    /// What one press of `binding` asks for once, however long it stays down.
+    fn pressed_once(&mut self, binding: Binding) {
+        if self.keys.has(FLY, binding) {
+            self.toggle_fly = true;
+        }
+        if self.keys.has(USE, binding) {
+            self.use_object = true;
+        }
+        if self.keys.has(THIRD_PERSON, binding) {
+            self.toggle_view = true;
+        }
+        if self.keys.has(GRENADE, binding) {
+            self.throw_grenade = true;
+        }
+        if self.keys.has(crate::controls::PING, binding) {
+            self.ping = true;
+        }
+        if self.keys.has(crate::controls::CHAT, binding) {
+            self.chat = true;
+        }
+    }
+
     /// Take one input event.
     pub(crate) fn on_event(&mut self, event: &InputEvent) {
         if let Some((binding, pressed, repeat)) = binding_of(event) {
             if pressed {
                 if !repeat && !self.held.contains(&binding) {
-                    if self.keys.has(FLY, binding) {
-                        self.toggle_fly = true;
-                    }
-                    if self.keys.has(USE, binding) {
-                        self.use_object = true;
-                    }
-                    if self.keys.has(THIRD_PERSON, binding) {
-                        self.toggle_view = true;
-                    }
-                    if self.keys.has(GRENADE, binding) {
-                        self.throw_grenade = true;
-                    }
-                    if self.keys.has(crate::controls::PING, binding) {
-                        self.ping = true;
-                    }
-                    if self.keys.has(crate::controls::CHAT, binding) {
-                        self.chat = true;
-                    }
+                    self.pressed_once(binding);
                 }
                 self.held.insert(binding);
             } else {
@@ -232,6 +237,9 @@ impl PlayControls {
                         };
                         let down = self.held.contains(&binding);
                         if value >= TRIGGER_PRESS || (down && value > TRIGGER_RELEASE) {
+                            if !down {
+                                self.pressed_once(binding);
+                            }
                             self.held.insert(binding);
                         } else {
                             self.held.remove(&binding);
@@ -761,5 +769,34 @@ next_weapon = [{ Key = \"N\" }]
             device_of(&InputEvent::GamepadDisconnected(pad)),
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_trigger_bound_to_a_single_press_action_asks_once_a_pull() {
+        let trigger = Binding::GamepadAxis {
+            axis: GamepadAxis::RightTrigger,
+            positive: true,
+        };
+        let keys = KeyMap::standard().with_rows(|id| {
+            (id == crate::controls::pad_row_id(GRENADE) || id == crate::controls::pad_row_id(USE))
+                .then(|| "Right Trigger".to_owned())
+        });
+        assert!(keys.has(GRENADE, trigger) && keys.has(USE, trigger));
+        let mut controls = PlayControls::with_keys(keys);
+        let mut pull = |value| {
+            controls.on_event(&InputEvent::GamepadAxis {
+                pad: GamepadId(0),
+                axis: GamepadAxis::RightTrigger,
+                value,
+            });
+            (
+                controls.take_throw_grenade(),
+                std::mem::take(&mut controls.use_object),
+            )
+        };
+        assert_eq!(pull(0.9), (true, true));
+        assert_eq!(pull(1.0), (false, false), "held");
+        assert_eq!(pull(0.0), (false, false));
+        assert_eq!(pull(0.9), (true, true), "pulled again");
     }
 }

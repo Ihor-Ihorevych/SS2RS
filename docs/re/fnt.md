@@ -68,7 +68,14 @@ Of the fonts the engine draws with (the HD Zurich, the HD and menu Verdana):
 | French, Italian | none | `Â Ç Ê Ë Î Ï Ô Ù Û Œ Ÿ œ ÿ Ò` |
 | Polish | `Ą Ę Ń Ś Ź Ż` and small | none |
 | Czech | `Ď Ě Ň Ř Ť Ů` and small | `Ď Ť ď` |
+| Portuguese `Ã Õ ã õ` | none | all four |
+| Hungarian `Ő Ű ő ű` | all four | all four |
+| Turkish | `İ` | `Ğ İ Ş ğ ı ş Ç` |
+| Nordic | `Ø ø` | `Å Ø Æ å ø æ` |
+| Punctuation | `– — … ‘ • № °` | `— ‘ • № € ™ ®` |
 | Belarusian `Ў ў` | both | both |
+
+The German files of the install and our own German strings use only `Ü ß ä ü` beyond ASCII, all of which the three fonts have.
 
 `seriouszurich` (not HD) has no Cyrillic at all, `seriousverdana_server` has ASCII only. **Glyph 0 is blank** in the game's fonts (its rectangle of `seriouszurich_hd` has no coverage; `A` has): a missing letter is a gap, not a box. The engine puts no other letter in its place. The embedded Inter font of the screens drawn without the data has all of these (`ss2-render`, `text.rs`).
 

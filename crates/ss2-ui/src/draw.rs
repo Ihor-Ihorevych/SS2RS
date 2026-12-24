@@ -52,7 +52,8 @@ pub struct TextSpan {
     pub color: Color,
 }
 
-/// A piece of text: one line (and one more per `\n`), or a paragraph when [`wrap`](Self::wrap) is set.
+/// A piece of text: one line, or a paragraph when [`wrap`](Self::wrap) is set, broken at its `\n` too.
+/// Without `wrap` only the embedded font breaks at `\n`; the menus' bitmap fonts skip it.
 ///
 /// Wrapping here is for text nothing is placed under: whoever draws the run breaks it by its own font, so the
 /// caller does not learn how many lines came out. A layout that needs that number (the chat box, the lists of

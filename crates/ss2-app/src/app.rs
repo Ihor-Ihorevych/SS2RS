@@ -3637,7 +3637,12 @@ impl App {
                 let prompt = if camera.is_some() {
                     hint.map(|pad| {
                         let key = if pad {
-                            "RT".to_owned()
+                            self.controls
+                                .keys()
+                                .pad_names(controls::FIRE)
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(|| "RT".to_owned())
                         } else {
                             self.controls
                                 .keys()

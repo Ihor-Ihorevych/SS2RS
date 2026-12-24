@@ -674,7 +674,7 @@ mod tests {
             assert_eq!(missing(&font, western), western_gaps, "{name}");
             let central = "ĄĆĘŁŃŚŹŻąćęłńśźżČĎĚŇŘŠŤŮŽčďěňřšťůž";
             assert_eq!(missing(&font, central), central_gaps, "{name}");
-            // The German of the install and of this build: the one localization there is.
+            // German, the one localization there is: its files and ours use only Ü, ß, ä and ü beyond ASCII.
             assert_eq!(missing(&font, "ÄÖÜäöüß"), "", "{name}");
             let blank = font.glyph(u32::from('\u{10FFFF}'));
             assert!(blank.advance > 0, "a missing letter leaves a gap: {name}");
