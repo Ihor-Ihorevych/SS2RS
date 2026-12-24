@@ -132,6 +132,11 @@ pub trait CoopHost {
     /// Removes a player and their body.
     fn remove_player(&mut self, slot: PlayerSlot);
 
+    /// The host tick the coming [`Self::step`] is (T12-027): the one its snapshots are sent under, and the one clients
+    /// name with a shot as what they saw. It goes on over a level change, unlike the steps of a game, which is a new
+    /// one for each level. A game that ignores it (the default) must not judge shots by the named tick.
+    fn set_host_tick(&mut self, _tick: u32) {}
+
     /// Steps the whole game one tick with every seated player's input. A seated player with no
     /// entry repeats their last input.
     fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32);
