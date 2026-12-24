@@ -467,7 +467,11 @@ impl super::App {
             _ => return Ok(false),
         };
         let combo = combo_option(self.combo_weapons, &self.state.settings);
-        let bodies = self.coop.is_some() || playing.session.renders_in_third_person();
+        // T03-046: the view key shows his own body at any time, and each weapon he then took up held a frame for 40 to
+        // 100 ms. A phone keeps its memory: there only a body that is seen from the start is read.
+        let bodies = !cfg!(target_os = "android")
+            || self.coop.is_some()
+            || playing.session.renders_in_third_person();
         let asked = self.start_key == StartKey::Asked && entry.finished();
         let turn = Turn::of(entry.turns);
         entry.turns = entry.turns.saturating_add(1);

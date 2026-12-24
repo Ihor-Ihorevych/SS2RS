@@ -88,6 +88,7 @@ mod author.
 
 ### Fixed
 
+- The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).
 - Co-op: launch pads throw the other players the moment they step on one, without a jerk (T08-097).
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way, and so does who joins in the middle of a level (T08-096, T08-098).
 - Co-op: gates, closed arenas, launch pads and hidden scenery now change for every player when the level's scripts change them. A gate that had opened could go on stopping the other players (T08-095).
@@ -303,11 +304,9 @@ mod author.
 - An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
 - After loading a game, grenades, loose things and shots meet props and doors as what they are made of again, not as a default material (T09-855).
 - The blast of an exploding enemy, barrel or crate no longer counts as a shot at the targets and switches that only a direct hit should set off (T09-855).
-- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
 - Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
 - The save list shows each save's date in your own time zone, summer time included (Windows).
-- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - Co-op: a level that ends while the host has the pause menu, Netricsa or the save list open shows its statistics to him too, not behind the menu (T09-855).
 - A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
 - A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).

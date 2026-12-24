@@ -96,6 +96,7 @@
 //! animation clip; a corpse's draw stays where the puppet died.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
@@ -113,7 +114,7 @@ use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_render_api::skinning::{BoneTransform, attachment_transform};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::{LoadOptions, load_standalone_model};
+use ss2_world::load::{LoadOptions, StandaloneModel, load_standalone_model};
 use ss2_world::scene::{
     AnimationPlayer, Attachment, PlayMode, SkeletalAnimation, SkinnedModelData,
 };
@@ -561,11 +562,50 @@ struct ToolLook {
     /// item holder model shows (`crate::item_render::resolve_prop_models`: the thrown items'
     /// models are such holders).
     local: Mat4,
-    parts: Vec<HeldPart>,
+    parts: Arc<Vec<HeldPart>>,
+}
+
+/// The model of a character tool, read and uploaded once for every tool that names it: a weapon's tools for the right
+/// and the left hand are two files with the same model (T03-046).
+#[derive(Clone)]
+struct ToolModel {
+    parts: Arc<Vec<HeldPart>>,
+    /// The bones and where they are with the model at rest; `None` for a model without bones.
+    rest: Option<Arc<ToolRest>>,
+}
+
+/// The bones of a tool's model at rest.
+struct ToolRest {
+    names: Vec<String>,
+    palette: Vec<Mat4>,
+}
+
+impl ToolRest {
+    fn of(built: &StandaloneModel) -> Option<Self> {
+        let skinned = built.skinned.as_ref()?;
+        let bones = 0..skinned.skeleton.bones().len();
+        Some(Self {
+            names: bones
+                .map(|i| {
+                    skinned
+                        .skeleton
+                        .bone_name(i)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect(),
+            palette: skinned.palette(usize::MAX, 0.0),
+        })
+    }
 }
 
 /// Read the tool at `ctl_path` and upload its model (module docs, "Character tools in hand").
-fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<ToolLook> {
+fn load_tool(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    models: &mut BTreeMap<String, ToolModel>,
+    ctl_path: &str,
+) -> Option<ToolLook> {
     let bytes = vfs.read(&VfsPath::new(ctl_path).ok()?).ok()?;
     let tool = match ss2_format_rsc::CharacterTool::from_bytes(&bytes) {
         Ok(t) => t,
@@ -576,13 +616,27 @@ fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<T
     };
     let model = tool.model.as_deref()?;
     let mut local = Mat4::IDENTITY;
-    let mut parts = upload_static(renderer, vfs, model);
+    let mut parts = models
+        .entry(model.to_ascii_lowercase())
+        .or_insert_with(|| {
+            let built = read_static(vfs, model);
+            ToolModel {
+                parts: Arc::new(
+                    built
+                        .as_ref()
+                        .map_or_else(Vec::new, |b| upload_built(renderer, b)),
+                ),
+                rest: built.as_ref().and_then(ToolRest::of).map(Arc::new),
+            }
+        })
+        .parts
+        .clone();
     if parts.is_empty()
         && let Some(prop) = crate::item_render::resolve_prop_models(vfs, model)
             .into_iter()
             .next()
     {
-        parts = upload_static(renderer, vfs, &prop.path);
+        parts = Arc::new(upload_static(renderer, vfs, &prop.path));
         local = prop.local_offset;
     }
     if parts.is_empty() {
@@ -612,6 +666,8 @@ pub(crate) struct PuppetModelCache {
     models: BTreeMap<String, Option<PuppetModel>>,
     /// T09-214: each character tool read, by its `.ctl` path in lower case.
     tools: BTreeMap<String, Option<ToolLook>>,
+    /// The models of those tools, by their path in lower case.
+    tool_models: BTreeMap<String, ToolModel>,
     /// T09-162: puppets whose model has no animated build (the rolling balls), by `.ep` path.
     statics: BTreeMap<String, Vec<HeldPart>>,
     /// What the players' bodies are made from (`puppet_player.rs`).
@@ -676,7 +732,7 @@ impl PuppetModelCache {
             let key = path.to_ascii_lowercase();
             self.tools
                 .entry(key)
-                .or_insert_with(|| load_tool(renderer, vfs, path));
+                .or_insert_with(|| load_tool(renderer, vfs, &mut self.tool_models, path));
         }
     }
 
@@ -700,12 +756,16 @@ impl PuppetModelCache {
 /// Upload the parts of the model at `model_path` as they stand; a part or texture that cannot be
 /// uploaded is left out.
 fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Vec<HeldPart> {
-    let Some(built) = VfsPath::new(model_path)
-        .ok()
-        .and_then(|p| load_standalone_model(vfs, &p, &LoadOptions::default()).ok())
-    else {
-        return Vec::new();
-    };
+    read_static(vfs, model_path).map_or_else(Vec::new, |built| upload_built(renderer, &built))
+}
+
+fn read_static(vfs: &dyn Vfs, model_path: &str) -> Option<StandaloneModel> {
+    let path = VfsPath::new(model_path).ok()?;
+    load_standalone_model(vfs, &path, &LoadOptions::default()).ok()
+}
+
+/// [`upload_static`] of a model that has been read.
+fn upload_built(renderer: &mut Renderer, built: &StandaloneModel) -> Vec<HeldPart> {
     let textures: Vec<Option<TextureHandle>> = built
         .textures
         .iter()
@@ -1779,7 +1839,7 @@ pub(crate) fn tool_batches(
             let Some(world) = attachment_transform(slot.transform, palette, bone, offset) else {
                 continue;
             };
-            for part in &look.parts {
+            for part in look.parts.iter() {
                 batches.push(WorldBatch {
                     mesh: part.mesh,
                     texture: part.texture,
