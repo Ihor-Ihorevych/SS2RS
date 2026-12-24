@@ -289,3 +289,15 @@ fn a_tap_just_off_a_save_counts_for_it() {
     };
     assert_eq!(screen.snap_tap(on_back, 100.0), on_back);
 }
+
+/// T08-099: the note stands under the list; a message takes its place until the next key.
+#[test]
+fn a_note_stands_whenever_there_is_no_message() {
+    let mut screen = SlotScreen::new(SlotMode::Players, entries(2));
+    assert_eq!(screen.view().message, None);
+    screen.set_note(Some("Others join at X".into()));
+    screen.set_message("Ann was thrown out.");
+    assert_eq!(screen.view().message, Some("Ann was thrown out."));
+    nav(&mut screen, NavInput::Down);
+    assert_eq!(screen.view().message, Some("Others join at X"));
+}

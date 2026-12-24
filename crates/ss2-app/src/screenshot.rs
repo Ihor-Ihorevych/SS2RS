@@ -663,6 +663,11 @@ fn slots_shot(
             SlotMode::Players,
             vec![row(1, "Ann", "34 ms"), row(2, "Bo", "81 ms")],
         );
+        // The longest line there is: both addresses (made-up ones).
+        let near = std::net::Ipv4Addr::new(192, 168, 100, 120);
+        let far = std::net::Ipv4Addr::new(203, 0, 113, 200);
+        let line = ss2_ui::coop_addr::invite_line(&[near], 25600, Some((far, 25600)));
+        screen.set_note(Some(line));
         if std::env::var("SS2_SHOT_SLOTS_ASK").is_ok() {
             screen.handle(UiInput::Nav(NavInput::Down));
             screen.handle(UiInput::Nav(NavInput::Activate));
