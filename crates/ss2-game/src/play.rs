@@ -1344,7 +1344,13 @@ impl PlaySession {
                         power_ups::SPEED_MULTIPLIER
                     } else {
                         1.0
-                    },
+                    } * self.gameplay.player_floor_speed(
+                        // The floor slows or speeds only who stands on it (`docs/re/mat.md`).
+                        self.walker
+                            .grounded
+                            .then(|| self.ground_material(self.walker.position))
+                            .flatten(),
+                    ),
                     jump_multiplier: if self.is_power_up_active(PowerUpIndex::Jump) {
                         power_ups::JUMP_SPEED_MULTIPLIER
                     } else {

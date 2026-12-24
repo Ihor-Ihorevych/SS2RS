@@ -185,6 +185,8 @@ pub struct SurfaceTable {
     /// What standing on each material costs (`sm_slApplyDamageAmount` and friends), by the same
     /// ids; empty for a table made from surfaces alone (T09-056).
     damages: Vec<MaterialDamage>,
+    /// What standing on each material does to the speed, by the same ids.
+    speeds: Vec<MaterialSpeed>,
     /// The surfaces of the props and doors by collider (T09-252). Made from the level's models as
     /// it runs, never saved.
     #[serde(skip)]
@@ -218,6 +220,38 @@ impl MaterialDamage {
             },
             players_only: material.damage_players_only,
         })
+    }
+}
+
+/// How a physical material changes the speed of what stands on it (`sm_fMovementSpeedMultiplier`,
+/// `docs/re/mat.md`; `lava` 0.75, `swamp` 0.7, `swampdeadly` 0.35, `hardwood_moveslow` 0.6).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MaterialSpeed {
+    /// The factor on the speed wanted over the ground.
+    pub multiplier: f32,
+    /// Only players are slowed (`sm_bApplySpeedMultiplierOnPlayersOnly`).
+    pub players_only: bool,
+}
+
+impl MaterialSpeed {
+    /// The speed rule of a material that changes nothing.
+    pub const NONE: Self = Self {
+        multiplier: 1.0,
+        players_only: false,
+    };
+
+    /// The speed rule of `material`.
+    #[must_use]
+    pub fn of_material(material: &ss2_format_mat::PhysicalMaterial) -> Self {
+        let multiplier = material.speed_multiplier;
+        if multiplier.is_finite() && multiplier >= 0.0 {
+            Self {
+                multiplier,
+                players_only: material.speed_players_only,
+            }
+        } else {
+            Self::NONE
+        }
     }
 }
 
@@ -279,6 +313,24 @@ impl SurfaceTable {
         self
     }
 
+    /// The same table with the speed rules of its materials, `speeds[i]` for material id `i + 1`.
+    #[must_use]
+    pub fn with_speeds(mut self, speeds: Vec<MaterialSpeed>) -> Self {
+        self.speeds = speeds;
+        self
+    }
+
+    /// The factor standing on material `id` puts on the speed of a player (`player`) or of anything
+    /// else; 1 for the default surface.
+    #[must_use]
+    pub fn speed(&self, id: PhysMaterialId, player: bool) -> f32 {
+        usize::from(id.0)
+            .checked_sub(1)
+            .and_then(|i| self.speeds.get(i))
+            .filter(|s| player || !s.players_only)
+            .map_or(1.0, |s| s.multiplier)
+    }
+
     /// What standing on material `id` costs, `None` when it costs nothing.
     #[must_use]
     pub fn damage(&self, id: PhysMaterialId) -> Option<MaterialDamage> {
@@ -310,6 +362,15 @@ impl SurfaceTable {
             materials
                 .iter()
                 .map(|m| m.as_ref().and_then(MaterialDamage::of_material))
+                .collect(),
+        )
+        .with_speeds(
+            materials
+                .iter()
+                .map(|m| {
+                    m.as_ref()
+                        .map_or(MaterialSpeed::NONE, MaterialSpeed::of_material)
+                })
                 .collect(),
         )
     }

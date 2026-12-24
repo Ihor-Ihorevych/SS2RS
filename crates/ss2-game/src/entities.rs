@@ -2853,6 +2853,9 @@ pub struct GameplayWorld {
     /// took it (`en_tmLastDamageAppliedByMaterial`; module `material_glue`).
     material_clock: f64,
     material_last: BTreeMap<EntityId, f64>,
+    /// The speed factor of the floor under each puppet that has one other than 1, noted each step.
+    #[serde(skip)]
+    material_slow: BTreeMap<EntityId, f32>,
     /// The level's bouncers (module `bounce_glue`).
     bouncers: BTreeMap<EntityId, crate::bouncers::Bouncer>,
     /// The simulation seconds the bouncers have run.
@@ -3195,6 +3198,7 @@ impl GameplayWorld {
             hazard_clock: 0.0,
             material_clock: 0.0,
             material_last: BTreeMap::new(),
+            material_slow: BTreeMap::new(),
             bouncers: BTreeMap::new(),
             bounce_clock: 0.0,
             diamonds: diamonds_glue::DiamondWorld::default(),
@@ -6235,7 +6239,12 @@ impl GameplayWorld {
             // of `GetCurrentVelocityMultiplier` (the band's is applied by `brain::plan`).
             let evil = puppet.brain.as_ref().is_some_and(|b| b.def.alignment == 1);
             let nominal = puppet.nominal_speed(puppet_rnd, profile.chase_speed)
-                * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed);
+                * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed)
+                * self
+                    .material_slow
+                    .get(&puppet.entity)
+                    .copied()
+                    .unwrap_or(1.0);
             // T09-086: what the `.cb` actions need to know of the puppet's surroundings.
             // T09-087: `CanSeeFoe(0)` is a line of sight to the foe itself, whether or not the
             // perception sees it this tick (its cone and range are the foe manager's).

@@ -4393,3 +4393,35 @@ fn a_usual_blow_throws_the_player_a_few_metres() {
     println!("thrown {along} m");
     assert!(along > 0.8 && along < 6.0, "{along}");
 }
+
+#[test]
+fn the_floor_material_slows_the_walk() {
+    // The same walk on a plain floor and on one of speed 0.5 (`docs/re/mat.md`).
+    let walked = |multiplier: f32| {
+        let mut room = LevelScene::test_room();
+        for model in &mut room.models {
+            if let Some(c) = &mut model.collision {
+                c.surfaces.materials = vec!["Content/Test/Mud.mat".into()];
+                c.surfaces.triangles = vec![1; c.indices.len() / 3];
+            }
+        }
+        let room = Arc::new(room);
+        let physics = build_static(&room).unwrap();
+        let mut s = PlaySession::new(room, physics);
+        s.gameplay.surfaces =
+            crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface::DEFAULT])
+                .with_speeds(vec![crate::free_body::MaterialSpeed {
+                    multiplier,
+                    players_only: true,
+                }]);
+        run(&mut s, &PlayInput::default(), 0.5);
+        let from = s.feet();
+        run(&mut s, &forward(), 0.5);
+        (s.feet() - from).length()
+    };
+    let (plain, slowed) = (walked(1.0), walked(0.5));
+    assert!(
+        slowed < plain * 0.6 && slowed > plain * 0.3,
+        "{slowed} of {plain}"
+    );
+}
