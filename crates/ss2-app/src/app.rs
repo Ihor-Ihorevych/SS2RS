@@ -5547,6 +5547,13 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        // T10-037: a file or folder dropped on the window is the game's folder for the wizard; nothing else takes it.
+        if let PlatformEvent::Input(InputEvent::FileDropped(path)) = &event {
+            if let Some(wizard) = &mut self.wizard {
+                wizard.handle(WizardInput::Dropped(path.clone()));
+            }
+            return self.control();
+        }
         if let PlatformEvent::Input(input) = &event
             && let Some(pad) = crate::play_input::device_of(input)
         {

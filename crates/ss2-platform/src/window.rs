@@ -607,6 +607,11 @@ impl ApplicationHandler for Driver<'_> {
                 self.deliver_input(event_loop, vec![event]);
                 return;
             }
+            WindowEvent::DroppedFile(path) => {
+                // T10-037: a file or folder dropped on the window (the first-run wizard takes the game's folder this way).
+                self.deliver_input(event_loop, vec![InputEvent::FileDropped(path)]);
+                return;
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.deliver_input(event_loop, vec![input::scroll_event(delta)]);
                 return;
