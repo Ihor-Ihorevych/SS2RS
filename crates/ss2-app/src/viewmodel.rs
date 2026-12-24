@@ -306,6 +306,8 @@ pub(crate) struct WeaponViewModel {
     /// The weapon's state when last told ([`WeaponViewModel::set_state`]).
     state: Option<WeaponState>,
     spin: Spin,
+    /// The plasma rifle's ampules (T09-803).
+    ampules: Option<crate::ampules::Ampules>,
     /// The left hand's weapon.
     left: bool,
     /// Both hands hold a weapon ([`WeaponViewModel::set_hands`]).
@@ -529,7 +531,22 @@ impl WeaponViewModel {
                 part.rotation *= Quat::from_rotation_z(self.spin.angle * factor);
             }
         }
+        if let Some(ampules) = &self.ampules {
+            ampules.pose(skeleton, &self.skinned.animations, &mut local);
+        }
         skeleton.model_transforms(&local).unwrap_or_default()
+    }
+
+    /// The rounds left for the held weapon at `time` (call every frame after
+    /// [`WeaponViewModel::set_state`]).
+    pub(crate) fn set_rounds(&mut self, rounds: u32, time: f32) {
+        let rest = matches!(
+            self.state,
+            Some(WeaponState::Idle | WeaponState::Boring | WeaponState::CantFire)
+        );
+        if let Some(ampules) = &mut self.ampules {
+            ampules.update(rounds, rest, time);
+        }
     }
 
     /// The animation whose name starts with `prefix`.
@@ -550,6 +567,11 @@ impl WeaponViewModel {
             return;
         }
         let before = self.state.replace(state);
+        match (&mut self.ampules, state) {
+            (Some(ampules), WeaponState::BringingUp) => ampules.bring_up(time),
+            (Some(ampules), WeaponState::PuttingDown) => ampules.put_down(time),
+            _ => {}
+        }
         let once = match state {
             WeaponState::BringingUp | WeaponState::PuttingDown => self.animation("Activate"),
             WeaponState::Boring => self.animation("Boring"),
@@ -583,6 +605,9 @@ impl WeaponViewModel {
     /// `recoil` is the shot's recoil duration (`ss2_game::weapon_state::recoil_duration`): the clip is played
     /// stretched to last that long (T09-480, `DoRecoil`).
     pub(crate) fn note_fired(&mut self, time: f32, recoil: f32) {
+        if let Some(ampules) = &mut self.ampules {
+            ampules.fired();
+        }
         let mut clip = self.fire;
         if let Some(second) = self.fire_second {
             // The zap gun's pick is random in the original; a hash of the shot count stands in for it.
@@ -777,6 +802,7 @@ pub(crate) fn load_hand_viewmodel(
         ..Spin::default()
     };
     Some(WeaponViewModel {
+        ampules: crate::ampules::Ampules::of(&skinned.animations),
         state: None,
         spin,
         shots,
