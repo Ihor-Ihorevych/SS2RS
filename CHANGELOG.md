@@ -214,15 +214,19 @@ mod author.
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
 - After loading a saved game, enemy rockets and other missiles can be shot out of the air again, and they push and pierce as they should (T09-852).
 - Enemies react sooner and keep acting as in the original: they strike as soon as you step into reach instead of waiting out a slower pause, go on deciding what to do while you are out of sight, and act right after their first "spotted you" animation (T09-840).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Hopping off lava or deadly swamp and back on no longer burns you again at once; the ticks keep their own beat (T04-144).
 - Floors that drag your feet do so as in the original: lava slows you to 75 %, swamp to 70 %, deadly swamp to 35 % and some wooden floors to 60 % (T04-144).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Menus behave as the original's: the difficulty screen starts on your stored difficulty, the main menu remembers the row you left it on, "Load Game" is always on the single player screen, "Select Mod" stands above "Extras", overwriting a save starts on "yes", going on after the last life asks first, clicking a menu button or a question's answer now always makes its sound, and the number boxes (network limits, radar offset) wrap around (T10-163).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
+- Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
+- An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
+- Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
@@ -251,14 +255,14 @@ mod author.
 - The pieces of a moving thing that breaks, or of a running enemy that bursts, fly on with its speed.
 - Co-op "Restart Chapter" gives every player back his own weapons, ammunition and health, not the host's.
 - A lamp's glow goes out when the lamp breaks, and goes with a model that moves.
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Enemies that lob look up before they throw, and their high lobs are no longer flattened (T09-823).
 - HUD bars stack as in the original: for example a second power-up also drops by the height of the air, frost and boss bars (T10-162).
 - A freezing player's screen frosts over from the edges with the original's frost picture, instead of four whitened edges (T10-161).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A helicopter shot down with you in it now kills you, as in the original; before you could walk away from it.
 - A door that the level opens for good no longer swings shut because you had walked up to it first.
 - The seat on the rolling ball turns as fast as in the original.
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - What a level makes one at a time now appears with its spawn effect, is counted by the level's scripts, and stops at the spawner's total (T09-825).
 - A level's "everything is dead" reaction no longer repeats when a spawner goes on past its total (T09-825).
 - Co-op: level events that wait for enemies to appear or die are no longer raised twice as often when the enemies are multiplied (T09-825).

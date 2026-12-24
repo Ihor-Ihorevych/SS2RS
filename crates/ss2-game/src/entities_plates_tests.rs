@@ -794,3 +794,16 @@ fn a_heavy_prop_hangs_from_where_it_was_taken_hold_of() {
         );
     }
 }
+
+/// T09-855: a player who leaves the game with a thing in his hands leaves the thing behind.
+#[test]
+fn a_player_who_leaves_drops_what_he_carried() {
+    let (mut world, ids) = world();
+    world.sync_player(1, Vec3::new(50.0, 0.15, 0.0), true, 100.0);
+    world.set_carrier_slot(1);
+    assert!(world.take_prop(ids[2]));
+    world.remove_player(1);
+    assert_eq!(world.carried_prop(), None);
+    world.set_carrier_slot(0);
+    assert!(world.take_prop(ids[2]), "another takes it");
+}

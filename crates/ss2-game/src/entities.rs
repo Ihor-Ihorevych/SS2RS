@@ -4222,6 +4222,8 @@ impl GameplayWorld {
             .filter(|(_, p)| !p.alive)
             .map(|(&id, _)| id)
             .collect();
+        // T09-855: while the dead are still on the roster, so their spawners hear of it.
+        self.lose_dead_spawn_sources();
         for id in &dead {
             // T09-075: a puppet with a death spawner fires it where it died.
             if self.death_spawners.contains_key(id)
@@ -4637,6 +4639,10 @@ impl GameplayWorld {
 
     /// Forget `slot`'s player (T08-035: it left the session): its record, hull and seat on a ride.
     pub fn remove_player(&mut self, slot: u32) {
+        // T09-855: what he carried stays in the world, for another to take.
+        if self.carried_prop().is_some() && self.carrier_slot() == slot {
+            self.release_prop(Vec3::ZERO);
+        }
         let id = player_entity_id(slot);
         let _ = self.leave_ride(id);
         self.players.remove(&id);
