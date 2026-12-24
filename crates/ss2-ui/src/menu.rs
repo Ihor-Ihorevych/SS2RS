@@ -705,6 +705,14 @@ impl Menu {
                 .is_some_and(|p| p.capturing().is_some() || p.editing().is_some())
     }
 
+    /// The id of the key row of the options screen that waits for something to bind.
+    pub fn options_capturing_row(&self) -> Option<&str> {
+        self.options
+            .as_ref()
+            .filter(|_| self.shows_options_panel())
+            .and_then(|p| p.capturing())
+    }
+
     /// Whether the options screen waits for typed text (a text row, `OptionsPanel::editing`) rather than a key to bind.
     pub fn options_typing(&self) -> bool {
         self.shows_options_panel() && self.options.as_ref().is_some_and(|p| p.editing().is_some())

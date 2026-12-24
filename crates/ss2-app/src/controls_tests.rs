@@ -1,4 +1,5 @@
 use super::*;
+use ss2_platform_api::GamepadId;
 
 fn key(k: KeyCode) -> Binding {
     Binding::Key(k)
@@ -47,8 +48,8 @@ fn the_standard_keys_are_the_ones_the_game_always_had() {
     assert!(map.has(FIRE, Binding::Mouse(MouseButton::Left)));
     assert!(map.has("weapon_slot_3", key(KeyCode::Digit3)));
     assert!(map.has(JUMP, Binding::GamepadButton(GamepadButton::South)));
-    // Every action has a row and a distinct id.
-    assert_eq!(map.rows().len(), ACTIONS.len());
+    // Every action has a row of keys and one of pad buttons.
+    assert_eq!(map.rows().len(), 2 * ACTIONS.len());
     assert_eq!(map.row_text(MOVE_FORWARD), "W");
     assert_eq!(map.row_text(CROUCH), "Left Ctrl / C");
 }
@@ -137,4 +138,130 @@ fn the_players_own_profile_reads() {
         );
         assert!(imported.keys.len() >= 20, "{}", imported.keys.len());
     }
+}
+
+#[test]
+fn the_pads_rows_change_the_pads_buttons_and_leave_the_keys() {
+    let keys = KeyMap::standard();
+    let jump = |k: &KeyMap| k.bindings(JUMP).to_vec();
+    let rows = keys.rows();
+    let text = |id: String| rows.iter().find(|r| r.id == id).map(|r| r.default.clone());
+    assert_eq!(text(row_id(JUMP)).as_deref(), Some("Space"));
+    assert_eq!(text(pad_row_id(JUMP)).as_deref(), Some("Pad A"));
+    assert_eq!(text(pad_row_id(FIRE)).as_deref(), Some("Right Trigger"));
+    assert_eq!(
+        text(pad_row_id(DISPLAY_NETRICSA)).as_deref(),
+        Some("Pad Back")
+    );
+
+    let changed = keys
+        .clone()
+        .with_rows(|id| (id == pad_row_id(JUMP)).then(|| "Pad Y".to_owned()));
+    assert_eq!(
+        jump(&changed),
+        [
+            Binding::Key(KeyCode::Space),
+            Binding::GamepadButton(GamepadButton::North)
+        ]
+    );
+    let cleared = changed.with_rows(|id| (id == pad_row_id(JUMP)).then(String::new));
+    assert_eq!(jump(&cleared), [Binding::Key(KeyCode::Space)]);
+    // And the other way: a new key leaves the pad's button.
+    let typed = keys
+        .clone()
+        .with_rows(|id| (id == row_id(JUMP)).then(|| "J".to_owned()));
+    assert_eq!(
+        jump(&typed),
+        [
+            Binding::Key(KeyCode::J),
+            Binding::GamepadButton(GamepadButton::South)
+        ]
+    );
+}
+
+#[test]
+fn every_pad_name_reads_back_and_is_no_keys_name() {
+    let pads = PAD_NAMES
+        .iter()
+        .map(|(b, _)| Binding::GamepadButton(*b))
+        .chain(TRIGGER_NAMES.iter().map(|(axis, _)| Binding::GamepadAxis {
+            axis: *axis,
+            positive: true,
+        }));
+    for pad in pads {
+        let name = pad_name_of(pad).expect("a name");
+        assert_eq!(binding_named(&name), Some(pad), "{name}");
+        assert_eq!(name_of(pad), None);
+    }
+    assert_eq!(pad_name_of(Binding::Key(KeyCode::A)), None);
+    assert_eq!(
+        pad_name_of(Binding::GamepadButton(GamepadButton::Start)),
+        None
+    );
+}
+
+#[test]
+fn a_waiting_row_takes_only_what_its_device_sends() {
+    let pad = |button| InputEvent::GamepadButton {
+        pad: GamepadId(0),
+        button,
+        pressed: true,
+    };
+    let press = |key| InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    };
+    let click = InputEvent::MouseButton {
+        button: MouseButton::Left,
+        pressed: true,
+    };
+    let axis = |axis, value| InputEvent::GamepadAxis {
+        pad: GamepadId(0),
+        axis,
+        value,
+    };
+    let take = |name: &str| Capture::Take(Some(name.to_owned()));
+    // A row of pad buttons.
+    assert_eq!(capture_of(&pad(GamepadButton::West), true), take("Pad X"));
+    assert_eq!(
+        capture_of(&axis(GamepadAxis::LeftTrigger, 0.9), true),
+        take("Left Trigger")
+    );
+    assert_eq!(
+        capture_of(&axis(GamepadAxis::LeftTrigger, 0.1), true),
+        Capture::Pass
+    );
+    assert_eq!(
+        capture_of(&axis(GamepadAxis::LeftStickY, 1.0), true),
+        Capture::Pass
+    );
+    assert_eq!(
+        capture_of(&pad(GamepadButton::Start), true),
+        Capture::Take(None)
+    );
+    assert_eq!(capture_of(&pad(GamepadButton::Guide), true), Capture::Wait);
+    assert_eq!(capture_of(&press(KeyCode::J), true), Capture::Wait);
+    assert_eq!(
+        capture_of(&press(KeyCode::Escape), true),
+        Capture::Take(None)
+    );
+    assert_eq!(capture_of(&press(KeyCode::Delete), true), Capture::Clear);
+    assert_eq!(capture_of(&click, true), Capture::Take(None));
+    // A row of keys.
+    assert_eq!(capture_of(&press(KeyCode::J), false), take("J"));
+    assert_eq!(capture_of(&click, false), take("Mouse Button 1"));
+    assert_eq!(capture_of(&pad(GamepadButton::West), false), Capture::Pass);
+}
+
+#[test]
+fn a_pad_row_is_saved_and_read_back() {
+    let dir = std::env::temp_dir().join(format!("ss2-pad-bindings-{}", std::process::id()));
+    let path = dir.join("bindings.toml");
+    let keys = KeyMap::standard()
+        .with_rows(|id| (id == pad_row_id(USE)).then(|| "Right Stick Click".to_owned()));
+    keys.save(&path).expect("saved");
+    let read = KeyMap::standard().load_over(Some(&path));
+    assert_eq!(read, keys);
+    let _ = std::fs::remove_dir_all(dir);
 }

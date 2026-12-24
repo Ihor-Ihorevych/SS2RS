@@ -35,6 +35,8 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, lines: &[String; 2]) {
             size,
             color: Color([1.0, 0.95, 0.6, alpha]),
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 }

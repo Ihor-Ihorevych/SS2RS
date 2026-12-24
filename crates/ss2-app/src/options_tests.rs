@@ -143,7 +143,8 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
             "Gameplay",
             "Controls",
             "Accessibility",
-            "Network"
+            "Network",
+            "Controller"
         ]
     );
     assert!(panel.on_hub(), "the options open on the hub of pages");

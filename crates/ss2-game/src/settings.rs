@@ -32,6 +32,7 @@ use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
 use ss2_ui::options_hub::{OptionsHub, OptionsPage};
+use ss2_ui::options_panel::PAD_ROW_PREFIX;
 use ss2_ui::scale::{AspectMode, ScaleSettings};
 use ss2_ui::settings_model::{
     Change, PresetSpec, RowKind, RowSpec, SettingsError, SettingsScreen, TabSpec, ValueFormat,
@@ -971,6 +972,10 @@ pub const CONTROLS_ROWS: [&str; 4] = [
 ];
 /// What the id of a key row starts with (`RowKind::Key`, added by the host).
 pub const KEY_ROW_PREFIX: &str = "key_";
+/// The title of the tab of the pad's buttons, the original's "controller controls". It is there only when the
+/// host gives key rows whose ids start with [`PAD_ROW_PREFIX`], is the
+/// last one, and takes the pad's dead zone with it. Its rows are of [`Section::Controls`].
+pub const CONTROLLER_TAB: &str = "Controller";
 
 fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
@@ -1911,7 +1916,7 @@ pub fn build_screen_without(
 }
 
 /// [`build_screen_without`] with the key rows of the host (`RowKind::Key`, ids starting with [`KEY_ROW_PREFIX`]) after the mouse rows of the Controls
-/// tab. Their current values are the host's to [`SettingsScreen::load`]; [`applied_settings_over`] does not read them.
+/// tab, those of pad buttons on [`CONTROLLER_TAB`]. Their current values are the host's to [`SettingsScreen::load`]; [`applied_settings_over`] does not read them.
 ///
 /// # Errors
 /// As [`build_screen_without`]; also if a key row's id does not start with [`KEY_ROW_PREFIX`].
@@ -1990,7 +1995,22 @@ pub fn build_screen_with_all_rows(
             .filter(|r| quality_row_fits || r.id != QUALITY_PRESET_ROW)
             .collect()
     };
-    let tabs = vec![
+    let (pad_rows, key_rows): (Vec<RowSpec>, Vec<RowSpec>) = key_rows
+        .into_iter()
+        .partition(|r| r.id.starts_with(PAD_ROW_PREFIX));
+    let mut controls = visible(controls_rows());
+    // The pad's dead zone goes where the pad's buttons are.
+    let dead_zone = if pad_rows.is_empty() {
+        None
+    } else {
+        controls
+            .iter()
+            .position(|r| r.id == "controller_dead_zone")
+            .map(|at| controls.remove(at))
+    };
+    controls.extend(host_rows);
+    controls.extend(key_rows);
+    let mut tabs = vec![
         TabSpec::new(
             Section::Video.title(),
             visible(video_rows(resolutions, current.video.resolution)),
@@ -2018,12 +2038,7 @@ pub fn build_screen_with_all_rows(
             Section::Gameplay.title(),
             visible(gameplay_rows(&current.language)),
         ),
-        TabSpec::new(Section::Controls.title(), {
-            let mut rows = visible(controls_rows());
-            rows.extend(host_rows);
-            rows.extend(key_rows);
-            rows
-        }),
+        TabSpec::new(Section::Controls.title(), controls),
         TabSpec::new(
             Section::Accessibility.title(),
             visible(
@@ -2039,6 +2054,10 @@ pub fn build_screen_with_all_rows(
             rows
         }),
     ];
+    if !pad_rows.is_empty() {
+        let rows = dead_zone.into_iter().chain(pad_rows).collect();
+        tabs.push(TabSpec::new(CONTROLLER_TAB, rows));
+    }
     let mut screen = SettingsScreen::new(tabs, confirm_secs)?;
     for (id, text) in values_of(current) {
         if screen.row(&id).is_some() {
@@ -2075,16 +2094,29 @@ pub fn options_hub(screen: &SettingsScreen) -> Result<OptionsHub, String> {
             links,
         })
     };
-    // Pages, by index: 0 video, 1 advanced video, 2 audio, 3 game, 4 controls, 5 accessibility, 6 network.
-    let pages = vec![
+    // Pages, by index: 0 video, 1 advanced video, 2 audio, 3 game, 4 controls, 5 accessibility, 6 network,
+    // 7 controller (with the pad's rows only), which opens from the controls.
+    let controller = tabs.iter().position(|t| *t == CONTROLLER_TAB);
+    let mut pages = vec![
         page(Section::Video, "VIDEO OPTIONS", vec![1])?,
         page(Section::Graphics, "ADVANCED VIDEO OPTIONS", vec![])?,
         page(Section::Audio, "AUDIO OPTIONS", vec![])?,
         page(Section::Gameplay, "GAME OPTIONS", vec![4, 5])?,
-        page(Section::Controls, "CONTROLS", vec![])?,
+        page(
+            Section::Controls,
+            "CONTROLS",
+            controller.iter().map(|_| 7).collect(),
+        )?,
         page(Section::Accessibility, "ACCESSIBILITY", vec![])?,
         page(Section::Network, "NETWORK OPTIONS", vec![])?,
     ];
+    if let Some(tab) = controller {
+        pages.push(OptionsPage {
+            title: "CONTROLLER".to_owned(),
+            tab,
+            links: Vec::new(),
+        });
+    }
     OptionsHub::new(vec![3, 0, 2, 6], pages)
 }
 

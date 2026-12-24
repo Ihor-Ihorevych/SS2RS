@@ -110,6 +110,8 @@ impl Buttons {
                 size: LABEL_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }
@@ -122,6 +124,8 @@ fn title(text: &'static str, list: &mut DrawList) {
         size: TITLE_SIZE,
         color: theme::TEXT,
         align: TextAlign::Center,
+        wrap: None,
+        spans: Vec::new(),
     });
 }
 
@@ -257,6 +261,8 @@ impl DeathScreen {
                 size: LINE_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         self.buttons.draw(&self.labels(), list);
@@ -389,6 +395,8 @@ impl SummaryScreen {
             size: LINE_SIZE,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         let s = &self.stats;
         let mut rows: Vec<(&'static str, String)> = vec![
@@ -435,6 +443,8 @@ impl SummaryScreen {
                 size: LABEL_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
             });
             list.texts.push(TextRun {
                 pos: Vec2 {
@@ -445,6 +455,8 @@ impl SummaryScreen {
                 size: LABEL_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         if !self.counting() {

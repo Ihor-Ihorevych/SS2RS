@@ -41,6 +41,8 @@ impl Menu {
             size: 96.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         for (i, (item, r)) in items(self.screen())
             .iter()
@@ -59,6 +61,8 @@ impl Menu {
                         size: TEXT_SIZE,
                         color: theme::TEXT,
                         align: TextAlign::Left,
+                        wrap: None,
+                        spans: Vec::new(),
                     });
                     continue;
                 }
@@ -79,6 +83,8 @@ impl Menu {
                 size: LABEL_SIZE,
                 color: theme::TEXT,
                 align,
+                wrap: None,
+                spans: Vec::new(),
             };
             match *item {
                 Item::Button { label, .. } => {

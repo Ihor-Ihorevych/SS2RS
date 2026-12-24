@@ -391,6 +391,8 @@ mod tests {
                 size: 10.0,
                 color: WHITE,
                 align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         let p = Plan::build(&list, &canvas(), (1920, 1080), &sizes);

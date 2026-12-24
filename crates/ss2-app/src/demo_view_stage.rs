@@ -282,6 +282,8 @@ impl Stage {
                 size,
                 color,
                 align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
             });
         };
         // Labels: projected to the window, then onto the canvas the text is laid out in.

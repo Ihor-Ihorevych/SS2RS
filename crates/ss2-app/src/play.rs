@@ -540,6 +540,8 @@ pub(crate) fn draw_hud(out: &mut DrawList, level: &str, flying: bool) {
         size: 26.0,
         color: HINT,
         align: TextAlign::Left,
+        wrap: None,
+        spans: Vec::new(),
     });
 }
 

@@ -933,6 +933,8 @@ fn every_screen_draws_the_title_and_replaces_what_was_in_the_list() {
         size: 1.0,
         color: theme::TEXT,
         align: crate::draw::TextAlign::Left,
+        wrap: None,
+        spans: Vec::new(),
     });
     for w in [
         DataWizard::new(None),

@@ -116,6 +116,8 @@ fn push_text(
         size,
         color,
         align,
+        wrap: None,
+        spans: Vec::new(),
     });
 }
 

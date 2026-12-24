@@ -177,6 +177,8 @@ impl OptionsPanel {
                 size: 32.0,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }
@@ -472,6 +474,8 @@ impl OptionsPanel {
                 size: 32.0,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         for (rect, label, focused) in [
@@ -491,6 +495,8 @@ impl OptionsPanel {
                 size: 32.0,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }

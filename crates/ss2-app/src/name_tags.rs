@@ -40,6 +40,8 @@ pub(crate) fn draw(tags: &[NameTag], list: &mut DrawList, area: Rect) {
             size: 30.0,
             color: Color([1.0, 0.95, 0.6, tag.alpha]),
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         let [r, g, b] = if tag.health < LOW.0 {
             [0.95, 0.2, 0.15]
