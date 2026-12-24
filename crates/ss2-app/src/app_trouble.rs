@@ -25,6 +25,15 @@ impl App {
     }
 }
 
+/// What the level list says when the level `name` (its id `id`) did not load (T03-102): `error` is the loader's, which
+/// names the level by its id again.
+pub(super) fn level_failure(name: &str, id: &str, error: &str) -> String {
+    let reason = error
+        .strip_prefix(&format!("cannot load {id}: "))
+        .unwrap_or(error);
+    format!("{name} could not be loaded: {reason}")
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -72,6 +81,26 @@ mod tests {
         assert!(
             ss2_game::save_game::SaveGame::read(&saved).is_ok(),
             "and it can be read again"
+        );
+    }
+
+    #[test]
+    fn a_level_that_does_not_load_says_why_once() {
+        assert_eq!(
+            level_failure(
+                "Jungle",
+                "1_1_jungle",
+                "cannot load 1_1_jungle: file not found"
+            ),
+            "Jungle could not be loaded: file not found"
+        );
+        assert_eq!(
+            level_failure(
+                "Jungle",
+                "1_1_jungle",
+                "the loading thread stopped without a result"
+            ),
+            "Jungle could not be loaded: the loading thread stopped without a result"
         );
     }
 

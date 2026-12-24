@@ -94,7 +94,12 @@ pub struct LevelPicker {
     dragging: Option<f32>,
     /// Wheel movement not yet turned into whole rows (trackpads send fractions of a notch).
     wheel_rest: f32,
+    /// A sentence for the player over the list, such as why the last level did not load (T03-102).
+    note: Option<String>,
 }
+
+/// The longest note, in characters: one line at its size between the heading and the list.
+const NOTE_CHARS: usize = 110;
 
 /// Rows the list moves per wheel notch.
 pub const ROWS_PER_NOTCH: f32 = 3.0;
@@ -120,9 +125,28 @@ impl LevelPicker {
             pressed: None,
             dragging: None,
             wheel_rest: 0.0,
+            note: None,
         };
         picker.keep_focus_visible();
         picker
+    }
+
+    /// Show `text` over the list, one line of it (T03-102).
+    pub fn set_note(&mut self, text: &str) {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.note = Some(if line.chars().count() > NOTE_CHARS {
+            line.chars()
+                .take(NOTE_CHARS - 3)
+                .chain("...".chars())
+                .collect()
+        } else {
+            line
+        });
+    }
+
+    /// The sentence over the list, if any.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
     }
 
     /// The focused level's id.
@@ -286,6 +310,20 @@ impl LevelPicker {
             wrap: None,
             spans: Vec::new(),
         });
+        if let Some(note) = &self.note {
+            out.texts.push(TextRun {
+                pos: Vec2 {
+                    x: CANVAS_W / 2.0,
+                    y: LIST_TOP - 38.0,
+                },
+                text: Cow::Owned(note.clone()),
+                size: 28.0,
+                color: theme::TEXT,
+                align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
+            });
+        }
         if self.focus.is_none() {
             out.texts.push(TextRun {
                 pos: Vec2 {
@@ -470,6 +508,25 @@ mod tests {
 
     fn nav(p: &mut LevelPicker, n: NavInput) -> Option<PickerCommand> {
         p.handle(UiInput::Nav(n))
+    }
+
+    #[test]
+    fn a_note_stands_between_the_heading_and_the_list_on_one_line() {
+        let mut p = LevelPicker::new(vec![PickerEntry::new("a", "g", "A")]);
+        let before = drawn(&p).texts.len();
+        p.set_note("Jungle could not be loaded:\n  the file is   damaged");
+        assert_eq!(
+            p.note(),
+            Some("Jungle could not be loaded: the file is damaged")
+        );
+        let list = drawn(&p);
+        assert_eq!(list.texts.len(), before + 1);
+        let note = (list.texts.iter())
+            .find(|t| t.text.starts_with("Jungle could"))
+            .expect("the note is drawn");
+        assert!(note.pos.y > 100.0 + 56.0 && note.pos.y + note.size <= LIST_TOP);
+        p.set_note(&"x".repeat(500));
+        assert_eq!(p.note().map(str::len), Some(NOTE_CHARS));
     }
 
     fn drawn(p: &LevelPicker) -> DrawList {

@@ -461,6 +461,46 @@ impl Default for RecoveryPolicy {
     }
 }
 
+/// A device that is lost again gets this long after the rebuild before it, in milliseconds (T03-102): what took the first
+/// one (a driver that is being reset) is often not over when the new one is made, and three rebuilds in three frames
+/// were three tries at the same moment.
+const SETTLE_MS: u64 = 1000;
+
+/// How often a new device is asked for while the driver has none to give, and how long the wait between two tries is
+/// (T03-102): a driver that is reset or replaced is away for a second or two. 3.5 seconds in all, under the 5
+/// after which Windows and Android call a window that does not answer a hung one.
+const DEVICE_TRIES: u32 = 8;
+const DEVICE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Call `make` until it works, at most [`DEVICE_TRIES`] times, with `wait` between two tries; the last error if none did.
+pub(crate) fn make_patiently<T>(
+    mut wait: impl FnMut(std::time::Duration),
+    mut make: impl FnMut() -> Result<T, RenderError>,
+) -> Result<T, RenderError> {
+    let mut tried = 1;
+    loop {
+        match make() {
+            Err(e) if tried < DEVICE_TRIES => {
+                tracing::warn!("no GPU device yet (try {tried} of {DEVICE_TRIES}): {e}");
+                tried += 1;
+                wait(DEVICE_RETRY);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Refuse the processor's own renderer in place of a graphics card that was there (T03-102): while the driver is away it
+/// is all that answers, and the rest of the game would be drawn by it at a few pictures a second.
+pub(crate) fn same_kind(had_card: bool, found: &DeviceReport) -> Result<(), RenderError> {
+    if had_card && found.is_software() {
+        return Err(RenderError::NoAdapter(
+            "only the software renderer answers".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Counts failures and decides between reconfiguring, rebuilding and giving up. Time is given by
 /// the caller (milliseconds from any fixed start), so it is testable.
 #[derive(Clone, Debug)]
@@ -511,6 +551,17 @@ impl RecoveryTracker {
     /// A frame was drawn: the run of bad surface frames is over.
     pub fn frame_ok(&mut self) {
         self.bad_frames = 0;
+    }
+
+    /// How long to wait before the rebuild [`Self::device_lost`] just asked for: nothing for the first in a while, else
+    /// what is missing to [`SETTLE_MS`] since the one before it.
+    pub(crate) fn settle(&self) -> std::time::Duration {
+        let mut latest = self.rebuilds.iter().rev();
+        let wait = match (latest.next(), latest.next()) {
+            (Some(now), Some(before)) => SETTLE_MS.saturating_sub(now.saturating_sub(*before)),
+            _ => 0,
+        };
+        std::time::Duration::from_millis(wait)
     }
 
     /// How many rebuilds are still counted against the policy's window.
@@ -1226,6 +1277,49 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_is_lost_again_at_once_is_given_time_before_the_next_rebuild() {
+        let ms = std::time::Duration::from_millis;
+        let mut tracker = RecoveryTracker::default();
+        assert_eq!(tracker.settle(), ms(0));
+        tracker.device_lost(5000);
+        assert_eq!(tracker.settle(), ms(0), "the first is rebuilt at once");
+        tracker.device_lost(5100);
+        assert_eq!(tracker.settle(), ms(900));
+        tracker.device_lost(6300);
+        assert_eq!(tracker.settle(), ms(0), "that was long enough");
+    }
+
+    #[test]
+    fn a_driver_that_is_away_for_a_moment_is_asked_again_and_not_for_ever() {
+        let error = || RenderError::Surface("no adapter".into());
+        let (mut waited, mut calls) = (std::time::Duration::ZERO, 0);
+        let made = make_patiently(
+            |d| waited += d,
+            || {
+                calls += 1;
+                if calls < 4 { Err(error()) } else { Ok(calls) }
+            },
+        );
+        assert_eq!(made.ok(), Some(4));
+        assert_eq!(waited, 3 * DEVICE_RETRY);
+        // One that never comes back: an error, before the system calls the window hung.
+        let (mut waited, mut calls) = (std::time::Duration::ZERO, 0);
+        let made: Result<(), _> = make_patiently(
+            |d| waited += d,
+            || {
+                calls += 1;
+                Err(error())
+            },
+        );
+        assert!(made.is_err());
+        assert_eq!(calls, DEVICE_TRIES);
+        assert!(waited < std::time::Duration::from_secs(5), "{waited:?}");
+        // One that works at once waits for nothing.
+        let made = make_patiently(|_| panic!("no wait"), || Ok(1));
+        assert_eq!(made.ok(), Some(1));
+    }
+
+    #[test]
     fn rebuilds_that_are_far_apart_never_add_up() {
         let mut tracker = RecoveryTracker::new(RecoveryPolicy {
             max_rebuilds: 1,
@@ -1372,6 +1466,18 @@ mod tests {
         assert!(!report.is_software());
         report.device_type = "software (CPU)".into();
         assert!(report.is_software());
+    }
+
+    #[test]
+    fn a_card_is_not_replaced_by_the_software_renderer() {
+        let mut report = sample_report();
+        assert!(same_kind(true, &report).is_ok());
+        report.device_type = "software (CPU)".into();
+        assert!(same_kind(true, &report).is_err());
+        assert!(
+            same_kind(false, &report).is_ok(),
+            "a machine that never had one keeps what it has"
+        );
     }
 
     #[test]
