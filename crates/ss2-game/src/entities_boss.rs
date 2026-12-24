@@ -197,7 +197,7 @@ enum Due {
     Event(EntityId, String),
     /// A clip's macro event, with where the model's attachments are (world space) then.
     ClipEvent(EntityId, String, Vec<(String, Vec3)>),
-    Throw(ToolThrow),
+    Throw(Box<ToolThrow>),
     /// A blow of a swing a script ordered (T09-198).
     Swing(ScriptBlow),
 }
@@ -876,7 +876,7 @@ impl GameplayWorld {
                 Due::Throw(throw) => {
                     if self.puppets.get(&throw.from).is_some_and(|p| p.alive) {
                         let from = throw.from;
-                        self.boss.throws.push(throw);
+                        self.boss.throws.push(*throw);
                         self.boss_send(from, "ToolThrown");
                     }
                 }
@@ -1166,7 +1166,7 @@ impl GameplayWorld {
                         origin: None,
                         stretch: 1.0,
                     };
-                    self.owe(TOOL_SECONDS, Due::Throw(throw));
+                    self.owe(TOOL_SECONDS, Due::Throw(Box::new(throw)));
                 }
                 _ => {}
             }

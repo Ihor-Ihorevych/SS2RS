@@ -231,6 +231,8 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
             ang_vs_dist_ratio: num(33).unwrap_or(0.0) as f32,
             max_distance: num(34).unwrap_or(0.0) as f32,
             more_times: int(39).unwrap_or(0) != 0,
+            moved_period: num(37).unwrap_or(0.0) as f32,
+            moved_ratio: num(38).unwrap_or(0.0) as f32,
         },
     })
 }

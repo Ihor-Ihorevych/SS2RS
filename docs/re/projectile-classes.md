@@ -131,11 +131,11 @@ All 94 files of `Databases/GenericProjectiles` (and the two world-embedded defin
 | 11 | named | `bp_dtDirectDamageType` | `EDamageType` of the direct hit | 8 (85), 18 (7), 14 (2) | high (type) |
 | 12 | `2` | `bp_slDirectDamage` | damage to the thing the projectile hits, at fire power 0 | 0 to 6000, commonest 10 (24), 0 (12) | medium |
 | 13 | `11` | `bp_slDirectDamageMax` | at fire power 1 (0 in 47 files) | 0 to 6000 | medium |
-| 14 | named | `bp_fImpactForceImpulse` | impulse given to the body that is hit; **-1 = the engine default** (read: a value below 0 is not applied) | -1 (49), 200, 100, 1500, 1000, up to 1700 | medium |
+| 14 | named | `bp_fImpactForceImpulse` | impulse given to the body that is hit; **-1 = no impulse** (read: applied only when above 0, no default takes its place) | -1 (49), 200, 100, 1500, 1000, up to 1700 | medium |
 | 15 | named | `bp_fImpactForceImpulseUpRatio` | the share of that impulse pointing up | 0.5 (90), 0.3 (3), 0.4 (1) | medium |
 | 16 | `3` | `bp_slAreaDamage` | area (range) damage at the centre, fire power 0 | 0 to 300, 0 in 48 | medium (read) |
 | 17 | `12` | `bp_slAreaDamageMax` | at fire power 1 (0 in 79 files) | 0 to 300 | medium (read) |
-| 18 | named | `bp_fRangeForceImpulse` | impulse of the explosion on bodies in range; -1 = the default | -1 (53), 1500 (12), 1000, 2000, up to 4000 | medium |
+| 18 | named | `bp_fRangeForceImpulse` | impulse of the explosion on bodies in range; -1 = no impulse (applied only when above 0, read in `OnExplode`) | -1 (53), 1500 (12), 1000, 2000, up to 4000 | medium |
 | 19 | named | `bp_fRangeForceImpulseUpRatio` | the up share of that impulse | 0.5 (91), 0.2 (2), 0.3 (1) | medium |
 | 20 | `7` | `bp_fDamageHotspot` | radius of full area damage, fire power 0 (read) | 0 to 8, commonest 0 (28), 8 (22) | medium |
 | 21 | `13` | `bp_fDamageHotspotMax` | at fire power 1 | 0 to 8 | medium |
@@ -154,8 +154,8 @@ All 94 files of `Databases/GenericProjectiles` (and the two world-embedded defin
 | 34 | `27` | `bp_fSeekingMaxDistance` | candidates farther than this are ignored (read) | 0 to 1000, 100 (55), 40 (13) | medium |
 | 35 | named | `bp_fStopSeekingDistance` | closer than this the projectile stops steering (read) | 0 (77), 5, 10, 20, 50, 100 | medium |
 | 36 | `23` | `bp_fSeekingAngularVelocity` | the turn rate, degrees per second (read: multiplied by the step time) | 0 to 240, 30 (52), 2 (10) | medium |
-| 37 | named | `bp_fSeekMovedCheckPeriod` | the "has the target moved" check period (read) | 0.25 (91) | medium |
-| 38 | named | `bp_fSeekMovedCheckDistanceRatio` | the distance share that counts as "moved" (read) | 0.25 (91) | medium |
+| 37 | named | `bp_fSeekMovedCheckPeriod` | **T09-846 (read in `OnStep`; the event name from the machine code):** the "has the projectile moved" check of a seeking projectile: once **more than** this has passed since the last checkpoint (the first is the launch), a projectile that is nearer to the checkpoint than ratio x period x **launch speed** (member 2 when the launcher gave none) **explodes** (`Explode`), whatever it is steering at; else the checkpoint moves to where it is | 0.25 (91) | medium |
+| 38 | named | `bp_fSeekMovedCheckDistanceRatio` | the share of one period's flight that counts as "moved" (see member 37) | 0.25 (91) | medium |
 | 39 | named | `bp_bSeekMoreTimes` | acquire a new target again after losing one | 0 (93), 1 (1) | medium |
 | 40 | `24` | `bp_fMinPowerSeekingRatio` | the turn rate at fire power 0 as a share of the full one: the rate is `(1 - ratio) x firepower + ratio` (read) | 1 (89), 0.5 (4), 0.25 (1) | medium |
 | 41 | named | `bp_idEffectType` | **Corrected by T04-054 (medium):** the event of the **touched surface's material** that a bursting projectile also plays (`CollisionCheck`). It does **not** choose the explosion and trail effects: `SpawnExplosion` looks up the fixed event `Explosion` and `GetTrailEffect` the fixed event `Flying` in the model's particle and sound schemes (the names read as machine code; the 94 files' models name exactly these) | values 0 (91), 1 (3) (`empty`, `Dust` in `ep-schema.md`) | medium |
@@ -389,7 +389,7 @@ Consequences (**medium**): a client never spawns a projectile (`FireProjectile` 
 
 ### 10. The bullets ammunition pickup
 
-`CBulletsItemEntity` (`SBulletsItemEntity`, no member, 38 worlds) is the **bullets** ammunition pickup: `CAmmoItemEntity` supplies `IsNeeded`, `OnPicked`, `OnlyFirstPlayerPicks` and `GetPickupScore`; this class overrides only `GetName` (the translated string `ETRSBulletsItem.Name`, "Bullets") and `GetPickupAmount` (a constant, **value not resolved**: the decompiler shows a shared function returning 100, which is not trusted). The other ammunition pickups and the rule table of the ammunition items are T01-108.
+`CBulletsItemEntity` (`SBulletsItemEntity`, no member, 38 worlds) is the **bullets** ammunition pickup: `CAmmoItemEntity` supplies `IsNeeded`, `OnPicked`, `OnlyFirstPlayerPicks` and `GetPickupScore`; this class overrides only `GetName` (the translated string `ETRSBulletsItem.Name`, "Bullets") and `GetPickupAmount` (the constant 100, `item-classes-ammo-weapons.md`). The other ammunition pickups and the rule table of the ammunition items are T01-108.
 
 ### 11. Which `.ep` file has which class
 
@@ -400,7 +400,7 @@ Consequences (**medium**): a client never spawns a projectile (`FireProjectile` 
 1. Every projectile file has **the same 48 + 2 members in the same order**; a reader assigns the binary's names of section 4 by position (checked on all 94 files; 13 of 13 data classes pass the three order checks).
 2. `bp_ulFlags` is 0, 1 or 2 (never 3): 38 + 32 + 24 files; `PF_SEEK_TARGET` files **all** have `bp_fSeekFrequency` above 0 (24 of 24); `gpp_pnProjectileNature` is 0 (50) or 1 (44).
 3. No projectile file has a direct damage max, an area damage max, a hot spot max or a fall-off max **below its min unless it is 0** (94 of 94).
-4. `bp_fImpactForceImpulse`, `bp_fRangeForceImpulse` and the four sound members are **-1 or non-negative**; 49, 53, 32, 32, 58 and 58 files use -1 (the global default).
+4. `bp_fImpactForceImpulse`, `bp_fRangeForceImpulse` and the four sound members are **-1 or non-negative**; 49, 53, 32, 32, 58 and 58 files use -1 (for the two impulses: none; for the four sound members: the global default).
 5. `SPuppetProjectileParams`: `ppp_fProjectileDamageMultiplier` is 1.0 and the two undershoot members are 0 in all 126 files; the throw pitch members have 2 distinct values each.
 6. `CLaunchVelocities`: minimum is never above maximum for speed, heading, pitch or rotation (68 of 68).
 7. The global bullet parameters are one object (80, 160, 250, 0.5, 1.0; trails 0.25 / 10 and 30); the flame parameters one object with the 11 values of 5.4.
@@ -419,7 +419,7 @@ Ranked by what blocks an implementer. Task IDs are **new** (appended to `docs/ro
 6. ~~Launchers and launch velocities.~~ **Answered (T01-136)**, see 8.2: call sites, base class, free-fall solution and the stored values of the 166 + 524 launchers.
 7. **Crumbs**: the scatter, the instance record and the map-baker and map-mask records are in section 7.3 (T01-137). Not read: the bake itself (only the editor needs it).
 8. **Run-time checks on the original** of the numbers of this page (speed, life time, explosion radius and damage, homing turn rate, flame ticks, scatter distribution, debris lifetime; needs T01-038/T01-039). **T01-138.**
-9. Smaller: the value of `CBulletsItemEntity::GetPickupAmount` (T01-108); the exact identifier of the collision category of the flamer projectile (T01-131: `CFlamerProjectileParams::GetCollisionCategory` returns a pre-resolved global `IDENT`, read in full, but the string literal behind it could not be traced to its initializer in this reading); `en_pmcBody` of the bullet and the one remaining editor-only member. ~~The meaning of `PF_FALLING`~~ and ~~`IsAimable`~~ are **answered** (T01-131, see "Enumerations" and 5.2 above).
+9. Smaller: the exact identifier of the collision category of the flamer projectile (T01-131: `CFlamerProjectileParams::GetCollisionCategory` returns a pre-resolved global `IDENT`, read in full, but the string literal behind it could not be traced to its initializer in this reading); `en_pmcBody` of the bullet and the one remaining editor-only member. ~~The meaning of `PF_FALLING`~~ and ~~`IsAimable`~~ are **answered** (T01-131, see "Enumerations" and 5.2 above).
 
 ## Test vectors
 

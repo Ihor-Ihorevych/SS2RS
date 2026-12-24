@@ -199,6 +199,7 @@ mod author.
 - An effect a level starts again is seen again, a projectile that raises dust is heard, a prop's landing does not carry as far, and lowered or raised ambient sounds are no longer cut or faded at the wrong moment (T06-067).
 - A prop put down or thrown keeps the motion of your hands; you can no longer pick up the thing you stand on; comets, rocks and snowballs break to pieces and shake the view where they hit; a barrel kicked apart blasts once (T09-828).
 - Every enemy that leaves something behind when it dies now does: only the first one of each kind did (T09-825).
+- A homing shot that gets stuck, such as one of the Klodovik creatures, now blows up within about half a second, as in the original, instead of lying there until its time runs out (T09-846).
 - "Restart Chapter" now takes the playing time back with the chapter, so the time spent on the lost attempt no longer counts against the level's time bonus (T09-852).
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
 - After loading a saved game, enemy rockets and other missiles can be shot out of the air again, and they push and pierce as they should (T09-852).
