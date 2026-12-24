@@ -2052,6 +2052,14 @@ pub struct ItemRuntime {
     /// On a co-op replica: where it is drawn, between two snapshots (T08-088); `None` where it is.
     #[serde(skip)]
     pub(crate) shown: Option<Mat4>,
+    /// The size a thrown tool's item was made at (T09-818); 1 for any other. The model is drawn
+    /// that big; the pickup hull keeps its size (**stand-in**).
+    #[serde(default = "plain_stretch")]
+    pub stretch: f32,
+}
+
+fn plain_stretch() -> f32 {
+    1.0
 }
 
 impl ItemRuntime {
@@ -2059,7 +2067,7 @@ impl ItemRuntime {
     /// drawn between two snapshots (T08-088). Its pickup hull stays at the newest.
     #[must_use]
     pub fn drawn_transform(&self) -> Mat4 {
-        self.shown.unwrap_or(self.model_transform)
+        self.shown.unwrap_or(self.model_transform) * Mat4::from_scale(Vec3::splat(self.stretch))
     }
 }
 
@@ -3551,6 +3559,7 @@ impl GameplayWorld {
             made_as: None,
             taken: 0,
             shown: None,
+            stretch: 1.0,
         })
     }
 

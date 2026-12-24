@@ -175,6 +175,14 @@ pub struct ToolThrow {
     /// Where it leaves the hand (T09-215: the tool's attachment at the throw clip's detach
     /// event); `None`: the session's stand-in, below the eyes.
     pub origin: Option<Vec3>,
+    /// The size of what an item creator makes of it: the tool's stretch, times its owner's when
+    /// the tool says so (T09-818).
+    #[serde(default = "unstretched")]
+    pub stretch: f32,
+}
+
+fn unstretched() -> f32 {
+    1.0
 }
 
 /// A macro event of a clip: its time in seconds, its name and the places of the model's
@@ -461,6 +469,17 @@ impl GameplayWorld {
         item.made_as = Some((class.to_string(), model.map(str::to_string)));
         self.items_revision += 1;
         Some(id)
+    }
+
+    /// Make the item `id` that a thrown tool became `stretch` times its model's size (T09-818).
+    pub fn set_item_stretch(&mut self, id: EntityId, stretch: f32) {
+        if let Some(item) = self.items.get_mut(&id)
+            && stretch.is_finite()
+            && stretch > 0.0
+        {
+            item.stretch = stretch;
+            self.items_revision += 1;
+        }
     }
 
     /// The registered boss and the name the script gave it.
@@ -1128,6 +1147,7 @@ impl GameplayWorld {
                         what,
                         description,
                         origin: None,
+                        stretch: 1.0,
                     };
                     self.owe(TOOL_SECONDS, Due::Throw(throw));
                 }
