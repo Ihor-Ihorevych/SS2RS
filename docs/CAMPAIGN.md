@@ -76,3 +76,48 @@ Every `from_bytes` refuses with a typed `BytesError` (too short, bad checksum, w
 - **Co-op specifics.** Who may change the difficulty in a co-op game, how a ghost behaves, whether a dead player's score or kills are kept, what happens to a disconnected player who returns, and the lobby's role are open. A player who disconnects is dropped from the carry-over and starts from the chapter if they come back.
 - **Campaign-wide counters.** Only the unlock triggers look at one level's secrets; there is no total of secrets, kills or time across the campaign (the elapsed ticks are the only total), no score, no extra lives (the 10,000-point rule is not here).
 - **Linux/WSL runs**: see the pull request.
+
+## Rides, turrets and flying craft in the levels (T07-022)
+
+Counted over the worlds of the retail install (campaign and multiplayer). "Placed" is a live puppet at the level's
+start; "other" is every other record that names the parameter file, in the main the templates of spawners, so it is
+not a count of how many appear in play. Level names are the short ids.
+
+### With a seat (21 of the 22 parameter files that declare one; `albinowithchick` is in no level)
+
+Every one of the 21 is read by `ss2_game::rides` as a turret, a ground ride or an aircraft.
+
+| File | Placed / other | Kind | Player | Levels |
+|---|---|---|---|---|
+| `turret_machinegun` | 2 / 2 | turret | sits | 1_4, 1_6 |
+| `turret_plasma` | 5 / 11 | turret | sits | 1_7, 2_3, 2_4, 6_1, 6_2, 7_1, 7_6 |
+| `turret_cannon` | 0 / 2 | turret | sits | 5_1 |
+| `turret_crossbow` | 0 / 1 | turret | sits | 5_7 |
+| `kwongo_machinegun` | 5 / 0 | turret | sits | 1_8 |
+| `turret_machinegun_ctf` | 0 / 1 | turret | sits | dm_cockaleekie |
+| `dino_s`, `dino_m` | 0 / 1 each | ground | sits | 1_1 |
+| `hoverfighter` (and `_slowrate`, `_pyramidfight`) | 0 / 25 | ground | sits | 1_4, 5_1, 5_2, 6_1, 6_2, 7_6, 7_7 |
+| `hoversaucer` | 0 / 8 | ground | sits | 1_7, 3_4 |
+| `rollingball_player` | 0 / 6 | ground | sits | 1_4, 7_4 |
+| `playerhelicopter` | 0 / 4 | aircraft, flown | sits | 6_5 |
+| `airfighter_rockets` | 0 / 3 | aircraft, flown | sits | 7_1 |
+| `simba_bomber` | 0 / 4 | aircraft | enemy's seat | 1_2, 1_4 |
+| `robotfloater` | 0 / 25 | aircraft | enemy's seat | 7_1, 7_2, 7_3, 7_5, 7_6 |
+| `albino` | 0 / 45 | ground | enemy's seat | 1_3 and 11 more |
+| `rhino`, `lizard`, `harpy` | 0 / 108 | ground | enemy's seat | many |
+
+### Without a seat (enemies, traffic, machines)
+
+* **Turrets with their own brain:** `autoturret_cannon`, `_plasma`, `_plasmalaser`, `_rocket` (spawned only),
+  `shooter_mask` (11 placed, 1_7), `spawnermask` (1 placed, 1_5), `kwongocatapult` (4 placed, 1_8),
+  `turret_cannondm` (1 placed, dm_yodeller). Each file gives a shooting attack to the engine.
+* **Aircraft and flying enemies:** `helicopter` (94 records), `fighter01_mental` and `fighter02_mental` (with their
+  pyramid variants), `dropship_mental`, `witch_flying`, `kungfumaster`, `levitator_air`, `fly`, the four
+  `sirius_car05_*` flying cars (traffic, `7_1` and `7_2`). `levitator` is a hovercraft, `rollingball` the enemy ball.
+
+### What this says about our code
+
+The campaign has no kind of ride or turret that the engine does not know. The player's rides were made under
+T09-162, T09-168, T09-169, T09-225 and their follow-ups; what is left of them is in those rows (T09-247: the flown
+craft's body). This list was made from the parameter files: it did not play the levels, so it does not show that each
+placement behaves well in its level.
