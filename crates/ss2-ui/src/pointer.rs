@@ -12,6 +12,19 @@ use crate::menu::{
 use crate::menu::{MAX_STEPS, STEP};
 
 impl Menu {
+    /// Whether letting the pointer go at `p` uses a button: the one it was pressed on, or an answer of an open question.
+    /// For the sound, which a click that changes no screen makes too.
+    pub fn release_activates(&self, p: Vec2) -> bool {
+        if let Some(asked) = &self.question {
+            return asked.release_activates(p);
+        }
+        let list = items(self.screen());
+        let hit = (self.item_rects().iter().enumerate())
+            .find(|(i, r)| r.contains(p) && focusable(&list[*i]))
+            .map(|(i, _)| i);
+        self.pressed.is_some() && self.pressed == hit
+    }
+
     pub(crate) fn handle_pointer(&mut self, input: UiInput) -> Vec<MenuCommand> {
         let list = items(self.screen());
         let rects = self.item_rects();

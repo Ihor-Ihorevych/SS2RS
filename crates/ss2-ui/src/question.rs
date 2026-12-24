@@ -157,18 +157,26 @@ impl Asked {
         }
     }
 
+    /// The button at `p`: `Some(true)` is "yes".
+    fn target(p: Vec2) -> Option<bool> {
+        let (_, yes, no) = places();
+        if yes.contains(p) {
+            Some(true)
+        } else if no.contains(p) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Whether letting the pointer go at `p` answers the question.
+    pub(crate) fn release_activates(&self, p: Vec2) -> bool {
+        self.pressed.is_some() && self.pressed == Self::target(p)
+    }
+
     /// Take one input.
     pub(crate) fn handle(&mut self, input: UiInput) -> Answer {
-        let (_, yes, no) = places();
-        let target = |p: Vec2| {
-            if yes.contains(p) {
-                Some(true)
-            } else if no.contains(p) {
-                Some(false)
-            } else {
-                None
-            }
-        };
+        let target = Self::target;
         match input {
             // The original's popups swallow "back": only a button answers.
             UiInput::Nav(NavInput::Back) => {}

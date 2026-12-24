@@ -1890,10 +1890,18 @@ impl App {
     /// An input, and the sound it made if a menu took it.
     fn dispatch(&mut self, input: UiInput) {
         let before = self.menu_place();
+        let on_button = matches!(
+            (&before, input),
+            (Some(Place::Menu(..)), UiInput::PointerReleased(p)) if self.menu.release_activates(p)
+        );
         self.take_input(input);
         if self.menu_view.ready()
-            && let Some(sound) =
-                menu_view::click(before.as_ref(), self.menu_place().as_ref(), input)
+            && let Some(sound) = menu_view::click(
+                before.as_ref(),
+                self.menu_place().as_ref(),
+                input,
+                on_button,
+            )
         {
             self.sound.menu_sound(sound);
         }
@@ -5327,6 +5335,13 @@ impl AppHandler for App {
                     UiInput::PointerReleased
                 };
                 self.pointer(make);
+            }
+            // The original's menus take the right button as Back.
+            PlatformEvent::Input(InputEvent::MouseButton {
+                button: MouseButton::Right,
+                pressed: true,
+            }) if self.menu_place().is_some() && self.movie.is_none() => {
+                self.dispatch(UiInput::Nav(NavInput::Back));
             }
             PlatformEvent::Input(InputEvent::GamepadButton {
                 button,

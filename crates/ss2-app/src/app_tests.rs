@@ -622,6 +622,9 @@ fn continue_playing_resumes_the_same_session_without_lives() {
     assert_eq!(a.menu.screen(), ScreenId::GameOver);
 
     run_script(&mut a, tap(KeyCode::Enter)); // "Continue Playing"
+    assert!(a.menu.question().is_some(), "the score would be frozen");
+    run_script(&mut a, tap(KeyCode::ArrowLeft));
+    run_script(&mut a, tap(KeyCode::Enter)); // "Yes"
     assert!(a.is_playing());
     assert_eq!(a.state.scene, Scene::Playing);
     assert!(!session(&a).game_over());

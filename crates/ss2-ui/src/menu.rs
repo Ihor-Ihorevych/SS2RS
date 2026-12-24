@@ -566,7 +566,7 @@ pub struct Menu {
     /// The tabbed options screen the host attached (T04-052); the options screen shows it instead of the built-in rows while there is one.
     pub(crate) options: Option<OptionsPanel>,
     /// The yes/no question over the screen, if one is open (T10-090).
-    question: Option<Asked>,
+    pub(crate) question: Option<Asked>,
     /// T08-073: the co-op part of this machine (words the Quit question of the pause menu).
     coop_role: CoopRole,
     /// The level's score is frozen already: "Continue Playing" has nothing left to ask.
