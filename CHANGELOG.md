@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter gives every player their own lives, kills and score as the chapter began.
 - Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
 - Co-op: an enemy that burns to death scores with the Serious Score of the player who set it alight.
 - Co-op: a box carried onto a pressure plate weighs once, under the player who holds it, not once more for every teammate standing there.

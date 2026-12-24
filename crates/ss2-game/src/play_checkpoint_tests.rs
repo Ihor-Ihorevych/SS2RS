@@ -677,3 +677,53 @@ fn the_scripts_of_a_co_op_game_are_not_told_single_player() {
     host.update(&PlayInput::default(), DT);
     assert!(!host.gameplay.single_player());
 }
+
+/// T09-855: the chapter is saved while the first seat lies dead and the others play on.
+#[test]
+fn a_chapter_reached_while_the_first_player_is_dead_is_saved() {
+    use crate::coop::PlayerSlot;
+    let (mut s, second, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.set_respawn_on_fire(true);
+    s.update(&PlayInput::default(), DT);
+    s.game_mode.set_lives_state(0, false);
+    s.spawn_protection = 0.0;
+    kill_player(&mut s);
+    assert!(s.out_of_lives_in_team());
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    assert!(s.checkpoint_wants_carry(), "the second chapter is saved");
+    assert!(s.restart_chapter());
+    assert_eq!(s.gameplay.current_chapter(), Some(second));
+}
+
+/// T09-855: a restart gives each player of a team his own lives, kills and score as the chapter
+/// began, not the first seat's lives and not the abandoned attempt's board.
+#[test]
+fn a_team_restart_gives_each_player_his_own_lives_and_board() {
+    use crate::coop::PlayerSlot;
+    let (mut s, second, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.game_mode.set_lives_state(7, false);
+    s.as_seat(PlayerSlot(1), |s| s.game_mode.set_lives_state(3, false));
+    s.credit_seat(1, 100);
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    // Since: both play on, and a third comes.
+    s.game_mode.set_lives_state(5, false);
+    s.as_seat(PlayerSlot(1), |s| s.game_mode.set_lives_state(1, false));
+    s.credit_seat(0, 40);
+    s.credit_seat(1, 50);
+    assert!(s.seat_player(PlayerSlot(2), "Late"));
+    s.credit_seat(2, 60);
+    assert!(s.restart_chapter());
+    let board = |s: &PlaySession, slot| {
+        let stats = s.player_stats(PlayerSlot(slot)).unwrap();
+        (stats.kills, stats.score, s.seat_lives(PlayerSlot(slot)))
+    };
+    let full = (s.game_mode().rules().max_lives(), false);
+    assert_eq!(board(&s, 0), (0, 0, (7, false)));
+    assert_eq!(board(&s, 1), (1, 100, (3, false)));
+    assert_eq!(board(&s, 2), (0, 0, full));
+}
