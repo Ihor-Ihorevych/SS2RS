@@ -45,7 +45,7 @@ impl App {
             return None;
         }
         let (w, h) = self.window.as_ref()?.size();
-        Some(crate::window_metrics(w, h)?.visible_area())
+        Some(crate::window_metrics(w, h)?.clear_area())
     }
 
     /// Whether a menu's text field takes text.

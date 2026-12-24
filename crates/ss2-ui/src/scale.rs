@@ -247,6 +247,18 @@ impl ScreenMetrics {
         Canvas { scale, offset }
     }
 
+    /// [`ScreenMetrics::visible_area`] less what the system covers: where keys and buttons at the window's edges
+    /// go (T03-071).
+    pub fn clear_area(&self) -> Rect {
+        let (all, scale, i) = (self.visible_area(), self.screen_canvas().scale, self.insets);
+        Rect {
+            x: all.x + i.left / scale,
+            y: all.y + i.top / scale,
+            w: all.w - (i.left + i.right) / scale,
+            h: all.h - (i.top + i.bottom) / scale,
+        }
+    }
+
     /// What the window shows, in the units of [`ScreenMetrics::screen_canvas`]: the reference area
     /// when letterboxed, and when expanded the whole window (negative `x` or `y` on a wide or tall
     /// window), so a background can fill the screen with no bars.
@@ -871,6 +883,12 @@ mod tests {
         // A gesture bar below.
         let c = canvas(1920, 1080, inset(0.0, 0.0, 0.0, 108.0));
         assert_eq!((c.scale, c.offset.y), (0.9, 0.0));
+        // Keys at the window's edges go where nothing covers them.
+        let m = ScreenMetrics::scaled_in(2400, 1080, 1.0, inset(90.0, 0.0, 0.0, 0.0)).unwrap();
+        let clear = m.clear_area();
+        assert_eq!((clear.x, clear.w), (-150.0, 2310.0));
+        let plain = ScreenMetrics::scaled(2400, 1080, 1.0).unwrap();
+        assert_eq!(plain.clear_area(), plain.visible_area());
         // The background still covers the whole window.
         let m = ScreenMetrics::scaled_in(1920, 1080, 1.0, inset(96.0, 0.0, 0.0, 0.0)).unwrap();
         let (shown, c) = (m.visible_area(), m.screen_canvas());
