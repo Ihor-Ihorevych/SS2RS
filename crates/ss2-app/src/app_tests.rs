@@ -3215,3 +3215,31 @@ fn a_held_escape_does_not_pause_the_game_again() {
     run_script(&mut a, [held(KeyCode::Escape)]);
     assert!(a.is_playing(), "a repeat of Escape paused the game");
 }
+
+#[test]
+fn back_is_silent_on_the_main_menu_and_on_a_yes_no_popup() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    let back = UiInput::Nav(NavInput::Back);
+    let swallowed = |a: &mut App| {
+        let (before, asked) = (a.menu_place(), a.asks_yes_or_no());
+        a.take_input(back);
+        a.swallows_back(before.as_ref(), asked)
+    };
+    assert!(swallowed(&mut a), "the main menu");
+    // QUIT is the last row, and asks first.
+    run_script(&mut a, tap(KeyCode::ArrowUp));
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(a.asks_yes_or_no());
+    assert!(swallowed(&mut a), "the popup");
+    assert!(a.asks_yes_or_no(), "Back does not answer it");
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    for _ in 0..3 {
+        run_script(&mut a, tap(KeyCode::ArrowDown));
+    }
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(!swallowed(&mut a), "leaving the options sounds");
+}

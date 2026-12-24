@@ -2180,17 +2180,40 @@ impl App {
             (&before, input),
             (Some(Place::Menu(..)), UiInput::PointerReleased(p)) if self.menu.release_activates(p)
         );
+        let asked = self.asks_yes_or_no();
         self.take_input(input);
+        let swallows_back = self.swallows_back(before.as_ref(), asked);
         if self.menu_view.ready()
             && let Some(sound) = menu_view::click(
                 before.as_ref(),
                 self.menu_place().as_ref(),
                 input,
                 on_button,
+                swallows_back,
             )
         {
             self.sound.menu_sound(sound);
         }
+    }
+
+    /// Whether a yes/no question is up.
+    fn asks_yes_or_no(&self) -> bool {
+        if let Some(profiles) = &self.profile_screen {
+            profiles.view().question.is_some()
+        } else if let Some(slots) = &self.slots {
+            slots.asking()
+        } else {
+            matches!(self.state.scene, Scene::Menu) && self.menu.question_focus().is_some()
+        }
+    }
+
+    /// Whether the Back just taken at `before` was swallowed: by the main menu, or by a yes/no popup that was
+    /// `asked` before it and still is.
+    fn swallows_back(&self, before: Option<&Place>, asked: bool) -> bool {
+        let main_menu = matches!(before, Some(Place::Menu(ss2_ui::ScreenId::Title, _)))
+            && self.coop_screen.is_none()
+            && self.menu_place().as_ref() == before;
+        main_menu || (asked && self.asks_yes_or_no())
     }
 
     fn take_input(&mut self, input: UiInput) {
