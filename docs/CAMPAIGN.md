@@ -114,10 +114,13 @@ Every one of the 21 is read by `ss2_game::rides` as a turret, a ground ride or a
 * **Aircraft and flying enemies:** `helicopter` (94 records), `fighter01_mental` and `fighter02_mental` (with their
   pyramid variants), `dropship_mental`, `witch_flying`, `kungfumaster`, `levitator_air`, `fly`, the four
   `sirius_car05_*` flying cars (traffic, `7_1` and `7_2`). `levitator` is a hovercraft, `rollingball` the enemy ball.
+  The aircraft and hovercraft files tried (`helicopter`, both fighters, `dropship_mental`, both levitators,
+  `kungfumaster`, `witch_flying`, `fly`, a flying car) give `enemy_attacks::resolve_one` no attack profile of their own
+  (neither a legged puppet nor a turret), so that profile is the shared stand-in; their attack tables are read.
 
 ### What this says about our code
 
-The campaign has no kind of ride or turret that the engine does not know. The player's rides were made under
+Every seated file is one the engine reads as a ride. The player's rides were made under
 T09-162, T09-168, T09-169, T09-225 and their follow-ups; what is left of them is in those rows (T09-247: the flown
 craft's body). This list was made from the parameter files: it did not play the levels, so it does not show that each
 placement behaves well in its level.
