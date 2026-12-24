@@ -112,6 +112,8 @@ mod author.
 - Minimising the window holds the level behind the pause menu instead of letting enemies shoot you unseen, and a co-op host with its window minimised no longer keeps a processor core busy (T03-101).
 - Coming back to the game with Alt+Tab gives the mouse back to the game at once; a pause of many seconds (the computer slept, a program held the game) no longer counts as playing time or lets enemies and shots jump ahead (T03-101).
 - If the graphics card stops working in the middle of a level (a driver reset or update), the game saves, says so in plain words and ends, and no longer ends with a crash report (T03-101).
+- After a reset of the graphics driver the game waits a few seconds for the card and goes on, instead of ending at the first try (T03-102).
+- A level that cannot be loaded says why over the level list (T03-102).
 - The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).
 - Co-op: launch pads throw the other players the moment they step on one, without a jerk (T08-097).
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way, and so does who joins in the middle of a level (T08-096, T08-098).
