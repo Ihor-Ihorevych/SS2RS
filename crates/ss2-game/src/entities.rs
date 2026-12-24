@@ -3626,8 +3626,10 @@ impl GameplayWorld {
             self.roster_serial += 1;
         }
         // T09-114: a spawn source the level stores with the spawner (`en_henSpawnSource`), as
-        // if a script had set it. **Left out**: one whose inline configuration names no spawn
-        // animation (the Pyramid of `7_7`): its model has no attachment to release at.
+        // if a script had set it. **Left out** (**stand-in**): one whose inline configuration names
+        // no spawn animation (the Pyramid of `7_7`). Its model has no attachment to release at; the
+        // original seems to fall back to the model's origin (read, medium-low), which is not
+        // checked against the game, so these spawn at the spawner.
         for record in records.iter().filter(|r| r.class == "SSpawnerEntity") {
             if let Some(RecordValue::Ref(Some(source))) =
                 record.find(&MemberKey::named("SSpawnerEntity", "31"))

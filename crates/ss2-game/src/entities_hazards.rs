@@ -91,9 +91,10 @@ pub(super) fn numbers(value: &Value, out: &mut Vec<f32>) {
 }
 
 /// A fluid hull (`CFluidHull`): its box and its density. The hull sits where its entity does:
-/// the placement saved with it (`CAspect.4`) is its entity's in 20 of the 23 retail fluids, and
-/// in the other three it is stale (with it, the water of `1_5_city_suburbs` would lie at the
-/// world's origin instead of in the house whose water model it fills).
+/// its saved world placement (`CAspect.7`) is the entity's, parent included, in all 23 retail
+/// fluids. Its other saved placement (`CAspect.4`) is relative to the parent, so for the three
+/// fluids that have one (`1_5_city_suburbs`, `6_1_compound`, `dm_cockaleekie`) it is not the
+/// place of the water.
 fn fluid_hull(decoded: &Decoded, id: u32) -> Option<Fluid> {
     let object = decoded
         .objects
