@@ -1753,3 +1753,21 @@ fn a_ride_s_projectiles_are_lobbed_and_take_the_craft_s_speed() {
     let added = step(false, true, 15);
     assert!(added.length() > plain.length() + 0.1, "{plain} {added}");
 }
+
+/// T09-821: only a seat with `SF_RIDER_CAN_SHOOT_OWN_WEAPON` leaves its rider his weapons.
+#[test]
+fn a_seat_may_leave_its_rider_his_own_weapons() {
+    use crate::coop::PlayerSlot;
+    for (flags, down) in [(0, true), (crate::rides::SEAT_OWN_WEAPON, false)] {
+        let (mut s, ride) = session_with(RideProfile {
+            seats: vec![Seat { flags, ..seat() }],
+            kind: RideKind::Other,
+            ..aircraft(None)
+        });
+        assert!(!s.weapons_put_down());
+        assert!(s.enter_ride(ride, 0));
+        assert_eq!(s.weapons_put_down(), down, "flags {flags}");
+        assert_eq!(s.seat_weapons_put_down(PlayerSlot(0)), down);
+        assert!(!s.seat_weapons_put_down(PlayerSlot(1)));
+    }
+}

@@ -3264,7 +3264,7 @@ impl App {
                 let fire_held = self.controls.fire_held()
                     && playing.cutscene_lock.fire_allowed()
                     && alive
-                    && playing.session.riding().is_none()
+                    && !playing.session.weapons_put_down()
                     && !playing.session.hands_busy();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
@@ -3314,13 +3314,13 @@ impl App {
                         self.controls.alt_fire_held()
                             && playing.cutscene_lock.fire_allowed()
                             && alive
-                            && playing.session.riding().is_none()
+                            && !playing.session.weapons_put_down()
                             && !playing.session.hands_busy(),
                     );
                     // T09-774: enemy multiplier and infinite ammunition.
                     playing.session.sync_weapon_rules(weapons);
                     // T09-819: a ride puts the weapons down and they come up again after it.
-                    let riding = playing.session.riding().is_some();
+                    let riding = playing.session.weapons_put_down();
                     let mut events = weapons.set_riding(riding, &mut playing.weapon_cache, vfs);
                     events.extend(weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs));
                     let time = playing.animation_time as f32;
@@ -4239,14 +4239,14 @@ impl App {
                     |id| gameplay.held_tools(id),
                 ));
                 // Nothing in his hands in a ride (T09-169).
-                let hands_busy = playing.session.hands_busy() || playing.session.riding().is_some();
+                let hands_busy = playing.session.hands_busy() || playing.session.weapons_put_down();
                 held.extend(
                     playing
                         .player_body
                         .tool_batches(&playing.puppet_cache, hands_busy),
                 );
                 for (slot, body) in &playing.seat_bodies {
-                    let riding = playing.session.seat_rides(*slot);
+                    let riding = playing.session.seat_weapons_put_down(*slot);
                     held.extend(body.tool_batches(&playing.puppet_cache, riding));
                 }
                 frame_stats::step(&mut self.stats, "held models", &mut step);
