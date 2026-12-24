@@ -507,9 +507,10 @@ impl HudView {
         self.hud.damage.hit(edge, amount);
     }
 
-    /// The reduce-flashing option: how strong the damage flashes are, 0 to 1.
-    pub(crate) fn set_flash_strength(&mut self, strength: f32) {
+    /// The reduce-flashing option: how strong the damage flashes are, 0 to 1, and whether only a few a second start.
+    pub(crate) fn set_reduce_flashing(&mut self, strength: f32, limit: bool) {
         self.hud.damage.set_strength(strength);
+        self.hud.damage.set_limit(limit);
     }
 
     /// The player's subtitle size and box for the conversation lines (T06-012b).

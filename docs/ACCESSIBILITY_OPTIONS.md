@@ -52,8 +52,7 @@ Twenty unit tests and two doctests: greys staying grey under every simulation, r
 
 ## Not covered (follow-up T10-010b)
 
-- **No screen and no file**: the options are a value; nothing shows them (T10-012), saves them, or applies them at start-up.
-- **Nothing consumes them yet**: text layout does not call `scaled_text`, the HUD does not use the palette (T10-003), subtitles are not drawn (T06-012, T10-021), `ScreenEffects` does not take `flash_strength` or the limiter, camera bob and the underwater warp do not honour `reduce_motion`, and the input layer does not use `HoldToggle`.
-- **Matrices to verify** against Machado et al. 2009 (above), and **severity below 1.0** (partial colour deficiency) is not offered; there is no daltonisation (shifting the colours rather than choosing safe ones).
+- **What consumes them:** the options screen and file, subtitles, the colour-blind correction of the whole picture, camera shake, hold or toggle, and the damage flashes (dimmed, at most three a second). **Not yet:** `scaled_text` outside subtitles, the status palette in the HUD, high contrast outside subtitles, other flashes, and an underwater warp (`ScreenEffects` is not wired).
+- **Matrices not checked against the paper:** they match a recall of the published Machado et al. 2009 severity 1.0 tables and keep greys grey; **severity below 1.0** (partial colour deficiency) is not offered.
 - **No screen-reader or narration support**, no full controller remapping, no one-handed layouts.
 - **The 200 threshold is mine**: it separates my two palettes well, but it is not a standard.
