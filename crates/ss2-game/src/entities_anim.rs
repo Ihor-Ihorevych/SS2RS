@@ -36,7 +36,10 @@
 //!   layer is cleared first); `PlayAnimWait(id, blend, offset)` plays once and waits `length -
 //!   offset - L` s, `L` being the puppet's own default animation lerp time (`.ep`
 //!   `pbp_fDefaultAnimationLerpTime`, 0.2 s when absent or negative), and only when that is
-//!   positive. `StopAnim` clears the layer.
+//!   positive. `StopAnim` clears the layer. A character has **one latent slot** for its clips,
+//!   swings and patrols (`entities_patrol`): the command that takes it ends the earlier wait, and
+//!   what ends later of the earlier command ends nothing (T09-863). **Stand-in:** a patrol goes on
+//!   under a clip or a swing, while the original's brain leaves it for them.
 //! * **Camera.** `PlayAnimWait(id)` (the camera's own animation name when omitted) enters the
 //!   playing state, one step later looks the clip up in the camera's own animation set and
 //!   schedules the end that length later; the end returns the camera to idle, raises the event
@@ -253,6 +256,15 @@ pub(super) struct MacroAnims {
     /// T08-077, replica: the part of a tick its clock is ahead.
     #[serde(skip)]
     replica_part: f32,
+}
+
+impl MacroAnims {
+    /// Another command took character `id`'s one latent slot over (T09-863): the end of its clip
+    /// ends no wait any more.
+    pub(super) fn forget_wait(&mut self, id: EntityId) {
+        self.thinks.clear(id);
+        self.ended.retain(|&e| e != id);
+    }
 }
 
 /// How long a play lasts, as far as the world knows.
@@ -654,6 +666,14 @@ impl GameplayWorld {
                 1 => self.puppet_command(t, name, args),
                 _ => self.camera_command(t, name, args),
             };
+            if began {
+                // T09-863: this wait took the slot over, so an end that belongs to the earlier one
+                // (a camera stopped, a patrol) must not end it.
+                self.anims.ended.retain(|&e| e != t);
+                if let Some(puppet) = self.puppets.get_mut(&t) {
+                    puppet.patrol.release_script();
+                }
+            }
             if began && latent.is_none() {
                 latent = Some(t);
             }

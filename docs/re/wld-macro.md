@@ -51,7 +51,7 @@ CMacroStatement (derives CMacroCodeSegment)
 
 | Class | Source form | Members | Count |
 |---|---|---|---|
-| `CMacroStatementBlock` | `{ … }` | `.1` list of statements, `.2` list of `COnHandler` (only on a function body), `.3` BOOL 1 = function body | 8,059 |
+| `CMacroStatementBlock` | `{ … }` | `.1` list of statements, `.2` list of `COnHandler` (nearly always on a function body, see below), `.3` BOOL, 1 on a function body and on some inner blocks (meaning open) | 8,059 |
 | `CMacroStatementNewLine` | blank line | none | 6,856 |
 | `CObjectActionStatement` | `Action Obj.Name(args)` | `.1` → object expression, `.2` IDENT name, `.3` empty list, `.4` list of variants (arguments) | 5,341 |
 | `CObjectActionAsyncStatement` (derived) | `ActionAsync Obj.Name(args)` | same | 3,111 |
@@ -67,7 +67,7 @@ CMacroStatement (derives CMacroCodeSegment)
 | `CMacroStatementFor` | `for (i=0; i<1; i=i) {…}` | `.1` init, `.2` condition, `.3` step, `.4` block | 35 |
 | `CMacroStatementPrint`, `…Error`, `…ExitThread`, `…ExitAllThreads` | `Print`, error placeholder, `ExitThread`, `ExitAllThreads` | string members or none | few |
 
-**Handlers.** `COnHandler`: `.1` → boolean expression (the condition), `.2` → block (the body). Handlers are listed in `CMacroStatementBlock.2` of the **function body**: 1,220 body blocks hold 3,666 handlers, and no other block holds any. Source form: `} On (cond) do { … }` after the function's closing brace; in some older programs `on every 20 sec do {`.
+**Handlers.** `COnHandler`: `.1` → boolean expression (the condition), `.2` → block (the body). Handlers are listed in `CMacroStatementBlock.2`: 1,220 blocks hold 3,666 handlers. Nearly all are **function bodies**; in the 42 campaign levels two are blocks inside a function's code (`{ … } On (cond) do { … }` as one statement), in `2_6_BossArena` and `7_6_City_Part_III` (corrected by T09-863, in the stored tree and in the stored text; the first version said that no other block holds any). A block's own handlers are heard from the moment the thread enters the block until it leaves it. Source form: `} On (cond) do { … }` after the function's closing brace; in some older programs `on every 20 sec do {`.
 
 **Boolean expressions** (derive `CBoolMacroExpression`):
 

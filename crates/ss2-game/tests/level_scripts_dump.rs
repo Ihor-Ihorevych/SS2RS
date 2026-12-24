@@ -153,6 +153,15 @@ impl P {
                 self.block(b, ind + 1);
                 self.line(ind, "}");
             }
+            MacroStatement::HandledBlock { body, handlers } => {
+                self.line(ind, "{");
+                self.block(body, ind + 1);
+                self.line(ind, "}");
+                for h in handlers {
+                    self.line(ind, &format!("On {}", cond(&h.condition)));
+                    self.block(&h.body, ind + 1);
+                }
+            }
             MacroStatement::Error => {}
         }
     }
