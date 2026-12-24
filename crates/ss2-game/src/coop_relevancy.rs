@@ -347,6 +347,12 @@ impl ViewerState {
         };
     }
 
+    /// [`Self::restart`], and whole snapshots until the client confirms one (T09-029b).
+    pub(super) fn restart_all_until_confirmed(&mut self) {
+        self.restart();
+        self.confirm_whole = true;
+    }
+
     fn note_snapshot(&mut self) {
         self.snap_ticks.push_back((self.snap, self.pending_tick));
         while self.snap_ticks.len() > TICK_HISTORY {
