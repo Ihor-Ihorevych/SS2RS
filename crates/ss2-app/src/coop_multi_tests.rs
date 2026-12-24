@@ -84,7 +84,7 @@ fn spawner(id: u32, owner: u32) -> Record {
     .member("CEntityProperties", "4", RecordValue::Text(String::new()))
     .member("CEntity", "1", RecordValue::Int(id.into()))
     .member("SSpawnerEntity", "1", RecordValue::Int(1))
-    .member("SSpawnerEntity", "2", RecordValue::Int(40))
+    .member("SSpawnerEntity", "2", RecordValue::Int(100_000))
     .member("SSpawnerEntity", "3", RecordValue::Float(0.0))
     .member("SSpawnerEntity", "4", RecordValue::Float(0.0))
     .member("SSpawnerEntity", "5", RecordValue::Float(0.0))
@@ -1132,4 +1132,73 @@ fn a_team_out_of_lives_is_over_for_both_clients_and_continue_brings_it_back() {
         assert!(!p.s.game_over(), "{} still sees game over", p.name);
     }
     settle(&mut r, 8.0);
+}
+
+/// T08-112: a long fight. Twenty waves of enemies made, hurt, killed and left lying, on two bad links, with a third
+/// player who joins in the middle of it. The clients are compared with the host in the middle of the fight (what stands
+/// there is the same and nothing stays that the host has no more), not only after it is over. Time passes: the
+/// host's clock and the enemies' walking are asserted.
+#[test]
+fn twenty_waves_on_bad_links_leave_nothing_behind_on_the_clients() {
+    let mut r = Rig::new();
+    r.add_peer("Ann", link(50, 5, true, false), 41, acting());
+    r.add_peer("Bo", link(75, 5, true, true), 42, acting());
+    r.seconds(3.0);
+    let start = r.hs.stats().time;
+    let walked_from =
+        r.hs.gameplay()
+            .alive_puppets()
+            .map(|p| p.position)
+            .collect::<Vec<_>>();
+    let mut worst_missing = 0;
+    for wave in 0..20u32 {
+        if wave == 8 {
+            // A third player comes into the middle of the fight.
+            r.add_peer("Cy", link(60, 2, false, false), 43, acting());
+        }
+        for _ in 0..6 {
+            spawn_enemy(&mut r.hs);
+        }
+        r.seconds(1.0);
+        wound(&mut r.hs, -1, 20.0);
+        wound(&mut r.hs, -2, 0.0);
+        wound(&mut r.hs, -3, 0.0);
+        r.seconds(1.0);
+        kill_all_but(&mut r.hs, 6);
+        r.seconds(1.0);
+        // The enemies of the host are all on every client, none that the host no more has stays.
+        for p in r.peers.iter().filter(|p| p.running && p.seat().is_some()) {
+            let state = fight_state(&r.hs, &p.s);
+            let bad = state.matches("missing").count() + state.matches("extra").count();
+            if wave > 10 || p.name != "Cy" {
+                worst_missing = worst_missing.max(bad);
+            }
+        }
+    }
+    assert!(
+        r.hs.stats().time - start > 55.0,
+        "the host's clock went on for the 60 s of the fight: {}",
+        r.hs.stats().time - start
+    );
+    let walked_to =
+        r.hs.gameplay()
+            .alive_puppets()
+            .map(|p| p.position)
+            .collect::<Vec<_>>();
+    assert_ne!(
+        walked_from, walked_to,
+        "the enemies were not standing still"
+    );
+    assert!(
+        worst_missing <= 12,
+        "at one look in the middle of the fight a client lacked or held over {worst_missing} things"
+    );
+    r.seconds(6.0);
+    assert_same_fight(&r);
+    settle(&mut r, 10.0);
+    // Nothing the host has taken away is kept by a client (the lists that have no end by themselves).
+    let host_puppets = r.hs.gameplay().puppet_count();
+    for p in &r.peers {
+        assert_eq!(p.s.gameplay().puppet_count(), host_puppets, "{}", p.name);
+    }
 }

@@ -309,6 +309,16 @@ impl GameplayWorld {
         self.chapters.starts.get(&id)
     }
 
+    /// A bit per weapon that any chapter of the level adds to the players (T08-112): what the presentation reads before
+    /// play so that a chapter that starts later does not read it in its first frame.
+    #[must_use]
+    pub fn all_chapter_weapons(&self) -> u32 {
+        self.chapters
+            .starts
+            .values()
+            .fold(0, |bits, c| bits | c.weapons)
+    }
+
     /// What the chapter the player is in gives: the current one, and before the scripts boot the
     /// one the level starts at. `None` for a level without a chapter chain.
     #[must_use]

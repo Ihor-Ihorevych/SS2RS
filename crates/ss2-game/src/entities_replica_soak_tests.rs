@@ -1,0 +1,257 @@
+//! T08-112: a co-op client in a long fight: many waves of enemies made, killed and gone, and what a client holds after
+//! them compared with what it held after the first. Runs a host with one remote seat and a replica on the test room,
+//! through the real snapshots (acknowledged, so that they are partial) and events, with real time passing.
+
+use std::sync::Arc;
+
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
+use ss2_world::collision::build_static;
+use ss2_world::scene::LevelScene;
+
+use crate::coop::{CoopHost, CoopReplica, NetInput, PlayerSlot};
+use crate::play::PlaySession;
+use crate::play::coop_replication::{apply_event, apply_snapshot, encode_snapshot_budgeted};
+
+const DT: f32 = 1.0 / 60.0;
+
+fn room() -> PlaySession {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    PlaySession::new(room, physics)
+}
+
+fn puppet(id: u32, at: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Target".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+fn spawner(id: u32, owner: u32) -> Record {
+    Record {
+        placement: Some(Transform::from_translation([6.0, 0.0, -9.0])),
+        ..Record::new(id, "SSpawnerEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(String::new()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SSpawnerEntity", "1", RecordValue::Int(1))
+    .member("SSpawnerEntity", "2", RecordValue::Int(100_000))
+    .member("SSpawnerEntity", "3", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "4", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "5", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "23", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "120", RecordValue::Ref(Some(owner)))
+    .member("SSpawnerEntity", "200", RecordValue::Int(3))
+}
+
+fn treasure(id: u32, at: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "STreasureItemSEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("STreasureItemSEntity".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+fn level() -> Vec<Record> {
+    vec![
+        spawner(300, 301),
+        puppet(301, [9.0, 0.0, -9.0]),
+        spawner(302, 303),
+        treasure(303, [-6.0, 0.5, -9.0]),
+    ]
+}
+
+struct Rig {
+    host: PlaySession,
+    replica: PlaySession,
+    tick: u32,
+    acked: Vec<u32>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let (mut host, mut replica) = (room(), room());
+        host.gameplay_mut().spawn_records(&level());
+        replica.gameplay_mut().spawn_records(&level());
+        replica.become_replica(PlayerSlot(1));
+        assert!(host.add_player(PlayerSlot(1), "Ann"));
+        Self {
+            host,
+            replica,
+            tick: 0,
+            acked: Vec::new(),
+        }
+    }
+
+    /// One host tick; every second tick a snapshot, always confirmed, and the events.
+    fn tick(&mut self) {
+        self.host.step(&[], DT);
+        self.tick += 1;
+        self.replica.predict(self.tick, &NetInput::default(), DT);
+        if self.tick.is_multiple_of(2) {
+            self.host.coop_set_client_ack(1, self.tick, &self.acked);
+            let bytes = encode_snapshot_budgeted(&self.host, PlayerSlot(1));
+            for e in self.host.take_events() {
+                apply_event(&mut self.replica, &e);
+            }
+            apply_snapshot(&mut self.replica, self.tick, 0, &bytes);
+            self.acked.push(self.tick);
+            if self.acked.len() > 60 {
+                self.acked.remove(0);
+            }
+        }
+    }
+
+    fn seconds(&mut self, s: f32) {
+        for _ in 0..(s * 60.0) as u32 {
+            self.tick();
+        }
+    }
+
+    fn spawn(&mut self, n: usize) {
+        let id = self
+            .host
+            .gameplay()
+            .spawner_ids()
+            .next()
+            .expect("a spawner");
+        for _ in 0..n {
+            assert!(
+                self.host
+                    .gameplay_mut()
+                    .trigger_spawner_spawn_one(id)
+                    .is_some()
+            );
+        }
+    }
+
+    /// The treasure spawner makes `n` items and the remote seat walks over each.
+    fn treasures(&mut self, n: usize) {
+        let id = self
+            .host
+            .gameplay()
+            .spawner_ids()
+            .nth(1)
+            .expect("the second spawner");
+        for _ in 0..n {
+            assert!(
+                self.host
+                    .gameplay_mut()
+                    .trigger_spawner_spawn_one(id)
+                    .is_some()
+            );
+        }
+        self.seconds(0.5);
+        let at: Vec<_> = self
+            .host
+            .gameplay()
+            .replica_capture()
+            .items
+            .iter()
+            .map(|i| i.position)
+            .collect();
+        for p in at {
+            self.host
+                .as_seat(PlayerSlot(1), |s| s.teleport(p))
+                .expect("seated");
+            self.seconds(0.1);
+        }
+    }
+
+    fn kill_all(&mut self) {
+        let g = self.host.gameplay_mut();
+        let alive: Vec<EntityId> = g.alive_puppets().map(|p| p.entity).collect();
+        for id in alive {
+            if let Some(p) = g.puppet_mut(id) {
+                p.health = 0.0;
+                p.alive = false;
+            }
+        }
+        g.sync_deaths();
+    }
+}
+
+/// What a game holds in the lists that are keyed by entity.
+fn census(s: &PlaySession) -> Vec<(&'static str, usize)> {
+    let g = s.gameplay();
+    vec![
+        ("puppets", g.puppets.len()),
+        ("items", g.items.len()),
+        ("props", g.props.len()),
+        ("corpses", g.corpses.len()),
+        ("replica_ids", g.replica_ids.len()),
+        ("replica_unmade", g.replica_unmade.len()),
+        ("replica_burning", g.replica_burning.len()),
+        ("replica_looks", g.replica_looks.len()),
+        ("spawned_by", g.spawned_by.len()),
+        ("last_spawned", g.last_spawned.len()),
+        ("picked_items", g.picked_items.len()),
+        ("picked_by", g.picked_by.len()),
+        ("record_entities", g.record_entities.len()),
+        ("entity_of_record", g.entity_of_record.len()),
+        ("names", g.names.len()),
+        ("custom_data", g.custom_data.len()),
+        ("spawn_sources", g.spawn_sources.len()),
+        ("death_spawned", g.death_spawned.len()),
+        ("model_breaks", g.model_breaks.len()),
+        ("death_bursts", g.death_bursts.len()),
+        ("corpse_sinks", g.corpse_sinks.len()),
+        ("death_velocities", g.death_velocities.len()),
+        ("flights", g.flights.len()),
+        ("air_wishes", g.air_wishes.len()),
+        ("launch_velocities", g.launch_velocities.len()),
+        ("gone_without_procedure", g.gone_without_procedure.len()),
+        ("spawn_one_count", g.spawn_one_count.len()),
+        ("killers", g.killers.len()),
+        ("material_last", g.material_last.len()),
+        ("material_slow", g.material_slow.len()),
+        ("refused_items", g.refused_items.len()),
+        ("tactics", g.tactics.len()),
+        ("threat_sounds", g.threat_sounds.len()),
+        ("players", g.players.len()),
+        ("player_hulls", g.player_hulls.len()),
+        ("tools_flung", g.tools.flung.len()),
+    ]
+}
+
+#[test]
+fn a_client_holds_no_more_after_forty_waves_than_after_one() {
+    let mut rig = Rig::new();
+    rig.seconds(1.0);
+    let mut first = None;
+    for wave in 0..40 {
+        rig.spawn(12);
+        rig.treasures(4);
+        rig.seconds(1.0);
+        rig.kill_all();
+        rig.seconds(1.5);
+        if wave == 0 {
+            first = Some(census(&rig.replica));
+        }
+    }
+    let last = census(&rig.replica);
+    let mut grew = Vec::new();
+    for ((name, a), (_, b)) in first.unwrap().iter().zip(&last) {
+        if b > a {
+            grew.push(format!("{name}: {a} -> {b}"));
+        }
+    }
+    // Time passed, and there were enemies, bodies and pickups to leave something behind.
+    assert!(rig.host.stats().time > 100.0, "{}", rig.host.stats().time);
+    let held = |name: &str| last.iter().find(|(n, _)| *n == name).map(|(_, n)| *n);
+    assert!(held("corpses") > Some(0), "bodies lay on the client");
+    assert!(held("picked_items") > Some(0), "pickups were taken");
+    assert!(grew.is_empty(), "the client's lists grew: {grew:?}");
+}
