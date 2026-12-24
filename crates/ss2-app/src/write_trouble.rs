@@ -7,8 +7,8 @@
 //! * **Nothing on disk is lost.** [`write_replacing`] writes a sibling file first and renames it over the old one only when all of it is
 //!   written; a failure leaves the old file as it was and removes the half file.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::Duration;
 
 /// How long the app keeps a notice on the screen.
@@ -46,7 +46,6 @@ impl Kind {
     }
 }
 
-#[derive(Default)]
 struct Told {
     /// A failure of this kind has been told and no write of it has worked since.
     told: [bool; 3],
@@ -54,27 +53,33 @@ struct Told {
     waiting: Vec<&'static str>,
 }
 
-static TOLD: Mutex<Told> = Mutex::new(Told {
-    told: [false; 3],
-    waiting: Vec::new(),
-});
+thread_local! {
+    /// Of the main thread, which writes all these files and draws the notice.
+    static TOLD: RefCell<Told> = const {
+        RefCell::new(Told {
+            told: [false; 3],
+            waiting: Vec::new(),
+        })
+    };
+}
 
-fn told() -> std::sync::MutexGuard<'static, Told> {
-    TOLD.lock().unwrap_or_else(|e| e.into_inner())
+fn told<T>(with: impl FnOnce(&mut Told) -> T) -> T {
+    TOLD.with(|t| with(&mut t.borrow_mut()))
 }
 
 /// A write of `kind` failed for `path` with `error`: the log gets the reason, the player a notice the first time.
 pub(crate) fn failed(kind: Kind, path: &Path, error: &dyn std::fmt::Display) {
     tracing::warn!(path = %path.display(), "cannot write: {error}");
-    let mut state = told();
-    if !std::mem::replace(&mut state.told[kind.index()], true) {
-        state.waiting.push(kind.text());
-    }
+    told(|state| {
+        if !std::mem::replace(&mut state.told[kind.index()], true) {
+            state.waiting.push(kind.text());
+        }
+    });
 }
 
 /// A write of `kind` worked: the next failure is told again.
 pub(crate) fn fine(kind: Kind) {
-    told().told[kind.index()] = false;
+    told(|state| state.told[kind.index()] = false);
 }
 
 /// Report the result of a write of `kind` to `path`, with `Ok` as the way it went.
@@ -87,16 +92,7 @@ pub(crate) fn report<E: std::fmt::Display>(kind: Kind, path: &Path, result: Resu
 
 /// The notice to put up now, if one is waiting.
 pub(crate) fn take_notice() -> Option<&'static str> {
-    let mut state = told();
-    (!state.waiting.is_empty()).then(|| state.waiting.remove(0))
-}
-
-/// Forget what was told (a test).
-#[cfg(test)]
-pub(crate) fn reset() {
-    let mut state = told();
-    state.told = [false; 3];
-    state.waiting.clear();
+    told(|state| (!state.waiting.is_empty()).then(|| state.waiting.remove(0)))
 }
 
 /// The file `path` is written beside before it takes the place of the old one.
@@ -154,18 +150,8 @@ pub(crate) fn draw_notice(list: &mut ss2_ui::DrawList, text: &str) {
 mod tests {
     use super::*;
 
-    /// The notices are process-wide: the tests that use them run one at a time.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-    fn serial() -> std::sync::MutexGuard<'static, ()> {
-        let guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        reset();
-        guard
-    }
-
     #[test]
     fn a_failure_is_told_once_until_a_write_has_worked() {
-        let _serial = serial();
         let path = Path::new("options.toml");
         failed(Kind::Settings, path, &"disk full");
         failed(Kind::Settings, path, &"disk full");
@@ -186,7 +172,6 @@ mod tests {
 
     #[test]
     fn options_that_cannot_be_written_are_told_once_and_the_old_file_stays() {
-        let _serial = serial();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("options.toml");
         let game = ss2_game::settings::GameSettings::default();
