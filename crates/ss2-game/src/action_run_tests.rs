@@ -200,14 +200,26 @@ fn crouch_stop_moving_and_the_abilities_change_act_at_once() {
 }
 
 #[test]
-fn tactics_succeed_without_changing_anything() {
-    for kind in [CbAction::StopUsingTactic, CbAction::ReuseTactic] {
+fn a_tactic_is_dropped_and_taken_up_again() {
+    let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.patrol.default_tactic = Some(id);
+    puppet.patrol.desired_tactic = Some(id);
+    puppet.blackboard.set_tactic(1.0);
+    for (kind, wanted) in [
+        (CbAction::StopUsingTactic, None),
+        (CbAction::ReuseTactic, Some(id)),
+    ] {
         let (brain, i) = brain_with(kind);
-        let mut r = runner();
-        assert!(start(&mut r, &brain, i, &ctx()).is_some());
-        assert!(!r.is_busy());
-        assert_eq!(r.status, PuppetStatus::default());
-        assert!(r.take_effects().is_empty());
+        assert!(start(&mut puppet.actions, &brain, i, &ctx()).is_some());
+        assert!(!puppet.actions.is_busy());
+        let _ = apply_effects(puppet, &[], 2.0);
+        assert_eq!(puppet.patrol.desired_tactic, wanted);
+        // The first ends the tactic's mover: the band chooses one again.
+        assert_ne!(
+            puppet.blackboard.mover_reason,
+            crate::ai::MoverReason::Tactic
+        );
     }
 }
 

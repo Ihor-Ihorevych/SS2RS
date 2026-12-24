@@ -31,8 +31,8 @@
 //! * `CBAThrowPickedTool`: asks for a throw of the item the puppet holds (T09-175,
 //!   [`ActionRunner::take_picked_throw`], the world's `pick` module); it answers true whether or
 //!   not an item is held, as the original does.
-//! * `CBAStopUsingTactic`, `CBAReuseTactic`: succeed and change nothing. **This engine has no
-//!   tactic entities** (the puppet never has one).
+//! * `CBAStopUsingTactic`, `CBAReuseTactic`: empty the desired tactic and end a running tactic
+//!   mover, or make the placed tactic the desired one again ([`crate::patrol`]).
 //!
 //! ## Latent behaviours
 //!
@@ -79,7 +79,7 @@ use ss2_sim::EntityId;
 
 use crate::action_select::{ActionRng, Situation, UnitRng};
 use crate::ai::AttackKind;
-use crate::ai::{AttackEvent, AttackGeometry};
+use crate::ai::{AttackEvent, AttackGeometry, MoverReason};
 use crate::attack_run::{self, Fire, MeleeRun, ShootRun};
 use crate::brain::{self, ExecContext, Executed, PuppetBrain};
 use crate::charge::{LeapRun, RunOverRun};
@@ -266,6 +266,10 @@ pub enum WorldEffect {
     MacroEvent(String),
     /// `CBAThrowPickedTool`: throw the held item (the throw description's id, may be empty).
     ThrowPicked(String),
+    /// `CBAStopUsingTactic`: no tactic is wanted any more, and a running tactic mover ends.
+    StopUsingTactic,
+    /// `CBAReuseTactic`: the placed (default) tactic is wanted again.
+    ReuseTactic,
 }
 
 /// What [`ActionRunner::tick`] says about this frame.
@@ -745,7 +749,13 @@ impl ActionRunner {
             return Started::Refused;
         };
         match kind {
-            ActionKind::NoAction | ActionKind::StopUsingTactic | ActionKind::ReuseTactic => {
+            ActionKind::NoAction => Started::Instant,
+            ActionKind::StopUsingTactic => {
+                self.effects.push(WorldEffect::StopUsingTactic);
+                Started::Instant
+            }
+            ActionKind::ReuseTactic => {
+                self.effects.push(WorldEffect::ReuseTactic);
                 Started::Instant
             }
             ActionKind::ThrowPickedTool { id } => {
@@ -1285,6 +1295,13 @@ pub fn apply_effects(
             }
             WorldEffect::MacroEvent(name) => events.push(name),
             WorldEffect::ThrowPicked(id) => puppet.actions.request_picked_throw(id),
+            WorldEffect::StopUsingTactic => {
+                puppet.patrol.stop_using_tactic();
+                if puppet.blackboard.mover_reason == MoverReason::Tactic {
+                    puppet.blackboard.release_mover();
+                }
+            }
+            WorldEffect::ReuseTactic => puppet.patrol.reuse_tactic(),
         }
     }
     events
