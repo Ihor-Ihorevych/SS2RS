@@ -509,36 +509,19 @@ impl GameplayWorld {
     /// The parameter file of the boss the bar shows, for its HUD picture (`rides::boss_icon`).
     #[must_use]
     pub fn boss_params_path(&self) -> Option<&str> {
-        let (id, _) = self.bar_boss()?;
+        let (id, _) = self.boss()?;
         self.puppets.get(&id)?.params_path.as_deref()
     }
 
-    /// The boss a health bar is for: the one the script registered; on a co-op replica, which runs no script (T09-262),
-    /// the living character of the `bosses` folder of the character files with the most health, of at least
-    /// [`LEAST_BOSS_HEALTH`], that is in the world (**stand-in**: the host's registration is not sent; the bar shows
-    /// as soon as the boss is there, T09-259).
-    fn bar_boss(&self) -> Option<(EntityId, &str)> {
-        if let Some(found) = self.boss() {
-            return Some(found);
-        }
-        if !self.replica_mode {
-            return None;
-        }
-        self.puppets
-            .values()
-            .filter(|p| {
-                p.present()
-                    && p.max_health >= LEAST_BOSS_HEALTH
-                    && p.params_path.as_deref().is_some_and(is_boss_character)
-            })
-            .max_by(|a, b| a.max_health.total_cmp(&b.max_health))
-            .map(|p| (p.entity, ""))
+    /// The host's registered boss, on a co-op client (T08-095).
+    pub(super) fn follow_boss(&mut self, boss: Option<(EntityId, String)>) {
+        self.boss.registered = boss;
     }
 
     /// Whether the boss the bar shows ignores damage (`BeInvulnerable`): the HUD's bar flashes meanwhile.
     #[must_use]
     pub fn boss_invulnerable(&self) -> bool {
-        self.bar_boss()
+        self.boss()
             .and_then(|(id, _)| self.puppets.get(&id))
             .is_some_and(|p| p.invulnerable)
     }
@@ -548,7 +531,7 @@ impl GameplayWorld {
     /// alive.
     #[must_use]
     pub fn boss_bar(&self) -> Option<(String, f32)> {
-        let (id, title) = self.bar_boss()?;
+        let (id, title) = self.boss()?;
         let puppet = self
             .puppets
             .get(&id)
@@ -1218,17 +1201,6 @@ impl GameplayWorld {
             _ => None,
         }
     }
-}
-
-/// The least health of the seven bosses (`docs/re/bosses.md`: 5,000 to 1,000,000): the other
-/// files of the `bosses` folder are their helpers.
-const LEAST_BOSS_HEALTH: f32 = 5_000.0;
-
-/// Whether the parameter file `path` is one of the `bosses` folder (a boss's character).
-fn is_boss_character(path: &str) -> bool {
-    path.replace('\\', "/")
-        .to_ascii_lowercase()
-        .contains("/puppets/bosses/")
 }
 
 /// What a character tool (`.ctl`) becomes when thrown: the item of its item creator, else the

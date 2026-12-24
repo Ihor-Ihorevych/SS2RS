@@ -2345,3 +2345,53 @@ fn a_client_does_not_see_its_own_shots_twice() {
     assert_eq!(replica.take_combat_fx().len(), 3);
     assert!(replica.gameplay_mut().take_effect_events().is_empty());
 }
+
+/// T08-095: the switches cross in a snapshot, and a field's push is the client's own as well: an updraught lifts him
+/// before the host says so, until a script on the host turns it off.
+#[test]
+fn an_updraught_lifts_a_client_until_the_host_switches_it_off() {
+    let (mut host, mut replica) = pair();
+    let mut id = None;
+    for s in [&mut host, &mut replica] {
+        let record = Record {
+            placement: Some(ss2_sim::Transform::from_translation([0.0; 3])),
+            ..Record::new(90, "CForceFieldEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(90))
+        .member("CForceFieldEntity", "en_bEnabled", RecordValue::Int(1));
+        let field = s.gameplay_mut().spawn_records(&[record]).entities[0]
+            .1
+            .unwrap();
+        s.gameplay_mut().insert_force_field(
+            field,
+            crate::force_fields::ForceField {
+                lo: Vec3::splat(-200.0),
+                hi: Vec3::splat(200.0),
+                force: 10_000.0,
+                speed: 40.0,
+                direction: Vec3::Y,
+                drag: 0.0,
+            },
+        );
+        id = Some(field);
+    }
+    let id = id.unwrap();
+    joined(&mut host, &mut replica);
+    let up = |s: &mut PlaySession, from: u32| {
+        let before = s.feet().y;
+        for tick in from..from + 10 {
+            s.predict(tick, &NetInput::default(), DT);
+        }
+        s.feet().y - before
+    };
+    assert!(up(&mut replica, 1) > 0.2, "the client rises by itself");
+    let outcome =
+        host.gameplay_mut()
+            .action_for_test(crate::macros::MacroValue::Entity(id), "Disable", &[]);
+    assert!(matches!(outcome, crate::macros::ActionOutcome::Done));
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 4, 0, &bytes);
+    assert_eq!(replica.gameplay().force_field_enabled(id), Some(false));
+    replica.walker.velocity = Vec3::ZERO;
+    assert!(up(&mut replica, 11) <= 0.0, "and not after it is off");
+}

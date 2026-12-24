@@ -388,20 +388,6 @@ fn a_script_sets_a_player_s_health_and_invulnerability() {
     assert!(!world.player_script_invulnerable(0));
 }
 
-/// T09-262: the boss characters are the files of the `bosses` folder, whatever the slashes and case.
-#[test]
-fn a_boss_character_is_a_file_of_the_bosses_folder() {
-    assert!(super::is_boss_character(
-        "Content/SeriousSam2/Databases/Puppets/Bosses/Kwongo.ep"
-    ));
-    assert!(super::is_boss_character(
-        "content\\serioussam2\\databases\\puppets\\bosses\\kwongo.ep"
-    ));
-    assert!(!super::is_boss_character(
-        "Content/SeriousSam2/Databases/Puppets/Enemies/Simba.ep"
-    ));
-}
-
 /// T09-259: the blasts of a forced moment's clip are looked up in the attack the puppet ran last,
 /// not in whichever attack plays the clip.
 #[test]
