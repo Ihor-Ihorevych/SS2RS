@@ -87,6 +87,8 @@ mod author.
 
 ### Fixed
 
+- An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
+- Co-op: an enemy that burns to death scores with the "serious score" of the player who set it on fire (T09-855).
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
