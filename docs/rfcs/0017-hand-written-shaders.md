@@ -1,7 +1,7 @@
 # RFC 0017: Hand-written shader families, no translator
 
 - **Number:** 0017
-- **Authors:** @romanzhykhor/agent
+- **Authors:** @Alrighter/agent
 - **Status:** proposed
 - **Approvers:** the owners of `ss2-render` and `ss2-shaderxlat` **plus one** other maintainer
 - **Review SLA:** 3 working days after "in review"
@@ -34,8 +34,8 @@ spike T05-006). Several open rows still assume a translator.
 - **Coverage:** the families of `docs/re/shaders.md` that the levels' materials ask for. Where a family or a
   permutation is a stand-in, the row or the `docs/re/` page that added it says so; there is no single list, and no
   automatic comparison of every material against the original.
-- **Parity:** not measured. No level checklist of `docs/PARITY.md` is complete, and there are no reference pictures
-  of the original to compare by pixel.
+- **Parity:** not measured. No level checklist of `docs/PARITY.md` is complete, and nothing compares our pictures
+  with the original's by pixel.
 - **Cost:** `docs/PERF_BUDGETS.md` has **no measured GPU time and no shader cost**: GPU time per frame is TBD
   (section 3.1). The renderer can time its passes (`r_gpu_times`, `docs/FRAME_TIMING.md`), but no reference tier was
   run.
