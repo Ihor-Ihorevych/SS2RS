@@ -297,9 +297,13 @@ impl LeapRun {
                 self.stage = if left > 0.0 {
                     LeapStage::BeforeRotate { left: left - dt }
                 } else {
-                    LeapStage::Rotate { elapsed: 0.0 }
+                    // The turn's time runs from the start of the wait before it.
+                    LeapStage::Rotate {
+                        elapsed: self.record.wait_after,
+                    }
                 };
-                ChargeStep::of(Movement::Halt)
+                // It may turn from the start of this wait (`GenLeapStartRotate`).
+                ChargeStep::of(Movement::FaceFoe)
             }
             LeapStage::Rotate { elapsed } => {
                 if ctx.foe_point.is_none() || elapsed > ROTATE_LIMIT {
@@ -320,11 +324,7 @@ impl LeapRun {
                     self.clip = after.map(|p| p.clip);
                     self.stage = LeapStage::Wait { left };
                 }
-                // A step of nothing: it stands, and looks at its foe.
-                ChargeStep::of(Movement::Step {
-                    by: Vec3::ZERO,
-                    look_ahead: false,
-                })
+                ChargeStep::of(Movement::FaceFoe)
             }
         }
     }

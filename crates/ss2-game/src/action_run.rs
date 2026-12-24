@@ -289,6 +289,9 @@ pub enum Movement {
     Free,
     /// The puppet stands still.
     Halt,
+    /// The puppet stands still and turns all the way to its foe, past the angle it may look
+    /// round without turning its body.
+    FaceFoe,
     /// The mover the running series forces on the puppet (`sp_pmcCharacterMover`) steers in the
     /// band's place.
     Forced(crate::movers::MoverKind),

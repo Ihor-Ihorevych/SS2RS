@@ -111,10 +111,7 @@ fn a_turning_leap_stands_and_looks_at_its_foe_until_it_faces_it() {
         rotate: true,
         ..leap()
     };
-    let turning = Movement::Step {
-        by: Vec3::ZERO,
-        look_ahead: false,
-    };
+    let turning = Movement::FaceFoe;
     let mut at = ctx(6.0);
     let mut run = LeapRun::start(&record, &at).unwrap();
     at.foe_angle_deg = Some(0.0);
@@ -136,6 +133,21 @@ fn a_turning_leap_stands_and_looks_at_its_foe_until_it_faces_it() {
         assert!(left < 10);
     }
     assert!(left >= 2, "the second wait: {left}");
+
+    // The body turns although the foe is inside the angle it may look round (70 degrees).
+    use crate::facing::{Look, TurnInput, Turning, body_cone};
+    let step = Turning::default().step(&TurnInput {
+        yaw: 0.0,
+        dt: DT,
+        want: None,
+        look: Look::At(0.7),
+        moving_rate: 3.0,
+        standing_rate: 3.0,
+        allowed_angle: 0.8,
+        abilities: 0,
+        cone: body_cone(turning, false, 70f32.to_radians()),
+    });
+    assert!(step.turned > 0.2, "{}", step.turned);
 }
 
 #[test]
