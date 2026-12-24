@@ -2473,9 +2473,24 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
 /// and goes when he does although the word of that was lost with his connection.
 #[test]
 fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
-    use ss2_game::coop::{CoopReplica, PlayerSlot};
+    use ss2_game::coop::{CoopReplica, NetInput, PlayerSlot, held};
     use ss2_game::play::coop_replication::{NetEvent, apply_event, apply_snapshot, encode_snapshot};
+    let slot = PlayerSlot(1);
     let (mut a, dir) = playing_with_saves("client-rises");
+    let (mut host, host_dir) = playing_with_saves("client-rises-host");
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.set_respawn_on_fire(true);
+    theirs.session.seat_player(slot, "Ann");
+    // Past the protection of who has just come, which ends some seconds after he first does something.
+    let jump = NetInput {
+        buttons: held::JUMP,
+        ..NetInput::default()
+    };
+    for _ in 0..600 {
+        theirs.session.step_seats(&[(slot, jump)], 1.0 / 60.0);
+    }
     let args = crate::coop_runtime::CoopArgs {
         role: crate::coop_runtime::CoopRole::Client {
             addr: "127.0.0.1:9".into(),
@@ -2488,26 +2503,36 @@ fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
     let Some(Phase::Playing(mine)) = &mut a.phase else {
         panic!("the client plays");
     };
-    mine.session.seat_player(PlayerSlot(1), "Ann");
-    let snapshot = encode_snapshot(&mine.session, PlayerSlot(1));
-    mine.session.become_replica(PlayerSlot(1));
-    apply_snapshot(&mut mine.session, 1, 0, &snapshot);
-    apply_event(&mut mine.session, &NetEvent::TeamOutOfLives.encode());
-    let over_with = |a: &mut App, health: f32| {
-        if let Some(Phase::Playing(mine)) = &mut a.phase {
-            mine.session.set_vitals(health, 0.0);
+    mine.session.become_replica(slot);
+    let mut tick = 0;
+    // The next snapshot, which must show him so, and whether his screen says "Game over" after it.
+    let mut over = |theirs: &PlaySession, alive: bool, word: bool| {
+        let Some(Phase::Playing(mine)) = &mut a.phase else {
+            panic!("the client plays on");
+        };
+        tick += 1;
+        apply_snapshot(&mut mine.session, tick, 0, &encode_snapshot(theirs, slot));
+        if word {
+            apply_event(&mut mine.session, &NetEvent::TeamOutOfLives.encode());
         }
+        assert_eq!(mine.session.vitals().is_alive(), alive);
         a.advance(1.0 / 60.0);
         match &a.phase {
             Some(Phase::Playing(mine)) => mine.team_out,
             _ => panic!("the client plays on"),
         }
     };
-    assert!(over_with(&mut a, 100.0), "his death is not here yet");
-    assert!(over_with(&mut a, 0.0));
-    assert!(over_with(&mut a, 0.0));
-    assert!(!over_with(&mut a, 100.0), "he plays again");
+    let host = &mut theirs.session;
+    assert!(!over(host, true, false));
+    assert!(over(host, true, true), "his death is not here yet");
+    host.as_seat(slot, |s| s.hurt_by_world(1.0e6));
+    assert_eq!(host.player_info(slot).map(|p| p.alive), Some(false));
+    assert!(over(host, false, false));
+    assert!(over(host, false, false));
+    host.as_seat(slot, |s| s.set_vitals(100.0, 0.0));
+    assert!(!over(host, true, false), "he plays again");
     drop_saves(&dir);
+    drop_saves(&host_dir);
 }
 
 /// T09-577: a chapter that has begun is saved, so "Continue" comes back to it.
