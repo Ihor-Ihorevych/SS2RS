@@ -83,6 +83,10 @@
 //!   it): the original's call evaluation refuses anything but one object. An action on a group
 //!   is the other way round (every member gets it, [`MacroValue::entities`]).
 //!
+//! * **What the scripts do can be followed** (T09-864): at the log level `debug` (`SS2_LOG=
+//!   ss2_game::macros=debug`) every thread that starts and every action a script gives, with its
+//!   arguments, whom it was for and what came of it, is a line of the log.
+//!
 //! Sim-safe: ordered maps only, no clock of its own (the caller passes `dt` and a fixed tick rate),
 //! so the same calls always give the same host calls in the same order.
 
@@ -260,6 +264,10 @@ pub trait MacroHost {
     /// may be dead with `This Eq NULL`). The default host destroys nothing.
     fn is_gone(&self, _entity: EntityId) -> bool {
         false
+    }
+    /// What the log calls `entity` (T09-864).
+    fn name_of(&self, entity: EntityId) -> String {
+        format!("#{}", entity.index())
     }
 }
 
@@ -1365,6 +1373,37 @@ impl MacroRuntime {
         }
     }
 
+    /// A line of the log (module docs): what the thread of `scope` did, and to whom.
+    fn note(
+        &self,
+        scope: Scope,
+        root: Root,
+        what: std::fmt::Arguments<'_>,
+        target: Option<&MacroValue>,
+        host: &dyn MacroHost,
+    ) {
+        let Some(instance) = self.instances.get(scope.instance) else {
+            return;
+        };
+        let function = instance.program.functions.get(root.function);
+        let targets: Vec<String> = target
+            .map(MacroValue::entities)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| host.name_of(t))
+            .collect();
+        tracing::debug!(
+            tick = self.tick,
+            thread = scope.thread,
+            this = %host.name_of(scope.this),
+            targets = %targets.join(", "),
+            "script {}.{}{}: {what}",
+            host.name_of(instance.entity),
+            function.map_or("?", |f| f.name.as_str()),
+            root.handler.map_or(String::new(), |h| format!(" handler {h}")),
+        );
+    }
+
     /// Run thread `id` until it blocks, finishes or uses up [`MAX_STEPS_PER_RUN`].
     #[allow(clippy::too_many_lines)]
     fn run_thread(&mut self, id: u32, host: &mut dyn MacroHost) {
@@ -1379,6 +1418,11 @@ impl MacroRuntime {
         };
         let instance = scope.instance;
         let root = thread.root;
+        let fresh = matches!(thread.frames.as_slice(), [f] if f.pc == 0);
+        let followed = tracing::enabled!(tracing::Level::DEBUG);
+        if followed && fresh {
+            self.note(scope, root, format_args!("starts"), None, host);
+        }
         let program = Arc::clone(&self.instances[instance].program);
         for _ in 0..MAX_STEPS_PER_RUN {
             let Some(thread) = self.threads.get_mut(&id) else {
@@ -1414,6 +1458,11 @@ impl MacroRuntime {
                     if name == "StartFunction"
                         && let Some(child) = self.start_function_action(&target, &args)
                     {
+                        if followed {
+                            let how = if *is_async { "async " } else { "" };
+                            let what = format_args!("{how}{name}{args:?} -> thread {child}");
+                            self.note(scope, root, what, Some(&target), host);
+                        }
                         // T09-862: the action lasts as long as the function it started.
                         if *is_async {
                             continue;
@@ -1429,7 +1478,13 @@ impl MacroRuntime {
                         self.count(format!("Action {name} (empty variable)"));
                         continue;
                     }
-                    match host.action(&target, name, &args) {
+                    let outcome = host.action(&target, name, &args);
+                    if followed {
+                        let how = if *is_async { "async " } else { "" };
+                        let what = format_args!("{how}{name}{args:?} -> {outcome:?}");
+                        self.note(scope, root, what, Some(&target), host);
+                    }
+                    match outcome {
                         ActionOutcome::Done => {}
                         ActionOutcome::Unsupported => self.count(format!("Action {name}")),
                         ActionOutcome::Yield if !*is_async => {
