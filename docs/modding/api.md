@@ -112,7 +112,7 @@ A mod **cannot define settings or console variables yet**. What exists belongs t
 | Settings file | `<config dir>/SS2RS/settings.toml` (on Windows `%APPDATA%\SS2RS\settings.toml`) | keys `vsync` (default `true`), `fullscreen` (`false`), `master_volume` (`0.8`), `music_volume` (`0.6`), `sfx_volume` (`0.8`); volumes are clamped to 0..1 |
 | Command line | `ss2-app [--connect HOST[:PORT] \| --listen] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...` | `--set` accepts the five settings above; booleans accept `on/off`, `1/0`, `true/false` |
 | Environment | `SS2_DATA_DIR` (the install), `SS2_LOG` (log filter, for example `SS2_LOG=ss2_vfs=debug`) | |
-| Console variable | `sv_cheats` (bool, default `0`) | must be `1` before `god`, `noclip`, `notarget`, `give <item> [amount]`, `spawn <class> [count]`, `killall`, `skip` work ([cheats](../CHEATS.md)) |
+| Console variable | `sv_cheats` (bool, default `0`) | must be `1` before `god`, `noclip`, `notarget`, `give <item> [amount]`, `spawn <class> [count]`, `killall`, `skip`, `slowmotion`, `timeslower`, `timefaster` work ([cheats](../CHEATS.md)) |
 
 A mod may name an item or class in a cheat command only if the game has it. Whether a mod can *add* items, classes or
 variables is the open question of the Mod API (below).
@@ -126,11 +126,10 @@ None of these exists; do not write a mod that expects one.
 - **A Mod API**: registering entity classes, subscribing to events, spawning or damaging things, UI hooks, replication
   attributes, a stability policy (T13-005, after the entity API is stable).
 - **Loading native game modules** (`.dll`): never. A mod like `InSamnity! 2` can only have its content used.
-- **Choosing a mod in the program**: the MODS page and `--mod` exist (T13-001b, T13-007); there are no per-profile lists and no order editor.
-  How several mods combine is SS2RS's own rule, in [Mod loading](../MOD_LOADING.md).
 - **Mod versions and dependencies.** There is no version field, and no way to say "needs mod B". `REQUIRES_PATCH` only
   speaks about the game's patch level.
 - **Mods in multiplayer**: mod list and hash in the handshake, mismatch handling (T13-006).
 - **Checks of references inside binary files**, JSON output, a way to silence a lint (T13-009b).
-- **Authoring tools**: converters from PNG, glTF or WAV into the game's formats, a level editor, a `.gro` packer.
+- **Authoring tools** for models and levels: a glTF converter, a level editor. (PNG to `.tex` is `asset-export png2tex`, the
+  `.gro` packer is `gro-tool pack`; sounds need no converter, `.wav` and `.ogg` are read as they are.)
 - **Hot reload of a mod**, and a published stability promise for any of the file or key names on this page.

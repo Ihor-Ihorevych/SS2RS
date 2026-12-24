@@ -404,13 +404,7 @@ impl PatrolState {
         if patrol.goal.is_none_or(|g| g.pass_through) {
             return false;
         }
-        if speed >= STILL_SPEED {
-            patrol.braking |=
-                deceleration > 0.0 && distance <= braking_distance(speed, deceleration);
-            false
-        } else {
-            patrol.braking
-        }
+        brake_to_stop(&mut patrol.braking, distance, speed, deceleration)
     }
 
     /// The puppet reached the patrol's goal point (`OnBehaviorFinished` in the patrol state): the
@@ -492,6 +486,23 @@ impl PatrolState {
         } else {
             1.0
         }
+    }
+}
+
+/// The braking to a goal a puppet stops at, for a patrol and a tactic's mover (T09-127): `braking`
+/// latches once the puppet, still walking, is within its braking distance, and it has arrived when
+/// it then stands, wherever that is.
+pub(crate) fn brake_to_stop(
+    braking: &mut bool,
+    distance: f32,
+    speed: f32,
+    deceleration: f32,
+) -> bool {
+    if speed >= STILL_SPEED {
+        *braking |= deceleration > 0.0 && distance <= braking_distance(speed, deceleration);
+        false
+    } else {
+        *braking
     }
 }
 

@@ -658,6 +658,7 @@ fn named_surface(name: &str, material: MaterialRef, master: Option<usize>) -> Su
         tangents: None,
         uv_sets: Vec::new(),
         uv_map_ids: Vec::new(),
+        uv_map_names: Vec::new(),
         bone_weights: None,
         bone_indices: None,
         bone_palette: Vec::new(),

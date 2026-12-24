@@ -248,7 +248,7 @@ pub struct CloudsEffect {
     pub member_13: bool,
     /// `.26`.
     pub member_26: bool,
-    /// `.14`: a vector.
+    /// `.14`: the point the shafts of light come from, relative to the effect (T01-177); not the puffs' centre.
     pub member_14: [f32; 3],
     /// `.28` and `.29`: colours.
     pub colors_28_29: [u32; 2],

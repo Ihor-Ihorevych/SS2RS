@@ -30,6 +30,6 @@ Seventeen unit tests and a doctest: exact stepping at five rates, phase order an
 
 ## Not covered (follow-up T09-029b)
 
-- **It has only run against toy systems.** There is no player, weapon or enemy to put in a scenario yet, so the "scripted player and enemy setups" are the means (`at`, systems, probes), not actual setups; and nothing proves the harness fits the gameplay systems until they exist. T09-029b is to write the first real scenarios (a weapon's time-to-kill table, an enemy reaching a point) when they do.
-- **Input is not scripted by name**: there is no recorded-input player (T07-019 plans a movement validation harness from recorded inputs); a scenario drives the world by systems and actions.
+- **The real scenarios are few** (`crates/ss2-game/tests/weapon_scenarios.rs`, T09-029b): what a shot of each hitscan and projectile weapon takes off a dummy and how long it takes to kill it, and an enemy walking up to a player. There are none with melee, ammunition, reload, flight time or level geometry.
+- **Input is not scripted by name**: recorded inputs are replayed by their own test (`crates/ss2-physics/tests/movement_replay.rs`, T07-019), not by the harness; a scenario drives the world by systems and actions.
 - **Probes are `f64` numbers only**: a position is three probes. No assertion library beyond `Series` and `Outcome` (plain `assert!` does the rest), no failure report showing the series, and no multi-client scenario (a server and two clients over the simulated network, T08-029).

@@ -20,6 +20,11 @@ impl PlaySession {
         self.cheated |= god || notarget;
     }
 
+    /// The world's clock was slowed or hurried by a time command (T09-817): the level is a cheated one.
+    pub fn cheat_time(&mut self) {
+        self.cheated = true;
+    }
+
     /// Fly through walls (`true`) or walk again. `false` when that cannot be done now (dead, or at a wheel).
     pub fn cheat_flying(&mut self, on: bool) -> bool {
         if self.drive.is_some() || !self.vitals.is_alive() {

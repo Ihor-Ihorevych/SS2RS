@@ -37,6 +37,7 @@ fn puppet(id: u32, stretch: f32) -> Record {
 
 fn body() -> PuppetBody {
     PuppetBody {
+        health_bar: Default::default(),
         stretch: FILE_STRETCH,
         view_origin: Vec3::new(0.0, 1.5, 0.0),
         view_sitting: None,
@@ -360,6 +361,7 @@ fn a_shot_at_a_big_enemys_head_hits_and_one_above_it_misses() {
     let (small, id) = world(
         1.0,
         PuppetBody {
+            health_bar: Default::default(),
             stretch: 1.0,
             ..body()
         },
@@ -530,6 +532,7 @@ fn a_shot_meets_a_bone_driven_part_where_the_clip_drew_it() {
         let (mut world, id) = world(
             PLACED_STRETCH,
             PuppetBody {
+                health_bar: Default::default(),
                 bones_move_hulls: follows,
                 ..body()
             },
@@ -573,6 +576,7 @@ fn a_bone_driven_puppet_takes_its_pose_from_its_own_clip_in_the_simulation() {
         let (mut world, id) = world(
             PLACED_STRETCH,
             PuppetBody {
+                health_bar: Default::default(),
                 bones_move_hulls: follows,
                 ..body()
             },

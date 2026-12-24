@@ -540,7 +540,11 @@ impl PuppetRuntime {
         // T09-268: a flier the app moves in three dimensions is there only at the marker's
         // height (a walker's report is horizontal, as the original's).
         run.pass_reach = self.motion.map_or(0.0, |m| m.pass_speed) * env.dt;
-        if run.take_arrival(self.position, self.flies_free()) {
+        let walk = (
+            self.vigour.walk(env.now, env.dt).length(),
+            self.stop_deceleration(),
+        );
+        if run.take_arrival(self.position, self.flies_free(), walk) {
             let out = run.on_goal_point_reached(&mover_env, &mut markers, &mut rng);
             tick.events.extend(out.events);
             command = out.command.or(command);
@@ -615,6 +619,14 @@ impl PuppetRuntime {
                 || (self.position.y - point.y).abs() <= crate::tactics::GOAL_REACHED_RADIUS)
     }
 
+    /// How fast the puppet brakes to a goal it stops at, m/s².
+    fn stop_deceleration(&self) -> f32 {
+        self.motion
+            .as_ref()
+            .and_then(|m| m.environment(self.medium()))
+            .map_or(0.0, |e| e.deceleration * self.patrol_thrust().1)
+    }
+
     /// The brain's patrol state (`BS_PATROLLING_MARKERS`) this tick.
     fn patrol_state_tick(&mut self, env: &PatrolEnv<'_>, mut tick: PatrolTick) -> PatrolTick {
         tick.uses_navigation = false;
@@ -627,11 +639,7 @@ impl PuppetRuntime {
         };
         let in_3d = self.flies_free();
         // T09-127: one that something holds back within its braking distance is there too.
-        let deceleration = self
-            .motion
-            .as_ref()
-            .and_then(|m| m.environment(self.medium()))
-            .map_or(0.0, |e| e.deceleration * self.patrol_thrust().1);
+        let deceleration = self.stop_deceleration();
         let held = !in_3d
             && self.patrol.held_short(
                 (goal.point.x - self.position.x).hypot(goal.point.z - self.position.z),

@@ -25,6 +25,8 @@ nothing. In a co-op game every command is refused; see "Co-op" below.
 | `spawn <class> [count]` | creates enemies or objects in front of the player | count 1 to 64 (default 1) |
 | `killall` | kills every enemy of the level | |
 | `skip` | finishes the level at once | |
+| `slowmotion` | the world runs at an eighth of its speed, or at 1 again | single player |
+| `timeslower`, `timefaster` | halve or double the speed of the world | single player; sounds keep their pitch |
 
 Names are lower-cased and may contain letters, digits, `_` and `.`; anything else is refused. The console says what it
 understood (`give shotgun x3`). Whether the item or class exists is decided when the game applies the request, because the

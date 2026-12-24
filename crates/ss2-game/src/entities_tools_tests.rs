@@ -240,6 +240,7 @@ fn an_item_tool_is_made_with_its_holder_slot_at_the_hand() {
             model: None,
         },
         holder,
+        stretch: 1.75,
         ..shells()
     });
     world.set_script_tool(
@@ -266,7 +267,19 @@ fn an_item_tool_is_made_with_its_holder_slot_at_the_hand() {
         .unwrap()
         .world_from_model()
         .transform_point3(hand().position);
-    assert!((throws[0].origin.unwrap() - (hand - holder)).length() < 1e-4);
+    assert!((throws[0].origin.unwrap() - (hand - holder * 1.75)).length() < 1e-4);
+    // T09-818: the item is made at the tool's size.
+    assert!((throws[0].stretch - 1.75).abs() < 1e-6);
+    let item = world
+        .throw_item("SShellsItemEntity", None, hand, Vec3::ZERO)
+        .unwrap();
+    world.set_item_stretch(item, throws[0].stretch);
+    let drawn = world
+        .alive_items()
+        .find(|i| i.entity == item)
+        .unwrap()
+        .drawn_transform();
+    assert!((drawn.x_axis.length() - 1.75).abs() < 1e-4, "{drawn:?}");
 }
 
 /// A neanderthal: a body capsule and the box of its left hand, the shield on that hand with 40

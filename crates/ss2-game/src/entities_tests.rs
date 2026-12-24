@@ -6855,6 +6855,7 @@ fn a_bigger_puppet_plays_its_run_slower() {
     puppet.params_path = Some("p.ep".into());
     puppet.stretch = 1.5;
     puppet.body = Some(crate::puppet_body::PuppetBody {
+        health_bar: Default::default(),
         stretch: 2.0,
         view_origin: Vec3::Y,
         view_sitting: None,
@@ -7347,6 +7348,7 @@ fn a_puppet_s_eyes_move_with_its_pose() {
     puppet.position = Vec3::ZERO;
     puppet.model_transform = Mat4::IDENTITY;
     puppet.body = Some(crate::puppet_body::PuppetBody {
+        health_bar: Default::default(),
         stretch: 2.0,
         view_origin: Vec3::Y * 1.5,
         view_sitting: Some(Vec3::Y * 0.8),

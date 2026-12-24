@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! asset-export tex  <FILE> -o out.png                          one texture file
+//! asset-export png2tex <FILE.png> -o out.tex                   a texture for a mod
 //! asset-export tex  --install DIR <VFS PATH> -o out.png        one texture of the install
 //! asset-export tex  --all <FOLDER> -o OUTDIR [--install DIR]   a whole folder + manifest
 //! asset-export sheet <FILES...> -o sheet.png                   contact sheet (+ sheet.json)
@@ -26,6 +27,7 @@ use asset_export::error::ExportError;
 use asset_export::levels::{self, census_of_install};
 use asset_export::mesh::{GltfFormat, LodSel, MeshOptions};
 use asset_export::numbers;
+use asset_export::png2tex::{TexKind, png_to_tex};
 use asset_export::sheet::export_sheet;
 use asset_export::source::Source;
 use asset_export::tex::{Channels, FaceSel, TexOptions};
@@ -50,6 +52,8 @@ struct Cli {
 enum Command {
     /// Export a `.tex` texture to PNG.
     Tex(TexArgs),
+    /// Make a `.tex` texture from a PNG, for a mod.
+    Png2tex(Png2texArgs),
     /// Make a contact sheet PNG of several textures.
     Sheet(SheetArgs),
     /// Export a `.bmf` mesh or a `.mdl` model to glTF 2.0 (with --all: the `.bmf` files).
@@ -77,6 +81,43 @@ struct LevelsArgs {
     /// Print JSON instead of a table.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args)]
+struct Png2texArgs {
+    /// The picture; each side a power of two.
+    input: PathBuf,
+    /// The `.tex` file to write.
+    #[arg(short, long, value_name = "FILE")]
+    output: PathBuf,
+    /// auto (DXT1, or DXT5 with alpha; with mips), rgb, rgba (lossless, no mips), dxt1 or dxt5.
+    #[arg(long, default_value = "auto", value_name = "NAME")]
+    format: String,
+    /// The texture does not repeat past its edges (menu and interface pictures).
+    #[arg(long)]
+    clamp: bool,
+}
+
+fn run_png2tex(args: &Png2texArgs) -> anyhow::Result<ExitCode> {
+    let kind = match args.format.to_lowercase().as_str() {
+        "auto" => TexKind::Auto,
+        "rgb" => TexKind::Rgb,
+        "rgba" => TexKind::Rgba,
+        "dxt1" => TexKind::Dxt1,
+        "dxt5" => TexKind::Dxt5,
+        other => bail!("--format must be auto, rgb, rgba, dxt1 or dxt5, not `{other}`"),
+    };
+    let png = std::fs::read(&args.input)
+        .with_context(|| format!("cannot read {}", args.input.display()))?;
+    let tex = png_to_tex(&png, kind, args.clamp)?;
+    write_file(&args.output, &tex)?;
+    eprintln!(
+        "{} -> {} ({} bytes)",
+        args.input.display(),
+        args.output.display(),
+        tex.len()
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 #[derive(Args)]
@@ -516,6 +557,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Command::Tex(a) => run_tex(&cli, a),
+        Command::Png2tex(a) => run_png2tex(a),
         Command::Sheet(a) => run_sheet(&cli, a),
         Command::Mesh(a) => run_mesh(&cli, a),
         Command::Coverage(a) => run_coverage(&cli, a),

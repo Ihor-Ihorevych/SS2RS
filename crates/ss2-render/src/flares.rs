@@ -46,11 +46,11 @@ pub(crate) struct FlaresGpu {
 /// The flares' shader as the device gets it: with the world's depth buffer read as a multisampled texture when the world's
 /// targets are (the one shader the renderer edits before use; `shader_validation_tests` checks both forms).
 pub(crate) fn wgsl(multisampled: bool) -> String {
-    let source = include_str!("flares.wgsl");
+    let source = crate::shader_source::get("flares.wgsl", include_str!("flares.wgsl"));
     if multisampled {
         source.replace("texture_depth_2d", "texture_depth_multisampled_2d")
     } else {
-        source.to_string()
+        source.into_owned()
     }
 }
 

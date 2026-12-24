@@ -1533,3 +1533,25 @@ fn an_action_on_a_group_reaches_those_who_are_left() {
         assert_eq!(done, ActionOutcome::Done);
     }
 }
+
+/// T09-817: a script marks a mini-boss, and a bar stands over its body with its health.
+#[test]
+fn a_marked_mini_boss_has_a_health_bar_over_it() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [1.0, 0.0, 2.0], 100)])[0];
+    assert!(world.mini_boss_bars().is_empty());
+    assert_eq!(
+        world.action_for_test(e(p), "macMarkAsMiniBoss", &[]),
+        crate::macros::ActionOutcome::Done
+    );
+    let bars = world.mini_boss_bars();
+    assert_eq!(bars.len(), 1);
+    let puppet = world.puppet(p).unwrap();
+    assert!(bars[0].centre.y > puppet.position.y);
+    assert_eq!(
+        (bars[0].width, bars[0].cull, bars[0].ratio),
+        (2.0, 1000.0, 1.0)
+    );
+    assert!(bars[0].in_range(bars[0].centre + Vec3::X * 900.0));
+    assert!(!bars[0].in_range(bars[0].centre + Vec3::X * 1100.0));
+}

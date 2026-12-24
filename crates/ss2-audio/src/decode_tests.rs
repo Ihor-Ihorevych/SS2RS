@@ -283,12 +283,9 @@ fn impossible_headers_are_refused() {
     assert!(decode(&wav(1, 1, 8000, 12, &d)).is_err(), "12-bit PCM");
     assert!(
         decode(&wav(2, 1, 8000, 4, &d)).is_err(),
-        "Microsoft ADPCM is not read"
+        "Microsoft ADPCM without coefficients"
     );
-    assert!(
-        decode(&wav(6, 1, 8000, 8, &d)).is_err(),
-        "A-law is not read"
-    );
+    assert!(decode(&wav(6, 1, 8000, 16, &d)).is_err(), "16-bit A-law");
     assert!(
         decode(&wav(0x55, 1, 8000, 0, &d)).is_err(),
         "MP3 in a WAV is not read"
@@ -469,6 +466,148 @@ fn damaged_ima_blocks_are_refused_or_decoded_never_a_panic() {
         let mut damaged = good.clone();
         damaged[i] ^= 0xA5;
         let _ = decode(&damaged);
+    }
+}
+
+// ---- Microsoft ADPCM, A-law, µ-law --------------------------------------------------------------------------------------------------
+
+const MS_STANDARD: [(i16, i16); 7] = [
+    (256, 0),
+    (512, -256),
+    (0, 0),
+    (192, 64),
+    (240, 0),
+    (460, -208),
+    (392, -232),
+];
+
+fn ms_fmt(channels: u16, block_align: u16, per_block: u16, pairs: &[(i16, i16)]) -> Vec<u8> {
+    let mut f = fmt_body(2, channels, 22_050, 4);
+    f[12..14].copy_from_slice(&block_align.to_le_bytes());
+    f.extend_from_slice(&(4 + 4 * pairs.len() as u16).to_le_bytes());
+    f.extend_from_slice(&per_block.to_le_bytes());
+    f.extend_from_slice(&(pairs.len() as u16).to_le_bytes());
+    for (a, b) in pairs {
+        f.extend_from_slice(&a.to_le_bytes());
+        f.extend_from_slice(&b.to_le_bytes());
+    }
+    f
+}
+
+fn ms_file(channels: u16, block_align: u16, data: &[u8], pairs: &[(i16, i16)]) -> Vec<u8> {
+    riff(&[
+        chunk(b"fmt ", &ms_fmt(channels, block_align, 0, pairs)),
+        chunk(b"data", data),
+    ])
+}
+
+/// A mono block: pair number, step size, newer and older sample, then the nibble bytes.
+fn ms_block(pair: u8, delta: i16, newer: i16, older: i16, nibbles: &[u8]) -> Vec<u8> {
+    let mut b = vec![pair];
+    for v in [delta, newer, older] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(nibbles);
+    b
+}
+
+fn as_i16(pcm: &Pcm) -> Vec<i32> {
+    pcm.samples.iter().map(|s| (s * 32768.0) as i32).collect()
+}
+
+#[test]
+fn microsoft_adpcm_gives_the_samples_worked_out_by_hand() {
+    // Pair 0 predicts the last sample. +1 step of 16 from 100; the step 230*16/256 = 14 is held at 16, and -1 step of it.
+    let block = ms_block(0, 16, 100, 50, &[0x1F]);
+    let pcm = decode(&ms_file(1, 8, &block, &MS_STANDARD)).unwrap();
+    assert_eq!(as_i16(&pcm), [50, 100, 116, 100]);
+    // Pair 1 predicts a straight line: 2*100 - 50, then 2*150 - 100. The high nibble is first.
+    let block = ms_block(1, 16, 100, 50, &[0x00]);
+    let pcm = decode(&ms_file(1, 8, &block, &MS_STANDARD)).unwrap();
+    assert_eq!(as_i16(&pcm), [50, 100, 150, 200]);
+    // Pair 3 from -1 and 0 predicts -192/256: rounded toward zero, not down.
+    let block = ms_block(3, 16, -1, 0, &[0x00]);
+    let pcm = decode(&ms_file(1, 8, &block, &MS_STANDARD)).unwrap();
+    assert_eq!(as_i16(&pcm)[..3], [0, -1, 0]);
+    let file = ms_file(1, 8, &block, &MS_STANDARD);
+    let info = probe(&file).unwrap();
+    assert_eq!((info.codec, info.frames), (Codec::MsAdpcm, Some(4)));
+}
+
+#[test]
+fn microsoft_adpcm_trims_and_takes_a_short_last_block() {
+    let mut data = ms_block(0, 16, 1, 2, &[0; 3]);
+    data.extend(ms_block(0, 16, 3, 4, &[0]));
+    data.extend([0; 6]); // too short to be a block
+    let file = ms_file(1, 10, &data[..18], &MS_STANDARD);
+    assert_eq!(decode(&file).unwrap().samples.len(), 8 + 4);
+    let file = ms_file(1, 10, &data, &MS_STANDARD);
+    assert_eq!(probe(&file).unwrap().frames, Some(8 + 8));
+    let trimmed = riff(&[
+        chunk(b"fmt ", &ms_fmt(1, 10, 3, &MS_STANDARD)),
+        chunk(b"fact", &4u32.to_le_bytes()),
+        chunk(b"data", &data[..20]),
+    ]);
+    assert_eq!(
+        decode(&trimmed).unwrap().samples.len(),
+        4,
+        "3 a block, fact 4"
+    );
+}
+
+#[test]
+fn lying_and_cut_microsoft_adpcm_headers_are_errors_never_a_panic() {
+    let block = ms_block(0, 16, 1, 2, &[0x77; 9]);
+    for align in [0, 6] {
+        assert!(decode(&ms_file(1, align, &block, &MS_STANDARD)).is_err());
+    }
+    assert!(decode(&ms_file(3, 64, &block, &MS_STANDARD)).is_err());
+    assert!(
+        decode(&ms_file(1, 16, &block, &[])).is_err(),
+        "no coefficients"
+    );
+    let unknown = ms_block(7, 16, 1, 2, &[0]);
+    assert!(decode(&ms_file(1, 8, &unknown, &MS_STANDARD)).is_err());
+    let mut lying = ms_fmt(1, 16, 0, &MS_STANDARD);
+    lying[20..22].copy_from_slice(&200u16.to_le_bytes());
+    let lying = riff(&[chunk(b"fmt ", &lying), chunk(b"data", &block)]);
+    assert!(decode(&lying).is_err(), "more pairs than the chunk holds");
+    // The step triples with every nibble 8 and the file's own coefficients are as large as they can be: it saturates, nothing overflows.
+    let mut data = vec![0x88; 4096];
+    data[..7].copy_from_slice(&ms_block(0, i16::MAX, i16::MIN, i16::MIN, &[]));
+    let extreme = [(i16::MIN, i16::MIN)];
+    assert!(decode(&ms_file(1, 4096, &data, &extreme)).is_ok());
+    let good = ms_file(1, 16, &block, &MS_STANDARD);
+    for cut in 0..good.len() {
+        let _ = decode(&good[..cut]);
+    }
+    for i in 0..good.len() {
+        for flip in [0x01, 0x80, 0xFF] {
+            let mut damaged = good.clone();
+            damaged[i] ^= flip;
+            let _ = decode(&damaged);
+        }
+    }
+}
+
+#[test]
+fn a_law_and_mu_law_expand_as_g711_says() {
+    let pcm = decode(&wav(7, 1, 8000, 8, &[0xFF, 0x7F, 0x00, 0x80, 0xFE])).unwrap();
+    assert_eq!(as_i16(&pcm), [0, 0, -32124, 32124, 8]);
+    let pcm = decode(&wav(6, 1, 8000, 8, &[0xD5, 0x55, 0xAA, 0x2A, 0xC5])).unwrap();
+    assert_eq!(as_i16(&pcm), [8, -8, 32256, -32256, 264]);
+    let info = probe(&wav(6, 2, 8000, 8, &[0; 5])).unwrap();
+    assert_eq!((info.codec, info.frames), (Codec::ALaw, Some(2)));
+}
+
+/// Fixtures whose reference is FFmpeg's decoder: the Microsoft ADPCM blocks use all seven pairs, the G.711 files all 256 codes.
+#[test]
+fn ms_adpcm_and_g711_agree_with_ffmpeg() {
+    for name in ["ms_mono", "ms_stereo", "alaw", "mulaw"] {
+        let pcm = decode(&fixture(&format!("{name}.wav"))).unwrap();
+        let reference = decode(&fixture(&format!("{name}.ref.wav"))).unwrap();
+        assert_eq!(pcm.channels, reference.channels, "{name}");
+        assert!(pcm.samples == reference.samples, "{name} differs");
     }
 }
 

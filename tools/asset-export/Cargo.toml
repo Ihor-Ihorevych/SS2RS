@@ -42,6 +42,9 @@ ss2-render-api = { path = "../../crates/ss2-render-api" }
 ss2-world = { path = "../../crates/ss2-world" }
 ss2-format-wld = { path = "../../crates/ss2-format-wld" }
 ss2-video = { path = "../../crates/ss2-video" }
+# The CTSEMETA builder: `png2tex` writes `.tex` files with it (it has no dependencies of its own).
+ss2-testkit = { path = "../../crates/ss2-testkit" }
+flate2.workspace = true
 anyhow.workspace = true
 clap = { workspace = true, features = ["env"] }
 png.workspace = true
@@ -49,8 +52,6 @@ serde_json = "1"
 thiserror.workspace = true
 
 [dev-dependencies]
-ss2-testkit = { path = "../../crates/ss2-testkit" }
-flate2.workspace = true
 tempfile.workspace = true
 # An independent glTF reader: it parses and validates the files this tool writes (tests only).
 gltf = { version = "1", default-features = false, features = ["utils"] }

@@ -800,3 +800,32 @@ fn the_example_mod_names_no_game_file() {
     let readme = std::fs::read_to_string(examples_dir().join("README.md")).unwrap();
     assert!(readme.contains("CC0-1.0"));
 }
+
+/// The sound mod against an install that has the sound it replaces: one note, and the report the
+/// tutorial prints.
+#[test]
+fn the_sound_mod_replaces_one_file_of_the_base_game() {
+    let work = tempfile::tempdir().unwrap();
+    let install = work.path().join("install");
+    std::fs::create_dir(&install).unwrap();
+    fake_install(&install);
+    // In the patch archive of the invented install, so the base has the path the mod replaces.
+    write_gro(
+        &install,
+        "Patch_02_100_800000.gro",
+        &[(
+            "Content/SeriousSam2/Sounds/Menu/select2.wav",
+            "the game's sound",
+        )],
+    );
+    let folder = examples_dir().join("HelloSound");
+    let out = doctor(&install, &["--mod-dir", folder.to_str().unwrap()]);
+    let report = mod_section(&out);
+    assert_eq!(out.status.code(), Some(0), "{report}");
+    if std::env::var_os("UPDATE_MODDING_DOCS").is_some() {
+        println!("=== sound mod\n{report}");
+        return;
+    }
+    assert!(report.contains("MOD050"), "{report}");
+    assert!(page("tutorial.md").contains(&report), "{report}");
+}

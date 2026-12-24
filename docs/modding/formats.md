@@ -35,7 +35,7 @@ found, 2 wrong command line. More: [meta-dump](../META_DUMP.md), [asset-export](
 |---|---|---|---|---|
 | `.gro` | archive of the game's files | zip | `ss2-vfs` | any zip program |
 | `.mod`, `.nfo`, `.txt` mod files | descriptors | text | `ss2-vfs` | a text editor |
-| `.tex` | texture | CTSEMETA | `ss2-format-tex` | no |
+| `.tex` | texture | CTSEMETA | `ss2-format-tex` | `asset-export png2tex` |
 | `.bmf` | mesh | CTSEMETA | `ss2-format-bmf` | no |
 | `.mtr` | material (shader presets) | CTSEMETA | `ss2-format-mtr` | no |
 | `.mat`, `.scs`, `.scp`, `.sca`, `.mas` | physical materials and sound, particle, animation schemes | CTSEMETA | `ss2-format-mat` | no |

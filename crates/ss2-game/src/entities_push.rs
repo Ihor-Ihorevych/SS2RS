@@ -31,6 +31,14 @@ const LIE_OVER: f32 = 0.3;
 /// How far under a prop's box the floor it is pushed over is looked for, metres.
 const FLOOR_REACH: f32 = 0.2;
 
+/// The ends that `joints` tie to the world.
+fn world_ends<'a>(joints: impl Iterator<Item = &'a super::props_glue::PropJoint>) -> Vec<EntityId> {
+    joints
+        .filter(|j| !j.motor && (j.a.is_none() || j.b.is_none()))
+        .filter_map(|j| j.a.or(j.b))
+        .collect()
+}
+
 impl GameplayWorld {
     /// Whether `prop` is free to move as a body: it is there and not in the player's hands, has a
     /// mass, and every hull of it is on its body, which no joint, hinge, brace or slider holds.
@@ -73,6 +81,10 @@ impl GameplayWorld {
             }
             stays
         });
+        if broken {
+            let untied = world_ends(gone.iter());
+            self.drop_unheld_slabs(&untied);
+        }
         let mut freed = Vec::new();
         for joint in gone {
             if let Some(entity) = joint.entity.filter(|_| broken) {
@@ -110,6 +122,12 @@ impl GameplayWorld {
         {
             return None;
         }
+        // The props a target holds to the world, before it lets them go or ties them anew.
+        let untied = world_ends(
+            self.prop_joints
+                .iter()
+                .filter(|j| j.entity.is_some_and(|e| targets.contains(&e))),
+        );
         for &joint in targets {
             self.release_joints(|j| j.entity != Some(joint), false);
             self.tethers.retain(|_, t| t.joint != joint);
@@ -138,6 +156,7 @@ impl GameplayWorld {
                 pullable: true,
             });
         }
+        self.drop_unheld_slabs(&untied);
         Some(ActionOutcome::Done)
     }
 
