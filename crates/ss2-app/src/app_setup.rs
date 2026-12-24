@@ -169,8 +169,28 @@ mod tests {
             GameData::from_vfs(Arc::new(vfs)).unwrap(),
         )));
         assert_eq!(a.new_picker().focused(), Some("1_1_a"));
-        a.start_loading("1_2_b");
+        a.keep_last_level("1_2_b");
         assert_eq!(a.new_picker().focused(), Some("1_2_b"));
+    }
+
+    #[test]
+    fn a_level_entered_is_kept_as_the_last_one_unless_it_is_a_co_op_game() {
+        let mut a = app();
+        a.start_level = Some(crate::play::TEST_ROOM_ID.to_string());
+        super::super::tests::until_playing(&mut a);
+        assert_eq!(a.game.last_level, crate::play::TEST_ROOM_ID);
+        a.game.last_level.clear();
+        let args = crate::coop_runtime::CoopArgs {
+            role: crate::coop_runtime::CoopRole::Client {
+                addr: "127.0.0.1:9".into(),
+            },
+            name: "Ann".into(),
+            dedicated: false,
+            password: String::new(),
+        };
+        a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+        a.keep_last_level("1_2_b");
+        assert_eq!(a.game.last_level, "");
     }
 
     /// A level for deathmatch alone is not listed; one that says nothing is.

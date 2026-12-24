@@ -2330,6 +2330,8 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
     };
     theirs.session.seat_player(PlayerSlot(1), "Ann");
     queue_event(&mut theirs.session, &NetEvent::TeamOutOfLives);
+    // T09-269: the campaign's end too may come while the menu is up.
+    queue_event(&mut theirs.session, &NetEvent::CampaignEnd(String::new()));
     let events = take_events(&mut theirs.session);
     assert!(!events.is_empty());
     let snapshot = encode_snapshot(&theirs.session, PlayerSlot(1));
@@ -2351,6 +2353,7 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
         "nothing waits"
     );
     assert!(mine.team_out, "and it was acted on");
+    assert!(a.state.scene == Scene::Playing, "the end takes the screen");
     drop_saves(&dir);
     drop_saves(&host_dir);
 }

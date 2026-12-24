@@ -2182,6 +2182,8 @@ fn read_back(
     };
     let mut s = GameSettings {
         language: language_of(&get(LANGUAGE_ROW)?),
+        // No row of the screen (T10-164): kept as it was.
+        last_level: base.last_level.clone(),
         ..GameSettings::default()
     };
     let mode = get("window_mode")?;

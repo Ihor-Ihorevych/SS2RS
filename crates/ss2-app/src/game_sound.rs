@@ -1482,7 +1482,6 @@ impl AppAudio {
         }
     }
 
-    /// The sniper's zoom has run to its end (T09-015m): its sound plays once and stops with the zoom.
     /// Stop the loops a held trigger keeps: for a frame in which the player's weapons do not run (T09-853).
     pub(crate) fn hush_weapons(&mut self, sounds: &mut LevelAudio) {
         if let Some(audio) = &mut self.audio {
@@ -1497,6 +1496,7 @@ impl AppAudio {
         }
     }
 
+    /// The sniper's zoom has run to its end (T09-015m): its sound plays once and stops with the zoom.
     pub(crate) fn sniper_zoom(&mut self, sounds: &mut LevelAudio, vfs: &dyn Vfs, full: bool) {
         if let Some(audio) = &mut self.audio {
             sounds.weapons.sniper_zoom(audio, vfs, full);

@@ -2357,4 +2357,7 @@ fn the_last_level_is_kept() {
     s.last_level = "1_2_village".to_string();
     let back = GameSettings::default().with_options_text(&s.options_text());
     assert_eq!(back.last_level, "1_2_village");
+    // A change on the options screen does not lose it.
+    let read = applied_settings_over(&screen_for(&s), &s).expect("the screen reads");
+    assert_eq!(read.last_level, "1_2_village");
 }

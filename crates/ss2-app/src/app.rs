@@ -1569,7 +1569,6 @@ impl App {
         self.close_slots();
         self.setup = None;
         self.stop_demo();
-        self.keep_last_level(id);
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1781,6 +1780,8 @@ impl App {
         if let Some(coop) = &mut self.coop {
             coop.level_started(&mut session, &level_id);
         }
+        // T10-164: here, after the co-op game of a hosted level has been made.
+        self.keep_last_level(&level_id);
         let static_casters = crate::blob_shadow::static_casters(session.scene());
         self.forget_dropped_input();
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
@@ -3927,6 +3928,10 @@ impl App {
             self.start_loading(&level);
         }
         if let Some(movie) = client_end {
+            // T09-853: the end may come while a menu is up: its movies and statistics take the screen.
+            self.state.scene = Scene::Playing;
+            self.hud.close_netricsa();
+            self.close_slots();
             self.leave_level(None);
             self.level_over(None, Some(movie));
         }

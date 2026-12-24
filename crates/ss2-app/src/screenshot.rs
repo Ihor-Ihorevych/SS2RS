@@ -534,7 +534,6 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
-/// Write `image` to `out` as a PNG, creating the folder; an existing file is replaced.
 fn setup_shot(
     what: &str,
     renderer: &mut Renderer,
@@ -689,6 +688,7 @@ fn slots_shot(
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
+/// Write `image` to `out` as a PNG, creating the folder; an existing file is replaced.
 pub fn save_png(out: &Path, image: &ImageRgba8) -> Result<(), String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
