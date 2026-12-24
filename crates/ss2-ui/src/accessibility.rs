@@ -586,6 +586,17 @@ impl AccessibilitySettings {
         StatusPalette::for_mode(self.colorblind)
     }
 
+    /// The colours the HUD's status indicators change to, `None` to keep the original's: for typical colour vision, and
+    /// for tritanopia, where the correction of the whole picture already sets the original's further apart.
+    pub fn hud_palette(&self) -> Option<StatusPalette> {
+        match self.colorblind {
+            ColorblindMode::None | ColorblindMode::Tritanopia => None,
+            ColorblindMode::Protanopia | ColorblindMode::Deuteranopia => {
+                Some(self.status_palette())
+            }
+        }
+    }
+
     /// How strong flashes may be, as a multiplier on their alpha: 1 normally, 0.25 with reduced flashing.
     pub fn flash_strength(&self) -> f32 {
         if self.reduce_flashing { 0.25 } else { 1.0 }
@@ -1175,11 +1186,11 @@ mod tests {
 mod corrected_palette_tests {
     use super::*;
 
-    /// The colour-blind correction of the whole picture runs over the HUD too (T10-010b): the safe palette has to stay
-    /// apart after it, and further than the original's colours. For deuteranopia it lands a little under
-    /// [`MIN_DISTINGUISHABLE`] (194 of 200).
+    /// The colour-blind correction of the whole picture runs over the HUD too (T10-010b): the palette is swapped only
+    /// where that sets the three further apart than the original's colours under the same correction. For
+    /// deuteranopia it lands a little under [`MIN_DISTINGUISHABLE`] (194 of 200).
     #[test]
-    fn the_safe_palette_stays_apart_under_the_picture_correction() {
+    fn the_hud_palette_is_swapped_only_where_it_reads_better_under_the_picture_correction() {
         for mode in [
             ColorblindMode::Protanopia,
             ColorblindMode::Deuteranopia,
@@ -1188,25 +1199,32 @@ mod corrected_palette_tests {
             let m = correction(mode).expect("a correction");
             let seen =
                 |c: [f32; 3]| m.map(|row| clamp01(row[0] * c[0] + row[1] * c[1] + row[2] * c[2]));
-            let p = StatusPalette::safe();
-            let corrected = StatusPalette {
-                good: seen(p.good),
-                caution: seen(p.caution),
-                danger: seen(p.danger),
+            let after = |p: StatusPalette| {
+                StatusPalette {
+                    good: seen(p.good),
+                    caution: seen(p.caution),
+                    danger: seen(p.danger),
+                }
+                .min_difference(mode)
             };
-            let original = StatusPalette {
-                good: seen([0.0, 1.0, 0.0]),
-                caution: seen([1.0, 1.0, 0.0]),
-                danger: seen([1.0, 0.0, 0.0]),
+            let safe = after(StatusPalette::safe());
+            let was = after(StatusPalette {
+                good: [0.0, 1.0, 0.0],
+                caution: [1.0, 1.0, 0.0],
+                danger: [1.0, 0.0, 0.0],
+            });
+            let player = AccessibilitySettings {
+                colorblind: mode,
+                ..AccessibilitySettings::default()
             };
-            let (safe, was) = (
-                corrected.min_difference(mode),
-                original.min_difference(mode),
+            assert_eq!(
+                player.hud_palette().is_some(),
+                safe > was,
+                "{mode:?}: {safe} {was}"
             );
-            assert!(
-                safe > 0.95 * MIN_DISTINGUISHABLE && safe > was,
-                "{mode:?}: safe {safe}, the original's {was}"
-            );
+            let shown = if safe > was { safe } else { was };
+            assert!(shown > 0.95 * MIN_DISTINGUISHABLE, "{mode:?}: {shown}");
         }
+        assert_eq!(AccessibilitySettings::default().hud_palette(), None);
     }
 }

@@ -155,6 +155,16 @@ impl MenuView {
         }
     }
 
+    /// The smallest text for a display at the system scale factor `dpi` in a window of `window` pixels (T10-057b).
+    pub(crate) fn set_system_scale(&mut self, dpi: f32, window: (u32, u32)) {
+        let pixels = crate::window_canvas(window.0, window.1).map_or(0.0, |c| c.scale);
+        self.hud.min_text = if pixels > 0.0 {
+            ss2_ui::scale::min_text_px(dpi) / pixels
+        } else {
+            0.0
+        };
+    }
+
     /// Tell the menus how big the window is: their backgrounds fill what it shows (T10-017b).
     pub(crate) fn set_window(&self, window: (u32, u32)) {
         let (Some(assets), Some(m)) = (&self.assets, crate::window_metrics(window.0, window.1))

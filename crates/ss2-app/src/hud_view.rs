@@ -20,7 +20,7 @@ use ss2_game::weapon_switch::strength_rank;
 use ss2_render::{ImageHandle, Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
-use ss2_ui::accessibility::{AccessibilitySettings, ColorblindMode, StatusPalette};
+use ss2_ui::accessibility::{AccessibilitySettings, StatusPalette};
 use ss2_ui::high_contrast;
 use ss2_ui::hud::{
     AmmoIcon, BossShown, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState,
@@ -49,6 +49,8 @@ pub(crate) struct HudView {
     user_scale: f32,
     /// The player's accessibility options, as far as the HUD draws them (T10-010b).
     access: AccessibilitySettings,
+    /// The lowest line of text on this display, window pixels (T10-057b).
+    min_text_px: f32,
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
@@ -219,7 +221,7 @@ const WAY_MARK_PIXELS: f32 = 100.0;
 
 /// The status colours of the options, `None` for a player who keeps the original's.
 pub(crate) fn status_palette(access: &AccessibilitySettings) -> Option<StatusPalette> {
-    (access.colorblind != ColorblindMode::None).then(|| access.status_palette())
+    access.hud_palette()
 }
 
 /// One of [`health_color`]'s three in `palette`'s colour of the same meaning.
@@ -289,6 +291,7 @@ impl HudView {
             narrow: false,
             user_scale: 1.0,
             access: AccessibilitySettings::default(),
+            min_text_px: 0.0,
             ui: UiFrame::new(),
             boss: None,
             boss_invulnerable: false,
@@ -682,6 +685,7 @@ impl HudView {
         .map(|m| {
             m.with_user_scale(self.user_scale)
                 .with_text_scale(self.access.text_scale)
+                .with_min_text(self.min_text_px)
         });
         if let Some(m) = &metrics {
             // T10-162: the boss's bar and the power-ups stack with the state's own elements.
@@ -844,6 +848,11 @@ impl HudView {
     /// Keep the HUD out of the window's edges, `insets` deep, from the next [`HudView::build`] on.
     pub(crate) fn set_insets(&mut self, insets: Insets) {
         self.insets = insets;
+    }
+
+    /// The display's system scale factor, which sets the smallest text (T10-057b).
+    pub(crate) fn set_system_scale(&mut self, scale: f32) {
+        self.min_text_px = ss2_ui::scale::min_text_px(scale);
     }
 
     /// The player's UI size (T10-080), from the next [`HudView::build`] on.
@@ -1541,6 +1550,7 @@ mod tests {
 #[cfg(test)]
 mod access_tests {
     use super::*;
+    use ss2_ui::accessibility::ColorblindMode;
 
     #[test]
     fn the_status_colours_and_the_glare_follow_the_options() {

@@ -3850,6 +3850,13 @@ impl App {
         let window_now = self.window.as_ref().map_or((1280, 720), |w| w.size());
         self.menu_view.set_window(window_now);
         self.menu_view.set_accessibility(&self.game.accessibility);
+        // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
+        let dpi = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        self.menu_view.set_system_scale(dpi, window_now);
+        self.hud.set_system_scale(dpi);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_system_scale(dpi);
+        }
         // T03-095: a level just loaded goes to the GPU a few steps a frame.
         let entering = if self.is_playing() && self.wizard.is_none() {
             let visible =
