@@ -21,7 +21,7 @@ Eleven unit tests: counting per track and per phase on a sample roadmap, follow-
 
 `docs/progress-game.tsv` holds one row per measurement, oldest first: the date and then counts only (file types with a reader and those where every file loads, files and those that load, levels and those that load, entity classes of the levels and those the game registers, entity records and those of a registered class). Add a row with `asset-export numbers --install DIR --date YYYY-MM-DD` (`docs/ASSET_EXPORT.md`) on an install; CI has no game data and only reads the file. `cargo xtask progress` shows the last row and the one before it, `--json` adds a `game` member (`null` without the file). A damaged file is an error. CI writes the report to the run summary; nothing is posted on pull requests.
 
-"Registered" is not "implemented": a class the game registers can still lack behaviour, and weapons and enemies are not counted on their own.
+"Registered" is not "implemented": a class the game registers can still lack behaviour, and weapons and enemies are not counted on their own. The other way round, a class that is not registered is not necessarily missing from the game: another pass of the level load may read its records (path markers, tactics and macro scripts are read that way), so the share of registered records understates what works.
 
 ## Not covered (follow-up T11-012b)
 
