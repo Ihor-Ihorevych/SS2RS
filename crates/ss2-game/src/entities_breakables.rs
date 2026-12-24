@@ -300,8 +300,8 @@ impl DamageTarget for StaticBreakable {
         (self.nearest(centre) - centre).length()
     }
 
-    fn blast_points_at(&self, centre: Vec3) -> [Vec3; 3] {
-        [self.nearest(centre); 3]
+    fn blast_points_at(&self, centre: Vec3) -> Vec<Vec3> {
+        vec![self.nearest(centre)]
     }
 
     fn takes_area_damage(&self) -> bool {
@@ -644,6 +644,7 @@ impl GameplayWorld {
         for child in self.scenery.children.get(&id).cloned().unwrap_or_default() {
             self.break_static(child, every_phase);
         }
+        self.flow_parent_destroyed(id);
         let mut made = 0;
         if !disabled {
             // T08-037: a replica's break spawns nothing; the host's spawnees come in a snapshot.

@@ -14,11 +14,25 @@
 //! - [`timeline`]: an entity timeline built from the stream: when each entity appeared, its class
 //!   and parameter file, where it was, when it died and when it was deleted.
 //!
-//! ```ignore
-//! let demo = ss2_format_dem::Demo::from_bytes(&std::fs::read("Demo_0001.dem")?)?;
-//! println!("{} on {}", demo.duration_seconds(), demo.world().unwrap_or("?"));
-//! let tl = ss2_format_dem::timeline::Timeline::build(&demo);
-//! for e in tl.puppets() { println!("{:?} {:?}", e.params, e.created_at); }
+//! ```
+//! # fn main() -> ss2_core::Result<()> {
+//! use ss2_format_dem::{Demo, timeline::Timeline};
+//! // In real use `bytes` is `std::fs::read("Demo_0001.dem")?`. This is the smallest demo: a header
+//! // (recorder slot 16, start time 0) and the end mark.
+//! let mut bytes = b"DMSTAVTR".to_vec();
+//! bytes.extend(16u32.to_le_bytes());
+//! bytes.extend(b"TIME");
+//! bytes.extend(0i64.to_le_bytes());
+//! bytes.extend(b"DMEN");
+//!
+//! let demo = Demo::from_bytes(&bytes)?;
+//! println!("{} s on {}", demo.duration_seconds(), demo.world().unwrap_or("?"));
+//! for entity in Timeline::build(&demo).puppets() {
+//!     println!("{:?} {:?}", entity.params, entity.created_at);
+//! }
+//! # assert_eq!(demo.recorder_slot, 16);
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! The reader is safe on arbitrary input: every length is checked against the bytes left before

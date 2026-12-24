@@ -1,8 +1,8 @@
-//! A synthetic `.cb` file built with the testkit's `MetaBuilder` from the class tables of
-//! `docs/re/misc-schema.md` (no game data): one state `Default` with one land band `Slash`
-//! (distance 3, mover `CMCTowardsFoe`, constant period graph 3.0) whose `Action` list holds a
-//! melee action with a negated health term and a "do nothing"; the behaviour-wide handler has one
-//! "do nothing". Also copied to `ss2-fuzzkit`'s builders, where it seeds the `format_cb` target.
+// A synthetic `.cb` file built with the testkit's `MetaBuilder` from the class tables of
+// `docs/re/misc-schema.md` (no game data): one state `Default` with one land band `Slash`
+// (distance 3, mover `CMCTowardsFoe`, constant period graph 3.0) whose `Action` list holds a
+// melee action with a negated health term and a "do nothing"; the behaviour-wide handler has one
+// "do nothing". Also copied to `ss2-fuzzkit`'s builders, where it seeds the `format_cb` target.
 
 use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
 

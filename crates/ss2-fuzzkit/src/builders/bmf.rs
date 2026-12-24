@@ -1,5 +1,5 @@
-//! Copied from the unit tests of `ss2-format-bmf` (`crates/ss2-format-bmf/src/lib.rs`): one quad
-//! surface, optionally with a collision mesh (`bmf.md`, "Collision mesh").
+// Copied from the unit tests of `ss2-format-bmf` (`crates/ss2-format-bmf/src/lib.rs`): one quad
+// surface, optionally with a collision mesh (`bmf.md`, "Collision mesh").
 use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
 
 /// A surface description for the synthetic file.

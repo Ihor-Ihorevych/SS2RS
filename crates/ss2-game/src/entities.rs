@@ -287,7 +287,7 @@ pub use barriers::{
 pub(crate) use doors_glue::DoorRiding;
 pub use level_flow::{
     EffectState, MAX_SYNC_BEACONS, MAX_SYNC_ICONS, MAX_SYNC_OBJECTIVES, MissionSync, Objective,
-    ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker, StaticSoundCommand,
+    ObjectiveState, ParticleEffectSetup, ScriptMessage, SoundCone, Speaker, StaticSoundCommand,
     StaticSoundMode, StaticSoundSetup,
 };
 pub use macro_anim::{
@@ -1688,6 +1688,22 @@ impl DamageTarget for PuppetRuntime {
         PuppetRuntime::blast_points(self)
     }
 
+    fn blast_points_at(&self, _centre: Vec3) -> Vec<Vec3> {
+        self.hull_points()
+    }
+
+    /// A kick still touches the body on its vertical axis.
+    fn kick_point_at(&self, centre: Vec3) -> Vec3 {
+        let [low, middle, high] = PuppetRuntime::blast_points(self);
+        [middle, high].into_iter().fold(low, |best, p| {
+            if p.distance(centre) < best.distance(centre) {
+                p
+            } else {
+                best
+            }
+        })
+    }
+
     /// A homing shot of the player's only picks evil puppets (T09-015).
     fn is_enemy_of_player(&self) -> bool {
         self.alignment == Alignment::Evil
@@ -2759,6 +2775,9 @@ pub struct GameplayWorld {
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
     /// The sinking corpses not yet taken by the presentation ([`Self::take_corpse_sinks`]).
     corpse_sinks: Vec<crate::combat_fx::CorpseSink>,
+    /// Bubbles and `Drown` effects not yet taken ([`Self::take_water_fx`]).
+    #[serde(skip)]
+    water_fx: Vec<crate::combat_fx::PuppetWater>,
     /// The models broken and not yet taken by the presentation ([`Self::take_model_breaks`]).
     model_breaks: Vec<crate::debris::ModelBreak>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
@@ -3121,6 +3140,7 @@ impl GameplayWorld {
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
             corpse_sinks: Vec::new(),
+            water_fx: Vec::new(),
             model_breaks: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             held_script_events: None,
@@ -7099,7 +7119,45 @@ impl GameplayWorld {
                     top: hull.top,
                 };
                 let key = puppet.entity.to_u64();
-                let wanted = new_position - from;
+                let mut wanted = new_position - from;
+                // T09-411: a swimmer on its way goes up and down too (`ground::water_drive`): to
+                // the marker it is sent to, or to the feet of the foe it goes at (on a route too:
+                // the route's points are on the bed). One that goes some other way, or whose action
+                // moves or holds it, keeps its depth.
+                if puppet.medium() == Medium::Water {
+                    let marker = steering
+                        .movement_goal_override
+                        .filter(|_| !matches!(nav_command, NavCommand::Goto(_)));
+                    let foe = target
+                        .filter(|_| steering.mover == crate::movers::MoverKind::TowardsFoe)
+                        .map(|t| foe_floor(t, &player_feet));
+                    let own_move = matches!(
+                        action_tick.movement,
+                        action_run::Movement::Free | action_run::Movement::Forced(_)
+                    );
+                    let stays = engagement.chase_speed <= facing::MIN_WANTED_SPEED
+                        || (marker.is_none()
+                            && steering.mover == crate::movers::MoverKind::DontMove);
+                    let vertical = match marker.or(foe) {
+                        _ if !own_move => Some(0.0),
+                        _ if stays => None,
+                        Some(goal) if thrust => {
+                            let diving = puppet.water_pose() == Some(WaterPose::Dive);
+                            let (flat, vertical) = crate::ground::water_drive(
+                                diving,
+                                from,
+                                goal,
+                                engagement.chase_speed,
+                            );
+                            wanted *= flat;
+                            Some(vertical)
+                        }
+                        // Still turning to its goal.
+                        Some(_) => Some(0.0),
+                        None => (wanted.x != 0.0 || wanted.z != 0.0).then_some(0.0),
+                    };
+                    puppet.ground.drive_in_water(vertical);
+                }
                 puppet.vigour.note_charge(wanted, dt, nominal);
                 let leaping = matches!(action_tick.movement, action_run::Movement::Leap { .. });
                 if let action_run::Movement::Leap { up: Some(up), .. } = action_tick.movement {

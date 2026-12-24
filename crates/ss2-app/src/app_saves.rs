@@ -6,10 +6,11 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::level_records::LevelRecords;
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::play::PlaySession;
 use ss2_game::rules::GameMode as _;
-use ss2_game::save_game::{SaveGame, SaveInfo, SaveProgress};
+use ss2_game::save_game::{SaveGame, SaveInfo, SaveProgress, SaveTotals};
 use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::slot_screen::SlotMode;
@@ -42,6 +43,7 @@ fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> Result<SaveGame,
         difficulty: Some(playing.session.game_mode().rules().difficulty()),
         progress: Some(SaveProgress::of(&playing.session)),
         mods,
+        totals: None,
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
@@ -170,7 +172,21 @@ impl App {
         if !can_save(playing) {
             return Err(NOT_NOW.to_string());
         }
-        let save = save_of(playing, name, self.mod_ids())?;
+        let mut save = save_of(playing, name, self.mod_ids())?;
+        // T10-155: what the lists tell over all levels.
+        save.info.totals = self.save_dir.as_deref().map(|dir| {
+            let session = &playing.session;
+            let (seconds, score) = session.chapter_statistics();
+            let now = SaveProgress::of(session);
+            LevelRecords::load(dir).totals(
+                &playing.level_id,
+                SaveTotals { seconds, score },
+                SaveTotals {
+                    seconds: now.seconds,
+                    score: now.score,
+                },
+            )
+        });
         let bytes = save.state.len();
         if later {
             crate::save_writer::write_later(save, path.clone());
@@ -265,6 +281,11 @@ impl App {
                 }),
                 progress: None,
                 mods: self.mod_ids(),
+                // The level just left has its record, the one to come has nothing yet.
+                totals: self.save_dir.as_deref().map(|dir| {
+                    let none = SaveTotals::default();
+                    LevelRecords::load(dir).totals(id, none, none)
+                }),
             },
             weapons: None,
             state: Vec::new(),

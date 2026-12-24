@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-054 (the leftovers of `tex.md`)
 - **Author:** @Ihor-Ihorevych/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the numbers and for bit `0x10` (baked lightmap) and `0x02` (cube map, from `tex.md`); **medium** for wrap `0x50` = repeat and `0x51` = clamp, and for the grouping of the format codes by what the pixels look like; **low** for bits `0x01`, `0x04`, `0x40` and for wrap `0x52`. Nothing here is a definition from the engine: these are readings of 2,610 standalone textures and 1,246 embedded lightmaps.
+- **Confidence:** **high** for the numbers, for bits `0x02`, `0x10` and `0x20`, for wrap `0x52` and for the absence of sRGB sampling; **medium** for bits `0x01` and `0x04` and for the format codes; **low** for bit `0x40`. The bit and code meanings in "What the engine does" are read from the engine (T01-080); the rest is readings of 2,610 standalone textures and 1,246 embedded lightmaps.
 
 Prerequisites: `tex.md` (layout, formats, the observed values), `wld-lighting.md` and `lighting.md` (lightmaps, the oven and its baker record).
 
@@ -12,18 +12,30 @@ Prerequisites: `tex.md` (layout, formats, the observed values), `wld-lighting.md
 |---|---|---|
 | Bit `0x10` | the texture is **the output of the texture oven's light-map baker**: set on all 1,246 embedded world lightmaps read (10 worlds) and on 2 standalone `shadow.tex` files, on none of the other 2,608 standalone textures | high |
 | Bit `0x02` | cube map (as in `tex.md`) | high |
-| Bit `0x20` | always set (2,610 of 2,610); no information | high |
-| Bit `0x04` | **interface texture**: 187 textures, 149 of them (80 %) under `textures/interface` or `textures/menu`; they have no mip chain (6 DXT1, 2 DXT3 and 10 DXT5 of 187) | low |
-| Bit `0x01` | set in 72 % of textures; rare in interface textures and absent from the 63 loading screens; no mip-chain or size explanation found | low |
-| Bit `0x40` | set on 1,031 of the 1,246 embedded lightmaps, on both `shadow.tex` files and on one terrain blend mask; **tracks the baker preset** (see below); meaning unknown | low |
+| Bit `0x20` | the stored pixels are **zlib-packed**; the engine unpacks them and clears the bit (always set in files) | high |
+| Bit `0x04` | `IsConstant`: a texture the debug replacement modes leave alone; in the data, **interface textures** (149 of 187, no mip chain) | medium |
+| Bit `0x01` | `HasMipmaps`: the texture is created with a mip chain | medium |
+| Bit `0x40` | set on most embedded lightmaps and **tracks the baker preset**; no engine code that reads it was found | low |
 | Wrap `0x50` | the default: **repeat** | medium |
 | Wrap `0x51` | **clamp to the edge**: interface, menu and loading-screen textures and 958 of the 1,031 `0x71` lightmaps | medium |
 | Wrap `0x52` | only 17 textures on at least one axis (flares, waterfalls, windows); **clamp to the border colour** `CBaseTexture.14` (T04-139: the original sets the border colour for exactly this code) | high |
-| Format codes `0`, `2`, `6` and `1`, `3`, `4`, `5`, `11` | same layout, different **content class**: see below | medium |
+| Format codes `0`, `2`, `6` and `1`, `3`, `4`, `5`, `11` | same layout; the code and the texture quality setting pick the upload format | medium |
 
 ## Evidence
 
 `tools/re/texflags_verify.py` (read-only, `SS2_DATA_DIR`; about 10 minutes); its output is `tex-flags-tables.md`. The seam test and the format survey decode a sample of at most 80 textures per class (those up to 256 px on the long side) with the decoder of `tools/re/texpng.py`.
+
+## What the engine does (T01-080)
+
+Read in `Engine.dll`: `CBaseTexture::{HasMipmaps, IsCubeMap, IsLightMap, IsConstant, HasAlpha, IsCompressed, Upload, Finalize}` and its data unpacker, `gfuCurrentTexture`, the filtering set-up behind `tex_iFiltering`; in `GfxD3D.dll` the wrap and filter state setters.
+
+- **Flags.** `0x01` = has mipmaps (also the value of a freshly made texture), `0x02` = cube map, `0x04` = constant, `0x10` = light map (the light-map baker sets it), `0x20` = pixel data packed with zlib (`0x08` is a run-time "resident" bit, not seen in files). `HasMipmaps` feeds the create call (medium: the virtual call has no name in the export). Without regard to `0x01`, an uncompressed texture gets its lower levels built by the engine when it is unpacked (`tex.md`); DXT files carry them.
+- **`0x04`.** The one use seen: debug rendering modes replace or colorise non-constant textures only. It selects no filter.
+- **Light maps (`0x10`)** take the `lmp_*` settings (base mip, maximum size, quality) instead of `tex_*`, and are sampled with anisotropy 1 and no LOD bias unless `lmp_bAllowAnisotropy` is on.
+- **Format codes** are used for the layout (24-bit, 32-bit, DXT1/3/5; codes with alpha are `1`, `3`, `4`, `5`, `11`, `8`, `9`) and, together with `tex_iQuality` / `lmp_iQuality` (0 to 3), to look up the graphics format to upload to; quality 3 falls back to 1 under 4 pixels. The table's entries were not read, so which classes get compression at which quality stays open. No per-code filter or gamma choice.
+- **Sampling** is one global filter mode (`tex_iFiltering`, default 21), `tex_iAnisotropy` (default 1) and `tex_fLODBias` (default 0), the same for interface textures; a mipless texture simply has no mip level to choose. A 2D drawing path that sets its own filtering was not looked for.
+- **Wrap** is handed to the device per texture (U, V); the border colour is set only when U or V is `0x52`. The Direct3D back end turns a `0x52` on the third axis into clamp.
+- **No sRGB.** The Direct3D back end sets neither sRGB sampling nor sRGB writes; textures are filtered, multiplied and blended on stored values. Gamma exists only as the display ramp (`gfx_fGamma`, default 1).
 
 ## Flag bits
 
@@ -77,9 +89,8 @@ The codes are therefore **content classes**: for 24-bit colour data `0` is ordin
 - `content/serioussam2/models/levels/01_mdigbo/architecture/terrain_06/blend.tex`: 256 x 256, format 4, flags `0x60`, wrap `0x50`/`0x50`.
 - The embedded lightmaps of the ten smallest worlds (the verifier prints the counts): flags `0x71`, `0x30` or `0x31` and nothing else.
 
-## Open questions (a follow-up task, T01-080: code analysis)
+## Open questions
 
-- What bits `0x01` and `0x40` switch in the original loader or renderer.
-- Whether the format-code classes select anything (filtering, compression, gamma).
-- Whether textures with bit `0x04` or without a mip chain are sampled differently (point or bilinear).
-- Gamma and sRGB handling (still no flag found, `tex.md`).
+- What bit `0x40` is for (no reader found in the engine's texture code).
+- The entries of the upload-format table per code and quality.
+- Whether the 2D (interface) drawing path overrides the filter.

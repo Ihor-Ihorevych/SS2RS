@@ -31,7 +31,10 @@
 //! **When it works** (`IsAutoAimingSupported`): the player's own option is on (a cheat toggles it;
 //! the profile option is not in this engine, so it is **on**), the game is single player or
 //! co-operative, and at least one of the two hands holds a weapon that supports it. Every weapon
-//! does but the sniper rifle and the Serious Bomb.
+//! does but the sniper rifle and the Serious Bomb. **In a ride** (T09-240) a seat that lets the
+//! rider fire his own weapon keeps that rule; on any other the ride's parameter file decides: a
+//! file with a shooting attack (`pa_aspShoot` not empty) gives auto-aim, and the ride's own shots
+//! go to the target ([`crate::play::PlaySession::auto_aimed`]).
 //!
 //! **How the shot bends** (`GetShootingPlacement`): the shot keeps its place (the muzzle) and its
 //! direction becomes the one from there to the target's shoot target, with heading and pitch only
@@ -43,10 +46,9 @@
 //! narrower movement hull. A puppet whose model gave no hulls has the movement hull's box.
 //!
 //! **Stand-ins.** Only the default mechanism's box is read; a projectile's body is a ball as wide
-//! as its collision body; a rider has no auto-aim at all. The original gives a rider one (on a
-//! seat that lets him fire his own weapon by what is in his hands, on any other by a switch of
-//! the ride's parameter file) and the ride's own shots go to the target; which member of the file
-//! that switch is has not been read. The option is not read from a profile.
+//! as its collision body; a rider's view ray is the ride camera's and only what is beyond the
+//! ride counts; a rider fires no weapon of his own in this engine, whatever his seat. The option
+//! is not read from a profile.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{ParamObject, ParamValue};

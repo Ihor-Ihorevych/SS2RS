@@ -87,7 +87,7 @@ impl GameplayWorld {
 /// `puppet` as an obstacle; `None` when none of its parts is one.
 pub(crate) fn solid_of(puppet: &PuppetRuntime) -> Option<Solid> {
     let parts: Vec<Part> = puppet
-        .hit_volumes()
+        .upright_volumes()
         .into_iter()
         .filter_map(|(centre, shape)| part_of(centre, shape))
         .collect();
@@ -126,7 +126,7 @@ fn part_of(centre: Vec3, shape: Shape) -> Option<Part> {
             0.0,
             half_extents.y,
         ),
-        // Not made by `hit_volumes`.
+        // Not made by `upright_volumes`.
         Shape::TurnedBox { .. } | Shape::Cylinder { .. } | Shape::TurnedCapsule { .. } => {
             return None;
         }

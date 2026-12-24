@@ -1,4 +1,5 @@
 use super::*;
+use ss2_physics::query::Shape;
 use ss2_physics::query::{PhysMaterialId, QueryWorld};
 use ss2_physics::spatial::TriMesh;
 
@@ -182,6 +183,48 @@ fn room() -> QueryWorld {
     world
 }
 
+const BALL: [(Vec3, Shape); 1] = [(Vec3::ZERO, Shape::Sphere { radius: 2.0 })];
+
+/// T09-247: each of an aircraft's hulls is swept, so a nose ahead of its middle meets the wall
+/// first, and a turned hull is swept as the box round it.
+#[test]
+fn a_craft_of_several_hulls_stops_where_any_of_them_meets_the_level() {
+    let world = room();
+    let filter = QueryFilter::default();
+    let nose = Shape::TurnedBox {
+        half_extents: Vec3::new(0.5, 0.5, 1.0),
+        rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+    };
+    let parts = [BALL[0], (Vec3::new(0.0, 0.0, -4.0), nose)];
+    let mut at = Vec3::new(0.0, 5.0, 0.0);
+    let mut velocity = Vec3::new(0.0, 0.0, -30.0);
+    for _ in 0..60 {
+        at = fly_through(&world, at, &parts, &mut velocity, DT, &filter);
+    }
+    // The box lies across the way: 0.5 deep, 4 ahead of the middle.
+    assert!(at.z > -5.51 && at.z < -5.3, "{at}");
+}
+
+/// T09-247: a part that has dipped into the floor still meets the wall.
+#[test]
+fn a_part_inside_the_floor_still_stops_at_the_wall() {
+    let world = room();
+    let filter = QueryFilter::default();
+    let part = [(
+        Vec3::ZERO,
+        Shape::Box {
+            half_extents: Vec3::splat(1.0),
+        },
+    )];
+    let mut at = Vec3::new(0.0, 0.9, 0.0);
+    let mut velocity = Vec3::new(0.0, 0.0, -30.0);
+    for _ in 0..60 {
+        at = fly_through(&world, at, &part, &mut velocity, DT, &filter);
+    }
+    // Held off the wall by the ball inside it, half its size.
+    assert!(at.z > -9.51, "{at}");
+}
+
 #[test]
 fn the_ball_stops_short_of_a_wall_and_slides_along_it() {
     let world = room();
@@ -189,7 +232,7 @@ fn the_ball_stops_short_of_a_wall_and_slides_along_it() {
     let mut at = Vec3::new(0.0, 5.0, 0.0);
     let mut velocity = Vec3::new(10.0, 0.0, -30.0);
     for _ in 0..60 {
-        at = fly_through(&world, at, 2.0, &mut velocity, DT, &filter);
+        at = fly_through(&world, at, &BALL, &mut velocity, DT, &filter);
     }
     assert!(at.z > -8.01 && at.z < -7.8, "{at}");
     assert!(at.x > 9.0, "it slides on: {at}");
@@ -198,7 +241,7 @@ fn the_ball_stops_short_of_a_wall_and_slides_along_it() {
     let mut down = Vec3::new(0.0, -30.0, 0.0);
     let mut low = Vec3::new(0.0, 5.0, 0.0);
     for _ in 0..60 {
-        low = fly_through(&world, low, 2.0, &mut down, DT, &filter);
+        low = fly_through(&world, low, &BALL, &mut down, DT, &filter);
     }
     assert!(low.y > 1.9 && low.y < 2.1, "{low}");
 }

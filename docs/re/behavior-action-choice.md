@@ -153,9 +153,9 @@ In the data every band has the graph (381 of 381 are `CValueGraph`, i.e. constan
 ## Open questions
 
 1. **Run-time confirmation** (the order of the levels, the measured probability of `Default` against `No action`, the think period of one enemy): T01-158 (`Kleer`: bands `Slash`, `Middle`, `Shooter` state).
-2. **The empty moment id** (3 band lists), the moment raised by `OnCreatedByPuppet`, `Born`: T01-126.
+2. **The empty moment id**, the moment of `OnCreatedByPuppet` (`Born`): answered by T01-126, `brain-classes.md` 4.6.
 3. **The instance handlers** (`en_hmhMomentHandler`, 564 stored `CAIMomentHandler` objects): which placed objects carry them and what they contain beyond `SBAShoot` (614) and `SBAAnimation` (16): **answered by T01-159**, [`behavior-leftovers.md`](behavior-leftovers.md).
-4. **The rest of the think period**: the immediate-think case in detail, the unit and range of `en_fRnd`, the oscillator's `1 + u` branch (T01-156); `GetMovePeriod` and the global period graph (T01-126).
+4. **The rest of the think period**: the immediate-think case in detail, the unit and range of `en_fRnd`, the oscillator's `1 + u` branch (T01-156); `GetMovePeriod` and the global period graph: `brain-classes.md` 4.6.
 5. **`IsValid` of the terms** (angle convention of `CBAVTFoeAngle`, health modes 2, 3 and 5, the terms the data does not use): T01-157.
 
 ## Test vectors

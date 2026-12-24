@@ -50,6 +50,19 @@ pub struct SaveInfo {
     /// The ids of the mods the game was played with, in load order (T13-001b); empty for the plain game and for a save of an older
     /// build. A load with other mods than these can say so instead of mixing the games up silently.
     pub mods: Vec<String>,
+    /// T10-155: the whole playing time and the high score over all levels when the save was made;
+    /// `None` in a save of an older build, whose lists show the save's own.
+    pub totals: Option<SaveTotals>,
+}
+
+/// A playing time and a score: of one level, or over all of them (T10-155).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SaveTotals {
+    /// Seconds played.
+    pub seconds: u32,
+    /// The score.
+    pub score: i64,
 }
 
 /// How far the game of a save was: what the original's lists show of the highlighted save.

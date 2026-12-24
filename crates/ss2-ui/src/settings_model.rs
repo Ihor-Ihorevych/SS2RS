@@ -385,6 +385,12 @@ pub struct SettingsScreen {
     confirm_secs: f32,
     confirming: Option<Confirming>,
     presets: Vec<Preset>,
+    /// Rows whose value nobody has chosen ([`SettingsScreen::leave_unchosen`]).
+    unchosen: Vec<usize>,
+    /// The same for the applied values.
+    unchosen_applied: Vec<usize>,
+    /// What a row's words read as ([`SettingsScreen::set_value_labels`]).
+    value_labels: Vec<(usize, Vec<(String, String)>)>,
 }
 
 impl SettingsScreen {
@@ -450,6 +456,9 @@ impl SettingsScreen {
             confirm_secs,
             confirming: None,
             presets: Vec::new(),
+            unchosen: Vec::new(),
+            unchosen_applied: Vec::new(),
+            value_labels: Vec::new(),
         })
     }
 
@@ -514,12 +523,124 @@ impl SettingsScreen {
         Ok(())
     }
 
+    /// Say that nobody has chosen the value row `id` shows: a preset selector does not count the row while that is so,
+    /// until the player or a preset sets it. A host saves no value for such a row ([`SettingsScreen::is_unchosen`]).
+    pub fn leave_unchosen(&mut self, id: &str) {
+        let Ok(i) = self.index(id) else {
+            return;
+        };
+        for rows in [&mut self.unchosen, &mut self.unchosen_applied] {
+            if !rows.contains(&i) {
+                rows.push(i);
+            }
+        }
+        for k in 0..self.presets.len() {
+            let row = self.presets[k].row;
+            self.applied[row] = self.preset_word(k, &self.applied);
+        }
+        self.sync_presets(None);
+    }
+
+    /// Whether the pending value of row `id` is still one nobody chose.
+    pub fn is_unchosen(&self, id: &str) -> bool {
+        self.index(id).is_ok_and(|i| self.unchosen.contains(&i))
+    }
+
+    /// The same for the applied value.
+    pub fn is_unchosen_applied(&self, id: &str) -> bool {
+        self.index(id)
+            .is_ok_and(|i| self.unchosen_applied.contains(&i))
+    }
+
+    fn choose(&mut self, i: usize) {
+        self.unchosen.retain(|&u| u != i);
+    }
+
+    /// Hold the value every preset gives the number row `id` to at most `max` (a phone's cap on the render scale), so
+    /// that choosing a preset keeps the cap and the capped values still read as that preset.
+    pub fn cap_presets(&mut self, id: &str, max: f32) {
+        let Ok(i) = self.index(id) else {
+            return;
+        };
+        let kind = self.rows[i].kind.clone();
+        for preset in &mut self.presets {
+            for (_, table) in &mut preset.tables {
+                for (row, value) in table.iter_mut() {
+                    if *row == i
+                        && value.parse::<f32>().is_ok_and(|v| v > max)
+                        && let Some(capped) = kind.canonical(&max.to_string())
+                    {
+                        *value = capped;
+                    }
+                }
+            }
+        }
+        if self.defaults[i].parse::<f32>().is_ok_and(|v| v > max)
+            && let Some(capped) = kind.canonical(&max.to_string())
+        {
+            self.defaults[i] = capped;
+        }
+        for k in 0..self.presets.len() {
+            let row = self.presets[k].row;
+            self.applied[row] = self.preset_word(k, &self.applied);
+            self.defaults[row] = self.preset_word(k, &self.defaults);
+        }
+        self.sync_presets(None);
+    }
+
+    /// Every word row `id` can show with its English text, before any translation: the words of a choice row, `on` and
+    /// `off` of a toggle. Empty for any other row, and for one that shows somebody's name for a thing
+    /// ([`ValueFormat::Verbatim`]).
+    pub fn words_of(&self, id: &str) -> Vec<(String, String)> {
+        let Ok(i) = self.index(id) else {
+            return Vec::new();
+        };
+        let row = &self.rows[i];
+        let words = match &row.kind {
+            RowKind::Toggle => vec!["on".to_owned(), "off".to_owned()],
+            RowKind::Choice(words) if row.format != ValueFormat::Verbatim => words.clone(),
+            _ => Vec::new(),
+        };
+        words
+            .into_iter()
+            .map(|word| {
+                let shown = format_value(row, &word);
+                (word, shown)
+            })
+            .collect()
+    }
+
+    /// Show the words of row `id` as `(word, shown)` says (a translation); the values themselves stay as they are.
+    pub fn set_value_labels(&mut self, id: &str, labels: Vec<(String, String)>) {
+        if let Ok(i) = self.index(id) {
+            self.value_labels.retain(|(row, _)| *row != i);
+            self.value_labels.push((i, labels));
+        }
+    }
+
+    /// The text of row `i`'s pending value.
+    fn shown(&self, i: usize) -> String {
+        let text = &self.pending[i];
+        self.value_labels
+            .iter()
+            .find(|(row, _)| *row == i)
+            .and_then(|(_, labels)| labels.iter().find(|(word, _)| word == text))
+            .map_or_else(
+                || format_value(&self.rows[i], text),
+                |(_, shown)| shown.clone(),
+            )
+    }
+
     /// The word of preset selector `k` for these values: the first preset all of whose member values are equal, else the custom word.
     fn preset_word(&self, k: usize, values: &[String]) -> String {
         let p = &self.presets[k];
         p.tables
             .iter()
-            .find(|(_, table)| table.iter().all(|(i, v)| values[*i] == *v))
+            .find(|(_, table)| {
+                table
+                    .iter()
+                    .all(|(i, v)| values[*i] == *v || self.unchosen.contains(i))
+            })
             .map_or_else(|| p.custom.clone(), |(w, _)| w.clone())
     }
 
@@ -537,6 +658,7 @@ impl SettingsScreen {
                     .map(|(_, t)| t.clone());
                 for (i, v) in table.into_iter().flatten() {
                     self.pending[i] = v;
+                    self.choose(i);
                 }
             }
             self.pending[row] = self.preset_word(k, &self.pending);
@@ -671,7 +793,7 @@ impl SettingsScreen {
     /// The text to show for a row's pending value: `On`, `85%`, `90°`, `Extra large`.
     pub fn display_value(&self, id: &str) -> Option<String> {
         let i = self.index(id).ok()?;
-        Some(format_value(&self.rows[i], &self.pending[i]))
+        Some(self.shown(i))
     }
 
     /// Every row of a tab as a screen draws it (empty for a tab that does not exist).
@@ -686,7 +808,7 @@ impl SettingsScreen {
                 RowView {
                     id: row.id.clone(),
                     label: row.label.clone(),
-                    value: format_value(row, &self.pending[i]),
+                    value: self.shown(i),
                     changed: self.pending[i] != self.applied[i],
                     is_default: self.pending[i] == self.defaults[i],
                     focused: i == self.focus, // `focus` is always in the current tab, and a row index is unique
@@ -729,6 +851,8 @@ impl SettingsScreen {
             .ok_or_else(|| self.refuse(i))?;
         self.applied[i].clone_from(&value);
         self.pending[i] = value;
+        self.choose(i);
+        self.unchosen_applied.retain(|&u| u != i);
         for k in 0..self.presets.len() {
             let row = self.presets[k].row;
             self.applied[row] = self.preset_word(k, &self.applied);
@@ -750,6 +874,7 @@ impl SettingsScreen {
             .canonical(text)
             .ok_or_else(|| self.refuse(i))?;
         self.pending[i].clone_from(&value);
+        self.choose(i);
         self.sync_presets(Some(i));
         Ok(self.pending[i].clone())
     }
@@ -764,6 +889,7 @@ impl SettingsScreen {
         let i = self.index(id)?;
         let value = step_value(&self.rows[i].kind, &self.pending[i], step);
         self.pending[i].clone_from(&value);
+        self.choose(i);
         self.sync_presets(Some(i));
         Ok(self.pending[i].clone())
     }
@@ -776,7 +902,10 @@ impl SettingsScreen {
         self.editable()?;
         let i = self.index(id)?;
         self.pending[i].clone_from(&self.defaults[i]);
+        // Putting a value back chooses nothing.
+        let unchosen = self.unchosen.clone();
         self.sync_presets(Some(i));
+        self.unchosen = unchosen;
         Ok(())
     }
 
@@ -793,6 +922,7 @@ impl SettingsScreen {
     /// Throw the pending edits away: every pending value becomes the applied one again.
     pub fn revert(&mut self) {
         self.pending.clone_from(&self.applied);
+        self.unchosen.clone_from(&self.unchosen_applied);
     }
 
     // ---------------------------------------------------------------- apply and confirm
@@ -817,6 +947,7 @@ impl SettingsScreen {
             .iter()
             .any(|c| self.row(&c.id).is_some_and(|r| r.risky));
         let before = std::mem::replace(&mut self.applied, self.pending.clone());
+        self.unchosen_applied.clone_from(&self.unchosen);
         let confirm_until = risky.then_some(now + self.confirm_secs);
         self.confirming = confirm_until.map(|deadline| Confirming { before, deadline });
         Ok(ApplyOutcome {

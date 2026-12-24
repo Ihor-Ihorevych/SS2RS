@@ -80,6 +80,8 @@ Read from the engine's `CSoundChannel::Update`, `CSoundSyncList::UpdateList`, `C
 | 0x20 | A speaking voice. While a playing channel with this bit has a volume above a small threshold (value not read), every channel without it is multiplied by the console variable `sfx_fAttenuationByVoice` (held to 0.1..1; default not read). |
 | 0x40 | The volume follows the movie slider. |
 
+**Ours (T06-066).** `LevelSounds` (`ss2-app`) applies 1, 2, 4, 8 and the cone to static sounds and effect sounds; 0x20 and 0x40 are not read from them. Sound-scheme sounds read only bit 1 (loop) so far, though the original plays each with its alternative's own flags.
+
 Bit 0x10 is not tested in any function read. For a buffer with more than one channel the sound library clears flag 2 on its own source, so a stereo file is not placed in space there. The channel keeps its flags, so the engine still applies the distance rule and the cone to its volume.
 
 ## Environments (reverb zones)

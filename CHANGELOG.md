@@ -42,6 +42,7 @@ mod author.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
+- Options, Game: "Puppet radar offset Y" moves the radar up or down. The words in the options boxes and the buttons under them follow the game's language tables, and a quality preset you pick now sets the anti-aliasing too. Sliders and key bindings are drawn with the game's own box and marker pictures. "Choose left weapon" is shown while you pick the left hand's weapon.
 - Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).
 - Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Co-op: the host sets the rules before the game starts, on COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS: lives, friendly fire, respawn in place, infinite ammo, how many and how tough the enemies are, which items stay for the others, and whether there are Serious Bombs.
@@ -142,6 +143,18 @@ mod author.
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
 - The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
+- Shots meet the tilted and turned parts of enemies where they are drawn, and explosions measure their distance to the nearest part of a big enemy, not to its middle line (T09-151).
+- Flying projectiles no longer pass through the back of a surface the game marks as two-sided (T07-062).
+- Auto aim works in vehicles: the ride's guns bend towards the enemy you look near.
+- A vehicle's guns fire as their files say: a shot cannot leave further than the barrel turns from where the vehicle faces, and lobbed shots arc onto what you look at.
+- The helicopter and the air fighter you fly collide with the shape of the craft instead of a ball, hurt what they fly into if they kick, and the helicopter waits half a second after its rockets before you can fire again.
+- A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
+- Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
+- The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
+- Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
+- Ambient sounds behave as in the original: near ones no longer swing from ear to ear, the ones without a place are heard everywhere, music-like ones follow the music volume, the few with a direction are quieter off it, and the fire or smoke (and its sound) on something you destroy stops.
+- The game stands still while the developer console is open in single player, as in the original.
+- Enemies that circle you or weave towards you go to the side the original sends them to; ours went to the other one.
 - A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
 - The game no longer waits while the music's thread unpacks a track from the archives, which could stall a frame as the music started or changed (T06-009).
 - A boss's health bar flashes while the boss cannot be hurt, and keeps a sliver while it lives, as in the original.

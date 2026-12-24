@@ -208,6 +208,8 @@ fn bench() -> Bench {
         "kleer.ep",
         PuppetEffects {
             trails: Vec::new(),
+            bubbles: Vec::new(),
+            drown: Vec::new(),
             model: "kleer.mdl".into(),
             surface: Some("stone.mat".into()),
             death: vec![BurstEffect {
@@ -452,6 +454,8 @@ fn a_death_burst_with_a_spread_plays_once_at_every_place() {
         "long.ep",
         PuppetEffects {
             trails: Vec::new(),
+            bubbles: Vec::new(),
+            drown: Vec::new(),
             model: "long.mdl".into(),
             surface: None,
             death: vec![BurstEffect {
@@ -629,4 +633,33 @@ fn a_foot_on_the_ground_raises_the_step_effect_of_the_material_under_it() {
     assert_eq!(b.combat.one_shot_count(), 1, "only the known material");
     let centre = b.centre().expect("the puff of dust");
     assert!(centre.distance(at) < 0.5, "{centre}");
+}
+
+#[test]
+fn a_puppet_s_bubbles_are_its_own_model_s() {
+    let mut b = bench();
+    b.combat.add_puppet(
+        "dino.ep",
+        PuppetEffects {
+            trails: Vec::new(),
+            bubbles: one("puff.pfx"),
+            drown: Vec::new(),
+            model: "dino.mdl".into(),
+            surface: None,
+            death: Vec::new(),
+            top: 2.0,
+        },
+    );
+    let water = |drown| {
+        CombatFx::PuppetWater(ss2_game::combat_fx::PuppetWater {
+            params_path: "dino.ep".into(),
+            drown,
+            position: Vec3::Y,
+            rotation: ss2_core::math::Quat::IDENTITY,
+        })
+    };
+    b.frame(vec![water(true)], Vec::new(), Vec::new());
+    assert_eq!(b.combat.one_shot_count(), 0, "its model has no Drown");
+    b.frame(vec![water(false)], Vec::new(), Vec::new());
+    assert_eq!(b.combat.one_shot_count(), 1);
 }

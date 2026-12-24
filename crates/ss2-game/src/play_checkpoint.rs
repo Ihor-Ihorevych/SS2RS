@@ -62,9 +62,24 @@ pub(super) struct Checkpoint {
     /// `None` in a save from before it was kept (T09-771): the score is then left as it is.
     #[serde(default)]
     score: Option<i64>,
+    /// The playing time when the chapter began (T10-155); `None` in a save of an older build.
+    #[serde(default)]
+    seconds: Option<f32>,
 }
 
 impl PlaySession {
+    /// The playing seconds and the score of the level as its current chapter began (T10-155: the
+    /// original's running record); zeroes without a chapter.
+    #[must_use]
+    pub fn chapter_statistics(&self) -> (u32, i64) {
+        self.checkpoint.as_ref().map_or((0, 0), |c| {
+            (
+                c.seconds.map_or(0, |s| s.max(0.0) as u32),
+                c.score.unwrap_or(0),
+            )
+        })
+    }
+
     /// Whether a chapter has begun whose weapons are not known yet: the owner of the player's
     /// inventory hands them to [`Self::set_checkpoint_carry`].
     #[must_use]
@@ -120,6 +135,7 @@ impl PlaySession {
             carry: None,
             lives: Some(self.game_mode.lives_state()),
             score: Some(self.game_mode.score()),
+            seconds: Some(self.game_mode.frozen_at().unwrap_or(self.play_time)),
         });
         self.coop_note(super::coop_replication::NetEvent::Checkpoint);
     }

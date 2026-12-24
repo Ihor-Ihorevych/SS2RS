@@ -129,7 +129,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Screens over the game** (Netricsa, the pause menu, the console, the scoreboard): in a co-op game the world and the
   connection go on behind them (T08-069). Your own player stands still; the others are not stopped and nobody is dropped
   for being silent (before, a client that opened Netricsa for more than the host's 10 s idle timeout had to rejoin). A
-  single-player game still stops at Netricsa and the pause menu.
+  single-player game stops at Netricsa, the pause menu and the console.
 - **A dead player's body** lies on the floor where he fell (a stand-in: the original has no death clip for the player model, so the body just falls over backwards in about half a second) until his respawn; a dual-wielding player shows both weapons; wading and diving of other players splash and sound as your own.
 - **The rules of the original and what we do about them** are in [`COOP_RULES.md`](COOP_RULES.md): a dead player comes back where he fell (not after an abyss), enemies get half as tough again per extra player.
 - **Friendly fire is off**: players do not hurt each other (an option in the game layer, `set_coop_friendly_fire`; no

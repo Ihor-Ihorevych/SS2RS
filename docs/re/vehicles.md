@@ -60,6 +60,30 @@ Three members: `.1` is the turning speed or limit of the gun (**180** in 13 file
 - `SCameras` (`pp_cCameras`): a camera identifier for riding, for the normal third-person view and for death; the riding ones seen here are `3rdPersonRideCamera`, `HelicopterCamera`, `HoverFighterCamera`, `HoverFighterCameraPyramid`, `FlyingSaucer`, `TurretsCamera` and `RollingBallCamera` (the camera behaviours are defined in the camera data: `player-rules.md`, task T01-042).
 - The effect, sound and attack parameters are the common puppet ones (`ep.md`).
 
+## Run-time rules (T01-072; **medium**, nothing run)
+
+Read: `CPuppetEntity::ProcessOperatorInput`, `GetOperatorMoveDir`, `SetDriveSteerRatioAndLookDir`, `CAircraftPuppetEntity::EnforcePuppetMoveLook` and the control branch of its `LerpToDesiredVelocityAndLook`, and the DLL's `AircraftAction` enumeration table.
+
+**Operator input to an aircraft.** The operating player's brain holds look angles and a raw move vector (x to the right, y up, **z backwards**). The aircraft takes both unchanged (it does not use the camera-turned move direction that a walking body gets) and keeps them as its drive ratios and desired look. `app_apcPlayerControls` then says which axis each input drives. `AircraftAction`: **0** none, **1** `AA_ROT_H` (heading), **2** `AA_ROT_P` (pitch), **3** `AA_ROT_B` (bank), **4** `AA_MOVE_FB`, **5** `AA_MOVE_LR`, **6** `AA_MOVE_UD`, 7 `AA_STRAFE_ACTION` (values **high**).
+
+| Input | Actions the step honours |
+|---|---|
+| side keys (`MoveLR`) | 5 or 7 strafe; 1 turn the heading (sign reversed); 3 is stored for bank |
+| forward and back (`MoveFB`) | 4 fly along the front; 2 pitch |
+| up and down (`MoveUD`) | 6 climb and sink; 2 pitch (wins over the `MoveFB` pitch) |
+| look left and right (`LookLR`) | 1: the heading follows the look |
+| look up and down (`LookFB`) | 2: the pitch follows the look |
+
+While the input has a backward part, the heading key is reversed once more (steering as a car backing up). Without an operator the same step takes its wishes from the puppet's AI movement.
+
+**Units.** Velocities are metres per second (they feed joint velocity motors directly), accelerations become motor forces (times the mass), angular velocities are **degrees per second** (converted to radians before the joint).
+
+**Turret.** The unnamed `.1` member is `tpp_fRotationSpeed`, the turning speed of both gun joints (180 or 300 degrees per second); the angle limits are not in the parameter file but in the placed entity (`tpe_fUpJointLimitEul`, `tpe_fDnJointLimitEul`), [`puppet-vehicle-classes.md`](puppet-vehicle-classes.md).
+
+**Boarding, leaving, losing riders.** [`brain-rides.md`](brain-rides.md) (seat, way, `macMountRide`) and [`puppet-carry-rides.md`](puppet-carry-rides.md) sections 3, 4 and 7 (`RiderLost`: a rider that was deleted, died or sits elsewhere; the operator's weapon rule is 3.4).
+
+**Damage and collision.** A vehicle is a puppet: hits go through the common rule ([`puppet-damage.md`](puppet-damage.md)). No vehicle model exports a damage or collision method of its own; what is special is that riders die with a ride or fall out of it (seat flag, `puppet-carry-rides.md` 7) and that an overturned hovercraft throws its riders out (**medium-low**).
+
 ## Reader invariants
 
 1. Decide the movement model from the **root class of the `.ep` file** (aircraft, turret, hovercraft, rolling ball); the placed entity's class matches it in all 503 placed entities.
@@ -74,6 +98,5 @@ Three members: `.1` is the turning speed or limit of the gun (**180** in 13 file
 
 ## Open questions
 
-- **Run-time rules** (task T01-072): the exact meaning and units of the movement numbers, how input maps to the axes (`SAircraftPlayerControls` values), how a rider boards (`en_iWayToSeat`, `macMountRide`, the seat animation), what ends a ride (`RiderLost`), damage and collision of vehicles, how the player's weapon relates to a turret's: measurement (T01-038/039) and the game module.
-- Whether the `.1` member of the turret parameters is a turning speed or an angle limit; the roles of `hpp_fMaxHVelocity` and `…BVelocity`.
+- The run-time rules are above; the numbers are not confirmed by running the original (T01-038/039). The roles of `hpp_fMaxHVelocity` and `…BVelocity`: not read (the hovercraft step is only profiled).
 - The 22 non-rideable files in the table (enemy flyers, automatic turrets, the enemy levitator, the plain rolling ball) use the same classes with a brain; which brains drive them is `ai.md`.

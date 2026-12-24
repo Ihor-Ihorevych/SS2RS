@@ -1716,13 +1716,13 @@ impl PlaySession {
                 }
                 // The nearest of the target's blast points that the blast reaches (T09-147: a
                 // big puppet is met by its body, not only by the point of its placement).
-                let nearest = target
-                    .blast_points_at(centre)
+                let mut points = target.blast_points_at(centre);
+                points.sort_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)));
+                let nearest = points
                     .into_iter()
                     .filter(|p| (*p - centre).length() <= e.falloff)
-                    .filter(|p| reaches(physics, *p, Some(&**target)))
-                    .map(|p| (p - centre).length())
-                    .min_by(f32::total_cmp);
+                    .find(|p| reaches(physics, *p, Some(&**target)))
+                    .map(|p| (p - centre).length());
                 let Some(distance) = nearest else {
                     continue;
                 };
@@ -1756,8 +1756,7 @@ impl PlaySession {
     /// whole number as `puppet-attacks.md` section 7 step 6 has it, of the blast's damage type
     /// (`DMT_PUNCH`), dealt by the puppet, with the blast's own kick direction (the puppet's
     /// frame turned by `mb_fLaunchHeading` and `mb_fLaunchPitch`); the body is pushed by
-    /// `mb_fFoeKickImpulse` along it (**provisional** conversion to a velocity, the one of
-    /// [`crate::damage`]'s knockback). A blow with no geometry (a hand-built puppet) keeps the old
+    /// `mb_fFoeKickImpulse` along it (T09-801: impulse over the player's mass is added to his speed). A blow with no geometry (a hand-built puppet) keeps the old
     /// stand-in: no type, pushed away from the attacker.
     fn land_enemy_blow(
         &mut self,
@@ -3542,21 +3541,23 @@ impl PlaySession {
             })
     }
 
-    /// "Continue Playing" from the game-over screen: a single player goes on without lives and with
-    /// the statistics frozen ([`crate::rules::SinglePlayerCampaign::continue_without_lives`],
-    /// T09-802), a co-op team gets its lives back up to [`crate::rules::GameRules::max_lives`]
-    /// (boot type 4, `docs/re/chapter-restore-players.md` §2.2), and the level goes back to the current chapter's
-    /// start as after an ordinary death, except that the treasure taken since comes back (T09-209,
-    /// T09-210, module `checkpoint`). Calling it without a game over in
-    /// progress is harmless (an extra respawn). A caller that wants a full "new game" instead
-    /// (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
+    /// "Continue Playing" from the game-over screen (`docs/re/chapter-restore-players.md`
+    /// section 5a, T09-802). Alone, it gives no life back: the statistics stop counting
+    /// ([`crate::rules::SinglePlayerCampaign::continue_without_lives`]) and the player respawns as after a
+    /// death. In a team it fills the lives and puts the level back to the current chapter, with
+    /// the treasure taken since (T09-209, T09-210, module `checkpoint`). Calling it without a game
+    /// over in progress is harmless (an extra respawn, nothing frozen). A caller that wants a full "new game"
+    /// instead (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
     /// [`PlaySession`].
     pub fn continue_after_game_over(&mut self) {
-        if self.is_coop() {
-            self.game_mode.continue_after_game_over();
-        } else {
+        // T09-802: alone, the menu only freezes the statistics and the respawn is a death's.
+        if !self.is_coop() {
             self.game_mode.continue_without_lives(self.play_time);
+            self.return_to_chapter(ResetKind::Death);
+            self.boot = Some(PlayerBoot::Respawn);
+            return;
         }
+        self.game_mode.continue_after_game_over();
         for info in self.seat_info.iter_mut().flatten() {
             info.lives = None;
         }
@@ -3693,6 +3694,9 @@ impl PlaySession {
         }
         for sink in self.gameplay.take_corpse_sinks() {
             self.fx.push(CombatFx::CorpseSink(sink));
+        }
+        for water in self.gameplay.take_water_fx() {
+            self.fx.push(CombatFx::PuppetWater(water));
         }
         for broke in self.gameplay.take_model_breaks() {
             self.fx.push(CombatFx::Broke(broke));

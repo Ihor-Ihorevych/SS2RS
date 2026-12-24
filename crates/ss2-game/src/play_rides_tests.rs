@@ -38,6 +38,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     })
 }
 
@@ -211,6 +212,7 @@ fn a_walking_ride_with_a_brain_stays_put_under_the_player() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     // A walking character with a brain, as the level's dinosaurs are.
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
@@ -261,6 +263,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);
@@ -353,12 +356,14 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
                 events: Vec::new(),
             }],
             reload: "Unprepare".into(),
+            wait_after: 0.0,
         }),
         secondary: None,
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -430,6 +435,7 @@ fn the_ride_camera_hangs_over_the_ride_s_eyes() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -503,6 +509,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     s.rider_clips = Some(Arc::new(crate::model_clips::ModelClips::with_clips([(
         "Ride".to_string(),
@@ -575,6 +582,7 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -636,6 +644,7 @@ fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     let hull = &mut s.gameplay.puppet_mut(ride).unwrap().hull;
     (hull.radius, hull.bottom, hull.top) = (0.5, 0.0, 0.57);
@@ -705,6 +714,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     assert!(bank_of(&s, ride).abs() < 1e-3, "level at first");
@@ -804,6 +814,7 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     for _ in 0..60 {
@@ -901,6 +912,7 @@ fn a_turret_gun_tilts_to_the_look_at_its_acceleration() {
         ammo_icon: None,
         gun_pivot: Some(Vec3::Y),
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     let pitch = |s: &PlaySession| s.gameplay.puppet(ride).unwrap().gun.pitch;
@@ -970,6 +982,7 @@ fn aircraft(gun: Option<crate::rides::RideGun>) -> RideProfile {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     }
 }
 
@@ -1059,6 +1072,7 @@ fn a_ride_gun_stops_when_its_shots_run_out() {
             events: Vec::new(),
         }],
         reload: String::new(),
+        wait_after: 0.0,
     };
     let (mut s, ride) = session_of(aircraft(Some(gun)), "SAircraftCharacterEntity");
     press_use(&mut s);
@@ -1167,6 +1181,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     press_use(&mut s);
     for _ in 0..30 {
@@ -1238,6 +1253,7 @@ fn dino_like(
         ammo_icon: None,
         gun_pivot: None,
         gun_limits: None,
+        shooting: false,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);
@@ -1498,4 +1514,235 @@ fn a_co_op_client_knows_that_his_hands_are_full() {
     host.as_seat(seat, |s| s.fire_taken = false);
     tell(&mut host, &mut client, 3);
     assert!(!client.hands_busy());
+}
+
+/// T09-247: an aircraft that kicks, flown into an enemy, hurts it: with what its hulls reach,
+/// here also a nose far ahead of the upright capsule.
+#[test]
+fn a_flown_kicker_kicks_what_it_flies_into() {
+    for nose in [None, Some(Vec3::new(0.0, 1.0, -2.0))] {
+        flies_into_an_enemy(nose);
+    }
+}
+
+fn flies_into_an_enemy(nose: Option<Vec3>) {
+    use crate::puppet_body::{Kick, PuppetBody};
+    let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
+    s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        max_health: None,
+        healing: None,
+        kick: Some(Kick {
+            damage: 100.0,
+            min_damage: 100.0,
+            env_multiplier: 1.0,
+            period: 1.0,
+            period_non_puppets: 1.0,
+            impulse: 0.0,
+            launch_pitch: 0.0,
+            launch_heading: 0.0,
+            trampling: false,
+            kick_all: true,
+            explodes: false,
+            kicked_multiplier: 1.0,
+            min_speed_ratio: 0.01,
+            max_speed_ratio: 1.0,
+        }),
+    });
+    if let Some(centre) = nose {
+        s.gameplay.puppet_mut(ride).unwrap().solids = vec![crate::hull::Primitive {
+            kind: 1,
+            centre,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [0.5, 0.5, 0.5],
+            part: 1,
+        }]
+        .into();
+    }
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let at = s.gameplay.puppet(ride).unwrap().position + Vec3::new(0.0, 0.0, -5.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(5000))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(5000));
+    let victim = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.puppet_mut(victim).unwrap().alignment = crate::entities::Alignment::Evil;
+    let ahead = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&ahead, DT);
+    }
+    assert!(s.gameplay.puppet(victim).unwrap().health < 5000.0);
+}
+
+/// One ray bullet a tenth of a second, from a gun ahead of the ride's middle.
+fn one_ray_gun() -> crate::rides::RideGun {
+    use crate::enemy_attacks::ShootBlast;
+    use crate::enemy_bullets::{BulletKind, BulletShot};
+    let bullets = BulletShot {
+        count: 1,
+        damage: 10.0,
+        damage_type: DamageType::Bullet,
+        kind: BulletKind::RayStaticTrail,
+        velocity: 80.0,
+        reach: 160.0,
+    };
+    crate::rides::RideGun {
+        blasts: vec![ShootBlast::new("Blast01", None, Some(bullets))],
+        barrels: vec![Vec3::new(0.0, 1.0, -1.0)],
+        passes: vec![crate::rides::GunPass {
+            animation: String::new(),
+            period: 0.1,
+            speed: 1.0,
+            looping: false,
+            events: Vec::new(),
+        }],
+        reload: String::new(),
+        wait_after: 0.0,
+    }
+}
+
+/// T09-240: a rider's auto-aim is what the ride's file gives him (a shooting attack), or what his
+/// hands give on a seat that lets him fire his own weapon; the ride's own shots go to the target.
+#[test]
+fn a_rider_s_auto_aim_bends_the_ride_s_own_shots() {
+    let ride_with = |shooting: bool, flags: u32| {
+        let mut profile = aircraft(Some(one_ray_gun()));
+        profile.shooting = shooting;
+        profile.seats[0].flags = flags;
+        let (mut s, ride) = session_of(profile, "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        // (A shoot target on the floor itself would be hidden by it.)
+        let at = Vec3::new(0.0, s.gameplay.puppet(ride).unwrap().position.y + 0.5, -6.0);
+        let record = Record {
+            placement: Some(Transform::from_translation(at.to_array())),
+            ..Record::new(2, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(2))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1000))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1000));
+        let foe = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+        s.gameplay.puppet_mut(foe).unwrap().alignment = crate::entities::Alignment::Evil;
+        s.physics.set_dynamic(s.gameplay.colliders());
+        // Look a little beside the foe along the ride camera, which moves as the view turns.
+        for _ in 0..8 {
+            let way = at + Vec3::new(1.5, 1.0, 0.0) - s.ride_view().position;
+            let eye = s.camera().position;
+            s.look_at(eye + way);
+        }
+        (s, foe)
+    };
+    // Unbent, the shot passes beside the foe the view looks past.
+    let (mut s, foe) = ride_with(true, 0);
+    s.set_auto_aiming(false);
+    let fire = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    s.update(&fire, DT);
+    assert_eq!(s.gameplay.puppet(foe).unwrap().health, 1000.0);
+    let (mut s, foe) = ride_with(true, 0);
+    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
+    s.update(&fire, DT);
+    assert!(s.gameplay.puppet(foe).unwrap().health < 1000.0);
+    // A file with no shooting attack gives none, whatever he holds.
+    let (mut s, _) = ride_with(false, 0);
+    s.set_auto_aim_hands(true);
+    assert_eq!(s.auto_aimed(), None);
+    // A seat that lets him fire his own weapon goes by the hands.
+    let (mut s, foe) = ride_with(true, crate::rides::SEAT_OWN_WEAPON);
+    assert_eq!(s.auto_aimed(), None);
+    s.set_auto_aim_hands(true);
+    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
+}
+
+/// T09-120: the driver aims the ride's shot, but no further from where the ride faces than the
+/// blast's barrel decline.
+#[test]
+fn a_ridden_gun_does_not_turn_further_than_its_barrel_declines() {
+    use crate::combat_fx::CombatFx;
+    let shot = |turn: f32| {
+        let (mut s, ride) = session_of(aircraft(Some(one_ray_gun())), "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        let eye = s.camera().position;
+        let way = ss2_core::math::Quat::from_rotation_y(turn.to_radians()) * s.camera().forward();
+        s.look_at(eye + way * 10.0);
+        let _ = s.take_combat_fx();
+        let fire = PlayInput {
+            fire: true,
+            ..PlayInput::default()
+        };
+        s.update(&fire, DT);
+        s.take_combat_fx()
+            .into_iter()
+            .find_map(|fx| match fx {
+                CombatFx::Impact(i) => Some(i.direction),
+                _ => None,
+            })
+            .expect("the room stops the bullet")
+    };
+    let ahead = shot(0.0);
+    let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize();
+    let aside = shot(110.0);
+    let angle = flat(ahead).angle_between(flat(aside)).to_degrees();
+    assert!((35.0..=55.0).contains(&angle), "{angle}");
+}
+
+/// T09-120: a ride's projectile flies as its class says: a falling one is lobbed onto what the
+/// driver looks at, and one that adds its shooter's velocity leaves faster from a moving craft.
+#[test]
+fn a_ride_s_projectiles_are_lobbed_and_take_the_craft_s_speed() {
+    use crate::enemy_attacks::ShootBlast;
+    let gun = |falls: bool, adds: bool| {
+        let mut gun = one_ray_gun();
+        let mut class =
+            crate::enemy_bullets::physical_bullet_class(&gun.blasts[0].bullets.unwrap());
+        class.falls_under_gravity = falls;
+        class.add_shooter_velocity = adds;
+        class.flying_speed = 40.0;
+        gun.blasts = vec![ShootBlast::new("Blast01", Some(class), None)];
+        gun
+    };
+    // How far the one projectile gets in its second step, after `fly` steps of flying forward.
+    let step = |falls: bool, adds: bool, fly: u32| {
+        let (mut s, ride) =
+            session_of(aircraft(Some(gun(falls, adds))), "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        let ahead = PlayInput {
+            movement: Vec3::Z,
+            ..PlayInput::default()
+        };
+        for _ in 0..fly {
+            s.update(&ahead, DT);
+        }
+        let fire = PlayInput {
+            fire: true,
+            ..ahead
+        };
+        s.update(&fire, DT);
+        let first = s.projectiles.positions().next().expect("it left");
+        s.update(&ahead, DT);
+        let second = s.projectiles.positions().next().expect("it flies");
+        second - first
+    };
+    let flat = step(false, false, 0);
+    let lobbed = step(true, false, 0);
+    assert!(lobbed.y > flat.y + 0.1, "{flat} {lobbed}");
+    let plain = step(false, false, 15);
+    let added = step(false, true, 15);
+    assert!(added.length() > plain.length() + 0.1, "{plain} {added}");
 }

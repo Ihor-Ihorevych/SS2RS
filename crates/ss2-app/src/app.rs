@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::level_records::LevelRecords;
 use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
@@ -25,6 +26,7 @@ use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
+use ss2_game::save_game::SaveTotals;
 use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache, weapon_ammo};
@@ -459,10 +461,11 @@ fn hud_state_of(
 fn radar_of(
     playing: &Playing,
     place: ss2_game::radar::RadarPlace,
+    offset: i16,
     camera: &ss2_render_api::Camera,
 ) -> Option<ss2_ui::hud::RadarShown> {
     use ss2_game::radar::RadarCharacter;
-    let corner = place.corner()?;
+    let corner = place.corner_moved(offset)?;
     let session = &playing.session;
     let feet = session.feet();
     let gameplay = session.gameplay();
@@ -1625,6 +1628,45 @@ impl App {
         }
     }
 
+    /// The level is left for `next` (`None`: the campaign's end): its record is kept (T10-155) and then, with a
+    /// level to come, what is carried there is taken and the next level autosaved (T09-578). The record comes
+    /// first: the autosave's totals count it.
+    fn leave_level(&mut self, next: Option<&str>) {
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return;
+        };
+        if let Some(dir) = &self.save_dir {
+            let level = playing
+                .session
+                .level_statistics(self.levels.par_seconds(&playing.level_id));
+            let bonuses = level.bonuses();
+            let finished = SaveTotals {
+                seconds: level.playing_seconds,
+                score: level.score.saturating_add(i64::from(
+                    bonuses.difficulty
+                        + bonuses.kills
+                        + bonuses.secrets
+                        + bonuses.lives
+                        + bonuses.time,
+                )),
+            };
+            if let Err(e) = LevelRecords::finish(dir, &playing.level_id, finished) {
+                tracing::warn!("cannot keep the level's record: {e}");
+            }
+        }
+        let Some(id) = next else {
+            return;
+        };
+        let carry = carry_from_playing(playing);
+        self.pending_carry = Some(carry.clone());
+        // T08-022c: the others keep what they hold too.
+        self.pending_team = playing.seat_weapons.team();
+        // T10-077: a client's own campaign is not where the host's game is.
+        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
+            self.autosave_next_level(id, carry);
+        }
+    }
+
     /// T10-020b: put the statistics of the level being played on screen.
     fn show_statistics(&mut self, next: Option<String>) {
         let Some(Phase::Playing(playing)) = &self.phase else {
@@ -2158,8 +2200,8 @@ impl App {
     }
 
     /// "Continue Playing" from the game-over screen (T09-054, boot type 4,
-    /// `docs/re/chapter-restore-players.md` §2.2): respawn at the chapter's start
-    /// values, a single player without lives (T09-802, `PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
+    /// `docs/re/chapter-restore-players.md` section 5a): respawn with the statistics frozen
+    /// (`PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
     /// already back to `Playing` by the time this runs (`AppState::apply`).
     fn continue_after_game_over(&mut self) {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
@@ -2699,7 +2741,9 @@ impl App {
             self.autosave();
         }
         self.tell_save_problems();
-        let standing = self.state.scene == Scene::Playing && self.netricsa_open();
+        // T10-158: a single-player game also stands behind the console, as in the original.
+        let console = self.dev.is_open() && self.coop.is_none();
+        let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
         let mut follow_level: Option<String> = None;
         let mut client_end: Option<String> = None; // T09-269
         match &mut self.phase {
@@ -2742,7 +2786,7 @@ impl App {
                     follow_level = coop.level_to_follow();
                 }
             }
-            // T10-008: the world stands while Netricsa's page is open (as in the original, which pauses the
+            // T10-008: the world stands while Netricsa's page or the console is open (as in the original, which pauses the
             // simulation then); T10-052: the page's own clock goes on, for its ring.
             Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
@@ -3102,16 +3146,7 @@ impl App {
                 }
                 playing.the_end = (playing.the_end - dt).max(0.0);
                 if let Some(next_id) = statistics {
-                    if let Some(id) = &next_id {
-                        let carry = carry_from_playing(playing);
-                        self.pending_carry = Some(carry.clone());
-                        // T08-022c: the others keep what they hold too.
-                        self.pending_team = playing.seat_weapons.team();
-                        // T10-077: a client's own campaign is not where the host's game is.
-                        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
-                            self.autosave_next_level(id, carry);
-                        }
-                    }
+                    self.leave_level(next_id.as_deref());
                     // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
                     self.level_over(next_id, end_movie);
                     return;
@@ -3178,6 +3213,7 @@ impl App {
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
                     weapons.hold_choose_left(self.controls.choose_left_held());
+                    self.hud.set_choosing_left(weapons.choosing_left());
                     weapons.set_alt_trigger(
                         self.controls.alt_fire_held()
                             && playing.cutscene_lock.fire_allowed()
@@ -3551,7 +3587,13 @@ impl App {
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
                 // T09-291: the radar, where the game option puts it (off unless chosen).
-                let radar = radar_of(playing, self.game.gameplay.puppet_radar, &camera);
+                let gameplay = &self.game.gameplay;
+                let radar = radar_of(
+                    playing,
+                    gameplay.puppet_radar,
+                    gameplay.puppet_radar_offset,
+                    &camera,
+                );
                 self.hud.set_radar(radar);
                 let player = ss2_game::entities::player_entity_id(playing.session.local_slot());
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
@@ -3637,6 +3679,7 @@ impl App {
             self.start_loading(&level);
         }
         if let Some(movie) = client_end {
+            self.leave_level(None);
             self.level_over(None, Some(movie));
         }
     }

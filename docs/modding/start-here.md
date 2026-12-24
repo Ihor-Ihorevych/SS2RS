@@ -1,19 +1,20 @@
 # Modding: start here
 
 This section is for someone who owns the game, has a text editor and wants to make or check a mod for SS2RS. You do not
-need to know Rust. It has five pages:
+need to know Rust. It has six pages:
 
 | Page | What it is for |
 |---|---|
 | **Start here** (this page) | what a mod is, what works today, how a mod is laid out and mounted |
 | [File formats](formats.md) | the game's file types, how to look inside them, what is known |
+| [Materials and shaders](materials.md) | what a material says, which shader draws it, what is left out |
 | [Mod API reference](api.md) | the descriptor keys, the lint codes, the settings; and what does **not** exist yet |
 | [Tutorial: the example mod](tutorial.md) | make, check, inspect and load a tiny mod, step by step |
 | [Troubleshooting](troubleshooting.md) | every message of `ss2-doctor --mod`, its cause and its fix |
 
-> **Status: pre-alpha.** SS2RS does not play the game yet ([install guide](../user/install.md)), so **no mod can be played
-> yet**. What exists is the part a mod author needs first: the code that reads a mod's descriptors, stacks its files over the
-> game's, and the checker `ss2-doctor --mod` that tells you what is wrong. Everything in these pages was checked against the
+> **Status: pre-alpha.** SS2RS plays the game's levels ([install guide](../user/install.md)) and mounts a chosen mod's files over
+> the game's at start-up ([Mod loading](../MOD_LOADING.md)), but no mod has been played through yet. The checker
+> `ss2-doctor --mod` tells you what is wrong with a mod before you start it. Everything in these pages was checked against the
 > code or by running the tools; where something is a guess, it says so.
 
 ## What is supported today, and what is not
@@ -23,7 +24,7 @@ need to know Rust. It has five pages:
 | Reading a mod's `.mod` and `.nfo` descriptors | **Yes** (`ss2_vfs::ModManifest`, `Nfo`, `discover_mods`) |
 | Stacking a mod's `.gro` archives, or a loose folder, over the game's files | **Yes, as library code** (`ss2_vfs::mount_mod`, `DirectoryVfs`, `LayeredVfs`), tested; **the game mounts the chosen mod at start-up** (`ss2-app --mod NAME`, or the MODS page of the main menu, see [Mod loading](../MOD_LOADING.md)) |
 | Checking a mod for mistakes | **Yes**: `ss2-doctor --mod NAME`, `--mod-dir DIR`, `--all-mods` ([lint list](api.md#the-lint-codes)) |
-| Replacing the game's textures, sounds, parameters by path | **Yes in principle** (a mod file with the same path wins); nothing plays them yet |
+| Replacing the game's textures, sounds, parameters by path | **Yes in principle** (a mod file with the same path wins); not tried on a whole mod |
 | Looking inside the game's files | **Yes**: `gro-tool`, `meta-dump`, `asset-export` ([formats](formats.md)) |
 | Making new `.tex` textures | Only by hand-building the file; there is **no PNG-to-`.tex` converter** in the repository |
 | Making models (`.mdl`, `.bmf`), levels (`.wld`), skeletons, animations | **No authoring tool.** The repository can read these formats; the only writer is the container writer of the test fixtures (`ss2_meta::write`) |
@@ -143,8 +144,8 @@ The keys of a mod descriptor ([full table](api.md#nfo-keys)): `NAME`, `AUTHOR`, 
 
 `Content/CurrentMod.txt`, or `Content/DefaultMod.txt` when there is no `CurrentMod.txt`, holds `CURRENTMOD = <file>.mod ;`
 (lines that start with `#` are comments). The install's `DefaultMod.txt` names `SeriousSam2.mod`, the game itself: "the game"
-is just the default mod. `ss2_vfs::selected_mod` reads these two files. `ss2_vfs::scan_installed_mods` reads the same two files and lists the mods. Whether and how the program lets you change it
-is not wired yet; see [Mod loading](../MOD_LOADING.md).
+is just the default mod. `ss2_vfs::selected_mod` reads these two files. `ss2_vfs::scan_installed_mods` reads the same two files and lists the mods. The MODS page
+of the main menu and `ss2-app --mod NAME` choose another; see [Mod loading](../MOD_LOADING.md).
 
 ## Load order and overrides, as the code does them
 

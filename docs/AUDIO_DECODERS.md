@@ -43,6 +43,8 @@ ffmpeg -f lavfi -i "<the same source>" -ar 44100 -c:a libvorbis -q:a 3 vorbis_mo
 
 On the real install all **1,868 `.wav` load and none is streamed** (the largest decodes well under the 4 MiB limit; data-gated test `every_wav_of_the_install_loads_or_is_streamed`). The Ogg files are where the policy bites: the 75 music tracks are streamed, but **the streaming voice is not built** (T06-005), so for now they are recorded as `Streamed` and play nothing; the 317 small Ogg files (Netricsa, player and NPC speech) decode whole like a WAV. Only mono and stereo are played (the mixer's limit; the install has nothing else); a `.scs` sound collection is refused with a pointer to T06-004.
 
+**What a level keeps decoded (T02-046).** The engine holds the samples as 32-bit floats, twice the 16 bits `DeliveryPolicy` counts. At level start `1_1_jungle` holds 64 MiB, `3_2_chifang_city` 65 MiB and `7_7_mental` 68 MiB (about 360 sounds each, 13 MiB of it the weapons', the largest one sound 4 MiB). That is under half of one level's decoded textures (`ANDROID.md`), so nothing is decoded later or streamed for it. If it ever matters, 16-bit samples halve it.
+
 ## Not covered (follow-ups T06-005, T06-009, T06-028)
 
 - **Streaming WAV** (only Vorbis has a piece-at-a-time reader). Streaming Vorbis from the archive, looping and **seeking** (exact, by rewinding and decoding forward) are `ss2_audio::stream` (T06-005/T06-009, `docs/MUSIC.md`); nothing is prefetched from the `.preload` lists (measured in T06-009: a level already reads its sounds as it starts).

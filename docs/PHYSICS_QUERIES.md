@@ -51,13 +51,12 @@ sorted), then moving colliders by id.
 | `overlap` sphere | yes (the materials of the triangles in range) | sphere, capsule, box |
 | `overlap` box, capsule | yes (T07-004b) | sphere, capsule, box |
 
-Capsules stand along Y; boxes are axis aligned. **Turned shapes** (`TurnedBox`, `Cylinder`, `TurnedCapsule`; T09-145, RFC 0007
-amendment 2) are moving colliders only: rays, sphere and capsule casts and sphere and capsule overlaps meet them; as probes, and to a
-box probe that reaches one, the answer is `Unsupported` (T07-046). Their casts search along the probe's axis and advance by the gap
-over the approach speed, which converges on the contact for convex shapes. One id may name several colliders (a body of several
-hulls); `overlap` lists it once. Every other combination is answered; a future one an
-implementation cannot answer correctly is **refused with `QueryError::Unsupported`**, never answered wrongly. Bad sizes, NaN and
-infinities give `QueryError::BadInput` (a ray cast with a bad length just hits nothing).
+`Capsule` stands along Y and `Box` is axis aligned. **Turned shapes** (`TurnedBox`, `Cylinder`, `TurnedCapsule`; T09-145 and T07-046,
+RFC 0007 amendments 2 and 4) are met by rays, casts and overlaps as moving colliders, and `TurnedBox` and `TurnedCapsule` also probe the
+static world and the moving colliders. Only a `Cylinder` probe is refused. Casts against turned solids advance by the gap over the
+approach speed, which converges on the contact for convex shapes. One id may name several colliders (a body of several hulls);
+`overlap` lists it once. A combination an implementation cannot answer correctly is **refused with `QueryError::Unsupported`**, never
+answered wrongly. Bad sizes, NaN and infinities give `QueryError::BadInput` (a ray cast with a bad length just hits nothing).
 
 **How the new casts work** (all standard geometry). A capsule is a segment grown by a radius, so against a triangle the first contact is
 one of: an end of the segment against the triangle (a sphere sweep), a corner of the triangle against the segment (a ray from the corner,
@@ -122,8 +121,7 @@ exit` against `enter > exit` differs only when the box touches an edge for a sin
 
 ## Not covered
 
-- **Rotated boxes and capsules as probes** and against the static world (ragdolls, vehicles): T07-046. As moving colliders they exist
-  (amendment 2). The triangle-level capsule sweep already takes any direction.
+- **A `Cylinder` probe** (nothing of ours that moves is one). It meets rays, casts and overlaps as a moving collider.
 - **The material table** that says what a `PhysMaterialId` means (T07-009), the **entity mapping** for `ColliderId` (the simulation's job,
   T08-002) and **lag compensation** (built as a library: `docs/LAG_COMPENSATION.md`).
 - **Threads:** queries are `&self`, but running them in parallel is not tested.

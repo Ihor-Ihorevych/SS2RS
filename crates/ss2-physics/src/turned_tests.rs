@@ -300,35 +300,18 @@ fn overlaps_starts_inside_and_one_id_for_several_hulls() {
 }
 
 #[test]
-fn turned_shapes_do_not_probe_and_box_probes_do_not_meet_them() {
-    let slab = Shape::TurnedBox {
-        half_extents: Vec3::ONE,
+fn a_cylinder_does_not_probe_and_a_bad_rotation_is_named() {
+    let drum = Shape::Cylinder {
+        half_height: 1.0,
+        radius: 1.0,
         rotation: Quat::from_rotation_x(0.3),
     };
-    let w = world(vec![(1, slab, Vec3::ZERO)]);
+    let w = world(vec![(1, drum, Vec3::ZERO)]);
     let all = QueryFilter::default();
     let mut out = Vec::new();
     for refused in [
-        w.shapecast(&slab, Vec3::X * 5.0, Vec3::NEG_X, &all).err(),
-        w.overlap(&slab, Vec3::ZERO, &all, &mut out).err(),
-        w.shapecast(
-            &Shape::Box {
-                half_extents: Vec3::ONE,
-            },
-            Vec3::X * 3.0,
-            Vec3::NEG_X * 3.0,
-            &all,
-        )
-        .err(),
-        w.overlap(
-            &Shape::Box {
-                half_extents: Vec3::ONE,
-            },
-            Vec3::ZERO,
-            &all,
-            &mut out,
-        )
-        .err(),
+        w.shapecast(&drum, Vec3::X * 5.0, Vec3::NEG_X, &all).err(),
+        w.overlap(&drum, Vec3::ZERO, &all, &mut out).err(),
     ] {
         assert!(matches!(refused, Some(QueryError::Unsupported(_))));
     }

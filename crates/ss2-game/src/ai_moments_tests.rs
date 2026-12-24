@@ -913,6 +913,7 @@ fn getting_on_and_off_a_ride_raises_start_riding_and_stop_riding() {
             ammo_icon: None,
             gun_pivot: None,
             gun_limits: None,
+            shooting: false,
         },
     );
     let report = world.spawn_records(&[puppet_record(8).member(

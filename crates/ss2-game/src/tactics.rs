@@ -1367,7 +1367,8 @@ impl TacticRun {
         if params.allowed == 0 || (params.allowed == 2 && self.rnd > 0.5) {
             angle = -angle;
         }
-        let rotated = crate::movers::rotate_heading(w, angle.to_radians());
+        // A positive angle turns to the puppet's right (T01-281).
+        let rotated = crate::movers::rotate_heading(w, -angle.to_radians());
         let goal = env.position + rotated * env.speed;
         self.goto(goal, true);
     }

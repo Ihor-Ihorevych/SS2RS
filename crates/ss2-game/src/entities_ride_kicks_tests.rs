@@ -449,6 +449,7 @@ fn a_ball_that_can_be_sat_in_lies_on_the_floor_until_the_player_drives_it() {
             ammo_icon: None,
             gun_pivot: None,
             gun_limits: None,
+            shooting: false,
         },
     );
     let ball = world

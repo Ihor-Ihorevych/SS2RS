@@ -686,6 +686,22 @@ fn a_puppet_with_a_breath_limit_drowns_a_tenth_of_its_health_a_second() {
 }
 
 #[test]
+fn a_puppet_s_breath_is_seen_as_well_as_heard() {
+    let (mut w, id) = drowning_walker(Some(5.0));
+    w.puppet_mut(id).unwrap().params_path = Some("dino.ep".into());
+    breathe(&mut w, 6.0);
+    let seen = w.take_water_fx();
+    // Bubbles at 3 s of the dive, the warning at 4 s, both at the eye.
+    assert_eq!(
+        seen.iter().map(|f| f.drown).collect::<Vec<_>>(),
+        [false, true]
+    );
+    let feet = w.puppet(id).unwrap().position.y;
+    assert!(seen.iter().all(|f| f.position.y > feet + 0.5), "{seen:?}");
+    assert!(w.take_water_fx().is_empty());
+}
+
+#[test]
 fn surfacing_inhales_and_starts_the_breath_again() {
     let (mut w, id) = drowning_walker(Some(5.0));
     breathe(&mut w, 4.0);

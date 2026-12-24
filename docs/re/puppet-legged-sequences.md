@@ -103,7 +103,7 @@ Member names follow `puppet-legged-classes.md` section 2; the members of the lea
 3. **When the pair index has reached the number of pairs the sequence ends** (`SetState`).
 4. The pair is `sequence[index]` of the way's entering or exiting list; **the rider animation** (`rra_idRiderAnim`, if set): a new cloned animation state with the lerp time, **groups 1 and 2 removed**, played (the pair's reverse flag selects mode 4), its length `L` is kept; **the ride animation** (`rra_idRideAnim`, if set) is played the same way **on the ride's model**.
 5. The pair's `rra_bLerpRiderPlacement` is stored as the "lerping rider" flag; **if it is set and the current seat is the one of the sequence, the ride is told `OnRiderStartedEntering` or `OnRiderStartedExiting`**; and, **when the flag is set**, the start time, `L` (`en_fRiderAnimLength`) and the rider's current placement (`en_qvRiderStart`) are stored for the interpolation.
-6. Think **`RiderLerpingFinished`** (the delay argument was not recovered from the code; it is most probably `L`, because the interpolation reaches t = 1 at `L`: **low**).
+6. Think **`RiderLerpingFinished`** after **the longer of the rider animation's and the ride animation's length** (seconds; a missing animation counts as 0; read from the instruction listing, T01-267, **medium**). No shipped pair has a ride animation, so the delay is `L`.
 
 **`LerpRiderOntoSeat`** (the rider's placement while the flag is set; read; per step): `t = min((now - start time) / L, 1)` (`L` = the rider animation length, seconds). **Target** = the seat's absolute placement of the ride when entering, **the exit placement of the seat and way when exiting**. **Position = start + (target - start) x t. Orientation: the start quaternion and the target quaternion are interpolated with the angle taken on the shortest arc (the second is negated when the dot product is negative); when the dot product is at least 0.99 a plain linear blend is used, otherwise the spherical blend `sin((1 - t) a) / sin a` and `sin(t a) / sin a`; the result is normalised (identity when degenerate).** A second quaternion (the rider's look at the start, `en_qvStart...Look`) is interpolated onto the seat's look the same way and handed to `SetLookDirEul`; the player's operator receives the same look. **Medium.**
 
@@ -120,9 +120,9 @@ Member names follow `puppet-legged-classes.md` section 2; the members of the lea
 
 ## Open questions
 
-1. **The leap and knock-out in the movement step** (partly answered, `puppet-legged-movement.md`): the leap's "puppet flag" closes the look cones when a second, unidentified member is also set; the "touch value" is the downward part of the floor contact normal, so the leap's ground test is a slope test (**medium-low**: the sign convention makes the stored threshold negative).
+1. **The leap and knock-out in the movement step** (partly answered, `puppet-legged-movement.md`): the leap's "puppet flag" closes the look cones together with a second member (`puppet-legged-movement.md`: set except during a consecutive shooting); the "touch value" is the downward part of the floor contact normal, so the leap's ground test is a slope test (**medium-low**: the sign convention makes the stored threshold negative).
 2. **The seat choice, the seat flags and the ride's own functions** (`FindBestSeat`, `AutoFixingRideState`, `ProcessRideRiderRelations`): specified in [`puppet-carry-rides.md`](puppet-carry-rides.md) (T01-144).
-3. **The delay of `RiderLerpingFinished`** (the argument is lost in the decompilation) and the `.sca` term names: **T01-267**. The get-up direction rule stands as section 2 step 5 gives it (**medium-low**).
+3. **The `.sca` term names**: not read. The delay of `RiderLerpingFinished` is in section 3 (T01-267). The get-up direction rule stands as section 2 step 5 gives it (**medium-low**).
 4. **Run-time check** of the knock-out timings (the 0.25 s gate, the sleep, the get-up wait) and of one leap's phases: **T01-268** (with T01-146).
 5. **The damage path of the leap and the kick** (`OnReceiveDamage`, double impulse): T01-140, T01-261.
 

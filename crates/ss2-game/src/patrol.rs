@@ -51,6 +51,9 @@ pub struct BrainPatrol {
     /// A script started the patrol with a latent call that [`PatrolState::take_latent_end`]
     /// reports ended when the state is left.
     pub macro_started: bool,
+    /// It has come into its braking distance of the goal it stops at.
+    #[serde(default)]
+    pub braking: bool,
 }
 
 /// One go-to-point behaviour of a patrol (`OrderPuppetToGoToGoalPoint`).
@@ -313,6 +316,7 @@ impl PatrolState {
         self.brain = Some(BrainPatrol {
             goal: None,
             macro_started,
+            braking: false,
         });
         true
     }
@@ -327,6 +331,7 @@ impl PatrolState {
         self.brain = Some(BrainPatrol {
             goal: None,
             macro_started: true,
+            braking: false,
         });
         true
     }
@@ -359,6 +364,7 @@ impl PatrolState {
             patrol.goal = None;
             return;
         };
+        patrol.braking = false;
         patrol.goal = Some(match marker.next {
             Some(_) => PatrolGoal {
                 point: marker.position,
@@ -383,6 +389,28 @@ impl PatrolState {
             self.send_towards_current(markers);
         }
         self.brain.as_ref().and_then(|p| p.goal)
+    }
+
+    /// Whether a puppet `distance` metres over the ground from the goal it stops at, walking at
+    /// `speed` and braking by `deceleration`, counts as there although something holds it back:
+    /// the original starts to brake at `speed²/(2·deceleration)` from the goal and reports it
+    /// reached once the braking has had its time, wherever the body is by then; one held back
+    /// before that never reports. **Stand-in:** only a body that has come to a stand is reported,
+    /// and the original's second, speed-proportional braking distance is not read.
+    pub fn held_short(&mut self, distance: f32, speed: f32, deceleration: f32) -> bool {
+        let Some(patrol) = self.brain.as_mut() else {
+            return false;
+        };
+        if patrol.goal.is_none_or(|g| g.pass_through) {
+            return false;
+        }
+        if speed >= STILL_SPEED {
+            patrol.braking |=
+                deceleration > 0.0 && distance <= speed * speed / (2.0 * deceleration);
+            false
+        } else {
+            patrol.braking
+        }
     }
 
     /// The puppet reached the patrol's goal point (`OnBehaviorFinished` in the patrol state): the

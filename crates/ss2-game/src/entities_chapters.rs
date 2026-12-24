@@ -521,6 +521,7 @@ impl GameplayWorld {
         next.effect_events.clear();
         next.death_bursts.clear();
         next.corpse_sinks.clear();
+        next.water_fx.clear();
         next.model_breaks.clear();
         next.take_script_messages();
         next.take_static_sound_commands();

@@ -27,6 +27,7 @@ fn tilted_ride(rotation: Quat) -> (GameplayWorld, EntityId) {
             ammo_icon: None,
             gun_pivot: None,
             gun_limits: None,
+            shooting: false,
         },
     );
     let record = Record {

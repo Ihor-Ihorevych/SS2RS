@@ -154,6 +154,11 @@ impl Scroll {
     }
 }
 
+/// The `NAME` of a level or of its loading model in the language of `strings`; its English text without a table.
+fn translated_name(strings: &ss2_ui::l10n::StringTable, tagged: &str) -> String {
+    crate::play::display_name(&strings.translate(tagged.trim())).to_string()
+}
+
 /// The pictures on the GPU and the frame built from them.
 #[derive(Default)]
 pub(crate) struct LoadingScreen {
@@ -164,6 +169,8 @@ pub(crate) struct LoadingScreen {
     logo: Option<ImageHandle>,
     pieces: Option<[Option<ImageHandle>; PIECES.len()]>,
     description: String,
+    /// The level's name with its text key.
+    title: String,
     model: Option<ModelInfo>,
     show: Option<ModelShow>,
     /// The model's picture, once there is one.
@@ -244,6 +251,7 @@ impl LoadingScreen {
             })
         });
         self.description = levels.description_of(id);
+        self.title = levels.tagged_name_of(id);
         self.model = levels.loading_model(id);
         self.show = (self.model.clone().zip(levels.shared_vfs()))
             .and_then(|(model, vfs)| ModelShow::start(vfs, model, MODEL_SIZE));
@@ -392,7 +400,8 @@ impl LoadingScreen {
                 h,
             },
         );
-        self.build_panels(fonts);
+        self.build_panels(fonts, strings);
+        let title = translated_name(strings, &self.title);
         let frame = &mut self.frame;
         // A line of the edge's colour round the whole bar, one unit wide, and what is done inside it.
         let whole = rect_of(BAR_AT);
@@ -452,11 +461,12 @@ impl LoadingScreen {
                 MESSAGE,
             );
         }
+        let name = if title.is_empty() { name } else { &title };
         label(name, large, LEVEL_NAME, HAlign::Right, false, WHITE);
     }
 
     /// The description's box and the model in its frame, each only when the level has one.
-    fn build_panels(&mut self, fonts: &MenuView) {
+    fn build_panels(&mut self, fonts: &MenuView, strings: &ss2_ui::l10n::StringTable) {
         let frame = &mut self.frame;
         let (text, model) = (!self.description.is_empty(), self.model.is_some());
         if model {
@@ -497,7 +507,7 @@ impl LoadingScreen {
             let (font, room) = (LayoutFont::VerdanaLarge, rect_of(MODEL_NAME));
             fonts.label(
                 frame,
-                &model.name,
+                &translated_name(strings, &model.name),
                 font,
                 room,
                 HAlign::Center,
@@ -539,6 +549,15 @@ impl LoadingScreen {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_level_and_its_model_are_named_in_the_table_s_language() {
+        let mut table = ss2_ui::l10n::StringTable::new();
+        assert_eq!(translated_name(&table, "TTRS:1_1.Name=JUNGLE"), "JUNGLE");
+        table.add_table("1_1.Name=DSCHUNGEL");
+        assert_eq!(translated_name(&table, "TTRS:1_1.Name=JUNGLE"), "DSCHUNGEL");
+        assert_eq!(translated_name(&table, " Docking Bay "), "Docking Bay");
+    }
+
     use std::sync::Arc;
 
     use ss2_render::UiCommand;
