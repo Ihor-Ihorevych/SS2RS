@@ -1725,6 +1725,39 @@ fn a_cutscene_camera_shows_the_saving_text_and_only_the_invisibility_power_up() 
     assert!(over_shot.cmds.is_empty());
 }
 
+/// T10-160: the ammunition numbers do not shake when they change, as the health and the score do.
+#[test]
+fn the_ammunition_number_does_not_shake() {
+    let size_of = |_| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let state = |count| HudState {
+        ammo: Some(AmmoShown {
+            icon: AmmoIcon::Bullets,
+            count: Some(count),
+        }),
+        ..HudState::default()
+    };
+    let place = |hud: &Hud| {
+        let mut out = HudFrame::default();
+        hud.draw((640, 480), &state(99), &res, &mut out);
+        out.cmds.iter().find_map(|c| match c {
+            HudCmd::Text { pos, text, .. } if text == "99" => Some(*pos),
+            _ => None,
+        })
+    };
+    let mut hud = Hud::new();
+    hud.update(0.0, &state(100));
+    let still = place(&hud);
+    assert!(still.is_some());
+    hud.update(0.1, &state(99));
+    hud.update(0.05, &state(99));
+    assert_eq!(place(&hud), still);
+}
+
 #[test]
 fn reduced_flashing_softens_the_damage_flash_and_the_default_does_not() {
     let mut f = DamageFlashes::default();

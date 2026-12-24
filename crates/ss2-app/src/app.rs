@@ -368,13 +368,15 @@ fn hud_state_of(
     })();
     // T09-037: the left hand's, only when it uses another kind than the right's.
     let left_ammo = (|| {
-        ammo?;
+        if riding {
+            return None;
+        }
         let weapons = playing.weapons.as_ref()?;
         let vfs = vfs?;
         let right = playing.weapon_cache.get(vfs, weapons.current()?)?.ammo_kind;
         let left = weapons.left_weapon()?;
-        let kind = playing.weapon_cache.get(vfs, left)?.ammo_kind?;
-        (Some(kind) != right).then(|| AmmoShown {
+        let kind = playing.weapon_cache.get(vfs, left)?.ammo_kind;
+        hud_view::left_ammo_kind(right, kind).map(|kind| AmmoShown {
             icon: hud_view::ammo_icon(kind),
             count: Some(weapons.ammo().count(kind)),
         })
@@ -3120,7 +3122,7 @@ impl App {
                         "script message"
                     );
                     // T10-141: the Game options' boxes say which speakers are written and which are heard.
-                    // T10-160: and a dead player gets neither, nor the icon.
+                    // T10-160: and a dead player gets neither. The icon goes with the writing.
                     let alive = playing.session.vitals().is_alive();
                     let (written, heard) = hud_view::line_reaches(
                         alive,
@@ -3141,7 +3143,7 @@ impl App {
                     if let Some(jingle) = &line.jingle {
                         self.sound.jingle(&mut playing.sounds, jingle);
                         // T09-092: the finder's Netricsa icon stays for the message and half a second.
-                        if alive {
+                        if written {
                             self.hud.show_netricsa_for(line.stay + 0.5);
                         }
                     }
@@ -3686,7 +3688,12 @@ impl App {
                 self.hud.set_radar(radar);
                 let player = ss2_game::entities::player_entity_id(playing.session.local_slot());
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
-                self.hud.set_netricsa(netricsa);
+                self.hud.set_netricsa(
+                    netricsa,
+                    self.game
+                        .speech
+                        .subtitles_of(ss2_game::entities::Speaker::Netricsa),
+                );
                 let vertical = self.state.settings.vertical_weapons_list;
                 let state = hud_state_of(
                     playing,

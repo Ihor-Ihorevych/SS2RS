@@ -461,17 +461,16 @@ pub struct HudResources<'a> {
 }
 
 /// The number of values whose change shakes their text.
-const SHAKING: usize = 9;
+const SHAKING: usize = 8;
 /// Indexes into the shake table.
 const S_HEALTH: usize = 0;
 const S_ARMOR: usize = 1;
-const S_AMMO: usize = 2;
-const S_LIVES: usize = 3;
-const S_SCORE: usize = 4;
-const S_BOMBS: usize = 5;
-const S_VEHICLE: usize = 6;
-const S_VEHICLE_AMMO: usize = 7;
-const S_TIME: usize = 8;
+const S_LIVES: usize = 2;
+const S_SCORE: usize = 3;
+const S_BOMBS: usize = 4;
+const S_VEHICLE: usize = 5;
+const S_VEHICLE_AMMO: usize = 6;
+const S_TIME: usize = 7;
 
 /// The HUD's own state: the shakes of changing numbers, the damage flashes and the message lines.
 #[derive(Clone, Debug, PartialEq)]
@@ -661,7 +660,6 @@ impl Hud {
         let now = [
             Some(vital_text_value(state.health, state.max_health)),
             Some(vital_text_value(state.armor, state.max_armor)),
-            state.ammo.and_then(|a| a.count).map(i64::from),
             state.lives.map(|n| self.lives_shown(n)),
             state.score,
             state.grenades.map(i64::from),
@@ -1049,8 +1047,8 @@ impl Hud {
             );
         }
         if let Some(count) = ammo.count {
-            let (sx, sy) = self.shake(S_AMMO, 4.0);
-            let at = m.point(pos.0 + sx, pos.1 + sy);
+            // `CAmmoHudElement::Render` writes its number itself, without the simple elements' shake.
+            let at = m.point(pos.0, pos.1);
             number_text(
                 m,
                 res,

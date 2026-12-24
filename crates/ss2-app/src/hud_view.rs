@@ -413,9 +413,10 @@ impl HudView {
         self.radar.as_ref()
     }
 
-    /// Whether a level script keeps Netricsa's icon up.
-    pub(crate) fn set_netricsa(&mut self, shown: bool) {
-        self.netricsa = shown;
+    /// Whether a level script keeps Netricsa's icon up; `subtitles` is Netricsa's subtitle option, without which
+    /// the icon is not shown (`ShowNetricsaIconInternal`).
+    pub(crate) fn set_netricsa(&mut self, shown: bool, subtitles: bool) {
+        self.netricsa = shown && subtitles;
     }
 
     /// Show Netricsa's icon for `seconds`: a found secret's message.
@@ -1040,6 +1041,12 @@ pub(crate) fn line_reaches(alive: bool, subtitles: bool, voice: bool) -> (bool, 
     (alive && subtitles, alive && voice)
 }
 
+/// The ammunition the left hand's element shows: the left weapon's kind when it is another than the right's,
+/// also when the right weapon (the Colt) has none (`CAmmoHudElement::PrepareRenderingParameters`).
+pub(crate) fn left_ammo_kind(right: Option<AmmoKind>, left: Option<AmmoKind>) -> Option<AmmoKind> {
+    left.filter(|&kind| Some(kind) != right)
+}
+
 /// A speaker of `ss2_game` as the HUD's talker.
 pub(crate) fn talker_of(speaker: ss2_game::entities::Speaker) -> Talker {
     match speaker {
@@ -1172,6 +1179,24 @@ mod tests {
         assert!(view.hud.messages.shown().is_none());
         view.update(0.1, &alive);
         assert!(view.hud.pickup.shown().is_none());
+    }
+
+    #[test]
+    fn the_left_hand_shows_its_ammunition_beside_a_weapon_without_any() {
+        let bullets = Some(AmmoKind::Bullets);
+        assert_eq!(left_ammo_kind(None, bullets), bullets);
+        assert_eq!(left_ammo_kind(Some(AmmoKind::Shells), bullets), bullets);
+        assert_eq!(left_ammo_kind(bullets, bullets), None);
+        assert_eq!(left_ammo_kind(bullets, None), None);
+    }
+
+    #[test]
+    fn netricsas_icon_goes_with_her_subtitles() {
+        let mut view = HudView::new();
+        view.set_netricsa(true, false);
+        assert!(!view.netricsa);
+        view.set_netricsa(true, true);
+        assert!(view.netricsa);
     }
 
     #[test]
