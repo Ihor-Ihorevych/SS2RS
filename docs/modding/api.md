@@ -95,8 +95,8 @@ each one are in [Troubleshooting](troubleshooting.md); the design and the limits
 |---|---|---|---|
 | Descriptors | `MOD001`, `MOD002` | `MOD003`, `MOD004`, `MOD005`, `MOD007`, `MOD008`, `MOD009`, `MOD043` | `MOD006` |
 | Version and game module | `MOD021` | `MOD020`, `MOD022`, `MOD023`, `MOD024` | |
-| References | `MOD030`, `MOD032` | `MOD031`, `MOD033`, `MOD034`, `MOD035`, `MOD036` | |
-| Files and archives | `MOD038`, `MOD045` | `MOD039`, `MOD040`, `MOD044`, `MOD046` | `MOD041`, `MOD042` |
+| References | `MOD030`, `MOD032` | `MOD031`, `MOD033`, `MOD034`, `MOD035`, `MOD036`, `MOD037` | |
+| Files and archives | `MOD038`, `MOD045` | `MOD039`, `MOD040`, `MOD044`, `MOD046`, `MOD047` | `MOD041`, `MOD042`, `MOD048` |
 | Overrides and conflicts | | `MOD051`, `MOD060` | `MOD050`, `MOD061` |
 | The check could not run | `MOD090`, `MOD091`, `MOD092` | | |
 
