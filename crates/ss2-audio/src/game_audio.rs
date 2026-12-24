@@ -38,6 +38,7 @@
 //! assert!(!audio.is_playing(silent));
 //! ```
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +46,7 @@ use ss2_audio_api::{
     Audio, AudioResources, Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate,
 };
 use ss2_core::Result;
+use ss2_core::math::Vec3;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::bank::{BankConfig, SoundBank, SoundStatus};
@@ -79,6 +81,19 @@ pub struct GameAudio {
     /// The game's dynamic music: streamed voices for the state machine's slots (T06-005).
     player: Option<MusicPlayer>,
     refused: u64,
+    /// The voices started and where each is, for [`GameAudio::sounding`].
+    placed: BTreeMap<VoiceId, (SoundId, Option<Vec3>)>,
+}
+
+/// A voice that sounds now ([`GameAudio::sounding`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sounding {
+    /// The voice.
+    pub voice: VoiceId,
+    /// The file of its sound.
+    pub path: String,
+    /// Where it sounds from; `None` for a voice without a place (the interface, the player's own).
+    pub position: Option<Vec3>,
 }
 
 impl GameAudio {
@@ -95,7 +110,22 @@ impl GameAudio {
             music: None,
             player,
             refused: 0,
+            placed: BTreeMap::new(),
         }
+    }
+
+    /// The sound voices that play now, oldest first, with their files and places. The music is not among them.
+    #[must_use]
+    pub fn sounding(&self) -> Vec<Sounding> {
+        self.placed
+            .iter()
+            .filter(|(voice, _)| self.engine.is_playing(**voice))
+            .map(|(&voice, &(sound, position))| Sounding {
+                voice,
+                path: self.bank.path_of(sound).unwrap_or_default(),
+                position,
+            })
+            .collect()
     }
 
     /// The engine, for its status and for tools.
@@ -207,7 +237,13 @@ impl Audio for GameAudio {
         params.validate()?;
         // The engine refuses a sound it has not been given (still loading, failed, streamed, dropped): silent, not an error.
         match self.engine.play(sound, params) {
-            Ok(voice) => Ok(voice),
+            Ok(voice) => {
+                let engine = &self.engine;
+                self.placed.retain(|v, _| engine.is_playing(*v));
+                let position = params.spatial.map(|s| s.position);
+                self.placed.insert(voice, (sound, position));
+                Ok(voice)
+            }
             Err(_) => Ok(self.refused_voice()),
         }
     }
@@ -226,6 +262,11 @@ impl Audio for GameAudio {
         update.validate()?;
         if voice.0 < REFUSED_VOICE_BASE {
             self.engine.update_voice(voice, update)?;
+            // A new place counts only for a voice that had one.
+            if let (Some(to), Some((_, Some(at)))) = (update.position, self.placed.get_mut(&voice))
+            {
+                *at = to;
+            }
         }
         Ok(())
     }

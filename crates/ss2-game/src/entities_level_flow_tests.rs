@@ -937,6 +937,7 @@ fn particle_effect_entities_name_their_file_and_stretch() {
             effect: "Content/Effects/Fire.pfx".into(),
             stretch: 2.5,
             auto_start: true,
+            serial: Some(1),
         }
     );
 }

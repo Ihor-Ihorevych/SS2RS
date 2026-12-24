@@ -232,6 +232,7 @@ impl PlaySession {
         // What of the fight is the session's own.
         self.projectiles = Default::default();
         self.fx = Default::default();
+        self.fx.set_tap(self.coop_events_on());
         self.flames = Flames::new();
         self.impact_marks = Default::default();
         self.last_explosions.clear();

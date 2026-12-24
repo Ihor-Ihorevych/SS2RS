@@ -679,7 +679,9 @@ fn a_burst_breaks_the_projectile_s_model() {
         spin: (Vec3::ZERO, Vec3::ZERO),
     };
     let combat = CombatParticles::with(vec![(burst.source, visual)], Vec::new(), None);
-    let broke = combat.projectile_breaks(&[CombatFx::Burst(burst)]);
+    let flew = Vec3::new(0.0, 0.0, -30.0);
+    let broke = combat.projectile_breaks(&[CombatFx::Burst(burst)], &|_| flew);
+    assert_eq!(broke[0].velocity, flew);
     assert_eq!(broke.len(), 1);
     assert_eq!(
         (broke[0].model.as_str(), broke[0].stretch),

@@ -969,6 +969,7 @@ fn aircraft_motion() -> Motion {
         pass_speed: 0.0,
         steer_radius: 0.0,
         steer_limit: None,
+        turn_ease: 0.0,
     }
 }
 

@@ -54,10 +54,10 @@ mod author.
 - The console `spawn` cheat works: it makes characters of the level in front of you.
 - The in-game menu has "Profile Settings", as in the original: change your name, controls or options without leaving the game, and choose the character for your next co-op game (T10-163).
 - The right mouse button goes back in the menus, as in the original (T10-163).
-- Demo viewer (`ss2-app --demo-view`): shows the weapons in the recorded player's hands, models for the shots and pickups, doors opening as they did in the recording, and a line from each original enemy to ours of the same kind (T11-020).
 - Custom Level (and F1 on the difficulty screen) opens the original's single player set-up screen: difficulty, lives, rocket jumping, sprinting, combo weapons and the two enemy multipliers, then START GAME. The level list leaves out the deathmatch levels and opens on the level played last.
 - PLAY DEMOS on the main menu lists the install's recorded demos and plays one in the demo viewer; Esc goes back.
 - **High-DPI screens:** on a display scaled above 100 %, small text no longer shrinks below a readable size (T10-057b).
+- Demo viewer (`ss2-app --demo-view`): shows the weapons in the recorded player's hands, models for the shots and pickups, doors opening as they did in the recording, and a line from each original enemy to ours of the same kind (T11-020).
 - **Gamepad:** editing a name with a pad opens a keyboard on the screen (T10-012b).
 - **Accessibility:** "Text size" is on the options screen, "High contrast" reaches the HUD and menus, the protanopia and deuteranopia modes recolour the health and air bars, and "Reduce flashing" also softens the Serious Bomb's white-out and fades to white (T10-010b).
 - Mods: the main menu has a SELECT MOD page that lists the mods of your install, tells which can run and switches them on or off for the next start; `ss2-app --mod NAME` starts with a mod for one run (`--mod none` is the plain game). Sam 2 Renovation runs; a mod that needs program code of its own (InSamnity! 2) is named and the game starts without it, and so does a mod that is broken or missing. Saves remember their mods and the game says so when they are loaded with other ones, and a co-op host with a mod no longer lets in a player without it.
@@ -215,14 +215,10 @@ mod author.
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
 - After loading a saved game, enemy rockets and other missiles can be shot out of the air again, and they push and pierce as they should (T09-852).
 - Enemies react sooner and keep acting as in the original: they strike as soon as you step into reach instead of waiting out a slower pause, go on deciding what to do while you are out of sight, and act right after their first "spotted you" animation (T09-840).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Hopping off lava or deadly swamp and back on no longer burns you again at once; the ticks keep their own beat (T04-144).
 - Floors that drag your feet do so as in the original: lava slows you to 75 %, swamp to 70 %, deadly swamp to 35 % and some wooden floors to 60 % (T04-144).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Menus behave as the original's: the difficulty screen starts on your stored difficulty, the main menu remembers the row you left it on, "Load Game" is always on the single player screen, "Select Mod" stands above "Extras", overwriting a save starts on "yes", going on after the last life asks first, clicking a menu button or a question's answer now always makes its sound, and the number boxes (network limits, radar offset) wrap around (T10-163).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
@@ -242,6 +238,23 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Smoke, glows and grass tufts that belong to such a group go with it, so no effect floats where its building is gone (T04-145).
+- A character's effect meant for the first round of a repeating animation no longer starts again every round (T09-844).
+- Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).
+- The pieces of bursting comets, rocks and snowballs, and of bodies burst by later hits, fly on as these moved; pieces whose way the game's data fixes are no longer turned with the broken model (T09-829).
+- A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
+- A crouched player leaning on a wall no longer stands up into a low ceiling.
+- Particle effects left far behind no longer keep places in the particle budget.
+- Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
+- Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
+- An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
+- Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
 - A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
 - The footballer now carries his ball (T09-849).
@@ -255,11 +268,9 @@ mod author.
 - Enemies that lob look up before they throw, and their high lobs are no longer flattened (T09-823).
 - HUD bars stack as in the original: for example a second power-up also drops by the height of the air, frost and boss bars (T10-162).
 - A freezing player's screen frosts over from the edges with the original's frost picture, instead of four whitened edges (T10-161).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A helicopter shot down with you in it now kills you, as in the original; before you could walk away from it.
 - A door that the level opens for good no longer swings shut because you had walked up to it first.
 - The seat on the rolling ball turns as fast as in the original.
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - What a level makes one at a time now appears with its spawn effect, is counted by the level's scripts, and stops at the spawner's total (T09-825).
 - A level's "everything is dead" reaction no longer repeats when a spawner goes on past its total (T09-825).
 - Co-op: level events that wait for enemies to appear or die are no longer raised twice as often when the enemies are multiplied (T09-825).

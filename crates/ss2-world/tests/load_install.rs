@@ -1656,3 +1656,20 @@ fn the_jungle_waterfall_carries_its_fade_distance() {
         .unwrap();
     assert!(fall.fade_distance > 500.0, "{}", fall.fade_distance);
 }
+
+/// Retail levels keep effects and ground crumbs in vis groups (T04-145): the scene says which.
+#[test]
+fn effects_and_crumbs_keep_their_vis_box() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let load = |id: &str| {
+        let info = level(&levels, id);
+        load_level(&vfs, &info.wld, &LoadOptions::default(), &mut |_| {}).unwrap()
+    };
+    let base = load("2_2_deserted_base");
+    assert!(!base.vis_effects.is_empty());
+    assert!(base.vis_effects.values().all(|&b| b < base.vis_boxes.len()));
+    let village = load("1_2_approachingvillage");
+    assert!(village.crumbs.iter().any(|c| c.vis_box.is_some()));
+}

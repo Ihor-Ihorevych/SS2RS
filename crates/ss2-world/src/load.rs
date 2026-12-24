@@ -1298,7 +1298,9 @@ fn scene_of_world(
         .iter()
         .filter_map(|f| Some((f.translation, f.vis_box?)))
         .collect();
+    let vis_effects = world.vis_effects.iter().copied().collect();
     let scene = LevelScene {
+        vis_effects,
         vis_boxes,
         vis_members,
         vis_flares,

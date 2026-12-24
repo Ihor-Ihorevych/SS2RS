@@ -692,6 +692,7 @@ impl PlaySession {
         self.gameplay
             .set_enemy_max_multiplier(rules.toggles().enemy_max_multiplier);
         self.gameplay.set_coop_strength(strength);
+        self.gameplay.set_single_player(!self.is_coop());
     }
 
     /// This session's own [`Effective`] (difficulty modifiers, the co-op scaling table

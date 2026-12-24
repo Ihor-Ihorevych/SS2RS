@@ -552,3 +552,19 @@ fn every_placed_puppet_s_turn_rates_resolve_and_none_can_get_stuck() {
     assert!((land.turn_rate(true, 0.0, &ones).to_degrees() - 1000.0).abs() < 0.01);
     assert!((land.turn_rate(true, 1.0, &ones).to_degrees() - 1100.0).abs() < 0.01);
 }
+
+/// T09-858: an aircraft's turn slows with what is left of it, under its angle for full steering.
+#[test]
+fn an_aircraft_s_turn_slows_as_it_comes_round() {
+    let within = 45f32.to_radians();
+    let turned = |left: f32| {
+        let step = input(0.0, Some(left.to_radians()), Look::Ahead, 0);
+        Turning::default().step_eased(&step, within).turned / (step.moving_rate * step.dt)
+    };
+    // Full speed beyond the angle, or the standing one when it does not walk that way yet.
+    let step = input(0.0, Some(90f32.to_radians()), Look::Ahead, 0);
+    let far = Turning::default().step_eased(&step, within).turned;
+    assert!((far - step.standing_rate * step.dt).abs() < 1e-5, "{far}");
+    assert!((turned(22.5) - 0.5).abs() < 1e-3, "{}", turned(22.5));
+    assert!((turned(9.0) - 0.2).abs() < 1e-3, "{}", turned(9.0));
+}

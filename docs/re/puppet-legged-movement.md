@@ -92,6 +92,8 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 
 **Ours (T09-849):** the radius is measured the same way, from our heading's turn rate, for the two shipped aircraft that ask for it.
 
+**The turn command near its end** (T09-858, medium: the puppet's moving and rotating ratio and the aircraft's movement step read in the game module): the commanded turn speed is the top one times `min(1, angle left / ma_fHorAngleForMaxSteering)`, heading and pitch each with its own angle (`ma_fPitchAngleForMaxSteering`); an angle of 0 leaves the top speed. Ours does it for the aircraft's heading only.
+
 **In the data (T09-815):** no walking enemy sets `ma_bUseSteeringRadius`. The non-strafers that do are aircraft, `dropship_mental.ep` and `simba_bomber.ep`, both with `ma_bSlowDownWhenGPIsInSteerR`.
 
 ## Invariants

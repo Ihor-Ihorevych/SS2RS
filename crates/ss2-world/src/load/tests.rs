@@ -2221,6 +2221,7 @@ fn marker(serial: u32, x: f32, next: Option<usize>) -> Marker {
 fn chain_world(spawn_markers: Vec<Marker>, first_chapter: Option<usize>) -> World {
     World {
         vis_boxes: Vec::new(),
+        vis_effects: Vec::new(),
         gravity: Vec3::new(0.0, -30.0, 0.0),
         entity_count: 0,
         static_models: Vec::new(),

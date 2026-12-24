@@ -242,6 +242,7 @@ impl PlaySession {
         self.zoom_fov_multiplier = 1.0;
         self.zoom_damage_scale = 1.0;
         self.fx = FxQueue::default();
+        self.fx.set_tap(self.coop_events_on());
         self.weapon_contacts.clear();
         self.body_terms.clear();
         self.last_explosions.clear();
