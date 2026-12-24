@@ -500,6 +500,19 @@ fn a_client_that_was_away_during_the_restart_is_reset_when_he_is_back() {
         "he sees the enemy that is there"
     );
     assert!(client.take_restored());
+
+    // Back once more with nothing changed: his world stays as it is.
+    client.become_replica(PlayerSlot(1));
+    show(&host, &mut client);
+    assert!(!client.take_restored());
+    // The host's program was started again meanwhile: its count is lower than the one he knew.
+    let (mut anew, _, _) = level();
+    anew.update(&PlayInput::default(), DT);
+    assert!(anew.seat_player(PlayerSlot(1), "Client"));
+    anew.step_seats(&[], DT);
+    client.become_replica(PlayerSlot(1));
+    show(&anew, &mut client);
+    assert!(client.take_restored());
 }
 
 /// T09-772: `macResetWorldToCurrentChapter` (the Pyramid's arena in co-op) restarts the chapter.

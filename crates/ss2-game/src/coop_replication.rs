@@ -119,7 +119,7 @@ pub struct ReplicaState {
 /// What a session that already followed the host knew when it was seated again (T12-027).
 #[derive(Clone, Copy, Debug)]
 struct CameBack {
-    /// The host's world epoch: one that has grown since means that its world was made again meanwhile.
+    /// The host's world epoch: another one since means that its world was made again meanwhile.
     epoch: u8,
     /// Where the local player stood.
     feet: Vec3,
@@ -596,9 +596,8 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     let back = replica.back;
     let mut new_world = first;
     if first {
-        // A client that joins late takes the host's epoch as it is: nothing to rebuild. One whose connection came
-        // back has a world of the epoch it knew (T12-027).
-        replica.epoch = back.map_or(decoded.epoch, |b| b.epoch);
+        // A client that joins late takes the host's epoch as it is: nothing to rebuild.
+        replica.epoch = decoded.epoch;
     }
     // T08-057: the epoch counts the host's world rebuilds. An older one is from before a wipe and
     // is dropped; a newer one needs a whole snapshot, and the world made again, first.
@@ -626,7 +625,12 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             new_world = true;
             session.replica_rebuild();
         }
-        std::cmp::Ordering::Equal => {}
+        // T12-027: one whose connection came back still has the world of the epoch he knew.
+        std::cmp::Ordering::Equal => {
+            if first && back.is_some_and(|b| b.epoch != decoded.epoch) {
+                session.replica_rebuild();
+            }
+        }
     }
     let Some(replica) = session.replica.as_mut() else {
         return;
