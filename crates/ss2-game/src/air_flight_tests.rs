@@ -312,3 +312,17 @@ fn one_that_cannot_strafe_cannot_turn_to_a_goal_beside_it() {
     assert!(velocity.x.abs() < 1e-3 && velocity.z > -11.0, "{velocity}");
     assert!(velocity.y > 1.0, "{velocity}");
 }
+
+#[test]
+fn a_turn_held_at_the_limit_grows_the_steering_radius_a_hundredth_at_a_time() {
+    let mut radius = SteerRadius::default();
+    // 15 m/s at 0.5 rad/s: 30 m, from the file's 10. Nothing for the first 0.2 s.
+    assert_eq!(radius.step(10.0, Some((15.0, 0.5)), 0.15), 10.0);
+    let first = radius.step(10.0, Some((15.0, 0.5)), 0.15);
+    assert!((first - 10.2).abs() < 1e-4, "{first}");
+    // At most every 0.1 s.
+    assert_eq!(radius.step(10.0, Some((15.0, 0.5)), 0.05), first);
+    // A break starts the 0.2 s again and keeps what was measured.
+    assert_eq!(radius.step(10.0, None, 0.15), first);
+    assert_eq!(radius.step(10.0, Some((15.0, 0.5)), 0.15), first);
+}

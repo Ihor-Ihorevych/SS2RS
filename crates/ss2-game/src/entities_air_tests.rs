@@ -763,19 +763,19 @@ fn an_aircraft_stays_slowed_for_a_while_after_a_goal_it_could_not_turn_to() {
     let ahead = towards(Vec3::new(0.0, 0.0, -1000.0));
     let mut at = Vec3::ZERO;
     for _ in 0..60 {
-        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, None, 1.0 / 60.0);
     }
     let fast = vigour.velocity().length();
     let beside = towards(at + Vec3::new(8.0, 0.0, 0.0));
-    at = vigour.fly_motors(&motors, at, &beside, 10.0, 1.0 / 60.0);
+    at = vigour.fly_motors(&motors, at, &beside, 10.0, None, 1.0 / 60.0);
     // The goal is ahead again, and it goes on braking for a while.
     for _ in 0..30 {
-        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, None, 1.0 / 60.0);
     }
     let slowed = vigour.velocity().length();
     assert!(slowed < fast - 10.0, "{fast} {slowed}");
     for _ in 0..60 {
-        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, None, 1.0 / 60.0);
     }
     assert!(vigour.velocity().length() > slowed + 10.0);
 }

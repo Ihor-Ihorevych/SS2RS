@@ -7498,7 +7498,11 @@ impl GameplayWorld {
                         // Thrown by a launcher (T09-250), it is steered or braked on from that velocity.
                         puppet.vigour.end_coast();
                         let radius = puppet.motion.map_or(0.0, |m| m.steer_radius);
-                        puppet.vigour.fly_motors(&motors, from, &drive, radius, dt)
+                        let adjust = puppet.motion.and_then(|m| m.steer_limit);
+                        let adjust = adjust.map(|limit| (limit, turned));
+                        puppet
+                            .vigour
+                            .fly_motors(&motors, from, &drive, radius, adjust, dt)
                     } else if let Some(aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
                         puppet.vigour.end_coast();
                         air::fly(
