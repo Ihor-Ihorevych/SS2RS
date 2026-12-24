@@ -2010,8 +2010,8 @@ impl App {
     }
 
     fn take_input(&mut self, input: UiInput) {
-        // A movie takes the screen: the menus behind it hear nothing.
-        if self.movie.is_some() {
+        // A movie or a demo takes the screen: the menus behind it hear nothing.
+        if self.movie.is_some() || self.demo.is_some() {
             return;
         }
         if let Some(wizard) = &mut self.wizard {
@@ -5586,7 +5586,9 @@ impl AppHandler for App {
         }
         let menu = (self.menu_view.ready() && self.phase.is_none()
             || matches!(self.phase, Some(Phase::Picking(_))))
-            && self.movie.is_none();
+            && self.movie.is_none()
+            // T10-165: a demo has no menu music over it.
+            && self.demo.is_none();
         if self.menu_view.ready() {
             self.sound.load_menu_sounds(&[
                 menu_view::MOVE_SOUND,

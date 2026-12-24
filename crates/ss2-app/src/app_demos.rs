@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use ss2_core::input::NavInput;
 use ss2_game::play::PlayInput;
-use ss2_platform_api::{InputEvent, KeyCode, MouseButton, PlatformEvent};
+use ss2_platform_api::{InputEvent, KeyCode, LifecycleEvent, MouseButton, PlatformEvent};
 use ss2_render::Renderer;
 use ss2_render_api::Camera;
 use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
@@ -116,6 +116,8 @@ impl App {
         if self.demo.take().is_none() {
             return;
         }
+        // The releases of what was held went to the demo.
+        (self.dpad_xy, self.stick_xy) = ((0.0, 0.0), (0.0, 0.0));
         self.capture_cursor(false);
         let vfs = self.levels.vfs();
         if let Some(r) = self.renderer.as_mut() {
@@ -166,9 +168,26 @@ impl App {
 
     /// An event while a demo has the screen; `false` for those the window itself needs.
     pub(super) fn demo_event(&mut self, event: &PlatformEvent) -> bool {
+        if let PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(false)) = event
+            && let Some(Demo::Playing(player)) = &mut self.demo
+        {
+            // Nothing stays held while the window is away.
+            player.play.release_all();
+            player.controls.dragging = false;
+        }
         let PlatformEvent::Input(input) = event else {
             return false;
         };
+        // The screenshot key stays the app's.
+        if matches!(
+            input,
+            InputEvent::Key {
+                key: KeyCode::F12,
+                ..
+            }
+        ) {
+            return false;
+        }
         let back = match *input {
             InputEvent::Key {
                 key: KeyCode::Escape,
@@ -315,7 +334,7 @@ fn draw_player(
 
 #[cfg(test)]
 mod tests {
-    use ss2_ui::MenuCommand;
+    use ss2_ui::{MenuCommand, UiInput};
 
     use super::*;
     use crate::app::Scene;
@@ -335,6 +354,15 @@ mod tests {
             pressed: true,
             repeat: false,
         });
+        let shot = PlatformEvent::Input(InputEvent::Key {
+            key: KeyCode::F12,
+            pressed: true,
+            repeat: false,
+        });
+        assert!(!a.demo_event(&shot), "F12 stays the app's");
+        // The list beneath hears nothing while the demo has the screen.
+        a.dispatch(UiInput::Nav(NavInput::Back));
+        assert!(a.slots.is_some());
         assert!(a.demo_event(&esc));
         assert!(a.demo.is_none() && a.slots.is_some(), "back to the list");
         assert!(a.state.scene == Scene::Menu);

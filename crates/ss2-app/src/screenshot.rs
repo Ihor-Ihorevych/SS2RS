@@ -94,8 +94,8 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             }
         }
         ScreenId::Options => {
-            // The original's main menu has "MULTIPLAYER" above it (T10-150).
-            for _ in 0..1 + usize::from(menu.is_original()) {
+            // The original's main menu has "MULTIPLAYER" and "PLAY DEMOS" above it (T10-150, T10-165).
+            for _ in 0..1 + 2 * usize::from(menu.is_original()) {
                 menu.handle(UiInput::Nav(NavInput::Down));
             }
             menu.handle(UiInput::Nav(NavInput::Activate));
@@ -168,9 +168,9 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             menu.open_cheats();
         }
         ScreenId::About => {
-            // About is the fourth row of the placeholder's main menu, the eighth of the original's (after Profile Settings, Extras, Mods and the game
-            // folder).
-            for _ in 0..if menu.is_original() { 7 } else { 3 } {
+            // About is the fourth row of the placeholder's main menu, the ninth of the original's (after Play Demos, Profile Settings, Extras, Mods
+            // and the game folder).
+            for _ in 0..if menu.is_original() { 8 } else { 3 } {
                 menu.handle(UiInput::Nav(NavInput::Down));
             }
             menu.handle(UiInput::Nav(NavInput::Activate));
