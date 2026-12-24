@@ -545,6 +545,16 @@ impl GameplayWorld {
         true
     }
 
+    /// Whether the player who carries, or asks to, stands on the prop `id`: the original takes
+    /// nothing from under its own feet and lets go of what it comes to stand on.
+    fn carrier_stands_on(&self, id: EntityId) -> bool {
+        let player = self.players.get(&player_entity_id(self.carrier_slot));
+        let hulls = self.props.get(&id).and_then(|p| bounds_of(p.hulls()));
+        player
+            .zip(hulls)
+            .is_some_and(|(p, b)| on_top(b.min, b.max, p.position, PLAYER_HULL_RADIUS * 0.5))
+    }
+
     /// Take the prop `id` as [`Self::take_prop`] does, taking hold of it where the view from `eye`
     /// along `forward` meets it (T09-298: a heavy prop let go is struck there).
     pub fn take_prop_from(&mut self, id: EntityId, eye: Vec3, forward: Vec3) -> bool {
@@ -562,7 +572,7 @@ impl GameplayWorld {
                     (point - b.center()).clamp(-b.half_extents(), b.half_extents())
                 })
             });
-        let taken = self.take_prop(id);
+        let taken = !self.carrier_stands_on(id) && self.take_prop(id);
         if let (true, Some(at), Some(prop)) = (taken, at, self.props.get_mut(&id)) {
             prop.grab = at;
         }
@@ -615,6 +625,10 @@ impl GameplayWorld {
         dt: f32,
     ) {
         let Some(id) = self.carried else { return };
+        if self.carrier_stands_on(id) {
+            self.release_prop(Vec3::ZERO);
+            return;
+        }
         let limits = self.carry_limits();
         let gravity = self.gravity;
         let Some((prop, bounds)) = self
@@ -631,6 +645,7 @@ impl GameplayWorld {
                 p.carried = false;
             }
             self.carried = None;
+            self.raise_spawner_event("ObjectThrown", player_entity_id(self.carrier_slot));
             return;
         };
         let room = bounds.half_extents().min_element();
