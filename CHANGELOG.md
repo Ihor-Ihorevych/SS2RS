@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- On a phone, a touch that the system takes away (a back gesture, the notification shade) no longer presses the menu button under it (T09-855).
 - Alt+Tab with the mouse button held over a menu no longer clicks what is under it (T09-855).
 - In big fights, enemies with a lasting effect (smoke, flames) no longer go without it because plain enemies took every place (T09-855).
 - Moving the mouse or pressing keys on the loading screen no longer turns the view or acts as the level starts (T09-855).
