@@ -42,8 +42,14 @@ pub(crate) const MAX_VOICES: usize = 16;
 /// How fast a puppet's voice fades out when it starts a new one.
 const CUT_FADE: Duration = Duration::from_millis(30);
 
-/// A scheme's alternatives for one event, with their sounds asked of the bank.
-type Resolved = Vec<(SoundId, Alternative)>;
+/// What a scheme has for one event.
+#[derive(Clone, Default)]
+struct Resolved {
+    /// Its alternatives, with their sounds asked of the bank.
+    alternatives: Vec<(SoundId, Alternative)>,
+    /// The weight of its empty slots: how often it says nothing.
+    silent: u32,
+}
 
 /// What one puppet is saying.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,6 +127,7 @@ impl EnemyAudio {
         for event in SCHEME_EVENTS {
             self.resolve(audio, vfs, params, event);
         }
+        self.ranges_of(vfs, params);
     }
 
     /// The alternatives of `event` in the model scheme of the puppet with parameter file `params` (cached).
@@ -137,12 +144,15 @@ impl EnemyAudio {
                 .schemes
                 .entry(key.0.clone())
                 .or_insert_with(|| scheme_of(vfs, params));
-            let resolved = scheme.as_ref().map_or_else(Vec::new, |scheme| {
-                event_alternatives(vfs, scheme, event)
-                    .into_iter()
-                    .map(|alt| (audio.resources().sound(&alt.path), alt))
-                    .collect()
-            });
+            let resolved = scheme
+                .as_ref()
+                .map_or_else(Resolved::default, |scheme| Resolved {
+                    alternatives: event_alternatives(vfs, scheme, event)
+                        .into_iter()
+                        .map(|alt| (audio.resources().sound(&alt.path), alt))
+                        .collect(),
+                    silent: event_silence(vfs, scheme, event),
+                });
             self.events.insert(key.clone(), resolved);
         }
         &self.events[&key]
@@ -162,14 +172,12 @@ impl EnemyAudio {
         if self.voices.len() >= MAX_VOICES {
             return false;
         }
-        let alternatives = self.resolve(audio, vfs, params, &request.scheme_id).clone();
+        let Resolved {
+            alternatives,
+            // The empty slots of the event say how often it is silent (a tank taunts 3 times in 10).
+            silent,
+        } = self.resolve(audio, vfs, params, &request.scheme_id).clone();
         let total: u32 = alternatives.iter().map(|(_, a)| a.weight).sum();
-        // The empty slots of the event say how often it is silent (a tank taunts 3 times in 10).
-        let silent = self
-            .schemes
-            .get(&params.to_ascii_lowercase())
-            .and_then(Option::as_ref)
-            .map_or(0, |scheme| event_silence(vfs, scheme, &request.scheme_id));
         let mut roll = self.rng.next_f32() * (total + silent) as f32;
         if roll >= total as f32 {
             return false;

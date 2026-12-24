@@ -19,7 +19,7 @@ use std::time::Duration;
 use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
 use ss2_core::math::Vec3;
 use ss2_format_mat::{SchemeRef, SoundScheme};
-use ss2_format_mdl::DestructionSound;
+use ss2_format_mdl::{DestructionConfig, DestructionSound};
 use ss2_game::combat_fx::{
     CombatFx, PROP_LAND_EVENT, ProjectileBurst, ProjectileSource, ProjectileView, Surface,
     SurfaceImpact,
@@ -132,6 +132,8 @@ impl SchemeBook {
     ) -> &Choices {
         let key = (model.to_ascii_lowercase(), event.to_owned());
         if !self.events.contains_key(&key) {
+            // Asked for ahead, all of it is there: `draw` wants the empty slots too.
+            self.silence(vfs, model, event);
             let scheme = self
                 .schemes
                 .entry(key.0.clone())
@@ -260,6 +262,14 @@ impl Voices {
 /// A model's destruction sounds, with the sounds asked of the bank.
 type Destruction = Vec<(SoundId, DestructionSound)>;
 
+/// `sounds` asked of the bank.
+fn destruction_sounds(audio: &mut dyn Audio, sounds: Vec<DestructionSound>) -> Destruction {
+    sounds
+        .into_iter()
+        .map(|s| (audio.resources().sound(&s.sound), s))
+        .collect()
+}
+
 /// The sounds of the fights and the breakage of the level being played.
 pub(crate) struct FightAudio {
     book: SchemeBook,
@@ -274,6 +284,8 @@ pub(crate) struct FightAudio {
     breaks: Voices,
     spawns: Voices,
     destruction: BTreeMap<String, Destruction>,
+    /// The model of each kind of puppet, by parameter file.
+    models: BTreeMap<String, Option<String>>,
     rng: SoundRng,
 }
 
@@ -290,6 +302,7 @@ impl FightAudio {
             breaks: Voices::new(BURST_VOICES),
             spawns: Voices::new(BURST_VOICES),
             destruction: BTreeMap::new(),
+            models: BTreeMap::new(),
             rng: SoundRng::new(0xF16_0030),
         }
     }
@@ -328,6 +341,43 @@ impl FightAudio {
         for model in models {
             self.destruction_of(audio, vfs, &model);
         }
+    }
+
+    /// [`Self::prepare_breakables`] for one model whose destruction configuration is read already (`None`: it has
+    /// none).
+    pub(crate) fn prepare_break(
+        &mut self,
+        audio: &mut dyn Audio,
+        model: &str,
+        config: Option<&DestructionConfig>,
+    ) {
+        self.destruction
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| {
+                config.map_or_else(Vec::new, |c| destruction_sounds(audio, c.sounds.clone()))
+            });
+    }
+
+    /// Ask the bank for what the puppets of the parameter file `params` sound like when a bullet meets them and when
+    /// they explode, so it is there by then (T03-099).
+    pub(crate) fn prepare_kind(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, params: &str) {
+        self.impacts
+            .prepare_puppet(audio, vfs, params, &[BULLET_HIT_EVENT]);
+        if let Some(model) = self.model_of(vfs, params) {
+            self.book.choices(audio, vfs, &model, EXPLODE_EVENT);
+        }
+    }
+
+    /// The model of the puppets of the parameter file `params`, read once.
+    fn model_of(&mut self, vfs: &dyn Vfs, params: &str) -> Option<String> {
+        self.models
+            .entry(params.to_ascii_lowercase())
+            .or_insert_with(|| {
+                VfsPath::new(params)
+                    .ok()
+                    .and_then(|p| resolve_model_path(vfs, &p))
+            })
+            .clone()
     }
 
     /// One frame of a fight: what happened (`events`) and which projectiles are in flight.
@@ -379,10 +429,7 @@ impl FightAudio {
                 }
                 CombatFx::Death(death) => {
                     let position = death.transform.w_axis.truncate();
-                    let Some(model) = VfsPath::new(&death.params_path)
-                        .ok()
-                        .and_then(|p| resolve_model_path(vfs, &p))
-                    else {
+                    let Some(model) = self.model_of(vfs, &death.params_path) else {
                         continue;
                     };
                     let cry = self
@@ -593,14 +640,8 @@ impl FightAudio {
                 match configs {
                     Ok(configs) => configs
                         .into_iter()
-                        .find(ss2_format_mdl::DestructionConfig::is_for_pc)
-                        .map_or_else(Vec::new, |config| {
-                            config
-                                .sounds
-                                .into_iter()
-                                .map(|s| (audio.resources().sound(&s.sound), s))
-                                .collect()
-                        }),
+                        .find(DestructionConfig::is_for_pc)
+                        .map_or_else(Vec::new, |config| destruction_sounds(audio, config.sounds)),
                     Err(why) => {
                         tracing::warn!("no destruction sounds of {model}: {why}");
                         Vec::new()

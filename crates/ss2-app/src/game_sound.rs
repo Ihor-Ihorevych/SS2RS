@@ -981,6 +981,28 @@ impl AppAudio {
             .is_some_and(|audio| sounds.enemies.say(audio, vfs, request))
     }
 
+    /// Ask for the sounds of the model at `model` breaking, by its destruction configuration (T03-099).
+    pub(crate) fn prepare_break(
+        &mut self,
+        sounds: &mut LevelAudio,
+        model: &str,
+        config: Option<&ss2_format_mdl::DestructionConfig>,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.fight.prepare_break(audio, model, config);
+        }
+    }
+
+    /// Ask for what the puppets of the parameter file `params` sound like as they are hit and as they explode.
+    pub(crate) fn prepare_kind(&mut self, sounds: &mut LevelAudio, vfs: &dyn Vfs, params: &str) {
+        if let Some(audio) = &mut self.audio {
+            sounds.fight.prepare_kind(audio, vfs, params);
+            sounds
+                .contacts
+                .prepare_puppet(audio, vfs, params, &[SAW_EVENT, BEAM_EVENT]);
+        }
+    }
+
     /// The window gained or lost focus: a lost focus silences everything (voices keep their places).
     pub(crate) fn set_focus(&mut self, focused: bool) {
         self.focused = focused;
@@ -1184,11 +1206,7 @@ impl AppAudio {
                     for sound in session.gameplay().spawn_effect_sound_files() {
                         audio.resources().sound(&sound);
                     }
-                    let items = session
-                        .gameplay()
-                        .alive_items()
-                        .filter_map(|i| i.model_path.clone());
-                    player.prepare(audio, vfs, items);
+                    player.prepare(audio, vfs, session.gameplay().item_model_paths());
                     answer_input();
                     doors.prepare(audio, vfs, session.gameplay());
                     answer_input();

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_format_mdl::{DestructionDebris, DestructionShaker};
+use ss2_format_mdl::{DestructionConfig, DestructionDebris, DestructionShaker};
 use ss2_game::combat_fx::{CombatFx, DeathBurst};
 use ss2_game::debris::{
     BlastPush, Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body,
@@ -29,14 +29,28 @@ pub(crate) type DeathSpeeds<'a> = dyn Fn(&DeathBurst) -> Vec3 + 'a;
 /// Where an exploding body's blast acts above its feet, metres (T09-303).
 const BLAST_LIFT: f32 = 0.2;
 
+/// What a model throws and shakes as it breaks.
+#[derive(Default)]
+struct Breaking {
+    debris: Vec<DestructionDebris>,
+    shakers: Vec<DestructionShaker>,
+}
+
+impl From<DestructionConfig> for Breaking {
+    fn from(config: DestructionConfig) -> Self {
+        Self {
+            debris: config.debris,
+            shakers: config.shakers,
+        }
+    }
+}
+
 /// The pieces of the level being played and what they are drawn with.
 #[derive(Default)]
 pub(crate) struct DebrisView {
     debris: Debris,
-    /// The debris effects of the models that broke, by path.
-    effects: BTreeMap<String, Vec<DestructionDebris>>,
-    /// The camera shakers of the models that broke, by path.
-    shakers: BTreeMap<String, Vec<DestructionShaker>>,
+    /// What the models that can break do then, by lower-case path.
+    breaking: BTreeMap<String, Breaking>,
     /// What each piece model weighs against water (T07-064), by lower-case path.
     bodies: BTreeMap<String, PieceBody>,
     /// The model of each kind of puppet, by parameter file.
@@ -47,19 +61,19 @@ pub(crate) struct DebrisView {
 }
 
 impl DebrisView {
-    /// The models of the pieces the model at `model` breaks into, for [`Self::load_piece`].
-    pub(crate) fn pieces_of(&mut self, vfs: &dyn Vfs, model: &str) -> BTreeSet<String> {
-        self.effects_of(vfs, model)
-            .iter()
+    /// Keep what the model at `model` does as it breaks (`config`: its destruction configuration, `None` for a model
+    /// without one). Returns the models of its pieces, for [`Self::load_piece`].
+    pub(crate) fn prepare_break(
+        &mut self,
+        model: &str,
+        config: Option<DestructionConfig>,
+    ) -> BTreeSet<String> {
+        let breaking = config.map(Breaking::from).unwrap_or_default();
+        let pieces = (breaking.debris.iter())
             .flat_map(|effect| effect.alternatives.iter().map(|a| a.model.clone()))
-            .collect()
-    }
-
-    /// [`Self::pieces_of`] the model of the characters of the parameter file `params`.
-    pub(crate) fn pieces_of_kind(&mut self, vfs: &dyn Vfs, params: &str) -> BTreeSet<String> {
-        self.model_of(vfs, params)
-            .map(|model| self.pieces_of(vfs, &model))
-            .unwrap_or_default()
+            .collect();
+        self.breaking.insert(model.to_ascii_lowercase(), breaking);
+        pieces
     }
 
     /// Read and upload the piece `model` now, not in the frame it first flies.
@@ -80,11 +94,15 @@ impl DebrisView {
         }
     }
 
-    /// The debris effects of the model at `path`, read once.
-    fn effects_of(&mut self, vfs: &dyn Vfs, path: &str) -> &[DestructionDebris] {
-        self.effects
+    /// What the model at `path` does as it breaks, read once.
+    fn breaking_of(&mut self, vfs: &dyn Vfs, path: &str) -> &Breaking {
+        self.breaking
             .entry(path.to_ascii_lowercase())
-            .or_insert_with(|| destruction_of(vfs, path).map_or_else(Vec::new, |c| c.debris))
+            .or_insert_with(|| {
+                destruction_of(vfs, path)
+                    .map(Breaking::from)
+                    .unwrap_or_default()
+            })
     }
 
     /// The camera shakes the models that broke among `events` start (T09-201, `CDFXShaker`): where, and the numbers. A
@@ -106,12 +124,7 @@ impl DebrisView {
                 }
                 _ => continue,
             };
-            let shakers = self
-                .shakers
-                .entry(model.to_ascii_lowercase())
-                .or_insert_with(|| {
-                    destruction_of(vfs, &model).map_or_else(Vec::new, |c| c.shakers)
-                });
+            let shakers = &self.breaking_of(vfs, &model).shakers;
             out.extend(shakers.iter().map(|s| (place, ShakingParams::from(s))));
         }
         out
@@ -187,7 +200,8 @@ impl DebrisView {
                         let mut broke = ModelBreak::new(model, position, rotation, death.stretch);
                         broke.velocity = speeds(death);
                         let mut on_bones: Vec<String> = self
-                            .effects_of(vfs, &broke.model)
+                            .breaking_of(vfs, &broke.model)
+                            .debris
                             .iter()
                             .map(|e| e.bone.to_ascii_lowercase())
                             .filter(|b| !b.is_empty())
@@ -221,8 +235,8 @@ impl DebrisView {
         if at.bare {
             return;
         }
-        self.effects_of(vfs, &at.model);
-        let effects = &self.effects[&at.model.to_ascii_lowercase()];
+        self.breaking_of(vfs, &at.model);
+        let effects = &self.breaking[&at.model.to_ascii_lowercase()].debris;
         // What the pieces of this model weigh, read once (a model with no mechanism: unknown).
         for model in effects
             .iter()
@@ -293,6 +307,32 @@ mod tests {
     use ss2_core::math::Quat;
 
     use super::*;
+
+    /// T03-099: what was read behind the loading screen is not read again in the frame the model breaks. There is
+    /// no file here to read.
+    #[test]
+    fn a_model_prepared_ahead_breaks_without_its_file() {
+        let shaker = DestructionShaker {
+            hot_spot: 5.0,
+            fall_off: 20.0,
+            ..DestructionShaker::default()
+        };
+        let config = DestructionConfig {
+            platform_mask: 1,
+            particles: Vec::new(),
+            sounds: Vec::new(),
+            debris: Vec::new(),
+            shakers: vec![shaker],
+        };
+        let vfs = ss2_vfs::MemoryVfs::new();
+        let broke = |model: &str| {
+            CombatFx::Broke(ModelBreak::new(model.into(), Vec3::X, Quat::IDENTITY, 1.0))
+        };
+        let mut view = DebrisView::default();
+        view.prepare_break("Models/Crate.mdl", Some(config));
+        let events = [broke("models/crate.mdl"), broke("models/other.mdl")];
+        assert_eq!(view.shakes(&events, &vfs).len(), 1);
+    }
 
     #[test]
     fn saved_pieces_come_back_up_to_the_limit_and_new_ones_are_told_apart() {

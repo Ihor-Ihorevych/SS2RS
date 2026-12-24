@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
+use ss2_format_mdl::DestructionConfig;
 use ss2_format_tex::Texture;
 use ss2_game::entities::{EffectState, GameplayWorld};
 use ss2_game::shaker::ShakingParams;
@@ -369,9 +370,15 @@ impl LevelParticles {
         picture(&mut self.pictures, renderer, Some(vfs), path);
     }
 
-    /// Read the effects the model at `model` plays as it breaks.
-    pub(crate) fn prepare_break(&mut self, vfs: &dyn Vfs, model: &str) {
-        self.combat.prepare_break(vfs, model, &mut self.files);
+    /// Read the effects the model at `model` plays as it breaks, by its destruction configuration.
+    pub(crate) fn prepare_break(
+        &mut self,
+        vfs: &dyn Vfs,
+        model: &str,
+        config: Option<&DestructionConfig>,
+    ) {
+        self.combat
+            .prepare_break(vfs, model, config, &mut self.files);
     }
 
     /// Forget the uploads of a renderer world that is gone.

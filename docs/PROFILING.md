@@ -83,7 +83,10 @@ Only the main thread counts (`crates/ss2-app/src/frame_reads.rs`); the sound ban
 the threads that read a movie or a character read on their own and are not what it looks for. A name in such a line is
 a file to add to what the level reads at its start (`level_preload.rs`, `app_entry.rs`). What is left that is known, and
 its sizes, is in the roadmap line T03-098; `cargo test -p ss2-app --lib first_use_costs -- --ignored --nocapture` times those
-first uses on a real install, and `preload_measure` (T06-009) lists the files a scripted fight still opens.
+first uses on a real install, and `preload_measure` (T06-009) lists the files a scripted fight still opens, the longest frames with what each read, and
+with `SS2_MEASURE_WHO=1` the functions that asked. A test that plays has to give its frames time (`App::frame` with a
+delta): `run_script` with one frame at a time plays a game that stands still, which is how the gaps T03-099 closed were
+missed.
 
 ## Measured 2026-12-14 (T03-042)
 
