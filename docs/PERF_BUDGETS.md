@@ -353,6 +353,30 @@ What is left over 100 ms are single steps that are not cut: one model of an enem
 pipelines of one kind of material pass, the rest of the world after the last texture (to 330 ms in one
 `7_7_mental` run), and the first frame of play.
 
+**Reading ahead (T02-047).** What the entry's steps cost on the main thread (`5_1_village`, optimised test build, a
+throwaway probe on the same laptop, other builds running): about 4.7 s, of which reading and inflating from the
+archives was only about 630 ms (13 %: 2,364 reads of 944 files, 448 files read more than once, about 360 ms of reading
+that was done again, 138 MB of `.tex`), the rest parsing, building meshes, skeletons and animations, and the upload.
+So the parsing and building now run on worker threads (`ss2-app` `load_ahead.rs`: the machine's cores less two, 1 to
+6, 2 at most on a phone, `SS2_LOAD_WORKERS=N` to set it and `0` for the serial load) from the first frame of the entry,
+at most 24 steps ahead of the main thread, and the steps take the results in their own order; what a worker did not
+make a step makes itself. The median entry (from the level coming up to play being possible), in turns, five runs
+after one thrown away, the lowest medians of the sessions:
+
+| Level | 4 cores pinned, 2 workers: serial, read ahead | 12 logical cores, 6 workers: serial, read ahead |
+|---|---:|---:|
+| `1_1_jungle` | 2.86 s, 1.21 s | 2.75 s, 0.89 s |
+| `1_5_city_suburbs` | 3.11 s, 1.44 s | 3.06 s, 1.57 s (best runs 2.69, 0.90) |
+| `5_1_village` | 3.33 s, 1.50 s | 2.6 s, 1.0 s (quiet; 3.7 s, 2.8 s on busy runs) |
+
+The whole load (the loading worker's first half included, which is unchanged: 1.7 to 2.4 s) fell from 4.94, 4.91 and
+5.59 s to 3.46, 3.27 and 3.72 s on 4 cores. The process's CPU time is the same within the noise (jungle 8.6 s serial
+and 7.75 s read ahead on 12 cores; 7.7 and 7.5 s on 4), so the gain is the work spread over idle cores and is smaller on
+a busy machine. The main thread waited for the workers 30 to 76 ms of an entry (the log line "level entered in
+steps"). The loading screen's frames over 100 ms fell from 9 to 21 to 1 to 7 a load; the longest frame is 109 to 182 ms
+in quiet runs. What is left on the main thread is the upload (about 0.75 s), the pipelines and the first level's HUD.
+Not measured: a windowed game, a phone, a machine with 2 cores or a slow disk.
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine

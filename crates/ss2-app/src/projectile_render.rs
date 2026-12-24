@@ -566,6 +566,11 @@ impl ProjectileModels {
         self.files(vfs).keys().copied().collect()
     }
 
+    /// The parameter file of `source`, for reading ahead (T02-047).
+    pub(crate) fn file_of(&mut self, vfs: &dyn Vfs, source: ProjectileSource) -> Option<String> {
+        self.files(vfs).get(&source).cloned()
+    }
+
     /// Read and upload the body of the file of `source` now. Returns its model, which may break as it bursts.
     pub(crate) fn load(
         &mut self,
@@ -606,10 +611,12 @@ impl ProjectileModels {
     ) -> Option<&Body> {
         if !self.bodies.contains_key(&source) {
             let body = self.files(vfs).get(&source).and_then(|path| {
-                look_of(vfs, path)
-                    .inspect_err(|e| tracing::warn!(error = %e, "projectile not drawn"))
-                    .ok()
-                    .map(|look| upload(renderer, look))
+                crate::load_ahead::memo("look", &crate::load_ahead::key_of(path), || {
+                    look_of(vfs, path)
+                })
+                .inspect_err(|e| tracing::warn!(error = %e, "projectile not drawn"))
+                .ok()
+                .map(|look| upload(renderer, look))
             });
             self.bodies.insert(source, body);
         }

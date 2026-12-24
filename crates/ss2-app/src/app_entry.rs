@@ -2,8 +2,14 @@
 //! play shows later have to be read. Done in one frame that took a phone half a minute, in which no touch was
 //! answered, and Android put up "isn't responding" every five seconds. Here every frame does a [`FRAME_BUDGET`] of it
 //! behind the loading screen and the event loop runs in between.
+//!
+//! Reading and parsing a model needs no renderer, and was most of what the steps took (T02-047): worker threads
+//! (`load_ahead.rs`) do it for the steps to come, from the start of the entry, and the steps below find it done where
+//! they would have made it; the uploads and the bookkeeping stay on this thread, in the order of the steps. Without
+//! workers, or for what a worker did not get to, a step reads for itself.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ss2_game::combat_fx::ProjectileSource;
@@ -20,6 +26,8 @@ use crate::game_sound::AppAudio;
 use crate::item_render::{ItemDraws, ItemModelCache};
 use crate::level_preload::{self, PlayStep};
 use crate::level_session::{TextureUpload, upload_world};
+use crate::load_ahead::{self, LoadAhead, Plan, Prepared, STALL, Take};
+use crate::load_ahead_plans as plans;
 use crate::puppet_render::{PuppetDraws, PuppetModelCache};
 use crate::viewmodel::ViewModelCache;
 
@@ -65,7 +73,8 @@ fn is_press(input: &InputEvent) -> bool {
 
 /// One thing to read and upload.
 enum Step {
-    Projectile(ProjectileSource),
+    /// A projectile's body, by its source and its parameter file.
+    Projectile(ProjectileSource, String),
     /// Read what a model plays and throws as it breaks; its pieces become steps of their own.
     Breaking(String),
     /// The same for the model of a kind of enemy, by its parameter file, and what it sounds like.
@@ -79,6 +88,34 @@ enum Step {
     Picture(String),
     /// Build the pipelines of one more kind of material pass (T05-008); it comes again until there are none left.
     Pipeline,
+}
+
+impl Step {
+    /// What a worker thread can read for this step ahead of time, and the name it is asked for by (T02-047).
+    fn plan(&self) -> Option<(String, Plan)> {
+        match self {
+            Self::Projectile(_, path) => Some(plans::projectile_plan(path.clone())),
+            Self::Breaking(model) => Some(plans::breaking_plan(model.clone())),
+            Self::BreakingKind(params) => Some(plans::breaking_kind_plan(params.clone())),
+            Self::Piece(model) => Some(plans::piece_plan(model.clone())),
+            Self::Item(model) => Some(plans::item_plan(model.clone())),
+            Self::Play(step) => plans::play_plan(step),
+            Self::Pictures | Self::Picture(_) | Self::Pipeline => None,
+        }
+    }
+}
+
+/// What reading ahead did for an entry, for its log line.
+#[derive(Default)]
+struct AheadStats {
+    /// Steps that found their reading done.
+    steps: usize,
+    /// Things they found made.
+    hits: usize,
+    /// Things made that no step asked for.
+    left: usize,
+    /// How long the main thread waited for the workers.
+    waited: Duration,
 }
 
 /// What one frame of an entry does besides the loading screen. Making the entry and reading the HUD's pictures are
@@ -115,6 +152,14 @@ pub(super) struct Entry {
     textures: Vec<TextureData>,
     upload: Option<TextureUpload>,
     steps: VecDeque<Step>,
+    /// The steps listed ahead of the world being on the GPU, which then become [`Self::steps`].
+    listed: Option<VecDeque<Step>>,
+    /// The install, to read from on other threads, and the threads that read for the steps to come (T02-047).
+    shared: Option<Arc<dyn Vfs>>,
+    ahead: Option<LoadAhead>,
+    /// Since when the step at the front waits for a worker.
+    pending_since: Option<Instant>,
+    ahead_stats: AheadStats,
     /// The models, in lower case, whose breaking has been read: a piece may break into itself.
     broken: BTreeSet<String>,
     done: usize,
@@ -131,6 +176,7 @@ impl Entry {
         renderer: &mut Renderer,
         playing: &Playing,
         textures: Vec<TextureData>,
+        shared: Option<Arc<dyn Vfs>>,
     ) -> Result<Self, String> {
         let upload = TextureUpload::begin(renderer, playing.session.scene())?;
         Ok(Self {
@@ -139,6 +185,11 @@ impl Entry {
             textures,
             upload: Some(upload),
             steps: VecDeque::new(),
+            listed: None,
+            shared,
+            ahead: None,
+            pending_since: None,
+            ahead_stats: AheadStats::default(),
             broken: BTreeSet::new(),
             done: 0,
             waiting: None,
@@ -196,11 +247,25 @@ impl Entry {
                     self.finish_world(renderer, vfs, playing, combo, bodies)?;
                     "world"
                 }
-            } else if let Some(next) = self.steps.pop_front() {
+            } else if let Some(key) = self.steps.front().map(|s| s.plan().map(|(key, _)| key)) {
+                // T02-047: what a worker read for it is there, or the step reads for itself.
+                let Some(prepared) = self.fetch(key.as_deref(), began) else {
+                    return Ok(false);
+                };
+                let Some(next) = self.steps.pop_front() else {
+                    continue;
+                };
                 self.done += 1;
-                match vfs {
-                    Some(vfs) => self.run(next, renderer, vfs, playing, sound),
-                    None => "nothing",
+                match (vfs, prepared) {
+                    (Some(vfs), Some(prepared)) => {
+                        let (what, used) =
+                            prepared.scope(|| self.run(next, renderer, vfs, playing, sound));
+                        self.ahead_stats.hits += used.hits;
+                        self.ahead_stats.left += used.left;
+                        what
+                    }
+                    (Some(vfs), None) => self.run(next, renderer, vfs, playing, sound),
+                    (None, _) => "nothing",
                 }
             } else {
                 let since = *self.waiting.get_or_insert_with(Instant::now);
@@ -213,6 +278,10 @@ impl Entry {
                     steps = self.done,
                     longest_ms = self.longest.0.as_millis(),
                     longest = self.longest.1,
+                    read_ahead_steps = self.ahead_stats.steps,
+                    read_ahead_hits = self.ahead_stats.hits,
+                    read_ahead_left = self.ahead_stats.left,
+                    waited_ms = self.ahead_stats.waited.as_millis(),
                     "level entered in steps"
                 );
                 return Ok(true);
@@ -258,14 +327,36 @@ impl Entry {
                 .item_cache
                 .load_in_world(renderer, vfs, &level.wld, &in_world);
         }
+        // T02-047: listed at the start of the entry, so that the reading was under way during the upload.
+        if self.listed.is_none() {
+            self.list_steps(renderer, vfs, playing, combo, bodies);
+        }
+        let listed = self.listed.take().unwrap_or_default();
+        self.steps.extend(listed);
+        Ok(())
+    }
+
+    /// The steps that read what play will need, in the order they run in, and the reading of what they need under way
+    /// on the worker threads (T02-047): nothing in the list depends on the upload, so it is made when the entry begins
+    /// and the upload and the HUD's pictures are no longer time in which the workers are idle.
+    fn list_steps(
+        &mut self,
+        renderer: &Renderer,
+        vfs: &dyn Vfs,
+        playing: &mut Playing,
+        combo: bool,
+        bodies: bool,
+    ) {
         // T09-282: what can fly is read now, not in the frame it appears.
         let gameplay = playing.session.gameplay();
         let flying = gameplay.flying_models();
         let kinds = gameplay.puppet_kinds();
-        let steps = &mut self.steps;
-        steps.extend(
-            (playing.projectile_models.sources(renderer, vfs).into_iter()).map(Step::Projectile),
-        );
+        let mut steps = VecDeque::new();
+        let sources = playing.projectile_models.sources(renderer, vfs);
+        steps.extend(sources.into_iter().map(|source| {
+            let file = playing.projectile_models.file_of(vfs, source);
+            Step::Projectile(source, file.unwrap_or_default())
+        }));
         steps.extend(flying.pieces.iter().cloned().map(Step::Piece));
         steps.extend(flying.breaking.iter().cloned().map(Step::Breaking));
         steps.extend(kinds.iter().map(|(p, _)| Step::BreakingKind(p.clone())));
@@ -287,7 +378,60 @@ impl Entry {
         );
         // T03-046: last, for the steps above read effects too.
         steps.push_back(Step::Pictures);
-        Ok(())
+        self.read_ahead(steps.iter());
+        self.listed = Some(steps);
+    }
+
+    /// Ask the worker threads to read for `steps`, after those asked for before (starting them the first time).
+    fn read_ahead<'a>(&mut self, steps: impl Iterator<Item = &'a Step>) {
+        if self.ahead.is_none()
+            && let Some(shared) = &self.shared
+        {
+            self.ahead = LoadAhead::start(Arc::clone(shared), load_ahead::worker_count());
+        }
+        let Some(ahead) = &self.ahead else {
+            return;
+        };
+        for (key, plan) in steps.filter_map(Step::plan) {
+            ahead.submit(key, plan);
+        }
+    }
+
+    /// What the workers read for the step `key` (the one at the front of the queue), waiting for them at most what is
+    /// left of the frame that began at `began`. `None`: it is not ready yet, the frame ends; `Some(None)`: the step reads
+    /// for itself, as it always did.
+    fn fetch(&mut self, key: Option<&str>, began: Instant) -> Option<Option<Prepared>> {
+        let (Some(ahead), Some(key)) = (&self.ahead, key) else {
+            return Some(None);
+        };
+        let asked = Instant::now();
+        let taken = ahead.take(key, FRAME_BUDGET.saturating_sub(began.elapsed()));
+        self.ahead_stats.waited += asked.elapsed();
+        match taken {
+            Take::Ready(prepared) => {
+                self.pending_since = None;
+                self.ahead_stats.steps += 1;
+                Some(Some(prepared))
+            }
+            Take::Nothing => {
+                self.pending_since = None;
+                Some(None)
+            }
+            Take::Pending => {
+                let since = *self.pending_since.get_or_insert_with(Instant::now);
+                if since.elapsed() < STALL {
+                    return None;
+                }
+                // A worker that does not answer must not hold the level: the step reads for itself.
+                tracing::warn!(
+                    step = key,
+                    "a read-ahead took too long; the step reads for itself"
+                );
+                ahead.abandon(key);
+                self.pending_since = None;
+                Some(None)
+            }
+        }
     }
 
     fn run(
@@ -299,7 +443,7 @@ impl Entry {
         sound: &mut AppAudio,
     ) -> &'static str {
         match step {
-            Step::Projectile(source) => {
+            Step::Projectile(source, _) => {
                 if let Some(model) = playing.projectile_models.load(renderer, vfs, source) {
                     self.breaks(&model, vfs, playing, sound);
                 }
@@ -367,13 +511,18 @@ impl Entry {
         if !self.broken.insert(model.to_ascii_lowercase()) {
             return;
         }
-        let config = destruction_of(vfs, model);
+        let config =
+            crate::load_ahead::memo("destruction", &crate::load_ahead::key_of(model), || {
+                destruction_of(vfs, model)
+            });
         if let Some(particles) = playing.particles.as_mut() {
             particles.prepare_break(vfs, model, config.as_ref());
         }
         sound.prepare_break(&mut playing.sounds, model, config.as_ref());
         let pieces = playing.debris.prepare_break(model, config);
-        self.steps.extend(pieces.into_iter().map(Step::Piece));
+        let pieces: Vec<Step> = pieces.into_iter().map(Step::Piece).collect();
+        self.read_ahead(pieces.iter());
+        self.steps.extend(pieces);
     }
 }
 
@@ -478,10 +627,11 @@ impl super::App {
                         self.game.video.anti_aliasing,
                     );
                 }
+                let shared = self.levels.shared_vfs();
                 // T04-001b: a GPU out-of-memory or validation error of the upload is caught and said in the log.
                 renderer
                     .checked("loading the level", |renderer| {
-                        Entry::start(renderer, playing, textures)
+                        Entry::start(renderer, playing, textures, shared)
                     })
                     .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
             }
@@ -496,6 +646,12 @@ impl super::App {
         let asked = self.start_key == StartKey::Asked && entry.finished();
         let turn = Turn::of(entry.turns);
         entry.turns = entry.turns.saturating_add(1);
+        // T02-047: the reading for the steps to come begins now.
+        if turn == Turn::Made
+            && let Some(vfs) = vfs
+        {
+            entry.list_steps(renderer, vfs, playing, combo, bodies);
+        }
         // T03-046: the HUD's pictures are read here, not in the first picture that shows them.
         if turn == Turn::Hud
             && let Some(vfs) = vfs

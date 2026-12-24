@@ -107,6 +107,14 @@ fn touch_of_parts(
         .map(|(_, near, centre)| (near, centre))
 }
 
+/// What a pass of kicks over every kicker of a tick works out once (T03-100): the target ids of the characters and of
+/// the dead. It holds until something is kicked, which may change who is there.
+#[derive(Default)]
+pub(super) struct KickScan {
+    characters: Option<BTreeSet<TargetId>>,
+    corpses: Option<BTreeSet<TargetId>>,
+}
+
 /// What one driven ride's kicks did this tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RideKicks {
@@ -145,6 +153,43 @@ impl GameplayWorld {
     /// who the damage is credited to; `side` is the kicker's.
     pub(super) fn kick_around(
         &mut self,
+        ride: EntityId,
+        velocities: [Vec3; 2],
+        nominal: f32,
+        dealer: TargetId,
+        side: Kicker,
+    ) -> RideKicks {
+        self.kick_around_in(
+            &mut KickScan::default(),
+            ride,
+            velocities,
+            nominal,
+            dealer,
+            side,
+        )
+    }
+
+    /// [`Self::kick_around`] for one kicker of a pass: what `scan` holds from the kickers before it is not worked
+    /// out again, and it is dropped when this one kicks something.
+    pub(super) fn kick_around_in(
+        &mut self,
+        scan: &mut KickScan,
+        ride: EntityId,
+        velocities: [Vec3; 2],
+        nominal: f32,
+        dealer: TargetId,
+        side: Kicker,
+    ) -> RideKicks {
+        let out = self.kick_around_scanned(scan, ride, velocities, nominal, dealer, side);
+        if out.kicked > 0 {
+            *scan = KickScan::default();
+        }
+        out
+    }
+
+    fn kick_around_scanned(
+        &mut self,
+        scan: &mut KickScan,
         ride: EntityId,
         velocities: [Vec3; 2],
         nominal: f32,
@@ -207,10 +252,19 @@ impl GameplayWorld {
             || side == Kicker::Puppet && kicker.walks_free())
         .then(|| kicker.upright_volumes());
         let riders: BTreeSet<EntityId> = self.riders_of(ride).into_iter().collect();
+        // Who the characters are is the same for every kicker of a pass: the roster is walked for it by the first one,
+        // and by the others only to look for a victim, when they may kick one.
+        let known = scan.characters.is_some();
         let mut characters = BTreeSet::new();
         let mut victim = None;
-        for puppet in self.puppets.values().filter(|p| p.present()) {
-            characters.insert(puppet.target_id());
+        for puppet in self
+            .puppets
+            .values()
+            .filter(|p| (ready || !known) && p.present())
+        {
+            if !known {
+                characters.insert(puppet.target_id());
+            }
             if !ready
                 || victim.is_some()
                 || puppet.entity == ride
@@ -258,6 +312,7 @@ impl GameplayWorld {
                 victim = Some((puppet.entity, out, kick.damage_at(ratio) * share));
             }
         }
+        let characters = scan.characters.get_or_insert(characters);
         if let Some((id, way, amount)) = victim
             && amount > 0.0
             && let Some(puppet) = self.puppets.get_mut(&id)
@@ -293,12 +348,15 @@ impl GameplayWorld {
         // T09-124: what a prop is kicked by, when it is one.
         let mut kicked_at = None;
         // The bodies of the dead are passed through by the living, but a ride rolls over them.
-        let corpses: BTreeSet<TargetId> = if side == Kicker::PlayersRide {
-            BTreeSet::new()
+        let nobody = BTreeSet::new();
+        let corpses: &BTreeSet<TargetId> = if side == Kicker::PlayersRide {
+            &nobody
         } else {
-            self.corpses.iter().map(|c| c.target_id()).collect()
+            scan.corpses
+                .get_or_insert_with(|| self.corpses.iter().map(|c| c.target_id()).collect())
         };
-        for target in self.damage_targets_mut() {
+        // The characters are all skipped below, so they are not listed.
+        for target in self.damage_targets_but_puppets_mut() {
             let id = target.target_id();
             if struck || id == ride_target || characters.contains(&id) || corpses.contains(&id) {
                 continue;

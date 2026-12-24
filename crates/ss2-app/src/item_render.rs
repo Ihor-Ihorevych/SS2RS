@@ -67,10 +67,7 @@ use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::{
-    LoadOptions, StandaloneModel, load_model_parted_by_bone, load_standalone_model,
-    load_world_models,
-};
+use ss2_world::load::{LoadOptions, StandaloneModel, load_model_parted_by_bone, load_world_models};
 use ss2_world::scene::ModelData;
 
 use crate::level_session::{
@@ -225,7 +222,10 @@ fn collect_models(
 /// here as plain static batches rather than skinned (module docs, "static, not skinned"). One that
 /// cannot be read, parsed or uploaded is left out with a logged reason.
 fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Vec<ItemModel> {
-    resolve_prop_models(vfs, model_path)
+    let props = crate::load_ahead::memo("props", &crate::load_ahead::key_of(model_path), || {
+        resolve_prop_models(vfs, model_path)
+    });
+    props
         .into_iter()
         .filter_map(|prop| {
             let path = match VfsPath::new(&prop.path) {
@@ -235,7 +235,7 @@ fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> 
                     return None;
                 }
             };
-            let built = match load_standalone_model(vfs, &path, &LoadOptions::default()) {
+            let built = match crate::load_ahead::standalone(vfs, &path) {
                 Ok(b) => b,
                 Err(e) => {
                     tracing::warn!(model = model_path, error = %e, "item model not loaded");
