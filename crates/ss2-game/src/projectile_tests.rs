@@ -2144,3 +2144,12 @@ fn a_snapshot_leaves_out_what_only_a_save_keeps() {
     assert!(client.apply_replicated_for(&full.replicate(), None, 0));
     assert_eq!(client.live.len(), 1);
 }
+
+/// A puppet's attack holds the class too: an enemy's shots after a load are of the saved one.
+#[test]
+fn a_saved_enemy_blast_keeps_its_projectile_class() {
+    let blast = crate::enemy_attacks::ShootBlast::new("01", Some(solid_class()), None);
+    let bytes = rmp_serde::to_vec_named(&blast).expect("encodes");
+    let loaded: crate::enemy_attacks::ShootBlast = rmp_serde::from_slice(&bytes).expect("decodes");
+    assert_eq!(loaded.projectile, Some(solid_class()));
+}
