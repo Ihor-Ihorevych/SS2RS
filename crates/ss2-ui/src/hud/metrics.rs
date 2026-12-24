@@ -175,8 +175,8 @@ impl HudMetrics {
             scale: self.scale * u,
             // Taken once: the result must not shrink again.
             user: 1.0,
-            text: 1.0,
-            min_text_px: 0.0,
+            text: self.text,
+            min_text_px: self.min_text_px,
             ..*self
         }
     }

@@ -2197,6 +2197,11 @@ fn the_text_size_grows_letters_only_and_a_high_dpi_floor_lifts_small_ones() {
     assert_eq!(floored.font_px(0.2, 40, 1.0) * 40.0, 24.0);
     assert_eq!(floored.font_px(2.0, 40, 1.0), plain.font_px(2.0, 40, 1.0));
     assert_eq!(plain.with_text_scale(f32::NAN), plain);
+    // A smaller HUD moves its elements in and keeps both.
+    let small = plain.with_user_scale(0.5);
+    let small = small.with_text_scale(2.0).with_min_text(24.0);
+    let element = small.anchored((0.0, HUD_H));
+    assert_eq!((element.text, element.min_text_px), (2.0, 24.0));
 
     let height = |m: &HudMetrics| {
         let mut out = HudFrame::default();

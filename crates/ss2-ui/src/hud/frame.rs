@@ -310,6 +310,16 @@ impl HudFrame {
         (new, (new - height) / 2.0)
     }
 
+    /// How many times as wide and high the letters of a line `height` canvas units high come out: what text broken into
+    /// lines before it is drawn has to leave room for.
+    pub fn menu_grow(&self, height: f32) -> f32 {
+        if height > 0.0 {
+            self.menu_line(height).0 / height
+        } else {
+            1.0
+        }
+    }
+
     /// Empty the frame, keeping its capacity.
     pub fn clear(&mut self) {
         self.cmds.clear();

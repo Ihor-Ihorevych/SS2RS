@@ -326,14 +326,16 @@ impl MenuView {
         let Some(assets) = &self.assets else {
             return 0.0;
         };
-        let lines = assets.skin.small_lines(text, room.w, height);
         let mut hud = self.scratch();
+        // Broken and spaced for the size the letters come out at.
+        let drawn = hud.menu_line(height).0;
+        let lines = assets.skin.small_lines(text, room.w, drawn);
         for (i, line) in lines.iter().enumerate() {
             let at = Vec2 {
                 x: room.x,
-                y: room.y - up + height * i as f32,
+                y: room.y - up + drawn * i as f32,
             };
-            if at.y + height > room.y && at.y < room.y + room.h {
+            if at.y + drawn > room.y && at.y < room.y + room.h {
                 (assets.skin).small_line(line, at, height, color, room.w, &mut hud);
             }
         }
@@ -343,7 +345,7 @@ impl MenuView {
         out.push_clip(room);
         push_canvas_frame(&hud, assets, out);
         out.pop_clip();
-        height * lines.len() as f32
+        drawn * lines.len() as f32
     }
 
     /// The frame last built.
