@@ -88,7 +88,7 @@ mod author.
 ### Fixed
 
 - Co-op: launch pads throw the other players the moment they step on one, without a jerk (T08-097).
-- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way, and so does who joins in the middle of a level (T08-096, T08-098).
 - Co-op: gates, closed arenas, launch pads and hidden scenery now change for every player when the level's scripts change them. A gate that had opened could go on stopping the other players (T08-095).
 - Co-op: river currents and updraughts carry the other players smoothly, explosions shake their view, and they see the right boss bar and the bars over mini-bosses (T08-095).
 - Co-op: in a busy fight, sounds, explosions and messages no longer reach the other players up to two seconds late, or not at all (T08-094).
