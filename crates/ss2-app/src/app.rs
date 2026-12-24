@@ -1409,7 +1409,7 @@ impl App {
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
         let mut weapon_cache = WeaponDataCache::new(false);
         // T09-039: which overlays are on is `r_debug`'s (the gameplay one unless switched off).
-        let mut debug_draw = DebugDraw::new(4096, 0);
+        let mut debug_draw = DebugDraw::new(16_384, 128);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         // T07-091: the loading thread has usually made the session and its effects already.
         let (mut session, mut ready_particles) = match prepared {
@@ -3768,6 +3768,8 @@ impl App {
         // T09-039: this frame's debug lines (live-projectile crosses and fading impact marks);
         // empty outside `Playing`, which also clears whatever the renderer drew last.
         let mut debug_lines = Vec::new();
+        // T11-005: asked before the level is borrowed below.
+        let developer = self.developer_on();
         // T10-047: the original's menus, once their pictures and fonts are read.
         if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
             self.menu_view.load(renderer, vfs);
@@ -4584,6 +4586,9 @@ impl App {
                         .filter_map(|(id, _)| playing.session.gameplay().mover_position(id)),
                     DebugColor::MAGENTA,
                 );
+                if developer {
+                    crate::dev_layers::draw(&mut playing.debug_draw, &playing.session);
+                }
                 debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section
                 // summary point 5) needs the window's aspect ratio, widened and clamped there.

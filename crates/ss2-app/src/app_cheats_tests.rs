@@ -106,7 +106,7 @@ fn what_cannot_be_done_is_said() {
     let mut a = in_the_room();
     type_line(&mut a, "sv_cheats 1");
     type_line(&mut a, "spawn walker");
-    assert!(shown(&a).contains("not available"), "{}", shown(&a));
+    assert!(shown(&a).contains("there is no walker"), "{}", shown(&a));
     type_line(&mut a, "give uzi");
     assert!(shown(&a).contains("no weapons here"), "{}", shown(&a));
     type_line(&mut a, "skip");
@@ -172,4 +172,20 @@ fn f1_opens_the_cheat_panel_over_the_pause_menu_only_with_cheats_on() {
     assert_eq!(session(&a).mode(), Mode::Fly);
     a.cheat_button(ss2_ui::CheatButton::God);
     assert!(a.dev.cheats().flags().god);
+}
+
+/// T10-134: the collision layer is drawn with cheats on, and not without.
+#[test]
+fn the_collision_layer_needs_cheats() {
+    let mut a = in_the_room();
+    let lines = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.debug_draw.lines().len(),
+        _ => panic!("no level"),
+    };
+    frame(&mut a);
+    let without = lines(&a);
+    type_line(&mut a, "r_debug physics");
+    assert_eq!(lines(&a), without, "no layer without sv_cheats");
+    type_line(&mut a, "sv_cheats 1");
+    assert!(lines(&a) > without, "{} lines", lines(&a));
 }

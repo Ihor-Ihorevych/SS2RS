@@ -86,7 +86,6 @@ impl DevConsole {
         let debug = DebugConsole::register(&mut console);
         debug_assert!(cheats.is_ok() && debug.is_ok());
         let (cheats, debug) = (cheats.unwrap_or_default(), debug.unwrap_or_default());
-        cheats.refuse_spawn(); // nothing creates an entity by a class name yet
         // The boxes for what has no model are part of the picture, so that overlay starts on.
         debug.set(DebugCategory::Gameplay, true);
         let mut view = ConsoleView::new(SCROLLBACK);

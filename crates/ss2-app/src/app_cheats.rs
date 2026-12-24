@@ -16,6 +16,13 @@ impl App {
         !locked && self.dev.cheats_on() && self.menu.open_cheats()
     }
 
+    /// T11-005: whether the developer's layers may be drawn: `sv_cheats` on, and not a co-op
+    /// game.
+    pub(super) fn developer_on(&self) -> bool {
+        let locked = self.coop.is_some() || self.coop_wait || self.dedicated.is_some();
+        !locked && self.dev.cheats_on()
+    }
+
     /// A button of the cheat panel: the console's own command, so the two share their rules.
     pub(super) fn cheat_button(&mut self, button: CheatButton) {
         self.dev.run(match button {
@@ -65,8 +72,7 @@ impl App {
                 )),
                 CheatRequest::SkipLevel if playing.session.cheat_skip_level() => continue,
                 CheatRequest::SkipLevel => Err("this level names no next level".to_owned()),
-                // The command itself refuses it (`Cheats::refuse_spawn`).
-                CheatRequest::Spawn { .. } => continue,
+                CheatRequest::Spawn { class, count } => playing.session.cheat_spawn(&class, count),
             };
             match said {
                 Ok(text) => self.dev.print(text, LineKind::Output),

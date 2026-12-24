@@ -57,9 +57,10 @@ quote is typed, not taken. The text the opening key makes is dropped.
 
 - **Cheats (T10-134, `docs/CHEATS.md`):** `sv_cheats 1` first, then `god`, `noclip`, `notarget`, `give <item> [amount]`, `killall`, `skip`, applied by
   `app_cheats.rs` to the level. Single player only: in a co-op game (hosted or joined) and on a dedicated server every command is refused. Each marks the level as
-  cheated (no medal or bonus). `spawn` says it is not available.
-- **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on. **Only that
-  category has anything to draw in the app**; the others switch on and show nothing.
+  cheated (no medal or bonus). `spawn <character> [count]` makes characters the level already uses.
+- **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on. With `sv_cheats 1` in
+  single player, `physics` (collision triangles and moving colliders within 25 m) and `navigation` (the navigation mesh's
+  rectangles) draw too (`dev_layers.rs`); `culling`, `net` and `audio` have no lines.
 - **Variables:** `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
   each frame the platform's delta); `net_graph` shows the network figures of a co-op run in a bottom right box (T08-044; in single player it says there is no
   session); `r_gpu_times` shows the GPU time of each render pass (T04-019b). All are off at start.
@@ -71,7 +72,7 @@ quote is typed, not taken. The text the opening key makes is dropped.
 
 ## Not covered
 
-- `spawn` (nothing creates an entity from a class name), and drawings for the `r_debug` categories other than `gameplay`.
+- `spawn` of a character the level does not use, and lines for `r_debug culling`, `net` and `audio`.
 - **Text metrics.** The cursor is a bar character inside the text (the UI has no font metrics to place a caret exactly), so with a proportional font the line may shift slightly as the bar moves.
 - Selection, copy and paste, a mouse wheel, a **key to scroll to the end**, a log line filter.
 - Not tried with keys in the running window.
