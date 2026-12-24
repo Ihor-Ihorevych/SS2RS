@@ -1263,10 +1263,18 @@ impl GameplayWorld {
     /// (T09-114): what waits for the last of its enemies goes on at once. That holds between two
     /// `SpawnGroup` commands too, where it has no spawn pending (T09-827).
     fn lose_dead_spawn_sources(&mut self) {
+        // T09-855: `sync_deaths` takes a dead puppet off the roster before the spawners think again.
         let lost: Vec<usize> = (self.spawn_sources.iter())
-            .filter(|(_, source)| self.puppets.get(source).is_some_and(|p| !p.alive))
+            .filter(|&(_, &source)| {
+                let dead = self.puppets.get(&source).map(|p| !p.alive);
+                dead.unwrap_or_else(|| self.is_gone(source))
+            })
             .filter_map(|(&spawner, _)| self.runtime_index(spawner))
-            .filter(|&i| self.spawn_source_of(self.spawners[i].entity).is_some())
+            // One without a spawn effect configuration never used its source.
+            .filter(|&i| {
+                let setup = self.spawner_setups.get(&self.spawners[i].entity);
+                setup.is_some_and(|s| self.spawn_effect(&s.extras).is_some())
+            })
             .collect();
         for i in lost {
             self.lose_spawn_source(i, self.spawner_clock);
