@@ -432,6 +432,10 @@ mod author.
   no longer takes the place of a damaged one.
 - Levels full of animated props (swaying plants and the like) take less of each frame: props that move the same way share one pose.
 - Big fights with many enemies in view cost less: their animation poses are sent to the graphics card only for the parts that are really drawn (about 3 ms of a frame less with 200 enemies in view).
+- Windows: when the game cannot start or stops with an error, the text window beside it no longer closes at once. It says what happened, where the log is and what to do, and waits for Enter (`SS2_NO_PAUSE=1` turns the waiting off) (T12-023).
+- A missing or old graphics driver is now explained in plain words (update the driver from NVIDIA, AMD or Intel) and the log says when the picture is drawn by the processor, which makes the game far too slow (T12-023).
+- The first window now fits the screen: on a 1080p laptop with 150 % scaling or on a 1366 x 768 screen it opened bigger than the screen (T12-023).
+- The README in the zip says how to get past Windows's warning and where the log is, no longer calls mods "not done", and no longer says that model detail does nothing (T12-023).
 
 ## [0.1.0] - 2026-12-22
 

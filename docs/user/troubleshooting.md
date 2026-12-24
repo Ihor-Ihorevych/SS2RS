@@ -16,9 +16,10 @@ built yet, so the fix is to wait for them. For the install steps, see
 | An archive fails to open, and the error names it | The archive is damaged or incomplete, for example a copy that stopped early or a file that was edited. One bad archive stops the whole mount. | Copy the archive again from your own install. Do not edit it. |
 | A patch seems to have no effect | Patches are loaded in numeric order, and the newest copy of a file wins. The file was renamed, so the order changed. | Restore the original file name. |
 | A `.gro` file you copied into the folder changes the game | Every `.gro` file directly inside the folder is loaded. | Remove files that are not part of the install from that folder. |
-| Mod files in `Content` have no effect | The engine does not read sub-folders or mod overlays yet. | Nothing to fix today. Mod loading is planned (T13-001). |
+| A mod does not start | The main menu's MODS page lists the mods of your install; a mod that is damaged, misses another mod or needs program code of its own (InSamnity 2) is named there with the reason, and the game runs without it. | Read the reason on the MODS page. Mods with program code of their own are not supported. |
 | Error about a path that is too long on Windows (general advice, not checked against this project) | The install is in a deep folder, and Windows limits path length. | Move the install to a shorter path, for example directly under a drive folder. |
-| `no suitable GPU adapter` at start-up, a black window, or a crash when the window opens | The graphics driver or GPU is not usable by the renderer. The project does not yet publish a list of supported GPUs. | Update the graphics driver from the GPU vendor and try again. If it still fails, file a crash report with the GPU and driver version (see below). |
+| The text window says "cannot start the renderer", or `no suitable GPU adapter` at start-up, a black window, or a crash when the window opens | The graphics driver or GPU is not usable by the renderer. The project does not yet publish a list of supported GPUs. | Update the graphics driver from the GPU vendor and try again. If it still fails, file a crash report with the GPU and driver version (see below). `ss2-app --gpu-report` lists what the program sees. |
+| The game is very slow and the log says the picture is drawn by the processor | No graphics driver is installed, so Windows draws with its software adapter. | Install the driver of your graphics card from its maker (NVIDIA, AMD or Intel). |
 | Linker or compiler error when building from source on Windows | The C/C++ build tools are missing. | Install the Visual Studio Build Tools with "Desktop development with C++", as listed in [DEV_TOOLS.md](../DEV_TOOLS.md). |
 | The window opens with a placeholder menu or the first-run screen, and no campaign | The program has not found your game data. | Pick the folder in the first-run screen, or set `SS2_DATA_DIR` to the folder with the `.gro` files (see [install](install.md)). |
 
@@ -27,7 +28,7 @@ built yet, so the fix is to wait for them. For the install steps, see
 The program writes a log file `ss2-app.log` and prints the same text in the terminal where you start it. On Windows the
 file is `%LOCALAPPDATA%\SS2RS\logs\ss2-app.log`; on Linux `~/.local/state/SS2RS/logs/ss2-app.log`; in portable mode (`--portable`,
 or an empty file `ss2-portable` next to the program) it is in `ss2-data/logs` next to the program. Set the `SS2_LOG` variable to
-change the detail, for example `SS2_LOG=debug`. If the program panics it also writes a crash report, `crash-<number>.txt`, to
+change the detail, for example `SS2_LOG=debug`. When the program cannot start or stops with an error, the text window beside the game says so and waits for Enter before it closes (`SS2_NO_PAUSE=1` turns the waiting off). If the program panics it also writes a crash report, `crash-<number>.txt`, to
 the `crashes` folder inside the log folder: attach it to your report (see the next section).
 
 ## What to include in a report

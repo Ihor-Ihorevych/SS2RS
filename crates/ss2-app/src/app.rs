@@ -6000,8 +6000,14 @@ impl PlatformApp for App {
                 window.size(),
                 self.state.settings.vsync,
             )
-            .map_err(|e| format!("cannot start the renderer: {e}"))?;
+            .map_err(|e| crate::failure::renderer_failure(&e))?;
             let mut renderer = renderer;
+            let report = renderer.report();
+            if let Some(note) =
+                crate::failure::software_adapter_note(report.is_software(), &report.adapter)
+            {
+                tracing::warn!("{note}");
+            }
             renderer.set_sky_fog(self.state.settings.sky_fog);
             // T04-020b: a player who has not chosen a quality starts from the tier the adapter suggests (software
             // or a weak device gets Low, an integrated GPU Medium, a discrete one High); a saved choice (T04-052) is kept.
