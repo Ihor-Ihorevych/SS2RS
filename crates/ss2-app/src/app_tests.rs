@@ -2474,7 +2474,9 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
 #[test]
 fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
     use ss2_game::coop::{CoopReplica, NetInput, PlayerSlot, held};
-    use ss2_game::play::coop_replication::{NetEvent, apply_event, apply_snapshot, encode_snapshot};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot,
+    };
     let slot = PlayerSlot(1);
     let (mut a, dir) = playing_with_saves("client-rises");
     let (mut host, host_dir) = playing_with_saves("client-rises-host");

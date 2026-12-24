@@ -165,16 +165,16 @@ impl<T: Transport> HostLink for NetHostLink<T> {
         self.ep
             .poll(now_us)
             .into_iter()
-            .filter_map(|e| match e {
-                HostEvent::Joined { slot, name } => Some(HostLinkEvent::Joined { slot, name }),
-                HostEvent::Left { slot } => Some(HostLinkEvent::Left { slot }),
-                HostEvent::Ready { slot, stamp } => Some(HostLinkEvent::Ready { slot, stamp }),
-                HostEvent::Said { slot, bytes } => Some(HostLinkEvent::Said { slot, bytes }),
+            .map(|e| match e {
+                HostEvent::Joined { slot, name } => HostLinkEvent::Joined { slot, name },
+                HostEvent::Left { slot } => HostLinkEvent::Left { slot },
+                HostEvent::Ready { slot, stamp } => HostLinkEvent::Ready { slot, stamp },
+                HostEvent::Said { slot, bytes } => HostLinkEvent::Said { slot, bytes },
                 HostEvent::Input { slot, tick, bytes } => {
-                    Some(HostLinkEvent::Input { slot, tick, bytes })
+                    HostLinkEvent::Input { slot, tick, bytes }
                 }
                 // The endpoint sends the client a full snapshot by itself.
-                HostEvent::Rejoined { slot } => Some(HostLinkEvent::Rejoined { slot }),
+                HostEvent::Rejoined { slot } => HostLinkEvent::Rejoined { slot },
             })
             .collect()
     }

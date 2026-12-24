@@ -22,7 +22,13 @@ impl Rig {
     fn assert_seated(&self) {
         let level = self.host.level().expect("a level").counter;
         for (i, p) in self.peers.iter().enumerate().filter(|(_, p)| p.running) {
-            assert_eq!(p.seat(), Some(i as u8 + 1), "{}: {:?}", p.name, p.rt.state());
+            assert_eq!(
+                p.seat(),
+                Some(i as u8 + 1),
+                "{}: {:?}",
+                p.name,
+                p.rt.state()
+            );
             assert_eq!(p.rt.session_counter(), level, "{} is elsewhere", p.name);
         }
     }
