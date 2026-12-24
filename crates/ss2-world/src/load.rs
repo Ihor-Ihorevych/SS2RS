@@ -3474,6 +3474,7 @@ impl<'a> Loader<'a> {
             mask,
             mask_uv: [float(3, 1.0), float(4, 1.0), float(5, 0.0), float(6, 0.0)],
             layers,
+            turns: [float(28, 0.0), float(38, 0.0)],
             shades,
             animation: (!tracks.is_empty()).then(|| Arc::new(LayeredAnimation { tracks })),
         })
