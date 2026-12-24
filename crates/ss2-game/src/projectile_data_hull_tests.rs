@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::hull::Primitive;
+use ss2_core::math::Vec3;
 
 fn shape(kind: i64, size: [f32; 3], centre: Vec3, length: Vec3) -> Primitive {
     Primitive {

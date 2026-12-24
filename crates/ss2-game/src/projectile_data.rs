@@ -25,7 +25,6 @@
 //! module's own docs originally left to T09-035, since it is a property of the **weapon**'s file,
 //! not the projectile's.
 
-use ss2_core::math::Vec3;
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
