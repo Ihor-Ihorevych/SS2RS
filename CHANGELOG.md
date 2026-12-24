@@ -79,7 +79,7 @@ mod author.
 
 - A helicopter shot down with you in it now kills you, as in the original; before you could walk away from it.
 - A door that the level opens for good no longer swings shut because you had walked up to it first.
-- On the rolling ball your view and aim turn as fast as in the original.
+- The seat on the rolling ball turns as fast as in the original.
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).

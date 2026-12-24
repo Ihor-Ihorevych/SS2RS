@@ -1263,8 +1263,6 @@ impl PlaySession {
         true
     }
 
-    /// How the player sits in his ride or gets on or off it now (module docs), for his body;
-    /// `None` when he is not in one.
     /// The lethal hit of a seat with `SF_RIDER_DIES_WITH_RIDE`: it goes through the moment of
     /// grace of getting off.
     fn die_with_the_ride(&mut self, point: Vec3) {
@@ -1277,6 +1275,8 @@ impl PlaySession {
         });
     }
 
+    /// How the player sits in his ride or gets on or off it now (module docs), for his body;
+    /// `None` when he is not in one.
     #[must_use]
     pub fn rider_pose(&self) -> Option<RiderPose> {
         let drive = self.drive.as_ref()?;

@@ -882,8 +882,6 @@ impl GameplayWorld {
             .is_some_and(|p| p.receive_damage(hit))
     }
 
-    /// One tick of the rides: put the placed riders on, drop the riders of what is gone, say
-    /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
     /// Remember the players a dead ride takes with it, while the ride is still on the roster.
     pub(super) fn note_wrecks(&mut self) {
         let taken: Vec<EntityId> = self
@@ -904,10 +902,12 @@ impl GameplayWorld {
     }
 
     /// Whether the ride of `rider` died and takes him along; answers once.
-    pub fn take_wrecked_rider(&mut self, rider: EntityId) -> bool {
+    pub(crate) fn take_wrecked_rider(&mut self, rider: EntityId) -> bool {
         self.rides.wrecked.remove(&rider)
     }
 
+    /// One tick of the rides: put the placed riders on, drop the riders of what is gone, say
+    /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
     pub fn think_rides<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
         self.mount_waiting();
         self.note_wrecks();
