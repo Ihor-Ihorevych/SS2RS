@@ -64,6 +64,7 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
         gun_limits: None,
         kill_score: 0,
         sniper_multiplier: 1.0,
+        enemy_size: 1,
         attack: EnemyAttackProfile::fallback(&AiProfile::default()),
         keep_breath: None,
         speed_range: None,

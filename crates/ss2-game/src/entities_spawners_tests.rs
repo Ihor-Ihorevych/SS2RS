@@ -662,6 +662,7 @@ fn a_launcher_gives_a_flier_its_starting_velocity() {
         super::super::ResolvedPuppet {
             kill_score: 0,
             sniper_multiplier: 1.0,
+            enemy_size: 1,
             turn_rate: None,
             gun_accel: None,
             gun_limits: None,
@@ -2536,4 +2537,64 @@ fn spawn_one_on_a_running_spawner_ends_its_procedure() {
     let counts = world.named_event_counts();
     assert_eq!(counts.get("OneSpawned"), Some(&4));
     assert_eq!(counts.get("AllSpawned"), None);
+}
+
+/// T09-817: the group a multiplied spawner fits to its formation reaches the running spawner, one
+/// made after the other too, and a tweak of its delays keeps only the first and the shortest.
+#[test]
+fn a_multiplied_spawner_hands_its_formation_the_fitted_group() {
+    let run = |delays: Option<[f32; 3]>| {
+        let mut world = GameplayWorld::new();
+        world.set_spawner_objects([line_formation()].into());
+        let spawner = with_member(
+            spawner(100, 200, &Spec::new(3, 2)),
+            "SSpawnerEntity",
+            "54",
+            RecordValue::Ref(Some(900)),
+        );
+        let report = world.spawn_records(&[spawner, puppet(200)]);
+        let id = report.entities[0].1.unwrap();
+        world.spawner_setups.get_mut(&id).unwrap().tweaks.delays = delays;
+        world.set_enemy_multiplier(2);
+        assert!(world.trigger_spawner_simple(id, &effective()));
+        let rt = &world.spawners[0];
+        (rt.group, rt.delay_group, rt.delay_initial)
+    };
+    // A 10 m line for a small enemy (3 m apart): 4 places.
+    let (group, _, _) = run(None);
+    assert_eq!(group, 4);
+    let (group, between_groups, first) = run(Some([7.0, 9.0, 11.0]));
+    assert_eq!(group, 4);
+    assert_eq!(first, 11.0, "the tweak's first delay");
+    assert!(between_groups < 9.0, "the curve's, not the tweak's");
+}
+
+/// T09-817: a markers launcher's first marker names the formation the group is fitted to.
+#[test]
+fn a_markers_launchers_first_marker_names_the_formation_of_the_group() {
+    let mut world = GameplayWorld::new();
+    let entry = object(0, "", &[("", "0", RecordValue::Ref(Some(300)))]);
+    let list = RecordValue::Struct(vec![RecordMember::new(
+        "",
+        "0",
+        RecordValue::List(vec![RecordValue::Struct(entry.members)]),
+    )]);
+    let launcher = object(901, "SMarkersLauncher", &[("SMarkersLauncher", "1", list)]);
+    world.set_spawner_objects([line_formation(), (901, launcher)].into());
+    let marker = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(300, "CFormationMarkerEntity")
+    }
+    .member("CFormationMarkerEntity", "2", RecordValue::Ref(Some(900)));
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(3, 1)),
+        "SSpawnerEntity",
+        "32",
+        RecordValue::Ref(Some(901)),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200), marker]);
+    let id = report.entities[0].1.unwrap();
+    world.set_enemy_multiplier(2);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    assert_eq!(world.spawners[0].group, 4);
 }

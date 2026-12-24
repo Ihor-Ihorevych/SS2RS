@@ -124,6 +124,9 @@ pub(super) struct SpawnExtras {
     pub(super) origin: Option<Placement>,
     pub(super) formation: Option<Formation>,
     pub(super) launcher: Option<Launcher>,
+    /// The formation of a markers launcher's first marker, which a multiplied spawner fits its
+    /// group to instead of its own (T09-817); the launcher itself does not use it.
+    pub(super) launcher_formation: Option<Formation>,
     pub(super) multi: Option<MultiTemplates>,
     /// `en_fRndBase`.
     pub(super) rnd: f32,
@@ -874,11 +877,7 @@ impl GameplayWorld {
             if let Some(Launcher::Markers { list, .. }) = &extras.launcher {
                 markers = list.items.len() as u32;
                 // The first marker's own formation takes the spawner's place.
-                formation = list
-                    .own
-                    .first()
-                    .and_then(|own| own.as_deref())
-                    .or(formation);
+                formation = extras.launcher_formation.as_ref().or(formation);
             }
             Places {
                 formation: formation.map(|f| f.shape.places(spawnee.size)),
@@ -944,7 +943,7 @@ impl GameplayWorld {
             },
             ignore_cant_move: false,
             keeps_delays,
-            size: resolved.and_then(|r| r.motion).map_or(1, |m| m.enemy_size),
+            size: resolved.map_or(1, |r| r.enemy_size),
         }
     }
 
@@ -1037,6 +1036,8 @@ impl GameplayWorld {
             ignore_max: false,
             pace: None,
         };
+        // The multiplier set a procedure up, so a tweak does not name the wait between groups.
+        let paced = plan.as_ref().is_some_and(|p| p.pace.is_some());
         if let Some(plan) = plan {
             if plan.turret {
                 runtime.lag_factor = 0.0;
@@ -1053,10 +1054,9 @@ impl GameplayWorld {
                 extras.random_cone = Some(cone);
                 runtime.extras = Arc::new(extras);
             }
-            // **Chosen:** a tweak that names the delays has the last word on them.
-            if let Some(pace) = plan.pace
-                && setup.tweaks.delays.is_none()
-            {
+            // A tweak that names the delays keeps its first and its shortest one (below); the
+            // procedure, the group and the wait between groups are the multiplier's all the same.
+            if let Some(pace) = plan.pace {
                 runtime.kind = SpawnerKind::Simple;
                 runtime.group = pace.group;
                 if pace.keep_alive.is_some() {
@@ -1073,7 +1073,9 @@ impl GameplayWorld {
             let cone = runtime.extras.random_cone.clone();
             if let Some([shortest, group, initial]) = setup.tweaks.delays {
                 runtime.delay_initial = initial.max(0.0);
-                runtime.delay_group = group.max(0.0);
+                if !paced {
+                    runtime.delay_group = group.max(0.0);
+                }
                 if setup.limit_type == 3 && times > 1 {
                     runtime.pace = Some((shortest.max(0.0), now));
                 }
@@ -2348,8 +2350,15 @@ impl GameplayWorld {
         };
         let formation = object(reference(record, "SSpawnerEntity", "54"))
             .and_then(|o| formation_of(o, records, &self.spawner_objects, 0, &follow));
-        let launcher = object(reference(record, "SSpawnerEntity", "32"))
-            .and_then(|o| launcher_of(o, records, &self.spawner_objects, &follow));
+        let launcher_object = object(reference(record, "SSpawnerEntity", "32"));
+        let launcher =
+            launcher_object.and_then(|o| launcher_of(o, records, &self.spawner_objects, &follow));
+        let launcher_formation = launcher_object
+            .filter(|o| o.class == "SMarkersLauncher")
+            .and_then(first_struct)
+            .map(|v| marker_list(v, records, &self.spawner_objects, 0, &follow))
+            .and_then(|list| list.own.into_iter().next().flatten())
+            .map(|own| *own);
         let multi = reference(template, "SMultiSpawnerProperties", "2")
             .and_then(|id| self.spawner_objects.get(&id))
             .map(|provider| {
@@ -2392,6 +2401,7 @@ impl GameplayWorld {
                 .and_then(quat_vect),
             formation,
             launcher,
+            launcher_formation,
             multi,
             rnd: float(record, "SSpawnerEntity", "100"),
             group_spawner: flag(record, "SSpawnerEntity", "en_bGroupSpawner"),

@@ -966,7 +966,6 @@ fn aircraft_motion() -> Motion {
         jump_speed: crate::motion::DEFAULT_JUMP_SPEED,
         jump_slope: crate::motion::DEFAULT_JUMP_SLOPE,
         patrol_thrust: None,
-        enemy_size: 1,
         pass_speed: 0.0,
         steer_radius: 0.0,
         steer_limit: None,
