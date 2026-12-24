@@ -37,7 +37,8 @@
 //! [`WeaponView::bobbing_mul`]) to the static placement, in the weapon's own local frame.
 //!
 //! **What it plays** (T09-155, [`WeaponViewModel::set_state`]): its idle loop; `Activate` as it comes up and
-//! the same backwards as it goes down; `Boring...` and `Reload` in those states; `Fire...` for a shot. The
+//! the same backwards as it goes down; `Boring...` and `Reload` in those states; the grenade
+//! launcher's `Wait...` while it charges; `Fire...` for a shot. The
 //! saw's blades and the minigun's and beam gun's barrels turn with the spin-up. A weapon's hand is a further
 //! mesh of the same model and is drawn with it. The idle loop, the bored clip, the reload and the put-down come in
 //! over [`BLEND`] from the pose before them; a draw and a shot start at once (T09-188, [`Motion`]).
@@ -572,16 +573,19 @@ impl WeaponViewModel {
             (Some(ampules), WeaponState::PuttingDown) => ampules.put_down(time),
             _ => {}
         }
-        let once = match state {
-            WeaponState::BringingUp | WeaponState::PuttingDown => self.animation("Activate"),
-            WeaponState::Boring => self.animation("Boring"),
-            WeaponState::Reload => self.animation("Reload"),
-            _ => None,
-        };
+        let once = state_clip(state).and_then(|name| self.animation(name));
         if let Some(animation) = once {
             // A weapon that comes up starts at once.
             let from = (state != WeaponState::BringingUp).then(|| (self.local_pose(time), time));
+            // The charging clip lasts the charge (`DoCharging`, T09-819); only the grenade launcher's model has one.
+            let stretch = match self.skinned.animations.get(animation as usize) {
+                Some(clip) if state == WeaponState::Charging => {
+                    fire_stretch(clip.duration, self.view.charge.charging_time)
+                }
+                _ => 1.0,
+            };
             self.motion = Motion {
+                stretch,
                 backwards: state == WeaponState::PuttingDown,
                 from,
                 ..Motion::new(AnimationPlayer::once(animation, time))
@@ -627,6 +631,17 @@ impl WeaponViewModel {
                 ..Motion::new(AnimationPlayer::once(animation, time))
             };
         }
+    }
+}
+
+/// The clip a weapon plays once as its machine enters `state`, by the start of its name.
+fn state_clip(state: WeaponState) -> Option<&'static str> {
+    match state {
+        WeaponState::BringingUp | WeaponState::PuttingDown => Some("Activate"),
+        WeaponState::Boring => Some("Boring"),
+        WeaponState::Reload => Some("Reload"),
+        WeaponState::Charging => Some("Wait"),
+        _ => None,
     }
 }
 
@@ -946,6 +961,12 @@ mod tests {
         assert_eq!(x(&down, 10.0), 0.0);
         assert!((x(&down, 10.1) - 1.9).abs() < 1e-3);
         assert!((x(&down, 10.5) - 3.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_charging_weapon_plays_its_wait_clip() {
+        assert_eq!(state_clip(WeaponState::Charging), Some("Wait"));
+        assert_eq!(state_clip(WeaponState::Idle), None);
     }
 
     #[test]

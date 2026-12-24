@@ -173,6 +173,10 @@ mod author.
 - Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
 - Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
 - Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
+- Weapons: the grenade launcher shows its charging animation while you hold fire (T09-819).
+- Weapons: standing against a closed door, a crate or an enemy, your shot no longer starts behind it (T09-819).
+- Weapons: the sniper scope goes away as soon as you change weapons and is not taken into vehicles; your weapons stay put away for the whole ride (a charged shot no longer goes off on boarding) and come up again when you get out (T09-819).
+- Weapons: the idle "bored" animation plays again after every five quiet seconds, also before your first shot (T09-819).
 - The platform in Sky Islands that a secret target lets go now falls (T09-146).
 - Enemies and friends jump at a door in their way as they do at a wall they can climb (T09-148).
 - Some props, platforms and walls showed their baked light and shadows in the wrong places, and a few had none at all: the lightmap is now read on the coordinates the level names (T04-143).

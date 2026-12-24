@@ -2594,7 +2594,12 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.weapons.as_ref().and_then(PlayerWeapons::current) != Some(sniper_zoom::SNIPER) {
+        if playing.session.riding().is_some()
+            || !playing
+                .weapons
+                .as_ref()
+                .is_some_and(PlayerWeapons::may_zoom)
+        {
             return;
         }
         // With combo weapons the button fires the left hand.
@@ -3251,8 +3256,11 @@ impl App {
                     && !playing.session.hands_busy();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
-                let holds_sniper = playing.weapons.as_ref().and_then(PlayerWeapons::current)
-                    == Some(sniper_zoom::SNIPER);
+                let holds_sniper = playing.session.riding().is_none()
+                    && playing
+                        .weapons
+                        .as_ref()
+                        .is_some_and(PlayerWeapons::may_zoom);
                 if let Some(zoom) = playing.sniper_zoom.as_mut() {
                     // T10-020b: and with its holder.
                     if !holds_sniper || !playing.session.vitals().is_alive() {
@@ -3299,7 +3307,10 @@ impl App {
                     );
                     // T09-774: enemy multiplier and infinite ammunition.
                     playing.session.sync_weapon_rules(weapons);
-                    let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
+                    // T09-819: a ride puts the weapons down and they come up again after it.
+                    let riding = playing.session.riding().is_some();
+                    let mut events = weapons.set_riding(riding, &mut playing.weapon_cache, vfs);
+                    events.extend(weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs));
                     let time = playing.animation_time as f32;
                     for event in events {
                         // T09-015g: the sounds no animation event names (the saw's).
