@@ -201,6 +201,10 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     // An interactive run writes a log file and crash reports; --help and --version touch
     // nothing; the developer modes only log to the terminal.
     let interactive = matches!(&mode, cli::Mode::Window { .. });
+    failure::a_player_is_there(
+        interactive,
+        coop_runtime::launch_args().is_some_and(|a| a.dedicated),
+    );
     let paths = match &mode {
         cli::Mode::Window { options, .. } => diagnostics::start(options),
         cli::Mode::Help | cli::Mode::Version => None,
