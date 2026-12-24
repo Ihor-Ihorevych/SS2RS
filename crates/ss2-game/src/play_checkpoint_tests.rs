@@ -622,3 +622,47 @@ fn a_restart_leaves_the_statistics_frozen() {
     assert_eq!(mode.on_player_death(), crate::rules::DeathOutcome::Respawn);
     assert_eq!(mode.lives_left(), Some(1));
 }
+
+/// T09-855: the host goes on copying its sounds and effects for the clients after the world is made again from the
+/// level (a death, a restart) and after a load.
+#[test]
+fn a_host_still_tells_its_clients_after_a_restart_and_a_load() {
+    use crate::coop::PlayerSlot;
+    use crate::play::coop_replication::{NetEvent, take_events};
+
+    let (mut host, _, _) = level();
+    host.update(&PlayInput::default(), DT);
+    host.set_checkpoint_carry(carry("1"));
+    assert!(host.seat_player(PlayerSlot(1), "Client"));
+    host.step_seats(&[], DT);
+    let tells = |host: &mut PlaySession, how: &str| {
+        host.step_seats(&[], DT);
+        let _ = take_events(host);
+        host.gameplay
+            .queue_world_sound(crate::world_sounds::WorldSound::Spawned {
+                sound: "a.wav".into(),
+                position: Vec3::ZERO,
+            });
+        host.fx.push(crate::combat_fx::CombatFx::CorpseSink(
+            crate::combat_fx::CorpseSink {
+                position: Vec3::ZERO,
+                size: 1.0,
+            },
+        ));
+        assert!(!host.fx.take_tap().is_empty(), "effects, {how}");
+        host.step_seats(&[], DT);
+        assert!(
+            take_events(host)
+                .iter()
+                .filter_map(|e| NetEvent::decode(e))
+                .any(|e| format!("{e:?}").contains("a.wav")),
+            "sounds, {how}"
+        );
+    };
+    tells(&mut host, "at first");
+    assert!(host.restart_chapter());
+    tells(&mut host, "after a restart");
+    let state = host.save_state().unwrap();
+    host.load_state(&state).unwrap();
+    tells(&mut host, "after a load");
+}
