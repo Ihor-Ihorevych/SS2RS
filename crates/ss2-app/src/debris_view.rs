@@ -119,7 +119,7 @@ impl DebrisView {
     }
 
     /// The model of the puppet of the parameter file at `params`, read once.
-    fn model_of(&mut self, vfs: &dyn Vfs, params: &str) -> Option<String> {
+    pub(crate) fn model_of(&mut self, vfs: &dyn Vfs, params: &str) -> Option<String> {
         self.puppets
             .entry(params.to_string())
             .or_insert_with(|| puppet_model_path(vfs, params))
