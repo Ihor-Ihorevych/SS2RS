@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: kills made with a ride count for the rider in the statistics.
 - Co-op: an extra life earned while you are out of lives now lets you respawn.
 - Enemy gunfire now hits you in a high-hovering ride.
 - Co-op: while a teammate carries something you can still use levers and rides and throw grenades.

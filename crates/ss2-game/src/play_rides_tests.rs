@@ -1699,11 +1699,19 @@ fn a_co_op_client_knows_that_his_hands_are_full() {
 #[test]
 fn a_flown_kicker_kicks_what_it_flies_into() {
     for nose in [None, Some(Vec3::new(0.0, 1.0, -2.0))] {
-        flies_into_an_enemy(nose);
+        flies_into_an_enemy(nose, 5000.0);
     }
 }
 
-fn flies_into_an_enemy(nose: Option<Vec3>) {
+/// T09-855: what a ride kills is its rider's on the team's board.
+#[test]
+fn a_kill_by_a_ride_is_the_riders() {
+    let s = flies_into_an_enemy(None, 50.0);
+    let stats = s.player_stats(crate::coop::PlayerSlot(0)).unwrap();
+    assert_eq!(stats.kills, 1);
+}
+
+fn flies_into_an_enemy(nose: Option<Vec3>, health: f32) -> PlaySession {
     use crate::puppet_body::{Kick, PuppetBody};
     let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
     s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
@@ -1753,8 +1761,16 @@ fn flies_into_an_enemy(nose: Option<Vec3>) {
         ..Record::new(2, "SLeggedCharacterEntity")
     }
     .member("CEntity", "1", RecordValue::Int(2))
-    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(5000))
-    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(5000));
+    .member(
+        "SPuppetEntity",
+        "en_slHealth",
+        RecordValue::Int(health as i64),
+    )
+    .member(
+        "SPuppetEntity",
+        "en_slHealthMax",
+        RecordValue::Int(health as i64),
+    );
     let victim = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
     s.gameplay.puppet_mut(victim).unwrap().alignment = crate::entities::Alignment::Evil;
     let ahead = PlayInput {
@@ -1764,7 +1780,8 @@ fn flies_into_an_enemy(nose: Option<Vec3>) {
     for _ in 0..60 {
         s.update(&ahead, DT);
     }
-    assert!(s.gameplay.puppet(victim).unwrap().health < 5000.0);
+    assert!(s.gameplay.puppet(victim).is_none_or(|p| p.health < health));
+    s
 }
 
 /// One ray bullet a tenth of a second, from a gun ahead of the ride's middle.
