@@ -63,6 +63,7 @@ mod author.
 
 ### Fixed
 
+- Walking enemies speed up and stop by the ground under them, as in the original: they slide on ice and snow, and grip grass harder (T09-800).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
 - On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.

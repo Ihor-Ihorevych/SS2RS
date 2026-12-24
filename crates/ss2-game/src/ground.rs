@@ -112,7 +112,7 @@
 use ss2_core::math::Vec3;
 use ss2_physics::controller::{AIR_CONTROL_FACTOR, SWIM_FLAT_PITCH, WATER_DRAG, buoyancy_lift};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::query::{PhysMaterialId, QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
 use ss2_world::nav::NavGraph;
 
@@ -437,6 +437,8 @@ pub struct FloorProbe {
     pub lean: [f32; 2],
     /// Where it was found.
     pub source: Source,
+    /// What the surface is made of; the default for the mesh's plane.
+    pub material: PhysMaterialId,
 }
 
 fn statics_only() -> QueryFilter {
@@ -516,6 +518,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                         normal_y: hit.normal.y,
                         lean: [hit.normal.x, hit.normal.z],
                         source: Source::Platform { part },
+                        material: hit.material,
                     });
                 }
                 // T09-681: a box of the scenery that breaks (its collision is not the static
@@ -527,6 +530,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                         normal_y: hit.normal.y,
                         lean: [hit.normal.x, hit.normal.z],
                         source: Source::Collision,
+                        material: hit.material,
                     });
                 }
                 _ => {
@@ -581,6 +585,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                     lean: [down.normal.x, down.normal.z],
                     source: crate::entities::mover_part_of_collider(part)
                         .map_or(Source::Collision, |part| Source::Platform { part }),
+                    material: down.material,
                 });
             }
             // Another part's top over the feet: look under it.
@@ -618,6 +623,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                 normal_y: hit.normal.y,
                 lean: [hit.normal.x, hit.normal.z],
                 source: Source::Collision,
+                material: hit.material,
             });
         }
         if collision_below && !window.trust_mesh {
@@ -630,6 +636,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                 normal_y: 1.0,
                 lean: [0.0, 0.0],
                 source: Source::Mesh,
+                material: PhysMaterialId::default(),
             })
     }
 }
@@ -673,6 +680,8 @@ pub struct Ground {
     carry: Option<[f32; 3]>,
     /// The water that holds the puppet in a swim or dive pose (T09-411).
     water: Option<Immersion>,
+    /// The material and the vertical part of the normal of the floor it last stood on (T09-800).
+    grip: Option<(u16, f32)>,
 }
 
 impl Default for Ground {
@@ -694,6 +703,7 @@ impl Default for Ground {
             slid: 0.0,
             carry: None,
             water: None,
+            grip: None,
         }
     }
 }
@@ -711,6 +721,22 @@ impl Ground {
     #[must_use]
     pub fn last_touch(&self) -> Option<Vec3> {
         self.touch
+    }
+
+    /// The material and the vertical part of the unit normal of the floor under a standing puppet (T09-800);
+    /// `None` when it does not stand or no floor was probed since.
+    #[must_use]
+    pub fn floor_contact(&self) -> Option<(PhysMaterialId, f32)> {
+        match self.footing {
+            Footing::Standing(_) => self.grip.map(|(m, n)| (PhysMaterialId(m), n)),
+            _ => None,
+        }
+    }
+
+    /// Stand on the probed `floor`.
+    fn stand_on(&mut self, floor: &FloorProbe) {
+        self.footing = Footing::Standing(floor.source);
+        self.grip = Some((floor.material.0, floor.normal_y));
     }
 
     /// How the puppet stands.
@@ -1162,7 +1188,7 @@ impl Ground {
         match floor {
             Some(floor) if floor.y >= at.y => {
                 at.y = floor.y;
-                self.footing = Footing::Standing(floor.source);
+                self.stand_on(&floor);
             }
             _ => self.footing = Footing::Floating { speed },
         }
@@ -1204,7 +1230,7 @@ impl Ground {
             Some(floor) if floor.source == Source::Collision => {
                 if floor.normal_y >= limits.slide_cos(env.gravity) {
                     // Down at a face it can stand on: it has landed.
-                    self.footing = Footing::Standing(Source::Collision);
+                    self.stand_on(&floor);
                     self.slid = 0.0;
                 }
                 Vec3::new(to.x, floor.y, to.z)
@@ -1398,7 +1424,7 @@ impl Ground {
         };
         let drop = from.y - floor.y;
         if drop <= allowance {
-            self.footing = Footing::Standing(floor.source);
+            self.stand_on(&floor);
             return Vec3::new(target.x, floor.y, target.z);
         }
         // A drop deeper than the stairs'.
@@ -1524,7 +1550,7 @@ impl Ground {
                 env.part_top_over(target.x, target.z, from.y, limits.climb(env.gravity))
         {
             self.last_fall = Some((peak - floor.y).max(0.0));
-            self.footing = Footing::Standing(floor.source);
+            self.stand_on(&floor);
             self.slid = 0.0;
             return Vec3::new(target.x, floor.y, target.z);
         }
@@ -1561,7 +1587,7 @@ impl Ground {
                 return Vec3::new(target.x, floor.y, target.z);
             }
             self.last_fall = Some((peak - floor.y).max(0.0));
-            self.footing = Footing::Standing(floor.source);
+            self.stand_on(&floor);
             self.slid = 0.0;
             return Vec3::new(target.x, floor.y, target.z);
         }
