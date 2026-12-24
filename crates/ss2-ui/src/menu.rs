@@ -365,12 +365,12 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: ProfileSettings,
             },
             Item::Button {
-                label: "EXTRAS",
-                action: Extras,
+                label: "SELECT MOD",
+                action: Mods,
             },
             Item::Button {
-                label: "MODS",
-                action: Mods,
+                label: "EXTRAS",
+                action: Extras,
             },
             Item::Button {
                 label: "CHOOSE GAME FOLDER",

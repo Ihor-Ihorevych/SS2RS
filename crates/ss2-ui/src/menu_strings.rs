@@ -237,7 +237,7 @@ const KEYS: &[(&str, &str, &str)] = &[
         "PROFILE SETTINGS",
         "MainMenu.lnkProfileSettings.Name",
     ),
-    ("MainMenu", "MODS", "MainMenu.lnkSelectMod.Name"),
+    ("MainMenu", "SELECT MOD", "MainMenu.lnkSelectMod.Name"),
     ("Options", "ABOUT", "SS2RSMenu.About"),
     (
         "About",
