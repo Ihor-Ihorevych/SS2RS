@@ -249,8 +249,9 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - Prediction near enemies, foliage and props still corrects more often than it should on a slow link (T08-071, partly done:
   on the village at 117 ms the corrections fell from 565 to 89 in 27 s, the largest 0.24 m, no snap; the cause left is the
   host's walker being held by the hull of an enemy that hit it).
-- The host's hit judgement rewinds the targets by the shooter's view tick, capped by a fixed window; clients that keep exceeding
-  it are not counted or warned yet (T08-010b).
+- The host judges every shot of a remote player (bullets, saw, beam, missiles at their start, a ride's gun, the auto-aim) with
+  the moving things where he saw them, up to 500 ms back: about 400 ms of ping (T08-010b). Whoever is slower has to lead his target
+  by the rest; he is not warned.
 - A host that leaves, a level change and a level reset after a team wipe are covered by tests (T08-057, T08-058, T08-072) and one
   two-process smoke run (T08-078, no level change in it); they have had little play on real links. Hardening against hostile
   packets is done as far as tests go (T08-059), not reviewed from outside.
