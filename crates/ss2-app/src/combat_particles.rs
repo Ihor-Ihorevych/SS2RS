@@ -366,7 +366,11 @@ impl CombatParticles {
     /// The models that break as the projectiles among `events` burst: the original's `OnExplode` also
     /// plays the destruction configuration of the projectile's model (the comets', rocks' and
     /// snowball's pieces, sounds and camera shake), which most models do not have.
-    pub(crate) fn projectile_breaks(&self, events: &[CombatFx]) -> Vec<ModelBreak> {
+    pub(crate) fn projectile_breaks(
+        &self,
+        events: &[CombatFx],
+        velocity: &dyn Fn(ProjectileId) -> Vec3,
+    ) -> Vec<ModelBreak> {
         events
             .iter()
             .filter_map(|event| {
@@ -374,12 +378,15 @@ impl CombatParticles {
                     return None;
                 };
                 let visual = self.projectiles.get(&burst.source)?;
-                Some(ModelBreak::new(
+                let mut broke = ModelBreak::new(
                     visual.model.clone(),
                     burst.position,
                     look_along(burst.direction),
                     visual.stretch_at(burst.fire_power),
-                ))
+                );
+                // T09-829: its pieces fly on as it flew.
+                broke.velocity = velocity(burst.id);
+                Some(broke)
             })
             .collect()
     }

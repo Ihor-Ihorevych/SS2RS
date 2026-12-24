@@ -478,6 +478,26 @@ pub(super) struct CorpseRest {
 }
 
 impl CorpseFall {
+    /// A body on its way at `velocity`.
+    #[cfg(test)]
+    pub(super) fn flying(velocity: Vec3) -> Self {
+        Self::new(velocity, Hull::STAND_IN)
+    }
+
+    /// How fast the body moves, metres per second.
+    pub(super) fn velocity(&self) -> Vec3 {
+        match &self.limp {
+            Some(body) => body.velocity,
+            None => {
+                let vertical = match self.ground.footing() {
+                    Footing::Falling { speed, .. } | Footing::Floating { speed } => speed,
+                    Footing::Standing(_) | Footing::Unknown => 0.0,
+                };
+                self.velocity + Vec3::Y * vertical
+            }
+        }
+    }
+
     /// What it lay on has left: it falls from where it is, with no speed of its own.
     fn wake(&mut self) {
         self.velocity = Vec3::ZERO;

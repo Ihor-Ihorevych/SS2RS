@@ -1100,6 +1100,9 @@ pub struct ProjectileWorld {
     /// The projectiles that burst and were not yet taken ([`Self::take_bursts`]), for the presentation only; at
     /// most [`crate::combat_fx::MAX_QUEUED`], the oldest dropped.
     bursts: std::collections::VecDeque<ProjectileBurst>,
+    /// How fast each of the last to burst was flying ([`Self::burst_velocity`]).
+    #[serde(skip)]
+    burst_velocities: std::collections::VecDeque<(ProjectileId, Vec3)>,
     /// The materials of the level's triangles ([`Self::set_surfaces`]).
     #[serde(default)]
     surfaces: SurfaceTable,
@@ -1241,6 +1244,7 @@ impl ProjectileWorld {
             player: None,
             others: Vec::new(),
             bursts: std::collections::VecDeque::new(),
+            burst_velocities: std::collections::VecDeque::new(),
             surfaces: SurfaceTable::default(),
             deliveries: Vec::new(),
             touches: Vec::new(),
@@ -1348,6 +1352,18 @@ impl ProjectileWorld {
         })
     }
 
+    /// How fast the projectile `id` was flying as it burst, metres a second: the pieces of its
+    /// model take it (T09-829). Zero for one not known, as on a co-op client. **Stand-in:** it is
+    /// the speed of its flight; what the original's contact leaves of it was not read.
+    #[must_use]
+    pub fn burst_velocity(&self, id: ProjectileId) -> Vec3 {
+        self.burst_velocities
+            .iter()
+            .rev()
+            .find(|(known, _)| *known == id)
+            .map_or(Vec3::ZERO, |&(_, velocity)| velocity)
+    }
+
     /// The bursts since the last call, oldest first (presentation only: what to draw where a projectile ended).
     pub fn take_bursts(&mut self) -> Vec<ProjectileBurst> {
         std::mem::take(&mut self.bursts).into()
@@ -1361,6 +1377,10 @@ impl ProjectileWorld {
         if self.bursts.len() >= crate::combat_fx::MAX_QUEUED {
             self.bursts.pop_front();
         }
+        if self.burst_velocities.len() >= crate::combat_fx::MAX_QUEUED {
+            self.burst_velocities.pop_front();
+        }
+        self.burst_velocities.push_back((p.id, p.velocity));
         self.bursts.push_back(ProjectileBurst {
             id: p.id,
             source: p.class.source,
