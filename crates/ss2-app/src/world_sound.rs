@@ -20,7 +20,10 @@ use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId, Voic
 use ss2_core::math::Vec3;
 use ss2_format_mat::{SchemeRef, SoundScheme};
 use ss2_format_mdl::DestructionSound;
-use ss2_game::combat_fx::{CombatFx, PROP_LAND_EVENT, ProjectileSource, ProjectileView};
+use ss2_game::combat_fx::{
+    CombatFx, PROP_LAND_EVENT, ProjectileBurst, ProjectileSource, ProjectileView, Surface,
+    SurfaceImpact,
+};
 use ss2_game::combat_fx_data::{
     self, BULLET_HIT_EVENT, EXPLOSION_EVENT, ProjectileSounds, SoundRange, TRAIL_EVENT,
 };
@@ -36,6 +39,9 @@ use crate::weapon_loops::{ContactAudio, pick};
 
 /// `msr_fBulletHotSpot` and `msr_fBulletFallOff` of the global parameters' material sound ranges.
 const BULLET_RANGE: (f32, f32) = (1.0, 30.0);
+/// `msr_fDustHotSpot` and `msr_fDustFallOff`: the range of a material's `Dust`, what a prop's landing and a
+/// projectile of that effect type play.
+const DUST_RANGE: (f32, f32) = (1.0, 20.0);
 /// The range of [`ss2_game::world_sounds::SPAWN_SOUND`]: a simple effect's own.
 const SPAWN_RANGE: SoundRange = SoundRange {
     hot_spot: 10.0,
@@ -169,6 +175,22 @@ fn choose_or_silence(
     }
     let (sound, alt) = pick(choices, at / voiced as f32)?;
     Some((*sound, alt.params(u)))
+}
+
+/// What a burst raises of the surface it met: its projectile's `surface_event` of the level's material
+/// (`samSpawnEffectForMaterial` spawns the sound with the particles). The only event a projectile names is
+/// `Dust`; a hit on a puppet or a model raises none, as for the particles.
+fn dust_of(burst: &ProjectileBurst, surface_event: &str) -> Option<WeaponContact> {
+    let contact = burst.contact.filter(|c| c.collider.is_none())?;
+    (surface_event == PROP_LAND_EVENT).then(|| WeaponContact {
+        event: PROP_LAND_EVENT,
+        impact: SurfaceImpact {
+            surface: Surface::World(contact.material),
+            point: contact.point,
+            normal: contact.normal,
+            direction: burst.direction,
+        },
+    })
 }
 
 /// The distances a source's hot spot and fall-off stand for: full volume to the first, silent from the second. The
@@ -324,6 +346,14 @@ impl FightAudio {
                 CombatFx::Burst(burst) => {
                     let position = burst.contact.map_or(burst.position, |c| c.point);
                     self.burst(audio, vfs, burst.source, position);
+                    let dust = self
+                        .projectiles
+                        .as_ref()
+                        .and_then(|t| t.get(&burst.source))
+                        .and_then(|s| dust_of(burst, &s.surface_event));
+                    if let Some(contact) = dust {
+                        self.impacts.play_within(audio, vfs, &contact, DUST_RANGE);
+                    }
                 }
                 CombatFx::Impact(impact) if impacts < IMPACTS_PER_FRAME => {
                     impacts += 1;
@@ -343,6 +373,7 @@ impl FightAudio {
                         &land.surface,
                         PROP_LAND_EVENT,
                         land.point,
+                        DUST_RANGE,
                         land.strength,
                     );
                 }

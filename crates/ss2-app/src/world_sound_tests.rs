@@ -167,3 +167,28 @@ fn an_empty_slot_is_as_likely_as_its_weight() {
     assert!((200..300).contains(&heard), "{heard} of 1000");
     assert!((0..100).all(|_| choose(&choices, &mut rng).is_some()));
 }
+
+#[test]
+fn a_dust_projectile_raises_the_materials_dust_on_the_world_only() {
+    let contact = ss2_game::combat_fx::ProjectileContact {
+        point: Vec3::new(1.0, 0.0, 0.0),
+        normal: Vec3::Y,
+        material: PhysMaterialId(1),
+        collider: None,
+    };
+    let burst = |contact| ProjectileBurst {
+        id: ProjectileId(1),
+        source: ProjectileSource::of("Databases/Projectiles/A.ep"),
+        fire_power: 0.0,
+        position: Vec3::ZERO,
+        direction: Vec3::NEG_Y,
+        contact,
+    };
+    let dust = dust_of(&burst(Some(contact)), "Dust").expect("the floor raises dust");
+    assert_eq!(dust.event, "Dust");
+    assert_eq!(dust.impact.surface, Surface::World(PhysMaterialId(1)));
+    assert!(dust_of(&burst(Some(contact)), "").is_none());
+    assert!(dust_of(&burst(None), "Dust").is_none(), "open air");
+    // `msr_fDustHotSpot`, `msr_fDustFallOff`: not the bullet's 30 m.
+    assert_eq!(DUST_RANGE, (1.0, 20.0));
+}

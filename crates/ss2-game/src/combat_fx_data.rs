@@ -405,6 +405,8 @@ pub struct ProjectileSounds {
     pub flying: SoundRange,
     /// The explosion's range.
     pub explosion: SoundRange,
+    /// `bp_idEffectType`: the event of the touched surface's material it also plays; empty for none.
+    pub surface_event: String,
 }
 
 /// What the projectile of the parameter file at `path` sounds like.
@@ -435,6 +437,10 @@ pub fn projectile_sounds(vfs: &dyn Vfs, path: &str) -> Result<ProjectileSounds, 
         model,
         flying: range(42, 43, FLYING_RANGE),
         explosion: range(44, 45, EXPLODE_RANGE),
+        surface_event: match member(41) {
+            Some(ParamValue::Ident(i)) => i.clone(),
+            _ => String::new(),
+        },
     })
 }
 

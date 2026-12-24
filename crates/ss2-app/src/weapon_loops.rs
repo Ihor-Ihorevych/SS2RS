@@ -590,10 +590,11 @@ impl ContactAudio {
         surface: &Surface,
         event: &'static str,
         point: Vec3,
+        range: (f32, f32),
         gain: f32,
     ) {
         if let Some(material) = self.material_of(vfs, surface) {
-            self.play_gained(audio, vfs, &material, event, point, self.range, gain);
+            self.play_gained(audio, vfs, &material, event, point, range, gain);
         }
     }
 
