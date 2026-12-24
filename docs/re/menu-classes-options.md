@@ -55,7 +55,7 @@ Links `lnkVideoOptions` (to `CMSVideoOptions`), `lnkAudioOptions`, `lnkNetworkOp
 
 #### 3.1 The quality preset table (28 variables x 5 levels)
 
-The columns are the levels 0 to 4 of `opslQuality` (`MINIMUM`, `LOW`, `MEDIUM`, `HIGH`, `MAXIMUM`); the numbers are the values as read (floats written without trailing zeros). The unit of each variable is that of `console-variables.md`; the 5 levels of `tex_iMaxSize` are the integers 10 to 14 (the default of the variable is 8: the unit and whether the preset exceeds the default **are not established**).
+The columns are the levels 0 to 4 of `opslQuality` (`MINIMUM`, `LOW`, `MEDIUM`, `HIGH`, `MAXIMUM`); the numbers are the values as read (floats written without trailing zeros). The unit of each variable is that of `console-variables.md`; the 5 levels of `tex_iMaxSize` are the integers 10 to 14 (the default of the variable is 8: the unit is below, under "The unit and bounds of the two size limits").
 
 | Variable | 0 | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|---|
@@ -133,7 +133,7 @@ Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectPr
 | `opslLODBias` | `tex_fLODBias` | -3, -2, -1, 0, +1; index 5 (`CUSTOM`) leaves it |
 | `opslTextureQuality`, `opslLightmapQuality` | `tex_iQuality`, `lmp_iQuality` | 0, 3, 2 |
 | `opslTextureSize` | `tex_iMaxSize` | index + 10 |
-| `opslLightmapSize` | `lmp_iMaxSize` | index + 7, clamped (bounds not read) |
+| `opslLightmapSize` | `lmp_iMaxSize` | index + 7, kept in 7 to 11 (the box shows value - 7, kept in 0 to 4) |
 | `sldBrightness` | `gfx_fBrightness` | v x 0.01 - 0.5, clamped |
 | `sldContrast` | `gfx_fContrast` | v x 0.02, clamped |
 | `sldGamma` | `gfx_fGamma` | v x 0.01 + 0.5, clamped |
@@ -188,6 +188,15 @@ Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectPr
 
 **Connection list.** The sync code produces and reads indices 0 to 3 only; the fifth entry (a second `CUSTOM`) is never selected by code.
 
+#### The unit and bounds of the two size limits (T01-196, read, medium)
+
+`tex_iMaxSize` (ordinary textures) and `lmp_iMaxSize` (lightmaps) are **base-2 exponents of a side**. The engine keeps both within **5 to 15**, at start-up and again whenever it sets up a texture for upload. For a texture it then works in two steps:
+
+1. the base mip (`tex_iBaseMip` or `lmp_iBaseMip`, kept in 0 to 4) drops that many largest mip levels, but stops once the image has 4,096 pixels or fewer (or a side below 2);
+2. the image is halved further until its **pixel count is at most 4^n** (n is the size limit; 2^n x 2^n, so a long thin texture may keep a side above 2^n) and no side exceeds the graphics card's largest texture size. For one kind of texture, told apart by a virtual test that was not identified, the pixel limit is not applied.
+
+So level `HIGH` (13) allows 8,192 x 8,192 pixels. The texture log line states the side as 2^(limit - base mip). The advanced video screen shows the texture limit as value - 10, kept in 0 to 4.
+
 ## Invariants
 
 1. Every `_OnChange` of this page names an option, slider or integer select box of its own layout (script: 105 of 105 over the family; on this page `CMSAudioOptions.sldVoice` is the one exception).
@@ -198,7 +207,7 @@ Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectPr
 
 ## Open questions
 
-1. The unit of `tex_iMaxSize` and `lmp_iMaxSize` (values 7 to 14; probably the base-2 logarithm of the largest side, **low**): it is read by the engine, not by these screens. The clamp bounds of the sliders and of the lightmap size were not read either.
+None.
 
 ## Test vectors
 
