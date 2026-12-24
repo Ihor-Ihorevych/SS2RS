@@ -27,6 +27,7 @@ pub mod glob;
 pub mod image;
 pub mod levels;
 pub mod mesh;
+pub mod numbers;
 pub mod sheet;
 pub mod source;
 pub mod tex;

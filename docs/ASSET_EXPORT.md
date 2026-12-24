@@ -44,6 +44,14 @@ Spawns every level of the install (every level `.nfo` with a `.wld` beside it) t
 
 A `*` (or `"registered": false`) means the record is spawned as a placeholder. Some classes are left out on purpose, and a registered class is not thereby complete. The command counts classes only; the script commands the runtime cannot perform are counted by the data-gated test `campaign_unsupported.rs`, which simulates each level.
 
+## The game numbers of the progress report: `numbers`
+
+```
+asset-export numbers --install DIR --date YYYY-MM-DD
+```
+
+Runs `coverage` and `levels` and prints the header and one row of `docs/progress-game.tsv`: counts only. Append the row by hand; `cargo xtask progress` shows the last one (`docs/PROGRESS.md`).
+
 ## Textures: `tex`
 
 ```
