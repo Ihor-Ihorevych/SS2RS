@@ -572,3 +572,143 @@ fn a_support_takes_a_body_along_only_as_hard_as_the_friction_holds() {
     // Without a level pull or a time there is nothing to carry it by.
     assert_eq!(slick.carry(Vec3::X, GRAVITY, 0.0), Vec3::ZERO);
 }
+
+/// A moving box collider.
+fn slab(position: Vec3, half_extents: Vec3) -> DynamicCollider {
+    DynamicCollider {
+        id: ColliderId(9),
+        layers: Layers::BODY,
+        shape: Shape::Box { half_extents },
+        position,
+        material: PhysMaterialId::default(),
+    }
+}
+
+/// T09-814: the ball a prop with a box of `half` moved as, and the box's own hull.
+fn box_prop(half: Vec3) -> (Hull, Vec3, Whole) {
+    let radius = half.min_element();
+    let ball = Hull {
+        radius,
+        bottom: 0.0,
+        top: radius * 2.0,
+        reach: radius,
+    };
+    let whole = Whole {
+        shape: Shape::Box { half_extents: half },
+        middle: Vec3::Y * half.y,
+    };
+    (ball, Vec3::Y * radius, whole)
+}
+
+/// `seconds` of a prop of `half` from `at`, and every place it was in.
+fn run_box(
+    body: &mut FreeBody,
+    world: &QueryWorld,
+    half: Vec3,
+    mut at: Vec3,
+    seconds: f32,
+) -> Vec<Vec3> {
+    let (ball, middle, whole) = box_prop(half);
+    (0..(seconds / DT) as usize)
+        .map(|_| {
+            at = body.step_whole(
+                world,
+                Some(whole),
+                &ball,
+                middle,
+                at,
+                GRAVITY,
+                false,
+                DT,
+                SurfaceTable::default().for_body(Surface::DEFAULT),
+                &|_| Wet::DRY,
+            );
+            at
+        })
+        .collect()
+}
+
+/// A crate, a plank and a tall post (the levels' props are swept as their box only when it is
+/// compact: the shapes here try the sweep itself).
+const PROPS: [Vec3; 3] = [
+    Vec3::splat(0.5),
+    Vec3::new(2.0, 0.1, 0.25),
+    Vec3::new(0.2, 1.5, 0.2),
+];
+
+#[test]
+fn a_prop_of_its_own_hull_comes_to_rest_and_neither_sinks_nor_jitters() {
+    for world in [floor(0.0, 0.0), floor(0.0, 0.1)] {
+        for half in PROPS {
+            let start = Vec3::new(0.0, 3.0, 0.0);
+            let mut body = FreeBody::new(start, false);
+            let path = run_box(&mut body, &world, half, start, 4.0);
+            let rest = *path.last().unwrap();
+            assert_eq!(
+                body.motion(),
+                Motion::Resting { on_moving: false },
+                "{half}"
+            );
+            // On a slope it stands on its uphill edge.
+            let slope = world
+                .raycast(
+                    &Ray::new(Vec3::new(1.0, 9.0, 0.0), Vec3::NEG_Y).unwrap(),
+                    20.0,
+                    &QueryFilter::default(),
+                )
+                .unwrap()
+                .point
+                .y;
+            let foot = slope * half.x;
+            assert!(
+                rest.y > foot - 0.02 && rest.y < foot + 0.03,
+                "{half} {rest}"
+            );
+            assert!(path.iter().all(|p| p.y > foot - 0.02), "{half}");
+            assert!(path[path.len() - 60..].iter().all(|p| *p == rest), "{half}");
+        }
+    }
+}
+
+#[test]
+fn a_thrown_prop_meets_a_wall_with_its_end_and_slides_without_a_hop() {
+    let mut world = floor(0.0, 0.0);
+    world.set_dynamic(vec![slab(
+        Vec3::new(5.0, 2.0, 0.0),
+        Vec3::new(0.5, 2.0, 5.0),
+    )]);
+    let half = PROPS[1];
+    let mut body = FreeBody::new(Vec3::ZERO, false);
+    body.kick(Vec3::X * 12.0);
+    let path = run_box(&mut body, &world, half, Vec3::new(0.0, 0.01, 0.0), 3.0);
+    let rest = *path.last().unwrap();
+    // The wall's face is at 4.5 and the plank reaches 2 m ahead: the ball would have gone to 4.4.
+    assert!(rest.x <= 2.5 + 0.02 && rest.x > 1.5, "{rest}");
+    assert!(path.iter().all(|p| p.y > -0.02 && p.y < 0.05), "{path:?}");
+    assert!(matches!(body.motion(), Motion::Resting { .. }));
+}
+
+#[test]
+fn a_prop_stands_on_another_and_one_made_in_a_wall_moves_as_the_ball_did() {
+    let mut world = floor(0.0, 0.0);
+    world.set_dynamic(vec![slab(Vec3::new(0.0, 0.5, 0.0), Vec3::splat(0.5))]);
+    let start = Vec3::new(0.0, 2.0, 0.0);
+    let mut body = FreeBody::new(start, false);
+    let rest = *run_box(&mut body, &world, PROPS[0], start, 3.0)
+        .last()
+        .unwrap();
+    assert!((rest.y - 1.0).abs() < 0.03, "{rest}");
+    assert_eq!(body.motion(), Motion::Resting { on_moving: true });
+    // A plank made with its end in the crate: the ball is clear of it, so it falls and is not
+    // held or shoved.
+    let start = Vec3::new(-1.2, 0.5, 0.0);
+    let mut body = FreeBody::new(start, false);
+    let rest = *run_box(&mut body, &world, PROPS[1], start, 2.0)
+        .last()
+        .unwrap();
+    assert!(
+        (rest.x - start.x).abs() < 0.01 && rest.y.abs() < 0.03,
+        "{rest}"
+    );
+    assert_eq!(body.motion(), Motion::Resting { on_moving: false });
+}
