@@ -2880,6 +2880,10 @@ impl PlaySession {
         if !fire {
             self.fire_taken = false;
         }
+        if self.gameplay.carried_prop().is_none() || self.carrying() {
+            let on = self.is_power_up_active(PowerUpIndex::Strength);
+            self.gameplay.set_carrier_proteins(on);
+        }
         let Some(id) = self.gameplay.carried_prop().filter(|_| self.carrying()) else {
             self.throw_wound = None;
             return;
@@ -2897,7 +2901,8 @@ impl PlaySession {
             return;
         }
         let mass = self.gameplay.prop(id).map_or(1.0, |p| p.mass);
-        let velocity = self.camera().forward() * weights::throw_speed(mass, ratio);
+        let speed = self.gameplay.carry_limits().throw_speed(mass, ratio);
+        let velocity = self.camera().forward() * speed;
         self.gameplay.release_prop(velocity);
         self.player_sound("ObjectThrow");
         self.throw_wound = None;
