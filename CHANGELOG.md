@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- A moving platform that can also break, or that a level script watches for hits, carries the player and loose things again (T09-855).
 - An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
 - Co-op: an enemy that burns to death scores with the "serious score" of the player who set it on fire (T09-855).
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
