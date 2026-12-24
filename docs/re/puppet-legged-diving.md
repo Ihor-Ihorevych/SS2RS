@@ -60,7 +60,7 @@ The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (
 
 **The body's turn and the lying capsule (T07-076, `LerpToDesiredVelocityAndLook`, read, medium).** The step sets the root body's rotation from the heading alone, with pitch and bank zero; the look's pitch and bank go to the spine adjuster, which turns drawn bones. The `Swimming` mechanism's lying capsule is rigid on that body, so it **does not follow the look's pitch**, in a dive neither. The engine does the same.
 
-**Where the water is.** A fluid hull's box stands at its entity's world placement. The hull saves two placements: `CAspect.4`, relative to the parent record, and `CAspect.7`, in the world. All 23 retail fluids (all 58 levels scanned) have `CAspect.7` equal to the entity's placement, parent included; `CAspect.4` differs from it only for the three with a parent. A fluid's record holds a box, a density, a damping and one switch, and no damage: a liquid that hurts is a separate `CEnvironmentDamagerEntity`.
+**Where the water is.** A fluid hull's box stands at its entity's world placement. The hull saves two placements: `CAspect.4`, relative to the parent record, and `CAspect.7`, in the world. All 23 retail fluids (all 58 levels scanned) have `CAspect.7` equal to the entity's placement, parent included; `CAspect.4` differs from it only for the three with a parent. A fluid's record holds a box, a density, a damping, an identifier (`empty` in all) and one switch (set in 7), and no damage member: a hurting area is a separate `CEnvironmentDamagerEntity`, and none of the 23 such boxes (in `6_3` and `6_4`) overlaps a fluid.
 
 ## Invariants
 

@@ -3,7 +3,7 @@
 //!
 //! The dummy is not a Kleer of the retail files: it is a puppet with a health of our own choosing
 //! and no armour, so that only the weapon's numbers count. Every shot hits with all it has, at
-//! point-blank: no scatter, flight time, reload or ammunition.
+//! point-blank: no scatter, flight time, reload or ammunition. A charging weapon is fired at power 0 (a tap).
 //!
 //! The made-up weapons run without game data. The table of the shipped weapons needs
 //! `SS2_DATA_DIR`: `cargo test -p ss2-game --test weapon_scenarios -- --nocapture` prints it.
@@ -123,7 +123,6 @@ impl Shot {
 struct Kill {
     seconds: f64,
     shots: u32,
-    first_shot: f64,
     tick: f64,
 }
 
@@ -146,21 +145,27 @@ fn hold_the_trigger(shot: Shot, period: f32) -> Kill {
         }
     })
     .unwrap();
-    s.probe("health", |r: &Range| f64::from(r.dummy.health))
-        .unwrap();
-    s.probe("shots", |r: &Range| f64::from(r.shots)).unwrap();
     let limit = 120 * 60;
     let ticks = s
         .run_until(limit, |r| !r.dummy.alive)
         .reached()
         .expect("the dummy dies within two minutes");
-    let health = s.series("health").unwrap();
     Kill {
         seconds: s.seconds_of(ticks),
         shots: s.world().shots,
-        first_shot: health.values()[0] - health.values()[1],
         tick: s.seconds_of(1),
     }
+}
+
+/// What one shot takes off: measured on a dummy too tough to die of it, so nothing caps it.
+fn damage_a_shot(shot: Shot) -> f32 {
+    const TOUGH: u16 = 10_000;
+    let (world, id) = puppet(TOUGH, [0.0; 3]);
+    let mut dummy = world.puppet(id).expect("the dummy").clone();
+    let before = dummy.health;
+    shot.hit(&mut dummy);
+    assert!(dummy.alive, "one shot takes more than {TOUGH}");
+    before - dummy.health
 }
 
 /// The kill took `shots` shots `period` apart, the first in the first tick.
@@ -195,7 +200,7 @@ fn made_up_weapons_kill_the_dummy_in_the_shots_and_time_their_numbers_give() {
         ("launcher", rocket, 0.5, 120.0, 2),
     ] {
         let kill = hold_the_trigger(shot, period);
-        assert_eq!(kill.first_shot, damage, "{name}");
+        assert_eq!(damage_a_shot(shot), damage, "{name}");
         assert_eq!(kill.shots, shots, "{name}");
         assert_paced(name, &kill, period);
     }
@@ -229,11 +234,14 @@ fn every_shipped_weapon_kills_the_dummy_at_its_own_rate() {
         let period = recoil_duration(&data.timing, 0.0);
         assert!(period > 0.0, "weapon {index}: {period}");
         let kill = hold_the_trigger(shot, period);
+        let damage = damage_a_shot(shot);
         println!(
-            "{index:>6}  {period:>6.3}  {:>11}  {:>5}  {:>7.2}",
-            kill.first_shot, kill.shots, kill.seconds
+            "{index:>6}  {period:>6.3}  {damage:>11}  {:>5}  {:>7.2}",
+            kill.shots, kill.seconds
         );
-        assert!(kill.first_shot > 0.0, "weapon {index}");
+        assert!(damage > 0.0, "weapon {index}");
+        let needed = (f32::from(DUMMY_HEALTH) / damage).ceil() as u32;
+        assert_eq!(kill.shots, needed, "weapon {index}");
         // A period under a tick fires once a tick at most.
         if f64::from(period) >= kill.tick {
             assert_paced(&format!("weapon {index}"), &kill, period);
