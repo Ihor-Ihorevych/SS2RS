@@ -133,6 +133,11 @@ impl WorldGpu {
                 });
             }
         }
+        self.lod.limit_fine_levels(
+            self.skinned
+                .iter()
+                .map(|d| (d.mesh, d.transform.w_axis.truncate())),
+        );
         for d in &mut self.skinned {
             let opacity = self.lod.opacity_of_skinned(d.mesh, &d.transform);
             d.opacity = opacity;
@@ -145,6 +150,11 @@ impl WorldGpu {
         }
     }
 }
+
+/// How many animated models, the nearest to the eye, may show finer levels than the original's distances give (a bias
+/// below 0). The rest of a crowd is judged at 0: with 200 characters and a bias of -2 the finer levels cost about
+/// 1.4 ms of a frame (`docs/LOD.md`).
+const FINE_MODELS: usize = 64;
 
 /// The share of an instance that is faded away, 0 (whole) to 255 (gone), for an opacity.
 fn fade_byte(opacity: f32) -> u8 {
@@ -178,6 +188,8 @@ pub(super) struct LodState {
     eye: Vec3,
     zoom: f32,
     view_distance: f32,
+    /// The distance past which an animated model takes no bias below 0 ([`FINE_MODELS`]).
+    fine_reach: f32,
 }
 
 impl Default for LodState {
@@ -190,6 +202,7 @@ impl Default for LodState {
             eye: Vec3::ZERO,
             zoom: 1.0,
             view_distance: 1.0,
+            fine_reach: f32::INFINITY,
         }
     }
 }
@@ -257,6 +270,25 @@ impl LodState {
         self.view_distance = view_distance;
     }
 
+    /// Find [`Self::fine_reach`] for the frame: the distance of the [`FINE_MODELS`]th nearest model among the skinned
+    /// draws (`(mesh, origin)`) that have levels of detail. The parts and levels of one model stand at one place, so
+    /// equal distances count once.
+    fn limit_fine_levels(&mut self, draws: impl Iterator<Item = (u32, Vec3)>) {
+        self.fine_reach = f32::INFINITY;
+        if self.bias >= 0.0 {
+            return;
+        }
+        let mut distances: Vec<f32> = draws
+            .filter(|(mesh, _)| self.skinned.get(mesh).is_some_and(|t| t.lod.is_some()))
+            .map(|(_, at)| self.eye.distance(at))
+            .collect();
+        distances.sort_unstable_by(f32::total_cmp);
+        distances.dedup();
+        if let Some(&reach) = distances.get(FINE_MODELS - 1) {
+            self.fine_reach = reach;
+        }
+    }
+
     /// How opaque a placement of a mesh with `tag` is drawn: 0 where the level of detail is another or the model is
     /// past its cull distance, 1 whole, between while it fades out.
     fn opacity(
@@ -266,13 +298,14 @@ impl LodState {
         inverse: &Mat4,
         stretch: f32,
         own: PlacementCull,
+        level_bias: f32,
     ) -> f32 {
         let distance = match &tag.cull {
             Some(c) => box_distance(self.eye, matrix, inverse, &c.bounds),
             None => self.eye.distance(matrix.w_axis.truncate()),
         };
         if let Some(lod) = &tag.lod
-            && !lod.is_drawn_at(lod_distance(distance, self.zoom, self.bias, stretch))
+            && !lod.is_drawn_at(lod_distance(distance, self.zoom, level_bias, stretch))
         {
             return 0.0;
         }
@@ -326,6 +359,7 @@ impl LodState {
                 &place.inverse,
                 place.stretch,
                 place.own,
+                self.bias,
             );
             batch.opacity[k] = opacity;
             let shown = opacity > 0.0;
@@ -362,6 +396,12 @@ impl LodState {
     /// How opaque the skinned draw of skinned mesh `mesh` placed by `transform` is drawn at this eye (1 for a mesh
     /// with neither a level of detail nor a cull distance).
     pub(super) fn opacity_of_skinned(&self, mesh: u32, transform: &Mat4) -> f32 {
+        // Past the nearest models, no finer than the original's distances; the cull distance keeps the bias.
+        let level_bias = if self.eye.distance(transform.w_axis.truncate()) > self.fine_reach {
+            self.bias.max(0.0)
+        } else {
+            self.bias
+        };
         match self.skinned.get(&mesh) {
             Some(tag) => self.opacity(
                 tag,
@@ -369,6 +409,7 @@ impl LodState {
                 &transform.inverse(),
                 stretch_of(transform),
                 PlacementCull::default(),
+                level_bias,
             ),
             None => 1.0,
         }
@@ -467,6 +508,25 @@ mod tests {
         assert!(!near(&s, at(6.0)));
         s.bias = -1.0;
         assert!(near(&s, at(19.0)));
+    }
+
+    #[test]
+    fn only_the_nearest_models_of_a_crowd_show_finer_levels() {
+        let mut s = state_at(Vec3::ZERO);
+        s.tag_skinned(0).lod = Some(MeshLod::new(lods(), 0).unwrap());
+        s.bias = -2.0;
+        let shown = |s: &LodState, x: f32| s.opacity_of_skinned(0, &at(x)) > 0.0;
+        // Two parts each, 0.35 apart: the 64th model stands at 22.05.
+        let crowd = |n: u32| (0..n).flat_map(|i| [(0, Vec3::X * (i as f32 * 0.35)); 2]);
+        s.limit_fine_levels(crowd(FINE_MODELS as u32 - 1));
+        assert!(shown(&s, 25.0), "a bias of -2 keeps level 0 up to 40");
+        s.limit_fine_levels(crowd(100));
+        assert!(shown(&s, 9.0));
+        assert!(shown(&s, 22.0));
+        assert!(!shown(&s, 25.0), "past the 64th model it ends at 10 again");
+        s.bias = 0.0;
+        s.limit_fine_levels(crowd(100));
+        assert!(!shown(&s, 25.0));
     }
 
     #[test]
