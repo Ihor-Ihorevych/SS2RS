@@ -2747,6 +2747,7 @@ impl WorldGpu {
             camera.position,
             &frustum,
             crumbs::view_scale(&camera.projection, aspect) * self.view_distance,
+            |group| self.lod.group_drawn(group),
         );
         if !self.skinned.is_empty() {
             pass.set_pipeline(&self.skinned_pipeline);

@@ -2006,6 +2006,28 @@ impl Renderer {
         self.world.set_vis_boxes(boxes, placements, flares);
     }
 
+    /// Which vis box's group the effect of each entity (by its serial) is in, for [`Renderer::hidden_vis_effects`]; the
+    /// boxes are those of [`Renderer::set_vis_boxes`]. Replaces the earlier list.
+    pub fn set_vis_effects(&mut self, effects: impl IntoIterator<Item = (u32, usize)>) {
+        self.world.set_vis_effects(effects);
+    }
+
+    /// The entities (by serial) whose effect is not to be drawn as `camera` sees it: its vis group is hidden. The effect
+    /// itself goes on.
+    #[must_use]
+    pub fn hidden_vis_effects(
+        &self,
+        camera: &ss2_render_api::Camera,
+    ) -> std::collections::BTreeSet<u32> {
+        self.world.hidden_vis_effects(camera, self.size)
+    }
+
+    /// Whether the group of each vis box ([`Renderer::set_vis_boxes`]) is drawn as `camera` sees it, into `drawn`: for
+    /// what a caller draws by itself and builds before the frame, such as particles.
+    pub fn vis_groups_drawn(&self, camera: &ss2_render_api::Camera, drawn: &mut Vec<bool>) {
+        self.world.vis_groups(camera, self.size, drawn);
+    }
+
     /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their
     /// model-to-world matrix: a static instance placed by exactly that matrix takes the values, which can only shorten
     /// its mesh's distance. Replaces the earlier list; call it before [`Renderer::set_world`].

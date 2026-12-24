@@ -1316,6 +1316,14 @@ New:
 - `ss2_render::Renderer::set_vis_boxes`: the boxes, every placement by matrix with its group, and the grouped flares;
   before `set_world`. A group past its distance is not drawn (no fade); collision is unchanged.
 
+### Amendment 58: effects and crumbs of a vis group (T04-145)
+
+- `ss2_world::scene::LevelScene::vis_effects`: the box of each effect entity whose effect is in a group, by serial;
+  `CrumbField::vis_box` (the scene's and the renderer's): the box of a field of crumbs.
+- `ss2_render::Renderer::{set_vis_effects, hidden_vis_effects, vis_groups_drawn}`: what a caller that draws particles
+  itself leaves out, asked before the frame.
+- `ss2_particles::ParticleSystem::set_hidden`: leaves an effect out of the frames built; it is stepped as ever.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
