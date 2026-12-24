@@ -650,6 +650,24 @@ mod tests {
         }
     }
 
+    /// T03-101: a loading thread that panics drops its end of the channel; the frame must hear that and not wait for a level that
+    /// will never come (the screen would stay on the loading bar for good).
+    #[test]
+    fn a_loading_thread_that_died_is_an_error_and_not_a_wait_for_ever() {
+        let mut loading = Loading::start(
+            Arc::new(Levels::new(None)),
+            TEST_ROOM_ID,
+            Difficulty::Normal,
+        );
+        // The worker is replaced by one that ended in a panic: its channel has no sender left.
+        let (sender, dead) = channel();
+        drop(sender);
+        loading.rx = dead;
+        let result = loading.poll(0.016).expect("an answer at once");
+        let error = result.err().expect("an error");
+        assert!(error.contains("stopped without a result"), "{error}");
+    }
+
     #[test]
     fn a_session_made_on_the_loading_thread_is_the_one_made_in_place() {
         let dir = ss2_testkit::require_game_data!();

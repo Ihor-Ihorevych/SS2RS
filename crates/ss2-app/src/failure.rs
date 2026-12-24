@@ -109,6 +109,25 @@ pub(crate) fn renderer_failure(error: &RenderError) -> String {
     format!("cannot start the renderer: {error}. {advice}")
 }
 
+/// What a player is told when the graphics card stops working in the middle of the game (a driver update or reset, a card out
+/// of memory) and the picture cannot be brought back (T03-101). `saved`: `Some(true)` when the game in play was saved as the program
+/// ended, `Some(false)` when it could not be (the player is dead, or the disk will not take it), `None` when no level was
+/// being played. `error` is what the renderer said, for the report.
+pub(crate) fn graphics_stopped(error: &str, saved: Option<bool>) -> String {
+    let saves = match saved {
+        Some(true) => " Your game was saved just now: start SS2RS again and choose Continue.",
+        Some(false) => {
+            " The game could not be saved just now; the save before it is kept. Start SS2RS again and choose Continue."
+        }
+        None => " Start SS2RS again.",
+    };
+    format!(
+        "The graphics card stopped working while the game ran, and the picture could not be brought back. This happens after \
+         a driver update or reset.{saves} If it happens again, install the newest driver for your graphics card from its maker \
+         (NVIDIA, AMD or Intel). ({error})"
+    )
+}
+
 /// A line for the log and the terminal when the picture is drawn by the processor and not by a graphics card (a machine
 /// without a graphics driver), which makes the game far too slow to play. `None` for a real card.
 pub(crate) fn software_adapter_note(is_software: bool, adapter: &str) -> Option<String> {
@@ -142,6 +161,19 @@ mod tests {
             text.contains("Do not attach any file of the game"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_stopped_graphics_card_says_what_happened_and_what_became_of_the_game() {
+        let saved = graphics_stopped("rendering failed: GPU device lost", Some(true));
+        assert!(saved.contains("graphics card stopped"), "{saved}");
+        assert!(saved.contains("saved just now"), "{saved}");
+        assert!(saved.contains("Continue"), "{saved}");
+        assert!(saved.contains("GPU device lost"), "{saved}");
+        let not_saved = graphics_stopped("x", Some(false));
+        assert!(not_saved.contains("could not be saved"), "{not_saved}");
+        let none = graphics_stopped("x", None);
+        assert!(!none.contains("saved"), "{none}");
     }
 
     #[test]
