@@ -174,11 +174,8 @@ impl GameplayWorld {
                 continue;
             };
             // T09-829: the pieces take the speed the body has as it bursts.
-            if self.death_velocities.len() >= MAX_QUEUED {
-                self.death_velocities.pop_front();
-            }
             let velocity = corpse.fall.as_ref().map_or(Vec3::ZERO, |f| f.velocity());
-            self.death_velocities.push_back((body.entity, velocity));
+            self.note_death_velocity(body.entity, velocity);
             if let Some(params_path) = corpse.params_path.clone() {
                 if self.death_bursts.len() >= MAX_QUEUED {
                     self.death_bursts.remove(0);

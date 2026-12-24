@@ -127,8 +127,7 @@ fn hidden(front: bool, turned: f32) -> bool {
     return front == (turned < 0.0);
 }
 
-@vertex
-fn vs_main(v: VertexIn) -> VertexOut {
+fn placed(v: VertexIn) -> VertexOut {
     let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
     var out: VertexOut;
     let world = model * vec4<f32>(v.position, 1.0);
@@ -144,6 +143,19 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.level = level_light(sh, unit(out.normal));
     // The coefficients' unused float.
     out.faded = v.sh_6.w;
+    return out;
+}
+
+@vertex
+fn vs_main(v: VertexIn) -> VertexOut {
+    return placed(v);
+}
+
+// The sky: at the far plane (reversed depth), so that it shows only where nothing else wrote depth.
+@vertex
+fn vs_sky(v: VertexIn) -> VertexOut {
+    var out = placed(v);
+    out.clip.z = 0.0;
     return out;
 }
 

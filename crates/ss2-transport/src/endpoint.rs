@@ -35,6 +35,8 @@ use crate::{MAX_DATAGRAM, Transport};
 
 /// How far behind the host's tick an input may arrive and still be handed out in order.
 const MAX_CATCH_UP_TICKS: u32 = 120;
+/// The most datagrams of events one client gets in one flush.
+const MAX_EVENT_PACKETS: usize = 6;
 /// Snapshots being reassembled at once; older partial ones are dropped.
 const MAX_PARTIAL_SNAPSHOTS: usize = 4;
 /// How many sent snapshots the host keeps per client as possible baselines, and how many rebuilt
@@ -910,9 +912,17 @@ impl<T: Transport> HostEndpoint<T> {
         self.log.prune(u64::from(self.tick));
         for (peer, c) in &mut self.clients {
             pump_drip(&mut self.transport, *peer, &mut c.snaps, now_us);
-            let packet = self.log.packet(&c.cursor);
-            if !packet.events.is_empty() {
-                send_wire(&mut self.transport, *peer, &events_wire(packet));
+            // The oldest the client has not confirmed, again and again, and after them what it was never sent.
+            c.cursor.next_round();
+            let mut packet = self.log.packet(&c.cursor);
+            for _ in 0..MAX_EVENT_PACKETS {
+                let (wire, last) = events_wire(packet);
+                let Some(last) = last else {
+                    break;
+                };
+                c.cursor.note_sent(last);
+                send_wire(&mut self.transport, *peer, &wire);
+                packet = self.log.fresh_packet(&c.cursor);
             }
             if let Some(ack) = c.inputs.as_ref().and_then(|b| b.ack_tick()) {
                 let tick = u32::try_from(ack).unwrap_or(u32::MAX);
@@ -1044,7 +1054,8 @@ fn pump_drip<T: Transport>(t: &mut T, peer: PeerId, s: &mut SnapshotHistory, now
     }
 }
 
-fn events_wire(packet: EventPacket<Vec<u8>>) -> Wire {
+/// One datagram of events and the number of the last in it, `None` for an empty one.
+fn events_wire(packet: EventPacket<Vec<u8>>) -> (Wire, Option<u64>) {
     let mut events: Vec<WireEvent> = Vec::new();
     let mut size = 32;
     for e in packet.events {
@@ -1058,10 +1069,12 @@ fn events_wire(packet: EventPacket<Vec<u8>>) -> Wire {
             bytes: e.event,
         });
     }
-    Wire::Events {
+    let last = events.last().map(|e| e.seq);
+    let wire = Wire::Events {
         oldest_seq: packet.oldest_seq,
         events,
-    }
+    };
+    (wire, last)
 }
 
 /// What a client needs to know.

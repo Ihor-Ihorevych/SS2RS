@@ -435,7 +435,7 @@ impl PlaySession {
         let (sin, cos) = yaw.sin_cos();
         let eye = self.seat_eye().unwrap_or(position);
         self.camera.set_position(eye);
-        self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
+        self.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.walker = Walker::new(position);
         self.physics.set_dynamic(self.gameplay.colliders());
         true

@@ -492,6 +492,12 @@ impl Renderer {
         &self.device
     }
 
+    /// The device's queue, for the same tests.
+    #[cfg(test)]
+    pub(crate) fn queue_for_tests(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     /// Destroy the GPU device, as a driver reset would (tests of recovery).
     #[cfg(test)]
     pub(crate) fn destroy_device_for_tests(&self) {
@@ -2158,6 +2164,12 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) fn batch_looks_built(&self) -> u64 {
         self.world.batch_looks_built
+    }
+
+    /// Per static batch, the instance ranges `camera` can show on a square target, for the tests.
+    #[cfg(test)]
+    pub(crate) fn runs_seen(&self, camera: &Camera) -> Vec<Vec<std::ops::Range<u32>>> {
+        self.world.runs_seen(camera)
     }
 
     /// How many static instances [`Self::set_world`] has made.

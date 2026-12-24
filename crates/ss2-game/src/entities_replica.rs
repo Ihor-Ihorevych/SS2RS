@@ -53,6 +53,8 @@ pub struct NetTapped {
     pub messages: Vec<super::ScriptMessage>,
     /// The commands scripts gave the level's sound entities (T06-015b).
     pub statics: Vec<super::StaticSoundCommand>,
+    /// The one-shot effects, each with the seat whose machine shows it already (T08-093).
+    pub effects: Vec<(super::spawners::EffectEvent, Option<u8>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -156,6 +158,8 @@ pub struct WorldNet {
     pub hands: super::HandLooks,
     /// The state of every effect entity, in the order of the level (T08-089).
     pub effects: Vec<u8>,
+    /// T08-095: what scripts switched.
+    pub switches: super::switches::SwitchesNet,
     /// What the bodies of the dead still hold, by the dead character (T08-089).
     pub body_tools: Vec<(EntityId, Vec<u32>)>,
     /// The bodies that lie, in the order of the world.
@@ -255,6 +259,7 @@ impl GameplayWorld {
             portals: self.flow.portals.net(),
             hands: self.diamond_looks(),
             effects: self.effects_net(),
+            switches: self.switches_net(),
             body_tools: self.body_tools_net(),
             // What carries a body at rest is the host's business (T09-860).
             corpses: self
@@ -347,6 +352,7 @@ impl GameplayWorld {
         self.flow.portals.apply(&net.portals);
         self.apply_diamond_looks(&net.hands);
         self.effects_follow(&net.effects);
+        self.switches_follow(&net.switches);
         self.body_tools_follow(&net.body_tools);
         self.corpses.clone_from(&net.corpses);
         self.chapters.current = (!net.progress.chapter.is_null()).then_some(net.progress.chapter);
@@ -420,6 +426,11 @@ impl GameplayWorld {
             (false, true) => self.tap_statics = None,
             _ => {}
         }
+        match (on, self.tap_effects.is_some()) {
+            (true, false) => self.tap_effects = Some(Vec::new()),
+            (false, true) => self.tap_effects = None,
+            _ => {}
+        }
     }
 
     /// The seat the sounds made from now on belong to.
@@ -435,6 +446,11 @@ impl GameplayWorld {
             voices,
             messages: self
                 .tap_messages
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default(),
+            effects: self
+                .tap_effects
                 .as_mut()
                 .map(std::mem::take)
                 .unwrap_or_default(),
@@ -684,6 +700,7 @@ impl GameplayWorld {
         for p in self.puppets.values_mut() {
             p.locomotion.advance(dt);
         }
+        self.step_shakes(dt);
         self.replica_advance_anims(dt);
     }
 }

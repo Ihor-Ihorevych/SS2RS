@@ -87,6 +87,15 @@ mod author.
 
 ### Fixed
 
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
+- Co-op: gates, closed arenas, launch pads and hidden scenery now change for every player when the level's scripts change them. A gate that had opened could go on stopping the other players (T08-095).
+- Co-op: river currents and updraughts carry the other players smoothly, explosions shake their view, and they see the right boss bar and the bars over mini-bosses (T08-095).
+- Co-op: in a busy fight, sounds, explosions and messages no longer reach the other players up to two seconds late, or not at all (T08-094).
+- Co-op: every player now sees the flash an enemy appears in, bullet tracers, the sparks of the others' saw and beam, bubbles, splashes and thrown-away weapons, and no longer sees and hears the hits of their own bullets twice (T08-093).
+- Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
+- An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
+- A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
+- Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
 - The game does less work in every frame of play: the weapon in view and the level's scenery are no longer built anew each time, and the shadows of large enemies such as Kwongo cost less (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
@@ -278,9 +287,6 @@ mod author.
 - Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
 - Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.
 - Co-op: players a script brings to the chapter, or who come back to it after a death, stand around it instead of inside one another.
-- Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
-- Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
-- Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
 - With an enemy multiplier, a spawner with a line, V, pie or rectangle formation makes its group to fit it by the enemies' size, as the original does.
 - Menus: holding Enter or Escape acts once, as in the original; a held Escape no longer pauses the game again right after resuming it.
 - Menus: Back on the main menu and on a yes/no popup makes no sound, as in the original.
@@ -299,6 +305,9 @@ mod author.
 - A game saved in the first moment after you get out of a vehicle keeps your short protection from damage when it is loaded (T09-855).
 - In large fights with the finer levels of detail (Ultra), models at the edge of the 64 nearest no longer flicker between two levels.
 - Levels load a little faster, by up to about 60 ms for each weapon you carry or can find there, and a dedicated server no longer stops for as long when a player first takes one up.
+- Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
+- Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
+- Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
 - Co-op: an enemy that burns to death scores with the Serious Score of the player who set it alight.
 - Co-op: a box carried onto a pressure plate weighs once, under the player who holds it, not once more for every teammate standing there.
 - Phones: the menus keep clear of a notch or rounded corners instead of being cut at that edge.

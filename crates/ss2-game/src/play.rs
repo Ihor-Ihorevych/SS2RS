@@ -1474,6 +1474,8 @@ impl PlaySession {
         self.step_third_person(dt);
         if host {
             self.step_hazards(dt);
+        } else {
+            self.push_by_force_fields(dt);
         }
         // T08-035: a player of a team comes back alone, the world goes on.
         if host && self.respawn_due {
@@ -2209,6 +2211,20 @@ impl PlaySession {
         }
     }
 
+    /// T09-346: a force field (a river's current, an updraught) pushes the player along it. A co-op client does it for
+    /// its own player as the host does (T08-095).
+    fn push_by_force_fields(&mut self, dt: f32) {
+        let on_foot = (self.mode == Mode::Walk && self.vitals.is_alive() && dt > 0.0)
+            .then(|| (self.player_hull(), self.walker.velocity));
+        if let Some(velocity) = self.gameplay.step_force_fields(on_foot, dt) {
+            // A push that lifts him off the ground, or the ground's friction would eat it.
+            if velocity.y > self.walker.velocity.y + 1.0e-3 {
+                self.walker.grounded = false;
+            }
+            self.walker.velocity = velocity;
+        }
+    }
+
     /// T09-142: the level's killers against the player and the puppets, then the freezing zones
     /// against the player (`crate::hazards`). A flying (debug) camera is no player to them.
     fn step_hazards(&mut self, dt: f32) {
@@ -2305,15 +2321,7 @@ impl PlaySession {
                 });
             }
         }
-        // T09-346: a force field (a river's current, an updraught) pushes the player along it.
-        let on_foot = player.map(|hull| (hull, self.walker.velocity));
-        if let Some(velocity) = self.gameplay.step_force_fields(on_foot, dt) {
-            // A push that lifts him off the ground, or the ground's friction would eat it.
-            if velocity.y > self.walker.velocity.y + 1.0e-3 {
-                self.walker.grounded = false;
-            }
-            self.walker.velocity = velocity;
-        }
+        self.push_by_force_fields(dt);
         for amount in self
             .gameplay
             .take_script_player_damage_for(self.active_slot())
@@ -2721,10 +2729,12 @@ impl PlaySession {
             voice(&mut self.gameplay, "UnderWaterBubbles");
             // T07-063: seen as well as heard, at the eye.
             let eye = self.camera.camera();
+            self.fx.set_seat(Some(self.active.0));
             self.fx.push(CombatFx::Bubbles {
                 position: eye.position,
                 rotation: eye.rotation,
             });
+            self.fx.set_seat(None);
         }
         if events.warning {
             voice(&mut self.gameplay, "Drown");
@@ -2881,7 +2891,7 @@ impl PlaySession {
         let eye = self.walker.eye(&self.walk);
         self.camera.set_position(eye);
         let (sin, cos) = yaw.sin_cos();
-        self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
+        self.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.view = PlayerView::new();
         self.last_fall_damage = None;
         // The chapter the player is in; a level without a chain has the marker at its start.
@@ -2939,11 +2949,12 @@ impl PlaySession {
             .set_position(feet + Vec3::Y * self.walk.eye_height);
     }
 
-    /// Turn the view so that it looks at `point` from where the eyes are now (a test or a
-    /// diagnostic that aims a shot).
+    /// Turn the view so that it looks at `point` from where the eyes are now. The player of a co-op client is told
+    /// (T08-096): the view he sends is his own machine's.
     pub fn look_at(&mut self, point: Vec3) {
         if point.is_finite() {
             self.camera.look_at(point);
+            self.coop_note_turned();
         }
     }
 
@@ -4072,18 +4083,22 @@ impl PlaySession {
             self.end_predicted_shot(fired.as_ref().is_ok_and(|o| !o.spawned.is_empty()));
         }
         let outcome = fired?;
+        // T08-093: the shooter's own machine shows what follows by itself.
+        let seat = Some(self.active.0);
+        self.fx.set_seat(seat);
         // T09-015h: everything the beam met, and its miss effect when that is nothing.
         for tick in &outcome.beams {
             for hit in &tick.hits {
                 self.touched(weapon_contact::BEAM_EVENT, hit.touched(tick.direction));
             }
             if let (Some(point), Some(effect)) = (tick.miss_point(), &tick.miss_effect) {
-                self.gameplay.queue_effect(EffectEvent {
+                let event = EffectEvent {
                     effect: effect.clone(),
                     position: point,
                     rotation: tick.miss_rotation(),
                     stretch: 1.0,
-                });
+                };
+                self.gameplay.queue_effect(event, seat);
             }
         }
         // T09-015g: what the saw's middle ray met, for the effect and the sound of its surface
@@ -4100,6 +4115,7 @@ impl PlaySession {
         );
         // T09-014: and the tracers they leave.
         combat_fx::hitscan_trails(weapon_index, &outcome.hitscan, &mut self.fx);
+        self.fx.set_seat(None);
         // T09-050: credit each hitscan/projectile-launch kill's own `GetKillScore` *before*
         // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
         // reason: `kill_score_of` needs the puppet still here).

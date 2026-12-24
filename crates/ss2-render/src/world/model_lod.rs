@@ -17,7 +17,7 @@ use ss2_render_api::model_cull::{
     MeshCull, PlacementCull, VisBox, box_distance, cull_factor, stretch_of, vis_groups_drawn,
 };
 use ss2_render_api::model_lod::{MeshLod, lod_distance};
-use ss2_render_api::{Camera, Projection};
+use ss2_render_api::{Camera, Frustum, Projection, Visibility};
 
 use super::{GpuBatch, MeshHandle, SkinnedMeshHandle, WorldGpu};
 use crate::context::RenderError;
@@ -41,13 +41,64 @@ impl Iterator for Runs<'_> {
     }
 }
 
+/// The parts of a batch's runs whose instances the view can show ([`WorldGpu::drawn_runs`]).
+pub(super) struct SeenRuns<'a> {
+    batch: &'a GpuBatch,
+    frustum: &'a Frustum,
+    runs: Runs<'a>,
+    /// What is left of the run being cut.
+    rest: Range<u32>,
+}
+
+impl Iterator for SeenRuns<'_> {
+    type Item = Range<u32>;
+
+    fn next(&mut self) -> Option<Range<u32>> {
+        loop {
+            let seen = |i: &u32| self.batch.seen(*i, self.frustum);
+            if let Some(start) = self.rest.clone().find(seen) {
+                let end = (start + 1..self.rest.end)
+                    .find(|i| !seen(i))
+                    .unwrap_or(self.rest.end);
+                self.rest.start = end;
+                return Some(start..end);
+            }
+            self.rest = self.runs.next()?;
+        }
+    }
+}
+
+impl GpuBatch {
+    /// Whether the view can show `instance` (an index into the instance buffer). Never `false` for one it shows.
+    pub(super) fn seen(&self, instance: u32, frustum: &Frustum) -> bool {
+        self.placed
+            .get((instance - self.instances.start) as usize)
+            .is_none_or(|b| frustum.test_aabb(*b) != Visibility::Outside)
+    }
+}
+
 impl WorldGpu {
-    /// The instance ranges of `b` to draw: all of them, or for a batch whose mesh has a level of detail or a cull
-    /// distance the runs that are drawn at the frame's eye.
-    pub(super) fn drawn_runs<'a>(&self, b: &'a GpuBatch) -> Runs<'a> {
-        match &b.lod {
-            Some(lod) => Runs::Some(lod.runs.iter().cloned()),
-            None => Runs::All(Some(b.instances.clone())),
+    /// Per batch, the instance ranges `camera` can show on a square target, for the tests.
+    #[cfg(test)]
+    pub(crate) fn runs_seen(&self, camera: &Camera) -> Vec<Vec<Range<u32>>> {
+        let frustum = Frustum::from_camera(camera, 1.0);
+        let batches = self.batches.iter();
+        batches
+            .map(|b| self.drawn_runs(b, &frustum).collect())
+            .collect()
+    }
+
+    /// The instance ranges of `b` to draw: those the view can show, of all of them or, for a batch whose mesh has a
+    /// level of detail or a cull distance, of the runs that are drawn at the frame's eye.
+    pub(super) fn drawn_runs<'a>(&self, b: &'a GpuBatch, frustum: &'a Frustum) -> SeenRuns<'a> {
+        SeenRuns {
+            batch: b,
+            frustum,
+            runs: match &b.lod {
+                Some(lod) => Runs::Some(lod.runs.iter().cloned()),
+                None => Runs::All(Some(b.instances.clone())),
+            },
+            rest: 0..0,
         }
     }
 
