@@ -50,7 +50,7 @@ Twelve rows of four 32-bit numbers, one row per boot type, in the order of `Chap
 
 ### 2. `BootPlayerOnChapter(boot type)` (medium)
 
-Called by the player brain's `OnBoot` with `en_cbtChapterBootType` (not in deathmatch; deathmatch uses `BootPlayerInDeathmatch`, which places the player at a deathmatch spawn, resets the whole inventory to the default and, when its flag is 1, re-boots the puppet), by the join path (8 or the world's type) and by a networked co-op respawn (6). It needs a **player puppet** and a **game info entity** (else it logs "BootPlayerOnChapter() called but puppet is NULL." or "... Game info entity doesn't exist." and stops).
+Reached from the player brain's `OnBoot` through `GotoCurrentChapter` (section 2.8), with `en_cbtChapterBootType` (not in deathmatch; deathmatch uses `BootPlayerInDeathmatch`, which places the player at a deathmatch spawn, resets the whole inventory to the default and, when its flag is 1, re-boots the puppet), by the join path (8 or the world's type) and by a networked co-op respawn (6). It needs a **player puppet** and a **game info entity** (else it logs "BootPlayerOnChapter() called but puppet is NULL." or "... Game info entity doesn't exist." and stops).
 
 **Preparation.**
 
@@ -168,7 +168,7 @@ So for `1_1_Jungle` the loader's current fallback (the first `CChapterInfoEntity
 
 ### 2.10 Leftovers of T01-210 (T01-411)
 
-**1. Who calls `GotoCurrentChapter` for a brand-new game, and who assigns a player's slot before `CreatePlayer`** (answered by T01-418). The callers of `GotoCurrentChapter` are given in section 2.8; T01-411's text search missed them because both calls go through the virtual table. The slot is the **client index**: the new client sends the remote call `CreatePlayer(client index, name)` to the server, which answers with the broadcast `AttachPlayer(index, brain, puppet)` (`replication.md`, step 6 of a connection). The code that sends that first call is not in the game module under a name, and which index the host's own player gets was not read.
+**1. Who calls `GotoCurrentChapter` for a brand-new game, and who assigns a player's slot before `CreatePlayer`** (T01-418). The callers of `GotoCurrentChapter` are given in section 2.8; T01-411's text search missed them because both calls go through the virtual table. The slot is the **client index**: the new client sends the remote call `CreatePlayer(client index, name)` to the server, which answers with the broadcast `AttachPlayer(index, brain, puppet)` (`replication.md`, step 6 of a connection). The code that sends that first call is not in the game module under a name, and which index the host's own player gets was not read.
 
 **2. The marker class `samGetPlayerSpawnPlacement` collects with exactly one player** is **`CSpawnMarkerEntity`** (T01-418, **high**: the name the function hands to the string-to-identifier call, read in the compiled code; the decompiled text loses that argument). On the one-player path the function does not construct `CFindSpawnMarkerIterator`; it builds a second, unnamed iterator that collects every entity of **exactly** that class into a growable array, picks one uniformly at random, and accepts it once the type check confirms it.
 
@@ -325,7 +325,7 @@ Nothing here changes the game; a port without achievements can leave both hooks 
 3. **The movie sequencer's** queue, skip and lists are section 6a. Still open: what the start and end markers of the end sequence do, and what reads the number stored with a movie (volume or fade time). **T01-344.**
 4. **Whether the game info entity's boot order lets its restore stick** (section 3.3) and the exact `OnBoot` of secrets, objectives and beacons. **T01-170** (the secrets and objectives page) and **T01-209**.
 5. **Resolved (T01-340):** the playing-time adjustment moves the world start back (section 2, step 4), and the respawn invulnerability is section 2.3a.
-6. **Placement of a booted player: resolved by sections 2.8 to 2.10 (T01-210, T01-411, T01-418).** Left: which client index the host's own player gets, and what sends the first `CreatePlayer`.
+6. **Placement of a booted player: resolved by sections 2.8 to 2.10 (T01-210, T01-411, T01-418).** Left (**T01-418**): which client index the host's own player gets, and what sends the first `CreatePlayer`.
 7. **`SetAmmoValues` and `AssureAmmoRatioForAllPossessedWeapons` rounding**, `SelectWeapon` details. **T01-115, T01-114.**
 
 ## Test vectors
