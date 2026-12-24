@@ -710,7 +710,7 @@ fn a_launcher_gives_a_flier_its_starting_velocity() {
 }
 
 #[test]
-fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_and_only_once() {
+fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_each_time() {
     let mut world = GameplayWorld::new();
     // Puppet 400 names spawner 100, whose template is puppet 200 (dormant: owned by the spawner).
     let dying = with_member(
@@ -734,13 +734,24 @@ fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_and_only_once() {
     assert_eq!(live.len(), 1, "the death spawner made its spawnee");
     assert_eq!(live[0].health, 77.0);
     assert_eq!(live[0].position, Vec3::new(1.0, 2.0, 3.0), "where it died");
-    // A second death spawn of the same spawner does nothing (`en_bDeathSpawningEnded`).
+    // Another enemy that shares the death spawner gets its spawnee too.
     let spawner_id = report.entities[0].1.unwrap();
     assert!(
         world
             .death_spawn(spawner_id, Placement::at(Vec3::ZERO))
-            .is_none()
+            .is_some()
     );
+}
+
+#[test]
+fn a_death_spawner_of_the_serious_bomb_spawns_once() {
+    let mut world = GameplayWorld::new();
+    let bomb = Record::new(200, "SSeriousBombItemEntity");
+    let report = world.spawn_records(&[spawner(100, 200, &Spec::new(1, 1)), bomb]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let at = Placement::at(Vec3::ZERO);
+    assert!(world.death_spawn(spawner_id, at).is_some());
+    assert!(world.death_spawn(spawner_id, at).is_none());
 }
 
 #[test]

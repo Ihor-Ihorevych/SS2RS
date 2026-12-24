@@ -2492,15 +2492,17 @@ impl GameplayWorld {
     }
 
     /// `DeathSpawn(placement)` (`spawner-state-machine.md` section 11): a dying puppet, destroyed
-    /// prop or static model with a death spawner calls it. Once only (`en_bDeathSpawningEnded`);
-    /// the spawnee is made at `at`, no formation, the launcher's velocity for index 0, and no
+    /// prop or static model with a death spawner calls it, and it spawns on every call: every
+    /// copy of one template shares its death spawner. Only a spawner of the Serious Bomb does it
+    /// once (`en_bDeathSpawningEnded`, set by the ammo test for that item alone). The spawnee is made at `at`, no formation, the launcher's velocity for index 0, and no
     /// counting, events of the counting kind or states (only `SpawneeAvailable`, of
-    /// `SpawnOneSpawnee`). Returns the spawnee, or `None` for an unknown spawner, a second call, or
+    /// `SpawnOneSpawnee`). Returns the spawnee, or `None` for an unknown spawner, a second call of
+    /// a Serious Bomb's spawner, or
     /// a spawn effect that delays it (a death spawner's configuration is ignored: the original
     /// plays the effect at the death, and no spawn delayer is kept for it here).
     pub fn death_spawn(&mut self, spawner: EntityId, at: Placement) -> Option<EntityId> {
         let setup = self.spawner_setups.get(&spawner)?;
-        if !self.death_spawned.insert(spawner) {
+        if setup.template.class == "SSeriousBombItemEntity" && !self.death_spawned.insert(spawner) {
             return None;
         }
         let template = Arc::clone(&setup.template);
