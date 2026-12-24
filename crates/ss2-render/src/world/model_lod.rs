@@ -432,6 +432,10 @@ impl LodState {
     /// [`Self::fine_reach`], and those that had it within [`FINE_MARGIN`] past it. The draws of one model stand at one
     /// place and are judged alike (one that had it is enough), so that exactly one of its levels is drawn.
     fn fine_models(&self, draws: impl Iterator<Item = (Mat4, bool)> + Clone) -> Vec<bool> {
+        // No limit this frame: nothing to remember or to match.
+        if self.fine_reach.is_infinite() {
+            return draws.map(|_| true).collect();
+        }
         let had: HashSet<[u32; 16]> = draws
             .clone()
             .filter(|(_, had)| *had)
