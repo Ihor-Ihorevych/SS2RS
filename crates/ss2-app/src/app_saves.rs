@@ -10,7 +10,7 @@ use crate::level_records::LevelRecords;
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::play::PlaySession;
 use ss2_game::rules::GameMode as _;
-use ss2_game::save_game::{SaveGame, SaveInfo, SaveProgress, SaveTotals};
+use ss2_game::save_game::{SaveDraft, SaveGame, SaveInfo, SaveProgress, SaveTotals};
 use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::slot_screen::SlotMode;
@@ -33,7 +33,7 @@ const PROBLEM_SECONDS: f32 = 6.0;
 const NOT_NOW: &str = "not now";
 
 /// The game `playing` is at.
-fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> Result<SaveGame, String> {
+fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> SaveDraft {
     let info = SaveInfo {
         level_id: playing.level_id.clone(),
         level_name: playing.name.clone(),
@@ -45,8 +45,9 @@ fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> Result<SaveGame,
         mods,
         totals: None,
         debris: playing.debris.pieces().to_vec(),
+        ..SaveInfo::default()
     };
-    SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
+    SaveDraft::of(info, &playing.session, playing.weapons.as_ref())
 }
 
 /// Why a joined player cannot save or load (T08-022c).
@@ -68,7 +69,9 @@ pub(super) fn apply_save(
     weapons: &mut Option<PlayerWeapons>,
     combo_weapons: bool,
 ) -> Result<(), String> {
-    session.load_state(&save.state).map_err(|e| e.to_string())?;
+    session
+        .load_state(&save.state)
+        .map_err(|e| save.explain(e).to_string())?;
     if weapons.is_some()
         && let Some(mut saved) = save.weapons
     {
@@ -178,7 +181,7 @@ impl App {
         if !can_save(playing) {
             return Err(NOT_NOW.to_string());
         }
-        let mut save = save_of(playing, name, self.mod_ids())?;
+        let mut save = save_of(playing, name, self.mod_ids());
         // T10-155: what the lists tell over all levels.
         save.info.totals = self.save_dir.as_deref().map(|dir| {
             let session = &playing.session;
@@ -193,13 +196,14 @@ impl App {
                 },
             )
         });
-        let bytes = save.state.len();
         if later {
+            // T08-022c: the state is encoded by the thread, from the copy the frame took.
             crate::save_writer::write_later(save, path.clone());
         } else {
+            let save = save.finish().map_err(|e| e.to_string())?;
             save.write(&path).map_err(|e| e.to_string())?;
         }
-        tracing::info!(path = %path.display(), bytes, later, "game saved");
+        tracing::info!(path = %path.display(), later, "game saved");
         // The original shows "Saving..." for a second at every save, a chapter's automatic one included.
         self.hud.saving();
         if later {
@@ -295,6 +299,7 @@ impl App {
                     LevelRecords::load(dir).totals(id, none, none)
                 }),
                 debris: Vec::new(),
+                ..SaveInfo::default()
             },
             weapons: None,
             state: Vec::new(),
@@ -321,6 +326,13 @@ impl App {
             .ok_or_else(|| "there is no saved game".to_string())?;
         let (save, from_backup) = SaveGame::read_or_backup(&path).map_err(|e| e.to_string())?;
         let id = save.info.level_id.clone();
+        // T08-022c: a level this game does not have (a mod that is gone) must not end the game being played for a
+        // picker that says nothing.
+        if !self.levels.entries().iter().any(|entry| entry.id == id) {
+            return Err(format!(
+                "this save is of the level \"{id}\", which this game does not have"
+            ));
+        }
         // T13-001b: a game played with other mods than this run's is not mixed up silently.
         if let Some(text) = other_mods_text(&save.info.mods, &self.mod_ids()) {
             crate::save_writer::report(&path, text);
@@ -339,7 +351,7 @@ impl App {
             }
             return Ok(());
         }
-        PlaySession::check_state(&save.state).map_err(|e| e.to_string())?;
+        save.check_state().map_err(|e| e.to_string())?;
         self.pending_carry = None;
         self.start_loading(&id);
         // After `start_loading`, which forgets a load that was given up.

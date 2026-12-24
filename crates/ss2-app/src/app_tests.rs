@@ -2560,6 +2560,69 @@ fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot()
     crate::save_writer::flush();
 }
 
+/// T08-022c: a save of another version, or of a level this game does not have, is refused in the menu with a plain
+/// sentence; the game being played goes on and the file is not touched.
+#[test]
+fn a_save_that_cannot_be_loaded_says_why_and_leaves_the_game_and_the_file_alone() {
+    use ss2_game::save_game::{FORMAT, SaveGame, SaveInfo};
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    let file = |name: &str, level: &str, format: u32| {
+        let path = folder.path().join(name);
+        let save = SaveGame {
+            info: SaveInfo {
+                level_id: level.to_string(),
+                format,
+                build: "99.0.0".to_string(),
+                ..SaveInfo::default()
+            },
+            weapons: None,
+            state: vec![1, 2, 3],
+        };
+        save.write(&path).unwrap();
+        path
+    };
+    let newer = file("newer.ss2save", TEST_ROOM_ID, FORMAT + 1);
+    let kept = std::fs::read(&newer).unwrap();
+    let said = a.load_save(Some(newer.clone())).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    assert_eq!(std::fs::read(&newer).unwrap(), kept);
+    // The same layout, a state this build cannot read, from a later version.
+    let state = file("state.ss2save", TEST_ROOM_ID, FORMAT);
+    let said = a.load_save(Some(state)).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    // A level that is not there.
+    let gone = file("gone.ss2save", "a_level_of_a_mod_that_is_gone", FORMAT);
+    let said = a.load_save(Some(gone)).unwrap_err();
+    assert!(said.contains("a_level_of_a_mod_that_is_gone"), "{said}");
+    // Nothing was given up for any of them.
+    assert!(a.is_playing() && a.pending_load.is_none());
+    crate::save_writer::flush();
+}
+
+/// T08-022c: the copy of the state that the frame takes gives the thread the save the frame would have encoded.
+#[test]
+fn a_save_encoded_by_the_thread_is_the_save_the_frame_would_have_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    a.write_save_with("later.ss2save", "", true).unwrap();
+    a.write_save_with("now.ss2save", "", false).unwrap();
+    crate::save_writer::flush();
+    let read = |name: &str| ss2_game::save_game::SaveGame::read(&folder.path().join(name)).unwrap();
+    let (later, now) = (read("later.ss2save"), read("now.ss2save"));
+    assert!(!now.state.is_empty());
+    assert_eq!(later.state, now.state);
+    assert_eq!(later.info, now.info);
+}
+
 /// T09-579: the carry of a finished level does not reach a new game or a picked level.
 #[test]
 fn a_new_game_or_a_picked_level_drops_the_carry_of_an_earlier_one() {
