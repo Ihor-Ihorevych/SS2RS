@@ -42,6 +42,7 @@ impl BitWriter {
         self.ulong(q.unsigned_abs() as u32);
     }
     fn finish(mut self) -> Vec<u8> {
+        // eight bits used in the last byte are written as 0
         let end = (self.bits.len() % 8) as u32;
         for i in 0..3 {
             self.bits[i] = (end >> i) & 1 == 1;
@@ -120,7 +121,7 @@ fn puppet_state_follows_updates_and_death() {
     w.ulong(0);
     w.put(20, 8);
     w.put(0, 1);
-    w.put(77, 8); // a member of a derived class: reading stops, earlier members stay
+    w.put(90, 8); // a member of a derived class: reading stops, earlier members stay
     w.put(5, 3);
     let m = s.apply(&w.finish());
     assert!(!m.complete);
@@ -373,6 +374,51 @@ fn every_demo_of_the_install_reads() {
             tl.puppets().filter(|e| e.role() == Role::Npc).count(),
             tl.player().map_or(0, |p| p.track.len()),
         );
+        // every body of the classes with a table reads to its end, apart from a few
+        let (mut bodies, mut partial) = (0usize, 0usize);
+        let mut classes: std::collections::BTreeMap<u32, u32> = Default::default();
+        for (_, m) in demo.messages() {
+            if let Message::CreateEntity {
+                handle, class_code, ..
+            } = m
+            {
+                classes.insert(*handle, *class_code);
+            }
+        }
+        for e in &tl.entities {
+            partial += e.partial_bodies as usize;
+        }
+        for (_, m) in demo.messages() {
+            if let Message::Update { handle, body, .. } = m
+                && !body.is_empty()
+                && classes
+                    .get(handle)
+                    .is_some_and(|c| crate::members::kinds_of(*c).is_some())
+            {
+                bodies += 1;
+            }
+        }
+        println!("  {partial} of {bodies} bodies do not read to their end");
+        assert!(partial * 1000 < bodies, "{partial} of {bodies}");
+        let player = tl.player().unwrap();
+        println!(
+            "  pitch samples {}, tool samples {}, projectiles {}, items {}",
+            player.pitch_track.len(),
+            player.tool_track.len(),
+            tl.entities
+                .iter()
+                .filter(|e| e.thing() == Some(crate::members::Thing::Projectile))
+                .count(),
+            tl.entities
+                .iter()
+                .filter(|e| e.thing() == Some(crate::members::Thing::Item))
+                .count(),
+        );
+        assert!(
+            player.pitch_track.iter().all(|(_, p)| p.abs() < 1.6),
+            "{name_of}: the pitch is a look angle",
+            name_of = path.display()
+        );
         let game = tl.game.expect("one game info entity");
         println!("  {game:?}");
         assert!(
@@ -413,4 +459,140 @@ fn every_demo_of_the_install_reads() {
         "the three shipped demos were not all found in {}",
         demos.display()
     );
+}
+
+#[test]
+fn a_body_that_fills_its_last_byte_reads() {
+    // end mark, index 4 and a 16-bit health, then three one-bit members: 56 bits, so the mark
+    // says 0 and all eight bits of the last byte are used
+    let mut w = BitWriter::new();
+    w.put(4, 8);
+    w.ulong(0x1234);
+    for index in 6..9 {
+        w.put(index, 8);
+        w.put(1, 1);
+    }
+    let body = w.finish();
+    assert_eq!((body.len(), body[0] & 7), (7, 0));
+    let m = decode_members(&body, &PUPPET_KINDS);
+    assert!(m.complete, "{m:?}");
+    assert_eq!(m.values.len(), 4);
+}
+
+#[test]
+fn the_class_tables_have_the_members_the_spec_lists() {
+    use crate::members::{self, Thing};
+    for (code, len) in [
+        (0x1c003, 84),
+        (0x1c004, 82),
+        (0x1c007, 90),
+        (0x11000, 26),
+        (0x11001, 131),
+        (0x13001, 26),
+        (0x16013, 29),
+        (0x16017, 22),
+        (0x17016, 4),
+        (0x19001, 34),
+        (86_019, 21),
+    ] {
+        assert_eq!(
+            members::kinds_of(code).map(<[Kind]>::len),
+            Some(len),
+            "{code:#x}"
+        );
+    }
+    assert_eq!(members::PLAYER_KINDS_SHIPPED.len(), 128);
+    assert_eq!(Thing::of(0x16017), Some(Thing::Projectile));
+    assert_eq!(Thing::of(0x1c003), None);
+    // a prop's position follows the quaternion of its placement
+    assert_eq!(members::PROP_KINDS[25..28], [Kind::Float; 3]);
+}
+
+/// A create message of the tiny demos below.
+fn create(d: &mut Vec<u8>, handle: u32, class: u32, body: &[u8]) {
+    d.push(10);
+    d.extend(handle.to_le_bytes());
+    d.extend(u32::MAX.to_le_bytes());
+    d.push(0);
+    d.extend(class.to_le_bytes());
+    d.extend((body.len() as u16).to_le_bytes());
+    d.extend(body);
+}
+
+fn update(d: &mut Vec<u8>, handle: u32, body: &[u8]) {
+    d.push(12);
+    d.extend(handle.to_le_bytes());
+    d.push(body.len() as u8);
+    d.extend(body);
+}
+
+#[test]
+fn the_player_pitch_tools_and_projectiles_reach_the_timeline() {
+    let sec = 1i64 << 32;
+    let block = |d: &mut Vec<u8>, t: i64| {
+        d.extend(b"TIME");
+        d.extend((t * sec).to_le_bytes());
+        d.extend(b"MSGS");
+    };
+    let mut d = b"DMSTAVTR".to_vec();
+    d.extend(16u32.to_le_bytes());
+    d.extend(b"TIME");
+    d.extend((10 * sec).to_le_bytes());
+    block(&mut d, 10);
+    d.push(9);
+    d.extend(s("Content/Tools/PlayerWeapon_Test_R.ctl"));
+    d.extend(34u32.to_le_bytes());
+    d.push(9);
+    d.extend(s("Content/Projectiles/Rocket.ep"));
+    d.extend(35u32.to_le_bytes());
+    let mut w = BitWriter::new();
+    w.put(63, 8);
+    w.ulong(34);
+    create(&mut d, 1, 0x11001, &w.finish());
+    let mut w = BitWriter::new();
+    w.put(0, 8);
+    w.put(0, 8);
+    w.ulong(1); // the brain drives puppet 1
+    create(&mut d, 2, 0x11000, &w.finish());
+    let mut w = BitWriter::new();
+    w.put(3, 8);
+    w.ulong(35);
+    for (i, f) in [(9u32, 1.0f32), (11, 3.0)] {
+        w.put(i, 8);
+        w.float(f);
+    }
+    create(&mut d, 3, 0x16017, &w.finish());
+    block(&mut d, 11);
+    let mut w = BitWriter::new();
+    w.put(7, 8);
+    w.float(0.25);
+    update(&mut d, 2, &w.finish());
+    let mut w = BitWriter::new();
+    w.put(63, 8);
+    w.ulong(99); // no such string: nothing named in the hand
+    update(&mut d, 1, &w.finish());
+    let mut w = BitWriter::new();
+    w.put(10, 8);
+    w.float(2.0);
+    update(&mut d, 3, &w.finish());
+    d.extend(b"DMEN");
+
+    let tl = Timeline::build(&Demo::from_bytes(&d).unwrap());
+    let (t0, t1) = (10 * sec, 11 * sec);
+    let player = tl.player().unwrap();
+    assert_eq!(
+        player.tool_at(0, t0),
+        Some("Content/Tools/PlayerWeapon_Test_R.ctl")
+    );
+    assert_eq!(player.tool_at(0, t1), None);
+    assert_eq!(player.tool_at(1, t0), None);
+    assert_eq!(
+        (player.pitch_at(t0), player.pitch_at(t1)),
+        (Some(0.0), Some(0.25))
+    );
+    let rocket = tl.entities.iter().find(|e| e.handle == 3).unwrap();
+    assert_eq!(rocket.params_name(), Some("Rocket"));
+    // the create leaves y at the default, the update moves it
+    assert_eq!(rocket.position_at(t0), Some([1.0, 0.0, 3.0]));
+    assert_eq!(rocket.position_at(t1), Some([1.0, 2.0, 3.0]));
 }

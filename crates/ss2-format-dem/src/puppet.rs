@@ -1,15 +1,15 @@
-//! The member table prefix shared by every puppet (enemies, NPCs, turrets, vehicles and the
-//! player), spec section 6.
+//! The member table shared by every puppet (enemies, NPCs, turrets, vehicles and the player), spec
+//! section 6.
 //!
 //! The descriptor of a puppet class starts with the replicated members of the puppet base class,
 //! in this order; a `Vector3f` takes three float slots and a placement (`QuatVect`) seven. The
-//! derived classes append their own members after index 45, which this table does not cover:
-//! [`crate::bits::decode_members`] stops there and keeps what it read before.
+//! derived classes append their own members after index 81 ([`crate::members`]):
+//! [`crate::bits::decode_members`] with this table stops there and keeps what it read before.
 
 use crate::bits::{Kind, Members, decode_members};
 
-/// Member kinds of the puppet prefix, by index.
-pub const PUPPET_KINDS: [Kind; 46] = {
+/// Member kinds of the puppet base class, by index.
+pub const PUPPET_KINDS: [Kind; 82] = {
     use Kind::*;
     [
         U32,  // 0 maximum health
@@ -35,6 +35,15 @@ pub const PUPPET_KINDS: [Kind; 46] = {
         Float, // 36 heading
         Float, Float, Float, Float, Float, Float, Float, Float, // 37..44 speed multipliers
         Float, // 45 random seed value
+        Handle, U32, U32, U32, // 46..49 ride, riding state, seat, way to seat
+        Float, Bool, U32, U32, // 50..53 stretch, avatar view, barrier collision, flags
+        Handle, U32, // 54, 55 carried entity, carried part
+        Float, Float, Float, Float, Float, Float, Float, // 56..62 grab placement
+        U32, Handle, Bool, // 63..65 wanted tool, its picked entity, immediately
+        U32, Handle, Bool, // 66..68 the second wanted tool
+        Handle, U32, U32, // 69..71 tool to pick up, primary and secondary ammunition
+        Float, Handle, U32, // 72..74 maximum altitude, placement entity, death damage type
+        Float, Float, Float, Float, Float, Float, Float, // 75..81 death placement
     ]
 };
 
@@ -85,7 +94,12 @@ pub struct PuppetState {
 impl PuppetState {
     /// Applies one body (create or update) and returns the decoded members.
     pub fn apply(&mut self, body: &[u8]) -> Members {
-        let m = decode_members(body, &PUPPET_KINDS);
+        self.apply_with(body, &PUPPET_KINDS)
+    }
+
+    /// [`PuppetState::apply`] with the member table of the puppet's own class.
+    pub fn apply_with(&mut self, body: &[u8], kinds: &[Kind]) -> Members {
+        let m = decode_members(body, kinds);
         for (i, v) in &m.values {
             let int = v.as_u32().map(|x| x as i32);
             let f = v.as_f32();

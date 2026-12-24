@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-095 (reader: `crates/ss2-format-dem`)
 - **Author / reviewer:** @Ihor-Ihorevych/agent (spec author and implementer by the owner's decision of 2026-11-29)
-- **Confidence:** **high** for the container and the message framing (all four demos of the install read to their last byte; the counts below are reproduced by the reader's data-gated test), for the bit layout of member bodies (a test writer built from this description reproduces the original's bytes, test vector 3) and for the puppet members 0, 4, 20 and 29 to 36 (values that make sense over 26,000 updates: positions that move smoothly, health that falls to 0 when the alive flag clears, mechanism names); **medium** for the playback rules and the version test (one static reading of the playback code), for the rest of the puppet prefix (member order and kinds from the class's member table, not every member seen with a value) and for the class names of the run-time codes (inferred from what their creates load).
+- **Confidence:** **high** for the container and the message framing (all four demos of the install read to their last byte; the counts below are reproduced by the reader's data-gated test), for the bit layout of member bodies (a test writer built from this description reproduces the original's bytes, test vector 3) for the class member tables of section 6c (every body of those classes in the five demos reads to its end mark) and for the puppet members 0, 4, 20 and 29 to 36 (values that make sense over 26,000 updates: positions that move smoothly, health that falls to 0 when the alive flag clears, mechanism names); **medium** for the playback rules and the version test (one static reading of the playback code), for the members of those tables that were never seen with a value (order and kinds from the member table only) and for the class names of the run-time codes (inferred from what their creates load).
 
 ## Summary
 
@@ -22,7 +22,7 @@ rules, the member bodies and how to build an entity timeline from them.
 
 ## Evidence
 
-- The three shipped demos and a fourth one recorded locally on `1_4_ApproachingCity` (22.6 MB, 509.6 s):
+- The three shipped demos and two recorded locally on `1_4_ApproachingCity` (22.6 MB and 1.5 MB):
   read to their last byte by `ss2_format_dem::Demo::from_bytes` (test `every_demo_of_the_install_reads`).
 - The engine's playback interface, packet reader and network descriptor builder were read statically in
   `Engine.dll` (Ghidra 12.2, local decompile tree, `CLEANROOM.md`); the member tables of the puppet classes were
@@ -112,8 +112,9 @@ The demos also use codes no world contains; what their creates load and how long
 Create, update and initial update bodies are a bit stream, **least significant bit first** (bit 0 of byte 0
 is the first bit).
 
-- The first 3 bits hold the number of bits used in the last byte (0 to 7). The **end** is at bit
-  `(size - 1) x 8 + that number`. Reading starts at bit 3.
+- The first 3 bits hold the number of bits used in the last byte: 1 to 7, and **0 for all eight**. The **end** is
+  at bit `(size - 1) x 8 + that number` (8 for a 0). Reading starts at bit 3. (An earlier reading took 0 as no bits,
+  which made every body that fills its last byte look broken; with the correction the bodies read, high.)
 - Then `(member index: 8 bits, value)` pairs until the end. Indices increase within a body (no exception in
   the puppet bodies of `Demo_0001`).
 - An index points into the class's **network descriptor**: the flagged members (`SMF_NETUPDATE`,
@@ -137,11 +138,11 @@ Value encodings (the descriptor's member kind decides):
 
 Signed 4-byte members (health) use the unsigned `ulong`; a negative value travels as its 32-bit pattern.
 
-### 6. The puppet prefix
+### 6. The puppet members
 
 Every puppet class (enemies, NPCs, turrets, vehicles, the player) starts its descriptor with the puppet base
-class's members, none from further up (**medium**: order and kinds from the member table, confirmed by
-values for the members marked *seen*):
+class's members, none from further up (**high**: order and kinds from the member table, and every puppet body of the
+five demos reads to its end with it; *seen* marks the members whose values were checked for sense):
 
 | Index | Member | Kind |
 |---|---|---|
@@ -166,10 +167,60 @@ values for the members marked *seen*):
 | 37-44 | speed, mover, deceleration, acceleration, turning, thrust angle, patrol speed, patrol turning multipliers | float |
 | 45 | random value | float |
 
-The derived classes follow from index 46 (the player puppet uses indices up to at least 112). With this prefix,
-**99.0 % of the non-empty legged-character updates of `Demo_0001` read to their end mark exactly** (13,860 of
-14,005); 83 stop at a member above 45 and 62 overrun, so one prefix member's kind is still wrong for some
-value (open question).
+| 46 | ride | handle |
+| 47, 48, 49 | riding state, seat (name), way to the seat | ulong |
+| 50 | stretch (*seen*: 1) | float |
+| 51 | avatar view mode | bit |
+| 52, 53 | barrier collision, net flags | ulong |
+| 54, 55 | carried entity, carried part | handle, ulong |
+| 56-62 | grab placement | float x 7 |
+| 63, 64, 65 | wanted tool of the right hand (*seen*: the `.ctl` file of the held weapon), the entity picked for it, take it at once | string index, handle, bit |
+| 66, 67, 68 | the same for the left hand (*seen*: `…_L.ctl`) | string index, handle, bit |
+| 69 | tool entity to pick up | handle |
+| 70, 71 | primary and secondary ammunition | ulong |
+| 72 | maximum altitude | float |
+| 73 | placement entity | handle |
+| 74 | death damage type | ulong |
+| 75-81 | placement at death | float x 7 |
+
+The area velocity adjuster sits between members 45 and 46 in the table and has no replicated member of its own, so it
+takes no index. A **placement** is four quaternion floats (unit length, *seen*) and then the position.
+
+### 6c. The other classes
+
+Descriptor indices continue from the parent's. `Vector3f` takes three slots, a placement seven. All **high** for the
+kinds (every body reads to its end); the names are the member tables' own.
+
+| Class | Members (in index order) |
+|---|---|
+| legged character (`0x1C003`), 84 | puppet 0-81, then pose, emotion |
+| aircraft, hovercraft, rolling ball, 82 | the puppet members |
+| turret (`0x1C007`), 90 | puppet, then parent entity (handle), placement relative to it |
+| player puppet (`0x11001`), 131 | legged 0-83; lives 84 (*seen*: 3), weapons owned 85 and weapons held in pairs 86 (bit sets, *seen*), 11 ammunition counts 87-97 (*seen*); five weapon indices 98-102 (last selected right and left, the one before, the left and right one to raise); four jump power-up floats 103-106; last combo weapons right and left 107, 108; dual wielding bit 109; cheat flags 110; current chapter (handle) 111; player name 112 and model 113 (strings); auto aim, auto change, view bobbing (bits) 114-116; last damage heading and damage count (bytes) 117, 118; flipped fire buttons (bit) 119; frags, deaths, damage position, auto change mode, last damage (ulong) 120-124; third person (bit) 125; crosshair texture, size (float), colour 126-128; sprint toggled, auto jump (bits) 129, 130 |
+| player brain (`0x11000`), 26 | the puppet it drives (handle) 0; look reset (byte) 1; auto aimed entity 2; hit distance 3; player index 4; name (string) 5; **look direction** 6-8 (heading, **pitch**, bank, radians); relative movement 9-11; velocity correction 12-14; position reset (byte) 15; last server position 16-18; floor and mover (handles) 19, 20; invulnerable (bit) 21; fire buttons (byte) 22; entity under the view ray (handle) 23, has one (bit) 24; usable entity (handle) 25 |
+| player weapon (`0x17006` and the other weapons), 4 | last fire power (float), weapon index, player, right hand (bit; default yes) |
+| projectile (`0x16017`), 22 | firing power, stretch (floats), owner (handle), parameter file 3 (string index, *seen*: `Rocket.ep`), damage multiplier, placement 5-11, velocity 12-14, original placement 15-21 |
+| item (classes whose name ends in `ItemEntity`), 21 | visibility, original placement 1-7, spawner (handle), no gravity (bit), desired velocity 10-12, placement 13-19, body model |
+| debris (`0x16013`), 29 | stretch, life time, collision, toughness, trail, explode on timer (bit), launch velocity 6-8, launch rotation 9-11, owner, ignore the owner (bit), placement 14-20, original placement 21-27, model |
+| prop (`0x19001`), 34 | flags, manipulation flags, mechanism name, spawn effects (bit), two collision speeds (floats), original placement 6-12, looping animation, active at start (bit), stretch, default model, fade length, cull distance, shadows, physics (bit), placement 21-27, velocity 28-30, active (bit), current model, hidden (bit) |
+| simple effect (`0x13001`), 26 | sound flags, sound, particle effect, initial placement 3-9, stretch, power, collision normal and penetration, volume, pitch, pitch random, hot spot, fall-off, two cone angles, cone volume |
+
+**The shipped demos have a shorter player table.** `Demo_0001` to `Demo_0003` read only when three members between
+98 and 110 are absent; the two recorded on the installed build read with them. Which three cannot be told from the
+data (the members there were not sent). The reader takes them to be the combo weapons and the dual wielding flag
+(**low to medium**: an inference), and picks the table by whether the player's create reads to its end.
+
+Two things the data shows about these members:
+
+- **The view pitch** is brain member 7, positive looking up (**high**: for the player's own rockets the elevation of
+  the projectile's velocity equals the last sent pitch in every sample). An update that does not carry it leaves it
+  unchanged.
+- **The held weapon** is player members 63 and 66: the string is the weapon's tool file, `PlayerWeapon_<name>_R.ctl`
+  or `_L.ctl`; an index the string table does not have means nothing in that hand (**medium**).
+
+Not decoded: the static level entities that arrive by an initial update carry no class in the stream (their class is in
+the level file, by the id of the remap list), so doors and level props are not read; the external joint (`0xC`), the
+classes `0x21`, `0x17024` and the voting and world info entities have no table here.
 
 ### 6b. The game info (T09-791)
 
@@ -206,7 +257,8 @@ Fold the stream in order: string index messages fill the string table; remap lis
 level ids; a create starts an entity record (class, level id, time, decoded body); an initial update of an
 unknown handle starts a record for a static level entity; updates apply to the live record; a delete ends it.
 For puppets, **died** = the first time the alive bit is 0 or the health is at most 0, and the position track
-is members 30 to 32. The parameter file's folder tells enemies (`Puppets/Enemies/`, `Turrets/`, `Vehicles/`)
+is members 30 to 32. Projectiles, items, debris and props have their position in their placement members, and a
+projectile's parameter file is member 3. The parameter file's folder tells enemies (`Puppets/Enemies/`, `Turrets/`, `Vehicles/`)
 from NPCs (`Puppets/NPCs/`). `ss2_format_dem::timeline::Timeline` does exactly this.
 
 `Demo_0001` (`2_3_Branchester`, 45.4 s): 17 enemy puppets appear (12 die), 8 NPCs, one player whose track
@@ -233,11 +285,13 @@ has 2,331 position samples. `Demo_0002` (`5_1_Village`, 38.2 s): 37 enemies (13 
 
 ## Open questions
 
-- The members after index 45 for each puppet class (the player's weapons and inventory; the legged
-  character's pose and emotion), and the descriptors of props, items, projectiles and debris (their positions
-  would give projectile paths and item pickups).
-- The remote call function ids: which number is which call (`DoGenericShooting`, `OnItemPicked`, …) would
-  give shots and pickups as events.
+- Answered (T11-018): the members after the puppet's, and the descriptors of the player, the brain, projectiles,
+  items, debris, props, effects and weapons (section 6c).
+- **The remote call function ids are still open**: which number is which call (shots, pickups, deaths). The calls
+  are few (about 100 to 250 in a demo) and their ids, targets and argument sizes read; nothing in the stream names
+  them.
+- The member tables of the static level entities' classes (doors) in the stream, and level id to class from the world.
+- Which three player members the shipped demos lack.
 - The two unknown bytes of the session parameters.
 - Answered (T09-791): the difficulty and the game parameters are in the stream, in the game info entity
   (section 6b).
