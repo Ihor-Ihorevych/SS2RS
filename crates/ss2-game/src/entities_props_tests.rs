@@ -1060,3 +1060,29 @@ fn a_shot_on_the_slab_pushes_it_round_its_hinge() {
     assert!(turned(200.0) > turned(2000.0));
     assert!(turned(2000.0) > turned(0.0), "no mass, gravity alone");
 }
+
+/// T09-828: a break of every phase deals the blast of the first phase only.
+#[test]
+fn a_kick_through_every_phase_of_a_prop_blasts_once() {
+    let blasting = |substitute| {
+        let mut d = data(30, 0, substitute);
+        if let Some(c) = &mut d.custom {
+            c.range = Some(crate::props::RangeDamage {
+                damage: 40.0,
+                hot_spot: 1.0,
+                falloff: 5.0,
+                impulse: 0.0,
+                up_ratio: 0.0,
+            });
+        }
+        d
+    };
+    let models = [
+        (CRATE, blasting(Substitute::Model(BROKEN.into()))),
+        (BROKEN, blasting(Substitute::None)),
+    ];
+    let (mut world, ids) = world_with(&[prop(1, [0.0; 3])], &models);
+    hit(&mut world, ids[0], 40.0, DamageType::Kicking, PLAYER_TARGET);
+    world.sync_deaths();
+    assert_eq!(world.take_death_explosions().len(), 1);
+}

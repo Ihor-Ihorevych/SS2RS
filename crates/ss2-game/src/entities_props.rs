@@ -1403,6 +1403,9 @@ impl GameplayWorld {
                 rotation: prop.rotation,
                 position: prop.position,
             };
+            // The blast is dealt once, by the phase that was hit, not by those a break of every
+            // phase goes through after it (`ExecuteDestruction`).
+            let mut blasts = true;
             loop {
                 if prop.destroyed {
                     break;
@@ -1429,7 +1432,8 @@ impl GameplayWorld {
                         prop.rotation,
                         prop.stretch,
                     );
-                    self.note_model_break(id, prop.collider_id, broke, range);
+                    self.note_model_break(id, prop.collider_id, broke, range.filter(|_| blasts));
+                    blasts = false;
                 }
                 match self.substitute_of(&prop) {
                     Substitute::Model(path) => {
