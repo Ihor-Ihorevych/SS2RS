@@ -218,9 +218,9 @@ fn clips_moving_the_barrel(vfs: &dyn Vfs, path: &str) -> (usize, usize) {
     (clips, moving)
 }
 
-/// T09-122: no gun or staff a foe's model holds has a clip at all, so its rest pose places its barrel.
+/// T09-122: the enemies' own guns and staffs have no clip at all, so their rest pose places their barrels.
 #[test]
-fn no_clip_of_a_foes_held_gun_moves_its_barrel() {
+fn the_enemies_own_guns_have_no_clips() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
     let models = "content/serioussam2/models";
