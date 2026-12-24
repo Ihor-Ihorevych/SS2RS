@@ -996,7 +996,7 @@ pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
 
 /// The anti-aliasing level of a player who has not chosen one (T04-150): the install's ([`anti_aliasing_level`]), but where
 /// multisampling costs too much or is not to be had, FXAA in its place, and nothing on the weakest devices. The install's level
-/// was chosen for a card of its own memory: on an integrated GPU 4x adds half as much again to the world's time (30 ms for 17
+/// was chosen for a card of its own memory: on an integrated GPU 4x adds 30 to 80 % to the world's time (30 ms for 17
 /// at 1920x1080 on an Intel UHD), and dynamic resolution would pay for it with a blurred picture. `tier` is what the adapter
 /// suggests, `counts` the sample counts it offers. `SS2_ANTI_ALIASING` (0 to 5, 5 for FXAA) overrides it, a diagnostic to
 /// compare pictures.
