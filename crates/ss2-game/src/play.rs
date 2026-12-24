@@ -76,10 +76,11 @@ pub const PLAYER_TARGET: TargetId = TargetId(0);
 /// How close a puppet-owned projectile must come to the axis of the player's hull
 /// ([`PlayerHull::axis_distance`]: 0.1 m off its surface) before
 /// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
-/// own module docs on why this is a proximity check rather than a swept touch — the player is not
-/// a [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
-/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). A stand-in,
-/// not a reading.
+/// own module docs on why this is a proximity check — the player is not a
+/// [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
+/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). It is
+/// taken where the step ends and, for a shot that flew past him, at the nearest point of its
+/// straight way through the step (T09-855). A stand-in, not a reading.
 pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 
 /// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
