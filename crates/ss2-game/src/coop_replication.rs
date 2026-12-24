@@ -749,7 +749,8 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         return;
     }
     // T08-093: the own shots and breath are shown here as they happen.
-    if event.shown_by() == Some(replica.local) {
+    let local = replica.local;
+    if event.shown_by() == Some(local) {
         return;
     }
     let sound = event.to_world_sound(&|host| session.gameplay.replica_local_id(host));
@@ -826,6 +827,12 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                 stretch,
             };
             session.gameplay.queue_effect(event, None);
+        }
+        // T08-096: a respawn, a teleport or a ride turned him.
+        NetEvent::View { slot, yaw, pitch } => {
+            if slot == local {
+                session.camera.set_view(yaw, pitch);
+            }
         }
         NetEvent::Say(line) => session.gameplay.inject_message(line),
         NetEvent::Mission(sync) => session.gameplay.apply_mission_sync(&sync),
@@ -1399,6 +1406,17 @@ impl PlaySession {
     pub(super) fn coop_note(&mut self, event: NetEvent) {
         if self.coop_host.on && self.coop_host.pending.len() < MAX_PENDING_EVENTS {
             self.coop_host.pending.push(event);
+        }
+    }
+
+    /// The host turned the view of the seat at play (a respawn, a teleport, a ride): its client is to look that way.
+    pub(super) fn coop_note_turned(&mut self) {
+        if self.replica.is_none() && self.active != self.local {
+            self.coop_note(NetEvent::View {
+                slot: self.active,
+                yaw: self.camera.yaw(),
+                pitch: self.camera.pitch(),
+            });
         }
     }
 

@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - Co-op: gates, closed arenas, launch pads and hidden scenery now change for every player when the level's scripts change them. A gate that had opened could go on stopping the other players (T08-095).
 - Co-op: river currents and updraughts carry the other players smoothly, explosions shake their view, and they see the right boss bar and the bars over mini-bosses (T08-095).
 - Co-op: in a busy fight, sounds, explosions and messages no longer reach the other players up to two seconds late, or not at all (T08-094).
