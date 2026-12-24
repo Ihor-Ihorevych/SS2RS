@@ -4222,6 +4222,8 @@ impl GameplayWorld {
             .filter(|(_, p)| !p.alive)
             .map(|(&id, _)| id)
             .collect();
+        // T09-855: while the dead are still on the roster, so their spawners hear of it.
+        self.lose_dead_spawn_sources();
         for id in &dead {
             // T09-075: a puppet with a death spawner fires it where it died.
             if self.death_spawners.contains_key(id)
