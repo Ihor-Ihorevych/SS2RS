@@ -386,7 +386,7 @@ fn a_correction_shows_neither_in_the_drawn_camera_nor_a_second_time() {
         if replica.prediction_stats().corrections == 1 {
             // Shots leave from the true eye, not the drawn one.
             let eye = replica.walker.eye(&replica.walk);
-            assert_eq!(replica.camera().position, eye);
+            assert_eq!(replica.rendered_camera(1.5).position, eye);
             return;
         }
     }
@@ -470,4 +470,64 @@ fn a_launch_pad_throws_the_client_without_a_correction() {
     let stats = replica.prediction_stats();
     assert!(highest > 1.5, "thrown: {highest}");
     assert_eq!((stats.corrections, stats.snaps), (0, 0), "{stats:?}");
+}
+
+/// T08-111: the Use key of a client brings up the markers of the beacon and the objectives on its own screen, as it does on
+/// the host's. The use itself is the host's; the press is shown here at once, and the seconds since it run on.
+#[test]
+fn the_use_key_of_a_client_shows_the_way_markers_on_its_screen() {
+    let (_host, mut replica) = pair();
+    assert!(replica.since_use().is_infinite());
+    replica.predict(1, &NetInput::default(), DT);
+    assert!(replica.since_use().is_infinite(), "no key, no markers");
+    let press = NetInput {
+        pressed: crate::coop::pressed::USE,
+        ..NetInput::default()
+    };
+    replica.predict(2, &press, DT);
+    assert!(replica.since_use() < 0.1, "{}", replica.since_use());
+    for tick in 3..=62u32 {
+        replica.predict(tick, &NetInput::default(), DT);
+    }
+    let since = replica.since_use();
+    assert!((0.9..1.2).contains(&since), "a second later: {since}");
+    assert!(crate::way_markers::use_strength(since) > 0.99);
+}
+
+/// T08-111: a client that falls out of the level sees what the host's own player does, his view stays where he fell and
+/// the body is drawn falling; before, the view went down with the body, as that of a death on any ground.
+#[test]
+fn a_client_that_falls_into_an_abyss_watches_from_where_he_fell() {
+    use crate::play::coop_replication::take_events;
+    let (mut host, mut replica) = pair();
+    host.set_respawn_on_fire(true);
+    // High over the floor, so that the body falls for the whole test.
+    let high = host.player_info(PlayerSlot(1)).unwrap().feet + Vec3::new(0.0, 80.0, 0.0);
+    host.as_player(PlayerSlot(1), |s| s.teleport(high));
+    replica.teleport(high);
+    let mut snapshots = std::collections::VecDeque::new();
+    let mut fell_from = None;
+    // Under a second: after that a dead player of a team watches the others.
+    for tick in 1..=58u32 {
+        if tick == 20 {
+            host.as_player(PlayerSlot(1), |s| s.fall_out_of_the_level());
+        }
+        tick_both(&mut host, &mut replica, tick, NetInput::default());
+        for e in take_events(&mut host) {
+            replica.apply_event(&e);
+        }
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() > 3 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+        }
+        if fell_from.is_none() && replica.shows_dead_body() {
+            fell_from = Some(replica.rendered_camera(1.5).position);
+        }
+    }
+    assert_eq!(replica.death_cause(PlayerSlot(1)), crate::play::DeathCause::Abyss);
+    let from = fell_from.expect("his body is drawn falling");
+    let now = replica.rendered_camera(1.5).position;
+    assert!((now - from).length() < 0.05, "the view stayed: {from:?} {now:?}");
+    assert!(from.y - replica.feet().y > 0.5, "while the body fell on");
 }

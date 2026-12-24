@@ -275,6 +275,11 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     s.mechanisms_for(tick, false);
     step_local_among(s, tick, input, dt);
+    // T08-111: using is the host's, but the markers it brings up (the beacon, the objectives) are this screen's.
+    if input.pressed & crate::coop::pressed::USE != 0 && s.vitals.is_alive() {
+        s.since_use = 0.0;
+    }
+    s.step_replica_death(dt);
     s.advance_riders(dt);
     s.feel_cold(dt);
     s.gameplay_mut().replica_advance(dt);
