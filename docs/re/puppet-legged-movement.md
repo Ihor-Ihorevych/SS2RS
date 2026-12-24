@@ -73,8 +73,8 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 `CalculateDesiredTempoAndLookDir` (read in full, **medium**). The goal part runs only for move type `MT_GOAL_POINT` while the goal is not reached. All distances leave the height out unless `MovingIn3DArea`. `P` = place, `v` = current speed, `a` = current deceleration, `G` = goal, `F` = place when the goal was given (`en_vPosWhenGPIsSet`).
 
 - **Giving a goal** (`GoalPointCommonReset`): the goal already set changes nothing. A point within **0.01 m** of the last reached goal, with the puppet within **half of its current nominal speed** (metres) of it, stops the puppet and reports "already there". Else it is stored with `F`, braking and rotating cleared. `SetRunTroughPoint` also sets pass-through and clears rotate-on-point; `SetRotatedGoalPoint` sets rotate-on-point with an Euler rotation and clears pass-through.
-- **Pass-through point:** reached when `|P - F| + s x dt > |G - F|` and `P - F` is within **30 degrees** of `G - F`. `s` is **not** the speed for a puppet with parameters: it is picked by the enemy size class `mpp_esEnemySize`, 0 to 5 = **0.5, 1, 2.5, 5, 10, 25** m/s (other values 5); without parameters `s = v`. `OnGoalPointReached` is called at once; if the brain gives no new goal there, nothing more is steered this step.
-- **Stop point:** braking begins when the distance left is under `max(0.1 x v, v x v / (2 x a))`: the puppet stops moving (`StopMoving`) and the time is stored. When more than `v / a` seconds (at the speed of that step) have passed: with rotate-on-point and a front direction **1 degree** or more off the asked rotation, the rotation is forced as look direction until it is under 1 degree; then the goal is reached, `OnGoalPointReached` is called.
+- **Pass-through point:** reached when `|P - F| + s x dt > |G - F|` and `P - F` is within **30 degrees** of `G - F`. `s` is **not** the speed for a puppet with parameters: it is picked by the enemy size class `mpp_esEnemySize`, 0 to 5 = **0.5, 1, 2.5, 5, 10, 25** m/s (other values 5); without parameters `s = v`. `OnGoalPointReached` is called at once. If the brain gives no new goal there, the goal part is skipped from then on and the last desired tempo stays (only move type `MT_NONE` and `StopMoving` clear it): **the puppet keeps walking the same way**.
+- **Stop point:** braking begins when the distance left is under `max(0.1 x v, v x v / (2 x a))`: the puppet stops moving (`StopMoving`) and the time is stored. When more than `v / a` seconds (at the speed of that step) have passed: with rotate-on-point, a puppet that can rotate in place (legged ones can) and a front **heading** **1 degree** or more off the asked one, the rotation is forced as look direction until it is under 1 degree; then the goal is reached, `OnGoalPointReached` is called.
 - **Steering:** the desired tempo is the unit vector from `P` to `G` (unchanged when shorter than 1.2e-7). The desired look follows it: pitch `asin(y)`, heading `atan2(-x, -z)` (0 when `|y|` is above 0.99), plus `en_fPitchAddedToDesiredLookDirEul`. There is no path finding here; obstacles are the feelers' work (`puppet-entity-classes.md` section 5.1), routes the movers'.
 - **Cannot strafe sideways, with `ma_bUseSteeringRadius`:** section 7.1.
 - **3D movers** (swimmers, fliers), goal ahead of the front and the body moving forward: each part of the tempo in the body frame is divided by that axis's top speed (without sideways strafing: the level part by the forward speed) and made a unit vector again, so the velocity keeps the direction to the goal (`puppet-vehicle-classes.md`).
@@ -84,11 +84,11 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 
 (**medium-low**) `AdjustDesiredTempoWhenCantStrafeHorizontally`, not during braking. `r = en_fMinSteerR x 1.15` while moving forward, `x 1.5` otherwise. Two circles of radius `r` lie beside the puppet, centres `1 + r` m to the left and right of its front. A goal inside either one cannot be turned to:
 
-- with `ma_bSlowDownWhenGPIsInSteerR`: only "slowing down to reach the goal" is kept, for **0.8 s** (who reads it was not traced);
+- with `ma_bSlowDownWhenGPIsInSteerR`: the puppet is flagged as slowing down to reach the goal for **0.8 s**: `CalculateMovingAndRotatingRatio` then zeroes the level part of the wanted movement, so it turns while losing speed (the hovercraft step brakes on the same flag);
 - else, when the puppet may not move backwards or moves in 3D: for **0.5 s** it drives along its front, away from the goal's circle, instead of at the goal;
 - else (it may back up): for **1.0 s** it wants to go backwards, and once it no longer moves forward the tempo is the reverse of the direction to the goal.
 
-How `en_fMinSteerR` grows (`AdjustMinSteeringRadius`) was not read.
+`en_fMinSteerR` starts at 10 m, then `ma_fInitialSteerRadius` of the parameters. With `ma_bAdjustSteeringRadius`, a puppet that cannot strafe and whose wanted heading turn is at the limit (`ma_fHeadingAngleForMaxSteering`) measures it (`AdjustMinSteeringRadius`): after more than **0.2 s** of that without a break, at most every **0.1 s**, `R = |linear velocity| / |angular velocity|`; the first value over a zero radius is taken whole, later ones move `en_fMinSteerR` by **0.01** of the difference.
 
 ## Invariants
 
@@ -97,7 +97,6 @@ How `en_fMinSteerR` grows (`AdjustMinSteeringRadius`) was not read.
 ## Open questions
 
 1. The member of the floor's material that replaces 0.707 in `k` (not identified).
-2. `AdjustMinSteeringRadius` and the reader of the slow-down flag (section 7.1).
 
 ## Test vectors
 

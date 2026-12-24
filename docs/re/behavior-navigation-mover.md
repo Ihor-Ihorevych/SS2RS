@@ -98,7 +98,7 @@ Note the order of effect: nothing is issued to the puppet when the index does no
 
 A pending tactic replaces the navigation mover (`brain-movement.md` 3.1).
 
-### 5. The puppet's side of the goal points (summary; **medium-low**; T01-141)
+### 5. The puppet's side of the goal points (summary; **medium-low**; in full in `puppet-legged-movement.md` section 7)
 
 `ForceRunTroughPoint(p)` installs `p` as the active goal as a run-through point (no stop, no test). `UpdateGoalPoint(p)` is `GoalPointCommonReset(p, 1)`: when `p` is already the active goal it changes nothing and returns 0; else when `p` is within **0.01 m** of the puppet's last reached goal point and the puppet is within **half of its current nominal speed in metres** of `p`, the puppet stops and the call returns **1** ("already there"); otherwise `p` is installed as the active goal (a goal point: the puppet stops there) and the call returns 0. This is the only way this mover learns that the puppet stands on `W` without a callback from the movement step.
 
@@ -119,7 +119,7 @@ The report goes to the brain's `OnGoalPointReached`, and the point becomes the "
 
 ## Open questions
 
-1. **The goal bookkeeping between `OnGoalPointReached`, `RecheckWaypoints` and the puppet's movement step** (2.4): whether a puppet that arrives at a waypoint and gets no new goal keeps walking: T01-141 and the run-time check **T01-158**.
+1. **The goal bookkeeping between `OnGoalPointReached`, `RecheckWaypoints` and the puppet's movement step** (2.4): a puppet that runs through a waypoint and gets no new goal keeps its last desired tempo (`puppet-legged-movement.md` section 7); the run-time check is **T01-158**.
 2. **Which two link points the step limits compare** (3.6): **T01-403**. The open list and the cost are answered in 3.4.
 3. **Whether the renderer ever reaches the debug path renderable** (2.5; it is always created): T01-404, a look at the running original.
 4. **Why the first recheck of a fresh path can leave the index at 0 with the goal `W` = waypoint 1** (the constructor of the state): harmless in all readings.
