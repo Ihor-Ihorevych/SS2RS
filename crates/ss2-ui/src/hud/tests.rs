@@ -1695,6 +1695,20 @@ fn reduced_flashing_softens_the_damage_flash_and_the_default_does_not() {
 }
 
 #[test]
+fn with_flashes_limited_a_fourth_hit_within_a_second_starts_no_flash() {
+    let mut f = DamageFlashes::default();
+    f.set_limit(true);
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left] {
+        f.hit(edge, 10.0);
+    }
+    f.hit(Edge::Right, 10.0);
+    assert_eq!(f.opacity(Edge::Right), 0.0);
+    f.update(1.1);
+    f.hit(Edge::Right, 10.0);
+    assert!(f.opacity(Edge::Right) > 0.0);
+}
+
+#[test]
 fn an_added_life_counts_up_late_and_pulses_the_lives_icon_and_a_scored_one_the_score() {
     let mut hud = Hud::new();
     let state = HudState::default();

@@ -3673,8 +3673,10 @@ impl App {
                     vertical,
                     &self.crosshair,
                 );
-                self.hud
-                    .set_flash_strength(self.game.accessibility.flash_strength());
+                self.hud.set_reduce_flashing(
+                    self.game.accessibility.flash_strength(),
+                    self.game.accessibility.reduce_flashing,
+                );
                 // T06-012b: the subtitle size and box of the options.
                 self.hud
                     .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));

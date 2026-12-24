@@ -169,6 +169,9 @@ mod author.
 - Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
 - Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
 - Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
+- Menus: the move and back sounds play on every press, as in the original, also when nothing changes.
+- Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
+- With "Reduce flashing" on, at most three damage flashes a second start.
 - Co-op: a player who joins or comes back is protected for 3 seconds from his first move, and the choose-left-weapon key no longer turns dual wielding on while riding or zoomed (T09-816).
 - Big enemies pass their waypoints a little earlier, and the dropship and the bomber slow down to turn to a point beside them instead of flying round it, as in the original (T09-815).
 - The hints of the options screens are written in German when the game is in German (T10-053).
