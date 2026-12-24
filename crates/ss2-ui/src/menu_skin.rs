@@ -154,7 +154,7 @@ fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
             (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center)
         }
         // The in-game menu with one row more, in the same box.
-        ScreenId::PauseHost => (320.0, 165.0 + 30.0 * i, 256.0, HAlign::Center),
+        ScreenId::PauseHost => (320.0, 150.0 + 30.0 * i, 256.0, HAlign::Center),
         // The original has no layout of its own for the game-over menu (T10-053): three rows in the in-game menu's box, centred on the box.
         ScreenId::GameOver => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         _ => return None,
