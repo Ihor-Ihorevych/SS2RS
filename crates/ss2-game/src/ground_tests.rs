@@ -2192,6 +2192,7 @@ fn diver_speed_after_a_second(damping: f32, ratio: f32, dt: f32) -> f32 {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground {
         footing: Footing::Floating { speed: -8.0 },
@@ -2281,6 +2282,7 @@ fn a_puppet_jumps_onto_a_mover_s_part_and_not_onto_a_prop() {
             nav: None,
             gravity: DEFAULT_GRAVITY,
             platforms: true,
+            doors: &[],
         };
         let mut ground = Ground::default();
         let mut at = Vec3::ZERO;
