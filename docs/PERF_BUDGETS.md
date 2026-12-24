@@ -327,6 +327,10 @@ and 553 MiB and peak private 1,425, 1,159 and 1,299 MiB in `1_1_jungle`, `1_2_ap
 kept. Not measured: dropping textures while the worker is still decoding, which needs the loader to hand them over
 one at a time.
 
+The longest frame of the same load (one run a level) was 628, 863 and 615 ms in the three levels, far above the
+80 ms a frame the upload works for. It is behind the loading screen; which step takes it was not identified (the
+log line `level entered in steps` names the longest step of the entry).
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine

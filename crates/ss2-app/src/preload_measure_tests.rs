@@ -260,13 +260,17 @@ fn load_memory_measure() {
     };
     let before = peaks();
     let loading = Instant::now();
+    let mut longest = Duration::ZERO;
     while !app.is_playing() || app.entering() {
         assert!(loading.elapsed() < Duration::from_secs(120), "never loaded");
+        let frame = Instant::now();
         run_script(&mut app, [ScriptStep::Frame]);
+        longest = longest.max(frame.elapsed());
         std::thread::sleep(Duration::from_millis(2));
     }
     println!(
-        "== {level}: load {} ms, peak working set and private MiB: before {before}, after {}",
+        "== {level}: longest frame {} ms, load {} ms, peak working set and private MiB: before {before}, after {}",
+        longest.as_millis(),
         loading.elapsed().as_millis(),
         peaks()
     );
