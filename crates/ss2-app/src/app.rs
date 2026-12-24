@@ -107,7 +107,7 @@ mod coop_flow;
 #[path = "app_dedicated.rs"]
 mod dedicated;
 #[path = "app_demos.rs"]
-mod demos;
+pub(crate) mod demos;
 #[path = "app_entry.rs"]
 mod entry;
 #[path = "app_keyboard.rs"]
@@ -214,6 +214,106 @@ fn level_sounds(
             }
         }
     }
+}
+
+/// The host's events that have no queue of their own, on a client (a host has none). The playing frame takes them, and so
+/// does the frame under the pause menu or Netricsa's page, so that nothing piles up to play at once when it closes
+/// (T09-853). Gives the movie of the campaign's end when the host has ended it.
+fn client_events(
+    sound: &mut AppAudio,
+    hud: &mut HudView,
+    chat: &mut crate::chat::Chat,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    playing: &mut Playing,
+    coop: &mut crate::coop_app::CoopApp,
+) -> Option<String> {
+    use ss2_game::play::coop_replication::NetEvent;
+    let local = coop
+        .client_slot()
+        .unwrap_or_else(|| playing.session.local_player());
+    let mut end = None;
+    for event in playing.session.take_replica_events() {
+        match event {
+            NetEvent::PlayerHurt { slot, amount, from } if slot == local => {
+                // T08-079: the flash is on the side the harm came from, as in one's own game.
+                let camera = playing.session.camera();
+                let towards = from.map(|d| {
+                    [
+                        d.dot(camera.right()),
+                        d.dot(camera.up()),
+                        d.dot(camera.forward()),
+                    ]
+                });
+                hud.hit(f32::from(amount), towards);
+            }
+            // T10-014b: what somebody said.
+            NetEvent::Chat { slot, text } => {
+                let name = playing.session.player_name(slot).unwrap_or("");
+                chat.heard(name, &text);
+                sound.menu_sound(crate::menu_view::MOVE_SOUND);
+            }
+            // T09-012: a place somebody marked.
+            NetEvent::Ping { slot, at, enemy } => {
+                let name = playing.session.player_name(slot).unwrap_or("");
+                playing.ping_marks.add(slot, name, at, enemy);
+                sound.menu_sound(crate::menu_view::MOVE_SOUND);
+            }
+            // T10-077: who died, and of what.
+            NetEvent::PlayerDied { slot, cause } => {
+                let name = |s| playing.session.player_name(s);
+                let line = crate::team_notes::death_line(hud.strings(), slot, cause, name);
+                playing.team_notes.tell(line);
+            }
+            // T08-045: what the host seat took, with the amount it gave.
+            NetEvent::ItemTaken { slot, effect, full } if slot == local => {
+                hud.picked(&effect, full);
+            }
+            // T08-049: the host's next level is announced by the host loop; this client follows it.
+            // T08-048: the host's statistics screen follows: its silence is not a lost connection.
+            NetEvent::LevelExit(_) => coop.note_host_level_over(),
+            // T08-023b: every player is out of lives; the host's screen decides what next.
+            NetEvent::TeamOutOfLives => playing.team_out = true,
+            NetEvent::ChapterRestored { .. } => playing.team_out = false,
+            NetEvent::PlayerRespawned { slot } if slot == local => {
+                playing.team_out = false;
+            }
+            // T09-269: the host ended the campaign: this screen plays the same sequence.
+            NetEvent::CampaignEnd(movie) => {
+                coop.note_host_level_over();
+                end = Some(movie);
+            }
+            // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
+            NetEvent::BombExploded { slot } => {
+                if let Some(vfs) = vfs {
+                    let scale = if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
+                    playing.bomb_glare = Some((SeriousBombGlare::read_or_retail(vfs), 0.0, scale));
+                }
+            }
+            // T08-043: the other players' shots are heard where they stand.
+            NetEvent::WeaponFired { slot, weapon }
+                if !playing.session.suppress_host_weapon_event(slot) =>
+            {
+                if let Some(info) = playing.session.player_info(slot)
+                    && let Some(vfs) = vfs
+                {
+                    let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                    sound.weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+                    // T08-048: and the flash at their muzzle.
+                    if let Some(body) = playing.seat_bodies.get_mut(&slot) {
+                        let now = playing.animation_time as f32;
+                        body.remote_fired(now);
+                        // T09-730: the word of a held trigger comes before the
+                        // beam does.
+                        let data = playing.weapon_cache.get(vfs, weapon);
+                        let delay = data.map_or(0.0, |d| d.timing.spin_up_time);
+                        body.remote_beam(weapon, now, delay);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    end
 }
 
 /// Whether the combo wielding switch is refused now: while riding, with the hands full or
@@ -1469,6 +1569,7 @@ impl App {
         self.close_slots();
         self.setup = None;
         self.stop_demo();
+        self.keep_last_level(id);
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1476,6 +1577,19 @@ impl App {
             id,
             self.game.gameplay.difficulty,
         )));
+    }
+
+    /// T10-164: the profile's last level, which the level list opens on. A co-op level is not the profile's own.
+    fn keep_last_level(&mut self, id: &str) {
+        if self.coop.is_some() || self.game.last_level == id {
+            return;
+        }
+        self.game.last_level = id.to_string();
+        if let Some(path) = &self.options_path
+            && let Err(e) = options::save(path, &self.game)
+        {
+            tracing::warn!("could not save the options: {e}");
+        }
     }
 
     fn enter_play(&mut self, level: LoadedLevel, level_id: String, name: String) {
@@ -2107,6 +2221,7 @@ impl App {
                 MenuCommand::OpenDemos => self.open_demos(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
+                MenuCommand::OpenPlayers => self.open_players(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
@@ -2988,6 +3103,16 @@ impl App {
                 // T09-853: the world goes on behind the screen, and is heard. The player holds no trigger, so no
                 // weapon's loop goes on; with the pause menu up nothing else takes the fight's sounds.
                 self.sound.hush_weapons(&mut playing.sounds);
+                if let Some(coop) = &mut self.coop {
+                    client_end = client_events(
+                        &mut self.sound,
+                        &mut self.hud,
+                        &mut self.chat,
+                        self.levels.vfs(),
+                        playing,
+                        coop,
+                    );
+                }
                 level_sounds(
                     &mut self.sound,
                     &mut self.hud,
@@ -3129,108 +3254,15 @@ impl App {
                     }
                     // T08-049: the host changed level (or restarted it): load it, the connection stays.
                     follow_level = coop.level_to_follow();
-                    // The host's events that have no queue of their own (the sounds, effects and script lines
-                    // are in the normal queues). Stand-in: the local player's hurt edge and pickup line only;
-                    // other players' weapon sounds wait for a later task.
-                    if let Some(local) = coop.client_slot() {
-                        use ss2_game::play::coop_replication::NetEvent;
-                        for event in playing.session.take_replica_events() {
-                            match event {
-                                NetEvent::PlayerHurt { slot, amount, from } if slot == local => {
-                                    // T08-079: the flash is on the side the harm came from, as in one's own game.
-                                    let camera = playing.session.camera();
-                                    let towards = from.map(|d| {
-                                        [
-                                            d.dot(camera.right()),
-                                            d.dot(camera.up()),
-                                            d.dot(camera.forward()),
-                                        ]
-                                    });
-                                    self.hud.hit(f32::from(amount), towards);
-                                }
-                                // T10-014b: what somebody said.
-                                NetEvent::Chat { slot, text } => {
-                                    let name = playing.session.player_name(slot).unwrap_or("");
-                                    self.chat.heard(name, &text);
-                                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
-                                }
-                                // T09-012: a place somebody marked.
-                                NetEvent::Ping { slot, at, enemy } => {
-                                    let name = playing.session.player_name(slot).unwrap_or("");
-                                    playing.ping_marks.add(slot, name, at, enemy);
-                                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
-                                }
-                                // T10-077: who died, and of what.
-                                NetEvent::PlayerDied { slot, cause } => {
-                                    let name = |s| playing.session.player_name(s);
-                                    let line = crate::team_notes::death_line(
-                                        self.hud.strings(),
-                                        slot,
-                                        cause,
-                                        name,
-                                    );
-                                    playing.team_notes.tell(line);
-                                }
-                                // T08-045: what the host seat took, with the amount it gave.
-                                NetEvent::ItemTaken { slot, effect, full } if slot == local => {
-                                    self.hud.picked(&effect, full);
-                                }
-                                // T08-049: the host's next level is announced by the host loop; this client follows it.
-                                // T08-048: the host's statistics screen follows: its silence is not a lost connection.
-                                NetEvent::LevelExit(_) => coop.note_host_level_over(),
-                                // T08-023b: every player is out of lives; the host's screen decides what next.
-                                NetEvent::TeamOutOfLives => playing.team_out = true,
-                                NetEvent::ChapterRestored { .. } => playing.team_out = false,
-                                NetEvent::PlayerRespawned { slot } if slot == local => {
-                                    playing.team_out = false;
-                                }
-                                // T09-269: the host ended the campaign: this screen plays the same sequence.
-                                NetEvent::CampaignEnd(movie) => {
-                                    coop.note_host_level_over();
-                                    client_end = Some(movie);
-                                }
-                                // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
-                                NetEvent::BombExploded { slot } => {
-                                    if let Some(vfs) = self.levels.vfs() {
-                                        let scale =
-                                            if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
-                                        playing.bomb_glare = Some((
-                                            SeriousBombGlare::read_or_retail(vfs),
-                                            0.0,
-                                            scale,
-                                        ));
-                                    }
-                                }
-                                // T08-043: the other players' shots are heard where they stand.
-                                NetEvent::WeaponFired { slot, weapon }
-                                    if !playing.session.suppress_host_weapon_event(slot) =>
-                                {
-                                    if let Some(info) = playing.session.player_info(slot)
-                                        && let Some(vfs) = self.levels.vfs()
-                                    {
-                                        let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
-                                        self.sound.weapon_fired_at(
-                                            &mut playing.sounds,
-                                            vfs,
-                                            weapon,
-                                            at,
-                                        );
-                                        // T08-048: and the flash at their muzzle.
-                                        if let Some(body) = playing.seat_bodies.get_mut(&slot) {
-                                            let now = playing.animation_time as f32;
-                                            body.remote_fired(now);
-                                            // T09-730: the word of a held trigger comes before the
-                                            // beam does.
-                                            let data = playing.weapon_cache.get(vfs, weapon);
-                                            let delay = data.map_or(0.0, |d| d.timing.spin_up_time);
-                                            body.remote_beam(weapon, now, delay);
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
+                    client_end = client_events(
+                        &mut self.sound,
+                        &mut self.hud,
+                        &mut self.chat,
+                        self.levels.vfs(),
+                        playing,
+                        coop,
+                    )
+                    .or(client_end);
                     let status = coop.status();
                     if status != self.coop_status {
                         tracing::info!("co-op: {status}");
@@ -3263,6 +3295,11 @@ impl App {
                     playing.session.set_checkpoint_carry(carry);
                     // T09-577: the original saves as every chapter starts.
                     self.autosave_due = true;
+                }
+                // T09-835: and what the other players hold, each for himself.
+                if playing.session.checkpoint_wants_team() {
+                    let team = playing.seat_weapons.here();
+                    playing.session.set_checkpoint_team(team);
                 }
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
@@ -4244,12 +4281,21 @@ impl App {
                 }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(vfs) = self.levels.vfs()
-                    && let Some(world) = playing.world.as_ref()
+                    && let Some(world) = playing.world.as_mut()
                 {
+                    // T06-068: what hangs on a model that broke or moved goes with it.
+                    let gameplay = playing.session.gameplay();
+                    let parents = &playing.session.scene().flare_parents;
+                    let now = crate::diamond_glow::standing(&world.flares, parents, |serial| {
+                        gameplay.hung_on_static(serial)
+                    });
+                    playing
+                        .diamond_glow
+                        .follow(renderer, &mut world.flares_shown, now);
                     playing.diamond_glow.update(
                         renderer,
                         vfs,
-                        &world.flares,
+                        &world.flares_shown,
                         &playing.session.gameplay().diamond_flares(),
                         playing.animation_time as f32,
                     );
@@ -4815,7 +4861,11 @@ impl App {
                             at,
                         )
                     };
-                    playing.debris.take(&events, vfs, &poses);
+                    let gameplay = playing.session.gameplay();
+                    let speeds = |death: &ss2_game::combat_fx::DeathBurst| {
+                        gameplay.death_velocity(death.entity)
+                    };
+                    playing.debris.take(&events, vfs, &poses, &speeds);
                     // T09-201: a breaking model's camera shake.
                     for (place, params) in playing.debris.shakes(&events, vfs) {
                         playing.session.gameplay_mut().shake_from(place, params);

@@ -67,6 +67,11 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         }
         return coop_shot(&what, game, &mut renderer, &mut view, size, out);
     }
+    // A diagnostic: `SS2_SHOT_SETUP=1` draws the single player set-up screen (T10-164), `warn` with the multipliers
+    // changed and the warning shown.
+    if let Ok(what) = std::env::var("SS2_SHOT_SETUP") {
+        return setup_shot(&what, &mut renderer, &mut view, out);
+    }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
         return statistics_shot(&mut renderer, &mut view, out);
@@ -163,6 +168,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             }
         }
         ScreenId::Pause | ScreenId::PauseOriginal => menu.open_pause(),
+        ScreenId::PauseHost => {
+            menu.set_coop_role(ss2_ui::CoopRole::Host);
+            menu.open_pause();
+        }
         ScreenId::Cheats => {
             menu.open_pause();
             menu.open_cheats();
@@ -526,6 +535,33 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
 }
 
 /// Write `image` to `out` as a PNG, creating the folder; an existing file is replaced.
+fn setup_shot(
+    what: &str,
+    renderer: &mut Renderer,
+    view: &mut MenuView,
+    out: &Path,
+) -> Result<(), String> {
+    use ss2_ui::single_setup::{SetupOptions, SetupScreen};
+    let warn = what == "warn";
+    let options = SetupOptions {
+        difficulty: 2,
+        enemy_multiplier: if warn { 4 } else { -1 },
+        enemy_max_multiplier: 1000,
+        rocket_jumping: true,
+        combo_weapons: true,
+        sprinting: true,
+        use_lives: true,
+    };
+    let mut list = DrawList::default();
+    SetupScreen::new(options, "Approaching the Village").draw(&mut list);
+    let image = if view.build_list(&list) {
+        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+    } else {
+        renderer.render_to_image(&list, theme::BACKGROUND)
+    };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
 fn slots_shot(
     mode: &str,
     game: Option<GameData>,
@@ -537,6 +573,8 @@ fn slots_shot(
     use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
     let movies = mode == "movies";
     let mods = mode == "mods";
+    let players = mode == "players";
+    let demos = mode == "demos";
     let mode = if mode == "save" {
         SlotMode::Save
     } else {
@@ -615,8 +653,30 @@ fn slots_shot(
             screen.handle(UiInput::Nav(NavInput::Down));
         }
     }
+    if players {
+        // T10-018b: a host's list of players, asked about the second one with `SS2_SHOT_SLOTS_ASK`.
+        let row = |slot: u8, name: &str, ping: &str| {
+            let mut entry = SlotEntry::new(&format!("{slot}:{name}"), name, "", "");
+            entry.age = ping.to_string();
+            entry
+        };
+        screen = SlotScreen::new(
+            SlotMode::Players,
+            vec![row(1, "Ann", "34 ms"), row(2, "Bo", "81 ms")],
+        );
+        if std::env::var("SS2_SHOT_SLOTS_ASK").is_ok() {
+            screen.handle(UiInput::Nav(NavInput::Down));
+            screen.handle(UiInput::Nav(NavInput::Activate));
+        }
+    }
+    if demos {
+        // T10-165: the PLAY DEMOS list of this install.
+        let entries = levels.data_folder().map(crate::app::demos::demo_list);
+        screen = SlotScreen::new(SlotMode::Demos, entries.unwrap_or_default());
+    }
     let picture = screen
         .focused()
+        .filter(|_| !players && !demos)
         .and_then(|e| crate::loading_screen::level_picture(renderer, &levels, &e.level_id));
     view.set_level_picture(renderer, picture);
     let mut list = DrawList::default();

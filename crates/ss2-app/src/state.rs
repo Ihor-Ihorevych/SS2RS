@@ -68,7 +68,8 @@ impl AppState {
             | MenuCommand::OpenCoop
             | MenuCommand::OpenDemos
             | MenuCommand::OpenExtras
-            | MenuCommand::OpenMods => {}
+            | MenuCommand::OpenMods
+            | MenuCommand::OpenPlayers => {}
             // The save and load lists open over the menu (T10-033); a save or load then moves the scene.
             MenuCommand::SaveGame | MenuCommand::LoadGame => {}
             MenuCommand::SettingsChanged(new) => {

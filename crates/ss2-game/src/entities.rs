@@ -2812,6 +2812,8 @@ pub struct GameplayWorld {
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
+    /// How fast each puppet that exploded was moving, oldest first ([`Self::death_velocity`]).
+    death_velocities: std::collections::VecDeque<(EntityId, Vec3)>,
     /// The sinking corpses not yet taken by the presentation ([`Self::take_corpse_sinks`]).
     corpse_sinks: Vec<crate::combat_fx::CorpseSink>,
     /// Bubbles and `Drown` effects not yet taken ([`Self::take_water_fx`]).
@@ -3184,6 +3186,7 @@ impl GameplayWorld {
             no_auto_aim: std::collections::BTreeSet::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
+            death_velocities: std::collections::VecDeque::new(),
             corpse_sinks: Vec::new(),
             water_fx: Vec::new(),
             model_breaks: Vec::new(),
@@ -4340,6 +4343,11 @@ impl GameplayWorld {
                 && puppet.explodes()
             {
                 fx_glue::note_death_burst(&mut self.death_bursts, puppet);
+                if self.death_velocities.len() >= crate::combat_fx::MAX_QUEUED {
+                    self.death_velocities.pop_front();
+                }
+                self.death_velocities
+                    .push_back((puppet.entity, puppet.velocity));
                 self.pending_explosions.push(PuppetExplosion {
                     entity: puppet.entity,
                     dealer: puppet.target_id,

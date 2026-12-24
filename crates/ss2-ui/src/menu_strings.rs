@@ -113,6 +113,16 @@ const KEYS: &[(&str, &str, &str)] = &[
         "PROFILE SETTINGS",
         "InGameMenu.lnkPlayerSettings.Name",
     ),
+    ("InGameMenu", "PLAYERS", "SS2RSMenu.Players"),
+    ("Players", "PLAYERS", "SS2RSMenu.Players"),
+    ("Players", "throw out", "SS2RSMenu.ThrowOut"),
+    ("Players", "back", "SelectMovie.bbrButtonBar.Left00"),
+    (
+        "Players",
+        "Nobody else is in the game.",
+        "SS2RSMenu.NobodyElse",
+    ),
+    ("Popup", "THROW OUT?", "SS2RSMenu.ThrowOutAsk"),
     ("Cheats", "GIVE ALL ITEMS", "Cheats.btnGiveAllItems.Name"),
     ("Cheats", "GOD MODE", "Cheats.btnGodMode.Name"),
     (

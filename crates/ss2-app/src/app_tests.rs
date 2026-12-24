@@ -2307,6 +2307,54 @@ fn drop_saves(dir: &std::path::Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
+/// T09-853: what the host tells a client while his pause menu is up is taken in that frame, not kept for later.
+#[test]
+fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
+    use ss2_game::coop::{CoopReplica, PlayerSlot};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot, queue_event, take_events,
+    };
+    let (mut a, dir) = playing_with_saves("client-events");
+    let (mut host, host_dir) = playing_with_saves("client-events-host");
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.seat_player(PlayerSlot(1), "Ann");
+    queue_event(&mut theirs.session, &NetEvent::TeamOutOfLives);
+    let events = take_events(&mut theirs.session);
+    assert!(!events.is_empty());
+    let snapshot = encode_snapshot(&theirs.session, PlayerSlot(1));
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays");
+    };
+    mine.session.become_replica(PlayerSlot(1));
+    apply_snapshot(&mut mine.session, 1, 0, &snapshot);
+    for event in &events {
+        apply_event(&mut mine.session, event);
+    }
+    a.pause();
+    a.advance(1.0 / 60.0);
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays on");
+    };
+    assert!(
+        mine.session.take_replica_events().is_empty(),
+        "nothing waits"
+    );
+    assert!(mine.team_out, "and it was acted on");
+    drop_saves(&dir);
+    drop_saves(&host_dir);
+}
+
 /// T09-577: a chapter that has begun is saved, so "Continue" comes back to it.
 #[test]
 fn a_chapter_that_has_begun_is_autosaved_on_the_next_frame() {

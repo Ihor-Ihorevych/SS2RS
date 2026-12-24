@@ -142,6 +142,10 @@ pub struct Mobility {
     pub jump: f32,
     /// How fast it turns to the way the player looks, radians per second.
     pub turn: f32,
+    /// How fast that turning speeds up and slows down, radians per second squared: a
+    /// hovercraft's `hpp_fAngAccelH` (T09-838); `None`: it turns at its full rate at once.
+    #[serde(default)]
+    pub turn_accel: Option<f32>,
     /// How it leans into a turn: a hovercraft only (T09-225).
     pub lean: Option<Lean>,
     /// A hovercraft's suspension, jets and jump (T09-243).
@@ -150,6 +154,10 @@ pub struct Mobility {
     /// A walker without the strafe ability (the dinosaurs): it turns its body to where the keys
     /// send it and walks there, instead of side-stepping (T09-285).
     pub turns_to_walk: bool,
+    /// The seat of a rolling ball turns to the way the keys send it and keeps turning there with
+    /// none held, instead of following the look (T09-838).
+    #[serde(default)]
+    pub seat_follows_keys: bool,
     /// How a walking ride's body turns (T09-495); `None` for a ride that is not a walker.
     #[serde(default)]
     pub footing: Option<Footing>,
@@ -666,9 +674,11 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
             decel: number(root, "hpp_fFrontDecceleration").unwrap_or(15.0),
             jump: number(root, "hpp_fMaxJumpVelocity").unwrap_or(0.0),
             turn: VEHICLE_TURN,
+            turn_accel: number(root, "hpp_fAngAccelH").map(f32::to_radians),
             lean: lean_of(root),
             hover: hover_of(root),
             turns_to_walk: false,
+            seat_follows_keys: false,
             footing: None,
         });
     }
@@ -686,9 +696,11 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         jump: number(root, "rbpp_fMaxJumpVelocity").unwrap_or(0.0),
         // The seat on the ball turns at its own speed (T09-837).
         turn: number(root, "rbpp_fSeatRotationVelocity").map_or(SEAT_TURN, f32::to_radians),
+        turn_accel: None,
         lean: None,
         hover: None,
         turns_to_walk: false,
+        seat_follows_keys: true,
         footing: None,
     })
 }
@@ -760,9 +772,11 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
         decel: land.deceleration,
         jump: motion.jump_speed,
         turn: land.moving_rotation.max.to_radians(),
+        turn_accel: None,
         lean: None,
         hover: None,
         turns_to_walk: motion.abilities & crate::motion::MA_CAN_STRAFE_H == 0,
+        seat_follows_keys: false,
         footing: Some(Footing {
             standing_turn: land.standing_rotation.max.to_radians(),
             look_cone: motion.look_cone.to_radians(),

@@ -22,7 +22,9 @@ pub(super) struct Setup {
 impl App {
     /// The level list of "Custom Level", in the original's order.
     pub(super) fn new_picker(&self) -> LevelPicker {
-        LevelPicker::new(self.levels.custom_entries())
+        let mut picker = LevelPicker::new(self.levels.custom_entries());
+        picker.select(&self.game.last_level);
+        picker
     }
 
     /// Show the set-up screen for `level`.
@@ -151,6 +153,47 @@ mod tests {
         nav(&mut a, NavInput::Activate);
         assert!(matches!(a.phase, Some(Phase::Loading(_))));
         assert!(a.entry_movies, "a new game, with its movies");
+    }
+
+    #[test]
+    fn the_list_opens_on_the_level_played_last() {
+        let mut a = app();
+        let mut vfs = MemoryVfs::new();
+        for id in ["1_1_a", "1_2_b"] {
+            let dir = format!("content/serioussam2/levels/01_x/{id}");
+            vfs.insert(&format!("{dir}/{id}.wld"), Vec::new()).unwrap();
+            vfs.insert(&format!("{dir}/{id}.nfo"), b"LEVEL\n".to_vec())
+                .unwrap();
+        }
+        a.levels = Arc::new(Levels::new(Some(
+            GameData::from_vfs(Arc::new(vfs)).unwrap(),
+        )));
+        assert_eq!(a.new_picker().focused(), Some("1_1_a"));
+        a.start_loading("1_2_b");
+        assert_eq!(a.new_picker().focused(), Some("1_2_b"));
+    }
+
+    /// A level for deathmatch alone is not listed; one that says nothing is.
+    #[test]
+    fn the_custom_level_list_leaves_out_levels_without_co_op() {
+        let mut vfs = MemoryVfs::new();
+        for (id, nfo) in [
+            ("both", "LEVEL\nMAP_TYPE = \"DM; COOP;\"\n"),
+            ("dm", "LEVEL\nMAP_TYPE = \"DM\"\n"),
+            ("silent", "LEVEL\n"),
+        ] {
+            let dir = format!("content/serioussam2/levels/{id}");
+            vfs.insert(&format!("{dir}/{id}.wld"), Vec::new()).unwrap();
+            vfs.insert(&format!("{dir}/{id}.nfo"), nfo.as_bytes().to_vec())
+                .unwrap();
+        }
+        let game = GameData::from_vfs(Arc::new(vfs)).unwrap();
+        let ids: Vec<String> = Levels::new(Some(game))
+            .custom_entries()
+            .into_iter()
+            .map(|e: PickerEntry| e.id)
+            .collect();
+        assert_eq!(ids[..ids.len() - 1], ["both", "silent"], "{ids:?}");
     }
 
     #[test]

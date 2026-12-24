@@ -1,5 +1,6 @@
 //! Tests of the static models that break (hand-built records and setups).
 
+use ss2_core::math::Mat4;
 use ss2_sim::{RecordMember, Transform};
 
 use super::*;
@@ -100,6 +101,19 @@ fn shots_break_a_model_into_its_next_phase_and_then_away() {
     assert_eq!(world.settle_scenery(), [(2..4, false)]);
     assert!(world.is_hidden(ids[0]));
     assert!(world.damage_targets_mut().is_empty());
+}
+
+/// T06-068: a flare on a model goes with it.
+#[test]
+fn what_hangs_on_a_model_is_gone_once_it_breaks() {
+    let (mut world, ids) = world(&[model(1), model(2)], vec![palm(1), palm(2)]);
+    assert_eq!(world.hung_on_static(1), Some(Mat4::IDENTITY));
+    world.action_for_test(MacroValue::Entity(ids[0]), "macDestroyOnePhase", &[]);
+    world.action_for_test(MacroValue::Entity(ids[1]), "Disappear", &[]);
+    world.settle_scenery();
+    assert_eq!(world.hung_on_static(1), None, "broken");
+    assert_eq!(world.hung_on_static(2), None, "made to disappear");
+    assert_eq!(world.hung_on_static(99), Some(Mat4::IDENTITY), "not known");
 }
 
 #[test]

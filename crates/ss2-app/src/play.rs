@@ -172,7 +172,8 @@ impl Levels {
     }
 
     /// The level list of "Custom Level" (T10-164): as [`Self::shown_entries`], the install's levels in the order
-    /// of their world files' paths, as the original sorts them.
+    /// of their world files' paths, as the original sorts them, and like it without the levels whose `MAP_TYPE` names
+    /// kinds but not `COOP` (the deathmatch ones).
     pub(crate) fn custom_entries(&self) -> Vec<PickerEntry> {
         let mut levels: Vec<_> = self.game.iter().flat_map(|g| g.levels()).collect();
         levels.sort_by(|a, b| a.wld.as_str().cmp(b.wld.as_str()));
@@ -180,6 +181,10 @@ impl Levels {
         let mut entries = self.shown_entries();
         // The test room is no file of the install and stays last.
         entries.sort_by_key(|e| at(&e.id).unwrap_or(usize::MAX));
+        entries.retain(|e| {
+            at(&e.id)
+                .is_none_or(|i| levels[i].map_types.is_empty() || levels[i].has_map_type("COOP"))
+        });
         entries
     }
 

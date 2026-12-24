@@ -1436,12 +1436,17 @@ impl GameplayWorld {
                         .and_then(Option::as_ref)
                         .and_then(|d| d.custom.as_ref())
                         .and_then(|c| c.range);
-                    let broke = crate::debris::ModelBreak::new(
+                    let mut broke = crate::debris::ModelBreak::new(
                         model.clone(),
                         prop.position,
                         prop.rotation,
                         prop.stretch,
                     );
+                    // T09-829: what flies from a moving prop moves on with it.
+                    broke.velocity = prop.loose.as_ref().map_or(Vec3::ZERO, FreeBody::velocity);
+                    if prop.carried {
+                        broke.velocity = prop.hand_velocity;
+                    }
                     self.note_model_break(id, prop.collider_id, broke, range.filter(|_| blasts));
                     blasts = false;
                 }

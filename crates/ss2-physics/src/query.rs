@@ -410,11 +410,11 @@ impl QueryWorld {
         }
     }
 
-    /// Call `visit` with the corners of every triangle of the static world that shares a point with `region`, among those
+    /// Call `visit` with the corners of every triangle of the static world whose own box touches `region`, among those
     /// on a layer of `mask`, in no particular order.
     pub fn static_triangles(&self, region: &Aabb, mask: Layers, visit: &mut impl FnMut([Vec3; 3])) {
         if let Some(mesh) = &self.statics {
-            mesh.query_box(region, mask, &mut |i| {
+            mesh.query_bounds(region, mask, &mut |i| {
                 let t = mesh.triangle(i);
                 visit([t.a, t.b, t.c]);
             });

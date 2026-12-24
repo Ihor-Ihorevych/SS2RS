@@ -2348,3 +2348,13 @@ fn the_multipliers_of_the_single_player_set_up_are_kept() {
     assert_eq!(back.rules.enemy_max_multiplier, 300);
     assert_eq!(back.rules.enemy_multiplier, 11);
 }
+
+/// T10-164: the level started last is kept with the profile's options.
+#[test]
+fn the_last_level_is_kept() {
+    let mut s = GameSettings::default();
+    assert!(!options_text_has_row(&s.options_text(), "last_level"));
+    s.last_level = "1_2_village".to_string();
+    let back = GameSettings::default().with_options_text(&s.options_text());
+    assert_eq!(back.last_level, "1_2_village");
+}

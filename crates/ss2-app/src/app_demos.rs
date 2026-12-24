@@ -57,7 +57,7 @@ fn value<'a>(nfo: &'a str, key: &str) -> Option<&'a str> {
 
 /// The demos under `install`: every `.nfo` with a `.dem` beside it, in descending order of file name, as the
 /// original lists them. An entry carries the demo's path.
-fn demo_list(install: &Path) -> Vec<SlotEntry> {
+pub(crate) fn demo_list(install: &Path) -> Vec<SlotEntry> {
     let folder: PathBuf = FOLDER.iter().fold(install.to_path_buf(), |p, f| p.join(f));
     let Ok(read) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -77,7 +77,7 @@ fn demo_list(install: &Path) -> Vec<SlotEntry> {
             let stem = nfo.file_stem().unwrap_or_default().to_string_lossy();
             let name = value(&text, "NAME").unwrap_or(&stem);
             let file = nfo.with_extension("dem");
-            let mut entry = SlotEntry::new(&file.to_string_lossy(), name, "", name);
+            let mut entry = SlotEntry::new(&file.to_string_lossy(), name, "", "");
             entry.age = stem.to_string();
             entry.date = value(&text, "TIMESTAMP").unwrap_or_default().to_string();
             entry

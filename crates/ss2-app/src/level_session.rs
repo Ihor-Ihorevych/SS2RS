@@ -455,6 +455,8 @@ pub(crate) struct WorldUpload {
     pub(crate) scenery: crate::scenery_render::SceneryDraws,
     /// The level's own flares, as they were sent (T09-264: the crystals' are sent with them).
     pub(crate) flares: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
+    /// Those that stand now (T06-068: a flare goes with the model it hangs on).
+    pub(crate) flares_shown: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
 }
 
 /// The lightmap a part of a lit placement is drawn with: the placement's `lightmap`, unless the part has no
@@ -1485,6 +1487,7 @@ pub(crate) fn upload_world(
         renderer.texture_memory().summary()
     );
     Ok(WorldUpload {
+        flares_shown: flares.clone(),
         flares,
         report,
         static_batches: batches,
