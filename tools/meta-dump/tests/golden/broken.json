@@ -223,23 +223,39 @@
           }
         ]
       }
+    },
+    {
+      "offset": 378,
+      "size": 12,
+      "id": 2,
+      "type": 1,
+      "type_name": "CGood",
+      "value": {
+        "type": "CGood",
+        "members": [
+          {
+            "name": "CGood.1",
+            "value": 33
+          }
+        ]
+      }
     }
   ],
   "extra_objects": [],
-  "problems": ["object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding", "2 of 3 object records were not decoded"],
+  "problems": ["object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding; decoding goes on at byte 378 with object 2 (a heuristic: a matching OBTY header whose record decodes and ends at the next one)", "1 of 3 object records were not decoded"],
   "coverage": {
     "total": 406,
-    "decoded": 377,
-    "decoded_percent": "92.8571%",
+    "decoded": 389,
+    "decoded_percent": "95.8128%",
     "opaque": 4,
-    "undecoded": 29,
+    "undecoded": 17,
     "undecoded_ranges": [
       {
         "offset": 361,
-        "size": 29,
+        "size": 17,
         "section": "OBJS",
-        "reason": "object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding",
-        "hex": "0100000002000000010000000102030405020000000100000021000000",
+        "reason": "object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding; decoding goes on at byte 378 with object 2 (a heuristic: a matching OBTY header whose record decodes and ends at the next one)",
+        "hex": "0100000002000000010000000102030405",
         "hex_truncated": false
       }
     ]

@@ -602,8 +602,14 @@ pub struct TacticRun {
     /// The goal point it runs through, from where it was given (T09-133).
     #[serde(default)]
     run_through: Option<RunThrough>,
+    /// The size class's step for a point run through, metres ([`RunThrough::look`]).
+    #[serde(default)]
+    pub pass_reach: f32,
     /// The goal point of [`Self::order`] was reported reached.
     reported: bool,
+    /// The puppet started to brake for the goal it stops at (T09-127).
+    #[serde(default)]
+    braking: bool,
     /// A circling mover's own turning clock.
     #[serde(default)]
     circle: CircleClock,
@@ -659,7 +665,9 @@ impl TacticRun {
             order: Order::Stop,
             last_reached_point: None,
             run_through: None,
+            pass_reach: 0.0,
             reported: false,
+            braking: false,
             circle: CircleClock::default(),
         }
     }
@@ -694,8 +702,15 @@ impl TacticRun {
     /// reported. The original's movement step measures the way to the goal without its height
     /// unless the puppet moves in three dimensions (`MovingIn3DArea`: a legged puppet that flies
     /// or swims): a walker reaches a marker in the air standing under it, a flier only on it
-    /// (`in_3d`, T09-268).
-    pub fn take_arrival(&mut self, position: Vec3, in_3d: bool) -> bool {
+    /// (`in_3d`, T09-268). A walker that stops at its goal and is held back within its braking
+    /// distance has arrived too, as a patrol's has ([`crate::patrol::PatrolState::held_short`]):
+    /// `speed` and `deceleration` are its own.
+    pub fn take_arrival(
+        &mut self,
+        position: Vec3,
+        in_3d: bool,
+        (speed, deceleration): (f32, f32),
+    ) -> bool {
         let Order::Goto {
             point,
             pass_through,
@@ -703,12 +718,21 @@ impl TacticRun {
         else {
             return false;
         };
-        let passed =
-            pass_through && RunThrough::look(&mut self.run_through, point, position, in_3d);
+        let passed = pass_through
+            && RunThrough::look(
+                &mut self.run_through,
+                point,
+                position,
+                in_3d,
+                self.pass_reach,
+            );
         let (dx, dz) = (position.x - point.x, position.z - point.z);
         let dy = if in_3d { position.y - point.y } else { 0.0 };
         let on_it = dx.hypot(dz).hypot(dy) <= GOAL_REACHED_RADIUS;
-        if !(passed || on_it) || self.reported {
+        let held = !pass_through
+            && !in_3d
+            && crate::patrol::brake_to_stop(&mut self.braking, dx.hypot(dz), speed, deceleration);
+        if !(passed || on_it || held) || self.reported {
             return false;
         }
         // Standing on the point the puppet last reached already is "already there": no report
@@ -725,6 +749,20 @@ impl TacticRun {
         true
     }
 
+    /// Whether the current order is the goal point the puppet last reached and it stands within
+    /// half of `speed` metres of it: the puppet takes such a goal as "already there" and stops
+    /// (`GoalPointCommonReset`), so one that ran through a marker it then waits on does not walk
+    /// back onto it. The way is measured over the ground (**stand-in** for a flier).
+    #[must_use]
+    pub fn already_there(&self, position: Vec3, speed: f32) -> bool {
+        let Order::Goto { point, .. } = self.order else {
+            return false;
+        };
+        self.last_reached_point
+            .is_some_and(|p| p.distance(point) <= 0.01)
+            && (position.x - point.x).hypot(position.z - point.z) < 0.5 * speed
+    }
+
     fn issue(&mut self, order: Order) {
         // A different goal point has not been reached yet.
         match (self.order, order) {
@@ -732,6 +770,7 @@ impl TacticRun {
                 if a.distance(b) <= 1e-4 => {}
             _ => {
                 self.reported = false;
+                self.braking = false;
                 self.run_through = None;
             }
         }

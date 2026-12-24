@@ -94,6 +94,7 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
     let id = world.spawn_records(&[record]).entities[0].1.unwrap();
     let puppet = world.puppets.get_mut(&id).unwrap();
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -209,6 +210,7 @@ fn rhino_at_the_player(alignment: Alignment) -> (GameplayWorld, EntityId) {
     let puppet = world.puppets.get_mut(&id).unwrap();
     puppet.alignment = alignment;
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -438,6 +440,7 @@ fn aircraft_at_the_player(kick: Kick) -> (GameplayWorld, EntityId) {
     let puppet = world.puppets.get_mut(&id).unwrap();
     puppet.alignment = Alignment::Evil;
     puppet.body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,
@@ -588,6 +591,7 @@ fn a_fighter_dies_on_what_never_breaks_and_on_nothing_else() {
         assert!(!world.scenery.never_breaks(2), "nobody's");
         let puppet = world.puppet_mut(id).unwrap();
         puppet.body = Some(PuppetBody {
+            health_bar: Default::default(),
             kick: Some(Kick {
                 explodes,
                 ..helicopter_kick()
@@ -674,4 +678,45 @@ fn a_launched_flier_turns_to_its_foe_from_its_launch_velocity() {
     }
     let puppet = world.puppet(id).unwrap();
     assert!(puppet.position.z > 4.0, "{}", puppet.position);
+}
+
+#[test]
+fn an_aircraft_stays_slowed_for_a_while_after_a_goal_it_could_not_turn_to() {
+    use crate::air_flight::{Aim, Drive, Motors};
+    let axis = crate::ride_flight::Axis {
+        top: 25.0,
+        accel: 30.0,
+        decel: 30.0,
+    };
+    let motors = Motors::of_axes(axis, axis, axis);
+    let towards = |point: Vec3| Drive {
+        to: Some(Aim {
+            point,
+            pass: true,
+            speed: 25.0,
+        }),
+        yaw: 0.0,
+        strafes: false,
+        thrust: (1.0, 1.0),
+        slowing: false,
+    };
+    let mut vigour = Vigour::default();
+    let ahead = towards(Vec3::new(0.0, 0.0, -1000.0));
+    let mut at = Vec3::ZERO;
+    for _ in 0..60 {
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+    }
+    let fast = vigour.velocity().length();
+    let beside = towards(at + Vec3::new(8.0, 0.0, 0.0));
+    at = vigour.fly_motors(&motors, at, &beside, 10.0, 1.0 / 60.0);
+    // The goal is ahead again, and it goes on braking for a while.
+    for _ in 0..30 {
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+    }
+    let slowed = vigour.velocity().length();
+    assert!(slowed < fast - 10.0, "{fast} {slowed}");
+    for _ in 0..60 {
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+    }
+    assert!(vigour.velocity().length() > slowed + 10.0);
 }

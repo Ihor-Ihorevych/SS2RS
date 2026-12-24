@@ -545,8 +545,8 @@ impl Debris {
             left: life,
             toughness: 4,
             explode_on_timer: true,
-            // Stand-in: the collision mode of a tool's debris creator was not read.
-            collision: 0,
+            // Stand-in: the collision mode of a tool's debris creator was not read; solids only.
+            collision: 1,
             resting: false,
             still: 0.0,
             body: body.at_size(stretch),
@@ -623,6 +623,12 @@ impl Debris {
                 p.velocity += gravity * (h * (1.0 - wet.lift));
                 p.velocity *= left;
                 p.spin *= left;
+                // `DC_IGNORE_ALL`: it meets nothing, so it neither lies down nor breaks on a touch.
+                if p.collision == 0 {
+                    p.position += p.velocity * h;
+                    p.rotation = (Quat::from_scaled_axis(p.spin * h) * p.rotation).normalize();
+                    continue;
+                }
                 if p.is_box() {
                     if let Some(speed) = p.tumble(world, &statics, h)
                         && breaks_on_touch(p.toughness, speed)

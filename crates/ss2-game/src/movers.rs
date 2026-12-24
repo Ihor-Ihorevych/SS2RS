@@ -148,7 +148,7 @@ pub struct MoverContext {
 }
 
 /// One mover's own goal this tick (`behavior-mover-steering.md`'s own `ValidateAndSetGoalPoint`
-/// outcome, simplified: no allowed-moving-range clip, no navigation request — module docs: "No
+/// outcome, without its allowed moving range ([`within_range`], the caller's) or its navigation request — module docs: "No
 /// navigation in this module").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SteerOutput {
@@ -162,6 +162,73 @@ pub struct SteerOutput {
     /// `true`: the mover wants no movement at all this tick (`CMCDontMove`, or `CMCStayInArea`'s
     /// own middle "shell"); [`Self::goal`] is meaningless.
     pub stop: bool,
+}
+
+/// Nearer than this a goal of a puppet tied to a place is no goal, and a range this small holds
+/// it where it is (`ValidateAndSetGoalPoint`'s own tolerance).
+const RANGE_TOLERANCE: f32 = 0.01;
+
+/// Where a puppet with an `en_fAllowedMovingRange` is tied (`behavior-mover-steering.md` section
+/// 1.4 step 2): the place it booted at, or the place it stood when it got its foe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MovingRange {
+    home: Option<Vec3>,
+    at_foe: Option<(crate::foe::Foe, Vec3)>,
+}
+
+impl MovingRange {
+    /// The centre of the range this tick; called every tick with where the puppet stands.
+    pub fn centre(&mut self, position: Vec3, foe: Option<crate::foe::Foe>) -> Vec3 {
+        let home = *self.home.get_or_insert(position);
+        match foe {
+            None => {
+                self.at_foe = None;
+                home
+            }
+            Some(foe) => match self.at_foe {
+                Some((held, at)) if held == foe => at,
+                _ => {
+                    self.at_foe = Some((foe, position));
+                    position
+                }
+            },
+        }
+    }
+}
+
+/// What the allowed moving range makes of a mover's goal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RangedGoal {
+    /// The goal is inside the range.
+    Keep,
+    /// The goal is outside: stop at this point instead (never a run-through point).
+    Clipped(Vec3),
+    /// `StopMoving`.
+    Stop,
+}
+
+/// `ValidateAndSetGoalPoint`'s allowed moving range: a goal farther than `range` from `centre`
+/// becomes `centre + unit(goal - position) x range`. A negative `range` ties the puppet to nothing.
+/// Not asked of the movers that run without a foe (the marker movers) nor of a patrol.
+#[must_use]
+pub fn within_range(position: Vec3, goal: Vec3, centre: Vec3, range: f32) -> RangedGoal {
+    if range < 0.0 {
+        return RangedGoal::Keep;
+    }
+    let way = goal - position;
+    if way.length() < RANGE_TOLERANCE || range < RANGE_TOLERANCE {
+        return RangedGoal::Stop;
+    }
+    if goal.distance(centre) <= range {
+        return RangedGoal::Keep;
+    }
+    let clipped = centre + way.normalize() * range;
+    if clipped.distance(position) < RANGE_TOLERANCE {
+        RangedGoal::Stop
+    } else {
+        RangedGoal::Clipped(clipped)
+    }
 }
 
 /// Run `mover`'s own `MoveCharacter` (module docs). `ctx.destination` must already be
@@ -522,6 +589,35 @@ mod tests {
     fn pattern_moving_is_always_a_run_through_point() {
         let c = ctx(Vec3::ZERO, Vec3::new(0.0, 0.0, -10.0));
         assert!(pattern_moving(&c, 3.0, 6.0, 20.0).pass_through);
+    }
+
+    // ---- the allowed moving range ---------------------------------------------------------------
+
+    #[test]
+    fn a_goal_outside_the_allowed_range_is_cut_to_it() {
+        let (at, centre) = (Vec3::new(2.0, 0.0, 0.0), Vec3::ZERO);
+        let far = Vec3::new(40.0, 0.0, 0.0);
+        assert_eq!(within_range(at, far, centre, -1.0), RangedGoal::Keep);
+        assert_eq!(within_range(at, far, centre, 50.0), RangedGoal::Keep);
+        assert_eq!(
+            within_range(at, far, centre, 5.0),
+            RangedGoal::Clipped(Vec3::new(5.0, 0.0, 0.0))
+        );
+        assert_eq!(within_range(at, far, centre, 0.0), RangedGoal::Stop);
+        // At the edge already: the cut goal is where it stands.
+        let edge = Vec3::new(5.0, 0.0, 0.0);
+        assert_eq!(within_range(edge, far, centre, 5.0), RangedGoal::Stop);
+    }
+
+    #[test]
+    fn the_range_is_centred_on_home_or_on_where_the_foe_was_taken() {
+        let mut range = MovingRange::default();
+        let foe = Some(crate::foe::Foe::Player(0));
+        let (home, there) = (Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0));
+        assert_eq!(range.centre(home, None), home);
+        assert_eq!(range.centre(there, foe), there);
+        assert_eq!(range.centre(home, foe), there, "kept while the foe is");
+        assert_eq!(range.centre(there, None), home);
     }
 
     // ---- selection ------------------------------------------------------------------------------

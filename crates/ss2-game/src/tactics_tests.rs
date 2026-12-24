@@ -61,7 +61,7 @@ impl World {
     fn tick(&mut self, run: &mut TacticRun) -> (MoverOut, Vec<&'static str>) {
         let mut events = Vec::new();
         let line: &dyn Fn(Vec3, Vec3) -> bool = &clear;
-        if run.take_arrival(self.position, false) {
+        if run.take_arrival(self.position, false, (0.0, 0.0)) {
             let env = self.env(line);
             let mut puppet = self.puppet;
             let mut rng = self.rng;
@@ -191,9 +191,47 @@ fn a_flier_is_at_its_goal_only_at_the_goal_s_height() {
         panic!("no goal: {:?}", run.order());
     };
     let below = point - Vec3::Y * 100.0;
-    assert!(!run.clone().take_arrival(below, true));
-    assert!(run.clone().take_arrival(below, false));
-    assert!(run.take_arrival(point, true));
+    let still = (0.0, 0.0);
+    assert!(!run.clone().take_arrival(below, true, still));
+    assert!(run.clone().take_arrival(below, false, still));
+    assert!(run.take_arrival(point, true, still));
+}
+
+/// T09-127: a goal the mover stops at counts as reached when something holds the puppet back
+/// within its braking distance; one held back farther out, or a goal run through, does not.
+#[test]
+fn a_stop_goal_held_back_within_the_braking_distance_is_reached() {
+    let mut world = World::new(chain(&[1, 2, 3]), Some(e(1)));
+    let mut run = run_of(
+        ordered(
+            OnLastMarker::StayForever,
+            InitialDirection::Forward,
+            (0.0, 0.0),
+            -1.0,
+        ),
+        &world,
+    );
+    // The markers are run through up to the last one, where this mover stops.
+    let point = (0..100)
+        .find_map(|_| {
+            world.tick(&mut run);
+            match run.order() {
+                Order::Goto {
+                    point,
+                    pass_through: false,
+                } => Some(point),
+                _ => None,
+            }
+        })
+        .expect("a goal to stop at");
+    // 5 m/s braking by 2.5 m/s² takes 5 m.
+    let held = |run: &mut TacticRun, short: f32| {
+        let at = point - Vec3::X * short;
+        assert!(!run.take_arrival(at, false, (5.0, 2.5)));
+        run.take_arrival(at, false, (0.0, 2.5))
+    };
+    assert!(!held(&mut run.clone(), 9.0));
+    assert!(held(&mut run, 3.0));
 }
 
 #[test]
@@ -982,4 +1020,37 @@ fn a_hand_made_marker_keeps_its_fields() {
     let mut markers = Markers::new();
     markers.insert(e(1), marker);
     assert_eq!(markers.position(e(1)), Some(Vec3::new(1.0, 2.0, 3.0)));
+}
+
+/// T09-831: a goal at the marker just reached, a little short of it, is "already there".
+#[test]
+fn a_marker_just_reached_is_not_walked_back_to() {
+    let mut world = World::new(chain(&[1, 2, 3]), Some(e(1)));
+    let mut run = run_of(
+        ordered(
+            OnLastMarker::StayForever,
+            InitialDirection::Forward,
+            (1.0, 1.0),
+            -1.0,
+        ),
+        &world,
+    );
+    let Order::Goto { point, .. } = ({
+        world.tick(&mut run);
+        run.order()
+    }) else {
+        panic!("a goal");
+    };
+    let short = point + Vec3::new(0.0, 0.0, 0.3);
+    assert!(!run.already_there(short, 10.0), "not reported reached yet");
+    world.tick(&mut run);
+    let Order::Goto { point, .. } = run.order() else {
+        panic!("it waits on the marker with the goal issued again");
+    };
+    let short = point + Vec3::new(0.0, 0.0, 0.3);
+    assert!(run.already_there(short, 10.0));
+    assert!(
+        !run.already_there(short, 0.1),
+        "farther than half a second's way"
+    );
 }

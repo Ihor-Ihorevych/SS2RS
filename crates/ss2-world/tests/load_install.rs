@@ -928,11 +928,10 @@ fn dm_stadium_is_lightmapped() {
         .count();
     assert!(lit_fences > 0);
     assert_eq!(report.lit_placements, 133);
-    // Every lit placement draws its lightmap, the one of the model with several candidate
-    // streams too (T07-045).
+    // Every lit placement draws its lightmap, and every model has the stream of the modifier's name.
     assert_eq!(
-        (report.lightmapped, report.unlit_no_uvs, report.several),
-        (133, 0, 1),
+        (report.lightmapped, report.unlit_no_uvs, report.by_name),
+        (133, 0, report.lit_models),
         "{report:?}"
     );
 }
@@ -986,7 +985,7 @@ fn lightmap_uv_id(vfs: &dyn Vfs, model: &ss2_world::scene::ModelData) -> Option<
 /// T04-047: every lit animated placement of the install gets its own lightmap (or a line saying why not, the same
 /// reasons a static placement would have), counted across every distinct world (58 levels; `SS2_LOAD_ALL=1` is not
 /// needed, unlike `every_level_is_lightmapped`, since this only sums the lightmap fields, not every other check).
-/// As measured: 2,046 lit animated placements, every one lightmapped (`unlit_animated` stays 0).
+/// As measured: 2,059 lit animated placements, every one lightmapped (`unlit_animated` stays 0).
 #[test]
 fn every_lit_animated_placement_gets_its_lightmap() {
     let dir = ss2_testkit::require_game_data!();
@@ -1019,14 +1018,13 @@ fn every_lit_animated_placement_gets_its_lightmap() {
     );
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(unlit_animated, 0);
-    assert_eq!(animated_lightmapped, 2_046);
+    assert_eq!(animated_lightmapped, 2_059);
 }
 
-/// T01-420's test vectors of several candidates tied on overlap, decided by each placement's
-/// own lightmap (stage 2): `platform_03` takes UV id 5 (slot 2) in `1_7_city_metropolis`, the two
-/// `1_4_approachingcity` terrain pieces UV id 3 (slot 0).
+/// Models with several unwraps: the one of the modifier's name is taken (`platform_03` UV id 5 in
+/// `1_7_city_metropolis`, the two `1_4_approachingcity` terrain pieces UV id 3).
 #[test]
-fn tied_streams_go_by_each_placements_own_lightmap() {
+fn models_with_several_unwraps_take_the_named_one() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = discover_levels(&vfs).unwrap();
@@ -1109,9 +1107,8 @@ fn every_level_is_lightmapped() {
         lit_instances += lit;
         animated_lit_instances += animated_lit;
         eprintln!(
-            "{:<24} lit {:>4}/{:<4} placements ({:>3} no UVs, {} bad texture, {:>3} dropped); \
-             models {:>3}: one {:?}, several {} ({} tied, {} variants; placements by overlap \
-             {}, by lit fraction {}, by order {}), near miss {} ({} not slot 0), none in range {}",
+            "{:<24} lit {:>4}/{:<4} placements ({:>3} no UVs, {} bad texture, {:>3} dropped); models {:>3}: by name \
+             {}, guessed {:?}, none {}",
             info.id,
             r.lightmapped,
             r.lit_placements,
@@ -1119,15 +1116,8 @@ fn every_level_is_lightmapped() {
             r.unlit_texture,
             r.dropped,
             r.lit_models,
-            r.one_candidate,
-            r.several,
-            r.several_tied,
-            r.variant_models,
-            r.several_by_overlap,
-            r.several_by_lit_fraction,
-            r.several_by_order,
-            r.near_miss,
-            r.near_miss_not_slot_zero,
+            r.by_name,
+            r.guessed,
             r.none_in_range
         );
         all.lit_placements += r.lit_placements;
@@ -1137,17 +1127,10 @@ fn every_level_is_lightmapped() {
         all.unlit_animated += r.unlit_animated;
         all.dropped += r.dropped;
         all.lit_models += r.lit_models;
-        all.several += r.several;
-        all.several_tied += r.several_tied;
-        all.variant_models += r.variant_models;
-        all.several_by_overlap += r.several_by_overlap;
-        all.several_by_lit_fraction += r.several_by_lit_fraction;
-        all.several_by_order += r.several_by_order;
-        all.near_miss += r.near_miss;
-        all.near_miss_not_slot_zero += r.near_miss_not_slot_zero;
+        all.by_name += r.by_name;
         all.none_in_range += r.none_in_range;
-        for (k, n) in r.one_candidate {
-            *all.one_candidate.entry(k).or_default() += n;
+        for (k, n) in r.guessed {
+            *all.guessed.entry(k).or_default() += n;
         }
     }
     eprintln!(
@@ -1161,12 +1144,9 @@ fn every_level_is_lightmapped() {
     // counted by `unlit_no_uvs`/`unlit_texture` like a static one; `unlit_animated` is the residual count of
     // those left unlit for neither reason, which has stayed 0 for every level the loader has been run against.
     assert_eq!(all.unlit_animated, 0, "{all:?}");
-    // As measured: the 18,195 lit placements of `ss2-format-wld` (58 levels), static and animated alike. Placements
-    // of models without any UV stream in [0, 1] (a departure from the spec's slot-0 fallback) are drawn unlit, and
-    // one placement of `dm_cockaleekie` is not in the scene. Before T07-044, 2,198 were drawn unlit for lack of a
-    // single candidate stream; before T07-045, 1,002 (the 902 placements of models with several candidate streams
-    // too); between T04-044 and T04-047, 2,046 of them (every lit animated placement) counted as `unlit_animated`
-    // instead of here, since the skinned pipeline had no lightmap at all.
+    // As measured: the 18,195 lit placements of `ss2-format-wld` (58 levels), static and animated alike. 50 are of a
+    // model with neither a stream of the modifier's name nor one in [0, 1] and are drawn unlit, and one placement of
+    // `dm_cockaleekie` is not in the scene. Before T04-143 chose by name, 100 were unlit for want of a stream.
     assert_eq!(
         (
             all.lit_placements,
@@ -1174,41 +1154,13 @@ fn every_level_is_lightmapped() {
             all.unlit_no_uvs,
             all.dropped
         ),
-        (18_195, 18_094, 100, 1)
+        (18_195, 18_144, 50, 1)
     );
-    // The models, by the rule that applied: one candidate (by its slot); several; no candidate
-    // (least overlap in [0, 1], and how often that is not slot 0); no stream in [0, 1] (left
-    // unlit).
+    // The models, by the rule that applied: the stream of the modifier's name, a guess from the layout (by its
+    // position), or no stream.
     assert_eq!(
-        all.one_candidate,
-        BTreeMap::from([(0, 2_021), (1, 195), (2, 36), (3, 2), (4, 1)])
-    );
-    assert_eq!(
-        (
-            all.lit_models,
-            all.several,
-            all.near_miss,
-            all.near_miss_not_slot_zero,
-            all.none_in_range
-        ),
-        (2_645, 209, 156, 28, 25)
-    );
-    // Of the several-candidate models, those tied on overlap (each placement chooses); their
-    // lightmapped placements by the stage that decided: overlap (stage 1), the placement's own
-    // lit fraction (stage 2), the stage-3 order; and the model variants that took. As measured
-    // against the retail install (58 levels): this had already drifted from an earlier number
-    // before T04-047 (confirmed unrelated to it: the same numbers measure on the code before this
-    // task), uncaught because this test needs `SS2_LOAD_ALL=1` (release) with real game data,
-    // rarely run.
-    assert_eq!(
-        (
-            all.several_tied,
-            all.several_by_overlap,
-            all.several_by_lit_fraction,
-            all.several_by_order,
-            all.variant_models
-        ),
-        (159, 178, 237, 431, 28)
+        (all.lit_models, all.by_name, &all.guessed, all.none_in_range),
+        (2_645, 2_636, &BTreeMap::from([(0, 6), (1, 1)]), 2)
     );
 }
 
@@ -1678,4 +1630,29 @@ fn shared_biped_animations_keep_a_smaller_skeleton_its_own_height() {
         }
     }
     assert!(heights.len() >= 4, "{heights:?}");
+}
+
+/// A model's fade distance (T04-085) reaches the scene: the jungle's big waterfall has one past any level's size, so
+/// its blended surfaces are drawn with the ordinary ones.
+#[test]
+fn the_jungle_waterfall_carries_its_fade_distance() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let info = level(&levels, "1_1_jungle");
+    let scene = load_level(&vfs, &info.wld, &LoadOptions::default(), &mut |_| {}).unwrap();
+    for wanted in ["waterfall_new.mdl", "waterfall_02/water.mdl"] {
+        let model = scene
+            .models
+            .iter()
+            .find(|m| m.name.to_ascii_lowercase().ends_with(wanted))
+            .unwrap_or_else(|| panic!("no {wanted}"));
+        eprintln!("{wanted}: fade distance {}", model.fade_distance);
+    }
+    let fall = scene
+        .models
+        .iter()
+        .find(|m| m.name.to_ascii_lowercase().ends_with("waterfall_new.mdl"))
+        .unwrap();
+    assert!(fall.fade_distance > 500.0, "{}", fall.fade_distance);
 }

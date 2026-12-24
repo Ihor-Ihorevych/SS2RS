@@ -56,3 +56,12 @@ fn the_volcano_smoke_settles_in_its_particles_longest_life() {
     .expect("the volcano smoke reads");
     assert_eq!(super::settle_time(&smoke), 8.0);
 }
+
+#[test]
+fn a_second_start_of_a_running_effect_plays_it_again() {
+    use ss2_game::entities::EffectState::{Started, Stopped};
+    assert!(super::begins_anew((Started, 1), (Started, 2)));
+    assert!(!super::begins_anew((Started, 2), (Started, 2)));
+    assert!(super::begins_anew((Started, 2), (Stopped, 2)));
+    assert!(!super::begins_anew((Stopped, 1), (Stopped, 2)));
+}

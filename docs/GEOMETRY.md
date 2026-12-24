@@ -70,9 +70,6 @@ short of the edge; an exact tangent is not tested).
 
 ## Not covered (follow-up T07-001b)
 
-- **Oriented box overlap** (separating axis test) and **capsule and oriented-box sweeps**; sweeps of a box against a sphere.
-- **Triangles and meshes** (the static world: T07-002, T07-003).
-- **A single set of primitives for the whole engine.** `ss2-render-api` has its own `Aabb`, `Sphere` and `Plane` (T04-004, for frustum
-  culling) because the render contract may not depend on the physics crate. They should become one set in `ss2-core`; that is a
-  cross-crate change that needs an RFC.
+- **Oriented boxes outside a query.** `QueryWorld` casts and overlaps boxes, turned or not, against every collider (by a separating axis test, and a box against a sphere by moving the sphere the other way). `Obb` itself has no public overlap or sweep: nothing outside `ss2-physics` would call one (`Obb` is used there by the debug drawing only).
+- **A single set of `Aabb`, `Sphere` and `Plane`** for `ss2-render-api` and `ss2-physics`: proposed in RFC 0016, not decided.
 - **The cross-architecture bit-for-bit check** (T07-026) and benchmarks of the queries (T07-017).

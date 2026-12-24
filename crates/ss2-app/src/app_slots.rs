@@ -173,11 +173,17 @@ impl App {
             .map(|dir| list_saves(dir, SystemTime::now()))
             .unwrap_or_default()
             .into_iter()
-            .map(|(entry, _)| entry)
+            .map(|(mut entry, _)| {
+                // The save keeps the name it was made with; the list shows the language in force.
+                if let Some(name) = self.levels.shown_name_if_known(&entry.level_id) {
+                    entry.level = name;
+                }
+                entry
+            })
             .collect();
         let mut screen = SlotScreen::new(mode, entries);
         if let Some(Phase::Playing(playing)) = &self.phase {
-            screen.set_default_name(&playing.name);
+            screen.set_default_name(&self.levels.shown_name(&playing.level_id));
         }
         if mode == SlotMode::Save && !self.can_save_now() {
             screen.set_message("The game cannot be saved now.");

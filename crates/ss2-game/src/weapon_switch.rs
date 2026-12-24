@@ -2,7 +2,7 @@
 //! Builds on T09-033's [`crate::weapon_state::WeaponMachine`] and T09-034's
 //! [`crate::weapon_data`]: [`PlayerWeapons`] is the player's own owned-weapon set, current weapon
 //! and pending switch, driving exactly one `WeaponMachine` at a time through a real put-down then
-//! bring-up, and feeding it the owner-level boring clock T09-033's own module docs left open.
+//! bring-up, and telling each hand's weapon of the other's shots (the owner is bored, not a weapon).
 //!
 //! Source: `docs/re/weapon-pickups.md` sections 2-3 (the starting weapons, the strength order,
 //! receiving a weapon and the auto-change setting). Both pages' own confidence notes apply (medium,
@@ -48,7 +48,9 @@
 //! T01-114).
 
 use crate::play::coop_replication::InventoryNet;
-use crate::weapon_data::{AmmoKind, Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache};
+use crate::weapon_data::{
+    AMMO_KIND_COUNT, AmmoKind, Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache,
+};
 use crate::weapon_slots::{SLOT_COUNT, SlotWeapon, WeaponSelection, slot_weapons};
 use crate::weapon_state::{ChargeClock, WeaponEvent, WeaponMachine, WeaponState};
 use ss2_vfs::Vfs;
@@ -112,15 +114,15 @@ pub fn strength_rank(index: u16) -> Option<u8> {
         .map(|p| p as u8)
 }
 
-/// The circular saw (0), the zap gun (1) and the Colt (12) — without the saw in `deathmatch`
+/// The circular saw (0), the zap gun (1) and the Colt (12) — without the zap gun in `deathmatch`
 /// (`docs/re/weapon-pickups.md` section 2, `samGetDefaultWeapons`).
 #[must_use]
 pub fn starting_weapons(deathmatch: bool) -> OwnedWeapons {
     let mut owned = OwnedWeapons::EMPTY;
     if !deathmatch {
-        owned.insert(0);
+        owned.insert(1);
     }
-    owned.insert(1);
+    owned.insert(0);
     owned.insert(12);
     owned
 }
@@ -288,12 +290,11 @@ pub struct PlayerWeapons {
     /// `now` (which restarts at `0.0` every time a fresh machine is created).
     #[serde(default)]
     clock: f64,
-    /// When, on `clock`'s own timeline, any weapon this player has held last fired — the seed
-    /// [`WeaponMachine::seed_boring_clock`] gets every time a new machine is created.
-    #[serde(default)]
-    last_any_fire: Option<f64>,
     #[serde(default)]
     ammo: Inventory,
+    /// The player sits in a ride ([`set_riding`](Self::set_riding)).
+    #[serde(default)]
+    riding: bool,
     /// When, on `clock`, the last change of weapon began: what the on-screen list counts from.
     #[serde(default)]
     list_shown_at: Option<f64>,
@@ -316,6 +317,9 @@ pub struct PlayerWeapons {
     /// The player's combo wielding switch.
     #[serde(default)]
     dual_switch: bool,
+    /// The combo switch is refused now ([`Self::bar_dual_wielding`]).
+    #[serde(skip)]
+    dual_barred: bool,
     /// The weapon wanted in the left hand while combo wielding.
     #[serde(default)]
     left_chosen: Option<u16>,
@@ -327,6 +331,9 @@ pub struct PlayerWeapons {
     /// The left hand's own fire button (combo wielding only).
     #[serde(default)]
     alt_trigger: bool,
+    /// T09-038: the ammunition the co-op host last said this player has (a client's copy only).
+    #[serde(skip)]
+    host_ammo: Option<[u16; AMMO_KIND_COUNT]>,
 }
 
 impl PlayerWeapons {
@@ -352,8 +359,8 @@ impl PlayerWeapons {
             pending_to: None,
             desired: None,
             clock: 0.0,
-            last_any_fire: None,
             ammo: Inventory::new(),
+            riding: false,
             list_shown_at: None,
             pressed_slot: None,
             last_chosen: None,
@@ -361,10 +368,12 @@ impl PlayerWeapons {
             last_shot: [None; 2],
             combo: false,
             dual_switch: false,
+            dual_barred: false,
             left_chosen: None,
             choose_held: false,
             choosing_left: false,
             alt_trigger: false,
+            host_ammo: None,
         };
         let mut discarded = Vec::new();
         this.equip(start, cache, vfs, &mut discarded);
@@ -405,12 +414,19 @@ impl PlayerWeapons {
         self.alt_trigger = held;
     }
 
+    /// The player rides, has his hands full or looks through the sniper's scope: the combo
+    /// switch does not move, by either of its keys (`ToggleDualWielding`). Said every frame.
+    pub fn bar_dual_wielding(&mut self, barred: bool) {
+        self.dual_barred = barred;
+    }
+
     /// Switch combo wielding on or off (`ToggleDualWielding`); on, a hand that is empty gets a
     /// second copy of the weapon held. Ignored (`false`) without the combo weapons option, with
     /// the Serious Bomb in hand and while either weapon is busy.
     pub fn toggle_dual_wielding(&mut self) -> bool {
         let rest = |m: &WeaponMachine| matches!(m.state(), WeaponState::Idle | WeaponState::Boring);
         if !self.combo
+            || self.dual_barred
             || self.current == Some(SERIOUS_BOMB_INDEX)
             || self.machine.as_ref().is_some_and(|m| !rest(m))
             || self.left.as_ref().is_some_and(|l| !rest(&l.machine))
@@ -524,7 +540,6 @@ impl PlayerWeapons {
         {
             data.configure_inventory(&mut self.ammo);
             let mut machine = WeaponMachine::new();
-            machine.seed_boring_clock(self.last_any_fire.map(|t| (self.clock - t) as f32));
             for event in machine.begin_bring_up(&data.timing, at_once) {
                 out.push(InventoryEvent::Left { weapon, event });
             }
@@ -549,7 +564,8 @@ impl PlayerWeapons {
 
     /// A co-op client's inventory takes what the host says (T08-045): the owned weapons always, the
     /// ammunition when `with_ammo` (not while the client is firing and its own count runs ahead of the
-    /// snapshot). A held weapon the host seat does not own is put down for `host_weapon` or the best one.
+    /// snapshot). While it is firing, only what the host's count rose by since its last word is added, for that
+    /// was picked up (T09-038); shots only lower it. A held weapon the host seat does not own is put down for `host_weapon` or the best one.
     /// An empty `net` (the host has not said yet) changes nothing.
     pub fn apply_replicated(
         &mut self,
@@ -568,9 +584,19 @@ impl PlayerWeapons {
         if gained.count_ones() == 1 && !before.is_empty() {
             self.receive_weapon(gained.trailing_zeros() as u16);
         }
-        if with_ammo {
-            for kind in AmmoKind::ALL {
-                self.ammo.set_count(kind, u32::from(net.ammo[kind.index()]));
+        let said = self.host_ammo.replace(net.ammo);
+        for kind in AmmoKind::ALL {
+            let host = net.ammo[kind.index()];
+            if with_ammo {
+                self.ammo.set_count(kind, u32::from(host));
+            } else if let Some(said) = said {
+                let gained = u32::from(host.saturating_sub(said[kind.index()]));
+                let own = self.ammo.count(kind);
+                // Never more than the host has: its count is the later one to fall.
+                let with_gain = (own + gained).min(u32::from(host));
+                if with_gain > own {
+                    self.ammo.set_count(kind, with_gain);
+                }
             }
         }
         if self.heading().is_some_and(|w| !self.owned.contains(w)) {
@@ -661,6 +687,54 @@ impl PlayerWeapons {
     #[must_use]
     pub fn is_switching(&self) -> bool {
         self.pending_to.is_some() || self.desired.is_some()
+    }
+
+    /// Whether the scope of the weapon in hand may be up: it is the sniper rifle and it is not being put down
+    /// (`CSniperWeaponEntity::PutDown` ends the zoom as the put-down starts).
+    #[must_use]
+    pub fn may_zoom(&self) -> bool {
+        self.current == Some(crate::sniper_zoom::SNIPER) && self.pending_to.is_none()
+    }
+
+    /// Say every frame whether the player sits in a ride. Getting in puts both weapons down and getting out takes
+    /// the same ones up again (`PutDownWeapons`): each time they are new weapons that come up, so no charge, spin
+    /// or beam survives a ride.
+    pub fn set_riding(
+        &mut self,
+        riding: bool,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+    ) -> Vec<InventoryEvent> {
+        let mut out = Vec::new();
+        if riding == self.riding {
+            return out;
+        }
+        self.riding = riding;
+        let Some(held) = self.current else {
+            return out;
+        };
+        let to = self.desired.or(self.pending_to).unwrap_or(held);
+        if riding {
+            // Down they go, and stay down: [`Self::step`] does nothing until the ride is left.
+            if let Some(data) = cache.get(vfs, held)
+                && let Some(machine) = self.machine.as_mut()
+            {
+                for event in machine.begin_put_down(&data.timing, true) {
+                    out.push(InventoryEvent::Weapon {
+                        weapon: held,
+                        event,
+                    });
+                }
+            }
+            (self.desired, self.pending_to) = (Some(to), None);
+            self.left = None;
+        } else {
+            if self.equip(to, cache, vfs, &mut out) {
+                self.desired = None;
+            }
+            self.arrange_left(false, cache, vfs, &mut out);
+        }
+        out
     }
 
     /// The ammunition this inventory's weapons draw from and a pickup would refill.
@@ -937,6 +1011,9 @@ impl PlayerWeapons {
             return out;
         }
         self.clock += f64::from(dt);
+        if self.riding {
+            return out;
+        }
 
         if self.machine.is_none() {
             // Nothing held yet (construction could not load it): retry every tick a switch is
@@ -1005,8 +1082,11 @@ impl PlayerWeapons {
             for event in events {
                 let fired = matches!(event, WeaponEvent::Fired { .. });
                 if fired {
-                    self.last_any_fire = Some(self.clock);
                     self.last_shot[0] = Some(self.clock);
+                    // One owner for both hands: neither is bored after the other's shot.
+                    if let Some(left) = self.left.as_mut() {
+                        left.machine.mark_busy();
+                    }
                 }
                 out.push(InventoryEvent::Weapon {
                     weapon: current,
@@ -1044,8 +1124,10 @@ impl PlayerWeapons {
                 .step_gated(dt, left_trigger, may_start, &timing, &mut ammo)
             {
                 if matches!(event, WeaponEvent::Fired { .. }) {
-                    self.last_any_fire = Some(self.clock);
                     self.last_shot[1] = Some(self.clock);
+                    if let Some(right) = self.machine.as_mut() {
+                        right.mark_busy();
+                    }
                 }
                 out.push(InventoryEvent::Left { weapon, event });
             }
@@ -1065,8 +1147,8 @@ impl PlayerWeapons {
         out
     }
 
-    /// Replace the held machine with a fresh one for `to`: seeds its boring clock from
-    /// [`last_any_fire`](Self::last_any_fire), brings it up (immediately, with no delay, when
+    /// Replace the held machine with a fresh one for `to` (which starts its five seconds before boredom), brings
+    /// it up (immediately, with no delay, when
     /// nothing was held before — module docs), and configures `ammo`'s cap for its own kind
     /// ([`crate::weapon_data::WeaponData::configure_inventory`]). Returns `false` and changes
     /// nothing (logged by [`WeaponDataCache::get`]) when `to`'s data cannot be loaded — callers
@@ -1086,7 +1168,6 @@ impl PlayerWeapons {
         data.configure_inventory(&mut self.ammo);
         let immediate = self.current.is_none();
         let mut machine = WeaponMachine::new();
-        machine.seed_boring_clock(self.last_any_fire.map(|t| (self.clock - t) as f32));
         let from = self.current;
         let events = machine.begin_bring_up(&timing, immediate);
         self.machine = Some(machine);

@@ -13,7 +13,7 @@ impl MenuSkin {
         background(out, self.area.get(), UNDERLAY_TINT);
         let logo = shaped(370.0, 15.0, 225.0, 75.0);
         image(out, MenuImage::Logo, logo, WHITE);
-        let caption = view.caption;
+        let caption = &self.say("Coop", view.caption);
         Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
 
         let pulse = focus_color(time);
@@ -23,7 +23,8 @@ impl MenuSkin {
         for link in &view.links {
             let (x, y) = ((link.rect.x + link.rect.w / 2.0) / SX, link.rect.y / SY);
             let color = color_of(link.focused);
-            Self::text(out, zurich, ZURICH_SCALE, &link.label, x, y, middle, color);
+            let label = &self.say("Coop", link.label.as_str());
+            Self::text(out, zurich, ZURICH_SCALE, label, x, y, middle, color);
         }
         for row in &view.rows {
             let r = row.rect;
@@ -36,9 +37,22 @@ impl MenuSkin {
                 let at = Vec2 { x, y };
                 Self::line(out, zurich, s, at, text_height, align, color, room);
             };
-            put(row.label, r.x + 8.0 * SX, left, color, r.w * 0.5);
+            put(
+                &self.say("Coop", row.label),
+                r.x + 8.0 * SX,
+                left,
+                color,
+                r.w * 0.5,
+            );
             let centre = r.x + r.w * 0.80;
-            put(&row.value, centre, middle, PALE_BLUE, r.w * 0.24);
+            // A typed value (a name, a password) is not looked up.
+            let typed = matches!(row.label, "PLAYER NAME" | "PASSWORD" | "CHARACTER");
+            let value = match row.value.as_str() {
+                "NONE" if row.label == "PASSWORD" => self.say("Coop", "NONE"),
+                value if typed => value.into(),
+                value => self.say("Coop", value),
+            };
+            put(&value, centre, middle, PALE_BLUE, r.w * 0.24);
             if row.can_decrease {
                 put("<", r.x + r.w * 0.67, middle, color, r.w);
             }
@@ -81,6 +95,7 @@ impl MenuSkin {
                 y: (view.hints_y + 18.0 * i as f32) * SY,
             };
             let room = 580.0 * SX;
+            let line = &self.say("Coop", line.as_str());
             Self::line(out, verdana, line, at, height, middle, PALE_BLUE, room);
         }
 
@@ -89,13 +104,32 @@ impl MenuSkin {
         let enter = shaped(edge - key, bar_y, key, key);
         image(out, MenuImage::Enter, enter, WHITE);
         let (y, at) = (bar_y + 2.0, edge - key - 4.0);
-        Self::text(out, verdana, small, "select", at, y, right, PALE_BLUE);
+        Self::text(
+            out,
+            verdana,
+            small,
+            &self.say("Coop", "select"),
+            at,
+            y,
+            right,
+            PALE_BLUE,
+        );
         image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
         let at = 54.5 + key + 4.0;
-        Self::text(out, verdana, small, "back", at, y, left, PALE_BLUE);
+        Self::text(
+            out,
+            verdana,
+            small,
+            &self.say("Coop", "back"),
+            at,
+            y,
+            left,
+            PALE_BLUE,
+        );
         for action in &view.actions {
             let x = (action.rect.x + action.rect.w / 2.0) / SX;
-            Self::text(out, verdana, small, &action.label, x, y, middle, PALE_BLUE);
+            let label = &self.say("Coop", action.label.as_str());
+            Self::text(out, verdana, small, label, x, y, middle, PALE_BLUE);
         }
 
         if let Some(name) = &view.naming {

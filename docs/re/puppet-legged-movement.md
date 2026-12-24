@@ -53,7 +53,7 @@ A forced moving-animation pose (`en_mapDesiredPose`) overrides the result while 
 - **Thrust** is added when it desires moving and either the desired y is above **0.1** or `CanAddHorizontalThrustInDirection` allows the direction (move type `MT_DRIVE_STEER_LOOK`: always). The joint's target speed is the wished speed with thrust and 0 without.
 - **Axes:** swimmers, divers and fliers drive the joint in three dimensions. On land the direction is horizontal, and on the floor, more than 0.2 s after a jump, its part along the floor normal is removed (the walk follows the slope). A swimmer whose desired y is above the sine of **-30 degrees** (-0.5) drives horizontally only.
 - **Forces:** acceleration = mass x `pep_fAcceleration` x the puppet's multiplier x the band's; braking the same with `pep_fDecceleration`. In the two-dimensional case:
-  - on the floor, both x `2 x k x n`, `n` = the downward part of the floor normal; `k` = (a member of the floor's material, or **0.707** when the contact has no material) x **0.707** (0.5 is only the value kept while nothing was touched). On flat ground without a material the factor `2 x k` is therefore about 1.0;
+  - on the floor, both x `2 x k x n`, `n` = the downward part of the floor normal; `k` = (the friction number of the floor's material, `CMaterialAttributes.2`, or **0.707** when the contact has no material) x **0.707** (read from the game module's data, T09-800; 0.5 is only the value of `k` kept while nothing was touched). On flat ground without a material the factor is about 1; on grass (0.983) 1.39, on stone (0.775) 1.10, on ice (0.173) 0.24. Ported: `ss2-game::inertia::floor_grip`;
   - off the floor, the air-control rule of `bouncer-motor-joint-rules.md` section 2;
   - a puppet that never touched the floor gets 0 for both.
 
@@ -82,13 +82,15 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 
 #### 7.1 Minimum steering radius
 
-(**medium-low**) `AdjustDesiredTempoWhenCantStrafeHorizontally`, not during braking. `r = en_fMinSteerR x 1.15` while moving forward, `x 1.5` otherwise. Two circles of radius `r` lie beside the puppet, centres `1 + r` m to the left and right of its front. A goal inside either one cannot be turned to:
+(**medium-low**) `AdjustDesiredTempoWhenCantStrafeHorizontally`, not during braking. `r = en_fMinSteerR x 1.15` while moving forward, `x 1.5` otherwise. Two circles of radius `r` lie beside the puppet (height left out), centres `1 + r` m to the left and right of its front. A goal inside either one cannot be turned to:
 
 - with `ma_bSlowDownWhenGPIsInSteerR`: the puppet is flagged as slowing down to reach the goal for **0.8 s**: `CalculateMovingAndRotatingRatio` then zeroes the level part of the wanted movement, so it turns while losing speed (the hovercraft step brakes on the same flag);
 - else, when the puppet may not move backwards or moves in 3D: for **0.5 s** it drives along its front, away from the goal's circle, instead of at the goal;
 - else (it may back up): for **1.0 s** it wants to go backwards, and once it no longer moves forward the tempo is the reverse of the direction to the goal.
 
 `en_fMinSteerR` starts at 10 m, then `ma_fInitialSteerRadius` of the parameters. With `ma_bAdjustSteeringRadius`, a puppet that cannot strafe and whose wanted heading turn is at the limit (`ma_fHeadingAngleForMaxSteering`) measures it (`AdjustMinSteeringRadius`): after more than **0.2 s** of that without a break, at most every **0.1 s**, `R = |linear velocity| / |angular velocity|`; the first value over a zero radius is taken whole, later ones move `en_fMinSteerR` by **0.01** of the difference.
+
+**In the data (T09-815):** no walking enemy sets `ma_bUseSteeringRadius`. The non-strafers that do are aircraft, `dropship_mental.ep` and `simba_bomber.ep`, both with `ma_bSlowDownWhenGPIsInSteerR`.
 
 ## Invariants
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::weapon_data::{AmmoKind, WeaponData, WeaponDataCache};
-use crate::weapon_state::{WeaponEvent, WeaponTimingParams};
+use crate::weapon_state::{WeaponEvent, WeaponState, WeaponTimingParams};
 use ss2_vfs::MemoryVfs;
 
 /// A minimal [`WeaponData`] with just the numbers a test needs; every other member is zero/`false`
@@ -49,14 +49,14 @@ fn cache_with(entries: &[(u16, WeaponData)]) -> WeaponDataCache {
 }
 
 #[test]
-fn starting_weapons_are_the_saw_zap_gun_and_colt_without_the_saw_in_deathmatch() {
+fn starting_weapons_are_the_saw_zap_gun_and_colt_without_the_zap_gun_in_deathmatch() {
     let sp = starting_weapons(false);
     assert!(sp.contains(0) && sp.contains(1) && sp.contains(12));
     assert_eq!(sp.iter().count(), 3);
 
     let dm = starting_weapons(true);
-    assert!(!dm.contains(0), "no saw in deathmatch");
-    assert!(dm.contains(1) && dm.contains(12));
+    assert!(!dm.contains(1), "no zap gun in deathmatch");
+    assert!(dm.contains(0) && dm.contains(12));
     assert_eq!(dm.iter().count(), 2);
 }
 
@@ -792,6 +792,35 @@ fn the_replica_overwrites_a_drifted_ammo_count_but_not_while_firing() {
     assert_eq!(client.inventory_net().ammo, net.ammo);
 }
 
+/// T09-038: bullets picked up with the fire key down reach the gun at once, and shots the host has not counted yet
+/// are not given back.
+#[test]
+fn ammunition_picked_up_while_firing_reaches_the_client() {
+    let (mut client, mut cache, vfs) = client_with_host_weapons();
+    let bullets = |c: &PlayerWeapons| c.ammo().count(AmmoKind::Bullets);
+    let mut net = client.inventory_net();
+    let mut hear = |c: &mut PlayerWeapons, count: u16, quiet: bool| {
+        net.ammo[AmmoKind::Bullets.index()] = count;
+        c.apply_replicated(&net, None, quiet, &mut cache, &vfs);
+    };
+    hear(&mut client, 10, true);
+    // Seven shots here, of which the host has counted four.
+    client.ammo_mut().set_count(AmmoKind::Bullets, 3);
+    hear(&mut client, 6, false);
+    assert_eq!(bullets(&client), 3, "its own shots are not given back");
+    hear(&mut client, 56, false);
+    assert_eq!(bullets(&client), 53, "50 picked up");
+    hear(&mut client, 56, false);
+    assert_eq!(bullets(&client), 53, "and only once");
+    // A gun that ran dry fires again.
+    client.ammo_mut().set_count(AmmoKind::Bullets, 0);
+    hear(&mut client, 2, false);
+    hear(&mut client, 22, false);
+    assert_eq!(bullets(&client), 20);
+    hear(&mut client, 21, true);
+    assert_eq!(bullets(&client), 21, "the fire key is up: the host's count");
+}
+
 #[test]
 fn a_held_weapon_the_host_seat_lost_is_put_down_for_its_weapon() {
     let (mut client, mut cache, vfs) = client_with_host_weapons();
@@ -885,4 +914,65 @@ fn a_client_s_new_weapon_comes_to_its_hand() {
     assert_ne!(client.chosen(), Some(strongest));
     client.apply_replicated(&all, None, true, &mut cache, &vfs);
     assert_eq!(client.chosen(), Some(strongest));
+}
+
+#[test]
+fn neither_combo_key_moves_the_switch_while_it_is_barred() {
+    let (mut pw, _, _) = pair();
+    pw.set_combo_weapons(true);
+    pw.bar_dual_wielding(true);
+    assert!(!pw.toggle_dual_wielding());
+    pw.hold_choose_left(true);
+    assert!(!pw.fires_separately());
+    pw.hold_choose_left(false);
+    pw.bar_dual_wielding(false);
+    pw.hold_choose_left(true);
+    assert!(pw.fires_separately());
+}
+
+#[test]
+fn the_scope_ends_as_the_sniper_is_put_down() {
+    let d = data(0.5, 1.0, None, 0, 0);
+    let mut cache = cache_with(&[(12, d), (13, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        OwnedWeapons::EMPTY,
+        AutoChangeWeapon::Off,
+        13,
+        &mut cache,
+        &vfs,
+    );
+    pw.give_weapon(12);
+    assert!(pw.may_zoom());
+    pw.request_switch(SwitchRequest::Index(12), &mut cache, &vfs)
+        .unwrap();
+    pw.step(0.1, false, &mut cache, &vfs);
+    assert_eq!(pw.current(), Some(13), "still in the hand, going down");
+    assert!(!pw.may_zoom());
+}
+
+#[test]
+fn a_ride_takes_the_charge_away_and_the_weapon_comes_up_again_after_it() {
+    let mut d = data(0.5, 0.2, None, 0, 0);
+    d.timing.charging_flag = true;
+    d.timing.charging_time = 1.0;
+    let mut cache = cache_with(&[(10, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        OwnedWeapons::EMPTY,
+        AutoChangeWeapon::Off,
+        10,
+        &mut cache,
+        &vfs,
+    );
+    pw.step(0.3, true, &mut cache, &vfs);
+    let state = |pw: &PlayerWeapons| pw.machine().unwrap().state();
+    assert_eq!(state(&pw), WeaponState::Charging);
+    pw.set_riding(true, &mut cache, &vfs);
+    // Twenty seconds in the ride: nothing fires, nothing gets bored.
+    for _ in 0..200 {
+        assert_eq!(pw.step(0.1, true, &mut cache, &vfs), Vec::new());
+    }
+    pw.set_riding(false, &mut cache, &vfs);
+    assert_eq!(state(&pw), WeaponState::BringingUp);
 }

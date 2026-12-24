@@ -59,7 +59,7 @@ Read from the engine's behaviour (medium confidence): every text in the game's c
 
 The original asks the system for the abbreviated language name of the user's locale (`ENU`, `DEU`) and looks for a folder of `Locales/` with that name, then for one that shares its leading letters (medium confidence; how many letters is not certain). With a locale set, a file is read from `Locales/<locale>/<full path>` when it is there, else from the base tree.
 
-Ours (`ss2-app`'s `strings.rs`, `ss2_vfs::LocalizedVfs`): the options row, else `str_strCurrentLocale`, else the system's language (exact folder name, else its first two letters); `english` asks for `enu`. The overlay is applied to `.dsc`, `.crt` and `.srt` only. The menu screens' keys that our menus use are listed in `ss2_ui`'s `menu_strings.rs`. Our own strings (`SS2RS*` keys) come with the build (`own_deu.txt`, German only). No language folder of the retail install has fonts.
+Ours (`ss2-app`'s `strings.rs`, `ss2_vfs::LocalizedVfs`): the options row, else `str_strCurrentLocale`, else the system's language (exact folder name, else its first two letters); `english` asks for `enu`. The overlay is applied to `.dsc`, `.crt` and `.srt` only. The menu screens' keys that our menus use are listed in `ss2_ui`'s `menu_strings.rs`. Level, episode and character names (`.nfo` `NAME`, a tagged text) are looked up where they are shown; what is stored (saves, records) keeps the data's English name. Our own strings (`SS2RS*` keys) come with the build (`own_deu.txt`, German only). No language folder of the retail install has fonts.
 
 ## Reader invariants
 

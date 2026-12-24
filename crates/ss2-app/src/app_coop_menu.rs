@@ -112,7 +112,7 @@ impl App {
             .clone()
             .or_else(|| self.coop_ux.prefs.name.clone())
             .unwrap_or_else(|| "Sam".to_owned());
-        let mut screen = CoopMenu::new(self.levels.entries(), DEFAULT_LEVEL, &name);
+        let mut screen = CoopMenu::new(self.levels.shown_entries(), DEFAULT_LEVEL, &name);
         screen.set_port(self.coop_ux.prefs.host_port());
         screen.set_max_players(
             self.coop_ux.prefs.host_max_players(),
@@ -131,7 +131,10 @@ impl App {
         let looks = looks.unwrap_or_default();
         let mine = self.coop_ux.prefs.character.as_deref().unwrap_or_default();
         let chosen = looks.iter().position(|l| l.id == mine).unwrap_or(0);
-        screen.set_characters(looks.iter().map(|l| l.name.clone()).collect(), chosen);
+        screen.set_characters(
+            looks.iter().map(|l| self.levels.said(&l.name)).collect(),
+            chosen,
+        );
         self.coop_ux.looks = looks.into_iter().map(|l| l.id).collect();
         screen.set_password(&self.coop_ux.host_password);
         screen.set_paste_button(cfg!(target_os = "android"));

@@ -364,6 +364,34 @@ fn a_wound_up_throw_sends_a_crate_a_stone_and_the_banana_off_at_fifty_metres_a_s
     }
 }
 
+/// T09-817: on proteins the carrier's limits are 1000 kg, and a prop of 500 kg is turned with the
+/// view as a light one is; after the power-up the normal set is back (the original's is not).
+#[test]
+fn the_proteins_power_up_lifts_the_carry_limits_while_it_runs() {
+    let (mut world, ids) = world();
+    let prop = ids[2];
+    world.props.get_mut(&prop).unwrap().mass = 500.0;
+    assert!(world.take_prop(prop));
+    let turned = |world: &mut GameplayWorld| {
+        world.props.get_mut(&prop).unwrap().grip = None;
+        let before = world.props.get(&prop).unwrap().rotation;
+        world.turn_carried(prop, Vec3::NEG_Z, 0.1);
+        world.turn_carried(prop, Vec3::X, 0.1);
+        world.props.get(&prop).unwrap().rotation != before
+    };
+    assert!(!turned(&mut world));
+    world.set_carrier_proteins(true);
+    assert_eq!(world.carry_limits().max_carrying_mass, 1000.0);
+    assert!(turned(&mut world));
+    let speed = world.carry_limits().throw_speed(500.0, 1.0);
+    assert!((speed - 50.0).abs() < 1e-3);
+    world.set_carrier_proteins(false);
+    assert_eq!(
+        world.carry_limits(),
+        crate::weights::ObjectManipulation::PLAYER
+    );
+}
+
 /// T09-020c: the gong of `3_5_bossarena`: a motor whose first body is the world and whose
 /// second is the prop, turned so that its X axis is the world's -Z, slides the prop out along
 /// that axis to the position a script gives, at the speed it gives, and back.
@@ -678,4 +706,60 @@ fn only_a_compact_box_is_swept_as_its_own_hull() {
     assert!(whole_of(&[boxed(Vec3::new(0.9, 7.4, 0.2))], origin).is_none());
     assert!(whole_of(&[hull(HullKind::Sphere { radius: 0.5 })], origin).is_none());
     assert!(whole_of(&[crate_box, crate_box], origin).is_none());
+}
+
+/// T09-828: the hands' own motion stays with a thing let go; a throw adds to it.
+#[test]
+fn a_prop_put_down_keeps_the_speed_the_hands_gave_it() {
+    let (mut world, ids) = world();
+    let physics = QueryWorld::default();
+    let eye = world.prop(ids[2]).unwrap().position + Vec3::Y * 2.0;
+    assert!(world.take_prop(ids[2]));
+    world.carry_prop(&physics, eye, Vec3::X, 2.0, 1.0 / 60.0);
+    assert!(world.release_prop(Vec3::ZERO));
+    let velocity = world.prop(ids[2]).unwrap().loose.unwrap().velocity();
+    assert!(velocity.x > 1.0, "{velocity}");
+}
+
+/// T09-828: a prop whose record has "collision effects" off makes none.
+#[test]
+fn a_prop_with_collision_effects_off_throws_up_no_splash() {
+    let mut record = prop(1, [0.0, 0.0, 0.0], STONE);
+    record = record.member("SPropEntity", "11", RecordValue::Int(0));
+    let mut spawned = GameplayWorld::new();
+    let id = spawned.spawn_records(&[record]).entities[0].1.unwrap();
+    assert!(spawned.prop(id).unwrap().effects_off);
+
+    let (mut world, mut physics, stone) = lake(500.0);
+    world.props.get_mut(&stone).unwrap().effects_off = true;
+    assert!(splashes_in(&mut world, &mut physics, 1.0).is_empty());
+}
+
+/// T09-828: nothing is taken from under one's own feet, and what one comes to stand on is let go.
+#[test]
+fn a_player_neither_takes_nor_keeps_the_prop_it_stands_on() {
+    let (mut world, ids) = world();
+    let stone = ids[2];
+    let (low, high) = world.prop_box(stone).unwrap();
+    let top = Vec3::new((low.x + high.x) * 0.5, high.y, (low.z + high.z) * 0.5);
+    let eye = top + Vec3::Y * 1.7;
+    world.sync_player(0, top, true, 100.0);
+    assert!(!world.take_prop_from(stone, eye, Vec3::NEG_Y));
+
+    world.sync_player(0, top + Vec3::X * 5.0, true, 100.0);
+    assert!(world.take_prop_from(stone, eye, Vec3::NEG_Y));
+    world.sync_player(0, top, true, 100.0);
+    world.carry_prop(&QueryWorld::default(), eye, Vec3::NEG_Y, 2.0, 1.0 / 60.0);
+    assert_eq!(world.carried_prop(), None);
+}
+
+/// T09-828: a thing that breaks in the hands is told as let go.
+#[test]
+fn a_prop_that_breaks_in_the_hands_is_told_as_thrown() {
+    let (mut world, ids) = world();
+    assert!(world.take_prop(ids[2]));
+    world.props.get_mut(&ids[2]).unwrap().destroyed = true;
+    world.carry_prop(&QueryWorld::default(), Vec3::ZERO, Vec3::X, 2.0, 1.0 / 60.0);
+    assert_eq!(world.carried_prop(), None);
+    assert_eq!(world.named_event_counts.get("ObjectThrown"), Some(&1));
 }

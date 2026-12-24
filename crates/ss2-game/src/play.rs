@@ -1437,6 +1437,7 @@ impl PlaySession {
             // The team starts the chapter again together.
             if self.is_coop() {
                 self.revive_if_out();
+                self.protect_boot();
                 for slot in self.seated() {
                     if slot != self.active {
                         self.as_player(slot, |s| {
@@ -1756,7 +1757,9 @@ impl PlaySession {
         }
     }
 
-    /// A melee blow of a puppet lands on its foe (T09-171). On the player (T09-041, T09-113): damage truncated to a
+    /// A melee blow of a puppet lands. One whose attachment is known goes to everything in its
+    /// reach ([`Self::land_script_blow`]); what follows is the blow without one, on the foe only
+    /// (T09-171). On the player (T09-041, T09-113): damage truncated to a
     /// whole number as `puppet-attacks.md` section 7 step 6 has it, of the blast's damage type
     /// (`DMT_PUNCH`), dealt by the puppet, with the blast's own kick direction (the puppet's
     /// frame turned by `mb_fLaunchHeading` and `mb_fLaunchPitch`); the body is pushed by
@@ -1769,6 +1772,19 @@ impl PlaySession {
         geometry: AttackGeometry,
     ) {
         let foe = self.gameplay.attack_target(attacker);
+        // `puppet-attacks.md` section 7: with a target, a blast hits everything its sphere
+        // meets, other enemies, props and every player in it (T09-822).
+        if let AttackGeometry::Blow(blow) = geometry
+            && blow.origin.is_some()
+            && foe != AttackTarget::Nobody
+        {
+            self.land_script_blow(&crate::entities::ScriptBlow {
+                attacker,
+                damage,
+                blow,
+            });
+            return;
+        }
         let eye = self.camera.position();
         let Some(puppet) = self.gameplay.puppet(attacker) else {
             return;
@@ -2409,12 +2425,12 @@ impl PlaySession {
             .gameplay
             .throw_description(from, throw.description.as_deref())
             .launch_velocity(origin, aim, Vec3::ZERO, self.scene.gravity.length());
-        if self
+        match self
             .gameplay
             .throw_item(class, model.as_deref(), origin, velocity)
-            .is_none()
         {
-            tracing::warn!(class, "a thrown tool's item class is unknown");
+            Some(item) => self.gameplay.set_item_stretch(item, throw.stretch),
+            None => tracing::warn!(class, "a thrown tool's item class is unknown"),
         }
     }
 
@@ -2675,13 +2691,13 @@ impl PlaySession {
         // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
-        // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
+        // T08-037: a player just seated or just out of a ride has a moment of grace.
         // T09-807: the god cheat stops every hit, the lethal ones too (`trigger-area-rules.md` 6).
         if self.cheat_god {
             return;
         }
         let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
-            || self.spawn_protection > 0.0
+            || self.spawn_protected()
             || self.gameplay.current_camera().is_some()
             // T09-773: a script's `BeInvulnerable`.
             || self.gameplay.player_script_invulnerable(self.active_slot());
@@ -2880,6 +2896,10 @@ impl PlaySession {
         if !fire {
             self.fire_taken = false;
         }
+        if self.gameplay.carried_prop().is_none() || self.carrying() {
+            let on = self.is_power_up_active(PowerUpIndex::Strength);
+            self.gameplay.set_carrier_proteins(on);
+        }
         let Some(id) = self.gameplay.carried_prop().filter(|_| self.carrying()) else {
             self.throw_wound = None;
             return;
@@ -2897,7 +2917,8 @@ impl PlaySession {
             return;
         }
         let mass = self.gameplay.prop(id).map_or(1.0, |p| p.mass);
-        let velocity = self.camera().forward() * weights::throw_speed(mass, ratio);
+        let speed = self.gameplay.carry_limits().throw_speed(mass, ratio);
+        let velocity = self.camera().forward() * speed;
         self.gameplay.release_prop(velocity);
         self.player_sound("ObjectThrow");
         self.throw_wound = None;
@@ -3365,9 +3386,9 @@ impl PlaySession {
     }
 
     /// `delta` scaled by [`power_ups::SCORE_MULTIPLIER`] while [`PowerUpIndex::Score`] is active
-    /// (T09-049: `ggp_slSeriousScoreMultiplier`, `crate::power_ups` module docs) — every score
-    /// credit this session hands to [`Self::game_mode`]'s own `add_score` goes through this
-    /// first, so a kill or a pickup made during "serious score" is worth five times as much.
+    /// (T09-049: `ggp_slSeriousScoreMultiplier`, `crate::power_ups` module docs) — every kill's
+    /// score goes through this before [`Self::game_mode`]'s own `add_score`, so a kill made during
+    /// "serious score" is worth five times as much. A pickup's score does not (T09-834).
     fn scored(&self, delta: i64) -> i64 {
         if self.is_power_up_active(PowerUpIndex::Score) {
             delta.saturating_mul(power_ups::SCORE_MULTIPLIER)
@@ -3418,7 +3439,9 @@ impl PlaySession {
             self.gameplay
                 .collect_pickups(&hull, &mut self.vitals, &mut self.pickups, weapons);
         for p in &picked {
-            self.game_mode.add_score(self.scored(i64::from(p.score)));
+            // T09-834: a pickup's score goes to the game info, past the player brain's "serious
+            // score" multiplier (`item-classes.md` section 5 rule 7).
+            self.game_mode.add_score(i64::from(p.score));
             if let ItemEffect::PowerUp(index) = p.effect {
                 // T09-049: start/extend this power-up's own timer ("later end time wins",
                 // `crate::power_ups` module docs) — no deathmatch mode exists yet
@@ -3589,6 +3612,7 @@ impl PlaySession {
         self.return_to_chapter(ResetKind::Continue);
         self.boot = Some(PlayerBoot::Continue);
         if self.is_coop() {
+            self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
                     self.as_player(slot, |s| s.respawn_in_team());
@@ -3604,12 +3628,37 @@ impl PlaySession {
         self.boot.take()
     }
 
+    /// What a player who joins the level gets (boot type 8): the **current** chapter's health,
+    /// armour and ammunition, its weapons and, unless it takes the weapons away, the earlier
+    /// chapters' (`chapter-restore-players.md` section 1, row 8); `None` for a level without
+    /// chapters.
+    #[must_use]
+    pub fn join_inventory(&self) -> Option<PlayerCarry> {
+        let mut chapter = self
+            .gameplay
+            .current_chapter_start()?
+            .clone()
+            .for_enemies(self.enemy_multiplier());
+        if !chapter.lose_weapons {
+            chapter.weapons |= self.gameplay.earlier_chapter_weapons();
+        }
+        Some(chapter.level_start(None))
+    }
+
     /// What `boot` gives a player who held `before`, from the current chapter
     /// ([`ChapterStart::reboot`](crate::chapter_start::ChapterStart::reboot)); `None` for a level
     /// without chapters, which leaves the inventory as it is.
     #[must_use]
     pub fn boot_inventory(&self, boot: PlayerBoot, before: &PlayerCarry) -> Option<PlayerCarry> {
         let chapter = self.gameplay.current_chapter_start()?;
+        // T09-834: a team's respawn resets no world and takes no weapon: what the player holds, the
+        // earlier chapters' and this one's (`chapter-restore-players.md` section 1, boot type 6),
+        // which is what a continue gives.
+        let boot = if boot == PlayerBoot::Respawn && self.is_coop() {
+            PlayerBoot::Continue
+        } else {
+            boot
+        };
         // A death goes back to the weapons the chapter began with; a continue adds to what the
         // player held (`chapter-restore-players.md` section 1, column C).
         let saved = self.checkpoint.as_ref().and_then(|c| c.carry.as_ref());
@@ -3624,6 +3673,12 @@ impl PlaySession {
         }
         let chapter = chapter.clone().for_enemies(self.enemy_multiplier());
         Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
+    }
+
+    /// The collision world the level is played in (a developer's layers draw it).
+    #[must_use]
+    pub fn physics(&self) -> &QueryWorld {
+        &self.physics
     }
 
     /// The level being played.
@@ -3731,6 +3786,12 @@ impl PlaySession {
         for flung in self.gameplay.take_flung_tools() {
             self.fx.push(CombatFx::ToolFlew(flung));
         }
+    }
+
+    /// Whether the moment of grace of a player just booted or out of a ride shields him now:
+    /// never while he rides (`IsInvulnerable` of the player's brain).
+    fn spawn_protected(&self) -> bool {
+        self.spawn_protection > 0.0 && self.riding().is_none()
     }
 
     /// The collision world of the level, for presentation that falls on it (T09-160's debris).
@@ -4021,6 +4082,8 @@ mod blows;
 mod cheats;
 #[path = "play_death.rs"]
 mod death;
+#[path = "play_health_bars.rs"]
+mod health_bars;
 pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;

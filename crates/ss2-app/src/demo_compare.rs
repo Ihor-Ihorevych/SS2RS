@@ -168,6 +168,7 @@ pub fn run(demo_path: &Path, out: Option<&Path>, data: Option<&Path>) -> Result<
         world,
         mut session,
         chapter_name,
+        chapter_source,
         nearest_chapters,
         reconciled,
         pre_roll,
@@ -379,12 +380,16 @@ Props (T09-084): {props_placed} placed, {props_with_health} with health from the
         let _ = writeln!(
             report,
             "
-Our level was started at chapter `{chapter}` (the chapter nearest the original player's first position), and run for the {pre_roll:.2} s the original had run before the recording, our player walking a straight line from the chapter's start to the original's first position. The boot rule left {} earlier-chapter entities (placed enemies, pickups, detector areas) shut down.",
+Our level was started at chapter `{chapter}` ({chapter_source}), and run for the {pre_roll:.2} s the original had run before the recording, our player walking a straight line from the chapter's start to the original's first position. The boot rule left {} earlier-chapter entities (placed enemies, pickups, detector areas) shut down.",
             session.gameplay().chapter_shut_down_count()
         );
         let _ = writeln!(
             report,
-            "Start state: {}",
+            "The original had killed {} of the level's {} enemies before the recording; the demo does not say which, nor what the level's scripts had done.
+
+Start state: {}",
+            tl.game.unwrap_or_default().kills,
+            tl.game.unwrap_or_default().kills_total,
             if reconciled.is_empty() {
                 "every enemy of ours within the streaming distance of the player was also listed by the original in its first frames.".to_string()
             } else {
@@ -448,6 +453,8 @@ pub(crate) struct Prepared {
     pub session: PlaySession,
     /// The chapter the level was started at.
     pub chapter_name: Option<String>,
+    /// Why that chapter (the report says it).
+    pub chapter_source: &'static str,
     /// The three chapters nearest the original player's first position, with their distances: how
     /// sure the choice above is.
     pub nearest_chapters: Vec<(String, f32)>,
@@ -460,8 +467,8 @@ pub(crate) struct Prepared {
     pub events: String,
 }
 
-/// Load the demo's level into a [`PlaySession`], start it at the chapter nearest the original player's
-/// first position and run the pre-roll (see the module docs and the report text for why).
+/// Load the demo's level into a [`PlaySession`], start it at the chapter the recording names (or the
+/// one nearest the original player's first position) and run the pre-roll (see the module docs and the report text for why).
 ///
 /// # Errors
 /// When the demo has no world or player, or the level cannot be read or loaded.
@@ -505,10 +512,8 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
     );
 
     let player = tl.player().ok_or("the demo has no player puppet")?;
-    // The demo does not say which chapter the original was playing; its player starts the
-    // recording next to that chapter's start point, so the chapter nearest the player's first
-    // recorded position stands for it (all three shipped demos: within 40 units of one chapter,
-    // and much farther from every other).
+    // Where the recording names no chapter: its player starts next to the chapter's start point,
+    // so the chapter nearest the player's first recorded position stands for it.
     let first_position = tl
         .step_times
         .iter()
@@ -526,6 +531,17 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
         .unwrap_or_default();
     by_distance.sort_by(|a, b| a.1.total_cmp(&b.1));
     let forced = std::env::var("SS2_DEMO_CHAPTER").ok();
+    // T09-110: the player puppet names its current chapter; the nearest one stands in only when
+    // the stream does not.
+    let recorded = tl.chapter.and_then(|level_id| {
+        let world = session.gameplay();
+        world.chapter_chain().into_iter().find(|&c| {
+            matches!(
+                world.model().get(c, "serial"),
+                Ok(ss2_sim::PropertyValue::U32(serial)) if serial == level_id
+            )
+        })
+    });
     let chapter = forced
         .as_deref()
         .and_then(|n| {
@@ -534,7 +550,15 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
                 .find(|(c, _)| session.gameplay().entity_name(*c) == Some(n))
                 .map(|&(c, _)| c)
         })
+        .or(recorded)
         .or_else(|| by_distance.first().map(|&(c, _)| c));
+    let chapter_source = if forced.is_some() {
+        "named by SS2_DEMO_CHAPTER, or the fallback of a name no chapter has"
+    } else if recorded.is_some() {
+        "the one the recording says the player was in"
+    } else {
+        "the chapter nearest the original player's first position; the recording names none"
+    };
     let nearest_chapters: Vec<(String, f32)> = by_distance
         .iter()
         .take(40)
@@ -584,6 +608,7 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
         world,
         session,
         chapter_name,
+        chapter_source,
         nearest_chapters,
         reconciled,
         pre_roll,

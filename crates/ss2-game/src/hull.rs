@@ -716,8 +716,10 @@ pub struct Slide {
     /// Where the first thing that stopped it was touched.
     pub contact: Option<Vec3>,
     /// Whether that thing is what a puppet may jump off (T09-148): the level's static collision
-    /// or a mover's part, not a prop, a door or a field.
+    /// or a mover's part. A door is one too, which only the caller can tell (`collider`).
     pub contact_solid: bool,
+    /// The id of the moving collider that was touched, when it is one.
+    pub collider: Option<u64>,
 }
 
 /// Which part of the hull a sweep casts.
@@ -808,6 +810,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
         normal: None,
         contact: None,
         contact_solid: false,
+        collider: None,
     };
     if flat.length() < MIN_MOVE || !flat.is_finite() || !feet.is_finite() {
         return free;
@@ -815,7 +818,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
     let filter = filter(statics);
     let mut at = feet;
     let mut rest = flat;
-    let mut first: Option<(Vec3, Vec3, bool)> = None;
+    let mut first: Option<(Vec3, Vec3, bool, Option<u64>)> = None;
     for _ in 0..MAX_SLIDES {
         let length = rest.length();
         if length < MIN_MOVE {
@@ -918,7 +921,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
         let solid = hit
             .collider
             .is_none_or(|c| crate::entities::mover_part_of_collider(c).is_some());
-        first = first.or(Some((normal, hit.point, solid)));
+        first = first.or(Some((normal, hit.point, solid, hit.collider.map(|c| c.0))));
         let travel = if hit.started_overlapping {
             0.0
         } else {
@@ -936,6 +939,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
         normal: first.map(|f| f.0),
         contact: first.map(|f| f.1),
         contact_solid: first.is_some_and(|f| f.2),
+        collider: first.and_then(|f| f.3),
     }
 }
 

@@ -61,6 +61,7 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
         world,
         mut session,
         chapter_name,
+        chapter_source: _,
         nearest_chapters: _,
         reconciled: _,
         events: _,
@@ -185,6 +186,17 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
             player_armor,
             our_vitals,
             original_deaths,
+            player_pitch: player
+                .pitch_track
+                .iter()
+                .map(|&(t, p)| (tl.seconds(t), p))
+                .collect(),
+            player_tools: player
+                .tool_track
+                .iter()
+                .map(|(t, hand, file)| (tl.seconds(*t), *hand, file.clone()))
+                .collect(),
+            things: crate::demo_view_model::things(&tl),
             duration,
         },
         session,

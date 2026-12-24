@@ -107,7 +107,10 @@ impl ParticlesGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particles"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("particles.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "particles.wgsl",
+                include_str!("particles.wgsl"),
+            )),
         });
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles camera"),

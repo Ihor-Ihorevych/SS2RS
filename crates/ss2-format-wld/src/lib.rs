@@ -217,10 +217,9 @@ pub struct Ident {
 /// modifier list (`CModelInstance.4` â†’ `CShaderModifierList.1`) and the texture it names
 /// (`wld-lighting.md`, "Baked lightmaps").
 ///
-/// Which of the mesh's UV streams the lightmap is sampled through is **not** stored here: the
-/// modifier's UV map id is not one of the mesh's ids (reader invariant 3); the spec's rule picks
-/// the mesh's own stream that lies in [0, 1] without overlap, which is the job of the code that
-/// has the mesh.
+/// The stream of a mesh the lightmap is sampled through is the one whose UV map name is [`Lightmap::uv_map`]'s
+/// (`wld-lighting.md`, reader invariant 3). The mesh's stream ids are indices of the mesh file's own identifier
+/// table, so the two are matched by name, by the code that has the mesh.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lightmap {
     /// The object id of the oven modifier.
@@ -229,8 +228,8 @@ pub struct Lightmap {
     pub texture_param: Ident,
     /// The shader parameter overridden with the UV map (`.2`; "3 uvmap").
     pub uv_param: Ident,
-    /// The UV map id (`.3` â†’ `CShaderArgValUVMap.1`; "Shadow"): a per-world constant that names
-    /// none of the mesh's streams. For diagnostics only.
+    /// The UV map (`.3` to `CShaderArgValUVMap.1`): an identifier of the world's table, whose name (`Shadow` in
+    /// most retail placements) is the name of the mesh's lightmap stream.
     pub uv_map: Ident,
     /// The object id of the lightmap texture (`.4` â†’ `CShaderArgValTexture.1`) when it is a
     /// `CStaticTexture` object of the file, `None` otherwise.

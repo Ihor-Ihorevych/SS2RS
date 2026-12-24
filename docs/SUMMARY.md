@@ -165,6 +165,9 @@
 - [0012 Mod gameplay strategy](rfcs/0012-mod-gameplay-strategy.md)
 - [0013 Level scene boundary](rfcs/0013-level-scene-boundary.md)
 - [0014 Entity model](rfcs/0014-entity-model.md)
+- [0015 Mod reference reader](rfcs/0015-mod-reference-reader.md)
+- [0016 One set of bounding shapes](rfcs/0016-shared-bounding-shapes.md)
+- [0017 Hand-written shader families](rfcs/0017-hand-written-shaders.md)
 
 # Reverse-engineering specs
 

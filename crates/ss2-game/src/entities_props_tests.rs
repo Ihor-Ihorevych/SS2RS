@@ -321,6 +321,7 @@ fn the_retail_props_get_health_from_their_models_and_name_their_death_spawners()
     let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
     let (mut placed, mut health, mut spawners, mut templates, mut named) = (0, 0, 0, 0, 0);
     let (mut models, mut unread, mut chains, mut embedded) = (0, 0, 0, 0);
+    let mut silent = 0;
     let mut bodies = [0_usize; 8];
     let mut worlds = 0;
     for level in &levels {
@@ -359,6 +360,7 @@ fn the_retail_props_get_health_from_their_models_and_name_their_death_spawners()
         spawners += s;
         templates += world.dormant_prop_templates();
         worlds += usize::from(n > 0);
+        silent += world.props.values().filter(|p| p.effects_off).count();
         for data in world.prop_models.values() {
             match data {
                 None => unread += 1,
@@ -385,6 +387,11 @@ fn the_retail_props_get_health_from_their_models_and_name_their_death_spawners()
         "most props can break: {health} of {placed}"
     );
     assert!(spawners > 0);
+    eprintln!("T09-828: {silent} props with collision effects off");
+    assert!(
+        silent > 0 && silent < placed / 4,
+        "the record's flag is read: {silent} of {placed}"
+    );
 }
 
 #[test]
@@ -1059,4 +1066,49 @@ fn a_shot_on_the_slab_pushes_it_round_its_hinge() {
     };
     assert!(turned(200.0) > turned(2000.0));
     assert!(turned(2000.0) > turned(0.0), "no mass, gravity alone");
+}
+
+/// T09-828: a break of every phase deals the blast of the first phase only.
+#[test]
+fn a_kick_through_every_phase_of_a_prop_blasts_once() {
+    let blasting = |substitute| {
+        let mut d = data(30, 0, substitute);
+        if let Some(c) = &mut d.custom {
+            c.range = Some(crate::props::RangeDamage {
+                damage: 40.0,
+                hot_spot: 1.0,
+                falloff: 5.0,
+                impulse: 0.0,
+                up_ratio: 0.0,
+            });
+        }
+        d
+    };
+    let models = [
+        (CRATE, blasting(Substitute::Model(BROKEN.into()))),
+        (BROKEN, blasting(Substitute::None)),
+    ];
+    let (mut world, ids) = world_with(&[prop(1, [0.0; 3])], &models);
+    hit(&mut world, ids[0], 40.0, DamageType::Kicking, PLAYER_TARGET);
+    world.sync_deaths();
+    assert_eq!(world.take_death_explosions().len(), 1);
+}
+
+#[test]
+fn a_platform_falls_when_a_script_unlinks_its_last_tie_to_the_world() {
+    let named = |id| Record {
+        id,
+        ..tie(None, Some(1))
+    };
+    let (mut world, platform, _) = hanging_world(&[named(50), named(51)]);
+    let joints: Vec<EntityId> = world.external_joints.keys().copied().collect();
+    assert_eq!(joints.len(), 2);
+    assert!(world.prop(platform).unwrap().swing().is_none(), "held");
+    world.external_joint_action(&joints[..1], "Unlink", &[]);
+    assert!(
+        world.prop(platform).unwrap().swing().is_none(),
+        "still tied"
+    );
+    world.external_joint_action(&joints[1..], "Unlink", &[]);
+    assert!(released(&world, platform));
 }

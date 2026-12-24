@@ -143,6 +143,12 @@ impl GameplayWorld {
                 || puppet.blackboard.heard_foe.is_some()
                 || puppet.script.ai_disabled
                 || puppet.script.deaf
+                // `ThreatSoundHeard`'s first two tests (T09-822): a turret ignores every
+                // sound, and so does one whose mover needs no foe (a patrol, a way to a
+                // marker); neither takes the foe the sound is about.
+                || puppet.fixed_mount
+                || puppet.patrol.is_patrolling()
+                || puppet.patrol.run.is_some()
             {
                 continue;
             }
@@ -198,9 +204,6 @@ impl GameplayWorld {
                 // or a navigation path, or is a fixed mount does not walk to a sound.
                 if walks
                     && puppet.senses.allowed_moving_range < 0.0
-                    && !puppet.fixed_mount
-                    && !puppet.patrol.is_patrolling()
-                    && puppet.patrol.run.is_none()
                     && puppet.patrol.desired_tactic.is_none()
                 {
                     puppet.examine = Some(Examine {

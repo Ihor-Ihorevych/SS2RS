@@ -228,6 +228,12 @@ pub struct PropRuntime {
     /// still struck where it was taken.
     #[serde(default)]
     pub(super) grab: Vec3,
+    /// Its record has "collision effects" off: it raises no dust and throws up no splash.
+    #[serde(default)]
+    pub(super) effects_off: bool,
+    /// How fast the hands are moving it, m/s: what it keeps when let go.
+    #[serde(default)]
+    pub(super) hand_velocity: Vec3,
     /// How it turns, radians per second about this axis, once let go.
     pub(super) spin: Vec3,
     /// The player has had it: it turns as it falls, until it lies still.
@@ -625,6 +631,12 @@ impl GameplayWorld {
             shown: None,
             grip: None,
             grab: Vec3::ZERO,
+            hand_velocity: Vec3::ZERO,
+            // `en_bSpawnEffects`, "Collision effects": off only where the record says so.
+            effects_off: matches!(
+                record.find(&MemberKey::named("SPropEntity", "11")),
+                Some(RecordValue::Int(0))
+            ),
             spin: Vec3::ZERO,
             tumbling: false,
             casts_shadow: casts_dynamic_shadow(record),
@@ -865,65 +877,85 @@ impl GameplayWorld {
     fn hang_props(&mut self) {
         let ids: Vec<EntityId> = self.props.keys().copied().collect();
         for id in ids {
-            let Some(prop) = self.props.get(&id) else {
+            self.hang_prop(id);
+        }
+    }
+
+    /// The joints that held `ids` to the world are gone: a slab nothing else ties there hangs from
+    /// its hinge now, and falls.
+    pub(super) fn drop_unheld_slabs(&mut self, ids: &[EntityId]) {
+        for &id in ids {
+            if self.props.get(&id).is_none_or(|p| p.hanging.is_some()) {
                 continue;
-            };
-            let Some(Ok(mechanism)) = self.mechanism_of(prop) else {
-                continue;
-            };
-            let Some(hinge) = &mechanism.hinge else {
-                continue;
-            };
-            // A motor does not hold it: a script's torque does, while it lasts (T09-529).
-            let held = self.prop_joints.iter().any(|j| {
-                (j.a == Some(id) || j.b == Some(id)) && !j.motor && (j.a.is_none() || j.b.is_none())
-            });
-            // The slab: the largest hull on the hinge.
-            let size = |h: &PlacedHull| {
-                let half = h.bounds().half_extents();
-                half.x * half.y * half.z
-            };
-            let slab = prop
-                .rest_hulls
-                .iter()
-                .filter(|h| h.hinged)
-                .max_by(|a, b| size(a).total_cmp(&size(b)));
-            let Some(slab) = slab.filter(|_| !held) else {
-                continue;
-            };
-            let Some(swing) = Swing::new(
-                prop.position + prop.rotation * (hinge.pivot * prop.stretch),
-                prop.rotation * hinge.axis,
-                hinge.max,
-                slab,
-            ) else {
-                continue;
-            };
-            let hanging = Hanging {
-                bone: hinge.part.clone(),
-                swing,
-            };
-            let sticks: Vec<(EntityId, Brace)> = self
-                .prop_joints
-                .iter()
-                .filter_map(|j| {
-                    let other = match (j.a, j.b) {
-                        (Some(a), Some(b)) if a == id => b,
-                        (Some(a), Some(b)) if b == id => a,
-                        _ => return None,
-                    };
-                    let stick = self.props.get(&other)?;
-                    let middle = prop_hulls::bounds_of(&stick.rest_hulls)?.center();
-                    Some((other, Brace::new(j.anchor, middle)?))
-                })
-                .collect();
-            if let Some(prop) = self.props.get_mut(&id) {
-                prop.hanging = Some(hanging);
             }
-            for (stick, brace) in sticks {
-                if let Some(prop) = self.props.get_mut(&stick) {
-                    prop.brace = Some((id, brace));
-                }
+            self.hang_prop(id);
+            if let Some(h) = self.props.get_mut(&id).and_then(|p| p.hanging.as_mut()) {
+                h.swing.release();
+                self.props_revision += 1;
+            }
+        }
+    }
+
+    /// [`Self::hang_props`] of one prop.
+    fn hang_prop(&mut self, id: EntityId) {
+        let Some(prop) = self.props.get(&id) else {
+            return;
+        };
+        let Some(Ok(mechanism)) = self.mechanism_of(prop) else {
+            return;
+        };
+        let Some(hinge) = &mechanism.hinge else {
+            return;
+        };
+        // A motor does not hold it: a script's torque does, while it lasts (T09-529).
+        let held = self.prop_joints.iter().any(|j| {
+            (j.a == Some(id) || j.b == Some(id)) && !j.motor && (j.a.is_none() || j.b.is_none())
+        });
+        // The slab: the largest hull on the hinge.
+        let size = |h: &PlacedHull| {
+            let half = h.bounds().half_extents();
+            half.x * half.y * half.z
+        };
+        let slab = prop
+            .rest_hulls
+            .iter()
+            .filter(|h| h.hinged)
+            .max_by(|a, b| size(a).total_cmp(&size(b)));
+        let Some(slab) = slab.filter(|_| !held) else {
+            return;
+        };
+        let Some(swing) = Swing::new(
+            prop.position + prop.rotation * (hinge.pivot * prop.stretch),
+            prop.rotation * hinge.axis,
+            hinge.max,
+            slab,
+        ) else {
+            return;
+        };
+        let hanging = Hanging {
+            bone: hinge.part.clone(),
+            swing,
+        };
+        let sticks: Vec<(EntityId, Brace)> = self
+            .prop_joints
+            .iter()
+            .filter_map(|j| {
+                let other = match (j.a, j.b) {
+                    (Some(a), Some(b)) if a == id => b,
+                    (Some(a), Some(b)) if b == id => a,
+                    _ => return None,
+                };
+                let stick = self.props.get(&other)?;
+                let middle = prop_hulls::bounds_of(&stick.rest_hulls)?.center();
+                Some((other, Brace::new(j.anchor, middle)?))
+            })
+            .collect();
+        if let Some(prop) = self.props.get_mut(&id) {
+            prop.hanging = Some(hanging);
+        }
+        for (stick, brace) in sticks {
+            if let Some(prop) = self.props.get_mut(&stick) {
+                prop.brace = Some((id, brace));
             }
         }
     }
@@ -1381,6 +1413,9 @@ impl GameplayWorld {
                 rotation: prop.rotation,
                 position: prop.position,
             };
+            // The blast is dealt once, by the phase that was hit, not by those a break of every
+            // phase goes through after it (`ExecuteDestruction`).
+            let mut blasts = true;
             loop {
                 if prop.destroyed {
                     break;
@@ -1407,7 +1442,8 @@ impl GameplayWorld {
                         prop.rotation,
                         prop.stretch,
                     );
-                    self.note_model_break(id, prop.collider_id, broke, range);
+                    self.note_model_break(id, prop.collider_id, broke, range.filter(|_| blasts));
+                    blasts = false;
                 }
                 match self.substitute_of(&prop) {
                     Substitute::Model(path) => {

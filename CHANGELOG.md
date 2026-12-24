@@ -42,11 +42,18 @@ mod author.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
-- **Mods page:** left and right set the load order, mods show their picture, each profile keeps its own list, and leaving the page switches the mods without a restart (T13-007b).
 - With more enemies a level starts you with more ammunition, ammunition carried over the single player cap is no longer lost at a level change, and a level change no longer hands you Serious Bombs (T09-809).
 - The character choice page shows each character's picture (T09-783).
 - Menus: F1 in the pause menu opens the cheat panel when `sv_cheats` is on; Extras lists the movies by episode; up to 64 profiles. "Restart Chapter" left the pause menu, as the PC original has none (T10-157).
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
+- "Menu size" is now "Menu and HUD size": it makes the HUD smaller too, each part staying in its corner (T10-080).
+- "Auto detect quality" on the Video page now tests how fast your graphics card is and picks the preset for it (T10-143).
+- The console `spawn` cheat works: it makes characters of the level in front of you.
+- Items that enemies and friends throw are as big as in the original (the double shotgun a Simba throws you is 1.75 times its size) (T09-818).
+- A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
+- Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
+- **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
+- **Mods page:** left and right set the load order, mods show their picture, each profile keeps its own list, and leaving the page switches the mods without a restart (T13-007b).
 - Mod makers: `ss2-app --hot-reload` serves the loose files of the install's `Content` folder and reads sounds and weapon timings (not damage or ammunition) again when you save them.
 - Options, Game: "Puppet radar offset Y" moves the radar up or down. The words in the options boxes and the buttons under them follow the game's language tables, and a quality preset you pick now sets the anti-aliasing too. Sliders and key bindings are drawn with the game's own box and marker pictures. "Choose left weapon" is shown while you pick the left hand's weapon.
 - Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).
@@ -70,8 +77,8 @@ mod author.
 
 ### Fixed
 
-- Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
-- Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
 - On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).
@@ -167,6 +174,38 @@ mod author.
 - Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
 - Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
 - Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
+- Co-op: a player who joins or comes back is protected for 3 seconds from his first move, and the choose-left-weapon key no longer turns dual wielding on while riding or zoomed (T09-816).
+- Big enemies pass their waypoints a little earlier, and the dropship and the bomber slow down to turn to a point beside them instead of flying round it, as in the original (T09-815).
+- The hints of the options screens are written in German when the game is in German (T10-053).
+- Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
+- Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
+- Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
+- The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).
+- Enemies the level ties to a place no longer chase you away from it (T09-831).
+- A patrolling guard turns to face the way its last post says when it gets there (T09-831).
+- An effect a level starts again is seen again, a projectile that raises dust is heard, a prop's landing does not carry as far, and lowered or raised ambient sounds are no longer cut or faded at the wrong moment (T06-067).
+- A prop put down or thrown keeps the motion of your hands; you can no longer pick up the thing you stand on; comets, rocks and snowballs break to pieces and shake the view where they hit; a barrel kicked apart blasts once (T09-828).
+- Every enemy that leaves something behind when it dies now does: only the first one of each kind did (T09-825).
+- What a level makes one at a time now appears with its spawn effect, is counted by the level's scripts, and stops at the spawner's total (T09-825).
+- A level's "everything is dead" reaction no longer repeats when a spawner goes on past its total (T09-825).
+- Co-op: level events that wait for enemies to appear or die are no longer raised twice as often when the enemies are multiplied (T09-825).
+- Co-op: a secret found by a script is announced to the player closest to it (T09-825).
+- Spawned enemies whose model has the animation the level names now get up or fly in with it before they start fighting (T09-825).
+- A dead player is told nothing by the level's scripts, and the save message and the invisibility timer show over cutscene shots, as in the original (T10-160).
+- Enemies' melee blows now hit everyone in their reach, other enemies included, turrets and patrols no longer pick you up from the sound of a shot, and two-gun enemies fire both guns in turn (T09-822).
+- Weapons: the grenade launcher shows its charging animation while you hold fire (T09-819).
+- Weapons: standing against a closed door, a crate or an enemy, your shot no longer starts behind it (T09-819).
+- Weapons: the sniper scope goes away as soon as you change weapons and is not taken into vehicles; your weapons stay put away for the whole ride (a charged shot no longer goes off on boarding) and come up again when you get out (T09-819).
+- Weapons: the idle "bored" animation plays again after every five quiet seconds, also before your first shot (T09-819).
+- The platform in Sky Islands that a secret target lets go now falls (T09-146).
+- Enemies and friends jump at a door in their way as they do at a wall they can climb (T09-148).
+- Some props, platforms and walls showed their baked light and shadows in the wrong places, and a few had none at all: the lightmap is now read on the coordinates the level names (T04-143).
+- Menus: the move and back sounds play on every press, as in the original, also when nothing changes.
+- Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
+- With "Reduce flashing" on, at most three damage flashes a second start.
+- In German, the multiplayer, About and popup texts of our own are now German; level and character names and the original's menu texts are translated when a language pack brings text tables (T10-085).
+- Walking enemies speed up and stop by the ground under them, as in the original: they slide on ice and snow, and grip grass harder (T09-800).
 - Carriers that let other enemies out now usually keep moving while they do, and those that stop turn to where they throw.
 - God mode now also saves you from deadly pits and killer zones, and things that can be used (not picked up) are used by the use key.
 - Enemies of the formations that turn them round now face the way they do in the original.

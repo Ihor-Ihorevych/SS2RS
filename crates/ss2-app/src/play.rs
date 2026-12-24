@@ -124,12 +124,59 @@ type LoadResult = Result<LoadedLevel, String>;
 /// The levels the picker offers: the install's, if there is one, and the test room.
 pub(crate) struct Levels {
     game: Option<GameData>,
+    /// The texts of the language in force (T10-085), for the names a screen shows. The names that are stored (saves,
+    /// records) stay the data's own.
+    strings: std::sync::RwLock<ss2_ui::l10n::StringTable>,
 }
 
 impl Levels {
     /// Levels from `game` (none when there is no install) plus the test room.
     pub(crate) fn new(game: Option<GameData>) -> Self {
-        Self { game }
+        Self {
+            game,
+            strings: std::sync::RwLock::default(),
+        }
+    }
+
+    /// The language the shown names are written in (T10-085).
+    pub(crate) fn set_strings(&self, strings: ss2_ui::l10n::StringTable) {
+        if let Ok(mut held) = self.strings.write() {
+            *held = strings;
+        }
+    }
+
+    /// A `.nfo` `NAME` as a screen shows it: the table's text for its key, else its English one.
+    pub(crate) fn said(&self, name: &str) -> String {
+        let name = name.trim();
+        let line = match self.strings.read() {
+            Ok(strings) => crate::strings::script_line(&strings, name),
+            Err(_) => name.to_owned(),
+        };
+        display_name(&line).to_owned()
+    }
+
+    /// [`Self::entries`] with the names in the player's language.
+    pub(crate) fn shown_entries(&self) -> Vec<PickerEntry> {
+        let mut entries = self.entries();
+        for entry in &mut entries {
+            if let Some(shown) = self.shown_name_if_known(&entry.id) {
+                entry.label = shown;
+            }
+        }
+        entries
+    }
+
+    /// The name of the install's level `id` in the player's language; `None` for a level that is not the install's
+    /// or has no name.
+    pub(crate) fn shown_name_if_known(&self, id: &str) -> Option<String> {
+        let tagged = self.tagged_name_of(id);
+        (!tagged.trim().is_empty()).then(|| self.said(&tagged))
+    }
+
+    /// The name of `id` in the player's language.
+    pub(crate) fn shown_name(&self, id: &str) -> String {
+        self.shown_name_if_known(id)
+            .unwrap_or_else(|| self.name_of(id))
     }
 
     /// What the picker lists: the install's levels by group, then the test room.
@@ -331,8 +378,7 @@ impl Levels {
         if nfo.kind.as_deref() != Some("EPISODE") {
             return None;
         }
-        let name = display_name(nfo.get("NAME")?.trim());
-        Some((folder.to_string(), name.to_string()))
+        Some((folder.to_string(), self.said(nfo.get("NAME")?)))
     }
 
     /// The movies the `.nfo` of level `id` names (`EPISODE_MOVIE`, `INTRO_MOVIE`, `OUTRO_MOVIE`); none for a level that is not
@@ -732,6 +778,17 @@ mod tests {
             !level.wld_bytes.is_empty(),
             "the real level's own .wld bytes"
         );
+    }
+
+    #[test]
+    fn a_shown_name_is_in_the_language_in_force_and_an_untagged_one_stays() {
+        let levels = Levels::new(None);
+        let mut table = ss2_ui::l10n::StringTable::new();
+        table.add_table("1_1.Name=DSCHUNGEL\n");
+        assert_eq!(levels.said("TTRS:1_1.Name=JUNGLE"), "JUNGLE");
+        levels.set_strings(table);
+        assert_eq!(levels.said(" TTRS:1_1.Name=JUNGLE "), "DSCHUNGEL");
+        assert_eq!(levels.said("A=B Yard"), "A=B Yard");
     }
 
     #[test]

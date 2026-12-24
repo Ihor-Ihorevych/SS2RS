@@ -69,9 +69,33 @@ const BODY_PARAMS_POS: usize = 1;
 /// Position of `SPuppetHealthParams`.
 const HEALTH_PARAMS_POS: usize = 0;
 
+/// The health bar over a mini-boss (`php_fHealthBar...`, `docs/re/puppet-record-members.md` 3.3).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HealthBar {
+    /// `php_fHealthBarSize`: its width, metres; the height is a tenth of it.
+    pub width: f32,
+    /// `php_fHealthBarCullingDistance`: seen from farther than this it is not drawn, metres.
+    pub cull: f32,
+    /// `php_fHealthBarOffsetY`: its height over the top of the body's box, metres.
+    pub offset: f32,
+}
+
+impl Default for HealthBar {
+    fn default() -> Self {
+        Self {
+            width: 2.0,
+            cull: 1000.0,
+            offset: 0.0,
+        }
+    }
+}
+
 /// The body record's numbers that depend on the puppet's size.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PuppetBody {
+    /// The health bar it gets when a script marks it a mini-boss.
+    #[serde(default)]
+    pub health_bar: HealthBar,
     /// `pbp_fStretch`: the parameter file's own scale (0.5 to 30 in the retail files).
     pub stretch: f32,
     /// `pbp_vViewOrigin`: the standing eye point above the placement, in model units (x and z are
@@ -286,7 +310,15 @@ impl PuppetBody {
                 dive: number(l, "pbp_fViewHeightDive")?,
             })
         });
+        let plain_bar = HealthBar::default();
+        let bar = |name: &str, or: f32| health.and_then(|h| number(h, name)).unwrap_or(or);
+        let health_bar = HealthBar {
+            width: bar("php_fHealthBarSize", plain_bar.width),
+            cull: bar("php_fHealthBarCullingDistance", plain_bar.cull),
+            offset: bar("php_fHealthBarOffsetY", plain_bar.offset),
+        };
         Some(Self {
+            health_bar,
             view_sitting: vector(body, "11"),
             pose_heights,
             bones_move_hulls,

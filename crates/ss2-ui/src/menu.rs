@@ -103,6 +103,8 @@ pub enum MenuCommand {
     /// The applied values of the attached options screen ([`Menu::options_screen`]) changed (an edit, Apply, Defaults, a countdown kept or put back): read them
     /// and put them to work.
     OptionsApplied,
+    /// The Video page's Auto detect quality button: the host tests the machine and calls [`Menu::options_auto_detect`].
+    AutoDetectQuality,
     /// A button of the cheat panel (T10-157): the host runs the console's command for it.
     Cheat(CheatButton),
 }
@@ -819,6 +821,19 @@ impl Menu {
         }
     }
 
+    /// The answer to [`MenuCommand::AutoDetectQuality`]: the quality preset the test chose.
+    pub fn options_auto_detect(&mut self, value: &str) -> Vec<MenuCommand> {
+        let applied = self
+            .options
+            .as_mut()
+            .is_some_and(|panel| panel.apply_auto_detect(value).applied);
+        if applied {
+            vec![MenuCommand::OptionsApplied]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Whether the options screen shows the attached panel (so it is the panel that takes input and draws).
     pub fn shows_options_panel(&self) -> bool {
         self.screen() == ScreenId::Options && self.options.is_some()
@@ -894,6 +909,9 @@ impl Menu {
         if outcome.applied {
             commands.push(MenuCommand::OptionsApplied);
         }
+        if outcome.auto_detect {
+            commands.push(MenuCommand::AutoDetectQuality);
+        }
         if outcome.close {
             commands.extend(self.go_back());
         }
@@ -913,26 +931,28 @@ impl Menu {
 
     fn handle_nav(&mut self, n: NavInput) -> Vec<MenuCommand> {
         match n {
-            NavInput::Up => self.move_focus(-1),
-            NavInput::Down => self.move_focus(1),
-            NavInput::Left => return self.adjust_slider(-1),
-            NavInput::Right => return self.adjust_slider(1),
+            NavInput::Up | NavInput::Down => self.move_focus(n),
+            // A slider takes left and right itself, also at its ends.
+            NavInput::Left | NavInput::Right
+                if matches!(
+                    items(self.screen()).get(self.focus),
+                    Some(Item::Slider { .. })
+                ) =>
+            {
+                return self.adjust_slider(if n == NavInput::Left { -1 } else { 1 });
+            }
+            NavInput::Left | NavInput::Right => self.move_focus(n),
             NavInput::Activate => return self.activate(),
             NavInput::Back => return self.go_back(),
         }
         Vec::new()
     }
 
-    fn move_focus(&mut self, dir: isize) {
+    fn move_focus(&mut self, dir: NavInput) {
         let list = items(self.screen());
-        let n = list.len() as isize;
-        let mut i = self.focus as isize;
-        for _ in 0..n {
-            i = (i + dir).rem_euclid(n);
-            if focusable(&list[i as usize]) {
-                self.focus = i as usize;
-                return;
-            }
+        let rects = self.item_rects();
+        if let Some(to) = crate::nav::neighbour(&rects, |i| focusable(&list[i]), self.focus, dir) {
+            self.focus = to;
         }
     }
 

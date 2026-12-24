@@ -126,8 +126,9 @@
 //! or bank it meets, not a radius; the body's cast sweeps the lying part as a row of spheres. The
 //! bank climb then carries the body that far on in one go (**stand-in**), and the original's
 //! **auto-jump**, which the code does not bar in the water poses, jumps a swimmer out at a ledge
-//! the climb cannot take (move keys held, the jump key not, once a second). Not modelled: the
-//! lying capsule following the look's pitch.
+//! the climb cannot take (move keys held, the jump key not, once a second). The lying capsule
+//! does not follow the look's pitch, as the original turns the body by its heading alone (the
+//! pitch bends the drawn spine only).
 //!
 //! The eye follows the pose: [`WalkConfig::swim_eye_height`] and
 //! [`WalkConfig::dive_eye_height`] in the water, and every change of the eye's height, crouching

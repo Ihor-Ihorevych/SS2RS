@@ -159,6 +159,9 @@ mod pick;
 
 #[path = "entities_aimed.rs"]
 mod aimed;
+#[path = "entities_health_bar.rs"]
+mod health_bar;
+pub use health_bar::MiniBossBar;
 #[path = "entities_breakables.rs"]
 mod breakables;
 #[path = "entities_replica.rs"]
@@ -196,6 +199,12 @@ mod doors_glue;
 
 #[path = "entities_boss.rs"]
 mod boss;
+
+#[path = "entities_cheat_spawn.rs"]
+mod cheat_spawn;
+
+#[path = "entities_inspect.rs"]
+mod inspect;
 pub(crate) use boss::ScriptBlow;
 pub(crate) use boss::ThrowDescription;
 pub(crate) use boss::item_class;
@@ -859,6 +868,9 @@ pub struct PuppetRuntime {
     /// time (the animation's disappear event, T09-347), unless `Appear` comes first.
     #[serde(default)]
     pub vanish_at: Option<f32>,
+    /// A new spawnee's brain waits until this AI time, while its spawnee animation plays.
+    #[serde(default)]
+    pub(crate) rising_until: Option<f32>,
     /// What the movement step reads of the puppet's `.ep` (T09-088, [`crate::motion`]): its
     /// environment records, abilities and difficulty switch. `None` until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads the file, and for a class that neither
@@ -901,6 +913,9 @@ pub struct PuppetRuntime {
     /// The puppet's tactics, path markers and patrol (T09-046, [`crate::patrol`]).
     #[serde(default)]
     pub patrol: crate::patrol::PatrolState,
+    /// Where a puppet with an `en_fAllowedMovingRange` is tied to (T09-831).
+    #[serde(default)]
+    pub moving_range: crate::movers::MovingRange,
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
     #[serde(default)]
     pub ground: crate::ground::Ground,
@@ -2052,6 +2067,14 @@ pub struct ItemRuntime {
     /// On a co-op replica: where it is drawn, between two snapshots (T08-088); `None` where it is.
     #[serde(skip)]
     pub(crate) shown: Option<Mat4>,
+    /// The size a thrown tool's item was made at (T09-818); 1 for any other. The model is drawn
+    /// that big; the pickup hull keeps its size (**stand-in**).
+    #[serde(default = "plain_stretch")]
+    pub stretch: f32,
+}
+
+fn plain_stretch() -> f32 {
+    1.0
 }
 
 impl ItemRuntime {
@@ -2059,7 +2082,7 @@ impl ItemRuntime {
     /// drawn between two snapshots (T08-088). Its pickup hull stays at the newest.
     #[must_use]
     pub fn drawn_transform(&self) -> Mat4 {
-        self.shown.unwrap_or(self.model_transform)
+        self.shown.unwrap_or(self.model_transform) * Mat4::from_scale(Vec3::splat(self.stretch))
     }
 }
 
@@ -2927,6 +2950,9 @@ pub struct GameplayWorld {
     /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
     hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
     carried: Option<EntityId>,
+    /// Whether the carrier is on proteins (T09-817); the session says so every step.
+    #[serde(skip)]
+    carrier_proteins: bool,
     /// The slot of the player who carries [`Self::carried`] (T08-052).
     carrier_slot: u32,
     /// The slot of each player the AI was given, by index (T08-052).
@@ -3008,7 +3034,7 @@ pub struct GameplayWorld {
     /// ([`Self::resolve_item_hulls`]).
     item_hulls: BTreeMap<String, Hull>,
     /// What the static triangles of the level are made of ([`Self::set_surfaces`], T09-143).
-    surfaces: crate::free_body::SurfaceTable,
+    pub(crate) surfaces: crate::free_body::SurfaceTable,
     /// The surface of the bodies of an item or prop model, by model path
     /// ([`Self::resolve_model_surfaces`]); a model not in it is the default surface.
     model_surfaces: BTreeMap<String, crate::free_body::Surface>,
@@ -3211,6 +3237,7 @@ impl GameplayWorld {
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
             carried: None,
+            carrier_proteins: false,
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
@@ -3414,6 +3441,7 @@ impl GameplayWorld {
             gun: crate::turret::GunMotion::default(),
             hidden: false,
             vanish_at: None,
+            rising_until: None,
             motion: None,
             fluid: FluidContact::default(),
             keep_breath: None,
@@ -3425,6 +3453,7 @@ impl GameplayWorld {
             senses: Senses::default(),
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
+            moving_range: crate::movers::MovingRange::default(),
             ground: crate::ground::Ground::default(),
             on_arc: false,
             riding: None,
@@ -3551,6 +3580,7 @@ impl GameplayWorld {
             made_as: None,
             taken: 0,
             shown: None,
+            stretch: 1.0,
         })
     }
 
@@ -3619,8 +3649,10 @@ impl GameplayWorld {
             self.roster_serial += 1;
         }
         // T09-114: a spawn source the level stores with the spawner (`en_henSpawnSource`), as
-        // if a script had set it. **Left out**: one whose inline configuration names no spawn
-        // animation (the Pyramid of `7_7`): its model has no attachment to release at.
+        // if a script had set it. **Left out** (**stand-in**): one whose inline configuration names
+        // no spawn animation (the Pyramid of `7_7`). Its model has no attachment to release at; the
+        // original seems to fall back to the model's origin (read, medium-low), which is not
+        // checked against the game, so these spawn at the spawner.
         for record in records.iter().filter(|r| r.class == "SSpawnerEntity") {
             if let Some(RecordValue::Ref(Some(source))) =
                 record.find(&MemberKey::named("SSpawnerEntity", "31"))
@@ -6085,6 +6117,19 @@ impl GameplayWorld {
                 puppet.actions.interrupt();
                 continue;
             }
+            // A flier goes on flying what its launcher gave it (below); a walker stands.
+            let rising = puppet.rising_until.is_some_and(|until| until > now);
+            if rising && !puppet.flies() {
+                let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+                puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
+                puppet.actions.interrupt();
+                animate_movement(puppet, &self.anims.puppet_clips, Movement::default(), dt);
+                // One that was thrown goes on along its arc.
+                if !puppet.on_arc {
+                    settle_in_place(&mut self.model, puppet, &ground_env, dt);
+                }
+                continue;
+            }
             let source_run = source_runs.get(&puppet.entity);
             if let Some(run) = source_run.filter(|r| r.stands()) {
                 // T09-114: a spawn source that stopped stands while it lets its spawnees go,
@@ -6513,6 +6558,7 @@ impl GameplayWorld {
                 }
                 (Some(graph), Some(destination)) if puppet.blackboard.foe.is_some() => {
                     let key = puppet.entity.to_u64();
+                    puppet.nav.pass_reach = puppet.motion.map_or(0.0, |m| m.pass_speed) * dt;
                     let out = puppet.nav.drive(&NavInput {
                         graph,
                         // T09-411: a floating puppet's route is on the bed under it.
@@ -6658,6 +6704,7 @@ impl GameplayWorld {
             // the player, or standing at the player's old position, would still hit.
             let attack_allowed = !action_tick.blocking
                 && !puppet.script.ai_disabled
+                && !rising
                 && !source_run.is_some_and(spawners::SourceRun::is_releasing)
                 && seen.is_some_and(|(_, foe)| match pending {
                     PendingAttack::Melee(_) => {
@@ -6669,13 +6716,13 @@ impl GameplayWorld {
                     }
                     PendingAttack::Shoot(..) | PendingAttack::Brain => true,
                 });
-            let steering = crate::ai::Steering {
+            let mut steering = crate::ai::Steering {
                 attack_allowed,
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
                 // T09-045: a navigation mover walks to its own waypoint instead, and a failed
                 // plan stands.
                 mover: match (nav_command, patrol.drive) {
-                    _ if puppet.script.ai_disabled => crate::movers::MoverKind::DontMove,
+                    _ if puppet.script.ai_disabled || rising => crate::movers::MoverKind::DontMove,
                     (NavCommand::Goto(_), _) => crate::movers::MoverKind::TowardsFoe,
                     (NavCommand::Stand, _) => crate::movers::MoverKind::DontMove,
                     (NavCommand::Mover, patrol_glue::Drive::Goal(_)) => {
@@ -6695,6 +6742,29 @@ impl GameplayWorld {
                 time_since_start: now - puppet.blackboard.mover_started,
                 movement_goal_override,
             };
+            // T09-831: a puppet tied to a place does not leave it after its foe. The marker
+            // movers, a patrol and a path are not held (`ValidateAndSetGoalPoint`).
+            let range = puppet.senses.allowed_moving_range;
+            if range >= 0.0 {
+                let centre = puppet
+                    .moving_range
+                    .centre(puppet.position, puppet.blackboard.foe);
+                let held = nav_command == NavCommand::Mover
+                    && match patrol.drive {
+                        patrol_glue::Drive::Free | patrol_glue::Drive::Steer(_) => true,
+                        patrol_glue::Drive::Goal(_) => patrol.uses_navigation,
+                        patrol_glue::Drive::Stand => false,
+                    };
+                if held {
+                    steering.confine(
+                        puppet.position,
+                        target,
+                        engagement.chase_speed,
+                        dt,
+                        (centre, range),
+                    );
+                }
+            }
             // T09-044: whenever the attack pacing says an attack is due, the brain's own action
             // selection (`crate::action_select::handle_moment`, moment `Action`) decides what
             // starts: the band's `Action` list from `enemy_attacks::band_handler` (a single
@@ -6942,6 +7012,8 @@ impl GameplayWorld {
                             facing::Look::At(facing::heading_of(d))
                         }),
                 };
+                // T09-831: at the last marker of a patrol it turns the way the marker faces.
+                let look = patrol.face.map_or(look, facing::Look::At);
                 let ava = brain_plan
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
@@ -6956,7 +7028,7 @@ impl GameplayWorld {
                     standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
                     allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
-                    cone: if look_ahead {
+                    cone: if look_ahead || patrol.face.is_some() {
                         0.0
                     } else {
                         motion.look_cone.to_radians()
@@ -7223,9 +7295,13 @@ impl GameplayWorld {
                             .as_ref()
                             .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                         let (drive, brake) = puppet.patrol_thrust();
+                        // T09-800: by the floor's material and slope.
+                        let grip = puppet.ground.floor_contact().map_or(1.0, |(material, n)| {
+                            crate::inertia::floor_grip(self.surfaces.get(material).friction, n)
+                        });
                         let forces = crate::inertia::Forces {
-                            drive: env.acceleration * ava.acceleration * drive,
-                            brake: env.deceleration * ava.deceleration * brake,
+                            drive: env.acceleration * ava.acceleration * drive * grip,
+                            brake: env.deceleration * ava.deceleration * brake * grip,
                         };
                         crate::inertia::step(puppet.vigour.walk(now, dt), steered, forces, dt)
                     }
@@ -7357,10 +7433,12 @@ impl GameplayWorld {
                             yaw: facing::heading_of(puppet_forward(puppet)) + turned,
                             strafes: puppet.abilities() & crate::motion::MA_CAN_STRAFE_H != 0,
                             thrust: (drive, brake),
+                            slowing: false,
                         };
                         // Thrown by a launcher (T09-250), it is steered or braked on from that velocity.
                         puppet.vigour.end_coast();
-                        puppet.vigour.fly_motors(&motors, from, &drive, dt)
+                        let radius = puppet.motion.map_or(0.0, |m| m.steer_radius);
+                        puppet.vigour.fly_motors(&motors, from, &drive, radius, dt)
                     } else if let Some(aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
                         puppet.vigour.end_coast();
                         air::fly(

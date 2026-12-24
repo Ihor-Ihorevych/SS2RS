@@ -3,8 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::bits::{Kind, Value, decode_members};
 use crate::classes::{self, PLAYER_PUPPET};
 use crate::game_info::{GAME_INFO, GameInfo};
+use crate::members::{self, Thing};
 use crate::puppet::PuppetState;
 use crate::{Demo, Message, seconds_between};
 
@@ -40,7 +42,7 @@ pub struct EntityRecord {
     pub in_snapshot: bool,
     /// Time of the delete message, if any.
     pub deleted_at: Option<i64>,
-    /// The parameter file path (puppets).
+    /// The parameter file path (puppets and projectiles).
     pub params: Option<String>,
     /// Time the alive flag went false or the health reached 0 (puppets).
     pub died_at: Option<i64>,
@@ -48,7 +50,8 @@ pub struct EntityRecord {
     pub min_health: Option<i32>,
     /// The puppet state as last sent.
     pub state: PuppetState,
-    /// Position samples `(time, [x, y, z])`, one per message that moved the puppet.
+    /// Position samples `(time, [x, y, z])`, one per message that moved the entity (puppets,
+    /// projectiles, items, debris and props).
     pub track: Vec<(i64, [f32; 3])>,
     /// Heading samples `(time, radians)`, one per message that turned the puppet (T11-019).
     pub heading_track: Vec<(i64, f32)>,
@@ -56,12 +59,64 @@ pub struct EntityRecord {
     pub health_track: Vec<(i64, i32)>,
     /// Armour samples `(time, armour)`, one per message that changed it (T11-019).
     pub armor_track: Vec<(i64, i32)>,
-    /// Number of create/update bodies the puppet prefix could not read to the end (members of
-    /// the derived class follow); informative only.
+    /// Number of create/update bodies the class's member table could not read to the end;
+    /// informative only.
     pub partial_bodies: u32,
+    /// The player's view pitch samples `(time, radians)`, positive looking up (from the brain that
+    /// drives the player).
+    pub pitch_track: Vec<(i64, f32)>,
+    /// What the player holds in the right and in the left hand: `(time, hand, tool file)`, hand 0
+    /// is the right one; `None` when the hand holds no tool the stream has named.
+    pub tool_track: Vec<(i64, u8, Option<String>)>,
+    /// The position members of a thing as last sent (projectiles, items, debris, props).
+    placed: [Option<f32>; 3],
 }
 
 impl EntityRecord {
+    fn new(handle: u32, class_code: Option<u32>, level_id: Option<u32>, created_at: i64) -> Self {
+        EntityRecord {
+            handle,
+            class_code,
+            level_id,
+            created_at,
+            in_snapshot: false,
+            deleted_at: None,
+            params: None,
+            died_at: None,
+            min_health: None,
+            state: PuppetState::default(),
+            track: Vec::new(),
+            heading_track: Vec::new(),
+            health_track: Vec::new(),
+            armor_track: Vec::new(),
+            partial_bodies: 0,
+            pitch_track: Vec::new(),
+            tool_track: Vec::new(),
+            placed: [None; 3],
+        }
+    }
+
+    /// What kind of thing this is, when it is not a puppet.
+    pub fn thing(&self) -> Option<Thing> {
+        self.class_code.and_then(Thing::of)
+    }
+
+    /// The last known view pitch at or before `t` (the player).
+    pub fn pitch_at(&self, t: i64) -> Option<f32> {
+        let i = self.pitch_track.partition_point(|(s, _)| *s <= t);
+        i.checked_sub(1).map(|i| self.pitch_track[i].1)
+    }
+
+    /// The tool file held in `hand` (0 right, 1 left) at `t` (the player).
+    pub fn tool_at(&self, hand: u8, t: i64) -> Option<&str> {
+        let i = self.tool_track.partition_point(|(s, _, _)| *s <= t);
+        self.tool_track[..i]
+            .iter()
+            .rev()
+            .find(|(_, h, _)| *h == hand)
+            .and_then(|(_, _, f)| f.as_deref())
+    }
+
     /// The entity's role.
     pub fn role(&self) -> Role {
         let Some(code) = self.class_code else {
@@ -130,6 +185,70 @@ impl EntityRecord {
     }
 }
 
+/// The player brain's class code.
+/// The current chapter's place among the player members, counted from the end: the members after
+/// it are the same in both player tables.
+const CHAPTER_FROM_END: usize = 20;
+
+/// The server handle of the chapter a player puppet's body names.
+pub(crate) fn chapter_handle(body: &[u8], kinds: &[Kind]) -> Option<u32> {
+    let member = u8::try_from(kinds.len().checked_sub(CHAPTER_FROM_END)?).ok()?;
+    decode_members(body, kinds)
+        .get(member)
+        .and_then(Value::as_u32)
+}
+
+const BRAIN: u32 = 0x11000;
+/// The brain's members: the puppet it drives, and the pitch of its look direction.
+const BRAIN_PUPPET: u8 = 0;
+const BRAIN_PITCH: u8 = 7;
+/// The player puppet's wanted tool of each hand (string table indices).
+const TOOL_RIGHT: u8 = 63;
+const TOOL_LEFT: u8 = 66;
+/// A projectile's parameter file.
+const PROJECTILE_PARAMS: u8 = 3;
+
+/// One brain: the puppet it drives and its pitch samples.
+#[derive(Default)]
+struct Brain {
+    puppet: Option<u32>,
+    pitch: Vec<(i64, f32)>,
+}
+
+/// What the player brains said, until their puppets are known.
+#[derive(Default)]
+struct Brains {
+    by_handle: BTreeMap<u32, Brain>,
+}
+
+impl Brains {
+    fn apply(&mut self, handle: u32, t: i64, body: &[u8]) {
+        if body.is_empty() {
+            return;
+        }
+        let m = decode_members(body, &members::BRAIN_KINDS);
+        let Brain { puppet, pitch } = self.by_handle.entry(handle).or_default();
+        if let Some(p) = m.get(BRAIN_PUPPET).and_then(Value::as_u32) {
+            *puppet = Some(p);
+            if pitch.is_empty() {
+                pitch.push((t, 0.0));
+            }
+        }
+        // an update without the pitch leaves it as it was
+        if let Some(v) = m.get(BRAIN_PITCH).and_then(Value::as_f32)
+            && pitch.last().is_none_or(|(_, old)| *old != v)
+        {
+            pitch.push((t, v));
+        }
+    }
+
+    fn tracks(self) -> impl Iterator<Item = (u32, Vec<(i64, f32)>)> {
+        self.by_handle
+            .into_values()
+            .filter_map(|b| Some((b.puppet?, b.pitch)))
+    }
+}
+
 /// The timeline of a whole demo.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timeline {
@@ -145,6 +264,9 @@ pub struct Timeline {
     pub strings: BTreeMap<u32, String>,
     /// The game as it was when the recording began: its settings and statistics so far.
     pub game: Option<GameInfo>,
+    /// The level-file id of the chapter the player was in when the recording began, as the
+    /// player puppet says (`None`: the stream does not say).
+    pub chapter: Option<u32>,
 }
 
 impl Timeline {
@@ -159,6 +281,9 @@ impl Timeline {
         let snapshot_time = demo.blocks.first().map(|b| b.time);
         let mut live: BTreeMap<u32, usize> = BTreeMap::new();
         let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut player_kinds: &[Kind] = &members::PLAYER_KINDS;
+        let mut brains = Brains::default();
+        let mut chapter = None;
         for (t, m) in demo.messages() {
             match m {
                 Message::StringIndex { string, index } => {
@@ -182,27 +307,29 @@ impl Timeline {
                         game.apply(body);
                         tl.game = Some(game);
                     }
-                    let rec = EntityRecord {
-                        handle: *handle,
-                        class_code: Some(*class_code),
-                        level_id: (*level_id != u32::MAX).then_some(*level_id),
-                        created_at: t,
-                        in_snapshot: Some(t) == snapshot_time,
-                        deleted_at: None,
-                        params: None,
-                        died_at: None,
-                        min_health: None,
-                        state: PuppetState::default(),
-                        track: Vec::new(),
-                        heading_track: Vec::new(),
-                        health_track: Vec::new(),
-                        armor_track: Vec::new(),
-                        partial_bodies: 0,
-                    };
+                    let mut rec = EntityRecord::new(
+                        *handle,
+                        Some(*class_code),
+                        (*level_id != u32::MAX).then_some(*level_id),
+                        t,
+                    );
+                    rec.in_snapshot = Some(t) == snapshot_time;
                     tl.entities.push(rec);
                     let i = tl.entities.len() - 1;
                     live.insert(*handle, i);
-                    tl.apply(i, t, body);
+                    if *class_code == PLAYER_PUPPET && !body.is_empty() {
+                        // the demos shipped with the game were recorded without three members
+                        if !decode_members(body, player_kinds).complete {
+                            player_kinds = &members::PLAYER_KINDS_SHIPPED;
+                        }
+                    }
+                    if *class_code == PLAYER_PUPPET && chapter.is_none() {
+                        chapter = chapter_handle(body, player_kinds);
+                    }
+                    tl.apply(i, t, body, player_kinds);
+                    if *class_code == BRAIN {
+                        brains.apply(*handle, t, body);
+                    }
                 }
                 Message::Update {
                     handle,
@@ -212,30 +339,20 @@ impl Timeline {
                     let i = match live.get(handle) {
                         Some(&i) => i,
                         None if *initial => {
-                            tl.entities.push(EntityRecord {
-                                handle: *handle,
-                                class_code: None,
-                                level_id: remap.get(handle).copied(),
-                                created_at: t,
-                                in_snapshot: Some(t) == snapshot_time,
-                                deleted_at: None,
-                                params: None,
-                                died_at: None,
-                                min_health: None,
-                                state: PuppetState::default(),
-                                track: Vec::new(),
-                                heading_track: Vec::new(),
-                                health_track: Vec::new(),
-                                armor_track: Vec::new(),
-                                partial_bodies: 0,
-                            });
+                            let mut rec =
+                                EntityRecord::new(*handle, None, remap.get(handle).copied(), t);
+                            rec.in_snapshot = Some(t) == snapshot_time;
+                            tl.entities.push(rec);
                             let i = tl.entities.len() - 1;
                             live.insert(*handle, i);
                             i
                         }
                         None => continue,
                     };
-                    tl.apply(i, t, body);
+                    tl.apply(i, t, body, player_kinds);
+                    if tl.entities[i].class_code == Some(BRAIN) {
+                        brains.apply(*handle, t, body);
+                    }
                 }
                 Message::DeleteEntity { handle } => {
                     if let Some(i) = live.remove(handle) {
@@ -245,21 +362,54 @@ impl Timeline {
                 _ => {}
             }
         }
+        tl.chapter = chapter.and_then(|handle| remap.get(&handle).copied());
+        for (puppet, pitch) in brains.tracks() {
+            if let Some(e) = tl
+                .entities
+                .iter_mut()
+                .find(|e| e.handle == puppet && e.class_code == Some(PLAYER_PUPPET))
+            {
+                e.pitch_track = pitch;
+            }
+        }
         tl
     }
 
-    fn apply(&mut self, i: usize, t: i64, body: &[u8]) {
+    fn apply(&mut self, i: usize, t: i64, body: &[u8], player_kinds: &[Kind]) {
         let e = &mut self.entities[i];
         let Some(code) = e.class_code else { return };
-        if !classes::is_puppet(code) || body.is_empty() {
+        if body.is_empty() {
             return;
         }
+        if let Some(thing) = Thing::of(code) {
+            Self::apply_thing(&self.strings, e, thing, t, body);
+            return;
+        }
+        if !classes::is_puppet(code) {
+            return;
+        }
+        let kinds = if code == PLAYER_PUPPET {
+            player_kinds
+        } else {
+            members::kinds_of(code).unwrap_or(&crate::puppet::PUPPET_KINDS)
+        };
         let before = e.state.position();
         let (heading_before, health_before, armor_before) =
             (e.state.heading, e.state.health, e.state.armor);
-        let m = e.state.apply(body);
+        let m = e.state.apply_with(body, kinds);
         if !m.complete {
             e.partial_bodies += 1;
+        }
+        if code == PLAYER_PUPPET {
+            for (hand, member) in [(0, TOOL_RIGHT), (1, TOOL_LEFT)] {
+                if let Some(ix) = m.get(member).and_then(Value::as_u32) {
+                    // an empty hand is sent as an empty string (or one the table lacks)
+                    let file = self.strings.get(&ix).filter(|s| !s.is_empty()).cloned();
+                    if e.tool_at(hand, t) != file.as_deref() {
+                        e.tool_track.push((t, hand, file));
+                    }
+                }
+            }
         }
         if e.params.is_none()
             && let Some(ix) = e.state.params
@@ -292,6 +442,47 @@ impl Timeline {
             && armor_before != Some(a)
         {
             e.armor_track.push((t, a));
+        }
+    }
+
+    /// Applies a body to a thing that is not a puppet: its position, and a projectile's
+    /// parameter file.
+    fn apply_thing(
+        strings: &BTreeMap<u32, String>,
+        e: &mut EntityRecord,
+        thing: Thing,
+        t: i64,
+        body: &[u8],
+    ) {
+        let m = decode_members(body, thing.kinds());
+        if !m.complete {
+            e.partial_bodies += 1;
+        }
+        if thing == Thing::Projectile
+            && e.params.is_none()
+            && let Some(ix) = m.get(PROJECTILE_PARAMS).and_then(Value::as_u32)
+        {
+            e.params = strings.get(&ix).cloned();
+        }
+        let Some((now, original)) = thing.position_members() else {
+            return;
+        };
+        let read = |first: u8| [0, 1, 2].map(|k| m.get(first + k).and_then(Value::as_f32));
+        let mut sent = read(now);
+        // a create that carries no placement says where it was through the original one
+        if sent == [None; 3] && e.track.is_empty() {
+            sent = original.map_or([None; 3], read);
+        }
+        if sent == [None; 3] {
+            return;
+        }
+        for (axis, v) in e.placed.iter_mut().zip(sent) {
+            *axis = v.or(*axis);
+        }
+        // a member a create leaves out is the class's default, which for a position is 0
+        let p = e.placed.map(|v| v.unwrap_or(0.0));
+        if e.track.last().is_none_or(|(_, q)| *q != p) {
+            e.track.push((t, p));
         }
     }
 

@@ -1683,6 +1683,81 @@ fn the_saving_text_shows_for_one_second_after_a_save() {
     assert!(!says(&hud));
 }
 
+/// T10-160: the elements the data flags "render on camera" show over a cutscene camera's shot: the save message and
+/// the Invisibility power-up, besides the conversation line.
+#[test]
+fn a_cutscene_camera_shows_the_saving_text_and_only_the_invisibility_power_up() {
+    let size_of = |_| Some((64, 64));
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let state = HudState {
+        visible: false,
+        on_camera: true,
+        ..HudState::default()
+    };
+    let mut hud = Hud::new();
+    hud.saving("Saving...");
+    let mut out = HudFrame::default();
+    hud.draw((640, 480), &state, &res, &mut out);
+    assert!(
+        out.cmds
+            .iter()
+            .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("Saving")))
+    );
+
+    let m = HudMetrics::new(640, 480).unwrap();
+    let power = |index| overlays::PowerUpShown {
+        index,
+        left: 10.0,
+        duration: 30.0,
+    };
+    let mut over_shot = HudFrame::default();
+    overlays::power_ups_on_camera(&m, &res, &mut over_shot, &[power(0), power(6)]);
+    let mut alone = HudFrame::default();
+    overlays::power_ups(&m, &res, &mut alone, &[power(6)]);
+    assert!(!alone.cmds.is_empty());
+    assert_eq!(over_shot, alone);
+    over_shot.clear();
+    overlays::power_ups_on_camera(&m, &res, &mut over_shot, &[power(0)]);
+    assert!(over_shot.cmds.is_empty());
+}
+
+/// T10-160: the ammunition numbers do not shake when they change, as the health and the score do.
+#[test]
+fn the_ammunition_number_does_not_shake() {
+    let size_of = |_| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let state = |count| HudState {
+        ammo: Some(AmmoShown {
+            icon: AmmoIcon::Bullets,
+            count: Some(count),
+        }),
+        ..HudState::default()
+    };
+    let place = |hud: &Hud| {
+        let mut out = HudFrame::default();
+        hud.draw((640, 480), &state(99), &res, &mut out);
+        out.cmds.iter().find_map(|c| match c {
+            HudCmd::Text { pos, text, .. } if text == "99" => Some(*pos),
+            _ => None,
+        })
+    };
+    let mut hud = Hud::new();
+    hud.update(0.0, &state(100));
+    let still = place(&hud);
+    assert!(still.is_some());
+    hud.update(0.1, &state(99));
+    hud.update(0.05, &state(99));
+    assert_eq!(place(&hud), still);
+}
+
 #[test]
 fn reduced_flashing_softens_the_damage_flash_and_the_default_does_not() {
     let mut f = DamageFlashes::default();
@@ -1692,6 +1767,20 @@ fn reduced_flashing_softens_the_damage_flash_and_the_default_does_not() {
     assert!((f.opacity(Edge::Top) - 0.25).abs() < 1e-6);
     f.set_strength(f32::NAN);
     assert!((f.opacity(Edge::Top) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn with_flashes_limited_a_fourth_hit_within_a_second_starts_no_flash() {
+    let mut f = DamageFlashes::default();
+    f.set_limit(true);
+    for edge in [Edge::Top, Edge::Bottom, Edge::Left] {
+        f.hit(edge, 10.0);
+    }
+    f.hit(Edge::Right, 10.0);
+    assert_eq!(f.opacity(Edge::Right), 0.0);
+    f.update(1.1);
+    f.hit(Edge::Right, 10.0);
+    assert!(f.opacity(Edge::Right) > 0.0);
 }
 
 #[test]
@@ -1973,4 +2062,26 @@ fn choosing_the_left_weapon_is_written_by_its_effect_while_it_lasts() {
     assert!(says(&hud));
     hud.set_choosing_left(false);
     assert!(!says(&hud));
+}
+
+#[test]
+fn a_smaller_boss_bar_stays_in_the_middle() {
+    let numbers = font(HudImage::NumberFont, 8, 10, 9);
+    let messages = font(HudImage::MessageFont, 6, 8, 7);
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: Some(&messages),
+        image_size: &size_of,
+    };
+    let middle = |user: f32| {
+        let m = HudMetrics::new(1280, 960).unwrap().with_user_scale(user);
+        let mut out = HudFrame::default();
+        overlays::boss(&m, &res, &mut out, "Cecil", 0.5, None, None);
+        let parts = images(&out, HudImage::BarHolderTile);
+        let left = parts.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+        let right = parts.iter().map(|r| r.x + r.w).fold(f32::MIN, f32::max);
+        (left + right) / 2.0
+    };
+    let (full, half) = (middle(1.0) - 640.0, middle(0.5) - 640.0);
+    assert!((half - full / 2.0).abs() < 0.5, "{full} {half}");
 }

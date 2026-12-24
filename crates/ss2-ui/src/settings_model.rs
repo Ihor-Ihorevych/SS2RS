@@ -880,6 +880,7 @@ impl SettingsScreen {
     }
 
     /// Step the pending value of a row: a choice cycles (and wraps), a range or count moves by its step and **stops at the ends**, a toggle flips.
+    /// A preset selector steps over its custom word, as the original's option boxes do: that word only says what the member rows are.
     /// Returns the new value.
     ///
     /// # Errors
@@ -887,7 +888,10 @@ impl SettingsScreen {
     pub fn step(&mut self, id: &str, step: Step) -> Result<String, SettingsError> {
         self.editable()?;
         let i = self.index(id)?;
-        let value = step_value(&self.rows[i].kind, &self.pending[i], step);
+        let mut value = step_value(&self.rows[i].kind, &self.pending[i], step);
+        if self.presets.iter().any(|p| p.row == i && p.custom == value) {
+            value = step_value(&self.rows[i].kind, &value, step);
+        }
         self.pending[i].clone_from(&value);
         self.choose(i);
         self.sync_presets(Some(i));

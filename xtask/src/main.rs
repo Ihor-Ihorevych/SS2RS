@@ -9,6 +9,7 @@ use xtask::doctor;
 use xtask::golden;
 use xtask::guard::{self, Mode};
 use xtask::progress;
+use xtask::progress_game;
 use xtask::roadmap;
 
 #[derive(Parser)]
@@ -218,19 +219,32 @@ fn main() -> ExitCode {
         }
         Command::Progress { json } => {
             let result = guard::repo_root().and_then(|root| {
-                roadmap::load_all(&std::path::Path::new(&root).join("docs").join("roadmap"))
+                let root = std::path::PathBuf::from(root);
+                let tasks = roadmap::load_all(&root.join("docs").join("roadmap"))?;
+                // No file: the game part says "not measured". A damaged one is an error.
+                let game = match std::fs::read_to_string(root.join(progress_game::FILE)) {
+                    Ok(text) => Some(progress_game::parse(&text).map_err(anyhow::Error::msg)?),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
+                };
+                Ok((tasks, game))
             });
             match result {
-                Ok(tasks) => {
+                Ok((tasks, game)) => {
                     let p = progress::compute(&tasks);
-                    print!(
-                        "{}",
-                        if json {
-                            progress::render_json(&p)
-                        } else {
-                            progress::render_markdown(&p)
-                        }
-                    );
+                    let game = game.as_deref();
+                    if json {
+                        print!(
+                            "{}",
+                            progress_game::add_to_json(&progress::render_json(&p), game)
+                        );
+                    } else {
+                        print!(
+                            "{}{}",
+                            progress::render_markdown(&p),
+                            progress_game::render_markdown(game)
+                        );
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

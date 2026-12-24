@@ -204,6 +204,9 @@ pub struct StaticSoundSetup {
     /// Its cone; `None` for a sound heard alike all around.
     #[serde(default)]
     pub cone: Option<SoundCone>,
+    /// The sound of an effect entity, not of a static sound entity: no end is scheduled for its play.
+    #[serde(default)]
+    pub of_effect: bool,
 }
 
 /// The cone of a static sound entity ("Cone angle", "Soft angle" and "Outside cone volume" of its properties).
@@ -521,6 +524,8 @@ pub(super) struct LevelFlow {
     effects: BTreeMap<EntityId, EffectState>,
     /// The emitting flag of each effect.
     emitting: BTreeMap<EntityId, bool>,
+    /// How often a script has started each effect: a start of one that runs begins it afresh.
+    effect_starts: BTreeMap<EntityId, u32>,
     /// The effects with a sound of their own, and whether it loops.
     effect_sounds: BTreeMap<EntityId, bool>,
     /// The effects that hang on each parent: they end when it is destroyed.
@@ -581,6 +586,7 @@ fn effect_sound(
         return None;
     };
     Some(StaticSoundSetup {
+        of_effect: true,
         entity,
         sound: sound.clone(),
         flags: number("pes_ulFlags", 2.0) as u32,
@@ -741,6 +747,7 @@ impl GameplayWorld {
                     {
                         let t = transform.translation;
                         flow.sound_setups.push(StaticSoundSetup {
+                            of_effect: false,
                             entity: id,
                             sound: sound.clone(),
                             flags: number(entity, "4").map_or(0, |v| v as u32),
@@ -1126,11 +1133,18 @@ impl GameplayWorld {
         if name != "MarkFulfilled" {
             return None;
         }
-        let finder = match args.first() {
-            Some(&MacroValue::Entity(e)) if self.players.contains_key(&e) => e,
-            _ => super::player_entity_id(self.acting_slot),
+        let named = match args.first() {
+            Some(&MacroValue::Entity(e)) if self.players.contains_key(&e) => Some(e),
+            _ => None,
         };
         for &t in targets {
+            // With no finder named it is the player closest to the secret.
+            let finder = named
+                .or_else(|| {
+                    let at = self.entity_position(t)?;
+                    self.closest_player(at, f32::MAX)
+                })
+                .unwrap_or_else(|| super::player_entity_id(self.acting_slot));
             let Some(found) = self.flow.secrets.get_mut(&t) else {
                 continue;
             };
@@ -1178,6 +1192,10 @@ impl GameplayWorld {
             }
             if let Some(state) = state {
                 self.flow.effects.insert(t, state);
+            }
+            if state == Some(EffectState::Started) {
+                let starts = self.flow.effect_starts.entry(t).or_default();
+                *starts = starts.wrapping_add(1);
             }
             self.flow.emitting.insert(t, emitting);
             // The effect's own sound goes with it (T09-292).
@@ -1250,7 +1268,15 @@ impl GameplayWorld {
                             .and_then(MacroValue::number)
                             .map_or(0.0, |v| (v as f32).max(0.0))
                     };
-                    let length = length.unwrap_or(0.0).max(0.0);
+                    // The time it takes at the entity's pitch (the channel's playing length). Stand-in: the
+                    // random part of the pitch, which the sound's player draws, is left out.
+                    let pitch = self
+                        .flow
+                        .sound_setups
+                        .iter()
+                        .find(|s| s.entity == t)
+                        .map_or(1.0, |s| s.pitch.clamp(0.1, 4.0));
+                    let length = length.unwrap_or(0.0).max(0.0) / pitch;
                     let (fade_in, fade_out) = (fade(0).min(length), fade(1).min(length));
                     *mode = StaticSoundMode::OnceWait;
                     let due = due_tick_after(clock, length, TRIGGER_TICK_HZ);
@@ -1512,6 +1538,13 @@ impl GameplayWorld {
     #[must_use]
     pub fn effect_state(&self, id: EntityId) -> Option<EffectState> {
         self.flow.effects.get(&id).copied()
+    }
+
+    /// How often a script has started effect `id`. It tells a second `Start` of a running effect,
+    /// which plays it from the beginning, from no change.
+    #[must_use]
+    pub fn effect_starts(&self, id: EntityId) -> u32 {
+        self.flow.effect_starts.get(&id).copied().unwrap_or(0)
     }
 
     /// The state of every effect entity, for the co-op players (T08-089): one byte each, in the order of the level,

@@ -2,12 +2,15 @@
 //!
 //! ```text
 //! asset-export tex  <FILE> -o out.png                          one texture file
+//! asset-export png2tex <FILE.png> -o out.tex                   a texture for a mod
 //! asset-export tex  --install DIR <VFS PATH> -o out.png        one texture of the install
 //! asset-export tex  --all <FOLDER> -o OUTDIR [--install DIR]   a whole folder + manifest
 //! asset-export sheet <FILES...> -o sheet.png                   contact sheet (+ sheet.json)
 //! asset-export mesh <FILE> -o out.glb | out.gltf               one model
 //! asset-export mesh --all <FOLDER> -o OUTDIR [--install DIR]   a whole folder + manifest
 //! asset-export coverage --install DIR [--json]                 does every file load?
+//! asset-export levels --install DIR [--json]                   what does each level place?
+//! asset-export numbers --install DIR --date D                  a row for docs/progress-game.tsv
 //! ```
 //!
 //! Exit codes: 0 success · 1 a batch or sheet finished but some files failed · 2 error (usage,
@@ -21,7 +24,10 @@ use anyhow::{Context, anyhow, bail};
 use asset_export::batch::{BatchSettings, Kind, Options, Status, convert, export_all, write_file};
 use asset_export::coverage::check_install;
 use asset_export::error::ExportError;
+use asset_export::levels::{self, census_of_install};
 use asset_export::mesh::{GltfFormat, LodSel, MeshOptions};
+use asset_export::numbers;
+use asset_export::png2tex::{TexKind, png_to_tex};
 use asset_export::sheet::export_sheet;
 use asset_export::source::Source;
 use asset_export::tex::{Channels, FaceSel, TexOptions};
@@ -46,13 +52,72 @@ struct Cli {
 enum Command {
     /// Export a `.tex` texture to PNG.
     Tex(TexArgs),
+    /// Make a `.tex` texture from a PNG, for a mod.
+    Png2tex(Png2texArgs),
     /// Make a contact sheet PNG of several textures.
     Sheet(SheetArgs),
-    /// Export a `.bmf` model to glTF 2.0.
+    /// Export a `.bmf` mesh or a `.mdl` model to glTF 2.0 (with --all: the `.bmf` files).
     Mesh(MeshArgs),
     /// Open every file of the install (--install) with the reader of its type and print what
     /// loads. Writes nothing.
     Coverage(CoverageArgs),
+    /// Spawn every level of the install (--install) through the game's class registry and print
+    /// the entity counts by class and the classes the game does not register. Writes nothing.
+    Levels(LevelsArgs),
+    /// Run `coverage` and `levels` on the install (--install) and print their counts as the
+    /// header and one row of `docs/progress-game.tsv`. Writes nothing.
+    Numbers(NumbersArgs),
+}
+
+#[derive(Args)]
+struct NumbersArgs {
+    /// The date of the measurement, `YYYY-MM-DD`.
+    #[arg(long)]
+    date: String,
+}
+
+#[derive(Args)]
+struct LevelsArgs {
+    /// Print JSON instead of a table.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct Png2texArgs {
+    /// The picture; each side a power of two.
+    input: PathBuf,
+    /// The `.tex` file to write.
+    #[arg(short, long, value_name = "FILE")]
+    output: PathBuf,
+    /// auto (DXT1, or DXT5 with alpha; with mips), rgb, rgba (lossless, no mips), dxt1 or dxt5.
+    #[arg(long, default_value = "auto", value_name = "NAME")]
+    format: String,
+    /// The texture does not repeat past its edges (menu and interface pictures).
+    #[arg(long)]
+    clamp: bool,
+}
+
+fn run_png2tex(args: &Png2texArgs) -> anyhow::Result<ExitCode> {
+    let kind = match args.format.to_lowercase().as_str() {
+        "auto" => TexKind::Auto,
+        "rgb" => TexKind::Rgb,
+        "rgba" => TexKind::Rgba,
+        "dxt1" => TexKind::Dxt1,
+        "dxt5" => TexKind::Dxt5,
+        other => bail!("--format must be auto, rgb, rgba, dxt1 or dxt5, not `{other}`"),
+    };
+    let png = std::fs::read(&args.input)
+        .with_context(|| format!("cannot read {}", args.input.display()))?;
+    let tex = png_to_tex(&png, kind, args.clamp)?;
+    write_file(&args.output, &tex)?;
+    eprintln!(
+        "{} -> {} ({} bytes)",
+        args.input.display(),
+        args.output.display(),
+        tex.len()
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 #[derive(Args)]
@@ -408,6 +473,36 @@ fn run_coverage(cli: &Cli, args: &CoverageArgs) -> anyhow::Result<ExitCode> {
     })
 }
 
+fn run_levels(cli: &Cli, args: &LevelsArgs) -> anyhow::Result<ExitCode> {
+    let dir = cli
+        .install
+        .as_deref()
+        .context("levels needs --install DIR")?;
+    let levels = census_of_install(dir)?;
+    if args.json {
+        println!("{:#}", levels::to_json(&levels));
+    } else {
+        print!("{}", levels::to_text(&levels));
+    }
+    Ok(if levels.iter().all(|l| l.counts.is_ok()) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+fn run_numbers(cli: &Cli, args: &NumbersArgs) -> anyhow::Result<ExitCode> {
+    let dir = cli
+        .install
+        .as_deref()
+        .context("numbers needs --install DIR")?;
+    let coverage = check_install(dir, false, 0)?.to_json();
+    let levels = levels::to_json(&census_of_install(dir)?);
+    println!("{}", numbers::HEADER);
+    println!("{}", numbers::row(&args.date, &coverage, &levels));
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_sheet(cli: &Cli, args: &SheetArgs) -> anyhow::Result<ExitCode> {
     let src = source(cli)?;
     let mut files = Vec::new();
@@ -462,9 +557,12 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
         Command::Tex(a) => run_tex(&cli, a),
+        Command::Png2tex(a) => run_png2tex(a),
         Command::Sheet(a) => run_sheet(&cli, a),
         Command::Mesh(a) => run_mesh(&cli, a),
         Command::Coverage(a) => run_coverage(&cli, a),
+        Command::Levels(a) => run_levels(&cli, a),
+        Command::Numbers(a) => run_numbers(&cli, a),
     };
     match result {
         Ok(code) => code,

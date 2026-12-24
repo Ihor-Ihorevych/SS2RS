@@ -35,6 +35,7 @@ use ss2_sim::EntityId;
 use ss2_sim::record::{MemberKey, Record, RecordValue};
 
 use super::{GameplayWorld, PuppetRuntime};
+use crate::facing;
 use crate::goal_point::RunThrough;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::markers::{Markers, PRIMITIVE_LIFT, PathMarker};
@@ -42,6 +43,7 @@ use crate::patrol::PatrolGoal;
 use crate::tactics::{
     MoverEnv, MoverResult, Order, PuppetCommand, SteerSpec, TacticDef, TacticMoverKind,
 };
+use ss2_format_cb::VelocityAdjuster;
 
 /// The script commands of a puppet's patrol and tactics (module docs).
 pub(super) const PATROL_COMMANDS: [&str; 8] = [
@@ -349,6 +351,8 @@ impl GameplayWorld {
                 "SetPatrolingRotateSpeedMultiplier" => {
                     if let Some(MacroValue::Float(x)) = args.first() {
                         puppet.patrol.patrol_rotate_speed = if *x > 0.0 { *x as f32 } else { 1.0 };
+                    } else if let Some(MacroValue::Int(x)) = args.first() {
+                        puppet.patrol.patrol_rotate_speed = if *x > 0 { *x as f32 } else { 1.0 };
                     }
                 }
                 "macDisableStopBeforePatrol" => puppet.patrol.disable_stop_before_patrol = true,
@@ -429,6 +433,8 @@ pub(super) struct PatrolTick {
     /// A navigation mover this puppet had is dropped and none may start this tick (the brain's
     /// patrol runs, or a tactic was just taken: it replaces any mover).
     pub suppress_navigation: bool,
+    /// The heading a patrol turns the standing puppet to on its last marker (`rotate on point`).
+    pub face: Option<f32>,
 }
 
 impl PatrolTick {
@@ -440,6 +446,7 @@ impl PatrolTick {
             look_at_foe: None,
             uses_navigation: true,
             suppress_navigation: false,
+            face: None,
         }
     }
 }
@@ -539,7 +546,12 @@ impl PuppetRuntime {
         let mut command = None;
         // T09-268: a flier the app moves in three dimensions is there only at the marker's
         // height (a walker's report is horizontal, as the original's).
-        if run.take_arrival(self.position, self.flies_free()) {
+        run.pass_reach = self.motion.map_or(0.0, |m| m.pass_speed) * env.dt;
+        let walk = (
+            self.vigour.walk(env.now, env.dt).length(),
+            self.stop_deceleration(),
+        );
+        if run.take_arrival(self.position, self.flies_free(), walk) {
             let out = run.on_goal_point_reached(&mover_env, &mut markers, &mut rng);
             tick.events.extend(out.events);
             command = out.command.or(command);
@@ -576,8 +588,10 @@ impl PuppetRuntime {
         tick.drive = match out.steer {
             crate::tactics::Steer::Mover(spec) => Drive::Steer(spec),
             crate::tactics::Steer::Goal => match run.order() {
-                Order::Goto { point, .. } => Drive::Goal(point),
-                Order::Stop => Drive::Stand,
+                Order::Goto { point, .. } if !run.already_there(self.position, mover_env.speed) => {
+                    Drive::Goal(point)
+                }
+                Order::Goto { .. } | Order::Stop => Drive::Stand,
             },
         };
         self.patrol.run = Some(run);
@@ -614,6 +628,14 @@ impl PuppetRuntime {
                 || (self.position.y - point.y).abs() <= crate::tactics::GOAL_REACHED_RADIUS)
     }
 
+    /// How fast the puppet brakes to a goal it stops at, m/s².
+    fn stop_deceleration(&self) -> f32 {
+        self.motion
+            .as_ref()
+            .and_then(|m| m.environment(self.medium()))
+            .map_or(0.0, |e| e.deceleration * self.patrol_thrust().1)
+    }
+
     /// The brain's patrol state (`BS_PATROLLING_MARKERS`) this tick.
     fn patrol_state_tick(&mut self, env: &PatrolEnv<'_>, mut tick: PatrolTick) -> PatrolTick {
         tick.uses_navigation = false;
@@ -626,18 +648,17 @@ impl PuppetRuntime {
         };
         let in_3d = self.flies_free();
         // T09-127: one that something holds back within its braking distance is there too.
-        let deceleration = self
-            .motion
-            .as_ref()
-            .and_then(|m| m.environment(self.medium()))
-            .map_or(0.0, |e| e.deceleration * self.patrol_thrust().1);
+        let deceleration = self.stop_deceleration();
         let held = !in_3d
             && self.patrol.held_short(
                 (goal.point.x - self.position.x).hypot(goal.point.z - self.position.z),
                 self.vigour.walk(env.now, env.dt).length(),
                 deceleration,
             );
-        let reached = held
+        // Arrived once is arrived: a flier that coasts off the point while it turns does not
+        // start over.
+        let reached = self.patrol.has_arrived()
+            | held
             | self.at_goal_point(goal.point)
             | (goal.pass_through
                 && RunThrough::look(
@@ -645,7 +666,19 @@ impl PuppetRuntime {
                     goal.point,
                     self.position,
                     in_3d,
+                    self.motion.map_or(0.0, |m| m.pass_speed) * env.dt,
                 ));
+        // `rotate on point`: the goal of the last marker is reported only once the puppet has
+        // turned to the marker's own orientation (`CalculateDesiredTempoAndLookDir`).
+        if reached
+            && goal.rotate
+            && let Some(heading) = self.turn_still_to_go(goal.rotation)
+        {
+            self.patrol.note_arrived();
+            tick.drive = Drive::Stand;
+            tick.face = Some(heading);
+            return tick;
+        }
         let goal: Option<PatrolGoal> = if reached {
             self.patrol.run_through = None;
             let out = self.patrol.patrol_goal_reached(env.markers);
@@ -660,6 +693,19 @@ impl PuppetRuntime {
         };
         self.sync_patrol_abilities();
         tick
+    }
+
+    /// The heading of `rotation`, while the body is still 1 degree or more off it and can turn
+    /// there; `None` once it faces it, and for one that does not turn at all.
+    fn turn_still_to_go(&self, rotation: Quat) -> Option<f32> {
+        let motion = self.motion?;
+        let env = motion.environment(self.medium())?;
+        if self.fixed_mount || env.turn_rate(false, 0.0, &VelocityAdjuster::default()) <= 0.0 {
+            return None;
+        }
+        let heading = facing::heading_of(rotation * Vec3::NEG_Z);
+        let off = facing::wrap(heading - facing::heading_of(super::puppet_forward(self)));
+        (off.abs() >= 1.0_f32.to_radians()).then_some(heading)
     }
 
     /// `DoStartPatroling` leaves of the moving abilities only those in the patrol's mask;

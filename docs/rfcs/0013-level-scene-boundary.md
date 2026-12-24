@@ -237,7 +237,8 @@ and drops them with the world.
 - `ss2_render::WorldBatch` gains `pub lightmap: Option<TextureHandle>`. A batch with a lightmap is drawn **full
   bright**: base colour times the lightmap sampled with the mesh's lightmap UVs, no run-time light term
   (`docs/re/lighting.md`); a mesh without lightmap UVs reads them as zero.
-- The loader picks the lightmap UV stream of a mesh by the rule of `docs/re/wld-lighting.md` (T01-407).
+- The loader picks the lightmap UV stream of a mesh by the rule of `docs/re/wld-lighting.md` (since T04-143: the
+  stream of the name the oven modifier gives).
 
 ### Amendment 3: sky placement (T07-038)
 
@@ -433,14 +434,10 @@ like the static one (amendment 2), with the smallest boundary change that lets i
   which passes it to `skin::skinned_parts`/`skin::append_skinned_surface` (a new parameter, built the same way
   `append_surface` already builds a static part's). A lit animated placement then goes through the loader's
   existing per-placement lightmap-texture resolution (module docs "Lightmaps") exactly as a lit static placement
-  does, sharing `LightmapReport::lightmapped`, `unlit_no_uvs` and `unlit_texture` with it. The one piece of the
-  static rule not extended to animated models is the **per-placement** tie-break of stage 2 (several candidate
-  streams tied on overlap): a static model can duplicate itself into a stream-specific variant per placement, but
-  an animated model's mesh is bound to one skeleton and bone palette, so a tied animated model instead gives every
-  one of its placements the model's own stage-3 stream (no retail model needs more, as measured). With this,
-  `LightmapReport::unlit_animated` only still counts a lit animated placement left unlit for a reason that is
-  neither `unlit_no_uvs` nor `unlit_texture` — none measured so far, so it has dropped to 0 everywhere the loader
-  has been run against the retail install.
+  does, sharing `LightmapReport::lightmapped`, `unlit_no_uvs` and `unlit_texture` with it. Since
+  T04-143 the stream is chosen by name, one per model, so there is no per-placement choice left that an animated
+  model would miss. With this, `LightmapReport::unlit_animated` only still counts a lit animated placement left
+  unlit for a reason that is neither `unlit_no_uvs` nor `unlit_texture`: none measured so far.
 - `ss2_render::SkinnedDraw` gains `lightmap: Option<TextureHandle>`, with the rules of `WorldBatch::lightmap`
   (drawn full bright: base colour times the lightmap, no light term). `WorldGpu` gains a third skinned vertex
   buffer (lightmap UVs, zero-filled for a mesh without them, the same `lightmap_uv_buffer` helper the static mesh
@@ -1291,6 +1288,21 @@ New:
 and interface) is multiplied by the matrix in linear light, in the pass of the display ramp (amendment 37) and before the
 ramp. `None`, the default, needs no pass; a matrix with a number that is not finite counts as `None`. The app gives it
 `ss2_ui::accessibility::correction` of the player's colour-blind mode.
+
+### Amendment 55: waiting for the GPU (T03-046)
+
+`ss2_render::Renderer::finish_gpu_work()`: returns when the GPU has done everything it was given so far. It is for a
+loading screen; the app calls it once, after the last picture of a level that is drawn under it.
+
+### Amendment 56: the fade distance that orders blended surfaces (T04-085)
+
+- `ModelData` and `SkinnedModelData` gain `fade_distance` (`CModelConfiguration.6`, model space; 0 for none).
+- `Renderer::set_mesh_fade_distance` and `set_skinned_mesh_fade_distance` give it to a mesh; 0 by default.
+- Of the alpha and premultiplied surfaces (amendment 29), those whose placement is nearer than the fade distance times
+  its largest stretch are now drawn first, nearest first; the rest follow farthest first, as before. None writes depth,
+  as in the original, so two overlapping ones of the first group show the farther over the nearer.
+- Only the level's own models and the puppets are given a distance; doors, movers, items, what flies and the view model
+  keep 0.
 
 ## Open questions
 

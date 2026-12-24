@@ -11,6 +11,11 @@
 //! has not reached it, however long it walks. Heights count only for a puppet that moves in three
 //! dimensions.
 //!
+//! The step that counts is not the puppet's own for one with a parameter file: its enemy size class
+//! names a speed ([`crate::motion::Motion::pass_speed`]), so a big enemy passes a waypoint earlier.
+//! **Stand-in:** the puppet's own stride still counts when it is the longer of the two, so that
+//! none passes its point later than it did (this engine's step ends exactly on a point).
+//!
 //! Here a point the puppet stops at, or one given where it stands, is still reached by standing on
 //! it ([`crate::tactics::GOAL_REACHED_RADIUS`]): this engine's step ends exactly on a point it
 //! stops at.
@@ -38,8 +43,9 @@ pub struct RunThrough {
 
 impl RunThrough {
     /// One look a tick at the puppet at `at` on its way to `goal`: whether it has run through it.
-    /// `run` remembers the point; another point starts anew.
-    pub fn look(run: &mut Option<Self>, goal: Vec3, at: Vec3, in_3d: bool) -> bool {
+    /// `run` remembers the point; another point starts anew. `reach` is the size class's speed
+    /// times the step, metres (0 for a puppet without parameters).
+    pub fn look(run: &mut Option<Self>, goal: Vec3, at: Vec3, in_3d: bool, reach: f32) -> bool {
         let r = run.get_or_insert(Self {
             goal,
             from: at,
@@ -58,7 +64,7 @@ impl RunThrough {
         let (way, gone) = (flat(goal - r.from), flat(at - r.from));
         let (whole, done) = (way.length(), gone.length());
         let along = way.dot(gone);
-        whole < done + stride && along > 0.0 && along > CONE * whole * done
+        whole < done + stride.max(reach) && along > 0.0 && along > CONE * whole * done
     }
 }
 
@@ -71,7 +77,7 @@ mod tests {
         let mut run = None;
         steps
             .iter()
-            .position(|&at| RunThrough::look(&mut run, goal, at, in_3d))
+            .position(|&at| RunThrough::look(&mut run, goal, at, in_3d, 0.0))
     }
 
     fn line(to: Vec3, metres: f32, step: f32) -> Vec<Vec3> {
@@ -116,25 +122,42 @@ mod tests {
     }
 
     #[test]
+    fn a_big_enemy_passes_it_a_size_class_step_early() {
+        // Class 5 (25 m/s) at a step of 0.05 s counts 1.25 m ahead.
+        let goal = Vec3::X * 10.0;
+        let mut run = None;
+        let walk = line(Vec3::X, 12.0, 0.05);
+        let early = walk
+            .iter()
+            .position(|&p| RunThrough::look(&mut run, goal, p, false, 25.0 * 0.05))
+            .expect("reached");
+        assert!(walk[early].x < 8.85, "{}", walk[early].x);
+        let small = reached_at(goal, &walk, false).expect("reached");
+        assert!(walk[small].x > 9.9, "{}", walk[small].x);
+    }
+
+    #[test]
     fn a_new_point_starts_from_where_the_puppet_is() {
         let mut run = None;
         for at in line(Vec3::X, 9.0, 0.1) {
-            assert!(!RunThrough::look(&mut run, Vec3::X * 10.0, at, false));
+            assert!(!RunThrough::look(&mut run, Vec3::X * 10.0, at, false, 0.0));
         }
         // From (9, 0, 0) now: a metre on is not there yet, three are.
         let next = Vec3::new(9.0, 0.0, 3.0);
-        assert!(!RunThrough::look(&mut run, next, Vec3::X * 9.0, false));
+        assert!(!RunThrough::look(&mut run, next, Vec3::X * 9.0, false, 0.0));
         assert!(!RunThrough::look(
             &mut run,
             next,
             Vec3::new(9.0, 0.0, 1.0),
-            false
+            false,
+            0.0
         ));
         assert!(RunThrough::look(
             &mut run,
             next,
             Vec3::new(9.0, 0.0, 2.95),
-            false
+            false,
+            0.0
         ));
     }
 

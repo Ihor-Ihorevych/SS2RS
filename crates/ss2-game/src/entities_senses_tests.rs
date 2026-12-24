@@ -198,6 +198,33 @@ fn a_puppet_that_hears_a_shot_it_cannot_place_a_foe_from_walks_to_it() {
     assert_eq!(foe_of(&world, ids[0]), None);
 }
 
+/// T09-822: a turret ignores every threat sound and a patrol does not stop for one, though both
+/// hear through walls; a standing walker takes the shooter as its foe.
+#[test]
+fn a_turret_and_a_patrol_take_no_foe_from_a_shot() {
+    let physics = wall_world();
+    let player = Vec3::new(0.0, 0.0, -40.0);
+    let mut turret = puppet(2, Vec3::new(0.0, 0.0, 1.0), &[("1300", 7)]);
+    turret.class = crate::turret::TURRET_CLASS.into();
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, &[("1300", 7)]),
+        turret,
+        puppet(3, Vec3::new(0.0, 0.0, 2.0), &[("1300", 7)]),
+    ]);
+    run_in(&mut world, &physics, player, 0.3);
+    world.puppet_mut(ids[2]).unwrap().patrol.brain = Some(crate::patrol::BrainPatrol {
+        goal: None,
+        macro_started: false,
+        braking: false,
+        arrived: false,
+    });
+    world.emit_player_shot(player);
+    run_in(&mut world, &physics, player, 1.5);
+    assert_eq!(foe_of(&world, ids[0]), Some(0), "it hears through the wall");
+    assert_eq!(foe_of(&world, ids[1]), None, "a turret ignores sounds");
+    assert_eq!(foe_of(&world, ids[2]), None, "a patrol goes on");
+}
+
 /// Data-gated census of the senses the retail worlds place (`brain_senses_verify.py` counts the
 /// same members): every placed puppet record reads, the sensitivities add up, and the kamikaze of
 /// `Demo_0002`'s village is placed with sensitivity 8 (sees through walls).

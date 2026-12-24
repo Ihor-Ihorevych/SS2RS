@@ -62,6 +62,8 @@ pub const TOOL_SECONDS: f32 = 0.5;
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ScriptState {
+    /// `macMarkAsMiniBoss` (`PNF_MINI_BOSS`): a health bar stands over it (T09-817).
+    pub mini_boss: bool,
     /// `macDisableAI`.
     pub ai_disabled: bool,
     /// `macSetThreatSensitivity("Dead horse")`: senses nothing.
@@ -175,6 +177,14 @@ pub struct ToolThrow {
     /// Where it leaves the hand (T09-215: the tool's attachment at the throw clip's detach
     /// event); `None`: the session's stand-in, below the eyes.
     pub origin: Option<Vec3>,
+    /// The size of what an item creator makes of it: the tool's stretch, times its owner's when
+    /// the tool says so (T09-818).
+    #[serde(default = "unstretched")]
+    pub stretch: f32,
+}
+
+fn unstretched() -> f32 {
+    1.0
 }
 
 /// A macro event of a clip: its time in seconds, its name and the places of the model's
@@ -461,6 +471,17 @@ impl GameplayWorld {
         item.made_as = Some((class.to_string(), model.map(str::to_string)));
         self.items_revision += 1;
         Some(id)
+    }
+
+    /// Make the item `id` that a thrown tool became `stretch` times its model's size (T09-818).
+    pub fn set_item_stretch(&mut self, id: EntityId, stretch: f32) {
+        if let Some(item) = self.items.get_mut(&id)
+            && stretch.is_finite()
+            && stretch > 0.0
+        {
+            item.stretch = stretch;
+            self.items_revision += 1;
+        }
     }
 
     /// The registered boss and the name the script gave it.
@@ -924,7 +945,8 @@ impl GameplayWorld {
             }
             return Some(ActionOutcome::Done);
         }
-        const PUPPET_ACTIONS: [&str; 21] = [
+        const PUPPET_ACTIONS: [&str; 22] = [
+            "macMarkAsMiniBoss",
             "macAllowRecharging",
             // T09-020g: the Pyramid's face (its doors) with the phase of the fight.
             "macSetEmotionState",
@@ -1006,6 +1028,7 @@ impl GameplayWorld {
                     puppet.blackboard.forget();
                 }
                 "macEnableAI" => puppet.script.ai_disabled = false,
+                "macMarkAsMiniBoss" => puppet.script.mini_boss = true,
                 // A missing argument allows.
                 "macAllowRecharging" => {
                     puppet.script.no_recharge = args.first().is_some_and(|a| !a.truthy());
@@ -1128,6 +1151,7 @@ impl GameplayWorld {
                         what,
                         description,
                         origin: None,
+                        stretch: 1.0,
                     };
                     self.owe(TOOL_SECONDS, Due::Throw(throw));
                 }

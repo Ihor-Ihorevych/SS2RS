@@ -54,6 +54,9 @@ pub struct BrainPatrol {
     /// It has come into its braking distance of the goal it stops at.
     #[serde(default)]
     pub braking: bool,
+    /// Arrived at the goal, turning to the marker's facing.
+    #[serde(default)]
+    pub arrived: bool,
 }
 
 /// One go-to-point behaviour of a patrol (`OrderPuppetToGoToGoalPoint`).
@@ -317,6 +320,7 @@ impl PatrolState {
             goal: None,
             macro_started,
             braking: false,
+            arrived: false,
         });
         true
     }
@@ -332,6 +336,7 @@ impl PatrolState {
             goal: None,
             macro_started: true,
             braking: false,
+            arrived: false,
         });
         true
     }
@@ -350,6 +355,19 @@ impl PatrolState {
         std::mem::take(&mut self.latent_ended)
     }
 
+    /// Whether the puppet has arrived at the patrol's goal and only turns there now.
+    #[must_use]
+    pub fn has_arrived(&self) -> bool {
+        self.brain.is_some_and(|p| p.arrived)
+    }
+
+    /// The puppet arrived at the goal it still has to turn at.
+    pub fn note_arrived(&mut self) {
+        if let Some(patrol) = self.brain.as_mut() {
+            patrol.arrived = true;
+        }
+    }
+
     /// `SendPuppetTowardsCurrentMarker`: the goal point of the patrol's current marker. A marker
     /// with a next one is passed through; the last stops and may turn.
     fn send_towards_current(&mut self, markers: &Markers) {
@@ -365,6 +383,7 @@ impl PatrolState {
             return;
         };
         patrol.braking = false;
+        patrol.arrived = false;
         patrol.goal = Some(match marker.next {
             Some(_) => PatrolGoal {
                 point: marker.position,
@@ -393,10 +412,10 @@ impl PatrolState {
 
     /// Whether a puppet `distance` metres over the ground from the goal it stops at, walking at
     /// `speed` and braking by `deceleration`, counts as there although something holds it back:
-    /// the original starts to brake at `speed²/(2·deceleration)` from the goal and reports it
-    /// reached once the braking has had its time, wherever the body is by then; one held back
-    /// before that never reports. **Stand-in:** only a body that has come to a stand is reported,
-    /// and the original's second, speed-proportional braking distance is not read.
+    /// the original starts to brake at `max(0.1·speed, speed²/(2·deceleration))` from the goal
+    /// and reports it reached once the braking has had its time, wherever the body is by then; one
+    /// held back before that never reports. **Stand-in:** only a body that has come to a stand is
+    /// reported.
     pub fn held_short(&mut self, distance: f32, speed: f32, deceleration: f32) -> bool {
         let Some(patrol) = self.brain.as_mut() else {
             return false;
@@ -404,13 +423,7 @@ impl PatrolState {
         if patrol.goal.is_none_or(|g| g.pass_through) {
             return false;
         }
-        if speed >= STILL_SPEED {
-            patrol.braking |=
-                deceleration > 0.0 && distance <= speed * speed / (2.0 * deceleration);
-            false
-        } else {
-            patrol.braking
-        }
+        brake_to_stop(&mut patrol.braking, distance, speed, deceleration)
     }
 
     /// The puppet reached the patrol's goal point (`OnBehaviorFinished` in the patrol state): the
@@ -493,6 +506,30 @@ impl PatrolState {
             1.0
         }
     }
+}
+
+/// The braking to a goal a puppet stops at, for a patrol and a tactic's mover (T09-127): `braking`
+/// latches once the puppet, still walking, is within its braking distance, and it has arrived when
+/// it then stands, wherever that is.
+pub(crate) fn brake_to_stop(
+    braking: &mut bool,
+    distance: f32,
+    speed: f32,
+    deceleration: f32,
+) -> bool {
+    if speed >= STILL_SPEED {
+        *braking |= deceleration > 0.0 && distance <= braking_distance(speed, deceleration);
+        false
+    } else {
+        *braking
+    }
+}
+
+/// How far from a point it stops at a puppet walking at `speed` starts to brake by
+/// `deceleration`, metres: the braking way, and at least a tenth of a second's travel.
+#[must_use]
+pub fn braking_distance(speed: f32, deceleration: f32) -> f32 {
+    (0.1 * speed).max(speed * speed / (2.0 * deceleration))
 }
 
 #[cfg(test)]

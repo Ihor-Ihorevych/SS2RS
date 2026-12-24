@@ -22,12 +22,13 @@
 
 pub mod analyze;
 pub mod diff;
+pub mod labels;
 pub mod node;
 mod render;
 pub mod survey;
 mod text;
 
-pub use analyze::{Coverage, Damaged, Gap, Outcome, Report, Span, analyze};
+pub use analyze::{ByteArrays, Coverage, Damaged, Gap, Outcome, Report, Span, analyze};
 pub use node::Node;
 pub use render::{SCHEMA, to_node};
 pub use text::render_text;

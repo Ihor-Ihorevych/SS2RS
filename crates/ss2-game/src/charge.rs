@@ -238,8 +238,10 @@ impl LeapRun {
                     };
                     ChargeStep::of(run(way, ctx.nominal_speed, dt))
                 } else {
+                    // The record's wait is waited twice, before the turn to the foe and after it
+                    // (`puppet-legged-sequences.md` section 2, T09-822).
                     self.stage = LeapStage::Wait {
-                        left: self.record.wait_after,
+                        left: 2.0 * self.record.wait_after,
                     };
                     ChargeStep::of(Movement::Halt)
                 }
