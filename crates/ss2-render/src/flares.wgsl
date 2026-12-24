@@ -13,6 +13,8 @@ struct Screen {
 
 @group(0) @binding(0) var<uniform> screen: Screen;
 @group(0) @binding(1) var world_depth: texture_depth_2d;
+// Compares: 1 where the given depth is no less than the texture's.
+@group(0) @binding(2) var depth_probe: sampler_comparison;
 @group(1) @binding(0) var flare_texture: texture_2d<f32>;
 @group(1) @binding(1) var flare_sampler: sampler;
 
@@ -40,6 +42,13 @@ struct VertexOut {
     @location(1) colour: vec4<f32>,
 }
 
+// Whether nothing of the world is in front of depth `z` at pixel `p`. Asked through a comparison, as OpenGL cannot read a
+// depth texture's value; of a multisampled one sample 0 is read instead (`flares::wgsl`).
+fn is_seen(p: vec2<f32>, z: f32) -> bool {
+    let uv = (floor(p) + 0.5) / vec2<f32>(textureDimensions(world_depth));
+    return textureSampleCompareLevel(world_depth, depth_probe, uv, z) > 0.5;
+}
+
 fn visibility(source: vec4<f32>) -> f32 {
     let centre = vec2<f32>(source.x * 0.5 + 0.5, 0.5 - source.y * 0.5) * screen.size;
     var seen = 0;
@@ -48,7 +57,7 @@ fn visibility(source: vec4<f32>) -> f32 {
             let at = (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(PROBES) * 2.0 - 1.0;
             let p = centre + at * source.w;
             if all(p >= vec2<f32>(0.0)) && all(p < screen.size) {
-                if textureLoad(world_depth, vec2<i32>(p), 0) <= source.z {
+                if is_seen(p, source.z) {
                     seen++;
                 }
             }
