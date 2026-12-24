@@ -149,6 +149,13 @@ fn f1_opens_the_cheat_panel_over_the_pause_menu_only_with_cheats_on() {
     a.dev.run("sv_cheats 1");
     key(&mut a, KeyCode::F1);
     assert_eq!(a.menu.screen(), ss2_ui::ScreenId::Cheats);
+    let health = session(&a).health();
+    a.cheat_button(ss2_ui::CheatButton::Health);
+    frame(&mut a);
+    assert!(session(&a).health() > health, "{}", session(&a).health());
+    a.cheat_button(ss2_ui::CheatButton::Ghost);
+    frame(&mut a);
+    assert_eq!(session(&a).mode(), Mode::Fly);
     a.cheat_button(ss2_ui::CheatButton::God);
     assert!(a.dev.cheats().flags().god);
 }

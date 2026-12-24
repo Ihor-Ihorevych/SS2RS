@@ -566,6 +566,7 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
         vfs,
     );
     weapons.set_combo_weapons(combo_weapons);
+    playing.session.sync_weapon_rules(&mut weapons);
     tracing::info!(?boot, ammo = ?start.ammo, "the chapter's inventory after a death");
     playing.weapons = Some(weapons);
 }
@@ -1443,6 +1444,10 @@ impl App {
             weapons.set_combo_weapons(combo_weapons);
             weapons
         });
+        // Before any switch sets a cap: more enemies mean larger ones (T09-809).
+        if let Some(weapons) = &mut weapons {
+            session.sync_weapon_rules(weapons);
+        }
         if weapons.is_some() {
             tracing::info!(
                 health = start.health,

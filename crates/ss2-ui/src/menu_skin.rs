@@ -176,11 +176,7 @@ pub(crate) fn item_rects(screen: ScreenId) -> Option<Vec<Rect>> {
 pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
     matches!(
         screen,
-        ScreenId::SingleNew
-            | ScreenId::SingleContinue
-            | ScreenId::Difficulty
-            | ScreenId::About
-            | ScreenId::Cheats
+        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty | ScreenId::About
     )
     .then_some(Rect {
         x: 48.5 * SX,

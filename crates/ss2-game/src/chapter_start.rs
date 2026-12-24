@@ -189,8 +189,8 @@ impl ChapterStart {
             weapons: owned.iter().map(|w| (w.to_string(), 1)).collect(),
             ..PlayerCarry::default()
         };
-        // Neither the ratio's nor the list's count is held to the cap; the next pickup of the
-        // kind holds it (one value in the data is a ratio of 50).
+        // Neither the ratio's nor the list's count is held to the cap (one value in the data is a
+        // ratio of 50); taking up a weapon of the kind or picking it up then holds it.
         for (kind, count) in AmmoKind::ALL.into_iter().zip(counts) {
             if count > 0 {
                 out.ammo.insert(format!("{kind:?}"), count);

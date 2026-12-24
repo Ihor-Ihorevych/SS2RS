@@ -58,10 +58,11 @@ impl CharacterPage {
     /// Show the character `id`, or nobody.
     pub(crate) fn set(&mut self, renderer: &mut Renderer, levels: &Levels, id: Option<&str>) {
         if self.id.as_deref() != id {
-            for old in [self.picture.take(), self.thumbnail.take()] {
-                if let Some(old) = old {
-                    renderer.destroy_image(old);
-                }
+            for old in [self.picture.take(), self.thumbnail.take()]
+                .into_iter()
+                .flatten()
+            {
+                renderer.destroy_image(old);
             }
             *self = Self::default();
             let (Some(id), Some(vfs)) = (id, levels.shared_vfs()) else {
