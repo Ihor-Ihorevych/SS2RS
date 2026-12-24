@@ -5,19 +5,24 @@
 //! indices, and the bounding box of the LOD in the node's `extras`. Materials come from the
 //! surface's `.mtr` reference or embedded preset (`ss2-format-mtr`); the textures are **external
 //! references** (relative URIs of the PNG the texture exporter writes for the same path), never
-//! embedded. Bone weights, bone indices and the bone palette are **not** exported (there is no
-//! skeleton reader, so no glTF skin can be built); the export says so in its warnings.
+//! embedded. A `.bmf` names no skeleton, so its bone data is left out (the export says so); a
+//! `.mdl` does, and [`crate::model`] hands the skeleton and its animations to [`write`], which
+//! makes a glTF skin, joint nodes and glTF animations.
 //!
 //! The engine's handedness, triangle winding and UV orientation are unknown (`bmf.md`, open
 //! questions): coordinates and UVs are written as stored and the materials are double sided;
 //! `--flip-winding` swaps the winding of every triangle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
+use ss2_core::math::Quat;
+use ss2_format_ans::Animation;
 use ss2_format_bmf::{Lod, MaterialRef, Mesh, Surface};
 use ss2_format_mtr::{Material, MaterialFile, Param, ShaderClass, ShaderConfig, TextureRef};
 use ss2_meta::Container;
+use ss2_render_api::skinning::SkeletonData;
+use ss2_world::load::retarget_scale;
 
 use crate::base64;
 use crate::error::{ExportError, Result};
@@ -121,8 +126,14 @@ pub struct MeshInfo {
     pub repaired_normals: usize,
     /// Tangents that were zero, not of unit length or had a bad sign and were repaired.
     pub repaired_tangents: usize,
-    /// Surfaces that carry bone data that was not exported.
+    /// Surfaces that carry bone data.
     pub skinned_surfaces: usize,
+    /// Primitives written with joints and weights.
+    pub skinned_primitives: usize,
+    /// Joints of the skeleton written.
+    pub joints: usize,
+    /// Animations written.
+    pub animations: usize,
     /// Union box of the written LODs (`None` if nothing was written).
     pub bounds: Option<([f32; 3], [f32; 3])>,
     /// Things that were left out or could not be resolved.
@@ -255,7 +266,7 @@ fn file_stem(path: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
-fn resolve_material(
+pub(crate) fn resolve_material(
     reference: &MaterialRef,
     container: &Container<'_>,
     decoded: &ss2_meta::Decoded,
@@ -325,13 +336,21 @@ impl Builder {
     /// Append `bytes` as a buffer view (4-byte aligned) and add an accessor for it. Returns the
     /// accessor index.
     fn accessor(&mut self, bytes: &[u8], target: u32, spec: Value) -> usize {
+        let accessor = self.data_accessor(bytes, spec);
+        let view = self.views.len() - 1;
+        self.views[view]["target"] = json!(target);
+        accessor
+    }
+
+    /// As [`Builder::accessor`] for data that no GPU buffer holds (matrices, animation keys):
+    /// the view has no target.
+    fn data_accessor(&mut self, bytes: &[u8], spec: Value) -> usize {
         self.pad4();
         let view = self.views.len();
         self.views.push(json!({
             "buffer": 0,
             "byteOffset": self.bin.len(),
             "byteLength": bytes.len(),
-            "target": target,
         }));
         self.bin.extend_from_slice(bytes);
         let mut acc = spec;
@@ -384,6 +403,10 @@ struct Doc<'a> {
     textures: Vec<Value>,
     texture_index: BTreeMap<String, usize>,
     dir: &'a str,
+    /// Bones a palette names and the skeleton lacks.
+    missing_bones: BTreeSet<String>,
+    /// Skinned vertices with no weight on a bone of the skeleton.
+    unbound_vertices: usize,
     info: MeshInfo,
 }
 
@@ -487,6 +510,7 @@ fn primitive(
     number: usize,
     opts: &MeshOptions,
     material: Option<usize>,
+    bound: Option<&Bound>,
 ) -> Result<Option<Value>> {
     let flip = opts.flip_winding;
     let vertices = surface.positions.len();
@@ -575,6 +599,30 @@ fn primitive(
             )),
         );
     }
+    if let Some(bound) = bound {
+        let joints: Vec<u8> = bound
+            .joints
+            .iter()
+            .flatten()
+            .flat_map(|j| j.to_le_bytes())
+            .collect();
+        attributes.insert(
+            "JOINTS_0".into(),
+            json!(b.accessor(
+                &joints,
+                ARRAY_BUFFER,
+                json!({ "componentType": UNSIGNED_SHORT, "count": vertices, "type": "VEC4" })
+            )),
+        );
+        attributes.insert(
+            "WEIGHTS_0".into(),
+            json!(b.accessor(
+                &f32_bytes(&bound.weights),
+                ARRAY_BUFFER,
+                json!({ "componentType": FLOAT, "count": vertices, "type": "VEC4" })
+            )),
+        );
+    }
     let mut indices = surface.indices.clone();
     if flip {
         for tri in indices.as_chunks_mut::<3>().0 {
@@ -634,8 +682,196 @@ fn glb(json_text: &str, bin: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The keys of one track as `(seconds, values)`, strictly ascending and finite.
+fn keys<const N: usize>(
+    clip: &Animation,
+    keys: impl Iterator<Item = (i32, [f32; N])>,
+) -> (Vec<f32>, Vec<[f32; N]>) {
+    let (mut times, mut values): (Vec<f32>, Vec<[f32; N]>) = (Vec::new(), Vec::new());
+    for (frame, value) in keys {
+        let time = (i64::from(frame) - i64::from(clip.first_frame)) as f32 * clip.seconds_per_frame;
+        let ascending = times.last().is_none_or(|&last| time > last);
+        if time.is_finite() && time >= 0.0 && ascending && value.iter().all(|v| v.is_finite()) {
+            times.push(time);
+            values.push(value);
+        }
+    }
+    (times, values)
+}
+
+/// The glTF animation of `clip` on the joints that start at node `first`; `None` when no track
+/// reaches a bone. Translations are scaled to the skeleton's bones as the engine poses them;
+/// float channels and events have no glTF counterpart.
+fn animation(
+    builder: &mut Builder,
+    clip: &Animation,
+    skeleton: &SkeletonData,
+    first: usize,
+) -> Option<Value> {
+    // By node and path: a later track of the same bone wins, as in the engine.
+    let mut translations = BTreeMap::new();
+    for track in &clip.translations {
+        if let Some(bone) = skeleton.index_of_name(&track.target) {
+            let scale = retarget_scale(track.inverse_bone_length, skeleton, bone);
+            let scaled = track
+                .keys
+                .iter()
+                .map(|k| (k.frame, k.value.map(|c| c * scale)));
+            translations.insert(bone, keys(clip, scaled));
+        }
+    }
+    let mut rotations = BTreeMap::new();
+    for track in &clip.rotations {
+        if let Some(bone) = skeleton.index_of_name(&track.target) {
+            let unit = track.keys.iter().filter_map(|k| {
+                let q = Quat::from_array(k.value);
+                (q.length_squared() > 1e-12).then(|| (k.frame, q.normalize().to_array()))
+            });
+            rotations.insert(bone, keys(clip, unit));
+        }
+    }
+    let (mut channels, mut samplers) = (Vec::new(), Vec::new());
+    let mut channel = |builder: &mut Builder,
+                       bone: usize,
+                       path: &str,
+                       times: &[f32],
+                       bytes: &[u8],
+                       kind: &str| {
+        let (Some(&min), Some(&max)) = (times.first(), times.last()) else {
+            return;
+        };
+        let time_bytes: Vec<u8> = times.iter().flat_map(|t| t.to_le_bytes()).collect();
+        let input = builder.data_accessor(
+            &time_bytes,
+            json!({
+                "componentType": FLOAT, "count": times.len(), "type": "SCALAR",
+                "min": [min], "max": [max],
+            }),
+        );
+        let output = builder.data_accessor(
+            bytes,
+            json!({ "componentType": FLOAT, "count": times.len(), "type": kind }),
+        );
+        samplers.push(json!({ "input": input, "output": output, "interpolation": "LINEAR" }));
+        channels.push(json!({
+            "sampler": samplers.len() - 1,
+            "target": { "node": first + bone, "path": path },
+        }));
+    };
+    for (bone, (times, values)) in &translations {
+        channel(
+            builder,
+            *bone,
+            "translation",
+            times,
+            &f32_bytes(values),
+            "VEC3",
+        );
+    }
+    for (bone, (times, values)) in &rotations {
+        channel(
+            builder,
+            *bone,
+            "rotation",
+            times,
+            &f32_bytes(values),
+            "VEC4",
+        );
+    }
+    if channels.is_empty() {
+        return None;
+    }
+    Some(json!({ "name": clip.name, "channels": channels, "samplers": samplers }))
+}
+
 fn lod_bounds_json(lod: &Lod) -> Value {
     json!({ "min": num3(lod.bounds.min), "max": num3(lod.bounds.max) })
+}
+
+/// One mesh to write, with what its surfaces need from the file that holds it.
+pub(crate) struct Part<'a> {
+    pub(crate) mesh: &'a Mesh,
+    /// The material of surface `index` of `lod`.
+    #[allow(clippy::type_complexity)]
+    pub(crate) material: Box<dyn Fn(&Lod, usize) -> Option<MaterialInfo> + 'a>,
+    /// The bone name a palette entry stands for (an identifier of the mesh's file).
+    pub(crate) bone_name: Box<dyn Fn(i64) -> Option<String> + 'a>,
+}
+
+/// The skeleton and the clips a model is written with.
+pub(crate) struct Skinning<'a> {
+    pub(crate) skeleton: &'a SkeletonData,
+    pub(crate) clips: Vec<&'a Animation>,
+}
+
+/// The joints and weights of the vertices of one skinned surface.
+struct Bound {
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+}
+
+/// The surface's bone data against the skeleton: palette entries by name, weights made to sum
+/// to 1. `None` for a surface without usable bone data.
+fn bind(
+    doc: &mut Doc<'_>,
+    part: &Part<'_>,
+    surface: &Surface,
+    skeleton: &SkeletonData,
+) -> Option<Bound> {
+    let (weights, indices) = (
+        surface.bone_weights.as_ref()?,
+        surface.bone_indices.as_ref()?,
+    );
+    let vertices = surface.positions.len();
+    if surface.bone_palette.is_empty() || weights.len() != vertices || indices.len() != vertices {
+        return None;
+    }
+    let palette: Vec<Option<usize>> = surface
+        .bone_palette
+        .iter()
+        .map(|&entry| {
+            let name = (part.bone_name)(entry)?;
+            let bone = skeleton.index_of_name(&name);
+            if bone.is_none() {
+                doc.missing_bones.insert(name);
+            }
+            bone
+        })
+        .collect();
+    let mut bound = Bound {
+        joints: Vec::with_capacity(vertices),
+        weights: Vec::with_capacity(vertices),
+    };
+    for (w, i) in weights.iter().zip(indices) {
+        // At most four bones; two entries for one bone are added up.
+        let mut found: Vec<(u16, f32)> = Vec::with_capacity(4);
+        for (&w, &i) in w.iter().zip(i) {
+            let bone = palette.get(usize::from(i)).copied().flatten();
+            let Some(bone) = bone.and_then(|b| u16::try_from(b).ok()).filter(|_| w > 0) else {
+                continue;
+            };
+            match found.iter_mut().find(|(j, _)| *j == bone) {
+                Some((_, sum)) => *sum += f32::from(w),
+                None => found.push((bone, f32::from(w))),
+            }
+        }
+        let total: f32 = found.iter().map(|(_, w)| w).sum();
+        let mut joints = [0u16; 4];
+        let mut out = [0.0f32; 4];
+        if total > 0.0 {
+            for (slot, (j, w)) in found.into_iter().enumerate() {
+                joints[slot] = j;
+                out[slot] = w / total;
+            }
+        } else {
+            // glTF wants weights that sum to 1: the vertex goes with the first bone.
+            out[0] = 1.0;
+            doc.unbound_vertices += 1;
+        }
+        bound.joints.push(joints);
+        bound.weights.push(out);
+    }
+    Some(bound)
 }
 
 /// Read the `.bmf` file in `bytes` and write it as glTF.
@@ -646,25 +882,47 @@ fn lod_bounds_json(lod: &Lod) -> Value {
 /// ([`ExportError::Encode`]).
 pub fn export_mesh(bytes: &[u8], ctx: &MeshContext<'_>, opts: &MeshOptions) -> Result<MeshExport> {
     let mesh = Mesh::from_bytes(bytes).map_err(|e| ExportError::from_reader(&e))?;
-    let lods: Vec<(usize, &Lod)> = match opts.lods {
-        LodSel::One(n) => match mesh.lods.get(n as usize) {
-            Some(l) => vec![(n as usize, l)],
-            None => {
-                return Err(ExportError::Option(format!(
-                    "LOD {n} does not exist: the mesh has {} LOD{}",
-                    mesh.lods.len(),
-                    if mesh.lods.len() == 1 { "" } else { "s" }
-                )));
-            }
-        },
-        LodSel::All => mesh.lods.iter().enumerate().collect(),
-    };
-
     // The container is parsed a second time for the embedded material presets.
     let container = Container::parse(bytes).map_err(|e| ExportError::from_reader(&e))?;
     let decoded = container
         .decode_objects()
         .map_err(|e| ExportError::from_reader(&e))?;
+    let part = Part {
+        mesh: &mesh,
+        material: Box::new(|lod, s| {
+            resolve_material(
+                &lod.surfaces.get(s)?.material,
+                &container,
+                &decoded,
+                ctx.resolver,
+            )
+        }),
+        bone_name: Box::new(|_| None),
+    };
+    write(&[part], None, Vec::new(), ctx, opts)
+}
+
+/// Write `parts` as one glTF document, with a skin and animations when `skinning` is given.
+/// `warnings` are what the caller already left out.
+///
+/// # Errors
+/// As [`export_mesh`].
+pub(crate) fn write(
+    parts: &[Part<'_>],
+    skinning: Option<&Skinning<'_>>,
+    warnings: Vec<String>,
+    ctx: &MeshContext<'_>,
+    opts: &MeshOptions,
+) -> Result<MeshExport> {
+    let in_file = parts.iter().map(|p| p.mesh.lods.len()).max().unwrap_or(0);
+    if let LodSel::One(n) = opts.lods
+        && n as usize >= in_file
+    {
+        return Err(ExportError::Option(format!(
+            "LOD {n} does not exist: the mesh has {in_file} LOD{}",
+            if in_file == 1 { "" } else { "s" }
+        )));
+    }
 
     let mut doc = Doc {
         builder: Builder::default(),
@@ -674,59 +932,84 @@ pub fn export_mesh(bytes: &[u8], ctx: &MeshContext<'_>, opts: &MeshOptions) -> R
         textures: Vec::new(),
         texture_index: BTreeMap::new(),
         dir: ctx.dir,
+        missing_bones: BTreeSet::new(),
+        unbound_vertices: 0,
         info: MeshInfo {
-            lods_in_file: mesh.lods.len(),
+            lods_in_file: in_file,
+            warnings,
             ..MeshInfo::default()
         },
     };
-    let mut resolved: BTreeMap<String, Option<MaterialInfo>> = BTreeMap::new();
     let mut meshes = Vec::new();
-    let mut nodes = Vec::new();
+    let mut nodes: Vec<Value> = Vec::new();
 
-    for (number, lod) in &lods {
-        let mut prims = Vec::new();
-        for (s, surface) in lod.surfaces.iter().enumerate() {
-            if surface.is_skinned() {
-                doc.info.skinned_surfaces += 1;
+    for (instance, part) in parts.iter().enumerate() {
+        for (number, lod) in part.mesh.lods.iter().enumerate() {
+            if matches!(opts.lods, LodSel::One(n) if n as usize != number) {
+                continue;
             }
-            let key = format!("{:?}", surface.material);
-            let info = resolved
-                .entry(key)
-                .or_insert_with(|| {
-                    resolve_material(&surface.material, &container, &decoded, ctx.resolver)
-                })
-                .clone();
-            let material = info
-                .as_ref()
-                .map(|i| doc.material(i, &surface.uv_map_ids, surface.uv_sets.len()));
-            if let Some(p) = primitive(&mut doc, surface, s, opts, material)? {
-                prims.push(p);
+            // glTF gives a skin to a node, so skinned and rigid surfaces go to two nodes.
+            let (mut rigid, mut skinned) = (Vec::new(), Vec::new());
+            for (s, surface) in lod.surfaces.iter().enumerate() {
+                if surface.is_skinned() {
+                    doc.info.skinned_surfaces += 1;
+                }
+                let info = (part.material)(lod, s);
+                let material = info
+                    .as_ref()
+                    .map(|i| doc.material(i, &surface.uv_map_ids, surface.uv_sets.len()));
+                let bound = skinning.and_then(|k| bind(&mut doc, part, surface, k.skeleton));
+                if let Some(p) = primitive(&mut doc, surface, s, opts, material, bound.as_ref())? {
+                    if bound.is_some() {
+                        doc.info.skinned_primitives += 1;
+                        skinned.push(p);
+                    } else {
+                        rigid.push(p);
+                    }
+                }
             }
+            if rigid.is_empty() && skinned.is_empty() {
+                doc.info
+                    .warnings
+                    .push(format!("LOD {number} has no geometry"));
+                continue;
+            }
+            let mut name = ctx.name.to_string();
+            if parts.len() > 1 {
+                name = format!("{name}_mesh{instance}");
+            }
+            if matches!(opts.lods, LodSel::All) && part.mesh.lods.len() > 1 {
+                name = format!("{name}_lod{number}");
+            }
+            let both = !rigid.is_empty() && !skinned.is_empty();
+            for (prims, skin) in [(rigid, false), (skinned, true)] {
+                if prims.is_empty() {
+                    continue;
+                }
+                let name = if both && skin {
+                    format!("{name}_skinned")
+                } else {
+                    name.clone()
+                };
+                meshes.push(json!({ "name": name, "primitives": prims }));
+                let mut node = json!({
+                    "name": name,
+                    "mesh": meshes.len() - 1,
+                    "extras": { "ss2": {
+                        "lod": number,
+                        "switch_distance": f64::from(lod.switch_distance),
+                        "platform_mask": lod.platform_mask,
+                        "bounds": lod_bounds_json(lod),
+                    } },
+                });
+                if skin {
+                    node["skin"] = json!(0);
+                }
+                nodes.push(node);
+            }
+            doc.info.lods_written += 1;
+            doc.info.bounds = union(doc.info.bounds, (lod.bounds.min, lod.bounds.max));
         }
-        if prims.is_empty() {
-            doc.info
-                .warnings
-                .push(format!("LOD {number} has no geometry"));
-            continue;
-        }
-        let name = if matches!(opts.lods, LodSel::All) && mesh.lods.len() > 1 {
-            format!("{}_lod{number}", ctx.name)
-        } else {
-            ctx.name.to_string()
-        };
-        meshes.push(json!({ "name": name, "primitives": prims }));
-        nodes.push(json!({
-            "name": name,
-            "mesh": meshes.len() - 1,
-            "extras": { "ss2": {
-                "lod": number,
-                "switch_distance": f64::from(lod.switch_distance),
-                "platform_mask": lod.platform_mask,
-                "bounds": lod_bounds_json(lod),
-            } },
-        }));
-        doc.info.lods_written += 1;
-        doc.info.bounds = union(doc.info.bounds, (lod.bounds.min, lod.bounds.max));
     }
     if meshes.is_empty() {
         return Err(ExportError::Encode(
@@ -734,11 +1017,86 @@ pub fn export_mesh(bytes: &[u8], ctx: &MeshContext<'_>, opts: &MeshOptions) -> R
                 .to_string(),
         ));
     }
-    if doc.info.skinned_surfaces > 0 {
+
+    let mut scene: Vec<usize> = (0..nodes.len()).collect();
+    let mut skins = Vec::new();
+    let mut animations = Vec::new();
+    if let Some(k) = skinning {
+        // The joint node of bone `i` is node `first + i`.
+        let first = nodes.len();
+        let bones = k.skeleton.bones();
+        let mut children = vec![Vec::new(); bones.len()];
+        for (i, bone) in bones.iter().enumerate() {
+            match bone.parent.and_then(|id| k.skeleton.index_of(id)) {
+                Some(p) => children[p].push(first + i),
+                None => scene.push(first + i),
+            }
+        }
+        for (i, (bone, children)) in bones.iter().zip(children).enumerate() {
+            let q = bone.rest.rotation.normalize();
+            let t = bone.rest.translation;
+            let name = k
+                .skeleton
+                .bone_name(i)
+                .map_or_else(|| format!("bone{}", bone.id), str::to_string);
+            let mut node = json!({
+                "name": name,
+                "rotation": [q.x, q.y, q.z, q.w],
+                "translation": [t.x, t.y, t.z],
+            });
+            if !children.is_empty() {
+                node["children"] = json!(children);
+            }
+            nodes.push(node);
+        }
+        doc.info.joints = bones.len();
+        if doc.info.skinned_primitives > 0 {
+            let binds: Vec<[f32; 16]> = bones
+                .iter()
+                .map(|b| b.inverse_bind.to_cols_array())
+                .collect();
+            let accessor = doc.builder.data_accessor(
+                &f32_bytes(&binds),
+                json!({ "componentType": FLOAT, "count": bones.len(), "type": "MAT4" }),
+            );
+            let joints: Vec<usize> = (first..first + bones.len()).collect();
+            skins.push(json!({ "joints": joints, "inverseBindMatrices": accessor }));
+        }
+        for clip in &k.clips {
+            match animation(&mut doc.builder, clip, k.skeleton, first) {
+                Some(a) => animations.push(a),
+                None => doc.info.warnings.push(format!(
+                    "animation {}: no key of it moves a bone of the skeleton, left out",
+                    clip.name
+                )),
+            }
+        }
+        doc.info.animations = animations.len();
+    }
+
+    if doc.info.skinned_surfaces > doc.info.skinned_primitives {
+        let left = doc.info.skinned_surfaces - doc.info.skinned_primitives;
+        let why = if skinning.is_none() {
+            "no skeleton (a .bmf names none: export the .mdl that uses it)"
+        } else {
+            "no bone palette or no geometry"
+        };
         doc.info.warnings.push(format!(
-            "{} skinned surface{}: bone weights, bone indices and the palette are not exported (no skeleton reader)",
-            doc.info.skinned_surfaces,
-            if doc.info.skinned_surfaces == 1 { "" } else { "s" }
+            "{left} skinned surface{}: bone weights, bone indices and the palette are not exported: {why}",
+            if left == 1 { "" } else { "s" }
+        ));
+    }
+    if !doc.missing_bones.is_empty() {
+        let names: Vec<&str> = doc.missing_bones.iter().map(String::as_str).collect();
+        doc.info.warnings.push(format!(
+            "bones of the palette that the skeleton does not have, their weights left out: {}",
+            names.join(", ")
+        ));
+    }
+    if doc.unbound_vertices > 0 {
+        doc.info.warnings.push(format!(
+            "{} vertices have no weight on a bone of the skeleton and follow the first bone",
+            doc.unbound_vertices
         ));
     }
     if doc.info.repaired_normals + doc.info.repaired_tangents > 0 {
@@ -750,17 +1108,16 @@ pub fn export_mesh(bytes: &[u8], ctx: &MeshContext<'_>, opts: &MeshOptions) -> R
     doc.info.materials = doc.materials.len();
     doc.info.textures.sort();
 
-    let node_ids: Vec<usize> = (0..nodes.len()).collect();
     let mut ss2 = json!({
         "source": ctx.name,
-        "lods_in_file": mesh.lods.len(),
-        "distances": mesh.distances.map(f64::from),
-        "has_collision_mesh": mesh.collision.is_some(),
+        "lods_in_file": in_file,
+        "distances": parts.first().map(|p| p.mesh.distances.map(f64::from)),
+        "has_collision_mesh": parts.iter().any(|p| p.mesh.collision.is_some()),
         "winding_flipped": opts.flip_winding,
         "raw_vectors": opts.raw_vectors,
         "notes": [
             "coordinates, winding and UV orientation are written as stored; the engine's conventions are not confirmed (docs/re/bmf.md)",
-            "bone data, morph maps and the collision mesh are not exported",
+            "morph maps and the collision mesh are not exported",
         ],
     });
     if !doc.info.warnings.is_empty() {
@@ -769,12 +1126,18 @@ pub fn export_mesh(bytes: &[u8], ctx: &MeshContext<'_>, opts: &MeshOptions) -> R
     let mut root = json!({
         "asset": { "version": "2.0", "generator": GENERATOR },
         "scene": 0,
-        "scenes": [{ "name": ctx.name, "nodes": node_ids, "extras": { "ss2": ss2 } }],
+        "scenes": [{ "name": ctx.name, "nodes": scene, "extras": { "ss2": ss2 } }],
         "nodes": nodes,
         "meshes": meshes,
         "accessors": doc.builder.accessors,
         "bufferViews": doc.builder.views,
     });
+    if !skins.is_empty() {
+        root["skins"] = json!(skins);
+    }
+    if !animations.is_empty() {
+        root["animations"] = json!(animations);
+    }
     if !doc.materials.is_empty() {
         root["materials"] = json!(doc.materials);
     }
@@ -815,7 +1178,10 @@ pub fn export_mesh(bytes: &[u8], ctx: &MeshContext<'_>, opts: &MeshOptions) -> R
 mod tests {
     use super::*;
     use crate::fixtures::*;
+    use ss2_core::math::{Mat4, Vec3};
+    use ss2_format_ans::{Key, RotationTrack, TranslationTrack};
     use ss2_format_mtr::{PhysicalMaterial, ShaderConfig};
+    use ss2_render_api::skinning::{BoneTransform, SkeletonBone};
 
     const NONE: &NoResolver = &NoResolver;
 
@@ -1376,6 +1742,8 @@ mod tests {
             textures: Vec::new(),
             texture_index: BTreeMap::new(),
             dir,
+            missing_bones: BTreeSet::new(),
+            unbound_vertices: 0,
             info: MeshInfo::default(),
         }
     }
@@ -1474,6 +1842,276 @@ mod tests {
         assert_eq!(
             u32::from_le_bytes(out[8..12].try_into().unwrap()) as usize,
             out.len()
+        );
+    }
+
+    // ---- skins and animations ------------------------------------------------------------------
+
+    /// Two bones: a root turned a quarter about Z and moved, and a child one unit along its X.
+    fn two_bones() -> SkeletonData {
+        let root = BoneTransform::new(Quat::from_rotation_z(0.5), Vec3::new(0.0, 1.0, 0.0));
+        let child = BoneTransform::new(Quat::from_rotation_x(0.3), Vec3::new(2.0, 0.0, 0.0));
+        let bone = |id, parent, rest, model: Mat4| SkeletonBone {
+            id,
+            parent,
+            rest,
+            inverse_bind: model.inverse(),
+        };
+        SkeletonData::new(vec![
+            bone(1, None, root, root.to_mat4()),
+            bone(2, Some(1), child, root.to_mat4() * child.to_mat4()),
+        ])
+        .unwrap()
+        .with_bone_names(["Root", "Tip"])
+        .unwrap()
+    }
+
+    fn bend(length: f32) -> Animation {
+        let turn = Quat::from_rotation_y(1.2).to_array();
+        Animation {
+            name: "bend".into(),
+            first_frame: 2,
+            last_frame: 4,
+            seconds_per_frame: 0.5,
+            fps: 2.0,
+            translations: vec![TranslationTrack {
+                target: "Tip".into(),
+                target_id: 1,
+                inverse_bone_length: length,
+                keys: vec![
+                    Key {
+                        frame: 2,
+                        value: [1.0, 0.0, 0.0],
+                    },
+                    Key {
+                        frame: 4,
+                        value: [1.0, 0.5, 0.0],
+                    },
+                ],
+            }],
+            rotations: vec![RotationTrack {
+                target: "Root".into(),
+                target_id: 2,
+                keys: vec![
+                    Key {
+                        frame: 2,
+                        value: [0.0, 0.0, 0.0, 1.0],
+                    },
+                    Key {
+                        frame: 4,
+                        value: turn,
+                    },
+                ],
+            }],
+            scalars: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    fn skinned_document(
+        weights: [u8; 4],
+        palette_names: [&'static str; 2],
+        clip: &Animation,
+    ) -> (Value, Vec<u8>, MeshInfo) {
+        let mut mesh = Mesh::from_bytes(&quad_file()).unwrap();
+        let surface = &mut mesh.lods[0].surfaces[0];
+        surface.bone_palette = vec![0, 1];
+        surface.bone_weights = Some(vec![weights; 4]);
+        surface.bone_indices = Some(vec![[0, 1, 0, 0]; 4]);
+        let skeleton = two_bones();
+        let part = Part {
+            mesh: &mesh,
+            material: Box::new(|_, _| None),
+            bone_name: Box::new(move |i| {
+                palette_names
+                    .get(usize::try_from(i).ok()?)
+                    .map(|n| (*n).to_string())
+            }),
+        };
+        let skinning = Skinning {
+            skeleton: &skeleton,
+            clips: vec![clip],
+        };
+        let out = write(&[part], Some(&skinning), Vec::new(), &ctx(), &glb_opts()).unwrap();
+        let (doc, bin) = split_glb(&out.bytes);
+        (doc, bin, out.info)
+    }
+
+    /// The model-space matrix of every node, with `local` replacing a node's transform.
+    fn globals(doc: &Value, local: &BTreeMap<usize, (Option<Quat>, Option<Vec3>)>) -> Vec<Mat4> {
+        let nodes = doc["nodes"].as_array().unwrap();
+        let list = |v: &Value| -> Vec<f32> {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| x.as_f64().unwrap() as f32)
+                .collect()
+        };
+        let mut out = vec![Mat4::IDENTITY; nodes.len()];
+        let mut stack: Vec<(usize, Mat4)> = doc["scenes"][0]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| (n.as_u64().unwrap() as usize, Mat4::IDENTITY))
+            .collect();
+        while let Some((n, parent)) = stack.pop() {
+            let q = list(&nodes[n]["rotation"]);
+            let t = list(&nodes[n]["translation"]);
+            let (new_q, new_t) = local.get(&n).copied().unwrap_or_default();
+            let q = new_q.unwrap_or_else(|| {
+                if q.is_empty() {
+                    Quat::IDENTITY
+                } else {
+                    Quat::from_slice(&q)
+                }
+            });
+            let t = new_t.unwrap_or_else(|| {
+                if t.is_empty() {
+                    Vec3::ZERO
+                } else {
+                    Vec3::from_slice(&t)
+                }
+            });
+            out[n] = parent * Mat4::from_rotation_translation(q, t);
+            for child in nodes[n]["children"].as_array().into_iter().flatten() {
+                stack.push((child.as_u64().unwrap() as usize, out[n]));
+            }
+        }
+        out
+    }
+
+    /// glTF skinning of the first primitive, from the file alone.
+    fn skin(doc: &Value, bin: &[u8], at: &[Mat4]) -> Vec<Vec3> {
+        let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+        let acc = |n: &Value| n.as_u64().unwrap() as usize;
+        let positions = floats(doc, bin, acc(&attrs["POSITION"]));
+        let weights = floats(doc, bin, acc(&attrs["WEIGHTS_0"]));
+        let joints = u16s(doc, bin, acc(&attrs["JOINTS_0"]));
+        let skin = &doc["skins"][0];
+        let ibm_acc = &doc["accessors"][acc(&skin["inverseBindMatrices"])];
+        assert_eq!(ibm_acc["type"], "MAT4");
+        let view = &doc["bufferViews"][acc(&ibm_acc["bufferView"])];
+        let start = acc(&view["byteOffset"]);
+        let matrices: Vec<Mat4> = skin["joints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                let m: [f32; 16] = std::array::from_fn(|k| f32_at(bin, start + 64 * i + 4 * k));
+                at[acc(node)] * Mat4::from_cols_array(&m)
+            })
+            .collect();
+        positions
+            .chunks(3)
+            .enumerate()
+            .map(|(v, p)| {
+                (0..4)
+                    .map(|k| {
+                        matrices[usize::from(joints[4 * v + k])]
+                            .transform_point3(Vec3::from_slice(p))
+                            * weights[4 * v + k]
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    fn u16s(doc: &Value, bin: &[u8], n: usize) -> Vec<u16> {
+        let acc = &doc["accessors"][n];
+        assert_eq!(
+            (&acc["componentType"], &acc["type"]),
+            (&json!(5123), &json!("VEC4"))
+        );
+        let view = &doc["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
+        let start = view["byteOffset"].as_u64().unwrap() as usize;
+        (0..acc["count"].as_u64().unwrap() as usize * 4)
+            .map(|i| u16::from_le_bytes(bin[start + 2 * i..start + 2 * i + 2].try_into().unwrap()))
+            .collect()
+    }
+
+    fn close(a: &[Vec3], b: &[Vec3]) {
+        assert!(
+            a.iter().zip(b).all(|(a, b)| a.distance(*b) < 1e-4),
+            "{a:?} {b:?}"
+        );
+    }
+
+    #[test]
+    fn the_skin_poses_vertices_as_the_engine_does_at_rest_and_in_a_keyed_frame() {
+        // A track made for a bone twice as short: its translations are scaled by two.
+        let clip = bend(1.0);
+        let (doc, bin, info) = skinned_document([51, 204, 0, 0], ["Root", "Tip"], &clip);
+        assert_eq!(
+            (info.joints, info.animations, info.skinned_primitives),
+            (2, 1, 1)
+        );
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+        assert_eq!(doc["nodes"][0]["skin"], 0);
+        assert_eq!(doc["skins"][0]["joints"], json!([1, 2]));
+        assert_eq!(
+            doc["scenes"][0]["nodes"],
+            json!([0, 1]),
+            "the child is not a root"
+        );
+
+        let quad: Vec<Vec3> = Mesh::from_bytes(&quad_file()).unwrap().lods[0].surfaces[0]
+            .positions
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .collect();
+        // At rest the pose is the bind pose.
+        close(&skin(&doc, &bin, &globals(&doc, &BTreeMap::new())), &quad);
+
+        // The last keys, read from the file, against the engine's own posing.
+        let anim = &doc["animations"][0];
+        assert_eq!(anim["name"], "bend");
+        let mut local: BTreeMap<usize, (Option<Quat>, Option<Vec3>)> = BTreeMap::new();
+        for channel in anim["channels"].as_array().unwrap() {
+            let sampler = &anim["samplers"][channel["sampler"].as_u64().unwrap() as usize];
+            let input = sampler["input"].as_u64().unwrap() as usize;
+            assert_eq!(floats(&doc, &bin, input), [0.0, 1.0]);
+            assert_eq!(doc["accessors"][input]["max"], json!([1.0]));
+            let out = floats(&doc, &bin, sampler["output"].as_u64().unwrap() as usize);
+            let node = channel["target"]["node"].as_u64().unwrap() as usize;
+            let entry = local.entry(node).or_default();
+            match channel["target"]["path"].as_str().unwrap() {
+                "rotation" => entry.0 = Some(Quat::from_slice(&out[out.len() - 4..])),
+                "translation" => entry.1 = Some(Vec3::from_slice(&out[out.len() - 3..])),
+                other => panic!("{other}"),
+            }
+        }
+        let skeleton = two_bones();
+        let turn = clip.rotations[0].keys[1].value;
+        let pose = skeleton.pose_from_named_tracks([("Tip", [2.0, 1.0, 0.0])], [("Root", turn)]);
+        let engine: Vec<Mat4> = skeleton.model_transforms(&pose).unwrap();
+        let expected: Vec<Vec3> = quad
+            .iter()
+            .map(|p| {
+                let a = (engine[0] * skeleton.bones()[0].inverse_bind).transform_point3(*p);
+                let b = (engine[1] * skeleton.bones()[1].inverse_bind).transform_point3(*p);
+                a * 0.2 + b * 0.8
+            })
+            .collect();
+        close(&skin(&doc, &bin, &globals(&doc, &local)), &expected);
+    }
+
+    #[test]
+    fn a_bone_the_skeleton_lacks_is_warned_and_its_weight_left_out() {
+        let (doc, bin, info) = skinned_document([51, 204, 0, 0], ["Root", "Nose"], &bend(0.0));
+        let attrs = &doc["meshes"][0]["primitives"][0]["attributes"];
+        let w = floats(&doc, &bin, attrs["WEIGHTS_0"].as_u64().unwrap() as usize);
+        assert_eq!(&w[..4], [1.0, 0.0, 0.0, 0.0]);
+        assert!(
+            info.warnings.iter().any(|w| w.contains("Nose")),
+            "{:?}",
+            info.warnings
+        );
+        let (_, _, info) = skinned_document([0, 0, 0, 0], ["Root", "Tip"], &bend(0.0));
+        assert!(
+            info.warnings.iter().any(|w| w.starts_with("4 vertices")),
+            "{:?}",
+            info.warnings
         );
     }
 }

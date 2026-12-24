@@ -240,9 +240,11 @@ dependencies = [
  "ss2-format-wld",
  "ss2-game",
  "ss2-meta",
+ "ss2-render-api",
  "ss2-testkit",
  "ss2-vfs",
  "ss2-video",
+ "ss2-world",
  "tempfile",
  "thiserror 2.0.21",
 ]

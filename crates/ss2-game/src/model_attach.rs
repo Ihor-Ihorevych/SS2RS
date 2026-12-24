@@ -103,7 +103,9 @@ pub struct AttachmentRig {
     rest: Vec<Mat4>,
 }
 
-fn skeleton_data(skeleton: &Skeleton) -> Option<SkeletonData> {
+/// The posed form of LOD 0 of `skeleton`, bones named; also what `asset-export` writes (T11-014b).
+#[must_use]
+pub fn skeleton_data(skeleton: &Skeleton) -> Option<SkeletonData> {
     let lod = skeleton.lods().first()?;
     let bones = lod
         .bones()

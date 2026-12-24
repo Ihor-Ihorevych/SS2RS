@@ -52,7 +52,7 @@ enum Command {
     Tex(TexArgs),
     /// Make a contact sheet PNG of several textures.
     Sheet(SheetArgs),
-    /// Export a `.bmf` model to glTF 2.0.
+    /// Export a `.bmf` mesh or a `.mdl` model to glTF 2.0 (with --all: the `.bmf` files).
     Mesh(MeshArgs),
     /// Open every file of the install (--install) with the reader of its type and print what
     /// loads. Writes nothing.

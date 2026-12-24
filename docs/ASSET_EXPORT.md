@@ -126,11 +126,18 @@ The spec leaves **handedness, winding and the orientation of the UV v axis open*
 v flip; if a model looks inside out or mirrored in a viewer, that is the open question, not a bug of the exporter: try `--flip-winding`. Materials are double sided so that a wrong winding does not hide
 the surface.
 
-### Skeletons and animation
+### `.mdl` models, skeletons and animation
 
-**Not exported.** The mesh reader exposes bone weights, bone indices and the per-surface bone palette, but there is no skeleton (`.skl`) reader yet, so no glTF skin can be built. A model with
-skinned surfaces is exported as a static mesh in its bind pose and the export says so (`warning: N skinned surfaces: bone weights, ...`, also in the scene's `extras`). Morph maps and the collision mesh
-are not read by the mesh reader and are not exported. Models (`.mdl`, which point to `.bmf` meshes) are not exported either: no reader exists yet.
+```
+asset-export mesh --install DIR content/path/model.mdl -o out/model.glb [--lod N | --all-lods]
+```
+
+A `.mdl` is written with every mesh instance it has (embedded, or the external `.bmf` it names), each surface with the material the game gives it (its own, else the mesh modifier's, else its master surface's: `docs/re/mdl.md`), its skeleton (LOD 0 of the `.skl`, embedded or external) as joint nodes with a skin, and every animation of its animation sets as a glTF animation. External files are read through `--install`; one that cannot be read is a warning. `--lod` picks a mesh LOD as for a `.bmf`.
+
+- A surface's palette entries are bone **names** (identifiers of the file that holds the mesh). Weights are made to sum to 1; a bone the skeleton lacks loses its weight and is named in a warning; a vertex with no weight left follows the first bone, and is counted.
+- Animation keys are written at `(frame - first frame) * seconds per frame`, linear (rotations by slerp), translations scaled to the skeleton's bones as the engine poses them. A track of a bone the skeleton lacks is left out; an animation with no track left is warned. Float channels and events have no glTF counterpart.
+- A `.bmf` alone names no skeleton: its bone data is left out and warned.
+- Not exported: attachment slots, morph maps, the collision mesh. `--all` converts only `.bmf` files.
 
 ## Batch export and the manifest
 
@@ -221,8 +228,7 @@ python -I tools/asset-export/scripts/validate_png.py OUTDIR
 
 ## Not covered
 
-* **Skeletons and animation** (T11-014b): bone weights, bone indices and the palette are read but not exported (no `.skl` reader, so no glTF skin or joints); `.ans` animations are not exported.
-* **`.mdl` models** (the files that name a `.bmf` mesh, LODs and materials): no reader exists; only `.bmf` meshes are exported. Morph maps are not read by the mesh reader; the collision mesh is read (T02-042) but not exported.
+* **Models:** attachment slots, morph maps and the collision mesh are not exported; `--all` converts `.bmf` files only, not `.mdl`. Skins and animations are tested on synthetic data against the engine's posing, not compared by eye with the game.
 * **Conventions:** handedness, triangle winding and the UV v axis are written as stored and **not verified** against the engine (`bmf.md` leaves them open); `--flip-winding` is a workaround, not a fix.
 * **Materials** are only partly translated: one base colour texture chosen by shader class (shade, reflection, pixel-light, specular only), the texture list in `extras`; tints, blend modes, normal
   maps, modifiers and animated parameters are not. Embedded textures (8 models) are not handled; only external `.tex` references become images.

@@ -6,6 +6,8 @@
 //! * [`sheet`]: many textures as thumbnails in one PNG, with a JSON list of the cells.
 //! * [`mesh`]: a `.bmf` mesh to a `.gltf` or `.glb` file: positions, normals, tangents, UV sets,
 //!   indices, materials with external texture references and the bounding box.
+//! * [`model`]: a `.mdl` model to glTF: its meshes and materials, and its skeleton and
+//!   animations as a skin and glTF animations.
 //! * [`levels`]: the entity classes every level places (a table or JSON).
 //! * [`batch`]: a whole folder of an install (or on disk) with a deterministic manifest.
 //!
@@ -27,6 +29,7 @@ pub mod glob;
 pub mod image;
 pub mod levels;
 pub mod mesh;
+pub mod model;
 pub mod numbers;
 pub mod sheet;
 pub mod source;
