@@ -128,6 +128,7 @@ mod author.
 - Co-op: every player now sees the flash an enemy appears in, bullet tracers, the sparks of the others' saw and beam, bubbles, splashes and thrown-away weapons, and no longer sees and hears the hits of their own bullets twice (T08-093).
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
 - `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
+- The dropships of `1_1` and `1_4` open their doors before the troops come out, ZumZum of `2_6` no longer stays away from his healing flower for ever when something is in his way, and the phone booth of `7_6` counts as a secret (T09-863).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
 - Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
@@ -188,6 +189,7 @@ mod author.
 - Many grunts, tanks, gunners, witches and others in 20 levels fight as their level tells them to, most of them firing short bursts while they run at you, instead of all alike.
 - Platforms, bridges and doors that move and stand at an angle are solid exactly where you see them, instead of in a bigger block around them.
 - Android: the game no longer hangs when you swipe it away and open it again, or open it again after EXIT.
+- Android: from now on a newer version installs over the older one and keeps your saves. A test build from before has to be removed one last time (T03-103).
 - Shots no longer stop at walls that are not there: an enemy in plain view inside a container or a house, or seen out of one, gets the crosshair's marker and can be hit, with every weapon. Enemies see and shoot through the same places.
 - Co-op: turning the mouse wheel fast could leave a second player with one gun on the screen while another one fired. The two can no longer differ, and a stronger weapon a second player picks up comes to the hand.
 - Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.

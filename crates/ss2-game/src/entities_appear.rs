@@ -244,6 +244,12 @@ fn walk<'a>(
             MacroStatement::For { body, .. } | MacroStatement::Block(body) => {
                 walk(body, scope, hidden, serials, actions);
             }
+            MacroStatement::HandledBlock { body, handlers } => {
+                walk(body, scope, hidden, serials, actions);
+                for handler in handlers {
+                    walk(&handler.body, scope, hidden, serials, actions);
+                }
+            }
             _ => {}
         }
     }
