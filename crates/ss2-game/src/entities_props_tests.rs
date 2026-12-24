@@ -258,6 +258,26 @@ fn a_substitute_model_is_the_next_phase_and_a_kick_takes_every_phase() {
 }
 
 #[test]
+fn models_that_name_each_other_as_substitute_do_not_break_for_ever() {
+    // A mod, or another patch level: A breaks into B and B into A. A kick (every phase) used to go round for ever.
+    let models = [
+        (CRATE, data(50, 0, Substitute::Model(BROKEN.into()))),
+        (BROKEN, data(30, 0, Substitute::Model(CRATE.into()))),
+    ];
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut world, ids) = world_with(&[prop(1, [0.0; 3])], &models);
+        hit(&mut world, ids[0], 40.0, DamageType::Kicking, PLAYER_TARGET);
+        world.sync_deaths();
+        let _ = tx.send(world.prop_count());
+    });
+    let left = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the break ended");
+    assert_eq!(left, 0, "the prop is gone after the longest chain");
+}
+
+#[test]
 fn something_that_is_not_the_player_hurts_six_times_as_much() {
     let (mut world, ids) = world_with(
         &[prop(1, [0.0; 3])],
