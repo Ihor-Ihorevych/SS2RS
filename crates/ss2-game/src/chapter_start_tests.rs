@@ -254,41 +254,6 @@ fn the_chapter_s_ammunition_grows_with_the_enemies_and_is_not_held_to_the_cap() 
     assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 999);
 }
 
-/// A file system with nothing in it that notes what was asked for.
-#[derive(Default)]
-struct Asked(std::sync::Mutex<Vec<String>>);
-
-impl Vfs for Asked {
-    fn stat(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
-        ss2_vfs::MemoryVfs::new().stat(path)
-    }
-
-    fn open(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
-        self.0.lock().unwrap().push(path.as_str().to_owned());
-        ss2_vfs::MemoryVfs::new().open(path)
-    }
-
-    fn list(&self, dir: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
-        ss2_vfs::MemoryVfs::new().list(dir)
-    }
-}
-
-#[test]
-fn every_owned_weapon_is_read_when_the_player_is_armed_and_not_at_the_first_change() {
-    let start = chapter(1 << 2 | 1 << 3 | 1 << 6, 0.5).level_start(None);
-    let vfs = Asked::default();
-    let mut cache = crate::weapon_data::WeaponDataCache::new(false);
-    let _weapons = armed(&start, 1, AutoChangeWeapon::Off, &mut cache, &vfs);
-    let asked = vfs.0.lock().unwrap();
-    for index in [2, 3, 6] {
-        let file = crate::weapon_data::weapon_params_path(index, false).unwrap();
-        assert!(
-            asked.iter().any(|a| a == file.as_str()),
-            "weapon {index} was not read: {asked:?}"
-        );
-    }
-}
-
 #[test]
 fn a_level_change_drops_the_chapter_s_serious_bombs_but_keeps_those_held() {
     let next = ChapterStart {

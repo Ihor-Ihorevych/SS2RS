@@ -62,7 +62,7 @@
 
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::{LoadOptions, load_standalone_model};
+use ss2_world::load::load_model_animations;
 
 use crate::beam_gun::{BEAM_GUN, load_beam_params};
 use crate::circular_saw::{CIRCULAR_SAW, CUT_PERIOD};
@@ -683,17 +683,15 @@ pub fn load_weapon(vfs: &dyn Vfs, index: u16, deathmatch: bool) -> Result<Weapon
         .and_then(ParamValue::as_file)
         .ok_or_else(|| format!("{}: no first-person model", params_path.as_str()))?;
     let model_path = VfsPath::new(model_path_str).map_err(|e| format!("{model_path_str}: {e}"))?;
-    let built = load_standalone_model(vfs, &model_path, &LoadOptions::default())
-        .map_err(|e| format!("{model_path_str}: {e}"))?;
-    let skinned = built
-        .skinned
-        .ok_or_else(|| format!("{model_path_str}: no animated build ({:?})", built.skipped))?;
+    // T09-859: the clips' lengths only; the model itself is drawn, and read, elsewhere.
+    let animations =
+        load_model_animations(vfs, &model_path).map_err(|e| format!("{model_path_str}: {e}"))?;
 
-    let activate_duration = anim_duration_exact(&skinned.animations, "Activate")
+    let activate_duration = anim_duration_exact(&animations, "Activate")
         .ok_or_else(|| format!("{model_path_str}: no \"Activate\" animation"))?;
-    let boring_anim_duration = anim_duration_prefix(&skinned.animations, "Boring");
-    let reload_anim_duration = anim_duration_exact(&skinned.animations, "Reload").unwrap_or(0.0);
-    let recoil_anim_duration = anim_duration_prefix(&skinned.animations, "Fire").unwrap_or(0.0);
+    let boring_anim_duration = anim_duration_prefix(&animations, "Boring");
+    let reload_anim_duration = anim_duration_exact(&animations, "Reload").unwrap_or(0.0);
+    let recoil_anim_duration = anim_duration_prefix(&animations, "Fire").unwrap_or(0.0);
 
     // The beam gun's two clocks (`SBeamGunWeaponParams` positions 1 and 4).
     let beam = if index == BEAM_GUN {
