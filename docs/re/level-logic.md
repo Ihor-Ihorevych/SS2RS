@@ -97,7 +97,7 @@ Read by T09-080 from the game module's own classes and checked on the retail dat
 1. Treat scripts as the only trigger system: build the interface from the sensor events and actuator actions; keep names as strings.
 2. Resolve an object expression through the macro entity's bindings; `This` is the function's class or the macro entity; an unbound variable with a declared type is only a type hint.
 3. A detector raises `Activated` once until a script calls `Recharge` (high: `mechanism-classes-triggers.md` section 2).
-4. Load the chapter chain from the world info's first chapter and `CChapterInfoEntity.2`; 11 chapters of the retail data are not on that chain (not analysed).
+4. Load the chapter chain from the world info's first chapter and `CChapterInfoEntity.2`; 11 chapters of the retail data are not on that chain ("Timing and ordering" says which).
 5. An entity class that gets an action it does not implement must fail loudly in tests: the API file lists what the retail data uses.
 
 ## Timing and ordering (T01-069)
@@ -115,5 +115,6 @@ Each rule is read in the page named; this section only collects them.
 
 ## Open questions
 
-- Which the 11 chapters off the chain are, and what the 296 unresolved actions and 207 unresolved runs point at: a tally over the world data, not made. At run time an unresolved expression is simply evaluated (the result of a call, or a loop variable). **T01-069**.
+- **The 11 chapters off the chain** (T01-069, **medium**): they are the chapters that **no macro variable refers to**. Their editor names mark them as portal or temporary chapters, or as a spare chapter info. They sit in eight campaign levels: one each in 1_5, 1_6, 2_2, 6_1 and 7_7, two each in 2_3, 7_1 and 7_2. In the seven of these whose chain length was recorded, the count equals the level's chapter entities minus its chain. The total also fits: 298 campaign chapter entities, 9 in other worlds, 296 on a chain.
+- **The unresolved expressions** (T01-069, **high**): every one is a **named variable with no binding and no declared type** (`level-logic-api.md`, section `?var`): 296 actions, 39 async actions, 27 events, 1 sent event, 105 calls and 207 runs. None is written as the result of a call or as another expression. The script gives such a variable its value while it runs. Of the 105 calls, 95 are `macIsAlive`, mostly on the loop variable of a `foreach` over the players. Of the actions, most are player messages (`SayPlayer`, `SayNetricsa` and the two Netricsa icon actions: 194 of 296) on a variable set by a player query. In the campaign levels the targets of `Run` on a variable are nearly all spawnees (taken with `GetLastSpawned` or `SpawnOne`; a count that includes the variables with a declared type).
 - The per-entity details of the weapons, enemies, bosses and vehicles are T01-028, T01-029, T01-047 and T01-048.
