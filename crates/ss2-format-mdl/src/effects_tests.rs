@@ -36,7 +36,15 @@ fn types(b: &mut MetaBuilder) {
     b.type_block(TypeBlock::pointer(8, "CEffect*", 101));
     b.type_block(TypeBlock::pointer(9, "CBaseDFX*", 11));
     b.type_block(TypeBlock::pointer(10, "CDFXDistribution*", 13));
-    b.type_block(TypeBlock::class(11, "CBaseDFX", 1, 5, None, &[("2", 10)]));
+    b.type_block(TypeBlock::class(
+        11,
+        "CBaseDFX",
+        1,
+        5,
+        None,
+        &[("2", 10), ("bde_bTransferVelocity", 0)],
+    ));
+    b.type_block(TypeBlock::class(30, "CDFXDebris", 1, 5, Some(11), &[]));
     b.type_block(TypeBlock::class(
         12,
         "CWeightedParticlesEffect",
@@ -175,7 +183,7 @@ fn model(with_holder: bool) -> Vec<u8> {
         18,
         ObjectBytes::new()
             .u32(0xFFFF_FFFD)
-            .dynamic_container(&[6, 5])
+            .dynamic_container(&[6, 5, 11, 12])
             .finish(),
     );
     b.object(
@@ -191,6 +199,7 @@ fn model(with_holder: bool) -> Vec<u8> {
         15,
         ObjectBytes::new()
             .object_ref(Some(7))
+            .i32(1)
             .array_header(b"STAR", 2)
             .i32(1)
             .object_ref(Some(40))
@@ -205,6 +214,7 @@ fn model(with_holder: bool) -> Vec<u8> {
         16,
         ObjectBytes::new()
             .object_ref(None)
+            .i32(1)
             .object_ref(Some(43))
             .f32(0.8)
             .f32(1.0)
@@ -213,6 +223,13 @@ fn model(with_holder: bool) -> Vec<u8> {
             .f32(150.0)
             .finish(),
     );
+    for (id, carries) in [(11, 0), (12, 1)] {
+        b.object(
+            id,
+            30,
+            ObjectBytes::new().object_ref(None).i32(carries).finish(),
+        );
+    }
     b.object(
         7,
         13,
@@ -273,6 +290,12 @@ fn the_effects_of_each_destruction_configuration_are_read() {
     };
     assert_eq!(p.translation, Vec3::new(0.0, 1.5, -0.25));
     assert_eq!((p.rotation, p.bone.as_str()), (Quat::IDENTITY, ""));
+    let carries: Vec<bool> = configs[0]
+        .debris
+        .iter()
+        .map(|d| d.transfer_velocity)
+        .collect();
+    assert_eq!(carries, [false, true]);
     assert_eq!(
         p.alternatives,
         [

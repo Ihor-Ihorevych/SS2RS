@@ -4711,7 +4711,11 @@ impl App {
                             at,
                         )
                     };
-                    playing.debris.take(&events, vfs, &poses);
+                    let gameplay = playing.session.gameplay();
+                    let speeds = |death: &ss2_game::combat_fx::DeathBurst| {
+                        gameplay.death_velocity(death.entity)
+                    };
+                    playing.debris.take(&events, vfs, &poses, &speeds);
                     // T09-201: a breaking model's camera shake.
                     for (place, params) in playing.debris.shakes(&events, vfs) {
                         playing.session.gameplay_mut().shake_from(place, params);
