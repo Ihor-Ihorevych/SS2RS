@@ -351,6 +351,8 @@ impl GameplayWorld {
                 "SetPatrolingRotateSpeedMultiplier" => {
                     if let Some(MacroValue::Float(x)) = args.first() {
                         puppet.patrol.patrol_rotate_speed = if *x > 0.0 { *x as f32 } else { 1.0 };
+                    } else if let Some(MacroValue::Int(x)) = args.first() {
+                        puppet.patrol.patrol_rotate_speed = if *x > 0 { *x as f32 } else { 1.0 };
                     }
                 }
                 "macDisableStopBeforePatrol" => puppet.patrol.disable_stop_before_patrol = true,

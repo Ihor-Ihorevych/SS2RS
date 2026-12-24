@@ -7431,3 +7431,16 @@ fn a_patrol_turns_to_its_last_marker_s_facing_before_it_ends() {
     let heading = facing::heading_of(puppet_forward(p)).to_degrees();
     assert!((heading - 90.0).abs() < 1.5, "heading {heading}");
 }
+
+/// T09-831: a script gives a patrol's turning multiplier as a whole number too.
+#[test]
+fn a_patrol_takes_a_whole_number_as_its_turning_multiplier() {
+    let (mut world, puppet, _) = patrol_world(1, &[]);
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "SetPatrolingRotateSpeedMultiplier",
+        &[MacroValue::Int(3)],
+    );
+    let patrol = &world.puppet(puppet).unwrap().patrol;
+    assert_eq!(patrol.patrol_rotate_speed, 3.0);
+}
