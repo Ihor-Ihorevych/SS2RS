@@ -569,11 +569,7 @@ impl LodState {
             return 0.0;
         }
         // Past the nearest models, no finer than the original's distances; the cull distance keeps the bias.
-        let level_bias = if fine {
-            self.bias
-        } else {
-            self.bias.max(0.0)
-        };
+        let level_bias = if fine { self.bias } else { self.bias.max(0.0) };
         match self.skinned.get(&mesh) {
             Some(tag) => self.opacity(
                 tag,
