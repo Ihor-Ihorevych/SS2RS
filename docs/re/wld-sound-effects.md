@@ -46,6 +46,14 @@ CSoundChannel
 
 A slot gets a sound when its owner plays one, not at load. The game code asks the owner's **model configuration for a named event of its sound scheme** and, if the scheme (or its base) has it, picks one weighted alternative and plays it on the source held by that member, with the alternative's flags, volume and pitch (`samPlaySchemeSound`; `mat.md`). Without the event the slot stays empty. Examples already specified: a static model plays "alive" at boot and "destruction" when destroyed (`worldcontent-models-props.md`); a puppet keeps sources for `Moving`, `NotMoving` and `Diving` and plays one-off events such as `DiveIn` and the death cry (`puppet-legged-diving.md`, `puppet-entity-methods.md`); doors play on a state change. An effect entity's source gets its record's own sound when the effect starts (`worldcontent-effects.md` section 1), a static sound entity its record's sound when it plays.
 
+### The sources and effect instances outside the pattern (T01-067)
+
+Read from the counts above and from `Sam2Game.dll`: `CStaticModelAnimEventsData::Initialize`, `samInitializeSoundSource` and the `OnCreate` of static models and puppets. No new walk over the worlds was made, so the first two rules are arithmetic on the totals. They assume that an entity's sound member holds a source which that entity owns, or one with no owner.
+
+- **172 sources held by no entity member: the event voices of animating static models (medium).** Static models own 50,938 sources but have only 50,766 slots, and 50,938 - 50,766 = 172. A static model that animates has a saved `CStaticModelAnimEventsData` (`helper-classes-events.md` section 5) with four sound sources of its own, set up with the model as their owner. That record is not an entity, so the walk that looks for holders does not see it. 172 is 43 such records of four.
+- **708 sources without an owner aspect: character sound slots (medium).** The sound members of props, doors, effect entities, static sound entities, objectives and secrets account for as many sources as those classes own. Character members hold 15,772 sources while characters own 15,064: the difference is 708. Which slot they are, and why they have no owner, was not found.
+- **53 effect instances without a `.pfx`: effect entities (high).** Of the 2,352 effect entities, 2,299 name a `.pfx`. The other 53 are exactly the instances without one (3,590 - 3,537), so all 1,238 pickup renderables name a `.pfx`.
+
 ## Static sounds, environments, the sync list
 
 - **`SStaticSoundEntity`** (610 in 50 worlds; record `SStaticSoundProperties`): `.1` → its source, `.3` the sound (an external `.wav`), `.4` `SndFlags` (0 to 8), floats for volume (0.1 to 1), pitch (0.25 to 1.5), pitch randomness (0 to 0.5), hot spot and fall-off (4 to 100,001), cone angles 120, 360 or 90 (in the record), a `StaticSoundState` (0 in the stored state), a `CMacroLatentID` (`wld-macro.md`) and `.15` → an optional entity (86 set). It is the editor's ambient sound; the roles of the individual floats are in `audio.md` and the schema.
@@ -70,7 +78,7 @@ CMachineParticleEffectInstance / CCloudsParticleEffectInstance / CAtomicParticle
   .1 QuatVect placement; the machine instance adds a Time, an INDEX 0 and an empty list: run-time state, empty in the stored state
 ```
 
-- **Instance members (T01-067, medium: matched by type, value and the constructor's defaults).** `.8` is the stretch (default 1); `.10` is set by start and cleared by stop; `.2` is set by start and by "enable emitting" and cleared by "disable emitting". The constructor leaves `.2` unset, which is why never-started instances hold arbitrary numbers in it. An instance with no `.pfx` (`.7` null) draws nothing and reports no life or dying time of its own; why 53 of the data's instances have none was not looked into (that needs the world files).
+- **Instance members (T01-067, medium: matched by type, value and the constructor's defaults).** `.8` is the stretch (default 1); `.10` is set by start and cleared by stop; `.2` is set by start and by "enable emitting" and cleared by "disable emitting". The constructor leaves `.2` unset, which is why never-started instances hold arbitrary numbers in it. An instance with no `.pfx` (`.7` null) draws nothing and reports no life or dying time of its own; the 53 of the data's instances that have none belong to effect entities (section "The sources and effect instances outside the pattern").
 - **One instance per particle effect, in the file's order**, with the matching class (`CMachineParticleEffectInstance` for `CMachineParticleEffect`, and so on): the runtime builds the instance list from the `.pfx` (`pfx.md`); the stored instances carry no simulation state.
 - **Pickups** (items) have an effect renderable each (an effect on the pickup, for example `GreenFlare.pfx`): `SShellsItemEntity` 143, `SHealthItemXSEntity` 119, `SHealthItemMEntity` 105, … The effects used most by effect entities are small fires (`fire_small` 955 entities), fireflies (`firefly_white` 215), temple fires, lava smoke and ventilator smoke.
 - **`CEffectProperties`**: `.1` the `.pfx`, `.2` FLOAT, `.5` and `.6` part and attachment names (`Model`, `Body`, `Top`, `Engine`), `.8` BOOL, `.10` a **`CParticleEffectSound`** (`pes_pbsSound` set in 1,184 of 2,347, volume 0.35 to 1, pitch 0.5 to 1.25, random pitch 0.01 to 0.2, hot spot 1 to 100, fall-off 5 to 300, flags 2, 3 or 7): the effect's own sound.
@@ -91,7 +99,7 @@ CMachineParticleEffectInstance / CCloudsParticleEffectInstance / CAtomicParticle
 
 ## Open questions
 
-- The 172 sources held by no entity member, the 708 without an owner aspect and the 53 effect instances without a `.pfx`: which objects they are needs a new walk over the world files (T01-067).
+- The 172, 708 and 53 are identified by class (section "The sources and effect instances outside the pattern"). Not known: which of a character's seven sound slots hold the 708, and why they were saved without an owner. A count of the `SStaticModelAnimEventsData` records (43 expected) would confirm the 172.
 - `CEffectInstance.9` (always 1) and `.11` to `.13`.
 
 Settled elsewhere: an effect's `en_pesEffectState` and `en_bEmitting` in `worldcontent-effects.md` section 1; the numbered members of `SStaticSoundProperties` are the record labels of `worldcontent-sound-media.md` section 1, in the same order (member-order rule); `CEffectRenderable.3` is the parent's attachment the renderable is placed at.
