@@ -6,7 +6,8 @@
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_render_api::model_cull::{MeshCull, PlacementCull};
-use ss2_render_api::scene_data::{MeshData, MeshVertex};
+use ss2_render_api::particles::ParticleBlend;
+use ss2_render_api::scene_data::{MeshData, MeshVertex, ReflectionMaterial};
 use ss2_render_api::skinning::{
     BoneTransform, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
 };
@@ -252,6 +253,83 @@ fn a_skinned_wall_fades_and_is_gone_and_comes_back_when_moved() {
     assert_eq!(share(&mut r), 0.0, "gone at 31 m");
     r.set_skinned_transform(0, at(-15.0)).unwrap();
     assert!(share(&mut r) > 0.99, "whole again");
+}
+
+/// A green shine added by a later config, drawn by its own program.
+fn shine() -> crate::PassLook {
+    crate::PassLook {
+        texture: None,
+        alpha_cutoff: None,
+        program: crate::PassLookProgram::Reflection(ReflectionMaterial {
+            colour: [0.0, 0.25, 0.0, 1.0],
+            cube: None,
+            fresnel: [0.0, 1.0],
+            bump: None,
+            bump_power: 1.0,
+            shade: None,
+            shade_strength: 0.5,
+            height: None,
+            full_bright: true,
+            blend: ParticleBlend::Additive,
+        }),
+        replaces_base: false,
+        one_sided: false,
+        lightmapped: false,
+    }
+}
+
+/// The share of the picture that shows the plain background.
+fn sky_share(r: &mut Renderer) -> f32 {
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    let pixels = img.pixels.as_chunks::<4>().0;
+    let sky = pixels.iter().filter(|p| p[..3] == [51, 102, 153]).count();
+    sky as f32 / pixels.len() as f32
+}
+
+/// T09-855: a later config of a fading placement leaves out the pixels the first one does; it shone at full strength
+/// over the background until the placement was gone.
+#[test]
+fn a_later_config_fades_with_its_wall() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let mesh = r.create_mesh(&wall()).unwrap();
+    r.set_mesh_cull(mesh, cull()).unwrap();
+    r.set_world(vec![WorldBatch {
+        mesh,
+        texture: None,
+        tint: RED,
+        alpha_cutoff: None,
+        instances: vec![at(-25.0)],
+        lightmap: None,
+        shade: None,
+        passes: vec![shine()],
+    }])
+    .unwrap();
+    let left = sky_share(&mut r);
+    assert!((0.4..0.6).contains(&left), "static, half at 25 m: {left}");
+
+    r.set_world(Vec::new()).unwrap();
+    let s = one_bone();
+    let mesh = r.create_skinned_mesh(&skinned_wall(&s)).unwrap();
+    r.set_skinned_mesh_cull(mesh, cull()).unwrap();
+    r.set_skinned(vec![SkinnedDraw {
+        mesh,
+        texture: None,
+        tint: RED,
+        alpha_cutoff: None,
+        transform: at(-25.0),
+        palette: vec![Mat4::IDENTITY],
+        bounds: Aabb::new(Vec3::new(-HALF, -HALF, -1.0), Vec3::new(HALF, HALF, 1.0)),
+        lightmap: None,
+        shade: None,
+        passes: vec![shine()],
+        refraction: None,
+    }])
+    .unwrap();
+    let left = sky_share(&mut r);
+    assert!((0.4..0.6).contains(&left), "skinned, half at 25 m: {left}");
 }
 
 #[test]
