@@ -1324,7 +1324,6 @@ New:
   itself leaves out, asked before the frame.
 - `ss2_particles::ParticleSystem::set_hidden`: leaves an effect out of the frames built; it is stepped as ever.
 
-<<<<<<< HEAD
 ### Amendment 60: items, props and doors in a vis group (T04-145)
 
 - `ss2_format_wld::World::vis_things` and `ss2_world::scene::LevelScene::vis_things`: the box of each entity that is no
@@ -1334,13 +1333,12 @@ New:
   the level was sent (items, props and doors); judged like those of `set_vis_boxes`, and a placement given two boxes is
   in none. Call it before the batches that hold them are set. Give only a placement that stays where it is: one that is
   not given is drawn wherever the eye is.
-=======
+
 ### Amendment 61: turned layers of a painted ground (T04-148)
 
 - `ss2_render_api::scene_data::LayeredMaterial::turns` and `ss2_render::LayeredBatch::turns`: how far the second and the
   third layer are turned, in degrees. Their coordinates turn about (0.5, 0.5) before the tiling, as in the original; the
   other layers cannot be turned there either.
->>>>>>> origin/main
 
 ## Open questions
 
