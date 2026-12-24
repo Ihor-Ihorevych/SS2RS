@@ -4188,9 +4188,43 @@ impl GameplayWorld {
         self.dormant_prop_templates
     }
 
+    /// What [`Self::damage_targets_mut`] lists after the puppets: the bodies that can still burst, the props, the
+    /// scenery that breaks and the diamond hands, in that order (T03-100: for what asks about the puppets some other
+    /// way and need not list them).
+    pub(crate) fn damage_targets_but_puppets_mut(&mut self) -> Vec<&mut dyn DamageTarget> {
+        self.corpses
+            .iter_mut()
+            .filter(|c| c.can_burst())
+            .map(|c| c as &mut dyn DamageTarget)
+            .chain(
+                self.props
+                    .values_mut()
+                    .filter(|p| p.present())
+                    .map(|p| p as &mut dyn DamageTarget),
+            )
+            .chain(
+                self.scenery
+                    .roster
+                    .values_mut()
+                    .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
+                    .map(|s| s as &mut dyn DamageTarget),
+            )
+            .chain(
+                self.diamonds
+                    .chain
+                    .hands
+                    .values_mut()
+                    .filter(|h| !h.hulls.is_empty())
+                    .map(|h| h as &mut dyn DamageTarget),
+            )
+            .collect()
+    }
+
     /// Every living puppet, as mutable [`DamageTarget`]s — for
     /// [`crate::weapon_fire::fire_weapon`] and [`crate::projectile::apply_explosion`] (module
     /// docs on why this is a side roster, not the entity model's own properties).
+    ///
+    /// `damage_targets_but_puppets_mut` is the same list without the puppets, in the same order.
     pub fn damage_targets_mut(&mut self) -> Vec<&mut dyn DamageTarget> {
         // T09-162: a ride with a player in it is reached through the player.
         let ridden = self.player_ridden();

@@ -194,8 +194,17 @@ impl WorldGpu {
             self.outlines.atlas = Some((view, handle, wanted));
         }
         let outlines = &outlines[..outlines.len().min((tiles * tiles) as usize)];
-        // A pose kept back until its draw is seen is needed now.
+        // A pose and a place kept back until their draw is seen are needed now.
         for i in outlines.iter().flat_map(|o| o.instances.clone()) {
+            let draw = &mut self.skinned[i];
+            if draw.instance_stale {
+                queue.write_buffer(
+                    &draw.instance,
+                    0,
+                    bytemuck::cast_slice(&draw.transform.to_cols_array()),
+                );
+                draw.instance_stale = false;
+            }
             let Some(palette) = self.skinned[i].pending.take() else {
                 continue;
             };
