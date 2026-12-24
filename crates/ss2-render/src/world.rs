@@ -1014,7 +1014,11 @@ impl WorldGpu {
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend,
-                        write_mask: if coverage {
+                        // A blended surface leaves the frame's alpha alone, as the particles do: what it
+                        // wrote there darkened it in the render-scale upscale and made a capture see-through.
+                        write_mask: if blend.is_some() {
+                            wgpu::ColorWrites::COLOR
+                        } else if coverage {
                             coverage_write_mask(samples)
                         } else {
                             wgpu::ColorWrites::ALL
