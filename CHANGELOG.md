@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- A breaking object that leaves a wreck behind still hurts what stands around it when it blows up (T09-855).
 - A moving platform that can also break, or that a level script watches for hits, carries the player and loose things again (T09-855).
 - An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
 - Co-op: an enemy that burns to death scores with the "serious score" of the player who set it on fire (T09-855).
