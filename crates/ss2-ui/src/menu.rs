@@ -452,6 +452,11 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 label: "LOAD GAME",
                 action: LoadGame,
             },
+            // The player's own page of settings, as the original's in-game menu has it.
+            Item::Button {
+                label: "PROFILE SETTINGS",
+                action: ProfileSettings,
+            },
             Item::Button {
                 label: "OPTIONS",
                 action: Open(ScreenId::Options),
@@ -1054,7 +1059,7 @@ impl Menu {
                 } else {
                     screen
                 };
-                if self.screen() == self.main_screen() {
+                if self.screen() == ScreenId::Title {
                     self.main_focus = self.focus;
                 }
                 self.stack.push(screen);
@@ -1096,8 +1101,10 @@ impl Menu {
             self.reset_focus();
             // The original's main menu sets the focus only when it is made: it keeps the row it was left on.
             // The other screens choose theirs each time they come back.
-            if self.screen() == self.main_screen()
-                && items(self.screen()).get(self.main_focus).is_some_and(focusable)
+            if self.screen() == ScreenId::Title
+                && items(self.screen())
+                    .get(self.main_focus)
+                    .is_some_and(focusable)
             {
                 self.focus = self.main_focus;
             }
@@ -1140,10 +1147,7 @@ mod tests {
         assert_eq!(m.screen(), ScreenId::SingleNew);
         assert_eq!(m.focused(), Some(0), "New Game");
         nav(&mut m, NavInput::Down);
-        assert_eq!(
-            nav(&mut m, NavInput::Activate),
-            vec![MenuCommand::LoadGame]
-        );
+        assert_eq!(nav(&mut m, NavInput::Activate), vec![MenuCommand::LoadGame]);
     }
 
     #[test]
@@ -1432,6 +1436,7 @@ mod tests {
     #[test]
     fn continue_playing_emits_its_command() {
         let mut m = Menu::new(Settings::default());
+        m.set_score_frozen(true);
         m.open_game_over();
         assert_eq!(
             nav(&mut m, NavInput::Activate),
@@ -1514,6 +1519,22 @@ mod tests {
             vec![MenuCommand::Cheat(CheatButton::GiveAll)]
         );
         assert_eq!(m.screen(), ScreenId::PauseOriginal);
+    }
+
+    #[test]
+    fn the_pause_menu_has_the_players_settings_between_load_and_options() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.open_pause();
+        nav_n(&mut m, NavInput::Down, 3);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::OpenProfileSettings]
+        );
+        assert_eq!(m.screen(), ScreenId::PauseOriginal);
+        nav(&mut m, NavInput::Down);
+        nav(&mut m, NavInput::Activate);
+        assert_eq!(m.screen(), ScreenId::Options);
     }
 
     #[test]

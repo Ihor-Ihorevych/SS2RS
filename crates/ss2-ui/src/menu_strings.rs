@@ -107,6 +107,11 @@ const KEYS: &[(&str, &str, &str)] = &[
     ("InGameMenu", "SAVE GAME", "InGameMenu.lnkSaveGame.Name"),
     ("InGameMenu", "LOAD GAME", "InGameMenu.lnkLoadGame.Name"),
     ("InGameMenu", "OPTIONS", "InGameMenu.lnkOptions.Name"),
+    (
+        "InGameMenu",
+        "PROFILE SETTINGS",
+        "InGameMenu.lnkPlayerSettings.Name",
+    ),
     ("Cheats", "GIVE ALL ITEMS", "Cheats.btnGiveAllItems.Name"),
     ("Cheats", "GOD MODE", "Cheats.btnGodMode.Name"),
     (
