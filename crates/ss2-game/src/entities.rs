@@ -1809,6 +1809,11 @@ impl DamageTarget for PuppetRuntime {
         if !self.receives_damage_from(&hit) {
             return false;
         }
+        // T09-076: `ReportDamage` is a one-shot armed for the next hit that lands.
+        if self.report_damage && hit.amount > 0.0 {
+            self.report_damage = false;
+            self.damaged_pending = true;
+        }
         // T09-087: the damage that decides whether the death explodes counts the original
         // amount, not the scaled one (`puppet-damage.md` section 1 step 3).
         self.note_damage(hit.amount, hit.damage_type);
@@ -1847,15 +1852,6 @@ impl DamageTarget for PuppetRuntime {
         // T09-171: the brain learns who did it (`OnBrainDamaged`).
         if outcome.scaled_amount > 0.0 {
             self.damaged_by = Some(hit.dealer);
-        }
-        // T09-855: the killing blow is neither reported nor remembered: the original tells the
-        // script and keeps the points only for a hit its puppet lives through.
-        if !outcome.died && outcome.scaled_amount > 0.0 {
-            // T09-076: `ReportDamage` is a one-shot armed for the next such hit.
-            if self.report_damage {
-                self.report_damage = false;
-                self.damaged_pending = true;
-            }
             // T09-020e: what `GetLastDamage` reads (`5_7_bossarena` plays the Dragon's wound
             // sound for a hit of 5000 or more).
             self.script.last_damage = (outcome.scaled_amount.round() as i64).max(1);

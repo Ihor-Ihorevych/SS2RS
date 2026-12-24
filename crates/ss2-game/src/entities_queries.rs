@@ -41,8 +41,8 @@
 //! * `BeInvulnerable(flag)` sets (flag missing or non-zero) or clears the puppet's invulnerable
 //!   bit; while it is set, [`crate::entities::PuppetRuntime`] ignores every hit except the
 //!   instant-kill amount. `ReportDamage()` arms a **one-shot**: the next hit that takes health
-//!   off and leaves the puppet alive sends the scripts a `Damaged` event from that puppet and
-//!   disarms (a script re-arms it from its own handler). The killing blow sends only `Died`.
+//!   off sends the scripts a `Damaged` event from that puppet and disarms (a script re-arms it
+//!   from its own handler).
 //!
 //! ## Not modelled
 //!
