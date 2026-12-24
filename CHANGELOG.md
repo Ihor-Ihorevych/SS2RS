@@ -42,6 +42,8 @@ mod author.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
+- "Menu size" is now "Menu and HUD size": it makes the HUD smaller too, each part staying in its corner (T10-080).
+- "Auto detect quality" on the Video page now tests how fast your graphics card is and picks the preset for it (T10-143).
 - **Mods page:** left and right set the load order, mods show their picture, each profile keeps its own list, and leaving the page switches the mods without a restart (T13-007b).
 - With more enemies a level starts you with more ammunition, ammunition carried over the single player cap is no longer lost at a level change, and a level change no longer hands you Serious Bombs (T09-809).
 - The character choice page shows each character's picture (T09-783).
@@ -157,6 +159,8 @@ mod author.
 - A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
 - Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
+- The hints of the options screens are written in German when the game is in German (T10-053).
+- In German, the multiplayer, About and popup texts of our own are now German; level and character names and the original's menu texts are translated when a language pack brings text tables (T10-085).
 - Walking enemies speed up and stop by the ground under them, as in the original: they slide on ice and snow, and grip grass harder (T09-800).
 - Cannon balls, rockets, grenades and other shots are now as big as in the original: a cannon ball no longer flies and rolls sunk into the floor, and a shot that passes close by an enemy or a wall now meets it.
 - In the third-person view, and on other players, Sam puts a weapon away before he draws the next one instead of swapping them in an instant (T09-218).

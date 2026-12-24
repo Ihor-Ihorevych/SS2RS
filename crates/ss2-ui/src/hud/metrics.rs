@@ -46,6 +46,8 @@ pub struct HudMetrics {
     pub area: Rect,
     /// Pixels per canvas unit for sizes (the same on both axes).
     pub scale: f32,
+    /// The player's UI size (T10-080), 1.0 unless set: each element of the HUD takes it through [`HudMetrics::anchored`].
+    pub user: f32,
 }
 
 impl HudMetrics {
@@ -91,7 +93,54 @@ impl HudMetrics {
             window: (w, h),
             area,
             scale: (area.w / HUD_W).min(area.h / HUD_H),
+            user: 1.0,
         })
+    }
+
+    /// The same metrics for a player who wants the HUD at `user` of its size, from 0.5 to 1.0 as the menus take it. Nothing moves until an element
+    /// asks for its own metrics with [`HudMetrics::anchored`].
+    #[must_use]
+    pub fn with_user_scale(mut self, user: f32) -> Self {
+        self.user = if user.is_finite() {
+            user.clamp(0.5, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// The metrics of the element that stands at HUD canvas point `at`: its sizes, and its distances from the corner, edge or middle of the HUD area
+    /// nearest to `at` (by thirds of the canvas), shrink by the player's UI size. So every element keeps its corner and its parts stay together.
+    /// The window, and with it the crosshair's place, stays.
+    #[must_use]
+    pub fn anchored(&self, at: (f32, f32)) -> Self {
+        let u = self.user;
+        if u >= 1.0 {
+            return *self;
+        }
+        let part = |v: f32, whole: f32| {
+            if v < whole / 3.0 {
+                0.0
+            } else if v > whole * 2.0 / 3.0 {
+                1.0
+            } else {
+                0.5
+            }
+        };
+        let ax = self.area.x + self.area.w * part(at.0, HUD_W);
+        let ay = self.area.y + self.area.h * part(at.1, HUD_H);
+        Self {
+            area: Rect {
+                x: ax + (self.area.x - ax) * u,
+                y: ay + (self.area.y - ay) * u,
+                w: self.area.w * u,
+                h: self.area.h * u,
+            },
+            scale: self.scale * u,
+            // Taken once: the result must not shrink again.
+            user: 1.0,
+            ..*self
+        }
     }
 
     /// Where the HUD canvas point `(x, y)` is, in window pixels.
@@ -130,6 +179,38 @@ impl HudMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hud_at_the_full_size_is_where_it_was() {
+        let m = HudMetrics::new(1920, 1080).unwrap().with_user_scale(1.0);
+        for at in [(20.0, 440.0), (320.0, 32.0), (620.0, 445.0)] {
+            assert_eq!(m.anchored(at), m, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn a_smaller_hud_keeps_its_corners_and_its_parts_together() {
+        let full = HudMetrics::new(1920, 1080).unwrap();
+        let half = full.with_user_scale(0.5);
+        // The bottom-left element: its distance from that corner and its size halve.
+        let left = half.anchored((30.0, 440.0));
+        let (a, b) = (full.point(30.0, 440.0), left.point(30.0, 440.0));
+        assert!((b.x - a.x / 2.0).abs() < 0.01);
+        assert!((1080.0 - b.y - (1080.0 - a.y) / 2.0).abs() < 0.01);
+        // Two parts 100 canvas units apart stay as far apart as their sizes say.
+        let apart = left.point(130.0, 440.0).x - left.point(30.0, 440.0).x;
+        let was = full.point(130.0, 440.0).x - full.point(30.0, 440.0).x;
+        assert!((apart - was / 2.0).abs() < 0.01 && (left.len(10.0) - full.len(5.0)).abs() < 0.01);
+        // The top middle one stays on the middle line at the top, the bottom right one at its corner.
+        let top = half.anchored((320.0, 32.0)).point(320.0, 32.0);
+        assert!(
+            (top.x - 960.0).abs() < 0.01 && (top.y - full.point(320.0, 32.0).y / 2.0).abs() < 0.01
+        );
+        let right = half.anchored((620.0, 445.0)).point(620.0, 445.0);
+        assert!((1920.0 - right.x - (1920.0 - full.point(620.0, 445.0).x) / 2.0).abs() < 0.01);
+        // The crosshair's place does not move.
+        assert_eq!(left.center(), full.center());
+    }
 
     #[test]
     fn no_insets_is_the_whole_window_as_before() {

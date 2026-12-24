@@ -1257,7 +1257,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         .hint("Where the HUD sits on a screen wider than 16:9: near the middle, or out to 21:9."),
         RowSpec::new(
             "ui_scale",
-            "Menu size",
+            "Menu and HUD size",
             RowKind::Range {
                 min: UI_SCALE_RANGE.0,
                 max: UI_SCALE_RANGE.1,
@@ -1266,7 +1266,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             &defaults.ui.user_scale.to_string(),
         )
         .format(ValueFormat::Percent)
-        .hint("The size of the menus, the chat and the scoreboard. The HUD keeps its size."),
+        .hint("The size of the HUD, the menus, the chat and the scoreboard."),
     ]
 }
 

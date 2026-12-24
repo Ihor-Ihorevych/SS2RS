@@ -34,7 +34,7 @@ impl MenuSkin {
         for link in view.hub.iter().flatten() {
             let color = if link.focused { pulse } else { IDLE_TEXT };
             let (centre, top) = (HAlign::Center, link.rect.y / SY);
-            let text = link.label;
+            let text = &self.say("ProfileOptions", link.label);
             Self::text(out, zurich, ZURICH_SCALE, text, 320.0, top, centre, color);
         }
         let text_height = 15.0 * SY;
@@ -103,7 +103,8 @@ impl MenuSkin {
 
     /// The "OK" message over the dimmed screen: the popup's box and message, and the one button, focused.
     pub(super) fn draw_notice(&self, notice: &NoticeView, time: f32, out: &mut HudFrame) {
-        self.draw_popup_message(&notice.lines.join(" "), out);
-        self.draw_popup_button(notice.ok, "OK", true, time, out);
+        let message = notice.lines.join(" ");
+        self.draw_popup_message(&self.say("Notice", &message), out);
+        self.draw_popup_button(notice.ok, &self.say("Popup", "OK"), true, time, out);
     }
 }

@@ -78,7 +78,7 @@ fn pages_of(levels: &Levels) -> Pages {
         .map(|e| e.name)
         .collect();
     let named = levels
-        .entries()
+        .shown_entries()
         .into_iter()
         .map(|l| Level {
             movies: levels.movies_of(&l.id),

@@ -102,20 +102,27 @@ pub struct PanelOutcome {
     pub applied: bool,
     /// The player left the screen.
     pub close: bool,
+    /// The player pressed Auto detect quality: the host tests the machine and answers with [`OptionsPanel::apply_auto_detect`].
+    pub auto_detect: bool,
 }
 
 impl PanelOutcome {
     const NONE: Self = Self {
         applied: false,
         close: false,
+        auto_detect: false,
     };
     const APPLIED: Self = Self {
         applied: true,
-        close: false,
+        ..Self::NONE
     };
     const CLOSE: Self = Self {
-        applied: false,
         close: true,
+        ..Self::NONE
+    };
+    const AUTO_DETECT: Self = Self {
+        auto_detect: true,
+        ..Self::NONE
     };
 }
 
@@ -146,7 +153,7 @@ pub struct OptionsPanel {
     /// The slider row the pointer is dragging along (set by a press on its track, ended by the release).
     dragging: Option<String>,
     /// The "Auto-detect quality" button of the page that has the row: the row and the value the host's detection chose for it (T10-142).
-    auto_detect: Option<(String, String)>,
+    auto_detect: Option<String>,
     /// The page the panel was opened straight on ([`OptionsPanel::open_direct`]): leaving that page leaves the screen, whatever page links to it.
     direct: Option<usize>,
 }
@@ -511,6 +518,7 @@ impl OptionsPanel {
         PanelOutcome {
             applied: outcome.is_ok_and(|o| !o.changes.is_empty()),
             close: false,
+            ..PanelOutcome::NONE
         }
     }
 
@@ -539,6 +547,7 @@ impl OptionsPanel {
                 .apply(self.now)
                 .is_ok_and(|o| !o.changes.is_empty()),
             close: false,
+            ..PanelOutcome::NONE
         }
     }
 

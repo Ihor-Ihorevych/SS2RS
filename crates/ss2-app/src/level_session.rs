@@ -2008,6 +2008,13 @@ fn shot_hud(
         ..HudState::default()
     };
     let mut hud = crate::hud_view::HudView::new();
+    // A diagnostic: `SS2_SHOT_UI_SCALE=0.7` draws the HUD at that size too (T10-080).
+    if let Some(scale) = std::env::var("SS2_SHOT_UI_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        hud.set_user_scale(scale);
+    }
     for line in gameplay.take_script_messages() {
         hud.say(
             crate::hud_view::talker_of(line.speaker),

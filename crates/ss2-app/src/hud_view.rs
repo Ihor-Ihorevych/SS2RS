@@ -40,6 +40,8 @@ pub(crate) struct HudView {
     insets: Insets,
     /// Whether a wide window's HUD keeps to the 16:9 middle ([`HudView::set_narrow`]).
     narrow: bool,
+    /// The player's UI size (T10-080).
+    user_scale: f32,
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
@@ -208,6 +210,7 @@ impl HudView {
             frame: HudFrame::default(),
             insets: Insets::default(),
             narrow: false,
+            user_scale: 1.0,
             ui: UiFrame::new(),
             boss: None,
             boss_invulnerable: false,
@@ -576,7 +579,8 @@ impl HudView {
             } else {
                 ss2_ui::hud::MAX_ASPECT
             },
-        );
+        )
+        .map(|m| m.with_user_scale(self.user_scale));
         if let Some(m) = &metrics {
             self.hud.draw_in(m, state, &res, &mut self.frame);
         }
@@ -710,6 +714,11 @@ impl HudView {
     /// Keep the HUD out of the window's edges, `insets` deep, from the next [`HudView::build`] on.
     pub(crate) fn set_insets(&mut self, insets: Insets) {
         self.insets = insets;
+    }
+
+    /// The player's UI size (T10-080), from the next [`HudView::build`] on.
+    pub(crate) fn set_user_scale(&mut self, scale: f32) {
+        self.user_scale = scale;
     }
 
     /// Whether the HUD keeps to the 16:9 middle of a wider window (T10-057) instead of spreading to 21:9.

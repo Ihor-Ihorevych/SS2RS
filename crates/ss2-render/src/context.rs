@@ -674,6 +674,11 @@ impl Renderer {
         }
     }
 
+    /// The size of what is drawn into, pixels.
+    pub(crate) fn pixel_size(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// Resize the drawing surface. A 0x0 size (minimized window) is remembered but not applied.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
