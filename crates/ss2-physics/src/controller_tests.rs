@@ -2099,7 +2099,11 @@ fn a_wall_leaned_on_does_not_hide_the_ceiling_from_standing_up() {
             walker.crouched = true;
             walker.grounded = true;
             run(&w, &mut walker, &idle(), 0.3);
-            assert_eq!(!walker.crouched(), stands, "{into} m into the wall, stands {stands}");
+            assert_eq!(
+                !walker.crouched(),
+                stands,
+                "{into} m into the wall, stands {stands}"
+            );
         }
     }
 }
