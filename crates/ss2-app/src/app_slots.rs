@@ -59,14 +59,12 @@ fn age(elapsed: Duration) -> String {
     }
 }
 
-/// "2026-12-15 15:03" in the player's time zone, `offset` seconds from UTC on that date
-/// (`ss2_platform::local_time`); where the platform does not say, "2026-12-15 14:03 UTC".
-fn date(written: SystemTime, offset: Option<i32>) -> String {
+/// "2026-12-15 14:03 UTC" (the platform's time zone is not read).
+fn date(written: SystemTime) -> String {
     let secs = written
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs()) as i64
-        + i64::from(offset.unwrap_or(0));
-    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+        .map_or(0, |d| d.as_secs());
+    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
     // Days since 1970-01-01 to a civil date (proleptic Gregorian).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -77,9 +75,8 @@ fn date(written: SystemTime, offset: Option<i32>) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    let zone = if offset.is_some() { "" } else { " UTC" };
     format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}{zone}",
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
         rest / 3600,
         rest % 3600 / 60
     )
@@ -151,8 +148,7 @@ pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemT
                 });
             let name = slot_name(&file, &info.name);
             let mut entry = SlotEntry::new(&file, &name, &info.level_id, &info.level_name);
-            let offset = ss2_platform::local_time::utc_offset_seconds(written);
-            entry.date = date(written, offset);
+            entry.date = date(written);
             entry.age = age(now.duration_since(written).unwrap_or_default());
             entry.details = details(&info);
             Some((entry, written))
@@ -407,17 +403,11 @@ mod tests {
     #[test]
     fn dates_and_ages_read_well() {
         let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
-        let date_utc = |time| date(time, None);
-        assert_eq!(date_utc(at(0)), "1970-01-01 00:00 UTC");
+        assert_eq!(date(at(0)), "1970-01-01 00:00 UTC");
         // 2026-12-15 14:03:20 UTC.
-        assert_eq!(date_utc(at(1_797_343_400)), "2026-12-15 14:03 UTC");
+        assert_eq!(date(at(1_797_343_400)), "2026-12-15 14:03 UTC");
         // A leap day.
-        assert_eq!(date_utc(at(1_709_208_000)), "2024-02-29 12:00 UTC");
-        // In the player's zone: summer and winter offsets, across midnight and the year, half an hour.
-        assert_eq!(date(at(1_797_343_400), Some(3600)), "2026-12-15 15:03");
-        assert_eq!(date(at(1_797_343_400), Some(7200)), "2026-12-15 16:03");
-        assert_eq!(date(at(0), Some(-3600)), "1969-12-31 23:00");
-        assert_eq!(date(at(1_798_761_000), Some(19_800)), "2027-01-01 05:20");
+        assert_eq!(date(at(1_709_208_000)), "2024-02-29 12:00 UTC");
         assert_eq!(age(Duration::from_secs(5)), "just now");
         assert_eq!(age(Duration::from_secs(300)), "5 min ago");
         assert_eq!(age(Duration::from_secs(7300)), "2 h ago");

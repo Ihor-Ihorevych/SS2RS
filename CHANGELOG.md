@@ -250,7 +250,6 @@ mod author.
 - Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Phones: the menus keep clear of a notch or rounded corners instead of being cut at that edge.
-- The save list shows each save's date in your own time zone, summer time included (Windows).
 - Touch: a tap that just misses a row of the level, profile or save list picks that row.
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Menus: a long page caption (at the largest menu text size) is shrunk so that it no longer runs into the logo.
