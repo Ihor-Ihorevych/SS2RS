@@ -318,6 +318,9 @@ pub struct PlayerWeapons {
     /// The player's combo wielding switch.
     #[serde(default)]
     dual_switch: bool,
+    /// The combo switch is refused now ([`Self::bar_dual_wielding`]).
+    #[serde(skip)]
+    dual_barred: bool,
     /// The weapon wanted in the left hand while combo wielding.
     #[serde(default)]
     left_chosen: Option<u16>,
@@ -366,6 +369,7 @@ impl PlayerWeapons {
             last_shot: [None; 2],
             combo: false,
             dual_switch: false,
+            dual_barred: false,
             left_chosen: None,
             choose_held: false,
             choosing_left: false,
@@ -411,12 +415,19 @@ impl PlayerWeapons {
         self.alt_trigger = held;
     }
 
+    /// The player rides, has his hands full or looks through the sniper's scope: the combo
+    /// switch does not move, by either of its keys (`ToggleDualWielding`). Said every frame.
+    pub fn bar_dual_wielding(&mut self, barred: bool) {
+        self.dual_barred = barred;
+    }
+
     /// Switch combo wielding on or off (`ToggleDualWielding`); on, a hand that is empty gets a
     /// second copy of the weapon held. Ignored (`false`) without the combo weapons option, with
     /// the Serious Bomb in hand and while either weapon is busy.
     pub fn toggle_dual_wielding(&mut self) -> bool {
         let rest = |m: &WeaponMachine| matches!(m.state(), WeaponState::Idle | WeaponState::Boring);
         if !self.combo
+            || self.dual_barred
             || self.current == Some(SERIOUS_BOMB_INDEX)
             || self.machine.as_ref().is_some_and(|m| !rest(m))
             || self.left.as_ref().is_some_and(|l| !rest(&l.machine))

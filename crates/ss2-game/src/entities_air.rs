@@ -104,6 +104,9 @@ pub struct Vigour {
     /// An aircraft's pitch and bank as it flies (T09-513).
     #[serde(default)]
     lean: crate::air_lean::Lean,
+    /// Seconds an aircraft still slows down for a goal it cannot turn to (T09-815).
+    #[serde(default)]
+    slow_left: f32,
 }
 
 impl Vigour {
@@ -244,9 +247,19 @@ impl Vigour {
         motors: &crate::air_flight::Motors,
         from: Vec3,
         drive: &crate::air_flight::Drive,
+        steer_radius: f32,
         dt: f32,
     ) -> Vec3 {
-        motors.fly(&mut self.velocity, from, drive, dt)
+        if motors.cannot_turn_to(self.velocity, from, drive, steer_radius) {
+            self.slow_left = crate::air_flight::SLOW_FOR;
+        } else {
+            self.slow_left = (self.slow_left - dt).max(0.0);
+        }
+        let drive = crate::air_flight::Drive {
+            slowing: self.slow_left > 0.0,
+            ..*drive
+        };
+        motors.fly(&mut self.velocity, from, &drive, dt)
     }
 
     /// Lose the speed along the axes something held the flight on: it asked for `wanted` and got

@@ -6,7 +6,7 @@ use ss2_core::math::Vec3;
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
-use crate::coop::{CoopReplica as _, PlayerSlot};
+use crate::coop::{CoopReplica as _, NetInput, PlayerSlot};
 use crate::damage::{Damage, Dealer};
 use crate::play::{DeathCause, PLAYER_TARGET, PlayInput, PlaySession};
 use crate::projectile::{DamageType, Explosion};
@@ -22,15 +22,17 @@ fn team() -> PlaySession {
         s.update(&PlayInput::default(), DT);
     }
     assert!(s.seat_player(PlayerSlot(1), "Two"));
-    s.step_seats(&[], DT);
-    // Past the spawn protection of the new seat.
-    for _ in 0..120 {
+    // Past the spawn protection of the new seat: it runs from his first action.
+    s.step_seats(&[(PlayerSlot(1), NetInput::default())], DT);
+    for _ in 0..200 {
         s.step_seats(&[], DT);
     }
     s
 }
 
 fn kill(s: &mut PlaySession) {
+    // A player just booted is protected (T09-816): these tests are about what follows a death.
+    s.spawn_protection = 0.0;
     s.apply_damage_to_player(Damage {
         amount: 1.0e6,
         damage_type: DamageType::Unset,
@@ -216,7 +218,8 @@ fn the_dead_flag_and_the_stats_of_a_seat_reach_the_replica() {
 fn team_of_three() -> PlaySession {
     let mut s = team();
     assert!(s.seat_player(PlayerSlot(2), "Three"));
-    for _ in 0..150 {
+    s.step_seats(&[(PlayerSlot(2), NetInput::default())], DT);
+    for _ in 0..200 {
         s.step_seats(&[], DT);
     }
     s
@@ -679,4 +682,26 @@ fn the_server_sends_its_only_player_the_events_of_the_world() {
     assert!(s.seat_player(PlayerSlot(1), "Ann"));
     s.step_seats(&[], DT);
     assert!(s.coop_events_on(), "one client is enough");
+}
+
+#[test]
+fn a_player_who_comes_back_is_protected_from_his_next_action() {
+    let mut s = team();
+    for slot in [PlayerSlot(0), PlayerSlot(1)] {
+        s.as_player(slot, |s| s.respawn_in_team()).unwrap();
+        let shielded = |s: &mut PlaySession| s.as_player(slot, |s| s.spawn_protected()).unwrap();
+        for _ in 0..600 {
+            s.step_seats(&[], DT);
+        }
+        assert!(shielded(&mut s), "no action yet: {slot:?}");
+        s.step_seats(&[(slot, NetInput::default())], DT);
+        for _ in 0..150 {
+            s.step_seats(&[], DT);
+        }
+        assert!(shielded(&mut s), "2.5 s after it: {slot:?}");
+        for _ in 0..40 {
+            s.step_seats(&[], DT);
+        }
+        assert!(!shielded(&mut s), "3 s are over: {slot:?}");
+    }
 }

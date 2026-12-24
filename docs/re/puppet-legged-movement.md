@@ -82,13 +82,15 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 
 #### 7.1 Minimum steering radius
 
-(**medium-low**) `AdjustDesiredTempoWhenCantStrafeHorizontally`, not during braking. `r = en_fMinSteerR x 1.15` while moving forward, `x 1.5` otherwise. Two circles of radius `r` lie beside the puppet, centres `1 + r` m to the left and right of its front. A goal inside either one cannot be turned to:
+(**medium-low**) `AdjustDesiredTempoWhenCantStrafeHorizontally`, not during braking. `r = en_fMinSteerR x 1.15` while moving forward, `x 1.5` otherwise. Two circles of radius `r` lie beside the puppet (height left out), centres `1 + r` m to the left and right of its front. A goal inside either one cannot be turned to:
 
 - with `ma_bSlowDownWhenGPIsInSteerR`: the puppet is flagged as slowing down to reach the goal for **0.8 s**: `CalculateMovingAndRotatingRatio` then zeroes the level part of the wanted movement, so it turns while losing speed (the hovercraft step brakes on the same flag);
 - else, when the puppet may not move backwards or moves in 3D: for **0.5 s** it drives along its front, away from the goal's circle, instead of at the goal;
 - else (it may back up): for **1.0 s** it wants to go backwards, and once it no longer moves forward the tempo is the reverse of the direction to the goal.
 
 `en_fMinSteerR` starts at 10 m, then `ma_fInitialSteerRadius` of the parameters. With `ma_bAdjustSteeringRadius`, a puppet that cannot strafe and whose wanted heading turn is at the limit (`ma_fHeadingAngleForMaxSteering`) measures it (`AdjustMinSteeringRadius`): after more than **0.2 s** of that without a break, at most every **0.1 s**, `R = |linear velocity| / |angular velocity|`; the first value over a zero radius is taken whole, later ones move `en_fMinSteerR` by **0.01** of the difference.
+
+**In the data (T09-815):** no walking enemy sets `ma_bUseSteeringRadius`. The non-strafers that do are aircraft, `dropship_mental.ep` and `simba_bomber.ep`, both with `ma_bSlowDownWhenGPIsInSteerR`.
 
 ## Invariants
 

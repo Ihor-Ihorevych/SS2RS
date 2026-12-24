@@ -160,6 +160,8 @@ mod author.
 - A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
 - Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
+- Co-op: a player who joins or comes back is protected for 3 seconds from his first move, and the choose-left-weapon key no longer turns dual wielding on while riding or zoomed (T09-816).
+- Big enemies pass their waypoints a little earlier, and the dropship and the bomber slow down to turn to a point beside them instead of flying round it, as in the original (T09-815).
 - The hints of the options screens are written in German when the game is in German (T10-053).
 - In German, the multiplayer, About and popup texts of our own are now German; level and character names and the original's menu texts are translated when a language pack brings text tables (T10-085).
 - Walking enemies speed up and stop by the ground under them, as in the original: they slide on ice and snow, and grip grass harder (T09-800).

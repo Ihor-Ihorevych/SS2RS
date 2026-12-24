@@ -915,3 +915,17 @@ fn a_client_s_new_weapon_comes_to_its_hand() {
     client.apply_replicated(&all, None, true, &mut cache, &vfs);
     assert_eq!(client.chosen(), Some(strongest));
 }
+
+#[test]
+fn neither_combo_key_moves_the_switch_while_it_is_barred() {
+    let (mut pw, _, _) = pair();
+    pw.set_combo_weapons(true);
+    pw.bar_dual_wielding(true);
+    assert!(!pw.toggle_dual_wielding());
+    pw.hold_choose_left(true);
+    assert!(!pw.fires_separately());
+    pw.hold_choose_left(false);
+    pw.bar_dual_wielding(false);
+    pw.hold_choose_left(true);
+    assert!(pw.fires_separately());
+}

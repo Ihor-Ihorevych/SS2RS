@@ -207,6 +207,7 @@ impl PlaySession {
             for info in self.seat_info.iter_mut().flatten() {
                 info.lives = lives;
             }
+            self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
                     self.as_player(slot, |s| {
