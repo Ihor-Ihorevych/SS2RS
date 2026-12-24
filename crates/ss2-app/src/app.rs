@@ -770,10 +770,23 @@ fn combo_option(flag: bool, settings: &ss2_core::settings::Settings) -> bool {
 }
 
 /// T09-203: after a death or a continue the current chapter gives the weapons and ammunition anew.
-fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_weapons: bool) {
+/// The player starts in the view the options prefer, as at every boot of the original; the old
+/// weapons go without a word, so what they showed and sounded ends here (T09-855).
+fn reboot_player(
+    playing: &mut Playing,
+    vfs: Option<&dyn ss2_vfs::Vfs>,
+    combo_weapons: bool,
+    third_person: bool,
+    sound: &mut AppAudio,
+) {
     let Some(boot) = playing.session.take_boot() else {
         return;
     };
+    playing.session.set_third_person(third_person);
+    playing.muzzle.clear();
+    playing.left_muzzle.clear();
+    playing.player_body.beam_switched(false, 0.0);
+    sound.drop_weapon_loops(&mut playing.sounds);
     let before = carry_from_playing(playing);
     let (Some(vfs), Some(start)) = (vfs, playing.session.boot_inventory(boot, &before)) else {
         return;
@@ -1773,7 +1786,10 @@ impl App {
             .rules_mut()
             .set_sprint_enabled(self.game.gameplay.sprinting);
         // T09-224: the options' "Prefers third person view" is the view a level starts with.
-        session.set_third_person(self.game.gameplay.prefers_third_person);
+        // A load boots nobody: it keeps the view it was saved in.
+        if !resumed {
+            session.set_third_person(self.game.gameplay.prefers_third_person);
+        }
         // T06-024: the level's sound entities and the weapon's sounds, registered with the audio (the loads run in the background; a moment is
         // given them here so that the first sound of the level is not lost to a file still being read).
         let sounds = self.sound.begin_level(
@@ -2583,7 +2599,13 @@ impl App {
             self.hud.restart_fade();
         }
         let combo = combo_option(self.combo_weapons, &self.state.settings);
-        reboot_player(playing, self.levels.vfs(), combo);
+        reboot_player(
+            playing,
+            self.levels.vfs(),
+            combo,
+            self.game.gameplay.prefers_third_person,
+            &mut self.sound,
+        );
         if self.is_playing() {
             self.capture_cursor(true);
         }
@@ -2601,7 +2623,13 @@ impl App {
                 self.hud.restart_fade();
             }
             let combo = combo_option(self.combo_weapons, &self.state.settings);
-            reboot_player(playing, self.levels.vfs(), combo);
+            reboot_player(
+                playing,
+                self.levels.vfs(),
+                combo,
+                self.game.gameplay.prefers_third_person,
+                &mut self.sound,
+            );
         }
         // T08-083: the menu is gone either way (a level without a chapter chain restarts nothing).
         if self.is_playing() {
@@ -3382,7 +3410,13 @@ impl App {
                     self.hud.restart_fade();
                 }
                 let combo = combo_option(self.combo_weapons, &self.state.settings);
-                reboot_player(playing, self.levels.vfs(), combo);
+                reboot_player(
+                    playing,
+                    self.levels.vfs(),
+                    combo,
+                    self.game.gameplay.prefers_third_person,
+                    &mut self.sound,
+                );
                 // T09-209: a chapter has begun; a death gives back what is held now.
                 if playing.session.checkpoint_wants_carry() && playing.weapons.is_some() {
                     let carry = carry_from_playing(playing);

@@ -281,6 +281,11 @@ mod author.
 - Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
 - Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
 - Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
+- After loading a game, grenades, loose things and shots meet props and doors as what they are made of again, not as a default material (T09-855).
+- A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
+- A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).
+- With two different weapons in the hands, getting into a vehicle while the left one's beam runs no longer leaves that beam on screen (T09-855).
+- A game saved in the first moment after you get out of a vehicle keeps your short protection from damage when it is loaded (T09-855).
 - In large fights with the finer levels of detail (Ultra), models at the edge of the 64 nearest no longer flicker between two levels.
 - Levels load a little faster, by up to about 60 ms for each weapon you carry or can find there, and a dedicated server no longer stops for as long when a player first takes one up.
 - Co-op: an enemy that burns to death scores with the Serious Score of the player who set it alight.

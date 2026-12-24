@@ -986,3 +986,39 @@ fn a_ride_takes_the_charge_away_and_the_weapon_comes_up_again_after_it() {
     pw.set_riding(false, &mut cache, &vfs);
     assert_eq!(state(&pw), WeaponState::BringingUp);
 }
+
+/// T09-855: a ride taken while the left hand's beam runs stops that beam too.
+#[test]
+fn a_ride_stops_the_beam_of_the_left_hand() {
+    let mut beam = data(0.2, 0.5, None, 0, 0);
+    beam.timing.spin_up_flag = true;
+    beam.timing.spin_up_time = 0.05;
+    beam.timing.beam = Some(crate::weapon_state::BeamTiming {
+        damage_period: 0.05,
+        drain_period: 0.1,
+    });
+    let mut cache = cache_with(&[(12, colt()), (3, beam)]);
+    let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(3);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    pw.set_combo_weapons(true);
+    pw.hold_choose_left(true);
+    pw.request_switch(SwitchRequest::Index(3), &mut cache, &vfs)
+        .unwrap();
+    pw.hold_choose_left(false);
+    shots(&mut pw, &mut cache, 100, false);
+    pw.set_alt_trigger(true);
+    shots(&mut pw, &mut cache, 20, false);
+    let events = pw.set_riding(true, &mut cache, &vfs);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            InventoryEvent::Left {
+                event: WeaponEvent::BeamStopped { .. },
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+}

@@ -833,3 +833,22 @@ fn a_restart_before_a_teammate_is_back_keeps_his_lives() {
     assert_eq!((stats.kills, stats.score), (1, 30));
     assert_eq!(loaded.seat_lives(PlayerSlot(1)), (1, false));
 }
+
+/// T09-855: a game saved while the player waited for his first action after a team's restart is
+/// not unhurtable for ever when loaded.
+#[test]
+fn a_loaded_game_s_wait_for_the_first_action_runs_out() {
+    let (mut s, _, _) = level();
+    s.update(&PlayInput::default(), DT);
+    s.protect_boot();
+    let (mut loaded, _, _) = level();
+    loaded
+        .load_state(&s.save_state().expect("encodes"))
+        .unwrap();
+    for _ in 0..240 {
+        loaded.update(&PlayInput::default(), DT);
+    }
+    let health = loaded.health();
+    loaded.hurt_by_world(10.0);
+    assert!(loaded.health() < health);
+}

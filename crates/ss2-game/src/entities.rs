@@ -2738,6 +2738,7 @@ impl GameplayWorld {
         self.anims.adopt_clips(&fresh.anims);
         self.music.air_control = fresh.music.air_control;
         self.enemy_heights = fresh.enemy_heights;
+        self.surfaces.adopt_colliders(&fresh.surfaces);
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }
