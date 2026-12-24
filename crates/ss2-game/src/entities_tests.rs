@@ -7376,3 +7376,29 @@ fn a_puppet_s_eyes_move_with_its_pose() {
     puppet.moments.note_riding(true);
     assert!((puppet.eye_point(1.0).y - 1.6).abs() < 1e-5, "sitting wins");
 }
+
+/// T09-831: a puppet with an allowed moving range goes after its foe no farther than that from
+/// where it booted, and one with a range of 0 does not move.
+#[test]
+fn a_puppet_tied_to_a_place_stays_within_its_range() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let start = Vec3::new(30.0, 0.0, 5.0);
+    for range in [0.0_f32, 6.0] {
+        let (mut world, ids) = nav_world(crate::navigation::tests::ring(), &[start], |r| {
+            r.member(
+                "SPuppetEntity",
+                "en_fAllowedMovingRange",
+                RecordValue::Float(f64::from(range)),
+            )
+        });
+        let foe = [Vec3::new(30.0, 0.0, 15.0)];
+        let mut farthest = 0.0_f32;
+        for _ in 0..600 {
+            world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+            farthest = farthest.max(horizontal(world.puppet(ids[0]).unwrap().position, start));
+        }
+        assert!(farthest <= range + 0.01, "range {range}: went {farthest} m");
+        assert!(farthest >= range - 0.5, "range {range}: went {farthest} m");
+    }
+}
