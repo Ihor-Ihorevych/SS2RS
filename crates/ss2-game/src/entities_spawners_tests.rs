@@ -2365,3 +2365,32 @@ fn all_killed_is_raised_once_by_a_spawner_that_goes_past_its_total() {
     assert_eq!(counts.get("OneKilled"), Some(&2));
     assert_eq!(counts.get("AllKilled"), Some(&1));
 }
+
+/// T09-825: a spawner that a co-op session doubles raises its `One...` events every second
+/// spawnee, its `Group...` events at the level's own group and its `All...` events at the doubled
+/// total.
+#[test]
+fn a_multiplied_spawner_thins_its_one_events() {
+    use crate::difficulty::Milli;
+    let doubled = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::new(Milli::ZERO, Milli::from_thousandths(1000)).unwrap(),
+        2,
+    )
+    .unwrap();
+    let (mut world, id) = world_with(&Spec::new(2, 2));
+    world.set_enemy_multiplier(2);
+    assert!(world.trigger_spawner_simple(id, &doubled));
+    let made = run_for(&mut world, 3.0);
+    assert_eq!(made.len(), 4);
+    for (_, spawnee) in made {
+        world.credit_spawnee_death(spawnee);
+    }
+    let counts = world.named_event_counts();
+    assert_eq!(counts.get("OneSpawned"), Some(&2));
+    assert_eq!(counts.get("GroupSpawned"), Some(&2));
+    assert_eq!(counts.get("AllSpawned"), Some(&1));
+    assert_eq!(counts.get("OneKilled"), Some(&2));
+    assert_eq!(counts.get("GroupKilled"), Some(&2));
+    assert_eq!(counts.get("AllKilled"), Some(&1));
+}

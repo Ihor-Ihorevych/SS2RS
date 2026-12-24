@@ -448,6 +448,13 @@ pub(super) struct SpawnerRuntime {
     spawned: u32,
     /// `en_ctKilledSpawnees`: every credited death or pick of one of this spawner's own spawnees.
     killed: u32,
+    /// `en_iMultiplier`: how many spawnees make one `One...` event (0 in an old save means 1).
+    #[serde(default)]
+    times: u32,
+    /// `en_ctInitialGroup`: the group the `Group...` events count, whatever group the multiplied
+    /// procedure keeps alive (0 in an old save means `group`).
+    #[serde(default)]
+    event_group: u32,
     /// `SpawnerKind::Group` only: `en_ctGroupsToSpawn`, the number of `SpawnGroup` commands
     /// still owed a group (section 4/8).
     groups_to_spawn: u32,
@@ -504,6 +511,15 @@ impl TweakedStart {
 }
 
 impl SpawnerRuntime {
+    /// The group the `Group...` events count.
+    fn event_group(&self) -> u32 {
+        if self.event_group == 0 {
+            self.group.max(1)
+        } else {
+            self.event_group
+        }
+    }
+
     /// Everything spawned and nothing left to do: [`GameplayWorld::running_spawner_count`] does not
     /// count it, and a further command on it is a no-op for good (`en_stSpawningType` is never reset).
     fn finished(&self) -> bool {
@@ -989,6 +1005,8 @@ impl GameplayWorld {
             lag_factor: 1.0,
             spawned: 0,
             killed: 0,
+            times: times.max(1) as u32,
+            event_group: setup.ct_group.max(1) as u32,
             groups_to_spawn: u32::from(kind == SpawnerKind::Group),
             rbg_flag: false,
             ignore_max: false,
@@ -1533,8 +1551,10 @@ impl GameplayWorld {
         };
         let rt = &mut self.spawners[i];
         rt.killed += 1;
-        let (killed, total, group) = (rt.killed, rt.total, rt.group.max(1));
-        self.raise_spawner_event(names[0], spawner);
+        let (killed, total, group, times) = (rt.killed, rt.total, rt.event_group(), rt.times);
+        if killed.is_multiple_of(times.max(1)) {
+            self.raise_spawner_event(names[0], spawner);
+        }
         if killed.is_multiple_of(group) {
             self.raise_spawner_event(names[1], spawner);
         }
@@ -1721,11 +1741,21 @@ impl GameplayWorld {
             return;
         };
         self.spawners[i].spawned += 1;
-        let (spawned, total, group, limit_type) = {
+        let (spawned, total, group, limit_type, times) = {
             let rt = &self.spawners[i];
-            (rt.spawned, rt.total, rt.group.max(1), rt.limit_type)
+            (
+                rt.spawned,
+                rt.total,
+                rt.event_group(),
+                rt.limit_type,
+                rt.times,
+            )
         };
-        self.raise_spawner_event("OneSpawned", spawner);
+        // A multiplied spawner raises its `One...` event every `times`-th spawnee, so that the
+        // level's scripts see as many of them as in single player.
+        if spawned.is_multiple_of(times.max(1)) {
+            self.raise_spawner_event("OneSpawned", spawner);
+        }
         if spawned.is_multiple_of(group) {
             self.raise_spawner_event("GroupSpawned", spawner);
         }
