@@ -2,7 +2,7 @@
 //!
 //! The world's oven modifier names its UV map in the **world's** identifier table (`Shadow` in most placements), and
 //! every stream of a mesh names its map in the **mesh file's** table: the two ids mean nothing to each other, the names
-//! do. So the stream of the modifier's name is the lightmap's (T01-419). All retail lit placements but 58, of 9
+//! do. So the stream of the modifier's name is the lightmap's (T01-419). All retail lit placements but 58, of 8
 //! models, have such a stream on every drawn surface.
 //!
 //! For a mesh without it the stream is guessed from the mesh data: a lightmap unwrap lies entirely inside [0, 1] and

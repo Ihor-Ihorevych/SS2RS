@@ -677,6 +677,10 @@ mod tests {
         collision: Option<&Coll>,
     ) -> Vec<u8> {
         let mut b = MetaBuilder::new();
+        // Identifier 3 is the name of the surfaces' UV map (their slot 0 has id 3).
+        for name in ["first", "second", "Shadow"] {
+            b.identifier(name);
+        }
         b.type_block(TypeBlock::primitive(0, "SLONG", 4, 4));
         b.type_block(TypeBlock::alias(1, "INDEX", 0));
         b.type_block(TypeBlock::primitive(2, "ULONG", 4, 4));
@@ -1311,6 +1315,8 @@ mod tests {
         assert_eq!(s.uv_sets.len(), 1);
         assert_eq!(s.uv_sets[0][3], [1.0, 1.0]);
         assert_eq!(s.uv_map_ids, [3]);
+        // The id resolved through this file's identifier table.
+        assert_eq!(s.uv_map_names, ["Shadow"]);
         assert!(s.tangents.is_none() && !s.is_skinned());
         assert_eq!(s.material, MaterialRef::Embedded(5));
         assert_eq!((s.name.as_str(), s.master), ("Surface0", None));

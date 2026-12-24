@@ -74,6 +74,8 @@ fn meshes_name_their_lightmap_stream() {
     let mut names = BTreeSet::new();
     let mut all = Census::default();
     let mut unnamed_models = BTreeSet::new();
+    // The positions of the named streams, by world and model.
+    let mut wanted: BTreeMap<(String, Option<ModelKey>), BTreeSet<Vec<usize>>> = BTreeMap::new();
     for info in discover_levels(&vfs).unwrap() {
         let bytes = vfs.read(&info.wld).unwrap();
         if !seen.insert(bytes.clone()) {
@@ -112,6 +114,10 @@ fn meshes_name_their_lightmap_stream() {
                 continue;
             }
             level.named += 1;
+            wanted
+                .entry((info.id.clone(), key.clone()))
+                .or_default()
+                .insert(drawn.iter().filter_map(|s| named(s)).collect());
             let out = drawn.iter().any(|s| {
                 let uvs = &s.uv_sets[named(s).unwrap()];
                 s.indices.iter().any(|&i| {
@@ -138,6 +144,7 @@ fn meshes_name_their_lightmap_stream() {
         all.guess_other += level.guess_other;
         all.named_out_of_range += level.named_out_of_range;
     }
+    let several = wanted.values().filter(|w| w.len() > 1).count();
     eprintln!("modifier UV map names: {names:?}");
     eprintln!(
         "placements without the name (level, model, surfaces with it): {}",
@@ -147,7 +154,9 @@ fn meshes_name_their_lightmap_stream() {
         eprintln!("  {line}");
     }
     eprintln!("{} worlds: {all:?}", seen.len());
-    // Retail: 58 worlds. The unnamed ones are 9 models, which the layout guess serves.
+    // Retail: 58 worlds. The unnamed ones are 8 models, which the layout guess serves. The loader takes the name of
+    // a model's first lit placement: no model of a world has placements that differ.
+    assert_eq!(several, 0);
     assert_eq!(
         (
             all.lit,
