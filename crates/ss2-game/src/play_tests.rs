@@ -3842,7 +3842,11 @@ fn missile_of_radius(
     let camera = s.aim_camera();
     let class = ProjectileClass {
         source: crate::combat_fx::ProjectileSource::NONE,
-        shot_down: crate::shot_down::ShotDown { health, radius },
+        shot_down: crate::shot_down::ShotDown {
+            health,
+            radius,
+            ..Default::default()
+        },
         life_time: 1000.0,
         ..test_projectile(0.0, 0.0)
     };
