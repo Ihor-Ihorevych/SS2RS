@@ -546,6 +546,8 @@ pub fn leave_question(role: CoopRole) -> Question {
 pub struct Menu {
     pub(crate) stack: Vec<ScreenId>,
     pub(crate) focus: usize,
+    /// The main menu's focused row when a screen was last opened over it.
+    main_focus: usize,
     pub(crate) settings: Settings,
     pub(crate) pressed: Option<usize>,
     /// Whether the main menu offers "Continue".
@@ -577,6 +579,7 @@ impl Menu {
         let mut m = Menu {
             stack: vec![ScreenId::Main],
             focus: 0,
+            main_focus: 0,
             settings: settings.clamped(),
             pressed: None,
             can_continue: false,
@@ -1030,6 +1033,9 @@ impl Menu {
                 } else {
                     screen
                 };
+                if self.screen() == self.main_screen() {
+                    self.main_focus = self.focus;
+                }
                 self.stack.push(screen);
                 self.reset_focus();
                 if screen == ScreenId::Options {
@@ -1067,6 +1073,13 @@ impl Menu {
         if self.stack.len() > 1 {
             self.stack.pop();
             self.reset_focus();
+            // The original's main menu sets the focus only when it is made: it keeps the row it was left on.
+            // The other screens choose theirs each time they come back.
+            if self.screen() == self.main_screen()
+                && items(self.screen()).get(self.main_focus).is_some_and(focusable)
+            {
+                self.focus = self.main_focus;
+            }
             Vec::new()
         } else if matches!(self.screen(), ScreenId::Pause | ScreenId::PauseOriginal) {
             vec![MenuCommand::Resume]
@@ -1081,6 +1094,22 @@ mod tests {
     use super::*;
     use ss2_core::input::NavInput;
     use ss2_core::settings::Settings;
+
+    #[test]
+    fn the_main_menu_keeps_its_row_after_a_screen_over_it() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.perform(Action::Open(ScreenId::About));
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.focused(), Some(0));
+        nav(&mut m, NavInput::Down);
+        nav(&mut m, NavInput::Down);
+        assert_eq!(m.focused(), Some(2), "Options");
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.screen(), ScreenId::Title);
+        assert_eq!(m.focused(), Some(2));
+    }
 
     #[test]
     fn the_difficulty_screen_opens_on_the_stored_difficulty() {
