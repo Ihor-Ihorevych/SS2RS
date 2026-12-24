@@ -428,6 +428,11 @@ impl MacroHost for WorldHost<'_> {
         self.world.is_gone(entity)
     }
 
+    fn name_of(&self, entity: EntityId) -> String {
+        let name = self.world.entity_name(entity).unwrap_or("?");
+        format!("{name}#{}", entity.index())
+    }
+
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
         self.world.triggers.send_after(
             GameEvent::Named {
