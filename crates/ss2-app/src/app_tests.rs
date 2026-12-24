@@ -3363,3 +3363,30 @@ fn a_button_let_go_that_did_not_go_down_on_the_menu_moves_no_focus() {
     );
     assert_eq!(a.menu.focused(), focus);
 }
+
+#[test]
+fn a_folder_dropped_on_the_wizard_is_checked_and_a_drop_without_a_wizard_does_nothing() {
+    let drop = |p: &str| -> ScriptStep { InputEvent::FileDropped(PathBuf::from(p)).into() };
+    // No wizard: nothing happens (and nothing panics).
+    let mut a = app();
+    assert!(a.wizard.is_none());
+    run_script(&mut a, [drop("D:/Serious Sam 2"), ScriptStep::Frame]);
+    assert!(a.wizard.is_none());
+    assert_eq!(a.menu.screen(), ScreenId::Main);
+    // A wizard: the drop starts a check of that folder (the canned host reports it usable).
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let dir = PathBuf::from("D:/Found/Serious Sam 2");
+    let mut a = app();
+    a.wizard = Some(canned_scene(
+        ss2_ui::data_wizard::DataWizard::new(None),
+        &dir,
+        &opened,
+    ));
+    settle_wizard(&mut a);
+    let dropped = PathBuf::from("D:/Dropped/Serious Sam 2");
+    run_script(&mut a, [drop("D:/Dropped/Serious Sam 2")]);
+    settle_wizard(&mut a);
+    let wizard = a.wizard.as_ref().unwrap().wizard();
+    assert_eq!(wizard.view(), ss2_ui::data_wizard::WizardView::Result);
+    assert_eq!(wizard.report().unwrap().dir, dropped);
+}

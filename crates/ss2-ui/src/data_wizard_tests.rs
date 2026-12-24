@@ -1378,3 +1378,101 @@ fn the_wheel_and_a_dragging_finger_reach_the_folders_below_the_fifth() {
     assert!(shows(&w, 0));
     assert!(!found(5).scrollable() && !manual().scrollable());
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Dropping a folder on the window (T10-037)
+
+fn dropped(w: &mut DataWizard, path: &str) -> Option<WizardCommand> {
+    w.handle(WizardInput::Dropped(PathBuf::from(path)))
+}
+
+#[test]
+fn a_drop_on_the_list_checks_that_folder_and_back_returns_to_the_list() {
+    let mut w = found(2);
+    assert_eq!(
+        dropped(&mut w, "D:/Games/Serious Sam 2"),
+        Some(WizardCommand::Validate(PathBuf::from(
+            "D:/Games/Serious Sam 2"
+        )))
+    );
+    assert_eq!(w.view(), WizardView::Validating);
+    w.set_report(report(false, 0, &["ERROR: nope"]));
+    assert_eq!(nav(&mut w, NavInput::Activate), None); // Choose another folder
+    assert_eq!(w.view(), WizardView::Candidates);
+}
+
+#[test]
+fn a_drop_on_the_path_screen_fills_the_field_and_checks() {
+    let mut w = manual();
+    typed(&mut w, "old text");
+    assert_eq!(
+        dropped(&mut w, "D:/Games/Sam2.exe"),
+        Some(WizardCommand::Validate(PathBuf::from("D:/Games/Sam2.exe")))
+    );
+    assert_eq!(w.field().text(), "D:/Games/Sam2.exe");
+    w.set_report(report(false, 0, &[]));
+    assert_eq!(nav(&mut w, NavInput::Activate), None);
+    assert_eq!(w.view(), WizardView::Manual);
+    assert_eq!(w.field().text(), "D:/Games/Sam2.exe", "kept for correcting");
+}
+
+#[test]
+fn a_drop_on_a_result_checks_the_new_folder_and_keeps_where_to_go_back_to() {
+    let mut w = result(false);
+    assert_eq!(
+        dropped(&mut w, "E:/Other"),
+        Some(WizardCommand::Validate(PathBuf::from("E:/Other")))
+    );
+    w.set_report(report(false, 0, &[]));
+    assert_eq!(nav(&mut w, NavInput::Activate), None);
+    assert_eq!(
+        w.view(),
+        WizardView::Candidates,
+        "the first screen, not the result"
+    );
+}
+
+#[test]
+fn a_drop_while_checking_searching_or_done_does_nothing() {
+    // Searching.
+    let mut w = DataWizard::new(None);
+    assert_eq!(w.start(), WizardCommand::Search);
+    assert_eq!(dropped(&mut w, "D:/a"), None);
+    assert_eq!(w.view(), WizardView::Searching);
+    // Checking: of two dropped at once the first is taken.
+    let mut w = found(1);
+    assert!(dropped(&mut w, "D:/first").is_some());
+    assert_eq!(dropped(&mut w, "D:/second"), None);
+    assert_eq!(w.view(), WizardView::Validating);
+    w.set_report(report(true, 0, &[]));
+    // Done.
+    assert!(matches!(
+        nav(&mut w, NavInput::Activate),
+        Some(WizardCommand::Accept(_))
+    ));
+    assert_eq!(w.view(), WizardView::Done);
+    assert_eq!(dropped(&mut w, "D:/late"), None);
+    assert_eq!(w.view(), WizardView::Done);
+}
+
+#[test]
+fn the_screens_say_the_folder_can_be_dropped() {
+    let w = found(2);
+    assert!(
+        texts(&w.draw())
+            .iter()
+            .any(|t| t.contains("drag the game's folder"))
+    );
+    let w = found(0);
+    assert!(
+        texts(&w.draw())
+            .iter()
+            .any(|t| t.contains("drag the game's folder"))
+    );
+    let w = manual();
+    assert!(
+        texts(&w.draw())
+            .iter()
+            .any(|t| t.contains("drag the folder"))
+    );
+}

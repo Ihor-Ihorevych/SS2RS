@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
 - Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).

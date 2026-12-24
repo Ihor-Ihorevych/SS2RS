@@ -101,3 +101,16 @@ pub struct MockClipboard { pub text: Option<String> }           // for tests; Mo
   only `unsafe`, in one small module with a `// SAFETY:` comment at every block (`docs/CODING_STANDARDS.md`). `arboard` was tried
   first and refused by `cargo deny` (its `clipboard-win` is BSL-1.0, which `deny.toml` does not allow). Elsewhere it returns `None`
   for now, so pasting does nothing on Linux and macOS (T10-037).
+
+### Amendment 2: files dropped on the window (T10-037)
+
+The first-run wizard lets the player drop the game's folder on the window instead of typing its path. A compatible addition (`InputEvent`
+is `#[non_exhaustive]`):
+
+```rust
+InputEvent::FileDropped(PathBuf)   // one event per dropped file or folder, in the order the system reports them
+```
+
+- **Only the path.** No hover events, no contents, no check that it exists: the app decides what a path means.
+- **Implementation:** `ss2-platform` forwards winit's `WindowEvent::DroppedFile`; no new dependency, no `unsafe`. Platforms that report none (Android) never send it.
+- **The app owns the policy:** `ss2-app` hands it to the first-run wizard only; with no wizard showing it is dropped.
