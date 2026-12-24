@@ -207,6 +207,12 @@ impl Printer<'_> {
             "  of which opaque (a word of unknown meaning or raw byte arrays): {} bytes",
             cov.opaque
         ));
+        for a in &cov.byte_arrays {
+            self.line(format!(
+                "    {} bytes in {} byte array(s) of {}",
+                a.bytes, a.arrays, a.owner
+            ));
+        }
         self.line(format!(
             "undecoded   {} bytes in {} range(s)",
             cov.undecoded_bytes(),

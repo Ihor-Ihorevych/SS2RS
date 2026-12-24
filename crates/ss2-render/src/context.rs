@@ -94,6 +94,59 @@ enum Target {
     Detached,
 }
 
+/// The two pipelines of the interface: straight and premultiplied alpha.
+fn ui_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("ui"),
+        source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+            "shader.wgsl",
+            include_str!("shader.wgsl"),
+        )),
+    });
+    let make_pipeline = |label: &str, fragment: &str, blend: wgpu::BlendState| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                    })],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    };
+    let straight = make_pipeline("ui", "fs_main", wgpu::BlendState::ALPHA_BLENDING);
+    let premultiplied = make_pipeline(
+        "ui premultiplied",
+        "fs_premultiplied",
+        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+    );
+    (straight, premultiplied)
+}
+
 /// Draws a [`DrawList`] to a window or to an offscreen image.
 pub struct Renderer {
     device: wgpu::Device,
@@ -105,6 +158,8 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     /// Premultiplied blending (render targets).
     pipeline_premultiplied: wgpu::RenderPipeline,
+    /// What the two are built with, kept to build them again ([`Renderer::reload_shader`]).
+    ui_layout: wgpu::PipelineLayout,
     bind_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
     /// The sampler bind groups, indexed by `Filter` (nearest, linear).
@@ -253,10 +308,6 @@ impl Renderer {
             alpha_mode: _,
             surface_usage: _,
         } = gpu;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ui"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
-        });
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("viewport"),
             contents: bytemuck::cast_slice(&[size.0.max(1) as f32, size.1.max(1) as f32, 0.0, 0.0]),
@@ -334,43 +385,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&bgl), Some(&texture_layout), Some(&sampler_layout)],
             immediate_size: 0,
         });
-        let make_pipeline = |label: &str, fragment: &str, blend: wgpu::BlendState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pipeline = make_pipeline("ui", "fs_main", wgpu::BlendState::ALPHA_BLENDING);
-        let pipeline_premultiplied = make_pipeline(
-            "ui premultiplied",
-            "fs_premultiplied",
-            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-        );
+        let (pipeline, pipeline_premultiplied) = ui_pipelines(&device, &layout, format);
         let white_texture = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -417,6 +432,7 @@ impl Renderer {
             format,
             pipeline,
             pipeline_premultiplied,
+            ui_layout: layout,
             bind_group,
             texture_layout,
             samplers,
@@ -674,6 +690,11 @@ impl Renderer {
         }
     }
 
+    /// The size of what is drawn into, pixels.
+    pub(crate) fn pixel_size(&self) -> (u32, u32) {
+        self.size
+    }
+
     /// Resize the drawing surface. A 0x0 size (minimized window) is remembered but not applied.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.size = (width, height);
@@ -755,20 +776,7 @@ impl Renderer {
         let samples = self.supported_samples(samples);
         if samples != self.msaa {
             self.msaa = samples;
-            let refraction_mip = self.world.refraction_mip();
-            let view_distance = self.world.view_distance();
-            let lod_bias = self.world.lod_bias();
-            self.world = WorldGpu::new(
-                &self.device,
-                &self.queue,
-                self.format,
-                samples,
-                self.world.generation() + 1,
-                self.sampling,
-            );
-            self.world.set_refraction_mip(refraction_mip);
-            self.world.set_view_distance(view_distance);
-            self.world.set_lod_bias(lod_bias);
+            self.world = self.new_world(samples, self.sampling);
         }
         samples
     }
@@ -783,22 +791,57 @@ impl Renderer {
         };
         if sampling != self.sampling {
             self.sampling = sampling;
-            let refraction_mip = self.world.refraction_mip();
-            let view_distance = self.world.view_distance();
-            let lod_bias = self.world.lod_bias();
-            self.world = WorldGpu::new(
-                &self.device,
-                &self.queue,
-                self.format,
-                self.msaa,
-                self.world.generation() + 1,
-                sampling,
-            );
-            self.world.set_refraction_mip(refraction_mip);
-            self.world.set_view_distance(view_distance);
-            self.world.set_lod_bias(lod_bias);
+            self.world = self.new_world(self.msaa, sampling);
         }
         sampling
+    }
+
+    /// An empty world with its pipelines, of the next generation, keeping the view settings.
+    fn new_world(&self, samples: u32, sampling: WorldSampling) -> WorldGpu {
+        let mut world = WorldGpu::new(
+            &self.device,
+            &self.queue,
+            self.format,
+            samples,
+            self.world.generation() + 1,
+            sampling,
+        );
+        world.set_refraction_mip(self.world.refraction_mip());
+        world.set_view_distance(self.world.view_distance());
+        world.set_lod_bias(self.world.lod_bias());
+        world
+    }
+
+    /// Developer mode (T04-033b): use `source` for the shader `file` (a name of
+    /// [`SHADER_FILES`](crate::SHADER_FILES)) and build every pipeline again. The world is
+    /// dropped as by [`Renderer::set_msaa`], so its owner uploads it again.
+    ///
+    /// # Errors
+    /// The first line of what the driver refused; the shader and the pipelines then stay as they
+    /// were.
+    pub fn reload_shader(&mut self, file: &str, source: String) -> Result<(), String> {
+        let Some(&file) = crate::SHADER_FILES.iter().find(|f| **f == file) else {
+            return Err(format!("{file} is not a shader of the renderer"));
+        };
+        let previous = crate::shader_source::set(file, Some(source));
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let ui = ui_pipelines(&self.device, &self.ui_layout, self.format);
+        let world = self.new_world(self.msaa, self.sampling);
+        // The pipelines that are otherwise built when first needed.
+        while world.prepare_pipelines(&self.device) {}
+        let bloom = BloomGpu::new(&self.device, self.format);
+        let gamma = GammaGpu::new(&self.device, self.format);
+        let fxaa = FxaaGpu::new(&self.device, self.format);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            crate::shader_source::set(file, previous);
+            return Err(crate::shader_source::first_error_line(&error.to_string()).to_owned());
+        }
+        (self.pipeline, self.pipeline_premultiplied) = ui;
+        self.world = world;
+        self.bloom = bloom;
+        self.gamma = gamma;
+        self.fxaa_gpu = self.fxaa.then_some(fxaa);
+        Ok(())
     }
 
     /// The sample counts above 1 the device can draw the world with (into the frame's format and the depth buffer),
@@ -1884,6 +1927,33 @@ impl Renderer {
         cull: ss2_render_api::model_cull::MeshCull,
     ) -> Result<(), RenderError> {
         self.world.set_skinned_mesh_cull(mesh, cull)
+    }
+
+    /// Give `mesh` its model's fade distance in the model's own space, which places its alpha-blended surfaces in the
+    /// draw order (T04-085): while a placement's box is nearer than the distance (times its largest stretch) they are
+    /// drawn before the other alpha-blended ones, nearest first; else, as for a mesh never given this, last and farthest
+    /// first.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_mesh_fade_distance(
+        &mut self,
+        mesh: MeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        self.world.set_mesh_fade_distance(mesh, distance)
+    }
+
+    /// [`Renderer::set_mesh_fade_distance`] for a skinned mesh.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_skinned_mesh_fade_distance(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        distance: f32,
+    ) -> Result<(), RenderError> {
+        self.world.set_skinned_mesh_fade_distance(mesh, distance)
     }
 
     /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their

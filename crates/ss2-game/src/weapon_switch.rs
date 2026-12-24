@@ -48,7 +48,9 @@
 //! T01-114).
 
 use crate::play::coop_replication::InventoryNet;
-use crate::weapon_data::{AmmoKind, Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache};
+use crate::weapon_data::{
+    AMMO_KIND_COUNT, AmmoKind, Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache,
+};
 use crate::weapon_slots::{SLOT_COUNT, SlotWeapon, WeaponSelection, slot_weapons};
 use crate::weapon_state::{ChargeClock, WeaponEvent, WeaponMachine, WeaponState};
 use ss2_vfs::Vfs;
@@ -316,6 +318,9 @@ pub struct PlayerWeapons {
     /// The player's combo wielding switch.
     #[serde(default)]
     dual_switch: bool,
+    /// The combo switch is refused now ([`Self::bar_dual_wielding`]).
+    #[serde(skip)]
+    dual_barred: bool,
     /// The weapon wanted in the left hand while combo wielding.
     #[serde(default)]
     left_chosen: Option<u16>,
@@ -327,6 +332,9 @@ pub struct PlayerWeapons {
     /// The left hand's own fire button (combo wielding only).
     #[serde(default)]
     alt_trigger: bool,
+    /// T09-038: the ammunition the co-op host last said this player has (a client's copy only).
+    #[serde(skip)]
+    host_ammo: Option<[u16; AMMO_KIND_COUNT]>,
 }
 
 impl PlayerWeapons {
@@ -361,10 +369,12 @@ impl PlayerWeapons {
             last_shot: [None; 2],
             combo: false,
             dual_switch: false,
+            dual_barred: false,
             left_chosen: None,
             choose_held: false,
             choosing_left: false,
             alt_trigger: false,
+            host_ammo: None,
         };
         let mut discarded = Vec::new();
         this.equip(start, cache, vfs, &mut discarded);
@@ -405,12 +415,19 @@ impl PlayerWeapons {
         self.alt_trigger = held;
     }
 
+    /// The player rides, has his hands full or looks through the sniper's scope: the combo
+    /// switch does not move, by either of its keys (`ToggleDualWielding`). Said every frame.
+    pub fn bar_dual_wielding(&mut self, barred: bool) {
+        self.dual_barred = barred;
+    }
+
     /// Switch combo wielding on or off (`ToggleDualWielding`); on, a hand that is empty gets a
     /// second copy of the weapon held. Ignored (`false`) without the combo weapons option, with
     /// the Serious Bomb in hand and while either weapon is busy.
     pub fn toggle_dual_wielding(&mut self) -> bool {
         let rest = |m: &WeaponMachine| matches!(m.state(), WeaponState::Idle | WeaponState::Boring);
         if !self.combo
+            || self.dual_barred
             || self.current == Some(SERIOUS_BOMB_INDEX)
             || self.machine.as_ref().is_some_and(|m| !rest(m))
             || self.left.as_ref().is_some_and(|l| !rest(&l.machine))
@@ -549,7 +566,8 @@ impl PlayerWeapons {
 
     /// A co-op client's inventory takes what the host says (T08-045): the owned weapons always, the
     /// ammunition when `with_ammo` (not while the client is firing and its own count runs ahead of the
-    /// snapshot). A held weapon the host seat does not own is put down for `host_weapon` or the best one.
+    /// snapshot). While it is firing, only what the host's count rose by since its last word is added, for that
+    /// was picked up (T09-038); shots only lower it. A held weapon the host seat does not own is put down for `host_weapon` or the best one.
     /// An empty `net` (the host has not said yet) changes nothing.
     pub fn apply_replicated(
         &mut self,
@@ -568,9 +586,19 @@ impl PlayerWeapons {
         if gained.count_ones() == 1 && !before.is_empty() {
             self.receive_weapon(gained.trailing_zeros() as u16);
         }
-        if with_ammo {
-            for kind in AmmoKind::ALL {
-                self.ammo.set_count(kind, u32::from(net.ammo[kind.index()]));
+        let said = self.host_ammo.replace(net.ammo);
+        for kind in AmmoKind::ALL {
+            let host = net.ammo[kind.index()];
+            if with_ammo {
+                self.ammo.set_count(kind, u32::from(host));
+            } else if let Some(said) = said {
+                let gained = u32::from(host.saturating_sub(said[kind.index()]));
+                let own = self.ammo.count(kind);
+                // Never more than the host has: its count is the later one to fall.
+                let with_gain = (own + gained).min(u32::from(host));
+                if with_gain > own {
+                    self.ammo.set_count(kind, with_gain);
+                }
             }
         }
         if self.heading().is_some_and(|w| !self.owned.contains(w)) {

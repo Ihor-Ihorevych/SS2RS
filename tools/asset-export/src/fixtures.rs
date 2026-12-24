@@ -1,4 +1,4 @@
-//! Hand-made `.tex` and `.bmf` files for the tests (built from the public specs
+//! Hand-made `.tex` and `.bmf` files for the tests, and the `.tex` writer of `png2tex` (built from the public specs
 //! `docs/re/tex.md` and `docs/re/bmf.md` with the testkit's CTSEMETA builder; no game data).
 //!
 //! This file is compiled into the unit tests of the library and, through a `#[path]` include, into
@@ -578,7 +578,7 @@ fn to565(rgb: [u8; 3]) -> u16 {
     ((u16::from(rgb[0]) >> 3) << 11) | ((u16::from(rgb[1]) >> 2) << 5) | (u16::from(rgb[2]) >> 3)
 }
 
-/// A simple BC1 colour-block encoder for the tests: the two end points are the darkest and the
+/// A simple BC1 colour-block encoder: the two end points are the darkest and the
 /// brightest pixel (by channel sum), every pixel takes the nearest of the four colours.
 pub fn encode_bc1_colour(tile: &[[u8; 4]; 16]) -> [u8; 8] {
     let sum = |p: &[u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);

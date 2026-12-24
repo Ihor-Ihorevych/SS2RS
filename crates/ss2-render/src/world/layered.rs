@@ -123,7 +123,10 @@ impl LayeredGpu {
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("layered"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("layered.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
+                "world/layered.wgsl",
+                include_str!("layered.wgsl"),
+            )),
         });
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,

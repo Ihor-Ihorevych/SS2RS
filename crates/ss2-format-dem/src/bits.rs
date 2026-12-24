@@ -1,7 +1,7 @@
 //! The bit-packed member bodies of create and update messages (spec section 5).
 //!
 //! A body is a little-endian bit stream (bit 0 of byte 0 first). Its **first three bits** hold the
-//! number of bits used in the last byte (0 to 7); reading starts at bit 3. The rest is a list of
+//! number of bits used in the last byte (1 to 7, and 0 for all eight); reading starts at bit 3. The rest is a list of
 //! `(member index: 8 bits, value)` pairs until the end mark. The value's encoding depends on the
 //! member's [`Kind`] in the class's network descriptor, which the stream does not carry: a reader
 //! must know the class's member table ([`crate::puppet`] has the prefix shared by all puppets).
@@ -78,7 +78,7 @@ impl<'a> BitReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         let end = match data.first() {
             None => 0,
-            Some(b0) => (data.len() - 1) * 8 + usize::from(b0 & 7),
+            Some(b0) => (data.len() - 1) * 8 + usize::from((b0 & 7).wrapping_sub(1) & 7) + 1,
         };
         BitReader { data, pos: 3, end }
     }

@@ -725,7 +725,7 @@ impl Hud {
                 ..LIVES
             };
             self.simple(
-                &m,
+                &m.anchored(LIVES.pos),
                 res,
                 out,
                 &pulsing,
@@ -737,6 +737,7 @@ impl Hud {
             );
         }
         if let Some(v) = state.vehicle {
+            let m = m.anchored((HUD_W, VEHICLE.pos.1));
             // One bar of the ride's health of its maximum; the number right aligned, so drawn here.
             let max = v.max_health.max(1.0);
             let image = Some(HudImage::Vehicle(v.icon));
@@ -758,6 +759,7 @@ impl Hud {
             number_text(&m, res, out, n, at, HAlign::Right, NUMBER_SCALE, WHITE);
         }
         if let Some(a) = state.vehicle_ammo {
+            let m = m.anchored(VEHICLE_AMMO.pos);
             // T09-246: the ride's own picture and the shots left, right aligned.
             let image = a.icon.map(HudImage::RideAmmo);
             let bare = SimpleCfg {
@@ -785,7 +787,7 @@ impl Hud {
         if state.armor > 0.0 && state.vehicle.is_none() {
             let value = vital_text_value(state.armor, state.max_armor);
             self.simple(
-                &m,
+                &m.anchored(ARMOR.pos),
                 res,
                 out,
                 &ARMOR,
@@ -799,7 +801,7 @@ impl Hud {
         if state.vehicle.is_none() {
             let value = vital_text_value(state.health, state.max_health);
             self.simple(
-                &m,
+                &m.anchored(HEALTH.pos),
                 res,
                 out,
                 &HEALTH,
@@ -815,7 +817,16 @@ impl Hud {
         if state.freezing > 0.0 {
             let fill = state.freezing.clamp(0.0, 1.0);
             let frost = Some(HudImage::Frost);
-            under_frost += self.bar_element(&m, res, out, &FROZEN, frost, fill, None, HAlign::Left);
+            under_frost += self.bar_element(
+                &m.anchored((HUD_W / 2.0, FROZEN.pos.1)),
+                res,
+                out,
+                &FROZEN,
+                frost,
+                fill,
+                None,
+                HAlign::Left,
+            );
         }
         if let Some(c) = state.counter {
             let fill = if c.target > 0 {
@@ -830,7 +841,7 @@ impl Hud {
             let icon = Some(HudImage::Counter);
             let count = Some(i64::from(c.count));
             self.bar_element(
-                &m,
+                &m.anchored((HUD_W / 2.0, COUNTER.pos.1)),
                 res,
                 out,
                 &at,
@@ -843,7 +854,12 @@ impl Hud {
         // The air and time elements share a position, so the second sits under the first (`hud-classes.md` 8).
         let mut stacked = 0.0;
         if let Some(air) = state.air {
-            stacked += self.air(&m, res, out, air.clamp(0.0, 1.0));
+            stacked += self.air(
+                &m.anchored((HUD_W / 2.0, AIR.pos.1)),
+                res,
+                out,
+                air.clamp(0.0, 1.0),
+            );
         }
         if let Some(t) = state.timer {
             let fill = if t.total > 0.0 { t.left / t.total } else { 0.0 };
@@ -854,7 +870,7 @@ impl Hud {
             };
             let clock = Some(HudImage::Clock);
             self.bar_element(
-                &m,
+                &m.anchored((HUD_W / 2.0, TIME.pos.1)),
                 res,
                 out,
                 &at,
@@ -865,15 +881,16 @@ impl Hud {
             );
         }
         if let Some(score) = state.score {
-            self.points(&m, res, out, score);
+            self.points(&m.anchored(POINTS_POS), res, out, score);
         }
         if let Some(ammo) = state.ammo {
-            self.ammo(&m, res, out, ammo, AMMO_POS);
+            self.ammo(&m.anchored(AMMO_POS), res, out, ammo, AMMO_POS);
         }
         if let Some(ammo) = state.left_ammo {
-            self.ammo(&m, res, out, ammo, LEFT_AMMO_POS);
+            self.ammo(&m.anchored(LEFT_AMMO_POS), res, out, ammo, LEFT_AMMO_POS);
         }
         if let Some(count) = state.grenades.filter(|&n| n > 0) {
+            let m = m.anchored(BOMBS.pos);
             // The icon is a simple element's; its number is right aligned, so drawn here.
             let image = Some(HudImage::Grenade);
             self.simple(&m, res, out, &BOMBS, S_BOMBS, image, 0.0, 0.0, None);
@@ -1364,6 +1381,7 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     if a <= 0.0 || look.scale <= 0.0 || sx <= 0.0 || sy <= 0.0 {
         return;
     }
+    let m = &m.anchored(look.center);
     let mid = m.point(look.center.0, look.center.1);
     let tint = Color([look.color[0], look.color[1], look.color[2], a]);
     let shade = Color([

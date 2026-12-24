@@ -83,10 +83,10 @@ fn the_page_lists_the_mods_with_on_off_and_what_cannot_run() {
     let rows = entries(&installed, &names(&["alpha"]), &[]);
     let by = |id: &str| rows.iter().find(|r| r.file == id).unwrap();
     assert_eq!(rows.len(), 3, "the base game is not a row");
-    assert_eq!(rows[0].name, "Alpha Mod", "sorted by name");
+    assert_eq!(rows[0].name, "Alpha Mod", "on first");
     assert_eq!(
         (by("alpha").age.as_str(), by("alpha").level.as_str()),
-        ("ON", "On: starts with the next start")
+        ("ON", "On: starts when you leave")
     );
     assert!(by("alpha").details[0].starts_with("By A. Author"));
     assert!(by("alpha").details.iter().any(|l| l.contains("Data only")));
@@ -101,7 +101,7 @@ fn the_page_lists_the_mods_with_on_off_and_what_cannot_run() {
     let alpha = rows.iter().find(|r| r.file == "alpha").unwrap();
     assert_eq!(
         (alpha.age.as_str(), alpha.level.as_str()),
-        ("OFF", "Off: stops with the next start")
+        ("OFF", "Off: stops when you leave")
     );
     let rows = entries(&installed, &names(&["alpha"]), &names(&["alpha"]));
     assert_eq!(rows[0].level, "On: running now");
@@ -120,9 +120,143 @@ fn every_detail_line_fits_the_column() {
 }
 
 #[test]
-fn a_restart_is_asked_for_only_when_the_choice_differs_from_the_run() {
-    assert_eq!(restart_note(&[], &[]), None);
-    assert_eq!(restart_note(&names(&["a"]), &names(&["a"])), None);
-    assert!(restart_note(&names(&["a"]), &[]).is_some());
-    assert!(restart_note(&[], &names(&["a"])).is_some());
+fn a_change_waits_for_the_page_to_be_left_unless_the_command_line_chose() {
+    assert_eq!(pending_note(&[], &[], false), None);
+    assert_eq!(pending_note(&names(&["a"]), &names(&["a"]), false), None);
+    let note = pending_note(&names(&["a"]), &[], false).unwrap();
+    assert!(note.contains("leave this page"));
+    let note = pending_note(&[], &names(&["a"]), true).unwrap();
+    assert!(note.contains("--mod"));
+}
+
+/// The install with two more data-only mods: `Delta` (needs Alpha) and `Echo`.
+fn more_mods() -> tempfile::TempDir {
+    let dir = install();
+    let content = dir.path().join("Content");
+    for (id, nfo) in [
+        ("Delta", "NAME = \"Delta\" ;\nREQUIRES_MOD = \"Alpha\" ;"),
+        (
+            "Echo",
+            "NAME = \"Echo\" ;\nTHUMBNAIL = \"Content/Echo/t.tex\" ;",
+        ),
+    ] {
+        std::fs::write(content.join(format!("{id}.mod")), "MODULES = Sam2Game ;").unwrap();
+        std::fs::write(content.join(format!("{id}.nfo")), nfo).unwrap();
+        gro(
+            &content.join(id),
+            &format!("{id}.gro"),
+            &[("Content/x.txt", id), ("Content/Echo/t.tex", "picture")],
+        );
+    }
+    dir
+}
+
+#[test]
+fn a_mod_is_moved_in_the_load_order_unless_a_requirement_holds_it() {
+    let dir = more_mods();
+    let installed = ss2_vfs::scan_installed_mods(dir.path()).unwrap();
+    let on = names(&["delta", "echo"]);
+    // Alpha is pulled in before Delta, and the rows follow the order.
+    assert_eq!(load_order(&installed, &on), ["alpha", "delta", "echo"]);
+    let rows = entries(&installed, &on, &[]);
+    let ids: Vec<&str> = rows.iter().map(|r| r.file.as_str()).collect();
+    assert_eq!(ids, ["alpha", "delta", "echo", "beta", "gamma"]);
+    assert_eq!(rows[0].age, "ON");
+    assert!(rows[2].details.iter().any(|l| l.contains("Loaded 3 of 3")));
+    // Only a mod with a picture asks for one.
+    assert_eq!(
+        (rows[2].level_id.as_str(), rows[0].level_id.as_str()),
+        ("echo", "")
+    );
+    let next = moved(&installed, &on, "echo", false).unwrap().unwrap();
+    assert_eq!(load_order(&installed, &next), ["alpha", "echo", "delta"]);
+    assert_eq!(
+        moved(&installed, &on, "delta", false),
+        None,
+        "first of the chosen"
+    );
+    assert_eq!(moved(&installed, &on, "echo", true), None, "last");
+    let both = names(&["alpha", "delta"]);
+    assert_eq!(moved(&installed, &both, "delta", false), Some(Err(())));
+}
+
+#[test]
+fn a_mods_picture_is_read_from_its_own_archive_without_mounting_it() {
+    let dir = more_mods();
+    let installed = ss2_vfs::scan_installed_mods(dir.path()).unwrap();
+    let read = |id| ss2_vfs::read_mod_thumbnail(dir.path(), &installed, id);
+    assert_eq!(read("echo").as_deref(), Some(b"picture".as_slice()));
+    assert_eq!(read("delta"), None, "names no picture");
+}
+
+/// An app on the made-up install, its choice kept in a folder of its own.
+fn app_on(dir: &Path, config: &Path) -> App {
+    let mut app = crate::app::tests::app();
+    let choice = ModChoiceInput::new(None, None);
+    let game = GameData::open_with_mods(dir, &choice).unwrap();
+    app.levels = std::sync::Arc::new(Levels::new(Some(game)));
+    let store = crate::mod_choice::store_path(config);
+    app.mods_page.set_stores((Some(store.clone()), Some(store)));
+    app
+}
+
+#[test]
+fn leaving_the_page_mounts_the_chosen_mods_without_a_restart() {
+    let (dir, config) = (install(), tempfile::tempdir().unwrap());
+    let mut app = app_on(dir.path(), config.path());
+    let running = |app: &App| app.levels.mods().unwrap().ids();
+    let file = |app: &App| {
+        let path = ss2_vfs::VfsPath::new("Content/x.txt").unwrap();
+        app.levels.vfs().unwrap().read(&path).unwrap()
+    };
+    app.open_mods();
+    app.toggle_mod("alpha");
+    assert!(running(&app).is_empty(), "not before the page is left");
+    app.leave_mods();
+    assert!(app.slots.is_none());
+    assert_eq!(running(&app), ["alpha"]);
+    assert_eq!(file(&app), b"alpha");
+    // And off again: the plain game, though the install could select a mod of its own.
+    app.open_mods();
+    app.toggle_mod("alpha");
+    app.leave_mods();
+    assert!(running(&app).is_empty());
+    assert_eq!(file(&app), b"base");
+}
+
+#[test]
+fn the_page_says_which_files_two_mods_share_and_whose_copy_is_seen() {
+    let (dir, config) = (more_mods(), tempfile::tempdir().unwrap());
+    let mut app = app_on(dir.path(), config.path());
+    let says = |app: &App, id: &str| {
+        let open = app.mods_page.open.as_ref().unwrap();
+        let mut rows = entries(&open.installed, &open.enabled, &open.running);
+        let order = load_order(&open.installed, &open.enabled);
+        add_conflicts(&mut rows, dir.path(), &open.installed, &order);
+        let row = rows.into_iter().find(|r| r.file == id).unwrap();
+        row.details.join(" ")
+    };
+    app.open_mods();
+    app.toggle_mod("alpha");
+    assert!(!says(&app, "alpha").contains("other mods"), "one mod");
+    app.toggle_mod("echo");
+    assert!(says(&app, "alpha").contains("0 won, 1 lost"));
+    assert!(says(&app, "echo").contains("1 won, 0 lost"));
+    // Alpha is needed by Delta: turning it on or off changes nothing and is said.
+    app.toggle_mod("alpha");
+    app.toggle_mod("delta");
+    app.toggle_mod("alpha");
+    assert!(app.mods_page.open.as_ref().unwrap().enabled == ["echo", "delta"]);
+}
+
+#[test]
+fn a_folder_opened_by_the_wizard_gets_the_saved_mods() {
+    let (dir, config) = (install(), tempfile::tempdir().unwrap());
+    let store = crate::mod_choice::store_path(config.path());
+    crate::mod_choice::save_choice(&store, &names(&["alpha"])).unwrap();
+    let mut app = app_on(dir.path(), config.path());
+    // As the wizard does: the folder opened without mods.
+    app.levels = std::sync::Arc::new(Levels::new(Some(GameData::open(dir.path()).unwrap())));
+    app.mods_of_new_folder();
+    assert_eq!(app.levels.mods().unwrap().ids(), ["alpha"]);
 }

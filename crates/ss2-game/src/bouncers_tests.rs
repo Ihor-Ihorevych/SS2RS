@@ -89,7 +89,7 @@ fn a_pad_with_nothing_said_hands_over_the_ordinary_window() {
 
 #[test]
 fn a_stray_velocity_multiplier_of_a_pad_counts_as_one() {
-    for stray in [f32::NAN, f32::INFINITY, 1.28e32, -3.0] {
+    for stray in [f32::INFINITY, 1.28e32, -3.0] {
         let mut b = pad(Vec3::Y, 30.0);
         b.air_control = AirControl {
             period: 10_000.0,
@@ -105,6 +105,14 @@ fn a_stray_velocity_multiplier_of_a_pad_counts_as_one() {
     b.air_control.velocity_multiplier = 1.5;
     assert_eq!(b.thrown_air_control().velocity_multiplier, 1.5);
     b.air_control.velocity_multiplier = 0.0;
+    assert_eq!(b.thrown_air_control().velocity_multiplier, 0.0);
+}
+
+/// T09-817: the NaN pad of `2_1_swamp` hands over a wished speed of 0.
+#[test]
+fn a_nan_velocity_multiplier_of_a_pad_counts_as_none() {
+    let mut b = pad(Vec3::Y, 30.0);
+    b.air_control.velocity_multiplier = f32::NAN;
     assert_eq!(b.thrown_air_control().velocity_multiplier, 0.0);
 }
 

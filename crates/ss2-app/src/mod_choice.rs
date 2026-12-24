@@ -29,11 +29,30 @@ pub(crate) struct ModChoiceInput {
 impl ModChoiceInput {
     /// The command line's `--mod` and the choice saved in `store` (none when there is no configuration folder).
     pub(crate) fn new(command_line: Option<Vec<String>>, store: Option<&Path>) -> Self {
+        let mut saved = store.map(load_saved).unwrap_or_default();
+        // "Every mod off" is a choice too: without it the install's own selection would come back.
+        if saved.is_empty() && store.is_some_and(is_a_choice) {
+            saved = vec![ss2_vfs::BASE_MOD_ID.to_owned()];
+        }
         Self {
             command_line,
-            saved: store.map(load_saved).unwrap_or_default(),
+            saved,
         }
     }
+}
+
+/// Which file holds the choice of a profile: its own `mods.toml`, or the first profile's (`shared`) while it has none
+/// of its own.
+pub(crate) fn read_path<'a>(own: Option<&'a Path>, shared: Option<&'a Path>) -> Option<&'a Path> {
+    own.filter(|p| p.exists()).or(shared)
+}
+
+/// Whether `path` is a readable choice (also one of no mods).
+pub(crate) fn is_a_choice(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|t| t.get("enabled").is_some_and(toml::Value::is_array))
 }
 
 /// The mods of this run and what was said about them.
@@ -169,6 +188,20 @@ mod tests {
         save_choice(&path, &[]).unwrap();
         assert!(load_saved(&path).is_empty());
         assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn every_mod_off_is_a_choice_and_a_profile_without_its_own_uses_the_first_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = store_path(dir.path());
+        let own = store_path(&dir.path().join("profiles").join("kid"));
+        assert!(ModChoiceInput::new(None, Some(&shared)).saved.is_empty());
+        save_choice(&shared, &[]).unwrap();
+        let none = ModChoiceInput::new(None, Some(&shared)).saved;
+        assert_eq!(none, [ss2_vfs::BASE_MOD_ID]);
+        assert_eq!(read_path(Some(&own), Some(&shared)), Some(shared.as_path()));
+        save_choice(&own, &["a".to_owned()]).unwrap();
+        assert_eq!(read_path(Some(&own), Some(&shared)), Some(own.as_path()));
     }
 
     #[test]

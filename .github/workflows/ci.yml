@@ -188,6 +188,8 @@ jobs:
       # Roadmap claims must be consistent: no [x] with an [INPRG] tag, no [~] without one,
       # well-formed tags, one claim per task, unique task IDs (AGENTS.md section 1).
       - run: cargo xtask check-claims
+      # The roadmap report and the hand-committed game numbers, on the run summary only (T11-012b).
+      - run: cargo xtask progress >> "$GITHUB_STEP_SUMMARY"
 
   secrets:
     runs-on: ubuntu-latest

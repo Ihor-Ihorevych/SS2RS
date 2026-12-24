@@ -393,10 +393,10 @@ impl PatrolState {
 
     /// Whether a puppet `distance` metres over the ground from the goal it stops at, walking at
     /// `speed` and braking by `deceleration`, counts as there although something holds it back:
-    /// the original starts to brake at `speed²/(2·deceleration)` from the goal and reports it
-    /// reached once the braking has had its time, wherever the body is by then; one held back
-    /// before that never reports. **Stand-in:** only a body that has come to a stand is reported,
-    /// and the original's second, speed-proportional braking distance is not read.
+    /// the original starts to brake at `max(0.1·speed, speed²/(2·deceleration))` from the goal
+    /// and reports it reached once the braking has had its time, wherever the body is by then; one
+    /// held back before that never reports. **Stand-in:** only a body that has come to a stand is
+    /// reported.
     pub fn held_short(&mut self, distance: f32, speed: f32, deceleration: f32) -> bool {
         let Some(patrol) = self.brain.as_mut() else {
             return false;
@@ -406,7 +406,7 @@ impl PatrolState {
         }
         if speed >= STILL_SPEED {
             patrol.braking |=
-                deceleration > 0.0 && distance <= speed * speed / (2.0 * deceleration);
+                deceleration > 0.0 && distance <= braking_distance(speed, deceleration);
             false
         } else {
             patrol.braking
@@ -493,6 +493,13 @@ impl PatrolState {
             1.0
         }
     }
+}
+
+/// How far from a point it stops at a puppet walking at `speed` starts to brake by
+/// `deceleration`, metres: the braking way, and at least a tenth of a second's travel.
+#[must_use]
+pub fn braking_distance(speed: f32, deceleration: f32) -> f32 {
+    (0.1 * speed).max(speed * speed / (2.0 * deceleration))
 }
 
 #[cfg(test)]

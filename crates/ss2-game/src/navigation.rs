@@ -475,6 +475,9 @@ pub struct Navigator {
     false_links: Vec<(u32, u32, f32)>,
     /// The waypoint being walked to, from where it was given (T09-133).
     run: Option<RunThrough>,
+    /// The size class's step for a waypoint, metres ([`RunThrough::look`]).
+    #[serde(default)]
+    pub pass_reach: f32,
     /// When the brain calls its mover next ([`move_period`], T09-138).
     next_move: f32,
 }
@@ -656,9 +659,9 @@ impl Navigator {
 
         let window = if self.careful > 0 { 1 } else { LOOK_AHEAD };
         // The puppet's own report that it reached its goal point (`OnGoalPointReached`).
-        let run = &mut self.run;
+        let (run, reach) = (&mut self.run, self.pass_reach);
         let mut reached = |goal: Vec3| {
-            RunThrough::look(run, goal, i.position, false)
+            RunThrough::look(run, goal, i.position, false, reach)
                 || horizontal_distance(i.position, goal) <= GOAL_REACHED_RADIUS
         };
         if let Some(p) = path.as_mut() {

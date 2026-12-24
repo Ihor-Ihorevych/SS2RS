@@ -23,8 +23,9 @@
 //!
 //! **Stand-ins, labelled.** A puppet's steering force numbers are the player's air numbers, not
 //! its own record's. A prop touches by the box of its hulls, an item by its pickup hull. A body
-//! that lies still in a pad's volume counts as touching it. The data has stray velocity multipliers (a NaN, a denormal and one of 1e32); a number that is not
-//! finite or is over [`MAX_AIR_VELOCITY_MULTIPLIER`] counts as 1.
+//! that lies still in a pad's volume counts as touching it. The data has stray velocity multipliers (a NaN, a denormal and one of 1e32). A NaN
+//! counts as 0, for the original takes such a wished speed for no wish to move (T01-384: no steering, it may brake);
+//! an infinite one or one over [`MAX_AIR_VELOCITY_MULTIPLIER`] counts as 1.
 //!
 //! Sim-safe: deterministic, no clock of its own, no hash maps.
 
@@ -130,12 +131,14 @@ impl Bouncer {
         }
     }
 
-    /// The air window of this pad as the walker takes it: a stray velocity multiplier is 1.
+    /// The air window of this pad as the walker takes it: a NaN velocity multiplier is 0, another stray one 1.
     #[must_use]
     pub fn thrown_air_control(&self) -> AirControl {
         let m = self.air_control.velocity_multiplier;
         AirControl {
-            velocity_multiplier: if m.is_finite() && m <= MAX_AIR_VELOCITY_MULTIPLIER {
+            velocity_multiplier: if m.is_nan() {
+                0.0
+            } else if m.is_finite() && m <= MAX_AIR_VELOCITY_MULTIPLIER {
                 m
             } else {
                 1.0

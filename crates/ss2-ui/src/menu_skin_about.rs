@@ -17,10 +17,10 @@ impl MenuSkin {
     /// The notice's lines, each wrapped to the page. The scale drops a step when the page would overflow.
     pub(super) fn draw_about_text(&self, out: &mut HudFrame) {
         let verdana = &self.verdana;
-        let notice: Vec<&str> = items(ScreenId::About)
+        let notice: Vec<std::borrow::Cow<'_, str>> = items(ScreenId::About)
             .iter()
             .filter_map(|item| match item {
-                Item::Text { line } => Some(*line),
+                Item::Text { line } => Some(self.say("About", line)),
                 _ => None,
             })
             .collect();

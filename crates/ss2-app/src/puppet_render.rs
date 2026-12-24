@@ -401,6 +401,13 @@ fn load_and_upload(
             }
         }
     }
+    // T04-085: where the model's blended surfaces go in the draw order.
+    for &mesh in meshes.iter().chain(lod_meshes.iter().flatten()) {
+        if let Err(e) = renderer.set_skinned_mesh_fade_distance(mesh, skinned.fade_distance) {
+            tracing::warn!(model = model_path, error = %e, "puppet fade distance not set");
+            return None;
+        }
+    }
     // T04-024c: every level is gone past the model's cull distance, fading out before it.
     if let Some(cull) = skinned.mesh_cull() {
         for &mesh in meshes.iter().chain(lod_meshes.iter().flatten()) {

@@ -102,7 +102,8 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
 }
 
-/// The focused item's brightness at `time` seconds: from grey 0x90 to white and back once a second.
+/// The focused item's brightness at `time` seconds: a sine between grey 0x90 and white, as the original pulses it.
+/// The period of one second is a stand-in: the original's was not read (`docs/re/gui.md`).
 pub fn focus_color(time: f32) -> Color {
     let pulse = ((time * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
     let low = 0x90 as f32 / 255.0;
@@ -126,6 +127,7 @@ fn page_of(screen: ScreenId) -> &'static str {
         ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
         ScreenId::Difficulty => "SelectDifficulty",
         ScreenId::PauseOriginal | ScreenId::Pause => "InGameMenu",
+        ScreenId::GameOver => "GameOver",
         ScreenId::Cheats => "Cheats",
         _ => "Options",
     }
@@ -485,6 +487,29 @@ impl MenuSkin {
         self.strings = strings;
     }
 
+    /// A button of the panel in the language in force; "Apply (3)" keeps its count.
+    fn button_word(&self, label: &str) -> String {
+        match label.split_once(" (") {
+            Some(("Apply", count)) => format!("{} ({count}", self.say("Panel", "Apply")),
+            _ => self.say("Panel", label).into_owned(),
+        }
+    }
+
+    /// The question that counts down while a new display mode waits to be kept, in the language in force: its seconds are put back into the
+    /// translated sentence.
+    fn kept_prompt(&self, prompt: &str) -> String {
+        const BEFORE: &str = "Keep these settings? Reverting in ";
+        match prompt
+            .strip_prefix(BEFORE)
+            .and_then(|p| p.strip_suffix(" s"))
+        {
+            Some(seconds) => self
+                .say("Panel", "Keep these settings? Reverting in {n} s")
+                .replace("{n}", seconds),
+            None => self.say("Panel", prompt).into_owned(),
+        }
+    }
+
     /// A text of the screen `page` in the language in force.
     fn say<'a>(&self, page: &str, text: &'a str) -> Cow<'a, str> {
         menu_text(&self.strings, page, text)
@@ -738,9 +763,15 @@ impl MenuSkin {
                 PALE_BLUE
             };
             let centre = r.x + r.w * 0.80;
+            // What a row says while it waits for a key is ours to translate; a value is the settings' own word.
+            let value = if row.waiting {
+                self.say("Panel", &row.value)
+            } else {
+                row.value.as_str().into()
+            };
             put(
                 out,
-                &row.value,
+                &value,
                 r,
                 centre,
                 HAlign::Center,
@@ -806,7 +837,7 @@ impl MenuSkin {
             let color = if button.focused { pulse } else { IDLE_TEXT };
             put(
                 out,
-                &button.label,
+                &self.button_word(&button.label),
                 r,
                 r.x + r.w / 2.0,
                 HAlign::Center,
@@ -823,7 +854,7 @@ impl MenuSkin {
         Self::line(
             out,
             verdana,
-            view.hint,
+            &self.say("Panel", view.hint),
             at,
             height,
             center,
@@ -875,14 +906,14 @@ impl MenuSkin {
                 out,
                 zurich,
                 ZURICH_SCALE * 0.8,
-                prompt,
+                &self.kept_prompt(prompt),
                 320.0,
                 200.0,
                 middle,
                 WHITE,
             );
-            let help = "Enter keeps them, Esc goes back to the old ones.";
-            Self::text(out, verdana, small, help, 320.0, 260.0, middle, PALE_BLUE);
+            let help = self.say("Panel", "Enter keeps them, Esc goes back to the old ones.");
+            Self::text(out, verdana, small, &help, 320.0, 260.0, middle, PALE_BLUE);
         }
         if let Some(question) = &view.question {
             self.draw_question(question, time, out);

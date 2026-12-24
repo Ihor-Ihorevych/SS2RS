@@ -141,7 +141,7 @@ fn opaque_bytes_count_the_info_word_and_the_byte_arrays() {
 fn the_undecoded_range_of_the_broken_file_is_exactly_where_the_decoder_stopped() {
     let bytes = broken();
     let r = parsed(&bytes, &Options::default());
-    assert_eq!(r.objects.len(), 1, "only object 0 decodes");
+    assert_eq!(r.objects.len(), 2, "objects 0 and 2 decode");
     let cov = &r.coverage;
     assert_eq!(cov.total, bytes.len());
     assert_eq!(cov.undecoded.len(), 1);
@@ -150,9 +150,10 @@ fn the_undecoded_range_of_the_broken_file_is_exactly_where_the_decoder_stopped()
     let gap = &cov.undecoded[0];
     // It starts right after record 0 ...
     assert_eq!(gap.span.start, r.objects[0].span.end);
-    // ... and ends where the EDOB chunk begins.
-    let edob = r.chunks.iter().find(|c| c.tag == "EDOB").unwrap();
-    assert_eq!(gap.span.end, edob.span.start);
+    // ... and ends where record 2, found again, begins.
+    assert_eq!(gap.span.end, r.objects[1].span.start);
+    assert_eq!(r.objects[1].id, 2);
+    assert!(gap.reason.contains("heuristic"), "{}", gap.reason);
     assert_eq!(gap.section, "OBJS");
     assert!(gap.reason.contains("CMysteryClass"), "{}", gap.reason);
     assert_eq!(
@@ -160,7 +161,7 @@ fn the_undecoded_range_of_the_broken_file_is_exactly_where_the_decoder_stopped()
         1,
         "record 1 header: object id"
     );
-    assert!(r.problems.iter().any(|p| p.contains("2 of 3")));
+    assert!(r.problems.iter().any(|p| p.contains("1 of 3")));
 }
 
 #[test]
@@ -173,10 +174,10 @@ fn the_unknown_report_lists_ranges_with_offsets_and_a_hex_preview() {
     };
     let out = dump(&bytes, "b", Format::Text, &u);
     assert_eq!(out.undecoded_bytes, BROKEN_UNDECODED);
-    assert!(out.text.contains("undecoded   29 bytes in 1 range(s)"));
+    assert!(out.text.contains("undecoded   17 bytes in 1 range(s)"));
     assert!(
         out.text
-            .contains("0x00000169..0x00000186  29 bytes  in OBJS")
+            .contains("0x00000169..0x0000017a  17 bytes  in OBJS")
     );
     assert!(out.text.contains("| 01 00 00 00 02 00 00 00 ..."));
     assert!(
@@ -572,4 +573,59 @@ fn the_reason_is_given_only_to_the_range_that_holds_the_failure() {
         "{}",
         r.coverage.undecoded[0].reason
     );
+}
+
+#[test]
+fn a_header_inside_a_payload_is_passed_over() {
+    // The bad record holds the header of record 2 (id 2, type 1) followed by four bytes and
+    // more: it does not end at the end of the records, so it is not taken.
+    let junk = [2, 0, 0, 0, 1, 0, 0, 0, 9, 9, 9, 9, 7];
+    let bytes = broken_with(&junk, 1);
+    let r = parsed(&bytes, &Options::default());
+    assert_eq!(r.objects.len(), 2);
+    assert_eq!(r.coverage.undecoded_bytes(), 8 + 4 + junk.len());
+    let real = r.objects[1].span;
+    assert_eq!(r.coverage.undecoded[0].span.end, real.start);
+    assert_eq!(le32(&bytes, real.start + 8), 33);
+}
+
+#[test]
+fn without_a_later_record_that_decodes_everything_stays_undecoded() {
+    let bytes = broken_with(&[1, 2, 3, 4, 5], 2);
+    let r = parsed(&bytes, &Options::default());
+    assert_eq!(r.objects.len(), 1);
+    assert_eq!(r.coverage.undecoded_bytes(), (8 + 9) + (8 + 4));
+    assert!(r.problems.iter().all(|p| !p.contains("heuristic")));
+}
+
+#[test]
+fn byte_arrays_are_named_by_the_member_that_holds_them() {
+    for skip_values in [false, true] {
+        let o = Options {
+            skip_values,
+            ..Options::default()
+        };
+        let r = parsed_bytes(&rich(), &o);
+        assert_eq!(
+            r,
+            vec![("CBlob.1".to_string(), 3, 6)],
+            "skip_values {skip_values}"
+        );
+        let text = dump(&rich(), "r", Format::Text, &o).text;
+        assert!(
+            text.contains("    6 bytes in 3 byte array(s) of CBlob.1"),
+            "{text}"
+        );
+    }
+    let j = json(&rich(), &Options::default());
+    assert_eq!(j["coverage"]["byte_arrays"][0]["owner"], "CBlob.1");
+}
+
+fn parsed_bytes(data: &[u8], o: &Options) -> Vec<(String, usize, usize)> {
+    parsed(data, o)
+        .coverage
+        .byte_arrays
+        .iter()
+        .map(|a| (a.owner.clone(), a.arrays, a.bytes))
+        .collect()
 }

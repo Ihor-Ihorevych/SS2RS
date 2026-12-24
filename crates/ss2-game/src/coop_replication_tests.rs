@@ -672,7 +672,19 @@ fn a_new_seat_has_a_moment_without_damage() {
         })
         .unwrap();
     assert_eq!(hurt, 0.0);
-    for _ in 0..120 {
+    // T09-816: the time does not run before the client's first action, then 3 s from it.
+    for _ in 0..600 {
+        host.step_seats(&[], DT);
+    }
+    let waiting = host.as_player(PlayerSlot(1), |s| s.spawn_protection);
+    assert!(waiting.unwrap() > 3.0);
+    host.step_seats(&[(PlayerSlot(1), NetInput::default())], DT);
+    for _ in 0..150 {
+        host.step_seats(&[], DT);
+    }
+    let left = host.as_player(PlayerSlot(1), |s| s.spawn_protection);
+    assert!(left.unwrap() > 0.0, "{left:?}");
+    for _ in 0..60 {
         host.step_seats(&[], DT);
     }
     assert!(
@@ -1669,8 +1681,9 @@ fn a_loading_joiner_is_protected_and_ready_means_a_whole_snapshot() {
     assert_eq!(whole[3], 0);
     apply_snapshot(&mut replica, 3, 0, &whole);
     assert_eq!(replica.replica_players().len(), 2);
-    // Once nobody asks, the protection runs out in its own time.
-    for _ in 0..180 {
+    // Once nobody asks, the protection runs out in its own time from the client's first action.
+    host.step_seats(&[(PlayerSlot(1), NetInput::default())], DT);
+    for _ in 0..200 {
         host.step_seats(&[], DT);
     }
     let left = host

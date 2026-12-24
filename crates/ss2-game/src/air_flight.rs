@@ -34,6 +34,14 @@
 //! takes its own part of the way. One that may not fly on (it turns to its way, or its action
 //! stands) brakes; it does not stop dead.
 //!
+//! **A goal it cannot turn to** (`ma_bUseSteeringRadius`; `docs/re/puppet-legged-movement.md`
+//! 7.1): an aircraft that cannot strafe and whose file says so ([`in_steering_circle`]) stops
+//! asking anything of its level motors for [`SLOW_FOR`] seconds, so it loses speed while it turns
+//! instead of circling the point. In the data these are the dropship and the bomber; no walker
+//! uses a steering radius. **Stand-ins:** the radius stays the file's first one (the original
+//! measures it anew while the puppet turns at its limit), and the original's other two answers
+//! (drive away, back up), which no shipped non-strafer asks for, are not done.
+//!
 //! **Stand-ins, labelled:** the motors are arithmetic on the velocity, not the original's joint,
 //! and the heading turns at its top rate at once (the files' angular accelerations reach it in
 //! 0.02 to 0.24 s); the level's solid geometry does not stop a legged flier (an aircraft it does,
@@ -251,6 +259,21 @@ impl From<RideFlight> for Motors {
     }
 }
 
+/// How long an aircraft slows down after its goal was inside a steering circle, seconds.
+pub const SLOW_FOR: f32 = 0.8;
+
+/// Whether an aircraft at `from`, heading `yaw`, cannot turn to `goal`: it is inside one of the
+/// two circles beside it. Their radius is `radius` and some more (15 percent while it moves
+/// forward, half again otherwise), their centres one metre more than that to its left and right.
+/// Heights are left out.
+#[must_use]
+pub fn in_steering_circle(from: Vec3, yaw: f32, goal: Vec3, radius: f32, forward: bool) -> bool {
+    let r = radius * if forward { 1.15 } else { 1.5 };
+    let side = right_of(yaw) * (1.0 + r);
+    let way = Vec3::new(goal.x - from.x, 0.0, goal.z - from.z);
+    radius > 0.0 && (way.distance(side) < r || way.distance(-side) < r)
+}
+
 /// What an aircraft wants of its motors in one step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drive {
@@ -262,9 +285,31 @@ pub struct Drive {
     pub strafes: bool,
     /// What the accelerations and the decelerations are multiplied by.
     pub thrust: (f32, f32),
+    /// It only slows down on the level ([`in_steering_circle`]).
+    pub slowing: bool,
 }
 
 impl Motors {
+    #[cfg(test)]
+    pub(crate) fn of_axes(front: Axis, up: Axis, right: Axis) -> Self {
+        Self { front, up, right }
+    }
+
+    /// Whether the goal of `drive` is one an aircraft of steering radius `radius`, at `from` and
+    /// flying at `velocity`, has to slow down for: it cannot strafe, is not braking for the point
+    /// anyway, and the point is inside a steering circle.
+    #[must_use]
+    pub fn cannot_turn_to(&self, velocity: Vec3, from: Vec3, drive: &Drive, radius: f32) -> bool {
+        let Some(aim) = drive.to.filter(|aim| aim.speed > 0.0 && !drive.strafes) else {
+            return false;
+        };
+        let brake = (self.front.decel.abs() * drive.thrust.1).max(1e-3);
+        let flat = Vec3::new(aim.point.x - from.x, 0.0, aim.point.z - from.z).length();
+        let braking = !aim.pass && flat < crate::patrol::braking_distance(velocity.length(), brake);
+        let forward = velocity.dot(front_of(drive.yaw)) > 0.0;
+        !braking && in_steering_circle(from, drive.yaw, aim.point, radius, forward)
+    }
+
     /// The velocity the motors give together on the unit `way`, at their top speeds.
     fn top_on(&self, way: Vec3, velocity: Vec3, yaw: f32, strafes: bool) -> Vec3 {
         let (front, right) = (front_of(yaw), right_of(yaw));
@@ -296,7 +341,7 @@ impl Motors {
         let (accelerate, brake) = drive.thrust;
         let goal = drive.to.filter(|aim| aim.speed > 0.0);
         let way = goal.and_then(|aim| (aim.point - from).try_normalize().map(|way| (aim, way)));
-        let wanted = way.map_or(Vec3::ZERO, |(aim, way)| {
+        let mut wanted = way.map_or(Vec3::ZERO, |(aim, way)| {
             let share = aim.speed / self.front.top.abs().max(1e-3);
             let wanted = self.top_on(way, *velocity, drive.yaw, drive.strafes) * share;
             let braking = 2.0 * self.front.decel.abs() * brake * aim.point.distance(from);
@@ -306,6 +351,9 @@ impl Motors {
                 wanted.clamp_length_max(braking.sqrt())
             }
         });
+        if drive.slowing {
+            wanted = Vec3::Y * wanted.y;
+        }
         let motor = |axis: Vec3, of: Axis| {
             let of = Axis {
                 accel: of.accel * accelerate,

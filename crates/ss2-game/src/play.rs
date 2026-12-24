@@ -1437,6 +1437,7 @@ impl PlaySession {
             // The team starts the chapter again together.
             if self.is_coop() {
                 self.revive_if_out();
+                self.protect_boot();
                 for slot in self.seated() {
                     if slot != self.active {
                         self.as_player(slot, |s| {
@@ -2675,13 +2676,13 @@ impl PlaySession {
         // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
-        // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
+        // T08-037: a player just seated or just out of a ride has a moment of grace.
         // T09-807: the god cheat stops every hit, the lethal ones too (`trigger-area-rules.md` 6).
         if self.cheat_god {
             return;
         }
         let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
-            || self.spawn_protection > 0.0
+            || self.spawn_protected()
             || self.gameplay.current_camera().is_some()
             // T09-773: a script's `BeInvulnerable`.
             || self.gameplay.player_script_invulnerable(self.active_slot());
@@ -2880,6 +2881,10 @@ impl PlaySession {
         if !fire {
             self.fire_taken = false;
         }
+        if self.gameplay.carried_prop().is_none() || self.carrying() {
+            let on = self.is_power_up_active(PowerUpIndex::Strength);
+            self.gameplay.set_carrier_proteins(on);
+        }
         let Some(id) = self.gameplay.carried_prop().filter(|_| self.carrying()) else {
             self.throw_wound = None;
             return;
@@ -2897,7 +2902,8 @@ impl PlaySession {
             return;
         }
         let mass = self.gameplay.prop(id).map_or(1.0, |p| p.mass);
-        let velocity = self.camera().forward() * weights::throw_speed(mass, ratio);
+        let speed = self.gameplay.carry_limits().throw_speed(mass, ratio);
+        let velocity = self.camera().forward() * speed;
         self.gameplay.release_prop(velocity);
         self.player_sound("ObjectThrow");
         self.throw_wound = None;
@@ -3589,6 +3595,7 @@ impl PlaySession {
         self.return_to_chapter(ResetKind::Continue);
         self.boot = Some(PlayerBoot::Continue);
         if self.is_coop() {
+            self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
                     self.as_player(slot, |s| s.respawn_in_team());
@@ -3731,6 +3738,12 @@ impl PlaySession {
         for flung in self.gameplay.take_flung_tools() {
             self.fx.push(CombatFx::ToolFlew(flung));
         }
+    }
+
+    /// Whether the moment of grace of a player just booted or out of a ride shields him now:
+    /// never while he rides (`IsInvulnerable` of the player's brain).
+    fn spawn_protected(&self) -> bool {
+        self.spawn_protection > 0.0 && self.riding().is_none()
     }
 
     /// The collision world of the level, for presentation that falls on it (T09-160's debris).
@@ -4021,6 +4034,8 @@ mod blows;
 mod cheats;
 #[path = "play_death.rs"]
 mod death;
+#[path = "play_health_bars.rs"]
+mod health_bars;
 pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;

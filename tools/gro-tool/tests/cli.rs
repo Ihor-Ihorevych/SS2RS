@@ -214,3 +214,118 @@ fn the_real_install_lists_the_menu_screens() {
     // repeat files); require a sane lower bound instead of an exact number.
     assert!(text(&o).lines().count() > 90);
 }
+
+/// Write `files` below `root`.
+fn mod_folder(root: &Path, files: &[(&str, &str)]) {
+    for (name, data) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+}
+
+const MOD_FILES: &[(&str, &str)] = &[
+    ("Content/My.mod", "MODULES = Sam2Game ;"),
+    ("Content/My.nfo", "NAME = \"My\" ;\nAUTHOR = \"Me\" ;\n"),
+    ("Content/My/Sounds/B.wav", "b"),
+    ("Content/My/a.txt", "a"),
+    ("README.txt", "not packed"),
+];
+
+#[test]
+fn pack_writes_the_content_tree_in_name_order_and_the_vfs_reads_it_back() {
+    let work = tempfile::tempdir().unwrap();
+    let folder = work.path().join("My");
+    mod_folder(&folder, MOD_FILES);
+    let out = work.path().join("out/My.gro");
+    let run = |out: &Path| {
+        tool(
+            &[
+                "pack",
+                folder.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ],
+            None,
+        )
+    };
+    let first = run(&out);
+    assert_eq!(first.status.code(), Some(0), "{}", err(&first));
+    assert!(err(&first).contains("left out, not below Content/: README.txt"));
+    assert!(err(&first).contains("not checked"), "{}", err(&first));
+    let archive = ss2_vfs::ArchiveVfs::from_file(&out).unwrap();
+    assert_eq!(archive.file_count(), 4);
+    let read = |p: &str| {
+        ss2_vfs::Vfs::read(&archive, &ss2_vfs::VfsPath::new(p).unwrap())
+            .unwrap()
+            .to_vec()
+    };
+    assert_eq!(read("content/my/sounds/b.wav"), b"b");
+    assert_eq!(read("content/my.mod"), b"MODULES = Sam2Game ;");
+    // Names keep their case and are in order; the same folder gives the same bytes.
+    let bytes = std::fs::read(&out).unwrap();
+    let at = |name: &str| {
+        bytes
+            .windows(name.len())
+            .position(|w| w == name.as_bytes())
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert!(at("Content/My.mod") < at("Content/My.nfo"));
+    assert!(at("Content/My/a.txt") < at("Content/My/Sounds/B.wav"));
+    let again = work.path().join("again.gro");
+    assert_eq!(run(&again).status.code(), Some(0));
+    assert_eq!(std::fs::read(again).unwrap(), bytes);
+}
+
+#[test]
+fn pack_refuses_native_code_archives_game_copies_and_mod_check_errors_and_says_why() {
+    let data = install();
+    let work = tempfile::tempdir().unwrap();
+    let out = work.path().join("My.gro");
+    let cases: &[(&str, &str, &str)] = &[
+        ("Content/My/Helper.dll", "x", "a .dll file may not be"),
+        ("Content/My/Old.GRO", "x", "a .gro file may not be"),
+        (
+            "Serious Sam 2/readme.txt",
+            "x",
+            "game's files may not be shared",
+        ),
+        (
+            "Content/Textures/wall.tex",
+            "pixels",
+            "copy of the game's own file",
+        ),
+        ("Content/My.nfo", "THUMBNAIL = \"../x.tex\" ;\n", "MOD032"),
+    ];
+    for (i, (name, text, why)) in cases.iter().enumerate() {
+        let folder = work.path().join(format!("m{i}"));
+        mod_folder(&folder, MOD_FILES);
+        mod_folder(&folder, &[(name, text)]);
+        let run = tool(
+            &[
+                "pack",
+                folder.to_str().unwrap(),
+                "-o",
+                out.to_str().unwrap(),
+            ],
+            Some(data.path()),
+        );
+        assert_eq!(run.status.code(), Some(2), "{name}: {}", err(&run));
+        assert!(err(&run).contains(why), "{name}: {}", err(&run));
+        assert!(!out.exists(), "{name}: nothing is written");
+    }
+    // A file of the mod that only has a game file's path, with bytes of its own, is fine.
+    let folder = work.path().join("own");
+    mod_folder(&folder, MOD_FILES);
+    mod_folder(&folder, &[("Content/Textures/wall.tex", "my wall!")]);
+    let run = tool(
+        &[
+            "pack",
+            folder.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ],
+        Some(data.path()),
+    );
+    assert_eq!(run.status.code(), Some(0), "{}", err(&run));
+}

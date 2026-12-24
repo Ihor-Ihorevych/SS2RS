@@ -60,12 +60,26 @@ Read from the enumerations and strings of `Sam2Game.dll`; confidence **medium**.
 
 - **Menu commands** (`MenuCommand`): `NONE` 0, `OK` 11, `BACK` 12, `LEFT` 13, `RIGHT` 14, `UP` 15, `DOWN` 16, `F1` to `F4` 21 to 24, `MOUSE1` 31, `MOUSE2` 32, wheel down 33, wheel up 34. So the "command 21" that opens the cheat screen is `F1`, and 31 is a left click.
 - **Button bar types** (`EMenuButtonTypes`, shown names): 0 None, 1 Ok, 2 Back, 3 Left, 4 Right, 5 Up, 6 Down, 7 Menu, 8 to 11 F1 to F4, 12 Custom.
-- **Menu sounds**: three files under `Content/SeriousSam2/Sounds/Menu/`, loaded together: `Move1.wav`, `Select2.wav`, `Back2.wav` (by name: moving the focus, choosing, going back; which event plays which was not traced). The menu music is a member of the layout database (`mld_pbsMenuMusic`).
-- **Which layout a screen uses** when its class has several (**inferred, low**): the name the code opens decides, probably as the layout's file stem; but code also opens names such as `SPopupMenuOk` that are a class shared by two layouts, and the function that resolves the name was not read (T01-197).
+- **Menu sounds**: three files under `Content/SeriousSam2/Sounds/Menu/`, loaded together: `Move1.wav`, `Select2.wav`, `Back2.wav` (moving the focus, choosing, going back; when each plays is below). The menu music is a member of the layout database (`mld_pbsMenuMusic`).
+- **Which layout a screen uses** when its class has several: the **file stem** the code opens picks the layout, and layouts may share a class (read, `menu-classes.md` section 3).
 - **Popups are modal**: `BACK` is swallowed by the yes/no, ok, cancel and please-wait popups, and a please-wait or loading screen takes no input (`menu-classes-popups.md`).
+
+## Run time: the screen's own input handling (T01-078)
+
+Read in the unexported screen functions of `Sam2Game.dll` (command handler, per-frame update, focus navigation, menu sounds); the roles of the functions were matched by what they do, so confidence **medium**.
+
+- **Which commands repeat.** `OK`, `BACK` and `F1` to `F4` act once per press. `LEFT`, `RIGHT`, `UP`, `DOWN` and the wheel also act on every key repeat of the input layer, and the gadget is told whether this is a repeat. So a slider has no repeat of its own: it moves at the input layer's repeat rate. That layer repeats a held command after one delay and then at a second, fixed period (both values not read).
+- **Order of one command.** (1) On `MOUSE1` every usable gadget under the pointer is activated, with the `Select2` sound. (2) With a gadget focused, the sound is played by command, whether or not anything changes: `Select2` for `OK`, `Back2` for `BACK`, `Move1` for the four directions. (3) The focused gadget may consume the command. (4) If the pointer is inside it, `MOUSE1` becomes `OK` and `MOUSE2` `BACK` for it. (5) `MOUSE2` otherwise goes to the screen as `BACK`. (6) A direction moves the focus; `BACK` on the top screen closes it.
+- **Directional focus** is by geometry, not by list order. Among the other focusable gadgets, the candidates lie ahead of the focused one (measured between rectangle centres, the distance ahead above 0) and no more than **twice that distance** to the side; the nearest (straight-line distance) wins. With no candidate the search runs once more from a point beyond the opposite side of the screen, so the focus **wraps**.
+- **Hover is focus.** When the pointer is over another focusable gadget it takes the focus (the old one gets lose-focus, the new one set-focus) and `Move1` plays.
+- **Starting focus.** A screen that finds nothing focused takes the **last** focusable gadget of its list (how the list is ordered against the layout was not checked). Popups name their button (`menu-classes.md`). In the files' order the last focusable gadget is `btnQuit` on the main menu (`CMainMenu`) but `btnContinuePlaying` on the single player screen (T10-005b); ours therefore keeps the first item.
+- **Menu sounds** play on 8 channels of the menu's own sound list; a ninth at once is dropped. A code switch can silence the command sounds.
+- **How a gadget's state looks.** Text and textures are multiplied by the gadget's own colour and by a state colour: **half brightness** (grey 127) when not focused; when focused a **pulse** between white and grey 144, a sine of the uptime (period not read); a disabled value box is at a quarter (grey 63), while some button kinds draw disabled like unfocused. A click's pressed state was not found. Value boxes: `menu-gadget-members.md` section 7 (sliders stop at the ends, number and option boxes wrap).
+- **Transitions.** None was found: the screen's update and drawing keep no timer or fade, and a new screen replaces the old one at once (its underlay and overlay screens are updated and drawn with it).
+- **Canvas.** The developer grid of the menus draws guide lines at heights **94, 248 and 402** across a width of 640.
 
 ## Open questions
 
-- **Runtime behaviour** still open: the anchors and the arranger's placing, the focus order and the focus a screen starts with, slider repeat, transitions, the skin's focused and pressed states, which event plays which menu sound. The gadget code was not located: oracle capture (T01-038) or T01-197.
+- **Runtime behaviour** still open (the screen's input handling is above): the anchors and the arranger's placing (its stored members: `menu-gadget-members.md` section 6), the key-repeat delay and period, the pulse period. Which default binding list a new profile takes: `console-config.md`.
 - The unnamed members of `CMenuGadgetLayout` (`.2`, `.3` positions and sizes, `.5` colour, `.6` a boolean) are treated as position, size, colour and visibility by their types.
 - The in-game HUD elements (`SHudElementParams`, `rsc-ctl.md`) are a separate system from these menus.

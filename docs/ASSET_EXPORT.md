@@ -11,6 +11,7 @@ VFS; their public API is unchanged. It needs no game data to run on a file you g
 asset-export tex   FILE -o out.png                      one texture file
 asset-export tex   --install DIR content/x/y.tex -o out.png   one texture of the install (a VFS path)
 asset-export tex   --all FOLDER -o OUTDIR [--install DIR]     every .tex below FOLDER, mirrored under OUTDIR, + manifest-texture.json
+asset-export png2tex FILE.png -o out.tex [--format auto|rgb|rgba|dxt1|dxt5] [--clamp]   a texture for a mod
 asset-export sheet FILES... -o sheet.png                contact sheet (+ sheet.json, the list of cells)
 asset-export mesh  FILE -o out.glb | out.gltf           one model
 asset-export mesh  --all FOLDER -o OUTDIR [--install DIR]     every .bmf below FOLDER, mirrored, + manifest-mesh.json
@@ -34,6 +35,24 @@ failed and the first errors. `--each-archive` reads every copy in every archive 
 On the owner's install (2026-12-24): 10,681 of 10,681 files of a type with a reader load. With `--each-archive` one does not: the `.tfx` in `All_PC_01.gro` that both patches replace (`ChangeLeftWeapon.tfx`, a letter
 effect class our reader lacks).
 
+## What does each level place? `levels`
+
+```
+asset-export levels --install DIR [--json]
+```
+
+Spawns every level of the install (every level `.nfo` with a `.wld` beside it) through the game's own class registry (`ss2_game::census`) and prints, per level, the records per entity class, then the classes the game does not register over all levels (most records first) and the totals. `--json` prints `{"levels": [{"level", "records", "refused", "classes", "unregistered"} or {"level", "error"}], "classes": [{"class", "records", "levels", "registered"}], "totals": {..}}`. A level that does not load is a row with its error, and the exit code is then 1. It writes nothing; do not commit its output.
+
+A `*` (or `"registered": false`) means the record is spawned as a placeholder. Some classes are left out on purpose, and a registered class is not thereby complete. The command counts classes only; the script commands the runtime cannot perform are counted by the data-gated test `campaign_unsupported.rs`, which simulates each level.
+
+## The game numbers of the progress report: `numbers`
+
+```
+asset-export numbers --install DIR --date YYYY-MM-DD
+```
+
+Runs `coverage` and `levels` and prints the header and one row of `docs/progress-game.tsv`: counts only. Append the row by hand; `cargo xtask progress` shows the last one (`docs/PROGRESS.md`).
+
 ## Textures: `tex`
 
 ```
@@ -56,6 +75,14 @@ end points are expanded by bit replication and interpolated with integer divisio
 always use four opaque colours; DXT3 alpha is 4 bits (stored `a` comes back as `a * 17`); DXT5 alpha uses the 8-value or 6-value table. A GPU may differ from this by one level per channel. Rows are
 written top to bottom as stored (the spec confirms the orientation visually). Normal-map handling (what the channels of a `_nm` texture mean) is **not** touched: the channels are written as
 stored. PNG output is 8-bit and deterministic (the same input gives the same bytes); no gamma, colour-space or text chunks are written.
+
+### A texture from a PNG: `png2tex`
+
+`asset-export png2tex picture.png -o picture.tex` writes a format-8 `.tex` that the engine's reader takes. The picture may be
+any PNG (grey, palette and 16-bit are turned into 8-bit RGBA); each side is a power of two up to 4096. `--format auto` (the
+default) is DXT1, or DXT5 when a pixel is not opaque, with every mip level down to 1 x 1; the block compressor is a simple one
+(two end colours per block), so a fine gradient shows bands. `rgb` and `rgba` are exact and have one level, because the reader
+keeps mips only for the DXT formats. `--clamp` makes the texture stop at its edges instead of repeating.
 
 ### Contact sheets: `sheet`
 
@@ -108,11 +135,18 @@ The spec leaves **handedness, winding and the orientation of the UV v axis open*
 v flip; if a model looks inside out or mirrored in a viewer, that is the open question, not a bug of the exporter: try `--flip-winding`. Materials are double sided so that a wrong winding does not hide
 the surface.
 
-### Skeletons and animation
+### `.mdl` models, skeletons and animation
 
-**Not exported.** The mesh reader exposes bone weights, bone indices and the per-surface bone palette, but there is no skeleton (`.skl`) reader yet, so no glTF skin can be built. A model with
-skinned surfaces is exported as a static mesh in its bind pose and the export says so (`warning: N skinned surfaces: bone weights, ...`, also in the scene's `extras`). Morph maps and the collision mesh
-are not read by the mesh reader and are not exported. Models (`.mdl`, which point to `.bmf` meshes) are not exported either: no reader exists yet.
+```
+asset-export mesh --install DIR content/path/model.mdl -o out/model.glb [--lod N | --all-lods]
+```
+
+A `.mdl` is written with every mesh instance it has (embedded, or the external `.bmf` it names), each surface with the material the game gives it (its own, else the mesh modifier's, else its master surface's: `docs/re/mdl.md`), its skeleton (LOD 0 of the `.skl`, embedded or external) as joint nodes with a skin, and every animation of its animation sets as a glTF animation. External files are read through `--install`; one that cannot be read is a warning. `--lod` picks a mesh LOD as for a `.bmf`.
+
+- A surface's palette entries are bone **names** (identifiers of the file that holds the mesh). Weights are made to sum to 1; a bone the skeleton lacks loses its weight and is named in a warning; a vertex with no weight left follows the first bone, and is counted.
+- Animation keys are written at `(frame - first frame) * seconds per frame`, linear (rotations by slerp), translations scaled to the skeleton's bones as the engine poses them. A track of a bone the skeleton lacks is left out; an animation with no track left is warned. Float channels and events have no glTF counterpart.
+- A `.bmf` alone names no skeleton: its bone data is left out and warned.
+- Not exported: attachment slots, morph maps, the collision mesh. `--all` converts only `.bmf` files.
 
 ## Batch export and the manifest
 
@@ -203,8 +237,7 @@ python -I tools/asset-export/scripts/validate_png.py OUTDIR
 
 ## Not covered
 
-* **Skeletons and animation** (T11-014b): bone weights, bone indices and the palette are read but not exported (no `.skl` reader, so no glTF skin or joints); `.ans` animations are not exported.
-* **`.mdl` models** (the files that name a `.bmf` mesh, LODs and materials): no reader exists; only `.bmf` meshes are exported. Morph maps are not read by the mesh reader; the collision mesh is read (T02-042) but not exported.
+* **Models:** attachment slots, morph maps and the collision mesh are not exported; `--all` converts `.bmf` files only, not `.mdl`. Skins and animations are tested on synthetic data against the engine's posing, not compared by eye with the game.
 * **Conventions:** handedness, triangle winding and the UV v axis are written as stored and **not verified** against the engine (`bmf.md` leaves them open); `--flip-winding` is a workaround, not a fix.
 * **Materials** are only partly translated: one base colour texture chosen by shader class (shade, reflection, pixel-light, specular only), the texture list in `extras`; tints, blend modes, normal
   maps, modifiers and animated parameters are not. Embedded textures (8 models) are not handled; only external `.tex` references become images.

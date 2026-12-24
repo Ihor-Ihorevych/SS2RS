@@ -66,13 +66,24 @@ impl OptionsPanel {
         self
     }
 
-    /// Give the page that has the row `row` the original's **Auto-Detect Quality** button: pressing it sets the row to `value` (what the host's test of the
-    /// machine chose, for example the quality preset the adapter suggests) and applies it at once, as the original selects the preset its performance test
-    /// returns and runs it. Without a hub, or with a `row` no page has, there is no button.
+    /// Give the page that has the row `row` the original's **Auto-Detect Quality** button. Pressing it asks the host to test the machine
+    /// ([`PanelOutcome::auto_detect`]); the host answers with [`OptionsPanel::apply_auto_detect`]. Without a hub, or with a `row` no page has, there
+    /// is no button.
     #[must_use]
-    pub fn with_auto_detect(mut self, row: &str, value: &str) -> Self {
-        self.auto_detect = Some((row.to_owned(), value.to_owned()));
+    pub fn with_auto_detect(mut self, row: &str) -> Self {
+        self.auto_detect = Some(row.to_owned());
         self
+    }
+
+    /// Set the auto-detect row to `value`, what the host's test chose, and apply it at once, as the original selects the preset its performance test
+    /// returns and runs it.
+    pub fn apply_auto_detect(&mut self, value: &str) -> PanelOutcome {
+        if let Some(row) = self.auto_detect.clone()
+            && self.screen.set_text(&row, value).is_ok()
+        {
+            return self.apply_ordinary();
+        }
+        PanelOutcome::NONE
     }
 
     /// Open the page captioned `title` as the first screen, with the focus on the row `row` (the page's first when `None`), the way the original's profile
@@ -192,7 +203,7 @@ impl OptionsPanel {
             return Vec::new();
         };
         let mut out: Vec<Action> = page.links.iter().map(|&p| Action::Link(p)).collect();
-        if let Some((row, _)) = &self.auto_detect
+        if let Some(row) = &self.auto_detect
             && self.screen.rows_in(page.tab).iter().any(|r| r.id == *row)
         {
             out.push(Action::AutoDetect);
@@ -249,14 +260,7 @@ impl OptionsPanel {
                 }
                 PanelOutcome::NONE
             }
-            Some(Action::AutoDetect) => {
-                if let Some((row, value)) = self.auto_detect.clone()
-                    && self.screen.set_text(&row, &value).is_ok()
-                {
-                    return self.apply_ordinary();
-                }
-                PanelOutcome::NONE
-            }
+            Some(Action::AutoDetect) => PanelOutcome::AUTO_DETECT,
             Some(Action::Defaults) => {
                 self.ask(Asking::Defaults);
                 PanelOutcome::NONE

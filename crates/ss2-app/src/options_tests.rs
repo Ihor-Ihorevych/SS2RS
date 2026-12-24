@@ -123,7 +123,7 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
         &KeyMap::standard(),
         &KeyMap::standard(),
         None,
-        None,
+        false,
         &StringTable::new(),
         &crate::options::NetShown {
             languages: &[],
@@ -214,7 +214,7 @@ fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on()
             &KeyMap::standard(),
             &KeyMap::standard(),
             touch,
-            None,
+            false,
             &StringTable::new(),
             &crate::options::NetShown {
                 languages: &[],
@@ -256,14 +256,14 @@ fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on()
 #[test]
 fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
     use ss2_ui::menu::UiInput;
-    let build = |detected| {
+    let build = |can_test| {
         panel(
             &GameSettings::default(),
             &[(1920, 1080)],
             &KeyMap::standard(),
             &KeyMap::standard(),
             None,
-            detected,
+            can_test,
             &StringTable::new(),
             &crate::options::NetShown {
                 languages: &[],
@@ -277,7 +277,7 @@ fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
     let press = |p: &mut OptionsPanel, n: ss2_core::input::NavInput| p.handle(UiInput::Nav(n));
     use ss2_core::input::NavInput::{Activate, Down, Left, Up};
     // Game, then Video: the second link
-    let mut p = build(Some(QualityTier::Low));
+    let mut p = build(true);
     press(&mut p, Down);
     press(&mut p, Activate);
     let labels: Vec<_> = p.view().buttons.into_iter().map(|b| b.label).collect();
@@ -292,7 +292,9 @@ fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
     }
     press(&mut p, ss2_core::input::NavInput::Right);
     let out = press(&mut p, Activate);
-    assert!(out.applied);
+    // the press asks the host to test; its answer chooses the preset
+    assert!(out.auto_detect && !out.applied);
+    assert!(p.apply_auto_detect("low").applied);
     assert_eq!(p.screen().applied("quality_preset"), Some("low"));
     assert_eq!(
         ss2_game::settings::applied_settings(p.screen())
@@ -301,7 +303,7 @@ fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
         ss2_render_api::quality::QualitySettings::preset(QualityTier::Low)
     );
     // without a renderer's report there is no button
-    let mut p = build(None);
+    let mut p = build(false);
     press(&mut p, Down);
     press(&mut p, Activate);
     let labels: Vec<_> = p.view().buttons.into_iter().map(|b| b.label).collect();
@@ -317,7 +319,7 @@ fn the_captions_come_from_the_installs_text_tables_where_it_has_them() {
             &KeyMap::standard(),
             &KeyMap::standard(),
             None,
-            None,
+            false,
             strings,
             &crate::options::NetShown {
                 languages: &[],
@@ -371,7 +373,7 @@ fn the_rules_of_a_co_op_game_show_on_the_game_page_only_for_a_host() {
             &KeyMap::standard(),
             &KeyMap::standard(),
             None,
-            None,
+            false,
             &StringTable::new(),
             &crate::options::NetShown {
                 languages: &[],

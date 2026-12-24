@@ -265,3 +265,21 @@ fn a_pad_row_is_saved_and_read_back() {
     assert_eq!(read, keys);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// T09-219: every weapon key can be rebound on the Controls tab, for the keyboard and for the pad.
+#[test]
+fn every_weapon_action_has_a_row_of_keys_and_one_of_pad_buttons() {
+    use crate::weapon_keys::{LAST_ACTION, NEXT_ACTION, PREVIOUS_ACTION};
+    let rows: Vec<String> = KeyMap::standard()
+        .rows()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    for action in SLOT_ACTIONS
+        .into_iter()
+        .chain([NEXT_ACTION, PREVIOUS_ACTION, LAST_ACTION])
+    {
+        assert!(rows.contains(&row_id(action)), "{action}");
+        assert!(rows.contains(&pad_row_id(action)), "{action} on the pad");
+    }
+}

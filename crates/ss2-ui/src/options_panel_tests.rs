@@ -1108,7 +1108,7 @@ fn in_the_originals_look_the_arrows_are_where_they_are_drawn() {
 #[test]
 fn the_auto_detect_button_is_on_the_page_with_the_row_and_applies_the_detected_value() {
     // the page of the video tab has "vsync"; the host's detection says it should be off
-    let mut p = hub_panel().with_auto_detect("vsync", "off");
+    let mut p = hub_panel().with_auto_detect("vsync");
     // the audio page has no such row: no button
     press(&mut p, NavInput::Activate);
     assert_eq!(button_labels(&p), ["DEFAULT SETTINGS"]);
@@ -1121,14 +1121,14 @@ fn the_auto_detect_button_is_on_the_page_with_the_row_and_applies_the_detected_v
         ["EXTRA", "AUTO DETECT QUALITY", "DEFAULT SETTINGS", "APPLY"]
     );
     assert_eq!(p.screen().applied("vsync"), Some("on"));
+    // the press only asks the host to test; nothing changes until it answers
     let out = press_button(&mut p, "AUTO DETECT QUALITY");
-    assert_eq!(out, PanelOutcome::APPLIED);
+    assert!(out.auto_detect && !out.applied);
+    assert_eq!(p.screen().applied("vsync"), Some("on"));
+    assert!(p.apply_auto_detect("off").applied);
     assert_eq!(p.screen().applied("vsync"), Some("off"));
-    // pressing it again changes nothing
-    assert_eq!(
-        press_button(&mut p, "AUTO DETECT QUALITY"),
-        PanelOutcome::NONE
-    );
+    // the same answer again changes nothing
+    assert!(!p.apply_auto_detect("off").applied);
 }
 
 #[test]

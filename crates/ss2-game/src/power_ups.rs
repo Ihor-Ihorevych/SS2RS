@@ -52,12 +52,14 @@
 //!   [`ss2_physics::controller::WalkInput::air_power_up`]: a jump while the power-up is on keeps the
 //!   air-control window open for 5 s instead of 0.5 s, and the wished speed in the window is
 //!   multiplied by 2.2 for as long as the power-up lasts.
-//! - **Open — labelled, not guessed** ([`PowerUpIndex::Strength`]): `docs/re/player-rules.md`
+//! - **Strength is the original's proteins** (T09-817): while it runs the player carries and throws up to
+//!   1000 kg ([`crate::weights::ObjectManipulation::PROTEINS`]).
+//! - **Open — labelled, not guessed** (what else [`PowerUpIndex::Strength`] does): `docs/re/player-rules.md`
 //!   line 50: "the help file also says ... strength increased: only the speed and score numbers
 //!   are in the data." No spec page in this repository gives a number or even a named mechanic
 //!   for what "increased" means (more melee damage? a push-back resistance? something else
 //!   entirely) — [`crate::play::PlaySession`] starts and shows this power-up's timer like every
-//!   other one, but applies **no** gameplay effect for it, rather than invent one.
+//!   other one, and applies no other effect for it than the carry limits, rather than invent one.
 //! - **Inferred mechanism — invulnerability**: `docs/re/players-session-classes.md` section 7.2
 //!   `IsInvulnerable`: "invulnerable while `PUI_INVULNERABILITY` is active ... otherwise the
 //!   parent's rule" (the vehicle-riding grace period this engine has no vehicles to need). Applied

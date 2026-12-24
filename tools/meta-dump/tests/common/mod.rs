@@ -98,6 +98,12 @@ pub fn rich() -> Vec<u8> {
 /// (`CMysteryClass`) and 9 bytes of body, so objects 1 and 2 cannot be decoded. Everything from
 /// the start of record 1 up to the `EDOB` tag is undecoded.
 pub fn broken() -> Vec<u8> {
+    broken_with(&[1, 2, 3, 4, 5], 1)
+}
+
+/// [`broken`] with `junk` after the first member of the bad record 1, and record 2 of type
+/// `last_type` (1: `CGood`, which decodes; 2: `CBad`, which does not).
+pub fn broken_with(junk: &[u8], last_type: u32) -> Vec<u8> {
     let mut b = MetaBuilder::new();
     b.external_type(50, "CMysteryClass");
     b.type_block(TypeBlock::primitive(0, "SLONG", 4, 4));
@@ -111,18 +117,13 @@ pub fn broken() -> Vec<u8> {
         &[("1", 0), ("2", 50)],
     ));
     b.object(0, 1, ObjectBytes::new().i32(11).finish());
-    b.object(
-        1,
-        2,
-        ObjectBytes::new().i32(1).raw(&[1, 2, 3, 4, 5]).finish(),
-    );
-    b.object(2, 1, ObjectBytes::new().i32(33).finish());
+    b.object(1, 2, ObjectBytes::new().i32(1).raw(junk).finish());
+    b.object(2, last_type, ObjectBytes::new().i32(33).finish());
     b.build().unwrap()
 }
 
-/// Bytes of the records of [`broken`] that are not decoded: the 8-byte header and 9 bytes body of
-/// record 1, and the 12 bytes of record 2.
-pub const BROKEN_UNDECODED: usize = (8 + 9) + (8 + 4);
+/// Bytes of [`broken`] that are not decoded: the 8-byte header and 9 bytes body of record 1.
+pub const BROKEN_UNDECODED: usize = 8 + 9;
 
 pub fn golden_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

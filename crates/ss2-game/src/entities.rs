@@ -159,6 +159,9 @@ mod pick;
 
 #[path = "entities_aimed.rs"]
 mod aimed;
+#[path = "entities_health_bar.rs"]
+mod health_bar;
+pub use health_bar::MiniBossBar;
 #[path = "entities_breakables.rs"]
 mod breakables;
 #[path = "entities_replica.rs"]
@@ -2927,6 +2930,9 @@ pub struct GameplayWorld {
     /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
     hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
     carried: Option<EntityId>,
+    /// Whether the carrier is on proteins (T09-817); the session says so every step.
+    #[serde(skip)]
+    carrier_proteins: bool,
     /// The slot of the player who carries [`Self::carried`] (T08-052).
     carrier_slot: u32,
     /// The slot of each player the AI was given, by index (T08-052).
@@ -3008,7 +3014,7 @@ pub struct GameplayWorld {
     /// ([`Self::resolve_item_hulls`]).
     item_hulls: BTreeMap<String, Hull>,
     /// What the static triangles of the level are made of ([`Self::set_surfaces`], T09-143).
-    surfaces: crate::free_body::SurfaceTable,
+    pub(crate) surfaces: crate::free_body::SurfaceTable,
     /// The surface of the bodies of an item or prop model, by model path
     /// ([`Self::resolve_model_surfaces`]); a model not in it is the default surface.
     model_surfaces: BTreeMap<String, crate::free_body::Surface>,
@@ -3211,6 +3217,7 @@ impl GameplayWorld {
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
             carried: None,
+            carrier_proteins: false,
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
@@ -6513,6 +6520,7 @@ impl GameplayWorld {
                 }
                 (Some(graph), Some(destination)) if puppet.blackboard.foe.is_some() => {
                     let key = puppet.entity.to_u64();
+                    puppet.nav.pass_reach = puppet.motion.map_or(0.0, |m| m.pass_speed) * dt;
                     let out = puppet.nav.drive(&NavInput {
                         graph,
                         // T09-411: a floating puppet's route is on the bed under it.
@@ -7223,9 +7231,13 @@ impl GameplayWorld {
                             .as_ref()
                             .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                         let (drive, brake) = puppet.patrol_thrust();
+                        // T09-800: by the floor's material and slope.
+                        let grip = puppet.ground.floor_contact().map_or(1.0, |(material, n)| {
+                            crate::inertia::floor_grip(self.surfaces.get(material).friction, n)
+                        });
                         let forces = crate::inertia::Forces {
-                            drive: env.acceleration * ava.acceleration * drive,
-                            brake: env.deceleration * ava.deceleration * brake,
+                            drive: env.acceleration * ava.acceleration * drive * grip,
+                            brake: env.deceleration * ava.deceleration * brake * grip,
                         };
                         crate::inertia::step(puppet.vigour.walk(now, dt), steered, forces, dt)
                     }
@@ -7357,10 +7369,12 @@ impl GameplayWorld {
                             yaw: facing::heading_of(puppet_forward(puppet)) + turned,
                             strafes: puppet.abilities() & crate::motion::MA_CAN_STRAFE_H != 0,
                             thrust: (drive, brake),
+                            slowing: false,
                         };
                         // Thrown by a launcher (T09-250), it is steered or braked on from that velocity.
                         puppet.vigour.end_coast();
-                        puppet.vigour.fly_motors(&motors, from, &drive, dt)
+                        let radius = puppet.motion.map_or(0.0, |m| m.steer_radius);
+                        puppet.vigour.fly_motors(&motors, from, &drive, radius, dt)
                     } else if let Some(aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
                         puppet.vigour.end_coast();
                         air::fly(

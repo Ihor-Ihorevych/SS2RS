@@ -459,6 +459,13 @@
     "decoded_percent": "100.0000%",
     "opaque": 10,
     "undecoded": 0,
-    "undecoded_ranges": []
+    "undecoded_ranges": [],
+    "byte_arrays": [
+      {
+        "owner": "CBlob.1",
+        "arrays": 3,
+        "bytes": 6
+      }
+    ]
   }
 }

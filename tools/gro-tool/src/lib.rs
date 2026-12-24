@@ -1,6 +1,8 @@
 //! Library behind the `gro-tool` command: matching, listing, statistics and extraction over any
 //! [`Vfs`] (normally a mounted install, see [`ss2_vfs::mount_install`]).
 
+pub mod pack;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;

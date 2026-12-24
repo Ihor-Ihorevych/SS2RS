@@ -141,6 +141,12 @@ enum Phase {
     Playing(Box<Playing>),
 }
 
+/// Whether the combo wielding switch is refused now: while riding, with the hands full or
+/// through the sniper's scope.
+fn dual_barred(session: &PlaySession, zoom: Option<&SniperZoom>) -> bool {
+    session.riding().is_some() || session.hands_busy() || zoom.is_some_and(SniperZoom::is_zoomed)
+}
+
 struct Playing {
     session: PlaySession,
     /// This level's sounds (T06-024): its sound entities and the player's weapon.
@@ -897,6 +903,17 @@ pub(crate) fn chosen_output_device(paths: Option<&PlatformPaths>) -> Option<Stri
         .output_device
 }
 
+/// Where the mod choice of the profile in use is, and the first profile's, which a profile without its own shares.
+pub(crate) fn mod_stores(paths: Option<&PlatformPaths>) -> (Option<PathBuf>, Option<PathBuf>) {
+    let own = paths.and_then(|paths| {
+        let store = crate::profiles::ProfileStore::open(&paths.config_dir, &paths.save_dir);
+        let settings = store.paths(store.active()).settings;
+        settings.parent().map(crate::mod_choice::store_path)
+    });
+    let shared = paths.map(|p| crate::mod_choice::store_path(&p.config_dir));
+    (own, shared)
+}
+
 /// Run the interactive app.
 pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // T10-094: the player's files are those of the profile that was in use last (the first one's are where they always were).
@@ -936,9 +953,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
     app.save_dir = in_use.map(|p| p.saves);
-    app.mods_page.store = options
-        .paths
-        .map(|p| crate::mod_choice::store_path(&p.config_dir));
+    app.mods_page.set_stores(mod_stores(options.paths));
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
@@ -1275,7 +1290,7 @@ impl App {
     }
 
     fn new_picker(&self) -> LevelPicker {
-        LevelPicker::new(self.levels.entries())
+        LevelPicker::new(self.levels.shown_entries())
     }
 
     /// T10-007b: what the developer console asked for (`map`, `quit`).
@@ -1977,6 +1992,10 @@ impl App {
                     self.options_applied();
                     continue;
                 }
+                MenuCommand::AutoDetectQuality => {
+                    self.auto_detect_quality();
+                    continue;
+                }
                 // The built-in rows (no panel attached): T09-192's combo weapons row takes effect at once.
                 MenuCommand::SettingsChanged(_) => self.settings_in_force(),
                 _ => {}
@@ -2012,10 +2031,8 @@ impl App {
             self.touch_prefs
                 .enabled
                 .then_some(self.touch_prefs.settings),
-            // The original's "Auto-Detect Quality" runs a performance test; ours takes the tier the adapter suggests (as the first start does).
-            self.renderer
-                .as_ref()
-                .map(|r| r.report().default_quality_tier()),
+            // The "Auto detect quality" button needs a renderer to test.
+            self.renderer.is_some(),
             self.hud.strings(),
             &options::NetShown {
                 languages: &crate::strings::folders(self.levels.vfs()),
@@ -2048,6 +2065,34 @@ impl App {
             size: mine.size.or(profile.size),
         };
         shown
+    }
+
+    /// "Auto detect quality" (T10-143): test how fast the adapter fills the screen and choose the preset for that; a software adapter, or a test that
+    /// fails, takes the preset the adapter's report suggests.
+    fn auto_detect_quality(&mut self) {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let suggested = renderer.report().default_quality_tier();
+        let tier = if renderer.report().is_software() {
+            suggested
+        } else {
+            match renderer.measure_fill_rate() {
+                Ok(rate) => {
+                    tracing::info!(gigapixels_per_second = rate, "performance test");
+                    ss2_render::tier_for_fill_rate(rate)
+                }
+                Err(e) => {
+                    tracing::warn!("the performance test failed: {e}");
+                    suggested
+                }
+            }
+        };
+        for command in self.menu.options_auto_detect(tier.name()) {
+            if command == MenuCommand::OptionsApplied {
+                self.options_applied();
+            }
+        }
     }
 
     /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
@@ -2498,6 +2543,7 @@ impl App {
             && let Some(Phase::Playing(playing)) = &mut self.phase
             && let Some(weapons) = playing.weapons.as_mut()
         {
+            weapons.bar_dual_wielding(dual_barred(&playing.session, playing.sniper_zoom.as_ref()));
             weapons.hold_choose_left(pressed && !cutscene);
         }
         // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
@@ -2577,16 +2623,9 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.session.riding().is_some()
-            || playing.session.hands_busy()
-            || playing
-                .sniper_zoom
-                .as_ref()
-                .is_some_and(SniperZoom::is_zoomed)
-        {
-            return;
-        }
+        let barred = dual_barred(&playing.session, playing.sniper_zoom.as_ref());
         if let Some(weapons) = playing.weapons.as_mut() {
+            weapons.bar_dual_wielding(barred);
             weapons.toggle_dual_wielding();
         }
     }
@@ -2636,33 +2675,52 @@ impl App {
         match wizard.poll() {
             Outcome::Continue => {}
             Outcome::Ready(levels) => {
-                if let Some(vfs) = levels.shared_vfs() {
-                    self.sound.set_vfs(vfs);
-                }
-                self.levels = Arc::new(levels);
-                // The profile of the newly chosen install may have other keys.
-                let imported = self
-                    .levels
-                    .vfs()
-                    .map(controls::import_profile)
-                    .unwrap_or_default();
-                self.profile_crosshair = CrosshairChoice::from_imported(&imported);
-                self.load_language();
-                self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
-                self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
-                let keys = self
-                    .key_defaults
-                    .clone()
-                    .load_over(self.bindings_path.as_deref());
-                self.controls.set_keys(keys);
-                self.menu_view.reset(self.renderer.as_mut());
-                self.menu.set_original(false);
+                self.use_levels(*levels);
                 self.close_wizard();
+                self.mods_of_new_folder();
             }
             // Opened from the menu, quitting goes back to it with the levels of before.
             Outcome::Quit if self.wizard_from_menu => self.close_wizard(),
             Outcome::Quit => self.exit = true,
         }
+    }
+
+    /// Play with `levels` from now on: another install (the wizard) or other mods (the mod page). Only from a menu with no
+    /// level behind it: everything read from the old files is dropped, to be read again from the new ones.
+    fn use_levels(&mut self, levels: Levels) {
+        if let Some(vfs) = levels.shared_vfs() {
+            self.sound.set_vfs(vfs);
+        }
+        // Not in unit tests: the hash is the process's own, and the co-op tests run beside this.
+        #[cfg(not(test))]
+        crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
+        self.levels = Arc::new(levels);
+        // The profile of the newly chosen install may have other keys.
+        let imported = self
+            .levels
+            .vfs()
+            .map(controls::import_profile)
+            .unwrap_or_default();
+        self.profile_crosshair = CrosshairChoice::from_imported(&imported);
+        self.hud.drop_assets(self.renderer.as_mut());
+        self.load_language();
+        self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
+        self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
+        let keys = self
+            .key_defaults
+            .clone()
+            .load_over(self.bindings_path.as_deref());
+        self.controls.set_keys(keys);
+        self.install_ramp = self
+            .levels
+            .vfs()
+            .map(crate::display_ramp::from_install)
+            .unwrap_or_default();
+        self.loading_screen.forget(self.renderer.as_mut());
+        self.hot_reload = Default::default();
+        self.slots_picture = None;
+        self.menu_view.reset(self.renderer.as_mut());
+        self.menu.set_original(false);
     }
 
     fn close_wizard(&mut self) {
@@ -2700,6 +2758,7 @@ impl App {
             self.coop_wait_step();
             return;
         }
+        let time_factor = self.time_factor();
         // A story movie stands over everything, the world included.
         if self.movie.is_some() {
             if let Some(coop) = &mut self.coop {
@@ -2794,6 +2853,14 @@ impl App {
             // simulation then); T10-052: the page's own clock goes on, for its ring.
             Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
+                // T09-817: the world's clock runs by the time commands' factor, the screen's own by the real
+                // one; a step stays at most 0.1 s, as in the original.
+                let real_dt = dt;
+                let dt = if time_factor == 1.0 {
+                    dt
+                } else {
+                    (dt * time_factor).min(0.1)
+                };
                 // T10-097: the options' mouse smoothing.
                 self.controls
                     .set_mouse_smoothing(self.game.gameplay.mouse_smoothing);
@@ -2896,7 +2963,8 @@ impl App {
                         weapons.apply_replicated(
                             &host.inventory,
                             host.weapon,
-                            playing.ammo_quiet >= AMMO_QUIET,
+                            // T09-038: a dead player fires nothing, whatever he holds down.
+                            playing.ammo_quiet >= AMMO_QUIET || !host.alive,
                             &mut playing.weapon_cache,
                             vfs,
                         );
@@ -3216,6 +3284,10 @@ impl App {
                 if let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
+                    weapons.bar_dual_wielding(dual_barred(
+                        &playing.session,
+                        playing.sniper_zoom.as_ref(),
+                    ));
                     weapons.hold_choose_left(self.controls.choose_left_held());
                     self.hud.set_choosing_left(weapons.choosing_left());
                     weapons.set_alt_trigger(
@@ -3488,7 +3560,7 @@ impl App {
                     }
                 }
                 self.chat.set_touch(self.touch_prefs.enabled);
-                self.chat.update(dt);
+                self.chat.update(real_dt);
                 // T09-012: the places the team marked, on a host.
                 for ping in playing.session.take_pings() {
                     let name = playing.session.player_name(ping.slot).unwrap_or("");
@@ -3508,7 +3580,7 @@ impl App {
                         })
                         .collect();
                     // T10-077: a client is told of each death with its cause (`NetEvent::PlayerDied`).
-                    for slot in playing.team_notes.update(dt, seats) {
+                    for slot in playing.team_notes.update(real_dt, seats) {
                         if !coop.is_client() {
                             let cause = session.death_cause(slot);
                             let name = |s| session.player_name(s);
@@ -3590,6 +3662,10 @@ impl App {
                 let way_marks = hud_view::way_marks(&camera, aspect, since_use, &way_markers);
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
+                // T09-817: the bars over the mini-bosses, where no wall hides them.
+                let bars = playing.session.mini_boss_bars(camera.position);
+                self.hud
+                    .set_world_bars(hud_view::world_bars(&camera, aspect, &bars));
                 // T09-291: the radar, where the game option puts it (off unless chosen).
                 let gameplay = &self.game.gameplay;
                 let radar = radar_of(
@@ -3610,12 +3686,14 @@ impl App {
                     vertical,
                     &self.crosshair,
                 );
-                self.hud
-                    .set_flash_strength(self.game.accessibility.flash_strength());
+                self.hud.set_reduce_flashing(
+                    self.game.accessibility.flash_strength(),
+                    self.game.accessibility.reduce_flashing,
+                );
                 // T06-012b: the subtitle size and box of the options.
                 self.hud
                     .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
-                self.hud.update(dt, &state);
+                self.hud.update(real_dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
                     gameplay.boss_bar(),
@@ -5265,6 +5343,12 @@ impl AppHandler for App {
             let dt = frame.delta.as_secs_f32();
             self.hot_reload.tick(dt, loose, &self.sound, weapons);
         }
+        if crate::app_hot_reload::enabled()
+            && let Some(renderer) = &mut self.renderer
+        {
+            let dt = frame.delta.as_secs_f32();
+            self.hot_reload.tick_shaders(dt, renderer);
+        }
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
@@ -5293,6 +5377,7 @@ impl AppHandler for App {
             if !self.menu.options_dragging() {
                 crate::set_ui_scale(ui.user_scale);
                 renderer.set_ui_scale(ui.user_scale);
+                self.hud.set_user_scale(ui.user_scale);
             }
             self.hud
                 .set_narrow(ui.aspect == ss2_ui::scale::AspectMode::Letterbox);
@@ -5442,7 +5527,7 @@ impl PlatformApp for App {
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "options_app_tests.rs"]

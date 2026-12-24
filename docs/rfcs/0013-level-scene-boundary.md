@@ -1289,6 +1289,16 @@ and interface) is multiplied by the matrix in linear light, in the pass of the d
 ramp. `None`, the default, needs no pass; a matrix with a number that is not finite counts as `None`. The app gives it
 `ss2_ui::accessibility::correction` of the player's colour-blind mode.
 
+### Amendment 55: the fade distance that orders blended surfaces (T04-085)
+
+- `ModelData` and `SkinnedModelData` gain `fade_distance` (`CModelConfiguration.6`, model space; 0 for none).
+- `Renderer::set_mesh_fade_distance` and `set_skinned_mesh_fade_distance` give it to a mesh; 0 by default.
+- Of the alpha and premultiplied surfaces (amendment 29), those whose placement is nearer than the fade distance times
+  its largest stretch are now drawn first, nearest first; the rest follow farthest first, as before. None writes depth,
+  as in the original, so two overlapping ones of the first group show the farther over the nearer.
+- Only the level's own models and the puppets are given a distance; doors, movers, items, what flies and the view model
+  keep 0.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

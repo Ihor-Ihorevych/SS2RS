@@ -68,3 +68,80 @@ fn asset_export_turns_the_example_texture_into_an_8x8_png() {
     assert_eq!(&buf[0..3], [0xF0, 0x90, 0x20]);
     assert_eq!(&buf[6..9], [0x10, 0x20, 0x60]);
 }
+
+/// `png2tex --format rgb` writes the example's texture back from its own PNG, byte for byte.
+#[test]
+fn png2tex_gives_the_example_texture_back_from_its_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let (png, tex) = (
+        dir.path().join("checker.png"),
+        dir.path().join("checker.tex"),
+    );
+    let run = |args: &[&std::ffi::OsStr]| {
+        let status = Command::new(env!("CARGO_BIN_EXE_asset-export"))
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    let source = texture_path();
+    run(&["tex".as_ref(), source.as_ref(), "-o".as_ref(), png.as_ref()]);
+    run(&[
+        "png2tex".as_ref(),
+        png.as_ref(),
+        "-o".as_ref(),
+        tex.as_ref(),
+        "--format".as_ref(),
+        "rgb".as_ref(),
+    ]);
+    assert_eq!(std::fs::read(tex).unwrap(), checker_file());
+}
+
+/// The sound of the second example mod, `examples/mods/HelloSound`: it replaces the menu's select
+/// sound.
+const BEEP: &str = "examples/mods/HelloSound/Content/SeriousSam2/Sounds/Menu/select2.wav";
+
+/// A 0.15 s two-note beep, 16-bit mono at 22050 Hz: a triangle wave that fades out. Whole numbers
+/// only, so every machine makes the same bytes.
+fn beep_file() -> Vec<u8> {
+    const RATE: u32 = 22_050;
+    const COUNT: i32 = 3_308;
+    let mut data = Vec::new();
+    for i in 0..COUNT {
+        // Samples per period: 660 Hz, then 880 Hz.
+        let period = if i < COUNT / 2 { 33 } else { 25 };
+        let phase = i % period;
+        let triangle = (phase.min(period - phase) * 4 - period) * 12_000 / period;
+        data.extend(((triangle * (COUNT - i) / COUNT) as i16).to_le_bytes());
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend(1u16.to_le_bytes()); // PCM
+    out.extend(1u16.to_le_bytes()); // mono
+    out.extend(RATE.to_le_bytes());
+    out.extend((RATE * 2).to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend(b"data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}
+
+#[test]
+fn the_sound_mods_beep_is_what_the_builder_makes_and_the_engine_plays_it() {
+    let bytes = beep_file();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(BEEP);
+    if std::env::var_os("UPDATE_FIXTURES").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let on_disk = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(on_disk, bytes, "{BEEP} differs from its builder");
+    let sound = ss2_audio::decode::decode(&on_disk).unwrap();
+    assert_eq!((sound.channels, sound.rate), (1, 22_050));
+}

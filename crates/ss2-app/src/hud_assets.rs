@@ -242,6 +242,13 @@ pub(crate) struct HudAssets {
 }
 
 impl HudAssets {
+    /// Give the renderer every picture back (the fonts' atlases are among them).
+    pub(crate) fn destroy(self, renderer: &mut Renderer) {
+        for (handle, _) in self.images.into_values() {
+            renderer.destroy_image(handle);
+        }
+    }
+
     /// Load every picture and both fonts the HUD uses (everything but the crosshairs, which load when wanted).
     pub(crate) fn load(renderer: &mut Renderer, vfs: &dyn Vfs) -> Self {
         let mut assets = Self {

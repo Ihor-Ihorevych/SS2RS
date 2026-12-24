@@ -96,8 +96,12 @@ fn press_use(s: &mut PlaySession) {
 #[test]
 fn the_use_key_gets_in_the_keys_drive_and_the_use_key_gets_out() {
     let (mut s, ride) = session();
+    s.spawn_protection = 3.0;
+    assert!(s.spawn_protected());
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
+    // T09-816: the boot's protection does not shield a rider.
+    assert!(!s.spawn_protected());
     let from = s.gameplay.puppet(ride).unwrap().position;
     let forward = PlayInput {
         movement: Vec3::Z,
@@ -1529,6 +1533,7 @@ fn flies_into_an_enemy(nose: Option<Vec3>) {
     use crate::puppet_body::{Kick, PuppetBody};
     let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
     s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
+        health_bar: Default::default(),
         stretch: 1.0,
         view_origin: Vec3::ZERO,
         view_sitting: None,

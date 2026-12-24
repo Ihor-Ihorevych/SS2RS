@@ -258,7 +258,7 @@ With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. T
 
 The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-restore.md` section 3 step 2) clears the flag. Kill and secret counting was not found to test it.
 
-**The per-level records.** The profile holds one **running record** and a list with one record per level path, both with the fields of section 5 (level path, score, kills, kill total, secrets, secret total, playing time, medal, difficulty, lives, total, cheating). How a "final" record enters the list, and the medal, are T01-342.
+**The per-level records.** The profile holds one **running record** and a list with one record per level path, both with the fields of section 5 (level path, score, kills, kill total, secrets, secret total, playing time, medal, difficulty, lives, total, cheating). How a "final" record enters the list, and the medal, are in section 5.
 
 **`TOTAL_PLAYTIME` and `HIGHSCORE`** are not running counters. They are worked out **each time a save's `.nfo` is written** (`save-game.md` section 2):
 
@@ -268,25 +268,37 @@ The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-resto
 
 So a replayed level does not count twice, and the two values only move when the list or the running game moves.
 
+### 5b. Which next level paths become known (T01-342, medium)
+
+The `MarkStarted` of a last chapter adds the chapter's next level path to the profile's list of known levels (most probably `pp_apliLevelsPlayed`). The path is added only when **all** of these hold:
+
+- there is an active profile and the path is not empty;
+- the level table (`menu-classes-play.md` section 2.1) has an entry with **exactly that world path**, and the entry was made from a level `.nfo`. An entry made for a `.wld` that has no `.nfo` (the `Custom` episode) carries a "no info file" mark and is refused, and so is a path that is not in the table at all;
+- the list does not hold the path yet.
+
+`LOCKED=no` plays no part in this test. The comparison is exact and the table holds `.wld` paths. The chapter's creation reports a next level path that names no existing file and adds no extension, so the stored value should carry `.wld`; this page and `mechanism-classes-world-info.md` write such paths without one, and **no stored value was compared** (open, **low** until it is: without the extension nothing would match). The list therefore means "levels reached": the **next** level is added when a level ends, before it was played.
+
+The same function has two other callers. Building the single-player level list and the movie list first adds one fixed path (its value was not read). The cheat button that unlocks levels adds every table entry whose `MAP_TYPE` has `COOP`, through the same test.
+
 ### 6. `TheEndSequence(movie name)` and its script wrapper (medium)
 
 `macTheEndSequence(movie)` is the level script's command (`level-logic-api.md`: 2 uses); it forwards to `TheEndSequence`. `TheEndSequence` first runs on the host as a **remote call** to every machine (clients run it only when called that way). Then, only if the project instance exists (otherwise a "guard breach" log):
 
-1. **A "start" action** is appended to the project's sequence queue (a marker object; its effect is not read).
+1. **A "start" marker** is appended to the project's sequence queue. When its turn comes it **stops the simulation** (on a server it also clears one field of the network interface, not identified) and is finished at once.
 2. Unless `sam_bSkipMovies` is set: **the level's outro movies** (the movie list of the level's `.nfo` entry, looked up by the running world's name; the level record holds three lists and kind 1 is the one used; that it is the `OUTRO_MOVIE` list is inferred from the call and the key names, **medium**) are queued as movie actions, **the first one at a 0.5 volume argument**, the others at the default (-1: "not specified"); non-empty names only.
 3. **In a local session** (`netIsLocal`): the UI variable `LevelFinished` is set to the world's name and the menu **`CMSStatistics`** is queued (with a 0.5 fade argument). In a networked session the statistics menu is **not** queued here.
 4. If the argument is a non-empty name: **that movie** is queued after them as a movie action (the volume argument -1.0 and the other flags were read but their meaning was not).
-5. **An "end" action** (a second marker) is appended.
+5. **An "end" marker** is appended. When its turn comes it **stops the game** (the running simulation, the network interface and the input bindings are torn down) and queues the **main menu** screen (`CMainMenu`, with the same 0.5 argument), then is finished.
 
 This is not the only opener of `CMSStatistics` (read, medium): when the engine changes from a loaded world to another one, it calls a hook of the project instance which, in a local session, queues the same outro movies (unless skipped), `LevelFinished` and the statistics menu. So **every level change of the campaign shows the statistics**; `TheEndSequence` is for an end without a world change.
 
-The queue plays in order; leaving the last action returns to the game (the world is **not** changed by this function; the level change is the chapter trigger of `chapter-restore.md` section 5). A script that calls it right before triggering the "Next Level Link" chapter gets: outro movies, the statistics screen, then the level change.
+So the sequence **ends the game**: the world stands still behind the movies and the statistics, and after the last of them the player is in the main menu (T01-344).
 
 ### 6a. The sequence queue and its movie actions (T01-344, medium)
 
-**The queue** holds one current action and a waiting list. Each frame: with no current action, the first waiting one is taken and started (an action that fails to start is thrown away and the next one tried); else the current action is stepped, and when it reports that it is done it is ended and deleted, after which unused resources may be freed. An action is added at the **end**, or, for a movie asked for "now" (the movie list of the extras menus), at the **front**: a running action is then put back to wait right behind the new one. Seen action kinds: movie, menu screen, a text card (a filled screen with one line of text that fades in and out, timed, frame rate limited to 20), and the start and end markers that bracket the end sequence. **What the two markers do was not read** (their own functions are not told apart in the decompiled text).
+**The queue** holds one current action and a waiting list. Each frame: with no current action, the first waiting one is taken and started (an action that fails to start is thrown away and the next one tried); else the current action is stepped, and when it reports that it is done it is ended and deleted, after which unused resources may be freed. An action is added at the **end**, or, for a movie asked for "now" (the movie list of the extras menus), at the **front**: a running action is then put back to wait right behind the new one. Seen action kinds: movie, menu screen, a text card (a filled screen with one line of text that fades in and out, timed, frame rate limited to 20), and the start and end markers that bracket the end sequence. The two markers are described in section 6 (T01-344, **medium**, read from the machine code of their start functions, which the decompiled export does not list).
 
-**A movie action** takes: the path, "append or now", a number stored with it (0.5, 2.0 or -1 = none), a frame rate limit (-1 = none; the boot movies use 66), which of two input sets is polled for skipping, and whether a credits file (`.crt`) is looked for beside the movie (1 for the end movie of `TheEndSequence` and the two demo movies, 0 for the level lists and the boot movies). A missing file logs "Can't play movie '...' because file doesn't exist." and queues nothing. One more value given to the engine's movie channel is 1 for every movie; its meaning was not read. **The reader of the stored number was not found**, so whether it is a volume or a fade time is open (0.5 and 2.0 and "first of the list only" look like a fade-in, **low**).
+**A movie action** takes: the path, "append or now", a number stored with it (0.5, 2.0 or -1 = none), a frame rate limit (-1 = none; the boot movies use 66), which of two input sets is polled for skipping, and whether a credits file (`.crt`) is looked for beside the movie (1 for the end movie of `TheEndSequence` and the two demo movies, 0 for the level lists and the boot movies). A missing file logs "Can't play movie '...' because file doesn't exist." and queues nothing. One more value given to the engine's movie channel is 1 for every movie; its meaning was not read. **The stored number is not used by the movie action** (T01-344, medium): all of its own functions (start, end, step, drawing, being put back and resumed) were read and none reads it. The skip fade is the action's own 0.5 s, and the movie volume it fades is the one saved when the action becomes current. A port can drop the number.
 
 **Skip and end.** The movie ends when the engine reports it stopped. The command `ibcStopMoviePlayback` is accepted only after **1.0 s** of playback; it starts a **0.5 s** fade: the picture darkens to black and the movie volume falls in step, then the action is done. A skip ends **one** movie; the next action of the queue then starts.
 
@@ -320,9 +332,9 @@ Nothing here changes the game; a port without achievements can leave both hooks 
 
 ## Open questions
 
-1. (Answered: there is no medal rule, section 5.) **The unlocking test for levels** and what the "always open" test (a level list function) is. **T01-342.**
+1. **Resolved (T01-342):** there is no medal rule (section 5); which paths become known is section 5b; "always open" is `LOCKED=no` (`menu-classes-play.md` section 2.1).
 2. **Resolved (T01-343):** the player hooks are achievement and online-statistics bookkeeping (section 8). Left open there: what enables the tracker, and the time limits of the "run" flags.
-3. **The movie sequencer's** queue, skip and lists are section 6a. Still open: what the start and end markers of the end sequence do, and what reads the number stored with a movie (volume or fade time). **T01-344.**
+3. **Resolved (T01-344):** the movie sequencer's queue, skip, lists, end markers and the unused movie number are sections 6 and 6a.
 4. **Whether the game info entity's boot order lets its restore stick** (section 3.3) and the exact `OnBoot` of secrets, objectives and beacons. **T01-170** (the secrets and objectives page) and **T01-209**.
 5. **Resolved (T01-340):** the playing-time adjustment moves the world start back (section 2, step 4), and the respawn invulnerability is section 2.3a.
 6. **Placement of a booted player: resolved by sections 2.8 to 2.10 (T01-210, T01-411, T01-418).** Left (**T01-418**): which client index the host's own player gets, and what sends the first `CreatePlayer`.

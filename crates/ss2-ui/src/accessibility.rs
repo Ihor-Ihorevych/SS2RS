@@ -343,7 +343,7 @@ pub const MAX_FLASHES_PER_SECOND: usize = 3;
 /// assert_eq!(fired, 3); // ten flashes in a second: three get through
 /// assert!(FlashLimiter::new().allow(0.0, false), "without the option everything is allowed");
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct FlashLimiter {
     recent: Vec<f32>,
 }

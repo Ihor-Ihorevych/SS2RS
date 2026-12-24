@@ -12,13 +12,15 @@
 //! effect's stretch scales the radius and the sizes.
 //!
 //! **Clouds** is a **stand-in** read from the same renderer, with the numbers whose meaning the decompiler lost
-//! chosen: `member_1` puffs on a dome about the effect's centre (`member_14` from the owner), each a quad facing the
+//! chosen: `member_1` puffs on a dome about the effect's centre, each a quad facing the
 //! centre at a distance between `member_2` and `member_3` (plus `member_10`), at a heading that turns slowly (period
 //! `member_8`) and a pitch between `member_4` and `member_5` degrees, as big as `member_6 x (0.5 + member_7 x r)` with
 //! `r` its frame's number; a puff lives for `member_9` seconds and shows two cloud frames that cross-fade (the
 //! first fades out in the second half of its life, the next fades in during the first), coloured between `member_11`
 //! and `member_12`. Only effects with `member_13` set draw (the others are the sun glare stage, which is not
 //! read: `member_26`, `member_16` to `member_22`). Quads are square, their numbers hashed from the puff's number.
+//! `member_14` does not move the puffs: it is the point the shafts of light of the second stage come from (or the
+//! effect's relevant entity in its place, T01-177), and that stage is not drawn (T09-817).
 
 use std::f32::consts::TAU;
 
@@ -145,7 +147,7 @@ pub(crate) fn clouds(
     ] = c.floats_2_to_10;
     let atlas = frames(pe);
     let [from, to] = c.colors_11_12.map(argb_to_rgba);
-    let centre = origin.position + origin.rotation * Vec3::from_array(c.member_14) * stretch;
+    let centre = origin.position;
     let life = life.max(0.01);
     for i in 0..puffs {
         let cycle = time / life + roll(seed, i, 0);

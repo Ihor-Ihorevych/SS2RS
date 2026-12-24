@@ -70,11 +70,12 @@ pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
         "window_mode" => row_key(id).zip(at(&["exclusive", "windowed", "borderless"])),
         "max_fps" => row_key(id).zip(at(&["no limit"])),
         "msaa" => row_key(id).zip(at(&["off"])),
-        // The original's five levels and Custom; ours has no Minimum, and its Ultra is not the original's Maximum by name.
+        // The original's five levels and Custom. Ours are four, so its Minimum has no word here.
         "quality_preset" => row_key(id).zip(match word {
             "low" => Some(1),
             "medium" => Some(2),
             "high" => Some(3),
+            "ultra" => Some(4),
             "custom" => Some(5),
             _ => None,
         }),
@@ -158,5 +159,19 @@ pub fn localize(
                 page.title = translate(&format!("{key}={}", page.title));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_key;
+
+    #[test]
+    fn the_quality_words_take_the_original_s_keys_and_the_top_one_is_its_maximum() {
+        let key = |word, shown| word_key("quality_preset", word, shown);
+        let option = |n| Some(format!("VideoOptions.opslQuality.Option{n:02}"));
+        assert_eq!(key("low", "Low"), option(1));
+        assert_eq!(key("ultra", "Ultra"), option(4));
+        assert_eq!(key("custom", "Custom"), option(5));
     }
 }

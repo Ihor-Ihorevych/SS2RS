@@ -796,6 +796,7 @@ pub fn load_model_parted_by_bone(
         model: ModelData {
             lods: Default::default(),
             cull: None,
+            fade_distance: 0.0,
             name: path.as_str().to_string(),
             parts: rest,
             collision: None,
@@ -1937,6 +1938,7 @@ impl<'a> Loader<'a> {
             model: ModelData {
                 lods,
                 cull: ModelCull::from_files(mesh.distances[2], model.distances[2]),
+                fade_distance: model.distances[0],
                 name: name.to_string(),
                 parts: kept,
                 collision,
@@ -2162,6 +2164,7 @@ impl<'a> Loader<'a> {
         Some(SkinnedModelData {
             lods,
             cull: stat.cull,
+            fade_distance: stat.fade_distance,
             name: name.to_string(),
             skeleton,
             parts,

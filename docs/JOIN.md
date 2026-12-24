@@ -36,7 +36,7 @@ that arrive, repeats a whole snapshot four times, and the whole snapshot **is** 
 holds" below), so a second chunk protocol would only send the same bytes twice. What was missing was the order of things:
 
 1. **Seat.** The host seats the joiner at once (`add_player`: the current chapter's start place, a step to the side per
-   seat, the chapter's weapons and vitals, 1.5 s of protection) and sends the level announcement. From then on the seat is
+   seat, the chapter's weapons and vitals, protection that lasts 3 s from his first action) and sends the level announcement. From then on the seat is
    **loading**: the host sends it **no snapshots**, and while it loads, its body is kept protected every tick
    (`CoopHost::protect_joiner`), because nobody is steering it yet.
 2. **Load.** The client loads the announced level itself (as before). Its transport used to confirm the host's snapshots

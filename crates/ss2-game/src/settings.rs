@@ -1257,7 +1257,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         .hint("Where the HUD sits on a screen wider than 16:9: near the middle, or out to 21:9."),
         RowSpec::new(
             "ui_scale",
-            "Menu size",
+            "Menu and HUD size",
             RowKind::Range {
                 min: UI_SCALE_RANGE.0,
                 max: UI_SCALE_RANGE.1,
@@ -1266,7 +1266,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             &defaults.ui.user_scale.to_string(),
         )
         .format(ValueFormat::Percent)
-        .hint("The size of the menus, the chat and the scoreboard. The HUD keeps its size."),
+        .hint("The size of the HUD, the menus, the chat and the scoreboard."),
     ]
 }
 
@@ -1304,6 +1304,25 @@ fn quality_link() -> PresetSpec {
                     .collect();
                 values.push(("msaa".to_owned(), shown_aa_word(aa).to_owned()));
                 (tier.name().to_owned(), values)
+            })
+            .collect(),
+    }
+}
+
+/// The connection types that stand for a pair of bandwidth limits; `Custom` is any other pair.
+fn connection_link() -> PresetSpec {
+    PresetSpec {
+        row: "connection_type".to_owned(),
+        custom: CONNECTION_WORDS[CONNECTION_PRESETS.len()].to_owned(),
+        presets: CONNECTION_WORDS
+            .iter()
+            .zip(CONNECTION_PRESETS)
+            .map(|(word, (up, down))| {
+                let values = vec![
+                    ("max_bps_down".to_owned(), down.to_string()),
+                    ("max_bps_up".to_owned(), up.to_string()),
+                ];
+                ((*word).to_owned(), values)
             })
             .collect(),
     }
@@ -2071,6 +2090,13 @@ pub fn build_screen_with_all_rows(
     if current.video.anti_aliasing.is_none() {
         screen.leave_unchosen("msaa");
     }
+    // The two limits follow the connection type, and editing one makes the type Custom (the original's connection box).
+    if NETWORK_ROWS.iter().all(|id| screen.row(id).is_some()) {
+        let (up, down) = current.network.limits();
+        screen.load("max_bps_down", &down.to_string())?;
+        screen.load("max_bps_up", &up.to_string())?;
+        screen.link_preset(connection_link())?;
+    }
     Ok(screen)
 }
 
@@ -2445,6 +2471,7 @@ impl GameSettings {
         };
         let mut mode = None;
         let mut size = None;
+        let mut connection = None;
         let mut language = None;
         let mut device = None;
         let mut crosshair = CrosshairSettings::default();
@@ -2471,6 +2498,10 @@ impl GameSettings {
                         .then(|| value.to_owned());
                 }
                 "window_mode" => mode = WINDOW_MODES.iter().find(|(n, _)| *n == value),
+                // The screen's row follows the limits, so the type is put to them after all lines.
+                "connection_type" => {
+                    connection = CONNECTION_WORDS.iter().position(|w| *w == value);
+                }
                 "resolution" => {
                     size = parse_size(value).filter(|&(w, h)| {
                         [w, h].iter().all(|&side| {
@@ -2490,6 +2521,12 @@ impl GameSettings {
                 }
                 _ => {}
             }
+        }
+        // A type with fixed limits wins over the limit lines, which older files saved apart from it.
+        if let Some(&(up, down)) = connection.and_then(|c| CONNECTION_PRESETS.get(c)) {
+            // Both values are in their rows' ranges, and a screen without the rows has nothing to set.
+            let _ = screen.load("max_bps_down", &down.to_string());
+            let _ = screen.load("max_bps_up", &up.to_string());
         }
         let Ok(mut out) = applied_settings_over(&screen, &self) else {
             return self;
