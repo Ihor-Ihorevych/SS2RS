@@ -378,6 +378,9 @@ mod tests {
     fn every_command_is_refused_while_sv_cheats_is_off() {
         let (mut console, cheats) = console();
         for line in [
+            "slowmotion",
+            "timeslower",
+            "timefaster",
             "god",
             "noclip",
             "notarget",

@@ -18,7 +18,8 @@ impl App {
 
     /// How fast the world runs now (T09-817): the time commands' factor, in a single-player game with cheats on.
     pub(super) fn time_factor(&mut self) -> f32 {
-        if self.coop.is_some() || self.coop_wait || !self.dev.cheats_on() {
+        let locked = self.coop.is_some() || self.coop_wait || self.dedicated.is_some();
+        if locked || !self.dev.cheats_on() {
             return 1.0;
         }
         self.dev.cheats().time_factor()
@@ -87,6 +88,9 @@ impl App {
             CheatFlags::default()
         };
         playing.session.set_cheats(flags.god, flags.notarget);
+        if allowed && self.dev.cheats().time_factor() != 1.0 {
+            playing.session.cheat_time();
+        }
         self.dev
             .cheats()
             .set_noclip_flag(playing.session.mode() == Mode::Fly);
