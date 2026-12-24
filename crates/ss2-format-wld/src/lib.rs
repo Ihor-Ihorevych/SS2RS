@@ -78,7 +78,7 @@ use ss2_format_mdl::Model;
 pub use ss2_format_mtr::Modifier;
 use ss2_format_tex::Texture;
 use ss2_meta::{
-    Container, Decoded, FromValue, MetaDeserialize, Object, ObjectRef, TypeSystem, Value,
+    Container, Decoded, FromValue, MetaDeserialize, Object, ObjectRef, Struct, TypeSystem, Value,
 };
 
 const WHAT: &str = ".wld world";
@@ -109,6 +109,33 @@ impl ModelRef {
     }
 }
 
+/// The shape of a [`PrimitiveHull`] (`PrimitiveType`, `wld-geometry.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HullShape {
+    /// The first size is the diameter.
+    Sphere,
+    /// The sizes are the full width, height and depth.
+    Box,
+    /// The diameter and the full length, caps included, along the hull's own y axis.
+    Capsule,
+    /// The diameter and the full height along the hull's own y axis.
+    Cylinder,
+}
+
+/// One `CPrimitiveHull` of a static model, in world space. The sizes are those of the placed object: the
+/// placement's scale is already in them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimitiveHull {
+    /// What it is.
+    pub shape: HullShape,
+    /// The three stored sizes, in metres ([`HullShape`] says what each is).
+    pub size: Vec3,
+    /// Its turn.
+    pub rotation: Quat,
+    /// Its middle.
+    pub translation: Vec3,
+}
+
 /// One `CStaticModelEntity`: a model placed in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StaticModel {
@@ -128,6 +155,10 @@ pub struct StaticModel {
     /// Whether the entity has a mechanism and so at least one collision hull (`.10` not null).
     /// The hull is the model's own collision mesh for static level geometry.
     pub has_hull: bool,
+    /// The primitive hulls of the entity's mechanism, in world space, when it has no model hull: what the original
+    /// collides in place of the model's collision mesh (T09-139). Empty for a model hull, and when one of the hulls
+    /// cannot be read.
+    pub hulls: Vec<PrimitiveHull>,
     /// The baked lightmap of this placement, `None` when its model instance has no oven
     /// modifier, or when the chain to it is broken (no modifier list, a reference to an object
     /// that is not in the file, a modifier of the wrong shape).
@@ -1856,6 +1887,7 @@ impl World {
             c.lit_instances += usize::from(n > 0);
             c.several += usize::from(n > 1);
         }
+        let own_hulls = own_hulls(&g);
         // The chain's handles (entity object ids), resolved to chapter indices at the end.
         let mut first_chapter: Option<Option<u32>> = None;
         let mut chapter_ids: Vec<u32> = Vec::new();
@@ -1896,7 +1928,7 @@ impl World {
                     let record = records.get(&o.id).copied();
                     world
                         .static_models
-                        .push(static_model(&g, o, record, serial, name)?);
+                        .push(static_model(&g, o, record, serial, name, &own_hulls)?);
                 }
                 "CCubeBackgroundEntity" => {
                     let record = records.get(&o.id).copied();
@@ -2000,6 +2032,7 @@ fn static_model(
     record: Option<&Object>,
     serial: u32,
     name: String,
+    own_hulls: &HashMap<u32, Vec<PrimitiveHull>>,
 ) -> Result<StaticModel> {
     let entity: StaticModelEntity = g.typed(o, "a static model entity")?;
     let what = format!("the renderable of static model {}", o.id);
@@ -2021,6 +2054,12 @@ fn static_model(
         translation,
         scale: instance.scale.into(),
         has_hull: entity.mechanism.0.is_some(),
+        hulls: entity
+            .mechanism
+            .0
+            .and_then(|m| own_hulls.get(&m))
+            .cloned()
+            .unwrap_or_default(),
         lightmap: g.lightmap(instance_object),
         modifiers: g.instance_modifiers(instance_object),
         configured_animation: g
@@ -2032,6 +2071,72 @@ fn static_model(
             .is_some_and(|s| s.setting == 1),
         cull_distance: distances.as_ref().and_then(|d| own(d.cull)),
         fade_length: distances.as_ref().and_then(|d| own(d.fade)),
+    })
+}
+
+/// The primitive hulls of every mechanism that has no model hull, by the mechanism's object id. A mechanism with a
+/// hull that cannot be read is left out, so that its placement collides as before.
+fn own_hulls(g: &Graph<'_>) -> HashMap<u32, Vec<PrimitiveHull>> {
+    let mut hulls: HashMap<u32, Vec<PrimitiveHull>> = HashMap::new();
+    let mut not_wanted: Vec<u32> = Vec::new();
+    for o in g.decoded.objects.iter().chain(&g.decoded.extra) {
+        let class = g.class_of(o);
+        if !matches!(class, "CModelHull" | "CPrimitiveHull") {
+            continue;
+        }
+        let Some(hull) = o.value.as_struct() else {
+            continue;
+        };
+        let Some(mechanism) = g
+            .types()
+            .member(hull, "CHull", "9")
+            .and_then(Value::as_ref_id)
+        else {
+            continue;
+        };
+        match (class, primitive_hull(g, o, hull)) {
+            ("CPrimitiveHull", Some(read)) => hulls.entry(mechanism).or_default().push(read),
+            _ => not_wanted.push(mechanism),
+        }
+    }
+    for mechanism in not_wanted {
+        hulls.remove(&mechanism);
+    }
+    hulls
+}
+
+fn primitive_hull(g: &Graph<'_>, o: &Object, hull: &Struct) -> Option<PrimitiveHull> {
+    let desc = g.types().member(hull, "CPrimitiveHull", "1")?.as_struct()?;
+    let shape = match g.types().member(desc, "CPrimitiveDesc", "1")? {
+        Value::Enum { value, .. } => i64::from(*value),
+        other => other.as_i64()?,
+    };
+    let shape = match shape {
+        0 => HullShape::Sphere,
+        1 => HullShape::Box,
+        2 => HullShape::Capsule,
+        3 => HullShape::Cylinder,
+        _ => return None,
+    };
+    let size = |name: &str| {
+        g.types()
+            .member(desc, "CPrimitiveDesc", name)
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
+    let aspect: Aspect = g.typed(o, "a hull").ok()?;
+    let (rotation, translation) = aspect.world.split();
+    let length = rotation.length();
+    (length.is_finite() && length > 1e-6 && translation.is_finite()).then_some(PrimitiveHull {
+        shape,
+        size: Vec3::new(
+            size("2")?,
+            size("3").unwrap_or(0.0),
+            size("4").unwrap_or(0.0),
+        ),
+        rotation: rotation / length,
+        translation,
     })
 }
 

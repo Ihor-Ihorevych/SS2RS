@@ -4,8 +4,9 @@
 //! takes, carries and throws ([`crate::play::PlaySession`] has the keys).
 //!
 //! **Stand-ins, labelled.** A taken prop turns as [`super::carry_glue`] says, follows the
-//! view without a joint (a wall stops it short) and falls as a [`FreeBody`] of the ball that fits
-//! its smallest side. A prop that is hit or pushed by the walking player moves the same way
+//! view without a joint (a wall stops it short) and falls as a [`FreeBody`]: swept as its own box
+//! when it has one compact one, else (and where the box is not clear) as the ball that fits its
+//! smallest side. A prop that is hit or pushed by the walking player moves the same way
 //! (T07-068, [`crate::prop_push`]), and so does one that lay on it. A prop on a joint and
 //! one with no mechanism cannot be taken. A prop too heavy for the grip to lift (T09-298) is
 //! dragged along the floor, not turned, and when let go it is struck where it was held and spins.
@@ -13,16 +14,16 @@
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::{Aabb, Ray};
-use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::query::{ColliderId, Shape, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::{GameplayWorld, Riding, player_entity_id};
 use crate::fluids::{self, Fluid, PropSplash, Soak};
-use crate::free_body::{FreeBody, Motion, Wet, solid_filter};
+use crate::free_body::{FreeBody, Motion, Wet, Whole, solid_filter};
 use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
-use crate::prop_hulls::bounds_of;
+use crate::prop_hulls::{HullKind, PlacedHull, bounds_of};
 use crate::weights::{MotorAxis, ObjectManipulation, PLAYER_MASS, SLIDER_STEP, Slider};
 
 /// How far under the top of a hull a thing's foot may be to stand on it, metres.
@@ -530,6 +531,7 @@ impl GameplayWorld {
         prop.loose = None;
         prop.grip = None;
         prop.spin = Vec3::ZERO;
+        prop.hand_velocity = Vec3::ZERO;
         prop.tumbling = false;
         let under = bounds_of(prop.hulls());
         self.carried = Some(id);
@@ -542,6 +544,16 @@ impl GameplayWorld {
         self.raise_spawner_event("BeenTaken", id);
         self.raise_spawner_event("ObjectTaken", player_entity_id(self.carrier_slot));
         true
+    }
+
+    /// Whether the player who carries, or asks to, stands on the prop `id`: the original takes
+    /// nothing from under its own feet and lets go of what it comes to stand on.
+    fn carrier_stands_on(&self, id: EntityId) -> bool {
+        let player = self.players.get(&player_entity_id(self.carrier_slot));
+        let hulls = self.props.get(&id).and_then(|p| bounds_of(p.hulls()));
+        player
+            .zip(hulls)
+            .is_some_and(|(p, b)| on_top(b.min, b.max, p.position, PLAYER_HULL_RADIUS * 0.5))
     }
 
     /// Take the prop `id` as [`Self::take_prop`] does, taking hold of it where the view from `eye`
@@ -561,7 +573,7 @@ impl GameplayWorld {
                     (point - b.center()).clamp(-b.half_extents(), b.half_extents())
                 })
             });
-        let taken = self.take_prop(id);
+        let taken = !self.carrier_stands_on(id) && self.take_prop(id);
         if let (true, Some(at), Some(prop)) = (taken, at, self.props.get_mut(&id)) {
             prop.grab = at;
         }
@@ -580,7 +592,9 @@ impl GameplayWorld {
         }
     }
 
-    /// Let go of the carried prop with `velocity`; its scripts get `BeenThrown`.
+    /// Let go of the carried prop, giving it `velocity` on top of what the hands were moving it
+    /// with (the original only deletes the joint, and a throw is an impulse); its scripts get
+    /// `BeenThrown`.
     pub fn release_prop(&mut self, velocity: Vec3) -> bool {
         let Some(id) = self.carried.take() else {
             return false;
@@ -592,7 +606,7 @@ impl GameplayWorld {
             let mut body =
                 FreeBody::new(prop.position, false).with_own_collider(ColliderId(id.to_u64()));
             // A body at rest in mid-air would be left there: give it a push downwards.
-            body.launch(velocity + Vec3::NEG_Y * 0.1, false);
+            body.launch(velocity + prop.hand_velocity + Vec3::NEG_Y * 0.1, false);
             prop.loose = Some(body);
             prop.spin = off_centre_spin(prop, velocity, limits);
             self.items_revision += 1;
@@ -612,6 +626,10 @@ impl GameplayWorld {
         dt: f32,
     ) {
         let Some(id) = self.carried else { return };
+        if self.carrier_stands_on(id) {
+            self.release_prop(Vec3::ZERO);
+            return;
+        }
         let limits = self.carry_limits();
         let gravity = self.gravity;
         let Some((prop, bounds)) = self
@@ -628,6 +646,7 @@ impl GameplayWorld {
                 p.carried = false;
             }
             self.carried = None;
+            self.raise_spawner_event("ObjectThrown", player_entity_id(self.carrier_slot));
             return;
         };
         let room = bounds.half_extents().min_element();
@@ -652,8 +671,12 @@ impl GameplayWorld {
         if dragged {
             by.y = floor_follow(physics, id, &bounds, by, speed * dt.max(0.0));
         }
+        prop.hand_velocity = Vec3::ZERO;
         if by.length() > MOVED {
             prop.shift(by);
+            if dt > 0.0 {
+                prop.hand_velocity = by / dt;
+            }
             self.items_revision += 1;
         }
         self.turn_carried(id, forward, dt);
@@ -726,31 +749,27 @@ impl GameplayWorld {
                 own.friction *= ROLLING;
             }
             let surfaces = self.surfaces.for_body(own);
-            let to = if water.is_empty() {
-                body.step(
-                    physics,
-                    &hull,
-                    centre,
-                    prop.position,
-                    gravity,
-                    false,
-                    dt,
-                    surfaces,
-                )
-            } else {
-                let wet = |origin: Vec3| Wet::of(column(origin).map(|(soak, _)| soak), own.density);
-                body.step_wet(
-                    physics,
-                    &hull,
-                    centre,
-                    prop.position,
-                    gravity,
-                    false,
-                    dt,
-                    surfaces,
-                    &wet,
-                )
+            // T09-814: a box is swept as its own hull.
+            let whole = whole_of(prop.hulls(), prop.position);
+            let wet = |origin: Vec3| {
+                if water.is_empty() {
+                    Wet::DRY
+                } else {
+                    Wet::of(column(origin).map(|(soak, _)| soak), own.density)
+                }
             };
+            let to = body.step_whole(
+                physics,
+                whole,
+                &hull,
+                centre,
+                prop.position,
+                gravity,
+                false,
+                dt,
+                surfaces,
+                &wet,
+            );
             let by = to - prop.position;
             prop.loose = Some(body);
             if by.length() > MOVED {
@@ -760,6 +779,7 @@ impl GameplayWorld {
             if !water.is_empty() {
                 let touch = column(prop.position);
                 if fluids::splash_due(&mut prop.water_idle, touch.is_some(), dt)
+                    && !prop.effects_off
                     && let Some((Soak { ratio, .. }, low)) = touch
                 {
                     splashes.push(PropSplash {
@@ -863,6 +883,32 @@ impl GameplayWorld {
             self.release_prop(Vec3::ZERO);
         }
     }
+}
+
+/// The longest side of a box that is swept as itself over its shortest.
+const COMPACT: f32 = 4.0;
+
+/// The shape a free prop with one compact box hull is swept as (T09-814), its origin at
+/// `position`: its box as it is turned. Every other prop moves as the ball: measured on the
+/// levels, round and many-hulled ones and long ones (the logs of `2_3_branchester`) then fell
+/// through the ground or did not settle.
+fn whole_of(hulls: &[PlacedHull], position: Vec3) -> Option<Whole> {
+    let [hull] = hulls else {
+        return None;
+    };
+    let HullKind::Box { half } = hull.kind else {
+        return None;
+    };
+    if half.max_element() > COMPACT * half.min_element() {
+        return None;
+    }
+    Some(Whole {
+        shape: Shape::TurnedBox {
+            half_extents: half,
+            rotation: hull.rotation,
+        },
+        middle: hull.position - position,
+    })
 }
 
 #[cfg(test)]

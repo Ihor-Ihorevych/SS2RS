@@ -1,16 +1,20 @@
 //! Physics queries (roadmap T07-017): the BVH, mesh ray casts and sphere sweeps, and the named
 //! workload "300 AI + 500 debris + projectiles" as one tick of queries. Synthetic scenes only (no
-//! game data); the numbers and what they mean are in `docs/PERF_BUDGETS.md` section 5.6.
+//! game data); the numbers and what they mean are in `docs/PERF_BUDGETS.md` section 5.7.
 
 use std::hint::black_box;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use ss2_core::math::Vec3;
+use ss2_core::math::{Vec2, Vec3};
+use ss2_game::ai::AiProfile;
+use ss2_game::entities::GameplayWorld;
+use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
 use ss2_physics::geometry::{Aabb, Ray};
 use ss2_physics::query::{
     ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, Shape, SpatialQuery,
 };
 use ss2_physics::spatial::{Bvh, Layers, TriMesh};
+use ss2_sim::{Record, RecordValue, Transform};
 
 /// A small deterministic generator, so every run measures the same scene.
 struct Lcg(u64);
@@ -279,6 +283,83 @@ fn horde_tick(c: &mut Criterion) {
     group.finish();
 }
 
+/// The game's own part of a tick (T07-017c): four players' character controllers and the think step
+/// of 300 enemies over the same kind of terrain. The enemies have no behaviour file (no game data),
+/// so they run the shared stand-in AI; no animation and no attacks' effects.
+fn gameplay_tick(c: &mut Criterion) {
+    let mut group = c.benchmark_group("physics_horde_tick");
+    let mesh = terrain(128);
+    let triangles = mesh.triangle_count();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(mesh, vec![PhysMaterialId(1); triangles])
+        .expect("one material per triangle");
+
+    let walk = WalkConfig::PROVISIONAL;
+    let input = WalkInput {
+        wish: Vec2::new(0.0, 1.0),
+        ..WalkInput::default()
+    };
+    group.bench_function("controller_4_players", |b| {
+        b.iter_batched(
+            || {
+                // Stood on the ground first, so that what is timed is walking and not a fall.
+                [-6.0, -2.0, 2.0, 6.0].map(|x| {
+                    let mut walker = Walker::new(Vec3::new(x, 4.0, 0.0));
+                    let still = WalkInput::default();
+                    for _ in 0..120 {
+                        walker.step(
+                            &physics,
+                            &walk,
+                            Vec3::new(0.0, -20.0, 0.0),
+                            &still,
+                            1.0 / 60.0,
+                        );
+                    }
+                    walker
+                })
+            },
+            |mut walkers| {
+                for walker in &mut walkers {
+                    walker.step(
+                        &physics,
+                        &walk,
+                        Vec3::new(0.0, -20.0, 0.0),
+                        &input,
+                        1.0 / 60.0,
+                    );
+                }
+                walkers
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    let mut rng = Lcg(5);
+    let puppets: Vec<Record> = (1..=300)
+        .map(|id| {
+            let at = [rng.range(-60.0, 60.0), 3.0, rng.range(-60.0, 60.0)];
+            Record {
+                placement: Some(Transform::from_translation(at)),
+                ..Record::new(id, "SLeggedCharacterEntity")
+            }
+            .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+            .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+            .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+        })
+        .collect();
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&puppets);
+    assert_eq!(world.puppet_count(), 300, "the workload's enemies");
+    physics.set_dynamic(world.colliders());
+    let profile = AiProfile::default();
+    let players = [Vec3::new(0.0, 3.0, 0.0)];
+    group.bench_function("ai_think_300_puppets", |b| {
+        b.iter(|| black_box(world.think_ai(&physics, &players, &profile, 1.0 / 60.0)));
+    });
+    group.finish();
+}
+
 /// A fixed pseudo-random direction component in -1..1 for the projectile set.
 fn rng_dir() -> f32 {
     use std::cell::Cell;
@@ -293,5 +374,5 @@ fn rng_dir() -> f32 {
     })
 }
 
-criterion_group!(benches, bvh, mesh, horde_tick);
+criterion_group!(benches, bvh, mesh, horde_tick, gameplay_tick);
 criterion_main!(benches);

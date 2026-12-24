@@ -261,7 +261,10 @@ level ids; a create starts an entity record (class, level id, time, decoded body
 unknown handle starts a record for a static level entity; updates apply to the live record; a delete ends it.
 For puppets, **died** = the first time the alive bit is 0 or the health is at most 0, and the position track
 is members 30 to 32. Projectiles, items, debris and props have their position in their placement members, and a
-projectile's parameter file is member 3. The parameter file's folder tells enemies (`Puppets/Enemies/`, `Turrets/`, `Vehicles/`)
+projectile's parameter file is member 3. The chapter the player was in when the recording began is player member 111
+(108 in the shipped demos' shorter table), a handle the remap list turns into the chapter entity's level id; all five
+demos of this install carry it (T09-110). The scripts' own progress is not in the stream, and of the enemies killed
+before the recording only their number (the game info's kills). The parameter file's folder tells enemies (`Puppets/Enemies/`, `Turrets/`, `Vehicles/`)
 from NPCs (`Puppets/NPCs/`). `ss2_format_dem::timeline::Timeline` does exactly this.
 
 `Demo_0001` (`2_3_Branchester`, 45.4 s): 17 enemy puppets appear (12 die), 8 NPCs, one player whose track

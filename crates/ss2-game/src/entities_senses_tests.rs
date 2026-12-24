@@ -216,6 +216,7 @@ fn a_turret_and_a_patrol_take_no_foe_from_a_shot() {
         goal: None,
         macro_started: false,
         braking: false,
+        arrived: false,
     });
     world.emit_player_shot(player);
     run_in(&mut world, &physics, player, 1.5);

@@ -52,7 +52,7 @@ A **static sound entity** (`SStaticSoundEntity`, properties `SStaticSoundPropert
 | Group | Hot spot | Fall-off |
 |---|---|---|
 | Puppet sounds | 10 | 150 (50 for other puppets) |
-| Moving sounds | 10 (5) | 125 (50) |
+| Moving sounds | 5 (10) | 125 (50) |
 | Step sounds | 1 or 5 | 25 |
 | Weapon sounds | 2 | 60 |
 | Door sounds | 1 | 50 |

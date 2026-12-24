@@ -50,11 +50,8 @@
 //! extra-life-every-10,000-points threshold (`item-classes-vitals.md` section 4); an
 //! [`ItemEffect::Life`] pickup *also* grants a life directly there
 //! (`SinglePlayerCampaign::grant_life`), on top of its own fixed score. The "serious score"
-//! multiplier (`ggp_slSeriousScoreMultiplier`, T09-049, `crate::power_ups` module docs) now scales
-//! every score credit [`crate::play::PlaySession`] adds through `SinglePlayerCampaign::add_score`
-//! while [`crate::items::PowerUpIndex::Score`] is active — this module's own [`try_apply`] still
-//! returns the *unscaled* amount; the multiplying happens at the one place that actually calls
-//! `add_score`.
+//! multiplier (`ggp_slSeriousScoreMultiplier`, T09-049, `crate::power_ups` module docs) scales
+//! kills only: a pickup's score is never multiplied (T09-834).
 //!
 //! **The repair item** (T09-321, `CRepairItemEntity`, [`ItemEffect::Repair`]) mends what the player rides, which only
 //! `crate::entities::GameplayWorld` knows: [`repairs`] is its rule, and [`try_apply`] refuses it. Power-up **effects** and **timing** (`item-classes-vitals.md` section
@@ -101,8 +98,6 @@ const SERIOUS_BOMB: u16 = 11;
 
 /// `item-classes.md` section 5 rule 7: an ammunition pickup's own score.
 const AMMO_SCORE: u32 = 5;
-/// Rule 7: an ammunition pack's own score.
-const PACK_SCORE: u32 = 30;
 /// Rule 7: a power-up's own score.
 const POWERUP_SCORE: u32 = 50;
 /// Rule 7: a weapon pickup's own score.
@@ -617,7 +612,8 @@ pub fn try_apply(
                     inventory.add(kind, amount);
                 }
             }
-            PACK_SCORE
+            // A pack is an ammunition item with no score of its own (T09-834).
+            AMMO_SCORE
         }
         ItemEffect::Weapon {
             index,
@@ -628,8 +624,7 @@ pub fn try_apply(
             // The serious bomb's `IsNeeded` asks only about its ammunition, owned or not.
             if index == SERIOUS_BOMB || weapons.owned().contains(index) {
                 // `IsNeeded` once already owned: only while its own ammunition is below the cap
-                // (`weapon-pickups.md` section 4); a weapon with no ammunition kind is then never
-                // needed a second time.
+                // (`weapon-pickups.md` section 4). No weapon pickup is without an ammunition kind.
                 let kind = ammo_kind?;
                 let inventory = weapons.ammo_mut();
                 if inventory.count(kind) >= inventory.most(kind) {

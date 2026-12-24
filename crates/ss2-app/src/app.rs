@@ -1301,6 +1301,7 @@ impl App {
             match request {
                 ConsoleRequest::Quit => self.exit = true,
                 ConsoleRequest::Players => self.print_players(), // T08-062
+                ConsoleRequest::Inspect => self.print_inspect(),
                 ConsoleRequest::Kick(slot) => {
                     let (text, kind) = match &mut self.coop {
                         Some(coop) if !coop.is_client() => match coop.kick(slot) {
@@ -1411,7 +1412,7 @@ impl App {
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
         let mut weapon_cache = WeaponDataCache::new(false);
         // T09-039: which overlays are on is `r_debug`'s (the gameplay one unless switched off).
-        let mut debug_draw = DebugDraw::new(4096, 0);
+        let mut debug_draw = DebugDraw::new(16_384, 128);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         // T07-091: the loading thread has usually made the session and its effects already.
         let (mut session, mut ready_particles) = match prepared {
@@ -1457,6 +1458,10 @@ impl App {
             .unwrap_or_default()
             .for_enemies(multiplier)
             .level_start(carried.as_ref());
+        // T09-834: a level started on its own at a later chapter has the earlier weapons too.
+        if let Some(own) = session.join_inventory().filter(|_| carried.is_none()) {
+            start = own;
+        }
         if chapter.is_none() && start.preferred_weapon.is_none() {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
         }
@@ -3810,6 +3815,9 @@ impl App {
         // T09-039: this frame's debug lines (live-projectile crosses and fading impact marks);
         // empty outside `Playing`, which also clears whatever the renderer drew last.
         let mut debug_lines = Vec::new();
+        // T11-005: asked before the level is borrowed below.
+        let developer = self.developer_on();
+        self.dev.set_labels(DrawList::default());
         // T10-047: the original's menus, once their pictures and fonts are read.
         if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
             self.menu_view.load(renderer, vfs);
@@ -4626,6 +4634,9 @@ impl App {
                         .filter_map(|(id, _)| playing.session.gameplay().mover_position(id)),
                     DebugColor::MAGENTA,
                 );
+                if developer {
+                    crate::dev_layers::draw(&mut playing.debug_draw, &playing.session);
+                }
                 debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section
                 // summary point 5) needs the window's aspect ratio, widened and clamped there.
@@ -4668,12 +4679,24 @@ impl App {
                         tracing::warn!(error = %e, "viewmodel weapon not hidden");
                     }
                 }
+                if developer {
+                    let labels =
+                        crate::dev_layers::labels(&playing.debug_draw, &camera, window.0, window.1);
+                    self.dev.set_labels(labels);
+                }
                 // T04-013: the effect entities' particles, stepped by the play time since the last
                 // frame (a paused game holds them still) and seen from the final camera.
                 // T06-030: what the fight sounds like, from the same events the particles show.
                 frame_stats::step(&mut self.stats, "HUD and debug lines", &mut step);
-                let events = playing.session.take_combat_fx();
+                let mut events = playing.session.take_combat_fx();
                 if let Some(vfs) = self.levels.vfs() {
+                    let broke = playing
+                        .particles
+                        .as_ref()
+                        .map_or_else(Vec::new, |p| p.projectile_breaks(&events));
+                    self.sound
+                        .projectiles_broke(&mut playing.sounds, vfs, &broke);
+                    events.extend(broke.into_iter().map(ss2_game::combat_fx::CombatFx::Broke));
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
                     let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);

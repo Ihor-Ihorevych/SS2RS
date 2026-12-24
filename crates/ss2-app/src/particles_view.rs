@@ -46,6 +46,8 @@ struct EntityEffect {
     handle: EffectHandle,
     state: EffectState,
     emitting: bool,
+    /// The script starts applied ([`GameplayWorld::effect_starts`]).
+    starts: u32,
 }
 
 /// The particle effects of the level being played.
@@ -113,6 +115,7 @@ impl LevelParticles {
                 handle,
                 state: EffectState::Idle,
                 emitting: false,
+                starts: 0,
             });
         }
         // T09-273: and what the items, placed or yet to be made, glow with.
@@ -210,6 +213,14 @@ impl LevelParticles {
         self.combat.update(fight, &mut play);
     }
 
+    /// [`CombatParticles::projectile_breaks`].
+    pub(crate) fn projectile_breaks(
+        &self,
+        events: &[ss2_game::combat_fx::CombatFx],
+    ) -> Vec<ss2_game::debris::ModelBreak> {
+        self.combat.projectile_breaks(events)
+    }
+
     /// `dt` seconds of the breath of the player whose eyes are `eyes`, frozen to `ratio` (T09-318); how loud the shiver
     /// is when one is due.
     pub(crate) fn cold_breath(
@@ -281,14 +292,20 @@ impl LevelParticles {
         for e in &mut self.entities {
             let state = gameplay.effect_state(e.entity).unwrap_or_default();
             let emitting = gameplay.effect_emitting(e.entity).unwrap_or(false);
-            if state != e.state {
+            let starts = gameplay.effect_starts(e.entity);
+            if begins_anew((e.state, e.starts), (state, starts)) {
                 match state {
                     EffectState::Started => self.system.start(e.handle),
                     EffectState::Stopped | EffectState::Idle => self.system.stop(e.handle),
                     // Dies out: no new particles; the entity is not deleted (only code-spawned effects are).
                     EffectState::Terminating => self.system.set_emitting(e.handle, false),
                 }
+                if state == EffectState::Started {
+                    // The system's start emits.
+                    e.emitting = true;
+                }
                 e.state = state;
+                e.starts = starts;
             }
             if emitting != e.emitting {
                 self.system.set_emitting(e.handle, emitting);
@@ -402,6 +419,12 @@ impl LevelParticles {
             self.textures_for = None;
         }
     }
+}
+
+/// Whether an effect entity's state is to be applied again: it changed, or a script started the running
+/// effect once more (`Start` always runs the started state, which plays the effect from its beginning).
+fn begins_anew(applied: (EffectState, u32), now: (EffectState, u32)) -> bool {
+    applied.0 != now.0 || (now.0 == EffectState::Started && applied.1 != now.1)
 }
 
 /// The level's static geometry as the particles' ray target (the engine casts one ray per particle per frame).

@@ -377,7 +377,7 @@ impl GameplayWorld {
             let Some(prop) = self.props.get_mut(&id) else {
                 continue;
             };
-            if speed <= FX_SPEEDS.0 || prop.touch_wait > 0.0 {
+            if prop.effects_off || speed <= FX_SPEEDS.0 || prop.touch_wait > 0.0 {
                 continue;
             }
             prop.touch_wait = FX_GAP;

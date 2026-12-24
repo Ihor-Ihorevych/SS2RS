@@ -363,6 +363,27 @@ impl CombatParticles {
         self.flames.values().map(Vec::len).sum()
     }
 
+    /// The models that break as the projectiles among `events` burst: the original's `OnExplode` also
+    /// plays the destruction configuration of the projectile's model (the comets', rocks' and
+    /// snowball's pieces, sounds and camera shake), which most models do not have.
+    pub(crate) fn projectile_breaks(&self, events: &[CombatFx]) -> Vec<ModelBreak> {
+        events
+            .iter()
+            .filter_map(|event| {
+                let CombatFx::Burst(burst) = event else {
+                    return None;
+                };
+                let visual = self.projectiles.get(&burst.source)?;
+                Some(ModelBreak::new(
+                    visual.model.clone(),
+                    burst.position,
+                    look_along(burst.direction),
+                    visual.stretch_at(burst.fire_power),
+                ))
+            })
+            .collect()
+    }
+
     /// How many one-shot (or dying) effects are tracked.
     #[cfg(test)]
     pub(crate) fn one_shot_count(&self) -> usize {

@@ -1568,13 +1568,10 @@ fn a_serious_damage_pickup_multiplies_the_players_own_outgoing_damage() {
     );
 }
 
-/// "Serious score" (`ggp_slSeriousScoreMultiplier` = 5, `crate::power_ups` module docs): the
-/// power-up's own pickup score is credited unmultiplied (it is what *starts* the multiplier, not
-/// a beneficiary of it — same order the original's `OnPicked` then `ReceivePowerUp` implies), but
-/// a second pickup collected afterwards, while the power-up is active, scores five times its own
-/// fixed amount.
+/// T09-834: "serious score" multiplies what the player brain receives (kills), never a pickup's
+/// score, which the original hands to the game info directly (`item-classes.md` section 5 rule 7).
 #[test]
-fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
+fn serious_score_does_not_multiply_a_pickup() {
     let mut s = session();
     let at = s.camera().position;
     let report =
@@ -1589,6 +1586,8 @@ fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
         "the power-up's own fixed pickup score (item-classes.md rule 7), unmultiplied"
     );
     assert!(s.is_power_up_active(PowerUpIndex::Score));
+
+    assert_eq!(s.scored(100), 100 * power_ups::SCORE_MULTIPLIER, "a kill");
 
     let report = s.gameplay.spawn_records(&[Record {
         placement: Some(Transform::from_translation([at.x, at.y, at.z])),
@@ -1605,8 +1604,8 @@ fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
     assert_eq!(picked.len(), 1);
     assert_eq!(
         s.game_mode().score(),
-        50 + 100 * power_ups::SCORE_MULTIPLIER,
-        "the treasure's own 100 points, times 5, on top of the power-up's own unmultiplied 50"
+        50 + 100,
+        "the treasure's own 100 points, on top of the power-up's own 50"
     );
 }
 
@@ -4216,6 +4215,28 @@ fn kill_all_kills_every_puppet_and_marks_the_level_cheated() {
     assert_eq!(s.cheat_kill_all(), 2);
     assert_eq!(s.gameplay.puppet_count(), 0);
     assert!(s.level_statistics(0).cheated);
+}
+
+#[test]
+fn spawn_puts_copies_in_front_of_the_player_and_marks_the_level_cheated() {
+    let mut s = session();
+    assert!(
+        s.cheat_spawn("kleer", 1)
+            .unwrap_err()
+            .contains("no characters")
+    );
+    assert!(!s.level_statistics(0).cheated);
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 10, cam.position + cam.forward() * 3.0);
+    s.gameplay.puppet_mut(id).unwrap().params_path = Some("x/Kleer.ep".into());
+    assert_eq!(s.cheat_spawn("kleer", 2).unwrap(), "spawned 2 x kleer");
+    assert_eq!(s.gameplay.puppet_count(), 3);
+    assert!(s.level_statistics(0).cheated);
+    let feet = s.feet();
+    for p in s.gameplay.alive_puppets().filter(|p| p.entity != id) {
+        let to = p.position - feet;
+        assert!(to.dot(cam.forward()) > 1.0, "{to}");
+    }
 }
 
 #[test]

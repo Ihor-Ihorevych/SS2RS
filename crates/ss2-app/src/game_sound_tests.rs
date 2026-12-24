@@ -19,6 +19,7 @@ fn setup(entity: EntityId, flags: u32, autoplay: bool) -> StaticSoundSetup {
         fall_off: 100.0,
         position: Vec3::new(5.0, 1.0, -3.0),
         cone: None,
+        of_effect: false,
     }
 }
 
@@ -775,4 +776,79 @@ fn a_cone_follows_the_listener() {
         panic!("{:?}", audio.calls())
     };
     assert_eq!(audio.voice(voice).unwrap().1.volume, 0.5);
+}
+
+/// A lowered sound takes longer: its loop ends, and its waiting play fades out, by the time it takes at its pitch;
+/// a plain `PlayOnce` is still stopped after the file's length.
+#[test]
+fn a_static_sounds_times_follow_its_pitch_as_the_originals_do() {
+    let slow = |flags| {
+        let mut s = setup(ENTITY, flags, false);
+        s.pitch = 0.5;
+        s
+    };
+    let command = |audio: &mut NullAudio, sounds: &mut LevelSounds, c: StaticSoundCommand| {
+        step(sounds, audio, &[c], 0.0);
+    };
+    let wait = |audio: &mut NullAudio, sounds: &mut LevelSounds, dt: f32| {
+        step(sounds, audio, &[], dt);
+    };
+
+    // A 4 s file at half pitch loops in 8 s and stops 0.05 s short of the end of its round.
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[slow(7)]);
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::PlayLooping(ENTITY),
+    );
+    wait(&mut audio, &mut sounds, 1.0);
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::StopLooping(ENTITY),
+    );
+    wait(&mut audio, &mut sounds, 6.9);
+    assert_eq!(audio.playing_count(), 1, "still in its round at 7.9 s");
+    wait(&mut audio, &mut sounds, 0.06);
+    assert_eq!(audio.playing_count(), 0);
+
+    // PlayOnceWait with a 2 s fade-out: full until 6 s, half at 7 s.
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[slow(7)]);
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::PlayOnceWait(ENTITY, 0.0, 2.0),
+    );
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!("{:?}", audio.calls())
+    };
+    wait(&mut audio, &mut sounds, 7.0);
+    assert!((audio.voice(voice).unwrap().1.volume - 0.25).abs() < 1e-5);
+
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[slow(7)]);
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::PlayOnce(ENTITY),
+    );
+    wait(&mut audio, &mut sounds, 3.9);
+    assert_eq!(audio.playing_count(), 1);
+    wait(&mut audio, &mut sounds, 0.2);
+    assert_eq!(audio.playing_count(), 0, "cut after the file's length");
+
+    // An effect entity's own sound has no such end.
+    let mut audio = NullAudio::new();
+    let mut effect = slow(2);
+    effect.of_effect = true;
+    let mut sounds = LevelSounds::register(&mut audio, &[effect]);
+    command(
+        &mut audio,
+        &mut sounds,
+        StaticSoundCommand::PlayOnce(ENTITY),
+    );
+    wait(&mut audio, &mut sounds, 4.1);
+    assert_eq!(audio.playing_count(), 1);
 }

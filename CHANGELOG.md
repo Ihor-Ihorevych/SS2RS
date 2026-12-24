@@ -50,6 +50,7 @@ mod author.
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
+- The console `spawn` cheat works: it makes characters of the level in front of you.
 - "Menu size" is now "Menu and HUD size": it makes the HUD smaller too, each part staying in its corner (T10-080).
 - "Auto detect quality" on the Video page now tests how fast your graphics card is and picks the preset for it (T10-143).
 - **Mods page:** left and right set the load order, mods show their picture, each profile keeps its own list, and leaving the page switches the mods without a restart (T13-007b).
@@ -185,6 +186,21 @@ mod author.
 - Some props, platforms and walls showed their baked light and shadows in the wrong places, and a few had none at all: the lightmap is now read on the coordinates the level names (T04-143).
 - Menus: the move and back sounds play on every press, as in the original, also when nothing changes.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
+- Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
+- Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
+- Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
+- The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).
+- Enemies the level ties to a place no longer chase you away from it (T09-831).
+- A patrolling guard turns to face the way its last post says when it gets there (T09-831).
+- An effect a level starts again is seen again, a projectile that raises dust is heard, a prop's landing does not carry as far, and lowered or raised ambient sounds are no longer cut or faded at the wrong moment (T06-067).
+- A prop put down or thrown keeps the motion of your hands; you can no longer pick up the thing you stand on; comets, rocks and snowballs break to pieces and shake the view where they hit; a barrel kicked apart blasts once (T09-828).
+- Every enemy that leaves something behind when it dies now does: only the first one of each kind did (T09-825).
+- What a level makes one at a time now appears with its spawn effect, is counted by the level's scripts, and stops at the spawner's total (T09-825).
+- A level's "everything is dead" reaction no longer repeats when a spawner goes on past its total (T09-825).
+- Co-op: level events that wait for enemies to appear or die are no longer raised twice as often when the enemies are multiplied (T09-825).
+- Co-op: a secret found by a script is announced to the player closest to it (T09-825).
+- Spawned enemies whose model has the animation the level names now get up or fly in with it before they start fighting (T09-825).
 - With "Reduce flashing" on, at most three damage flashes a second start.
 - Co-op: a player who joins or comes back is protected for 3 seconds from his first move, and the choose-left-weapon key no longer turns dual wielding on while riding or zoomed (T09-816).
 - Big enemies pass their waypoints a little earlier, and the dropship and the bomber slow down to turn to a point beside them instead of flying round it, as in the original (T09-815).

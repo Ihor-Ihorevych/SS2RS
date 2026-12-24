@@ -228,6 +228,12 @@ pub struct PropRuntime {
     /// still struck where it was taken.
     #[serde(default)]
     pub(super) grab: Vec3,
+    /// Its record has "collision effects" off: it raises no dust and throws up no splash.
+    #[serde(default)]
+    pub(super) effects_off: bool,
+    /// How fast the hands are moving it, m/s: what it keeps when let go.
+    #[serde(default)]
+    pub(super) hand_velocity: Vec3,
     /// How it turns, radians per second about this axis, once let go.
     pub(super) spin: Vec3,
     /// The player has had it: it turns as it falls, until it lies still.
@@ -625,6 +631,12 @@ impl GameplayWorld {
             shown: None,
             grip: None,
             grab: Vec3::ZERO,
+            hand_velocity: Vec3::ZERO,
+            // `en_bSpawnEffects`, "Collision effects": off only where the record says so.
+            effects_off: matches!(
+                record.find(&MemberKey::named("SPropEntity", "11")),
+                Some(RecordValue::Int(0))
+            ),
             spin: Vec3::ZERO,
             tumbling: false,
             casts_shadow: casts_dynamic_shadow(record),
@@ -1401,6 +1413,9 @@ impl GameplayWorld {
                 rotation: prop.rotation,
                 position: prop.position,
             };
+            // The blast is dealt once, by the phase that was hit, not by those a break of every
+            // phase goes through after it (`ExecuteDestruction`).
+            let mut blasts = true;
             loop {
                 if prop.destroyed {
                     break;
@@ -1427,7 +1442,8 @@ impl GameplayWorld {
                         prop.rotation,
                         prop.stretch,
                     );
-                    self.note_model_break(id, prop.collider_id, broke, range);
+                    self.note_model_break(id, prop.collider_id, broke, range.filter(|_| blasts));
+                    blasts = false;
                 }
                 match self.substitute_of(&prop) {
                     Substitute::Model(path) => {
