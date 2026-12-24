@@ -8,7 +8,9 @@ It prints
   2. the placed puppets without a behavior, by parameter file;
   3. the behavior links by parameter file: how many distinct `.cb` files each parameter file is paired with, and whether the file stems agree;
   4. the `.cb` files: file stem against `cb_idName`, which stems are referenced by a world, and whether the puppet's `en_idDefaultState`
-     is a state of its behavior.
+     is a state of its behavior;
+  6. for the behaviors of T01-438 (`zumzum`, `levitator`, `spawner`): every placed puppet and property record that links one, by
+     parameter file, and whether that file has the attacks the behavior names.
 
 Usage: python -I tools/re/brain_assignment_verify.py [DATA_DIR] [LIMIT]
        (DATA_DIR defaults to $SS2_DATA_DIR; LIMIT = only the LIMIT smallest worlds, default all; the full run takes about 10 minutes)
@@ -18,8 +20,28 @@ import collections, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ctse_values import Obj, Ref, TreeDec, merged_files, parse  # noqa: E402
 import ai_verify  # noqa: E402
+import enemy_runtime_verify as runtime  # noqa: E402
 
 NULL = 0xFFFFFFFF
+ODD = ("zumzum", "levitator", "spawner")
+
+
+def attack_ids(install):
+    """For the behaviors of ODD: {stem: [(kind, attack id)] the behavior names}, and {parameter file stem: {kind: ids}}."""
+    named = {}; have = {}
+    for name, d in merged_files(install, ".cb").items():
+        if stem(name) in ODD:
+            r = parse(d); cb = runtime.load_cb(d, r); atk = dict(shoot={}, melee={}, leap={}, runover={})
+            lists = [cb["behavior_wide"]] + [b["actions"] for s in cb["states"] for b in s["bands"]]
+            found = {runtime.resolve(cls, f, atk, cb["idnt"])[:2] for l in lists for _, acts in l for cls, f in acts}
+            named[stem(name)] = sorted(x for x in found if x[0] is not None)
+    for name, d in merged_files(install, ".ep").items():
+        if stem(name) in ODD + ("fly",):
+            r = parse(d); objs, _ = TreeDec(d, r).objects()
+            file = next(o for o in objs.values() if isinstance(o, Obj) and o.type == "CResourceFile")
+            root = objs[file.get("CResourceFile.rf_crsShared")[0].oid]
+            have[stem(name)] = {k: set(v) for k, v in runtime.ep_attacks(root, objs, r).items()}
+    return named, have
 
 
 def lineage(parent, name):
@@ -70,7 +92,7 @@ def main():
     cbs = cb_states(install); seats = seat_counts(install)
     worlds = sorted(merged_files(install, ".wld").items(), key=lambda kv: len(kv[1]))
     if limit: worlds = worlds[:limit]
-    by_class = collections.Counter(); with_cb = collections.Counter(); no_cb = collections.Counter()
+    odd = collections.Counter(); by_class = collections.Counter(); with_cb = collections.Counter(); no_cb = collections.Counter()
     nocb_by_ep = collections.Counter(); pair = collections.Counter(); ep_cb = collections.defaultdict(set)
     spawn = collections.Counter(); state_in = collections.Counter(); bad_state = collections.Counter(); seat_cb = collections.Counter(); used_cb = collections.Counter(); rec_cb = collections.Counter()
     for wi, (name, d) in enumerate(worlds):
@@ -79,6 +101,13 @@ def main():
         rf = {e[0]: e[2] for e in r["rfil"]}; ex = {e[0]: rf[e[1]] for e in r["exob"]}
         idn = lambda v, r=r: r["idnt"][v] if isinstance(v, int) and 0 <= v < len(r["idnt"]) else v
         link = lambda v, suf: ex.get(v.oid) if isinstance(v, Ref) and v.oid in ex and ex[v.oid].lower().endswith(suf) else None
+        for o in list(objs.values()) + list(extra.values()):
+            if not isinstance(o, Obj): continue
+            own = "SPuppetEntity" if "SPuppetEntity" in lineage(parent, o.type) else "SPuppetProperties"
+            if own not in lineage(parent, o.type): continue
+            cb = link(o.get("SPuppetEntity.en_pcbCharacterBehavior" if own == "SPuppetEntity" else "SPuppetProperties.ep_pcbCharacterBehavior"), ".cb")
+            ep = link(o.get("SPuppetEntity.en_pppPuppetParams" if own == "SPuppetEntity" else "SPuppetProperties.ep_pppPuppetParams"), ".ep")
+            if cb and stem(cb).lower() in ODD: odd[(stem(cb).lower(), "placed puppet" if own == "SPuppetEntity" else "property record", stem(ep).lower() if ep else "(none)")] += 1
         for o in extra.values():
             if isinstance(o, Obj) and o.type == "SPuppetProperties" or (isinstance(o, Obj) and "SPuppetProperties" in lineage(parent, o.type)):
                 rec_cb["records"] += 1
@@ -124,6 +153,12 @@ def main():
     print("\n5. seats (entries of SPuppetParams.4 in the parameter file) against the behavior link, by entity class")
     for k, n in sorted(seat_cb.items()): print(f"   {k[0]:30s} {k[1]:9s} {k[2]:12s} {n:5d}")
     print(f"   parameter files with at least one seat: {sorted(e for e, n in seats.items() if n > 0)}")
+    named, have = attack_ids(install)
+    print("\n6. the behaviors of T01-438: who links them (behavior, kind, parameter file), and the attacks they name")
+    for k, n in sorted(odd.items()): print(f"   {k[0]:10s} {k[1]:16s} {k[2]:10s} {n:4d}")
+    for b, wanted in sorted(named.items()):
+        for ep in sorted({k[2] for k in odd if k[0] == b} | ({"fly"} if b == "zumzum" else set())):
+            print(f"   {b}.cb against {ep}.ep: " + ", ".join(f"{kind} {i} {'found' if i in have.get(ep, {}).get(kind, ()) else 'MISSING'}" for kind, i in wanted))
 
 
 if __name__ == "__main__":
