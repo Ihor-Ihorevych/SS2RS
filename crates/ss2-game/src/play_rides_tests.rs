@@ -29,6 +29,7 @@ fn session_profile() -> RideProfile {
             decel: 15.0,
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: false,
@@ -335,6 +336,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             decel: 200.0,
             jump: 10.0,
             turn: 360f32.to_radians(),
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: true,
@@ -581,6 +583,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             decel: 15.0,
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: false,
@@ -793,6 +796,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             decel: 15.0,
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: Some(lean),
             hover: None,
             turns_to_walk: false,
@@ -889,6 +893,7 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
             decel: 15.0,
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: Some(lean),
             hover: Some(crate::hover::Hover {
                 spring: 50.0,
@@ -1226,6 +1231,7 @@ fn only_a_legged_mount_jumps_by_itself() {
         decel: 15.0,
         jump: 20.0,
         turn: crate::rides::VEHICLE_TURN,
+        turn_accel: None,
         lean: None,
         hover: None,
         turns_to_walk: false,
@@ -1260,6 +1266,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
             decel: 15.0,
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
+            turn_accel: None,
             lean: None,
             hover: Some(hover),
             turns_to_walk: false,
@@ -1327,6 +1334,7 @@ fn dino_like(
             decel: 200.0,
             jump: 10.0,
             turn: 360f32.to_radians(),
+            turn_accel: None,
             lean: None,
             hover: None,
             turns_to_walk: true,
@@ -1858,4 +1866,28 @@ fn a_seat_may_leave_its_rider_his_own_weapons() {
         assert_eq!(s.seat_weapons_put_down(PlayerSlot(0)), down);
         assert!(!s.seat_weapons_put_down(PlayerSlot(1)));
     }
+}
+
+/// T09-838: a hovercraft's turn speeds up at `hpp_fAngAccelH` instead of starting at its full rate.
+#[test]
+fn a_hovercraft_s_turn_speeds_up() {
+    let mut profile = session_profile();
+    if let RideKind::Ground(mobility) = &mut profile.kind {
+        mobility.turn_accel = Some(500f32.to_radians());
+    }
+    let (mut s, ride) = session_with(profile);
+    press_use(&mut s);
+    let start = body_yaw(&s, ride);
+    s.look_at(s.camera().position + Vec3::X * 10.0);
+    for _ in 0..3 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let turned = crate::facing::wrap(body_yaw(&s, ride) - start).abs();
+    // Three ticks from rest: about 500 / 2 * 0.1 * 0.1 degrees, not 150 * 0.1.
+    assert!(turned > 0.0 && turned < 7f32.to_radians(), "{turned}");
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let turned = crate::facing::wrap(body_yaw(&s, ride) - start).abs();
+    assert!((turned - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "{turned}");
 }

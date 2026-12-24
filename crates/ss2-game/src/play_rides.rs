@@ -644,7 +644,21 @@ impl PlaySession {
                     } else {
                         wanted
                     };
-                    let turned = crate::turret::turn_step(drive.yaw, heading, mobility.turn * dt);
+                    // T09-838: a hovercraft's turn speeds up and slows down.
+                    let turned = if let Some(accel) = mobility.turn_accel {
+                        let (step, spin) = crate::turret::spin_step(
+                            drive.yaw,
+                            heading,
+                            drive.spin,
+                            mobility.turn,
+                            (accel, accel),
+                            dt,
+                        );
+                        drive.spin = spin;
+                        step
+                    } else {
+                        crate::turret::turn_step(drive.yaw, heading, mobility.turn * dt)
+                    };
                     drive.yaw += turned;
                     turned
                 };
