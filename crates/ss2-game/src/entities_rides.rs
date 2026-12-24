@@ -92,6 +92,9 @@ pub(super) struct RideState {
     #[serde(default)]
     approaching: BTreeMap<EntityId, Approach>,
     riders: BTreeMap<EntityId, Seated>,
+    /// The riders still climbing onto their seat: the ride has not heard of them yet (T09-838).
+    #[serde(default)]
+    climbing: BTreeSet<EntityId>,
     /// The players whose ride died under them on a seat that takes its rider along (T09-837).
     #[serde(default)]
     wrecked: BTreeSet<EntityId>,
@@ -587,6 +590,17 @@ impl GameplayWorld {
     /// Sit `rider` (a puppet or a player) in seat `seat` of `ride`. `false` when it rides already,
     /// there is no such seat or it is taken.
     pub fn board(&mut self, rider: EntityId, ride: EntityId, seat: usize) -> bool {
+        let seated = self.board_climbing(rider, ride, seat);
+        if seated {
+            self.sit_down(rider);
+        }
+        seated
+    }
+
+    /// [`Self::board`] of a rider that has yet to climb on: the seat is his, but `StartedRiding`,
+    /// `NewRider` and `AllRidersSittingInRide` wait for [`Self::sit_down`], as the original waits
+    /// until he sits (T09-838).
+    pub(crate) fn board_climbing(&mut self, rider: EntityId, ride: EntityId, seat: usize) -> bool {
         let Some(name) = self
             .ride_profile(ride)
             .and_then(|p| p.seats.get(seat).map(|s| s.name.clone()))
@@ -631,11 +645,22 @@ impl GameplayWorld {
                 self.place_upright(rider, at, yaw);
             }
         }
-        // A rider that is still climbing on makes the ride say it again when everyone sits.
+        self.rides.climbing.insert(rider);
+        true
+    }
+
+    /// A rider that was climbing on has sat down; nothing for one that is not climbing.
+    pub(crate) fn sit_down(&mut self, rider: EntityId) {
+        if !self.rides.climbing.remove(&rider) {
+            return;
+        }
+        let Some(&Seated { ride, .. }) = self.rides.riders.get(&rider) else {
+            return;
+        };
+        // A new rider makes the ride say it again when everyone sits.
         self.rides.announced.remove(&ride);
         self.raise_spawner_event("StartedRiding", rider);
         self.raise_spawner_event("NewRider", ride);
-        true
     }
 
     /// `EnableUsage` / `DisableUsage` of a ride (T09-170): a ride a script closed is not offered
@@ -654,18 +679,23 @@ impl GameplayWorld {
         if self.rides.approaching.contains_key(&rider) {
             self.stop_walking(rider);
         }
+        // One thrown off before it sat never started riding (T09-838).
+        let sat = !self.rides.climbing.contains(&rider);
         let seated = self.unseat(rider)?;
         let exit = self.exit_point(seated.ride, seated.seat);
         if let Some(at) = exit {
             self.place_upright(rider, at, None);
         }
-        self.raise_spawner_event("StoppedRiding", rider);
+        if sat {
+            self.raise_spawner_event("StoppedRiding", rider);
+        }
         self.raise_spawner_event("RiderLost", seated.ride);
         exit
     }
 
     fn unseat(&mut self, rider: EntityId) -> Option<Seated> {
         let seated = self.rides.riders.remove(&rider)?;
+        self.rides.climbing.remove(&rider);
         self.rides.motion.remove(&seated.ride);
         self.rides.announced.remove(&seated.ride);
         if let Some(fixed) = self.rides.walked.remove(&rider)
@@ -954,6 +984,12 @@ impl GameplayWorld {
             .values()
             .map(|s| s.ride)
             .filter(|ride| !self.rides.announced.contains(ride))
+            .filter(|&ride| {
+                self.rides
+                    .riders
+                    .iter()
+                    .all(|(r, s)| s.ride != ride || !self.rides.climbing.contains(r))
+            })
             .collect();
         for ride in full {
             self.rides.announced.insert(ride);

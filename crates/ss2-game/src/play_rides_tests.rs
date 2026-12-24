@@ -600,8 +600,14 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         "Ride".to_string(),
         0.5,
     )])));
+    s.gameplay.set_event_log(true);
+    let said = |s: &PlaySession| {
+        ["StartedRiding", "NewRider", "AllRidersSittingInRide"]
+            .map(|name| s.gameplay.named_event_counts().get(name).copied())
+    };
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
+    assert_eq!(said(&s), [None; 3], "T09-838: not before he sits");
     let pose = s.rider_pose().unwrap();
     assert_eq!((pose.clip.as_deref(), pose.looping), (Some("Ride"), false));
     assert!(pose.on < 0.1, "{}", pose.on);
@@ -624,6 +630,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
     for _ in 0..20 {
         s.update(&PlayInput::default(), DT);
     }
+    assert_eq!(said(&s), [Some(1); 3], "he sits");
     let pose = s.rider_pose().unwrap();
     assert_eq!(
         (pose.clip.as_deref(), pose.looping, pose.on),

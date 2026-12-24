@@ -271,7 +271,7 @@ impl PlaySession {
             self.gameplay.fix_ride(ride, camera.position);
             return Some(ride);
         }
-        if !self.enter_ride(ride, seat) {
+        if !self.enter_climbing(ride, seat) {
             return None;
         }
         self.start_sequence(false);
@@ -349,6 +349,15 @@ impl PlaySession {
     /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
     /// names them).
     pub fn enter_ride(&mut self, ride: EntityId, seat: usize) -> bool {
+        let entered = self.enter_climbing(ride, seat);
+        if entered {
+            self.gameplay.sit_down(self.me());
+        }
+        entered
+    }
+
+    /// [`Self::enter_ride`] with the climb still to play (T09-838).
+    fn enter_climbing(&mut self, ride: EntityId, seat: usize) -> bool {
         // The world must know the player as a rider before it has ticked.
         self.gameplay.sync_player(
             self.active_slot(),
@@ -356,7 +365,7 @@ impl PlaySession {
             self.vitals.is_alive(),
             self.health(),
         );
-        self.gameplay.board(self.me(), ride, seat) && self.take_the_wheel(ride)
+        self.gameplay.board_climbing(self.me(), ride, seat) && self.take_the_wheel(ride)
     }
 
     /// Start driving `ride`, which the world already seats the player in (the use key just did, or
@@ -548,6 +557,10 @@ impl PlaySession {
             self.dismount();
             return;
         };
+        // T09-838: sat down, once there is no climb left to play.
+        if drive.sequence.as_ref().is_none_or(|s| s.exiting) {
+            self.gameplay.sit_down(self.me());
+        }
         // Getting on or off.
         if let Some(sequence) = drive.sequence.as_mut() {
             sequence.elapsed += dt.max(0.0);
