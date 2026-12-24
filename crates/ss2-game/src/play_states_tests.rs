@@ -495,3 +495,22 @@ fn a_load_under_water_starts_the_diving_loop_again() {
         "no second splash: {heard:?}"
     );
 }
+
+/// Two chapters reached in one tick: the later call is the chapter the player is in, and a death
+/// comes back to that one.
+#[test]
+fn of_two_chapters_reached_in_one_tick_a_death_goes_back_to_the_last() {
+    for order in [[1, 2], [2, 1]] {
+        let (mut s, ids) = quiet();
+        run(&mut s, &still(), 0.5);
+        for i in order {
+            s.gameplay.activate_chapter(ids[i]);
+        }
+        run(&mut s, &still(), 0.5);
+        let now = s.gameplay.current_chapter();
+        kill(&mut s);
+        run(&mut s, &still(), 8.0);
+        assert!(s.health() > 0.0, "{order:?}");
+        assert_eq!(s.gameplay.current_chapter(), now, "{order:?}");
+    }
+}
