@@ -2792,7 +2792,9 @@ impl WorldGpu {
         // refracts (a river's refraction is drawn under its surface, T04-078).
         pass.set_bind_group(0, &self.camera_group, &[]);
         if self.refraction.is_empty() {
-            self.water.encode(&mut pass, &self.meshes);
+            if self.draw_static {
+                self.water.encode(&mut pass, &self.meshes);
+            }
         }
         // T04-081: each refracting draw reads its own crop of the picture at that point in the pass.
         let mut pass = if self.refraction.is_empty() {
@@ -2850,7 +2852,9 @@ impl WorldGpu {
                 ..refraction_pass
             });
             pass.set_bind_group(0, &self.camera_group, &[]);
-            self.water.encode(&mut pass, &self.meshes);
+            if self.draw_static {
+                self.water.encode(&mut pass, &self.meshes);
+            }
             pass
         };
         // Blended surfaces of the world and its models after everything opaque (RFC 0013 amendment 17).
@@ -3173,7 +3177,9 @@ impl WorldGpu {
                 && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
                 && d.opacity > 0.0
         };
-        if let Some(instances) = &self.instances {
+        if let Some(instances) = &self.instances
+            && self.draw_static
+        {
             for b in self
                 .batches
                 .iter()

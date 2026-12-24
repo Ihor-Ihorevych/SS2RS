@@ -2178,7 +2178,8 @@ impl Renderer {
         self.world.set_sky_fog(on);
     }
 
-    /// Draw the level's static geometry (the placed models, the terrain and the crumbs) or leave it out, for a developer
+    /// Draw the level's static geometry (the placed models, the terrain, the water and the crumbs;
+    /// refracting surfaces stay) or leave it out, for a developer
     /// looking at what is behind it (T11-005). On by default; only the picture changes.
     pub fn set_draw_static(&mut self, on: bool) {
         self.world.set_draw_static(on);
