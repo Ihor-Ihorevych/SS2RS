@@ -4219,6 +4219,28 @@ fn kill_all_kills_every_puppet_and_marks_the_level_cheated() {
 }
 
 #[test]
+fn spawn_puts_copies_in_front_of_the_player_and_marks_the_level_cheated() {
+    let mut s = session();
+    assert!(
+        s.cheat_spawn("kleer", 1)
+            .unwrap_err()
+            .contains("no characters")
+    );
+    assert!(!s.level_statistics(0).cheated);
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 10, cam.position + cam.forward() * 3.0);
+    s.gameplay.puppet_mut(id).unwrap().params_path = Some("x/Kleer.ep".into());
+    assert_eq!(s.cheat_spawn("kleer", 2).unwrap(), "spawned 2 x kleer");
+    assert_eq!(s.gameplay.puppet_count(), 3);
+    assert!(s.level_statistics(0).cheated);
+    let feet = s.feet();
+    for p in s.gameplay.alive_puppets().filter(|p| p.entity != id) {
+        let to = p.position - feet;
+        assert!(to.dot(cam.forward()) > 1.0, "{to}");
+    }
+}
+
+#[test]
 fn skip_ends_a_level_that_names_a_next_one() {
     let mut s = session();
     assert!(!s.cheat_skip_level(), "the test room has none");

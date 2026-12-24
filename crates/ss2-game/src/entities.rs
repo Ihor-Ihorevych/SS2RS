@@ -199,6 +199,12 @@ mod doors_glue;
 
 #[path = "entities_boss.rs"]
 mod boss;
+
+#[path = "entities_cheat_spawn.rs"]
+mod cheat_spawn;
+
+#[path = "entities_inspect.rs"]
+mod inspect;
 pub(crate) use boss::ScriptBlow;
 pub(crate) use boss::ThrowDescription;
 pub(crate) use boss::item_class;
@@ -862,6 +868,9 @@ pub struct PuppetRuntime {
     /// time (the animation's disappear event, T09-347), unless `Appear` comes first.
     #[serde(default)]
     pub vanish_at: Option<f32>,
+    /// A new spawnee's brain waits until this AI time, while its spawnee animation plays.
+    #[serde(default)]
+    pub(crate) rising_until: Option<f32>,
     /// What the movement step reads of the puppet's `.ep` (T09-088, [`crate::motion`]): its
     /// environment records, abilities and difficulty switch. `None` until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads the file, and for a class that neither
@@ -3432,6 +3441,7 @@ impl GameplayWorld {
             gun: crate::turret::GunMotion::default(),
             hidden: false,
             vanish_at: None,
+            rising_until: None,
             motion: None,
             fluid: FluidContact::default(),
             keep_breath: None,
@@ -6107,6 +6117,19 @@ impl GameplayWorld {
                 puppet.actions.interrupt();
                 continue;
             }
+            // A flier goes on flying what its launcher gave it (below); a walker stands.
+            let rising = puppet.rising_until.is_some_and(|until| until > now);
+            if rising && !puppet.flies() {
+                let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+                puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
+                puppet.actions.interrupt();
+                animate_movement(puppet, &self.anims.puppet_clips, Movement::default(), dt);
+                // One that was thrown goes on along its arc.
+                if !puppet.on_arc {
+                    settle_in_place(&mut self.model, puppet, &ground_env, dt);
+                }
+                continue;
+            }
             let source_run = source_runs.get(&puppet.entity);
             if let Some(run) = source_run.filter(|r| r.stands()) {
                 // T09-114: a spawn source that stopped stands while it lets its spawnees go,
@@ -6681,6 +6704,7 @@ impl GameplayWorld {
             // the player, or standing at the player's old position, would still hit.
             let attack_allowed = !action_tick.blocking
                 && !puppet.script.ai_disabled
+                && !rising
                 && !source_run.is_some_and(spawners::SourceRun::is_releasing)
                 && seen.is_some_and(|(_, foe)| match pending {
                     PendingAttack::Melee(_) => {
@@ -6698,7 +6722,7 @@ impl GameplayWorld {
                 // T09-045: a navigation mover walks to its own waypoint instead, and a failed
                 // plan stands.
                 mover: match (nav_command, patrol.drive) {
-                    _ if puppet.script.ai_disabled => crate::movers::MoverKind::DontMove,
+                    _ if puppet.script.ai_disabled || rising => crate::movers::MoverKind::DontMove,
                     (NavCommand::Goto(_), _) => crate::movers::MoverKind::TowardsFoe,
                     (NavCommand::Stand, _) => crate::movers::MoverKind::DontMove,
                     (NavCommand::Mover, patrol_glue::Drive::Goal(_)) => {

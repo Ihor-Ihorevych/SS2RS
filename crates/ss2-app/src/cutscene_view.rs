@@ -33,10 +33,8 @@
 //! * **A camera's own text** (`SetText`): no retail script writes one (the calls of
 //!   `3_2_chifang_city` are on a camera variable bound to nothing, T09-540); not drawn here.
 //! * **HUD.** Over a shot only the elements flagged "render on camera" show: the conversation
-//!   line and the Netricsa icon (T09-582); the other messages wait on the HUD queue.
-//! * **Stand-in:** the original's HUD gets a "camera active" flag whose effect was not followed;
-//!   the app draws no HUD while a camera plays (script messages included until T09-092 draws
-//!   them).
+//!   line, the Netricsa icon (T09-582), the save message and the Invisibility power-up (T10-160); the
+//!   flag's two other elements are of online play.
 
 use ss2_core::math::Quat;
 use ss2_game::entities::GameplayWorld;

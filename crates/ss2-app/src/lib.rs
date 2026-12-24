@@ -43,6 +43,7 @@ mod demo_view_model;
 mod demo_view_sim;
 mod demo_view_stage;
 mod dev_console;
+mod dev_layers;
 mod diagnostics;
 mod diamond_glow;
 mod display_ramp;

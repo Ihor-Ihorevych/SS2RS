@@ -179,6 +179,9 @@ pub struct SpawnEffect {
     /// `sfxc_idSpawnSourceAnimation`: the animation a spawn source plays to let a spawnee go.
     #[serde(default)]
     pub source_animation: Option<String>,
+    /// `sfxc_idSpawneeAnimation`: the animation a new spawnee plays before its brain starts.
+    #[serde(default)]
+    pub spawnee_animation: Option<String>,
     /// `sfxc_fSpawnSourceStopChance`: the chance a spawn source brakes to let a spawnee go.
     #[serde(default)]
     pub source_stop_chance: f32,
@@ -445,6 +448,13 @@ pub(super) struct SpawnerRuntime {
     spawned: u32,
     /// `en_ctKilledSpawnees`: every credited death or pick of one of this spawner's own spawnees.
     killed: u32,
+    /// `en_iMultiplier`: how many spawnees make one `One...` event (0 in an old save means 1).
+    #[serde(default)]
+    times: u32,
+    /// `en_ctInitialGroup`: the group the `Group...` events count, whatever group the multiplied
+    /// procedure keeps alive (0 in an old save means `group`).
+    #[serde(default)]
+    event_group: u32,
     /// `SpawnerKind::Group` only: `en_ctGroupsToSpawn`, the number of `SpawnGroup` commands
     /// still owed a group (section 4/8).
     groups_to_spawn: u32,
@@ -501,6 +511,15 @@ impl TweakedStart {
 }
 
 impl SpawnerRuntime {
+    /// The group the `Group...` events count.
+    fn event_group(&self) -> u32 {
+        if self.event_group == 0 {
+            self.group.max(1)
+        } else {
+            self.event_group
+        }
+    }
+
     /// Everything spawned and nothing left to do: [`GameplayWorld::running_spawner_count`] does not
     /// count it, and a further command on it is a no-op for good (`en_stSpawningType` is never reset).
     fn finished(&self) -> bool {
@@ -937,7 +956,10 @@ impl GameplayWorld {
         effective: &Effective,
         kind: SpawnerKind,
     ) -> bool {
-        if self.spawners.iter().any(|s| s.entity == spawner) {
+        // `SpawnOne` leaves the spawner's type set: no command starts it afterwards.
+        if self.spawners.iter().any(|s| s.entity == spawner)
+            || self.spawn_one_count.contains_key(&spawner)
+        {
             return false;
         }
         let Some(setup) = self.spawner_setups.get(&spawner) else {
@@ -983,6 +1005,8 @@ impl GameplayWorld {
             lag_factor: 1.0,
             spawned: 0,
             killed: 0,
+            times: times.max(1),
+            event_group: setup.ct_group.max(1) as u32,
             groups_to_spawn: u32::from(kind == SpawnerKind::Group),
             rbg_flag: false,
             ignore_max: false,
@@ -991,6 +1015,7 @@ impl GameplayWorld {
         if let Some(plan) = plan {
             if plan.turret {
                 runtime.lag_factor = 0.0;
+                runtime.event_group = 1;
                 runtime.delay_initial = 0.0;
                 runtime.delay_group = 0.0;
                 runtime.pace = Some((0.0, now));
@@ -1104,13 +1129,15 @@ impl GameplayWorld {
     }
 
     /// `SpawnOne` (`spawner-state-machine.md` section 4, section 6 step 10): make exactly **one**
-    /// spawnee from `spawner`'s own template at once and return it — "no ammo test, no
-    /// multiplier, no delay, no states": unlike the other four commands this does not touch
-    /// `Self::spawners` at all, so it works regardless of whatever procedure (if any) is
-    /// already running, and does not count toward that procedure's own `total`/`spawned`.
-    /// Updates [`Self::last_spawned`] and raises `"SpawneeAvailable"` exactly like a spawn from
-    /// the ticked procedures. Returns `None` for an id this world never recognised as a spawner,
-    /// or when the copy itself is refused (module docs on `Self::spawn_copy`).
+    /// spawnee from `spawner`'s own template and return it — no ammo test, no multiplier, no
+    /// delay between spawnees and no states. On a spawner with no procedure it is counted like any
+    /// other spawn (`OneSpawned` and, its group being 1 from now on, `GroupSpawned` each time,
+    /// `AllSpawned` at the total), it makes no more than the spawner's total, its spawn effect
+    /// plays first (the answer is then the spawnee made before, if any), and the other commands
+    /// do nothing on that spawner afterwards. **Stand-in:** on a spawner whose procedure runs it
+    /// makes one more beside it, uncounted. Returns `None` for an id this world never recognised
+    /// as a spawner, one that has made its total, or when the copy itself is refused (module docs
+    /// on `Self::spawn_copy`).
     pub fn trigger_spawner_spawn_one(&mut self, spawner: EntityId) -> Option<EntityId> {
         let setup = self.spawner_setups.get(&spawner)?;
         let (template, extras) = (Arc::clone(&setup.template), Arc::clone(&setup.extras));
@@ -1123,12 +1150,16 @@ impl GameplayWorld {
             ),
             position: setup.position,
         });
+        let total = setup.ct_total.max(1) as usize;
+        let group = setup.ct_group.max(1) as usize;
+        let counted = self.spawners.iter().all(|s| s.entity != spawner);
         // Each `SpawnOne` counts as a spawn for the formation's slot (`en_ctSpawned`).
         let k = self.spawn_one_count.entry(spawner).or_insert(0);
         let index = *k as usize;
+        if counted && index >= total {
+            return None;
+        }
         *k += 1;
-        let total = setup.ct_total.max(1) as usize;
-        let group = setup.ct_group.max(1) as usize;
         // A spawn source gives the origin instead of the spawner and its formation.
         let from_source = self
             .spawn_source_of(spawner)
@@ -1143,7 +1174,22 @@ impl GameplayWorld {
             dropped: from_source.is_some(),
             ..Launch::of(&extras, velocity)
         };
-        self.make_spawnee(spawner, &template, origin, launch)
+        let made = if self.effect_delay(&extras).is_some() {
+            let before = self.last_spawned(spawner);
+            let now = self.spawner_clock;
+            self.delay_spawnee(spawner, &extras, template, origin, launch, now);
+            before
+        } else {
+            Some(self.make_spawnee(spawner, &template, origin, launch)?)
+        };
+        if counted {
+            self.raise_spawner_event("OneSpawned", spawner);
+            self.raise_spawner_event("GroupSpawned", spawner);
+            if index + 1 == total {
+                self.raise_spawner_event("AllSpawned", spawner);
+            }
+        }
+        made
     }
 
     /// `Spawner.SetSpawnSource(entity)`: from now on `spawner`'s spawnees leave `source` (`None`:
@@ -1480,7 +1526,12 @@ impl GameplayWorld {
         let Some(setup) = self.spawner_setups.get(&spawner) else {
             return;
         };
-        let (total, group) = (setup.ct_total.max(1) as u32, setup.ct_group.max(1) as u32);
+        let total = setup.ct_total.max(1) as u32;
+        let group = if self.spawn_one_count.contains_key(&spawner) {
+            1
+        } else {
+            setup.ct_group.max(1) as u32
+        };
         let gone = self.gone_without_procedure.entry(spawner).or_insert(0);
         *gone += 1;
         let gone = *gone;
@@ -1488,7 +1539,7 @@ impl GameplayWorld {
         if gone.is_multiple_of(group) {
             self.raise_spawner_event(names[1], spawner);
         }
-        if gone >= total {
+        if gone == total {
             self.raise_spawner_event(names[2], spawner);
         }
     }
@@ -1501,12 +1552,14 @@ impl GameplayWorld {
         };
         let rt = &mut self.spawners[i];
         rt.killed += 1;
-        let (killed, total, group) = (rt.killed, rt.total, rt.group.max(1));
-        self.raise_spawner_event(names[0], spawner);
+        let (killed, total, group, times) = (rt.killed, rt.total, rt.event_group(), rt.times);
+        if killed.is_multiple_of(times.max(1)) {
+            self.raise_spawner_event(names[0], spawner);
+        }
         if killed.is_multiple_of(group) {
             self.raise_spawner_event(names[1], spawner);
         }
-        if killed >= total {
+        if killed == total {
             self.raise_spawner_event(names[2], spawner);
         }
     }
@@ -1596,6 +1649,47 @@ impl GameplayWorld {
         }
     }
 
+    /// The branch of `DoSpawnEffect` with an effect: its sound and particle effect start at
+    /// `origin` now and the spawnee is made when its delay is over.
+    fn delay_spawnee(
+        &mut self,
+        spawner: EntityId,
+        extras: &SpawnExtras,
+        template: Arc<Record>,
+        origin: Placement,
+        launch: Launch,
+        now: f64,
+    ) {
+        let Some(delay) = self.effect_delay(extras) else {
+            return;
+        };
+        if let Some(sound) = self.spawn_effect(extras).and_then(|e| e.sound.clone()) {
+            self.sounds.push(crate::world_sounds::WorldSound::Spawned {
+                sound,
+                position: origin.position,
+            });
+        }
+        if let Some(effect) = self.effect_file(extras) {
+            self.effect_events.push(EffectEvent {
+                effect,
+                position: origin.position,
+                rotation: effect_facing(launch.velocity, origin.rotation),
+                stretch: 1.0,
+            });
+        }
+        self.delayed_spawns.push(DelayedSpawn {
+            due: now + f64::from(delay),
+            spawner,
+            template,
+            origin,
+            launch,
+            carrier: self.spawn_effect(extras).and_then(|e| e.carrier.clone()),
+            life_after_touch: self
+                .spawn_effect(extras)
+                .map_or_else(no_life_after_touch, |e| e.life_after_touch),
+        });
+    }
+
     /// State 3 (`SpawnSourceAndSpawnEffect` → `SpawnOneSpawnee` → `CountOneSpawned`): make the
     /// spawnee, raise `SpawneeAvailable`, count it, and run `CommonEntryPoint` again.
     /// `from_source` is where the spawn source released it (`SpawnReady`: no formation then).
@@ -1629,33 +1723,9 @@ impl GameplayWorld {
             dropped: from_source.is_some(),
             ..Launch::of(&extras, velocity)
         };
-        if let Some(delay) = self.effect_delay(&extras) {
-            if let Some(sound) = self.spawn_effect(&extras).and_then(|e| e.sound.clone()) {
-                self.sounds.push(crate::world_sounds::WorldSound::Spawned {
-                    sound,
-                    position: origin.position,
-                });
-            }
-            if let Some(effect) = self.effect_file(&extras) {
-                self.effect_events.push(EffectEvent {
-                    effect,
-                    position: origin.position,
-                    rotation: effect_facing(velocity, origin.rotation),
-                    stretch: 1.0,
-                });
-            }
-            // The spawn effect plays first: the spawnee is counted now and made `delay` later.
-            self.delayed_spawns.push(DelayedSpawn {
-                due: now + f64::from(delay),
-                spawner,
-                template,
-                origin,
-                launch,
-                carrier: self.spawn_effect(&extras).and_then(|e| e.carrier.clone()),
-                life_after_touch: self
-                    .spawn_effect(&extras)
-                    .map_or_else(no_life_after_touch, |e| e.life_after_touch),
-            });
+        if self.effect_delay(&extras).is_some() {
+            // The spawn effect plays first: the spawnee is counted now and made later.
+            self.delay_spawnee(spawner, &extras, template, origin, launch, now);
         } else if let Some(id) = self.make_spawnee(spawner, &template, origin, launch) {
             made.push(id);
         } else {
@@ -1672,11 +1742,21 @@ impl GameplayWorld {
             return;
         };
         self.spawners[i].spawned += 1;
-        let (spawned, total, group, limit_type) = {
+        let (spawned, total, group, limit_type, times) = {
             let rt = &self.spawners[i];
-            (rt.spawned, rt.total, rt.group.max(1), rt.limit_type)
+            (
+                rt.spawned,
+                rt.total,
+                rt.event_group(),
+                rt.limit_type,
+                rt.times,
+            )
         };
-        self.raise_spawner_event("OneSpawned", spawner);
+        // A multiplied spawner raises its `One...` event every `times`-th spawnee, so that the
+        // level's scripts see as many of them as in single player.
+        if spawned.is_multiple_of(times.max(1)) {
+            self.raise_spawner_event("OneSpawned", spawner);
+        }
         if spawned.is_multiple_of(group) {
             self.raise_spawner_event("GroupSpawned", spawner);
         }
@@ -1964,6 +2044,13 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
             _ => None,
         },
+        spawnee_animation: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_idSpawneeAnimation",
+        )) {
+            Some(RecordValue::Text(name)) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        },
         source_stop_chance: match object.find(&MemberKey::named(
             "CSpawnEffectConfiguration",
             "sfxc_fSpawnSourceStopChance",
@@ -2089,6 +2176,13 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
                 _ => None,
             },
             source_animation: match member("sfxc_idSpawnSourceAnimation") {
+                Some(ss2_meta::Value::Ident(i)) => container
+                    .ident(*i)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string),
+                _ => None,
+            },
+            spawnee_animation: match member("sfxc_idSpawneeAnimation") {
                 Some(ss2_meta::Value::Ident(i)) => container
                     .ident(*i)
                     .filter(|n| !n.is_empty())
@@ -2298,6 +2392,7 @@ impl GameplayWorld {
                     sound: None,
                     source_attachment: None,
                     source_animation: None,
+                    spawnee_animation: None,
                     source_stop_chance: 0.0,
                     source_matches_throw: false,
                     carrier: None,
@@ -2466,6 +2561,14 @@ impl GameplayWorld {
             self.drop_puppet(id);
         }
         self.spawned_by.insert(id, spawner);
+        // `SetSpawner`: a puppet whose configuration names an animation rises with it first.
+        if let Some(clip) = self
+            .spawner_setups
+            .get(&spawner)
+            .and_then(|s| self.spawn_effect(&s.extras)?.spawnee_animation.clone())
+        {
+            self.rise_spawnee(id, &clip);
+        }
         // T09-794: only an evil spawner's puppet can be removed as lost.
         if self
             .spawner_setups
@@ -2492,15 +2595,16 @@ impl GameplayWorld {
     }
 
     /// `DeathSpawn(placement)` (`spawner-state-machine.md` section 11): a dying puppet, destroyed
-    /// prop or static model with a death spawner calls it. Once only (`en_bDeathSpawningEnded`);
-    /// the spawnee is made at `at`, no formation, the launcher's velocity for index 0, and no
+    /// prop or static model with a death spawner calls it, and it spawns on every call: every
+    /// copy of one template shares its death spawner. Only a spawner of the Serious Bomb does it
+    /// once (`en_bDeathSpawningEnded`, set by the ammo test for that item alone). The spawnee is made at `at`, no formation, the launcher's velocity for index 0, and no
     /// counting, events of the counting kind or states (only `SpawneeAvailable`, of
-    /// `SpawnOneSpawnee`). Returns the spawnee, or `None` for an unknown spawner, a second call, or
-    /// a spawn effect that delays it (a death spawner's configuration is ignored: the original
-    /// plays the effect at the death, and no spawn delayer is kept for it here).
+    /// `SpawnOneSpawnee`). Returns the spawnee, or `None` for an unknown spawner, a second call of
+    /// a Serious Bomb's spawner, or
+    /// a spawn effect that delays it (it is made when the effect is over).
     pub fn death_spawn(&mut self, spawner: EntityId, at: Placement) -> Option<EntityId> {
         let setup = self.spawner_setups.get(&spawner)?;
-        if !self.death_spawned.insert(spawner) {
+        if setup.template.class == "SSeriousBombItemEntity" && !self.death_spawned.insert(spawner) {
             return None;
         }
         let template = Arc::clone(&setup.template);
@@ -2510,7 +2614,13 @@ impl GameplayWorld {
             ..(*setup.extras).clone()
         };
         let (template, origin, velocity) = self.plan_spawn(&extras, &template, at, 0, 0, 0);
-        self.make_spawnee(spawner, &template, origin, Launch::of(&extras, velocity))
+        let launch = Launch::of(&extras, velocity);
+        if self.effect_delay(&extras).is_some() {
+            let now = self.spawner_clock;
+            self.delay_spawnee(spawner, &extras, template, origin, launch, now);
+            return None;
+        }
+        self.make_spawnee(spawner, &template, origin, launch)
     }
 
     /// Link every placed puppet that names a death spawner (`SPuppetEntity.en_henDeathSpawner`) to

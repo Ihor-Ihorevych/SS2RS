@@ -2063,6 +2063,19 @@ fn a_body_inside_two_it_passes_still_meets_the_wall_and_never_its_launcher() {
     }
 }
 
+/// T09-828: `bp_fDontExplodePeriod` does not hold back the burst on a puppet.
+#[test]
+fn a_young_projectile_still_bursts_on_a_puppet() {
+    let mut class = grenade_class(5.0);
+    class.dont_explode_period = 1.5;
+    class.falls_under_gravity = false;
+    class.flying_speed = 30.0;
+    let target = TestTarget::new(7, Vec3::new(0.0, 0.0, -5.0)).puppet();
+    let (_, bursts) = fly_through(class, &[target], None);
+    assert_eq!(bursts.len(), 1);
+    assert!(bursts[0].position.z > -6.0, "{:?}", bursts[0].position);
+}
+
 #[test]
 fn a_projectile_told_what_it_hit_at_once_gives_it_the_direct_hit() {
     let mut world = ProjectileWorld::new();

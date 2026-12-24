@@ -539,3 +539,23 @@ fn a_piece_with_no_mass_is_not_pushed() {
     debris.push(10.0, |_, _, _| Some((Vec3::X * 99.0, 2_000.0)));
     assert_eq!(debris.pieces()[0].flying(), before);
 }
+
+/// T09-828: a piece of collision mode 0 (`DC_IGNORE_ALL`) meets nothing.
+#[test]
+fn a_piece_that_collides_with_nothing_falls_through_the_floor() {
+    let mut effect = plank(Spread::Point);
+    effect.alternatives[0].collision = 0;
+    effect.alternatives[0].toughness = 0;
+    let mut debris = Debris::default();
+    debris.spawn(&effect, &broke());
+    let (world, gravity) = (floor(), Vec3::new(0.0, -20.0, 0.0));
+    for _ in 0..30 {
+        debris.step(&world, gravity, 0.05);
+    }
+    assert!(
+        debris.pieces()[0].position.y < -1.0,
+        "{:?}",
+        debris.pieces()[0]
+    );
+    assert!(debris.take_broken().is_empty());
+}
