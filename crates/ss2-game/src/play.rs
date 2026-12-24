@@ -1437,6 +1437,7 @@ impl PlaySession {
             // The team starts the chapter again together.
             if self.is_coop() {
                 self.revive_if_out();
+                self.protect_boot();
                 for slot in self.seated() {
                     if slot != self.active {
                         self.as_player(slot, |s| {
@@ -3589,6 +3590,7 @@ impl PlaySession {
         self.return_to_chapter(ResetKind::Continue);
         self.boot = Some(PlayerBoot::Continue);
         if self.is_coop() {
+            self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
                     self.as_player(slot, |s| s.respawn_in_team());

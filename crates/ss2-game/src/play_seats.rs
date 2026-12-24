@@ -567,9 +567,8 @@ impl PlaySession {
         self.push_session_rules();
         self.as_player(slot, |s| {
             s.respawn();
-            // T08-037: no damage for a player who just came in; the clock starts with his
-            // first action.
-            s.spawn_protection = UNTIL_HE_ACTS;
+            // T08-037: no damage for a player who just came in.
+            s.protect_boot();
             // T08-076: not on top of each other: the original's table of whole metres around the
             // chapter's start (`docs/re/door-mover-rules.md` section 10), in the chapter's frame.
             if slot.0 > 0 {
@@ -714,6 +713,12 @@ impl PlaySession {
             .sync_player(slot, self.feet(), self.vitals.is_alive(), self.health());
     }
 
+    /// A player of a team was just booted (joined, came back, was put to the chapter): no
+    /// damage until [`SPAWN_PROTECTION`] after his next action.
+    pub(super) fn protect_boot(&mut self) {
+        self.spawn_protection = UNTIL_HE_ACTS;
+    }
+
     /// The player `respawn_due` brings back, in a team: no world reset, fresh values (T08-035).
     pub(super) fn respawn_in_team(&mut self) {
         self.respawn_due = false;
@@ -729,6 +734,7 @@ impl PlaySession {
         if place == crate::coop_rules::RespawnPlace::InPlace && died_at.is_finite() {
             self.teleport(died_at);
         }
+        self.protect_boot();
         self.boot = Some(crate::chapter_start::PlayerBoot::Respawn);
         self.power_ups = PowerUpTimers::new();
         self.throw_wound = None;
@@ -965,7 +971,7 @@ impl coop::CoopHost for PlaySession {
 
     fn protect_joiner(&mut self, slot: u8) {
         self.as_player(PlayerSlot(slot), |s| {
-            s.spawn_protection = UNTIL_HE_ACTS;
+            s.protect_boot();
         });
     }
 
