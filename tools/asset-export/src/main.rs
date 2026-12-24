@@ -64,8 +64,9 @@ enum Command {
     /// Spawn every level of the install (--install) through the game's class registry and print
     /// the entity counts by class and the classes the game does not register. Writes nothing.
     Levels(LevelsArgs),
-    /// Run `coverage` and `levels` on the install (--install) and print their counts as the
-    /// header and one row of `docs/progress-game.tsv`. Writes nothing.
+    /// Run `coverage` and `levels` on the install (--install), count the weapons and enemies the
+    /// engine can work, and print the header and one row of `docs/progress-game.tsv`. Writes
+    /// nothing.
     Numbers(NumbersArgs),
 }
 

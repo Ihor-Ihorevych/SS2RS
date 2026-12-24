@@ -200,12 +200,24 @@ pub fn implemented(vfs: &dyn Vfs) -> ss2_core::error::Result<Implemented> {
     Ok(out)
 }
 
-/// `None`: not a puppet file with something to hit with.
+/// `None`: not a puppet file with something to hit with. A file or record that cannot be read is an enemy that is
+/// not resolved, so that a reader that breaks does not shrink the total.
 fn enemy_resolved(vfs: &dyn Vfs, path: &VfsPath) -> Option<bool> {
-    let bytes = vfs.read(path).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
-    let attack = params.root.find("pp_paPuppetAttack")?.as_object()?;
-    let tables = resolve_tables(vfs, path.as_str()).ok()?;
+    if !path.as_str().ends_with(".ep") {
+        return None;
+    }
+    let Some(params) = vfs
+        .read(path)
+        .ok()
+        .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
+    else {
+        return Some(false);
+    };
+    let record = params.root.find("pp_paPuppetAttack")?;
+    let (Some(attack), Ok(tables)) = (record.as_object(), resolve_tables(vfs, path.as_str()))
+    else {
+        return Some(false);
+    };
     attacks_resolved(attack, &tables)
 }
 
@@ -277,14 +289,21 @@ mod tests {
         ] {
             assert_eq!(weapon_stem(other), None, "{other}");
         }
-        let vfs = ss2_vfs::MemoryVfs::from_files([(
-            "content/serioussam2/databases/entityparams/coltweapon.ep",
-            b"nonsense".as_slice(),
-        )])
+        let vfs = ss2_vfs::MemoryVfs::from_files([
+            (
+                "content/serioussam2/databases/entityparams/coltweapon.ep",
+                b"nonsense".as_slice(),
+            ),
+            (
+                "content/serioussam2/databases/puppets/enemies/x.ep",
+                b"nonsense",
+            ),
+        ])
         .unwrap();
         let counted = implemented(&vfs).unwrap();
         assert_eq!((counted.weapons, counted.weapons_working), (1, 0));
-        assert_eq!(counted.enemies, 0);
+        // An enemy's file that cannot be read stays in the total.
+        assert_eq!((counted.enemies, counted.enemies_resolved), (1, 0));
     }
 
     #[test]
