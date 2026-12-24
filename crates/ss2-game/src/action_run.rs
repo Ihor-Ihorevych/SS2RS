@@ -1305,6 +1305,9 @@ pub fn apply_effects(
     let mut events = Vec::new();
     for effect in puppet.actions.take_effects() {
         match effect {
+            // `SBADie` is the same lethal hit as a patrol's `Die`: the level's registered boss
+            // ignores it (`behavior-marker-movers.md` 2.4a).
+            WorldEffect::Die if puppet.script.boss => {}
             WorldEffect::Die => {
                 puppet.health = 0.0;
                 // Lethal damage of the kill amount: it counts for the explosion threshold.
