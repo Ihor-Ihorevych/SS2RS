@@ -4290,6 +4290,7 @@ impl GameplayWorld {
         if !dead.is_empty() {
             self.roster_serial += 1;
         }
+        self.note_wrecks();
         self.puppets.retain(|_, p| p.alive);
         gone + broken
     }

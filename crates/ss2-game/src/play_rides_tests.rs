@@ -241,6 +241,30 @@ fn a_rider_dies_with_the_ride_that_dies_under_him() {
     assert_eq!(s.deaths, 1);
 }
 
+/// T09-837: in the game the dead craft is off the roster before the rider is looked at.
+#[test]
+fn a_rider_dies_with_a_ride_that_leaves_the_roster_dead() {
+    let (mut s, ride) = session_on_a_deadly_seat();
+    s.gameplay.damage_ride(
+        ride,
+        crate::projectile::DamageHit {
+            impulse: None,
+            amount: 1000.0,
+            damage_type: DamageType::Bullet,
+            dealer: crate::projectile::NO_DEALER,
+            direction: Vec3::Z,
+            point: s.feet(),
+        },
+    );
+    let _ = s.gameplay.sync_deaths();
+    assert!(s.gameplay.puppet_voice_place(ride).is_none());
+    for _ in 0..3 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None);
+    assert_eq!(s.deaths, 1);
+}
+
 #[test]
 fn a_script_can_seat_the_player_and_throw_it_out() {
     let (mut s, ride) = session();

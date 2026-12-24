@@ -506,35 +506,23 @@ impl PlaySession {
         let Some(mut drive) = self.drive.take() else {
             return;
         };
+        // T09-837: a ride that died under him by anything but a hit on him (his own blast,
+        // a shot at the craft itself, a script) takes its rider along like any other death.
+        if self.gameplay.take_wrecked_rider(self.me()) {
+            let point = self.feet();
+            self.drive = Some(drive);
+            self.dismount();
+            self.die_with_the_ride(point);
+            return;
+        }
         let profile = match seated {
             Some((ride, _)) if ride == drive.ride => self.gameplay.ride_profile(ride),
             _ => None,
         };
         // Thrown out: the ride was destroyed or a script emptied it.
         let Some(profile) = profile else {
-            // T09-837: a ride that died under him by anything but a hit on him (his own blast,
-            // a shot at the craft itself, a script) takes its rider along like any other death.
-            let takes_him = seated.is_none()
-                && self
-                    .gameplay
-                    .puppet_voice_place(drive.ride)
-                    .is_some_and(|(_, alive)| !alive)
-                && self
-                    .gameplay
-                    .ride_profile(drive.ride)
-                    .is_some_and(|p| p.seats.iter().any(|s| s.flags & SEAT_RIDER_DIES != 0));
-            let point = self.feet();
             self.drive = Some(drive);
             self.dismount();
-            if takes_him {
-                self.apply_damage_to_player(Damage {
-                    amount: RIDER_DEATH,
-                    damage_type: DamageType::Unset,
-                    dealer: Dealer::World,
-                    direction: Vec3::ZERO,
-                    point,
-                });
-            }
             return;
         };
         // Getting on or off.
@@ -1269,10 +1257,7 @@ impl PlaySession {
             // T09-168: the rider of a seat that dies with its ride (`SF_RIDER_DIES_WITH_RIDE`, the
             // player's helicopter) dies with it.
             if flags.is_some_and(|f| f & SEAT_RIDER_DIES != 0) {
-                self.apply_damage_to_player(Damage {
-                    amount: RIDER_DEATH,
-                    ..*damage
-                });
+                self.die_with_the_ride(damage.point);
             }
         }
         true
@@ -1280,6 +1265,18 @@ impl PlaySession {
 
     /// How the player sits in his ride or gets on or off it now (module docs), for his body;
     /// `None` when he is not in one.
+    /// The lethal hit of a seat with `SF_RIDER_DIES_WITH_RIDE`: it goes through the moment of
+    /// grace of getting off.
+    fn die_with_the_ride(&mut self, point: Vec3) {
+        self.apply_damage_to_player(Damage {
+            amount: RIDER_DEATH,
+            damage_type: DamageType::Unset,
+            dealer: Dealer::World,
+            direction: Vec3::ZERO,
+            point,
+        });
+    }
+
     #[must_use]
     pub fn rider_pose(&self) -> Option<RiderPose> {
         let drive = self.drive.as_ref()?;
