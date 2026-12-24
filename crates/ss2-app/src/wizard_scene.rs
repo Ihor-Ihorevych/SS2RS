@@ -196,6 +196,25 @@ impl WizardScene {
         !matches!(self.pending, Pending::None)
     }
 
+    /// Whether the list of found folders is longer than the screen.
+    pub(crate) fn scrollable(&self) -> bool {
+        self.import.is_none() && self.wizard.scrollable()
+    }
+
+    /// The mouse wheel over the found folders.
+    pub(crate) fn wheel(&mut self, lines: f32) {
+        if self.import.is_none() {
+            self.wizard.wheel(lines);
+        }
+    }
+
+    /// A finger dragging the found folders.
+    pub(crate) fn pan(&mut self, canvas_dy: f32) {
+        if self.import.is_none() {
+            self.wizard.pan(canvas_dy);
+        }
+    }
+
     /// Feed one input event.
     pub(crate) fn handle(&mut self, input: WizardInput) {
         if let Some(flow) = &mut self.import {

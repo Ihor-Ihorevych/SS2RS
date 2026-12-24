@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Choosing the game folder: with more than five folders found, the mouse wheel and a dragging finger now reach the rest.
 - Options: a long name of a slider row (a larger text size or a translation) is shrunk so that it no longer runs under the slider.
 - Menus on wide windows: the overwrite / throw-out question of the lists and the "Keep these settings?" question now darken the whole window: the sides of a window wider than 16:9 and the top and bottom of a 4:3 one stayed bright.
 - Options: the "Keep these settings?" question after changing the display mode or resolution now has YES and NO buttons, so it can be answered with the mouse or by touch instead of only running out.
