@@ -78,6 +78,7 @@ mod author.
 ### Fixed
 
 - The pieces of a moving thing that breaks, or of a running enemy that bursts, fly on with its speed.
+- Co-op "Restart Chapter" gives every player back his own weapons, ammunition and health, not the host's.
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
 - The game no longer uses up more and more memory while its window is minimised or hidden and the game goes on, as in co-op (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).

@@ -3172,6 +3172,11 @@ impl App {
                     // T09-577: the original saves as every chapter starts.
                     self.autosave_due = true;
                 }
+                // T09-835: and what the other players hold, each for himself.
+                if playing.session.checkpoint_wants_team() {
+                    let team = playing.seat_weapons.team();
+                    playing.session.set_checkpoint_team(team);
+                }
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
                     let camera = playing.session.camera();

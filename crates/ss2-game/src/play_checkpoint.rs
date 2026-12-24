@@ -33,6 +33,7 @@ use ss2_sim::EntityId;
 use super::PlaySession;
 use crate::campaign::PlayerCarry;
 use crate::chapter_start::PlayerBoot;
+use crate::coop::PlayerSlot;
 use crate::entities::{ChapterPlacement, ChapterSave, ResetKind};
 use crate::flames::Flames;
 use crate::items::PlayerPickups;
@@ -56,6 +57,13 @@ pub(super) struct Checkpoint {
     kills: u32,
     /// What the player held, once the owner of the inventory has said.
     pub(super) carry: Option<PlayerCarry>,
+    /// What the other players of a co-op game held when the chapter began, by name (T09-835): the original
+    /// saves and restores each player's own. Those of players who have left since are kept.
+    #[serde(default)]
+    pub(super) seat_carry: Vec<(String, PlayerCarry)>,
+    /// The chapter has begun and the owner of the inventories has not said what they held.
+    #[serde(default)]
+    team_pending: bool,
     /// The lives left, whether they are out, and the score when the chapter began (T09-241).
     #[serde(default)]
     lives: Option<(u32, bool)>,
@@ -95,6 +103,41 @@ impl PlaySession {
         }
     }
 
+    /// Whether a chapter has begun for which the other players' inventories are not known yet
+    /// ([`Self::set_checkpoint_team`]).
+    #[must_use]
+    pub fn checkpoint_wants_team(&self) -> bool {
+        self.checkpoint.as_ref().is_some_and(|c| c.team_pending)
+    }
+
+    /// What the other players hold as the current chapter begins, by name: what a restart gives each of them
+    /// back. One not named keeps what was kept of him before.
+    pub fn set_checkpoint_team(&mut self, team: Vec<(String, PlayerCarry)>) {
+        if let Some(checkpoint) = &mut self.checkpoint
+            && std::mem::take(&mut checkpoint.team_pending)
+        {
+            checkpoint
+                .seat_carry
+                .retain(|(name, _)| team.iter().all(|(n, _)| n != name));
+            checkpoint.seat_carry.extend(team);
+        }
+    }
+
+    /// What the player in `slot` held as the chapter began: the local player's own, another's by his name.
+    /// `None` for one who was not there.
+    pub(super) fn saved_carry(&self, slot: PlayerSlot) -> Option<&PlayerCarry> {
+        let checkpoint = self.checkpoint.as_ref()?;
+        if slot == self.local_player() {
+            return checkpoint.carry.as_ref();
+        }
+        let name = self.player_name(slot)?;
+        checkpoint
+            .seat_carry
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, carry)| carry)
+    }
+
     /// Whether the level was put back since the last call: whatever is drawn or heard of it is
     /// to be made anew.
     pub fn take_restored(&mut self) -> bool {
@@ -128,11 +171,18 @@ impl PlaySession {
         let Some(save) = self.gameplay.chapter_save() else {
             return;
         };
+        let seat_carry = self
+            .checkpoint
+            .take()
+            .map(|c| c.seat_carry)
+            .unwrap_or_default();
         self.checkpoint = Some(Checkpoint {
             save,
             pickups: self.pickups.clone(),
             kills: self.kills,
             carry: None,
+            seat_carry,
+            team_pending: true,
             lives: Some(self.game_mode.lives_state()),
             score: Some(self.game_mode.score()),
             seconds: Some(self.game_mode.frozen_at().unwrap_or(self.play_time)),
@@ -252,8 +302,17 @@ impl PlaySession {
             return;
         };
         let (lives, score) = (checkpoint.lives, checkpoint.score);
-        if let Some(carry) = &checkpoint.carry {
-            self.vitals = PlayerVitals::spawn(carry.health as f32, carry.armor as f32);
+        // T09-835: each player as he began the chapter; one who was not there as one who joins it.
+        let slot = self.active;
+        let saved = self.saved_carry(slot).map(|c| (c.health, c.armor));
+        let joined = || {
+            (slot != self.local_player())
+                .then(|| self.join_inventory())
+                .flatten()
+                .map(|c| (c.health, c.armor))
+        };
+        if let Some((health, armor)) = saved.or_else(joined) {
+            self.vitals = PlayerVitals::spawn(health as f32, armor as f32);
         }
         if let Some((left, over)) = lives {
             self.game_mode.set_lives_state(left, over);

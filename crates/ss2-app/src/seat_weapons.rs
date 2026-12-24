@@ -194,7 +194,7 @@ impl SeatWeapons {
                     )
                 })
                 .unwrap_or_default();
-            if let Some(start) = session.boot_inventory(boot, &before) {
+            if let Some(start) = session.boot_inventory_of(slot, boot, &before) {
                 *weapons =
                     chapter_start::armed(&start, DEFAULT_WEAPON, AutoChangeWeapon::Off, cache, vfs);
             }
