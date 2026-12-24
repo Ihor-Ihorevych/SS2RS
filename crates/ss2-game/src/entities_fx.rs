@@ -176,6 +176,14 @@ impl GameplayWorld {
             .map_or(Vec3::ZERO, |(_, velocity)| *velocity)
     }
 
+    /// Remember how fast `entity` moved as it exploded ([`Self::death_velocity`]).
+    pub(crate) fn note_death_velocity(&mut self, entity: EntityId, velocity: Vec3) {
+        if self.death_velocities.len() >= MAX_QUEUED {
+            self.death_velocities.pop_front();
+        }
+        self.death_velocities.push_back((entity, velocity));
+    }
+
     /// The corpses that started to sink since the last call, for the presentation.
     pub fn take_corpse_sinks(&mut self) -> Vec<CorpseSink> {
         std::mem::take(&mut self.corpse_sinks)

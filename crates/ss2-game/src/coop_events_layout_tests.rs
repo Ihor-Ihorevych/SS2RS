@@ -40,6 +40,7 @@ fn samples() -> Vec<NetEvent> {
             at: p,
             direction: Vec3::X,
             contact: Some((p, Vec3::Y, 3)),
+            velocity: Vec3::new(1.5, -2.0, 0.25),
         },
         NetEvent::Impact {
             surface: surface(),
@@ -56,12 +57,14 @@ fn samples() -> Vec<NetEvent> {
             up_ratio: 3.0,
             hotspot: 4.0,
             falloff: 5.0,
+            velocity: Vec3::new(1.5, -2.0, 0.25),
         },
         NetEvent::ModelBroke {
             model: s(),
             position: p,
             rotation: Quat::IDENTITY,
             stretch: 1.0,
+            velocity: Vec3::new(1.5, -2.0, 0.25),
         },
         NetEvent::CorpseSink {
             position: p,
@@ -236,7 +239,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (9, 0xab77_c25e_c63c_6673),
+        (10, 0x7d92_0139_ab12_fe48),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

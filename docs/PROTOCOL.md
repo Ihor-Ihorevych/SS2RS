@@ -105,6 +105,7 @@ wire format) and belongs there.
 | 0.0 (input 3) | T08-092: an input is 22 bytes. `weapon` is no key any more but the weapon the player has chosen, its index plus one (0: not said), sent with every input; the new last byte is the same for the left hand while the hands fire on their own (combo weapons), 0 otherwise. New `buttons` bits `1 << 5` (his view is behind him) `1 << 6` (he looks through the scope) and `1 << 7` (his "Auto aim" is on). `INPUT_LAYOUT` 3. |
 | 0.0 (event) | T08-023b: new key event tag 44 `Difficulty` (`u8`, the index in the five levels, 0 Tourist to 4 Serious), sent with the roster: the host's difficulty, which a client's session takes (its menus, its auto-aim factor); an index the client does not know is ignored. `coop_events::LAYOUT` 9. |
 | 0.0 (snapshot 15) | T09-066: a corpse record holds the speed, the spin and the rest time of the stiff body it has gone limp into. |
+| 0.0 (event) | T09-829: event tags 9 `Burst`, 11 `Death` and 12 `ModelBroke` end with three `i16`: how fast the thing was moving in the world's frame, in steps of 1/64 m/s, which its pieces take. `coop_events::LAYOUT` 10. |
 
 ## LAN discovery packets (T08-019b)
 

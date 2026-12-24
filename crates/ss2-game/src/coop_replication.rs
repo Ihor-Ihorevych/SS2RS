@@ -753,7 +753,17 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         return;
     }
     let gameplay = &session.gameplay;
-    if let Some(fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+    if let Some(mut fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+        // T09-829: what the app asks the worlds for, as on the host.
+        match (&mut fx, &event) {
+            (crate::combat_fx::CombatFx::Burst(b), NetEvent::Burst { velocity, .. }) => {
+                b.id = session.projectiles.note_replica_burst(*velocity);
+            }
+            (crate::combat_fx::CombatFx::Death(d), NetEvent::Death { velocity, .. }) => {
+                session.gameplay.note_death_velocity(d.entity, *velocity);
+            }
+            _ => {}
+        }
         // T08-070: the host's burst ends the missile this client predicted of it, at once.
         if let crate::combat_fx::CombatFx::Burst(b) = &fx {
             session.projectiles.end_predicted_at(b.source, b.position);
@@ -1509,8 +1519,13 @@ impl PlaySession {
         }
         made.extend(tapped.messages.into_iter().map(NetEvent::Say));
         made.extend(tapped.statics.into_iter().map(NetEvent::StaticSound));
+        let speed = |fx: &crate::combat_fx::CombatFx| match fx {
+            crate::combat_fx::CombatFx::Burst(b) => self.projectiles.burst_velocity(b.id),
+            crate::combat_fx::CombatFx::Death(d) => self.gameplay.death_velocity(d.entity),
+            _ => Vec3::ZERO,
+        };
         for fx in self.fx.take_tap() {
-            made.extend(NetEvent::from_fx(&fx));
+            made.extend(NetEvent::from_fx(&fx, &speed));
         }
         // Puppets hurt or dead.
         let mut now = BTreeMap::new();

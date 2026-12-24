@@ -1367,7 +1367,7 @@ impl ProjectileWorld {
     }
 
     /// How fast the projectile `id` was flying as it burst, metres a second: the pieces of its
-    /// model take it (T09-829). Zero for one not known, as on a co-op client. **Stand-in:** it is
+    /// model take it (T09-829). Zero for one not known. **Stand-in:** it is
     /// the speed of its flight; what the original's contact leaves of it was not read.
     #[must_use]
     pub fn burst_velocity(&self, id: ProjectileId) -> Vec3 {
@@ -1376,6 +1376,24 @@ impl ProjectileWorld {
             .rev()
             .find(|(known, _)| *known == id)
             .map_or(Vec3::ZERO, |&(_, velocity)| velocity)
+    }
+
+    /// Remember how fast a projectile that burst on the co-op host was flying, and give the id to ask
+    /// [`Self::burst_velocity`] with: the host's own id is not sent, and this world's are its predicted missiles'.
+    pub(crate) fn note_replica_burst(&mut self, velocity: Vec3) -> ProjectileId {
+        const FIRST: u64 = u64::MAX;
+        const LAST: u64 = 1 << 63;
+        let known = self.burst_velocities.iter().map(|(id, _)| id.0);
+        let id = known
+            .filter(|id| *id >= LAST)
+            .min()
+            .map_or(FIRST, |id| id - 1);
+        if self.burst_velocities.len() >= crate::combat_fx::MAX_QUEUED {
+            self.burst_velocities.pop_front();
+        }
+        self.burst_velocities
+            .push_back((ProjectileId(id), velocity));
+        ProjectileId(id)
     }
 
     /// The bursts since the last call, oldest first (presentation only: what to draw where a projectile ended).

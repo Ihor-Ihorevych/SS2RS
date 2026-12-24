@@ -44,7 +44,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 9;
+pub const LAYOUT: u16 = 10;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -140,6 +140,8 @@ pub enum NetEvent {
         direction: Vec3,
         /// What it touched: point, normal, material.
         contact: Option<(Vec3, Vec3, u16)>,
+        /// How fast it flew, which the pieces of its model take (T09-829).
+        velocity: Vec3,
     },
     /// A pellet met a surface.
     Impact {
@@ -170,6 +172,8 @@ pub enum NetEvent {
         hotspot: f32,
         /// Nothing from here.
         falloff: f32,
+        /// How fast it moved, which its pieces take (T09-829).
+        velocity: Vec3,
     },
     /// A model broke into debris.
     ModelBroke {
@@ -181,6 +185,8 @@ pub enum NetEvent {
         rotation: Quat,
         /// Its size factor.
         stretch: f32,
+        /// How fast it moved, which its pieces take (T09-829).
+        velocity: Vec3,
     },
     /// A corpse starts to sink.
     CorpseSink {
@@ -439,6 +445,20 @@ impl NetSurface {
     }
 }
 
+/// The steps of a sent speed in a metre a second; it reaches 511 of them on each axis.
+const VELOCITY_STEPS: f32 = 64.0;
+
+fn write_velocity(w: &mut Writer, velocity: Vec3) {
+    for v in velocity.to_array() {
+        w.i16((v * VELOCITY_STEPS).round() as i16);
+    }
+}
+
+fn read_velocity(r: &mut Reader<'_>) -> Option<Vec3> {
+    let mut axis = || Some(f32::from(r.i16()?) / VELOCITY_STEPS);
+    Some(Vec3::new(axis()?, axis()?, axis()?))
+}
+
 fn write_surface(w: &mut Writer, surface: &NetSurface) {
     match surface {
         NetSurface::World(m) => {
@@ -576,6 +596,7 @@ impl NetEvent {
                 at,
                 direction,
                 contact,
+                velocity,
             } => {
                 w.u8(9);
                 w.u64(*source);
@@ -588,6 +609,7 @@ impl NetEvent {
                     w.dir(*normal);
                     w.u16(*material);
                 }
+                write_velocity(&mut w, *velocity);
             }
             Self::Impact {
                 surface,
@@ -610,6 +632,7 @@ impl NetEvent {
                 up_ratio,
                 hotspot,
                 falloff,
+                velocity,
             } => {
                 w.u8(11);
                 w.u64(*entity);
@@ -618,12 +641,14 @@ impl NetEvent {
                 for v in [stretch, impulse, up_ratio, hotspot, falloff] {
                     w.f32(*v);
                 }
+                write_velocity(&mut w, *velocity);
             }
             Self::ModelBroke {
                 model,
                 position,
                 rotation,
                 stretch,
+                velocity,
             } => {
                 w.u8(12);
                 w.string(clip(model));
@@ -632,6 +657,7 @@ impl NetEvent {
                     w.f32(c);
                 }
                 w.f32(*stretch);
+                write_velocity(&mut w, *velocity);
             }
             Self::CorpseSink { position, size } => {
                 w.u8(13);
@@ -947,6 +973,7 @@ impl NetEvent {
                     at,
                     direction,
                     contact,
+                    velocity: read_velocity(&mut r)?,
                 }
             }
             10 => {
@@ -967,6 +994,7 @@ impl NetEvent {
                 up_ratio: r.size()?,
                 hotspot: r.size()?,
                 falloff: r.size()?,
+                velocity: read_velocity(&mut r)?,
             },
             12 => Self::ModelBroke {
                 model: r.string()?,
@@ -980,6 +1008,7 @@ impl NetEvent {
                     }
                 },
                 stretch: r.size()?,
+                velocity: read_velocity(&mut r)?,
             },
             13 => Self::CorpseSink {
                 position: r.pos()?,
@@ -1262,9 +1291,10 @@ impl NetEvent {
         })
     }
 
-    /// The event for an effect of the fight, `None` for the kinds that are not sent.
+    /// The event for an effect of the fight, `None` for the kinds that are not sent. `speed` says how fast what burst or
+    /// exploded was moving.
     #[must_use]
-    pub fn from_fx(fx: &CombatFx) -> Option<Self> {
+    pub fn from_fx(fx: &CombatFx, speed: &dyn Fn(&CombatFx) -> Vec3) -> Option<Self> {
         Some(match fx {
             CombatFx::Burst(b) => Self::Burst {
                 source: b.source.0,
@@ -1272,6 +1302,7 @@ impl NetEvent {
                 at: b.position,
                 direction: b.direction,
                 contact: b.contact.map(|c| (c.point, c.normal, c.material.0)),
+                velocity: speed(fx),
             },
             CombatFx::PropLand(l) => Self::PropLand {
                 surface: NetSurface::of(&l.surface),
@@ -1295,12 +1326,14 @@ impl NetEvent {
                 up_ratio: d.up_ratio,
                 hotspot: d.hotspot,
                 falloff: d.falloff,
+                velocity: speed(fx),
             },
             CombatFx::Broke(b) => Self::ModelBroke {
                 model: b.model.clone(),
                 position: b.position,
                 rotation: b.rotation,
                 stretch: b.stretch,
+                velocity: b.velocity,
             },
             CombatFx::CorpseSink(s) => Self::CorpseSink {
                 position: s.position,
@@ -1327,6 +1360,7 @@ impl NetEvent {
                 at,
                 direction,
                 contact,
+                velocity: _,
             } => CombatFx::Burst(ProjectileBurst {
                 id: ProjectileId(0),
                 source: ProjectileSource(*source),
@@ -1373,6 +1407,7 @@ impl NetEvent {
                 up_ratio,
                 hotspot,
                 falloff,
+                velocity: _,
             } => CombatFx::Death(DeathBurst {
                 entity: local(*entity),
                 params_path: params_path.clone(),
@@ -1388,12 +1423,11 @@ impl NetEvent {
                 position,
                 rotation,
                 stretch,
-            } => CombatFx::Broke(ModelBreak::new(
-                model.clone(),
-                *position,
-                *rotation,
-                *stretch,
-            )),
+                velocity,
+            } => CombatFx::Broke(ModelBreak {
+                velocity: *velocity,
+                ..ModelBreak::new(model.clone(), *position, *rotation, *stretch)
+            }),
             Self::CorpseSink { position, size } => CombatFx::CorpseSink(CorpseSink {
                 position: *position,
                 size: *size,
