@@ -1231,15 +1231,28 @@ pub(crate) fn pose(
             let opening = world
                 .puppet(id)
                 .filter(|_| living)
-                .and_then(|p| p.opening_clip.as_deref());
+                .filter(|p| p.opening_clip.is_some() || p.opening_from.is_some());
             let pitch = world.gun_pitch(id).filter(|_| living);
             let layered = slot.body.is_some() || slot.action.is_some();
             // The cross-fade from what was shown before, while it lasts.
             let bent = model.look.as_ref().filter(|_| bend != (0.0, 0.0));
             if fading || layered || opening.is_some() || pitch.is_some() || bent.is_some() {
                 let mut pose = shown().base_pose(&model.skinned, time);
-                if let Some(clip) = opening {
-                    open_over(&mut pose, &model.skinned, clip);
+                if let Some(puppet) = opening {
+                    // T09-270: the old override goes as the new one comes.
+                    let weight = puppet.opening_weight();
+                    let now_open = puppet.opening_clip.as_deref();
+                    if let Some(clip) = puppet.opening_from.as_deref() {
+                        let left = if now_open.is_some() {
+                            1.0
+                        } else {
+                            1.0 - weight
+                        };
+                        open_over(&mut pose, &model.skinned, clip, left);
+                    }
+                    if let Some(clip) = now_open {
+                        open_over(&mut pose, &model.skinned, clip, weight);
+                    }
                 }
                 if let Some(pitch) = pitch {
                     tilt_gun(&model.skinned, &mut pose, pitch);
@@ -1543,14 +1556,14 @@ fn body_clip(skinned: &SkinnedModelData, puppet: &PuppetRuntime) -> Option<(u32,
 
 /// T09-020g: lay clip `clip` of `skinned` over `pose` at its last frame; nothing when the model
 /// has no such clip.
-fn open_over(pose: &mut [BoneTransform], skinned: &SkinnedModelData, clip: &str) {
+fn open_over(pose: &mut [BoneTransform], skinned: &SkinnedModelData, clip: &str, weight: f32) {
     let found = skinned
         .animations
         .iter()
         .position(|a| a.name.eq_ignore_ascii_case(clip));
     if let Some(anim) = found {
         let end = skinned.animations[anim].duration;
-        lay_over(pose, skinned, anim, end, false, 1.0);
+        lay_over(pose, skinned, anim, end, false, weight);
     }
 }
 

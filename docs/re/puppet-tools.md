@@ -131,6 +131,8 @@ From `python -I tools/re/tools_state_verify.py` (68 `.ctl` files, 126 puppet fil
 3. The states a tool reaches by itself are, in order: draw 0 → 1 → 2 → 3 (or 0 → 3); store 4 → 5 → 6 → detached (or 4 → 7 → detached); pick 8 → 9 → 10 → 11 (or 8 → 14 → detached); throw 12 → 13 → 14 → detached (or 12 → launched → 14). A tool detaches **only** from 6, 7 (done) and 14, from `StoreTool`/`UpdateTools` immediately, from a throw or from a puppet's removal (**medium**).
 4. `ToolDrawn` is sent when a tool **arrives** in 3 through state 2, `ToolStored` when it leaves through 6 (done) or 7, `ToolPicked` when it arrives in 11 through state 10, `ToolThrown` from state 14. **No event** is sent for the shortcut 0 → 3 (no draw animation or event), for an immediate attach in 3 or 11, nor for a tool detached by `UpdateTools` of a client or by `StoreTool` with the flag (**medium**).
 
+**Blasts (T09-270, read 2026-12-24; medium).** The range damage routine keeps, for each entity, the hull its rays from the centre reached nearest and puts it in the damage record, so a shield or armour applies to a blast by that part. Ported: a blast meets the nearest part, however far its centre is.
+
 ## Port (T09-175, T09-215, T09-218)
 
 - The script macro's order is `macPickTool(entity, immediately, tool)`; 2.2 gives the function's order. Retail scripts never pass a tool.

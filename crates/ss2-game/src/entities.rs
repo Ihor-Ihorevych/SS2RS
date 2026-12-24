@@ -790,6 +790,13 @@ pub struct PuppetRuntime {
     /// it over the puppet's drawn pose.
     #[serde(default)]
     pub opening_clip: Option<String>,
+    /// The override clip it is leaving, while [`Self::opening_for`] is under
+    /// [`crate::model_clips::OPENING_LERP`] (T09-270: the doors swing, they do not jump).
+    #[serde(default)]
+    pub opening_from: Option<String>,
+    /// Seconds since [`Self::opening_clip`] changed.
+    #[serde(default)]
+    pub opening_for: f32,
     /// T09-440: the mechanism parts the clips it shows now have moved from their rest pose, for a
     /// puppet whose hulls follow its bones (`pbp_bBonesMoveHulls`): a shot meets their hulls where
     /// they are drawn. T09-450: the simulation works it out from the puppet's own clips
@@ -1790,16 +1797,23 @@ impl DamageTarget for PuppetRuntime {
         }
         // T09-215: a shield soaks a hit on the part it covers (the neanderthal's left hand);
         // T09-020g: a part that is armour of its own takes nothing (the Pyramid's doors).
+        // T09-270: a blast's point is its centre, mostly off the body: it meets the nearest part.
+        let blast = hit.damage_type == crate::projectile::DamageType::Explosion
+            && hit.dealer != crate::projectile::NO_DEALER
+            && hit.amount < KILL_SENTINEL;
         if self.tools.has_shields()
-            && let Some(part) = self.part_at(hit.point)
+            && let Some(part) = if blast {
+                self.part_nearest(hit.point)
+            } else {
+                self.part_at(hit.point)
+            }
             && self.tools.shield_soaks(part, hit.amount)
         {
             return false;
         }
         // T09-270: a body with armour of its own (the Pyramid) is not hurt by what it dealt itself:
-        // its fireballs burst on its own slopes, and a blast whose centre is off every part is
-        // not stopped by the armour above (stand-in: the original's range damage was not read
-        // for the hull it hands the victim), so the six-fold of an evil dealer on an evil victim
+        // its fireballs burst on its own slopes, where the part nearest to the centre need not be
+        // armour, so the six-fold of an evil dealer on an evil victim
         // used to take 300 points a fireball off the boss with nobody shooting at it.
         if hit.dealer == self.target_id && hit.amount < KILL_SENTINEL && self.tools.has_armour() {
             return false;
@@ -3438,6 +3452,8 @@ impl GameplayWorld {
             drawn_parts: Vec::new(),
             action_clock: crate::bone_pose::ActionClock::default(),
             opening_clip: None,
+            opening_from: None,
+            opening_for: 0.0,
             death_motion: Default::default(),
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
@@ -4566,6 +4582,7 @@ impl GameplayWorld {
         self.props_touch_detectors();
         self.drop_if_dead();
         self.think_macros(dt);
+        self.forget_born_player();
         report.newly_activated
     }
 
@@ -7790,14 +7807,46 @@ fn animate_movement(
         .filter(|_| puppet.tools.has_armour())
         .and_then(|all| moving_anim::choose_body(chain, &wanted, all))
         .map(|b| b.animation.as_str());
-    let moved = body.map_or(&[][..], |clip| clips.moved_parts(clip));
-    if puppet.moved_parts != moved {
-        puppet.moved_parts = moved.to_vec();
-        puppet.opening_clip = body.filter(|_| !moved.is_empty()).map(str::to_string);
-    }
+    let target = body.filter(|clip| !clips.moved_parts(clip).is_empty());
+    puppet.open_towards(clips, target, dt);
     // T09-325: a change between stand and crouch plays the scheme's pose-change clip first.
     if !puppet.locomotion.follow_pose(clips, &wanted, step, seed) {
         puppet.locomotion.update(clips, wanted, step, seed);
+    }
+}
+
+impl PuppetRuntime {
+    /// Take the override clip `target` (none: close) `dt` seconds further, and move the parts'
+    /// hulls with it (T09-270).
+    fn open_towards(
+        &mut self,
+        clips: &crate::model_clips::ModelClips,
+        target: Option<&str>,
+        dt: f32,
+    ) {
+        if self.opening_clip.as_deref() != target {
+            self.opening_from = self.opening_clip.take();
+            self.opening_clip = target.map(str::to_string);
+            self.opening_for = 0.0;
+        }
+        self.opening_for += dt;
+        let weight = self.opening_weight();
+        let parts =
+            |clip: &Option<String>| clip.as_deref().map_or(&[][..], |c| clips.moved_parts(c));
+        self.moved_parts = crate::model_clips::blend_moved(
+            parts(&self.opening_from),
+            parts(&self.opening_clip),
+            weight,
+        );
+        if weight >= 1.0 {
+            self.opening_from = None;
+        }
+    }
+
+    /// How far the change to [`Self::opening_clip`] has come, 0 to 1.
+    #[must_use]
+    pub fn opening_weight(&self) -> f32 {
+        (self.opening_for / crate::model_clips::OPENING_LERP).clamp(0.0, 1.0)
     }
 }
 

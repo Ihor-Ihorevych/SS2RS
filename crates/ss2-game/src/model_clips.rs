@@ -251,6 +251,39 @@ pub struct MovedPart {
     pub moved: Mat4,
 }
 
+/// The time an upper-body override comes on and goes off over, seconds: the puppet's animation
+/// lerp time (`pbp_fDefaultAnimationLerpTime`, 0.2 s in 117 of 126 files).
+pub const OPENING_LERP: f32 = 0.2;
+
+/// The parts `weight` of the way from `from` to `to` (T09-270); a part only one side moves goes
+/// from or to its rest. `to` itself from 1 on.
+#[must_use]
+pub fn blend_moved(from: &[MovedPart], to: &[MovedPart], weight: f32) -> Vec<MovedPart> {
+    if weight >= 1.0 {
+        return to.to_vec();
+    }
+    let of = |list: &[MovedPart], part| {
+        list.iter()
+            .find(|m| m.part == part)
+            .map_or(Mat4::IDENTITY, |m| m.moved)
+    };
+    from.iter()
+        .chain(to.iter().filter(|t| !from.iter().any(|f| f.part == t.part)))
+        .map(|m| {
+            let (s0, r0, t0) = of(from, m.part).to_scale_rotation_translation();
+            let (s1, r1, t1) = of(to, m.part).to_scale_rotation_translation();
+            MovedPart {
+                part: m.part,
+                moved: Mat4::from_scale_rotation_translation(
+                    s0.lerp(s1, weight),
+                    r0.slerp(r1, weight),
+                    t0.lerp(t1, weight),
+                ),
+            }
+        })
+        .collect()
+}
+
 /// How far, in model units, a bone has to move by a clip's end for its part to count as moved.
 const MOVED_DISTANCE: f32 = 1.0;
 
@@ -1130,5 +1163,20 @@ mod tests {
         );
         assert_eq!(t.pick("Gone", || 0.0), None);
         assert_eq!(t.pick("Unknown id", || 0.0), None);
+    }
+
+    /// T09-270: the parts of an upper-body override move over the lerp time, from rest and back.
+    #[test]
+    fn moved_parts_blend_from_rest_to_where_the_clip_leaves_them() {
+        let open = [MovedPart {
+            part: 7,
+            moved: Mat4::from_translation(ss2_core::math::Vec3::X * 4.0),
+        }];
+        let half = blend_moved(&[], &open, 0.5);
+        assert!((half[0].moved.w_axis.x - 2.0).abs() < 1e-5);
+        let closing = blend_moved(&open, &[], 0.75);
+        assert!((closing[0].moved.w_axis.x - 1.0).abs() < 1e-5);
+        assert_eq!(blend_moved(&[], &open, 1.0), open);
+        assert!(blend_moved(&open, &[], 1.0).is_empty());
     }
 }
