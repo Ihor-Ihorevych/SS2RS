@@ -258,7 +258,12 @@ struct HostClient {
     quality: crate::link_quality::LinkQuality,
     /// T10-014b: the number of the last thing the client said.
     said: u32,
+    /// T08-114: when a hello of a client that was in the game already was last taken for a return.
+    back_us: u64,
 }
+
+/// A client may be told of as back this often: a hello may also be an old one that was long on its way.
+const BACK_AGAIN_US: u64 = 1_000_000;
 
 fn token_of(bytes: &[u8]) -> Option<Token> {
     Token::try_from(bytes).ok()
@@ -453,9 +458,16 @@ impl<T: Transport> HostEndpoint<T> {
                             continue;
                         }
                     }
+                    // T08-114: a seat held for somebody of this name, who started his game again: the one he left
+                    // goes, and he comes in anew.
+                    if self.seats.release(slot) {
+                        self.held_clients.remove(&slot);
+                        self.pending.push(HostEvent::Left { slot });
+                    }
                     if let Some((_, token)) = self.hello_token.filter(|(p, _)| *p == peer) {
                         self.seats.player_joined(slot, &name, token);
                     }
+                    self.sync_reserved();
                     self.clients.insert(
                         peer,
                         HostClient {
@@ -466,6 +478,7 @@ impl<T: Transport> HostEndpoint<T> {
                             snaps: SnapshotHistory::new(now),
                             quality: Default::default(),
                             said: 0,
+                            back_us: now,
                         },
                     );
                     self.pending.push(HostEvent::Joined { slot, name });
@@ -507,7 +520,19 @@ impl<T: Transport> HostEndpoint<T> {
             if let Claim::Resume { slot, .. } = self.seats.claim(&token, name, now_us) {
                 self.server.prefer_slot(peer, slot.saturating_sub(1));
                 self.resume = Some((peer, slot));
+            } else if let Some(slot) = self.seats.held_for(name) {
+                self.server.prefer_slot(peer, slot.saturating_sub(1));
             }
+        }
+        // T08-114: he had given us up, though we heard him all the while (a line that was dead one way only): what was
+        // told him since is lost, as if he had been away.
+        if let Message::Hello { .. } = &msg
+            && let Some(c) = self.clients.get_mut(&peer)
+            && c.snaps.acked.is_some()
+            && now_us.saturating_sub(c.back_us) >= BACK_AGAIN_US
+        {
+            c.back_us = now_us;
+            self.pending.push(HostEvent::Rejoined { slot: c.slot });
         }
         let out = self.server.handle(peer, msg, now_us);
         self.send_outgoing(out);
@@ -936,7 +961,9 @@ impl<T: Transport> HostEndpoint<T> {
     /// Tells every client the host is stopping.
     pub fn shutdown(&mut self) {
         let out = self.server.shutdown();
-        self.send_outgoing(out);
+        for _ in 0..GOODBYES {
+            self.send_outgoing(out.clone());
+        }
         self.drain_server_events();
     }
 }
@@ -1130,6 +1157,9 @@ pub enum ClientEvent {
     /// The host went silent; the client keeps trying to get its seat back. [`ClientEvent::Connected`]
     /// follows on success, [`ClientEvent::Disconnected`] when it gives up.
     Reconnecting,
+    /// The one who answers after a lost connection is not the host of before but one started since at the same address
+    /// (T08-114): nothing that was heard before counts any more. [`ClientEvent::Connected`] follows.
+    AnotherHost,
     /// A complete snapshot (a delta is already applied), newer than any before it.
     Snapshot {
         /// The host tick.
@@ -1184,6 +1214,40 @@ pub struct ClientNetStats {
     pub reconnect_attempts: u32,
 }
 
+/// How often a goodbye is said (T08-114): the one who says it is gone the next moment and cannot say it again when it is
+/// lost, and the others would wait for him until his seat is given up. Who has heard it ignores the rest.
+const GOODBYES: u32 = 3;
+
+/// A client that has its seat again but does not know yet whether the host is the one of before.
+#[derive(Clone, Copy)]
+struct Unsure {
+    slot: u8,
+    /// Only the answers to pings sent since then count.
+    since_us: u64,
+    /// One answer said that he is another.
+    said_once: bool,
+}
+
+/// After a lost connection the host's clock may be this far from where it is expected (two clocks drift by milliseconds in
+/// a minute); further off, it is the clock of another program.
+const HOST_CLOCK_SLACK_US: u64 = 2_000_000;
+
+/// A snapshot that came later than its tick says by more than this may be a host whose world stood still.
+const STOOD_STILL_US: u64 = 100_000;
+/// This many snapshots at the host's pace after a late one, and nobody made up for the time: the host stood still.
+const EVEN_ARRIVALS: u32 = 3;
+
+/// A snapshot (or several) that came late, before it is known why (T08-114). When the line held it up, the ones behind it
+/// come in a heap and make up for the time: that is jitter, and the others are drawn later so that it does not show.
+/// When the host's world stood still (he loads, reads his statistics, has a long frame), his ticks stood as well and
+/// the next ones come as evenly as ever: nothing to be careful about.
+#[derive(Clone, Copy, Debug, Default)]
+struct LateArrival {
+    late_us: u64,
+    made_up_us: u64,
+    even: u32,
+}
+
 struct Partial {
     acked_input_tick: u32,
     baseline_tick: u32,
@@ -1206,6 +1270,10 @@ pub struct ClientEndpoint<T: Transport> {
     policy: Option<BackoffPolicy>,
     reconnect: Option<Reconnect>,
     connected: bool,
+    /// The seat we were given after a lost connection, until an answer to a ping tells whether it is the same host.
+    /// Nothing but the ping passes meanwhile: the numbers of events, snapshots and level starts that another host counts
+    /// look like those we had, and an acknowledgement of ours would tell him that we have what we never got.
+    unsure: Option<Unsure>,
     tick_hz: u32,
     sender: InputSender<Vec<u8>>,
     last_input_tick: u32,
@@ -1225,6 +1293,12 @@ pub struct ClientEndpoint<T: Transport> {
     link: LinkMeter,
     delay: InterpolationDelay,
     prev_arrival: Option<(u32, u64)>,
+    late: Option<LateArrival>,
+    /// When [`ClientEndpoint::poll`] ran last, and whether this machine stood still before the present one: what waited
+    /// in its socket meanwhile says nothing of the line.
+    last_poll_us: Option<u64>,
+    poll_gap_us: u64,
+    we_stood_still: bool,
     interval_us: u64,
     /// T08-013b: the stamp sent to the host with every flush until the first snapshot arrives.
     ready: Option<u32>,
@@ -1278,6 +1352,7 @@ impl<T: Transport> ClientEndpoint<T> {
             policy: cfg.reconnect,
             reconnect: None,
             connected: false,
+            unsure: None,
             tick_hz: 60,
             sender: InputSender::new(InputConfig::default()),
             last_input_tick: 0,
@@ -1295,6 +1370,10 @@ impl<T: Transport> ClientEndpoint<T> {
             link: LinkMeter::new(32, 128),
             delay: InterpolationDelay::new(DelayConfig::default()),
             prev_arrival: None,
+            late: None,
+            last_poll_us: None,
+            poll_gap_us: 0,
+            we_stood_still: false,
             interval_us: 1_000_000 / 60,
             ready: None,
             says: VecDeque::new(),
@@ -1322,12 +1401,17 @@ impl<T: Transport> ClientEndpoint<T> {
 
     /// Whether the host has admitted us and the connection is up.
     pub fn is_connected(&self) -> bool {
-        self.connected
+        self.connected && self.unsure.is_none()
     }
 
     /// Whether the connection was lost and the client is trying to get its seat back.
     pub fn is_reconnecting(&self) -> bool {
         self.reconnect.is_some()
+    }
+
+    /// While the client tries to get its seat back: how much longer it will, in microseconds.
+    pub fn reconnect_left_us(&self, now_us: u64) -> Option<u64> {
+        Some(self.reconnect.as_ref()?.backoff.left_us(now_us))
     }
 
     /// The baseline tick of the latest snapshot returned (`u32::MAX` if it was a full one).
@@ -1368,7 +1452,49 @@ impl<T: Transport> ClientEndpoint<T> {
         }
     }
 
+    /// The host that answers is not the one of before: its events, its clock and its snapshots begin anew.
+    fn another_host(&mut self) {
+        self.receiver = EventReceiver::new(EventCursor::new());
+        self.clock = ClockSync::new(SyncConfig::default());
+        self.pending.push(ClientEvent::AnotherHost);
+    }
+
     fn on_wire(&mut self, msg: Wire, now_us: u64) {
+        if let Some(unsure) = self.unsure {
+            if msg == Wire::Unknown {
+                self.unsure = None;
+                self.rejoin_now(now_us);
+                return;
+            }
+            let Wire::Pong {
+                client_us,
+                server_us,
+            } = msg
+            else {
+                return;
+            };
+            if client_us < unsure.since_us {
+                return;
+            }
+            let another =
+                self.clock
+                    .is_of_a_later_start(client_us, server_us, now_us, HOST_CLOCK_SLACK_US);
+            if another && !unsure.said_once {
+                // One answer may be broken: what he says costs us all we know, so he is asked again.
+                self.unsure = Some(Unsure {
+                    since_us: now_us,
+                    said_once: true,
+                    ..unsure
+                });
+                self.clock.ask_at_once();
+                return;
+            }
+            if another {
+                self.another_host();
+            }
+            self.unsure = None;
+            self.pending.push(ClientEvent::Connected { slot: unsure.slot });
+        }
         match msg {
             Wire::InputAck { tick } => self.sender.ack(u64::from(tick)),
             Wire::Events { oldest_seq, events } => {
@@ -1391,7 +1517,10 @@ impl<T: Transport> ClientEndpoint<T> {
                 client_us,
                 server_us,
             } => {
-                let _ = self.clock.on_pong(client_us, server_us, now_us);
+                // An answer that lay in our own socket while this machine stood still tells no round trip.
+                if !self.we_stood_still || !self.clock.is_synced() {
+                    let _ = self.clock.on_pong(client_us, server_us, now_us);
+                }
             }
             Wire::Snapshot {
                 tick,
@@ -1561,13 +1690,9 @@ impl<T: Transport> ClientEndpoint<T> {
             let ticks = u64::from(tick - pt);
             let expected = ticks * period;
             let actual = now_us.saturating_sub(pn);
-            let dev = actual.abs_diff(expected);
-            let j = self.stats.snapshot_jitter_us;
-            self.stats.snapshot_jitter_us = if dev >= j {
-                j + (dev - j) / 8
-            } else {
-                j - (j - dev) / 8
-            };
+            if !self.we_stood_still {
+                self.note_gap(expected, actual);
+            }
             self.interval_us = (self.interval_us * 7 + expected) / 8;
         }
         self.prev_arrival = Some((tick, now_us));
@@ -1578,9 +1703,48 @@ impl<T: Transport> ClientEndpoint<T> {
         self.stats.interpolation_delay_us = self.delay.update(jitter, self.interval_us);
     }
 
+    /// Counts the time between two snapshots, `expected` by their ticks and `actual` by the clock (see [`LateArrival`]).
+    fn note_gap(&mut self, expected: u64, actual: u64) {
+        let over = actual.saturating_sub(expected);
+        if over > STOOD_STILL_US {
+            let late = self.late.get_or_insert_default();
+            late.late_us += over;
+            late.even = 0;
+            return;
+        }
+        if let Some(late) = &mut self.late {
+            late.made_up_us += expected.saturating_sub(actual);
+            if actual * 2 >= expected {
+                late.even += 1;
+            }
+            let late = *late;
+            if late.made_up_us * 2 > late.late_us {
+                self.late = None;
+                self.count_jitter(late.late_us);
+            } else if late.even >= EVEN_ARRIVALS {
+                self.late = None;
+            }
+        }
+        self.count_jitter(actual.abs_diff(expected));
+    }
+
+    fn count_jitter(&mut self, dev: u64) {
+        let j = self.stats.snapshot_jitter_us;
+        self.stats.snapshot_jitter_us = if dev >= j {
+            j + (dev - j) / 8
+        } else {
+            j - (j - dev) / 8
+        };
+    }
+
     /// Receives everything that arrived, runs the session and its timeouts, and returns what happened.
     pub fn poll(&mut self, now_us: u64) -> Vec<ClientEvent> {
         self.transport.advance(now_us);
+        let gap = now_us.saturating_sub(self.last_poll_us.unwrap_or(now_us));
+        // A machine that is always this slow does not stand still.
+        self.we_stood_still = gap > STOOD_STILL_US && gap / 2 > self.poll_gap_us;
+        self.poll_gap_us = gap;
+        self.last_poll_us = Some(now_us);
         for _ in 0..MAX_DATAGRAMS_PER_POLL {
             let Some((peer, bytes)) = self.transport.recv() else {
                 break;
@@ -1649,15 +1813,25 @@ impl<T: Transport> ClientEndpoint<T> {
                     tick_hz: hz,
                     server_tick,
                 } => {
-                    if self.reconnect.take().is_some() {
-                        // The host has forgotten what we had: start the streams over. A host whose tick went
-                        // back was started again: its snapshot ticks and event numbers begin anew, and what we
-                        // held would make all of them look old.
-                        if self
+                    let back = self.reconnect.take().is_some();
+                    self.unsure = None;
+                    if back {
+                        // The host has forgotten what we had: start the streams over. If he was started again, his
+                        // snapshot ticks and event numbers begin anew, and what we held would make all of them look
+                        // old. His clock tells (his tick may be past ours already, and an old datagram may name an
+                        // old one); before we know that, only a tick that went back does.
+                        if self.clock.is_synced() {
+                            self.unsure = Some(Unsure {
+                                slot: slot.saturating_add(1),
+                                since_us: now,
+                                said_once: false,
+                            });
+                            self.clock.ask_at_once();
+                        } else if self
                             .last_snapshot
                             .is_some_and(|l| server_tick < u64::from(l))
                         {
-                            self.receiver = EventReceiver::new(EventCursor::new());
+                            self.another_host();
                         }
                         self.sender = InputSender::new(InputConfig::default());
                         self.last_snapshot = None;
@@ -1666,12 +1840,15 @@ impl<T: Transport> ClientEndpoint<T> {
                         self.baselines.clear();
                         self.partial.clear();
                         self.prev_arrival = None;
+                        self.late = None;
                     }
                     self.tick_hz = hz.clamp(1, 1000);
                     self.connected = true;
-                    self.pending.push(ClientEvent::Connected {
-                        slot: slot.saturating_add(1),
-                    });
+                    if self.unsure.is_none() {
+                        self.pending.push(ClientEvent::Connected {
+                            slot: slot.saturating_add(1),
+                        });
+                    }
                 }
                 SessionClientEvent::Refused(_) | SessionClientEvent::Incompatible(_) => {
                     let reason = self
@@ -1741,7 +1918,7 @@ impl<T: Transport> ClientEndpoint<T> {
     /// Sends the input for `tick` with the last few unacknowledged ones (redundancy). Ticks must
     /// increase; inputs over 256 bytes are dropped.
     pub fn send_input(&mut self, tick: u32, bytes: &[u8]) {
-        if !self.connected || bytes.len() > MAX_INPUT_BYTES {
+        if !self.is_connected() || bytes.len() > MAX_INPUT_BYTES {
             return;
         }
         if self.last_input_tick.saturating_sub(tick) > INPUT_RESTART_TICKS {
@@ -1780,8 +1957,11 @@ impl<T: Transport> ClientEndpoint<T> {
     /// Leaves the session.
     pub fn disconnect(&mut self) {
         self.reconnect = None;
-        for m in self.session.disconnect() {
-            send_session(&mut self.transport, self.server, &m);
+        let goodbye = self.session.disconnect();
+        for _ in 0..GOODBYES {
+            for m in &goodbye {
+                send_session(&mut self.transport, self.server, m);
+            }
         }
         self.drain_session_events();
     }
@@ -1791,6 +1971,11 @@ impl<T: Transport> ClientEndpoint<T> {
     pub fn flush(&mut self, now_us: u64) {
         self.transport.advance(now_us);
         if !self.connected {
+            return;
+        }
+        if self.unsure.is_some() {
+            self.ping_if_due(now_us);
+            self.transport.advance(now_us);
             return;
         }
         let ack = self.receiver.ack_seq();
@@ -1824,6 +2009,15 @@ impl<T: Transport> ClientEndpoint<T> {
                 },
             );
         }
+        self.ping_if_due(now_us);
+        if !self.sent_input_since_flush {
+            self.send_input_packet();
+        }
+        self.sent_input_since_flush = false;
+        self.transport.advance(now_us);
+    }
+
+    fn ping_if_due(&mut self, now_us: u64) {
         if self.clock.ping_due(now_us) {
             self.clock.note_ping_sent(now_us);
             send_wire(
@@ -1832,10 +2026,5 @@ impl<T: Transport> ClientEndpoint<T> {
                 &Wire::Ping { client_us: now_us },
             );
         }
-        if !self.sent_input_since_flush {
-            self.send_input_packet();
-        }
-        self.sent_input_since_flush = false;
-        self.transport.advance(now_us);
     }
 }

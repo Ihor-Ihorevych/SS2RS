@@ -139,19 +139,26 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Enemies** pick the nearest living player; their toughness scales with the number of players.
 - **Dying.** Lives are per seat and a team rule applies: a seat should not stay dead for good while a teammate lives
   (T08-055). A player who is booted (joins, comes back, is put to the chapter with the team) is protected for 3 s from his next action, as in the original, and not while he rides. A dead player watches a living teammate from behind (T08-061): **secondary fire** (right mouse button) shows the next living teammate and **jump** the previous one (both can be rebound in the controls menu); the watched player's name and the two keys show low on the screen. The camera is pulled in where a wall is in the way, the view moves on by itself when the watched player dies, and it returns to your own body at the respawn (fire, after the first second). With nobody alive the usual death view stays. Each player respawns alone, while the team has lives left (T08-023b); a team with no lives left sees "Game over", and the host's Continue refills the lives and restarts the chapter for everyone.
-- **Cutscenes (T08-075).** A script's camera sequence runs on the host; each client plays the same clip from its own data (letterbox, fade, no HUD, the listener at the camera) while its world keeps following the snapshots behind it, and it ends when the host's camera ends. Fire or secondary fire on a client is sent to the host, which breaks the camera for the script as if its own player had pressed it: **any player can skip** (the original sends `UserBreak` from a client to the host). A client that joins during a sequence sees none; one that leaves ends nothing. Stand-ins: the clip starts on the client when the message arrives (a little after the host's), and a camera or clip the client's data lacks shows nothing.
+- **Cutscenes (T08-075).** A script's camera sequence runs on the host; each client plays the same clip from its own data (letterbox, fade, no HUD, the listener at the camera) while its world keeps following the snapshots behind it, and it ends when the host's camera ends. Fire or secondary fire on a client is sent to the host, which breaks the camera for the script as if its own player had pressed it: **any player can skip** (the original sends `UserBreak` from a client to the host). A client that joins during a sequence is shown it within a second or two (T08-114); one that leaves ends nothing. Stand-ins: the clip starts on the client when the message arrives (a little after the host's), and a camera or clip the client's data lacks shows nothing.
 - **Weapons and ammo belong to the host's copy of your seat.** What you pick up and which weapon you hold is decided by the
   host and shown to you; your weapon keys are requests.
 - **Host changes level:** the clients load the new level and keep their seats. While the host reads its statistics screen the
   snapshots stop and clients show "Waiting for the host...".
 - **A player freezes or drops.** The host forgets a silent client after 10 s but **holds the seat for 60 s**. The client reconnects
-  by itself with its seat token and gets the same seat back. If it comes back later than that, the seat is free and it joins as a new
-  player.
+  by itself with its seat token and gets the same seat back; it tries for as long as the seat is held and shows the seconds that are left.
+  After those 10 s the player lets go of what he carries or drives (an aircraft in the air he keeps), so that nobody waits for it (T08-114).
+  Somebody whose game crashed and who starts it again under the same name gets the held seat too, also in a full game, once the
+  host has missed him (10 s; until then his name is still taken). If he comes back later than that, or had left, he joins as a new
+  player, with the weapons he had and, in the same level, his kills, score and deaths and at least a full set of lives (stand-in: the
+  original remembers nobody).
+- **Everybody out of lives, and somebody joins:** he has a full set, so the team plays on; "Game over" goes from every screen, and the
+  others watch him until the next chapter restart or extra life (T08-114).
 - **Joining a running game** works at any time while there is a free seat: the new player loads the host's level, says
   it is ready, and then gets the whole world in one go (about half a second on a good link; a big world is sent at a pace
   that leaves the other players' stream alone). He appears at the current chapter's start place, a step to the side of
   the others there, with the chapter's weapons and protection for 3 s from his first action; while his game is still loading his body is
-  protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far and scripted music are not carried over.
+  protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far, the scripted music, the mission, the camera that plays and what scripts
+  have moved are told to him too. Where a door has shut behind the others, the level's own co-op portal takes him to them (T08-084).
 
 ## 5. Diagnostics
 
@@ -206,7 +213,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 | Host full | "Refused: the server is full" | "The host is full. Try again when someone leaves" |
 | Different protocol version | "Different version: the server is newer (protocol ..): update this game" | "Different version: the host is newer (protocol ..). Update this game" / "... the host is older (...). The host needs to update" |
 | Host stops while you play (goodbye) | "Connection lost: the host stopped" | at once: "The host stopped the game" |
-| Host vanishes without goodbye | 10 s silence, then up to 90 s of "Connection interrupted..." | "Reconnecting to the host..." after 1.5 s of silence; given up after about 35 s: "Lost the host: no answer for 10 seconds. Check your network, then join again" |
+| Host vanishes without goodbye | 10 s silence, then up to 90 s of "Connection interrupted..." | "Reconnecting to the host..." after 1.5 s of silence, with the seconds that are left once the seat is being won back; given up after about 70 s, when the host no longer keeps the seat either (T08-114; it was 35 s): "Lost the host: no answer for a minute. Check your network, then join again" |
 | Your own network drops for 5 s | the connection survives (the 10 s idle limit is not reached) | same, with "Reconnecting to the host..." on the strip after 1.5 s; no action needed |
 | Your network drops for 14 s | the client reconnects with its token | same; the seat is held 60 s by the host |
 | Name already taken | "Refused: someone is already using that name" | "That name is taken on this host. Pick another name and join again" |

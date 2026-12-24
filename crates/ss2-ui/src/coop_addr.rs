@@ -229,8 +229,7 @@ pub fn lost_text(reason: &str) -> String {
     match reason {
         "the host stopped" => "The host stopped the game".to_owned(),
         "the host stopped answering" => {
-            "Lost the host: no answer for 10 seconds. Check your network, then join again"
-                .to_owned()
+            "Lost the host: no answer for a minute. Check your network, then join again".to_owned()
         }
         "banned" => "You are banned from this host".to_owned(),
         "left" => "You left the game".to_owned(),

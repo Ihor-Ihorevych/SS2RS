@@ -25,8 +25,13 @@ use crate::coop_runtime::{
     ClientLink, ClientLinkEvent, ClientRuntime, HostLink, HostLinkEvent, HostRuntime,
 };
 
-/// How long a client keeps trying to win its seat back after the host fell silent (T08-074).
-pub const RECONNECT_GIVE_UP_US: u64 = 25_000_000;
+/// How long a client keeps trying to win its seat back after it noticed that the host fell silent (T08-114): as long as
+/// the host holds the seat, for both notice it after the same ten seconds. T08-074 had it give up after 25 s, for the
+/// sake of a host who is gone for good; a line that breaks for half a minute is far more common, the banner counts the
+/// seconds, and whoever does not want to wait leaves through the menu.
+pub const RECONNECT_GIVE_UP_US: u64 = 60_000_000;
+/// The longest wait between two tries: a line that is back must not wait for its player.
+const RECONNECT_MAX_WAIT_US: u64 = 3_000_000;
 /// Ticks of margin an input is sent ahead of the host tick it is expected to meet.
 const INPUT_LEAD_TICKS: u64 = 3;
 /// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
@@ -272,6 +277,11 @@ impl<T: Transport> NetClientLink<T> {
         Some(self.now_us.saturating_sub(at))
     }
 
+    /// While the seat is being won back: how much longer it will be tried, in microseconds.
+    pub fn reconnect_left_us(&self) -> Option<u64> {
+        self.ep.reconnect_left_us(self.now_us)
+    }
+
     /// Microseconds since anything at all came from the host.
     pub fn silence_us(&self) -> u64 {
         self.ep.silence_us(self.now_us)
@@ -300,6 +310,7 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
             out.push(match e {
                 // The endpoint is winning its seat back; the loop sees Connected or Disconnected next.
                 ClientEvent::Reconnecting => continue,
+                ClientEvent::AnotherHost => ClientLinkEvent::AnotherHost,
                 ClientEvent::Connected { slot } => {
                     // A new session (first, or after a drop): input ticks are counted from the host's snapshots
                     // again, which may have started over.
@@ -525,9 +536,10 @@ pub fn client_with<T: Transport>(
     let mut cfg = ClientConfig::new(handshake(), name);
     cfg.password = password.as_bytes().to_vec();
     cfg.mod_hash = mod_hash();
-    // T08-074: a host that is really gone is given up after about 35 s (10 s idle, then 25 s of tries), not 100 s; the seat
-    // is held for 60 s on the host's side.
     cfg.reconnect = Some(ss2_net::reconnect::BackoffPolicy {
+        max_wait_us: RECONNECT_MAX_WAIT_US,
+        // The time is the limit.
+        max_attempts: u32::MAX,
         give_up_after_us: RECONNECT_GIVE_UP_US,
         ..ss2_net::reconnect::BackoffPolicy::default()
     });

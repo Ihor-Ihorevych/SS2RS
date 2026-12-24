@@ -32,6 +32,10 @@ const MAX_QUEUED_INPUTS: usize = 6;
 /// seat's hold of a minute.
 const SILENT_RELEASE_TICKS: u32 = 30;
 
+/// T08-114: after this many silent ticks (ten seconds, when the link too takes him for lost and only holds his seat)
+/// what he carries or drives is let go: a prop a door waits for, the only vehicle of the chapter.
+const LET_GO_TICKS: u32 = 10 * TICK_HZ;
+
 /// How long the host holds a joiner's stream while its game loads the level before it gives up waiting for its
 /// "ready" and streams anyway (T08-013b); a very slow disk can take a minute.
 const READY_TIMEOUT_US: u64 = 120_000_000;
@@ -377,6 +381,9 @@ pub enum ClientLinkEvent {
         /// Its seat.
         slot: u8,
     },
+    /// The host that answers after a lost connection is another one, started since (T08-114): what is known of the
+    /// level and its number is of the one before.
+    AnotherHost,
     /// The host said no.
     Refused {
         /// Why.
@@ -841,6 +848,9 @@ impl<L: HostLink> HostRuntime<L> {
                     seat.last.movement = [0; 3];
                     seat.last.buttons = 0;
                 }
+                if seat.loading_since.is_none() && seat.silent_ticks.is_multiple_of(LET_GO_TICKS) {
+                    game.let_go(PlayerSlot(*slot));
+                }
             }
             inputs.push((PlayerSlot(*slot), seat.last));
         }
@@ -913,7 +923,12 @@ pub struct ClientRuntime<L: ClientLink> {
     heard_snapshot: bool,
     /// T08-113: the seat given while no game was there to be told of it ([`ClientRuntime::idle`]): the next frame tells it.
     seat_due: Option<u8>,
+    /// T08-114: how many hosts were started again under this client.
+    hosts_before: u32,
 }
+
+/// The `session_counter` of a game that follows a host who is gone: no level start of the next one has this number.
+const OF_ANOTHER_HOST: u32 = u32::MAX;
 
 /// The most host events a client reads in one frame; more are dropped (an honest host sends a few per tick).
 const MAX_EVENTS_PER_FRAME: usize = 256;
@@ -943,6 +958,7 @@ impl<L: ClientLink> ClientRuntime<L> {
             manual_adopt: false,
             heard_snapshot: false,
             seat_due: None,
+            hosts_before: 0,
         }
     }
 
@@ -981,6 +997,11 @@ impl<L: ClientLink> ClientRuntime<L> {
     /// The counter of the level start the game follows; `0` before it has one.
     pub fn session_counter(&self) -> u32 {
         self.session_counter
+    }
+
+    /// How many hosts were started again under this client: level starts are counted anew by each.
+    pub fn hosts_before(&self) -> u32 {
+        self.hosts_before
     }
 
     /// The announcement of a level start this client's game is not (yet) a replica of.
@@ -1024,6 +1045,15 @@ impl<L: ClientLink> ClientRuntime<L> {
                 self.heard_snapshot = false;
                 Some(Delivery::Seat(slot))
             }
+            ClientLinkEvent::AnotherHost => {
+                tracing::info!("co-op: the host was started again");
+                self.hosts_before += 1;
+                self.announced = None;
+                if self.session_counter != 0 {
+                    self.session_counter = OF_ANOTHER_HOST;
+                }
+                None
+            }
             ClientLinkEvent::Refused { reason } => {
                 tracing::warn!(%reason, "co-op: the host refused us");
                 self.state = ConnState::Refused(reason);
@@ -1042,7 +1072,7 @@ impl<L: ClientLink> ClientRuntime<L> {
                 // Only the snapshots of the level start the game follows: the first byte is the host's counter.
                 let (&c, rest) = bytes.split_first()?;
                 let wanted = matches!(self.state, ConnState::Connected(_))
-                    && self.session_counter != 0
+                    && ![0, OF_ANOTHER_HOST].contains(&self.session_counter)
                     && c == self.session_counter as u8;
                 if wanted && !self.heard_snapshot {
                     self.heard_snapshot = true;
@@ -1147,7 +1177,7 @@ impl<L: ClientLink> ClientRuntime<L> {
         }
         // T08-013b: until the first snapshot of this level start arrives, the host hears that the game is ready for it.
         let want = (matches!(self.state, ConnState::Connected(_))
-            && self.session_counter != 0
+            && ![0, OF_ANOTHER_HOST].contains(&self.session_counter)
             && !self.heard_snapshot
             && self.pending_level().is_none())
         .then_some(self.session_counter);

@@ -175,21 +175,12 @@ impl ClockSync {
         (!self.samples.is_empty()).then(|| self.best().rtt_us)
     }
 
-    /// The mean deviation of the round trips in the window from their mean: how much the delay
-    /// varies. It is what sizes the jitter buffer.
+    /// The median distance of the round trips in the window from their median: how much the
+    /// delay varies. It is what sizes the jitter buffer. A few round trips that waited for a
+    /// machine that stood still (it loaded a level) do not count: they say nothing of the line.
     pub fn jitter_us(&self) -> Option<u64> {
-        if self.samples.is_empty() {
-            return None;
-        }
-        let n = self.samples.len() as u64;
-        let mean = self.samples.iter().map(|s| s.rtt_us).sum::<u64>() / n;
-        Some(
-            self.samples
-                .iter()
-                .map(|s| s.rtt_us.abs_diff(mean))
-                .sum::<u64>()
-                / n,
-        )
+        let median = median(self.samples.iter().map(|s| s.rtt_us).collect())?;
+        median_of_distances(self.samples.iter().map(|s| s.rtt_us), median)
     }
 
     /// The server's clock at local time `local_us`, never below zero.
@@ -213,10 +204,45 @@ impl ClockSync {
         local_now_us.saturating_sub(last) >= interval
     }
 
+    /// The next ping is due at once.
+    pub fn ask_at_once(&mut self) {
+        self.last_ping_us = None;
+    }
+
+    /// Whether the clock that answered a ping of `sent_us` with `server_time_us` at `received_us` is more than
+    /// `slack_us` behind the one the round trips before were made with: another server's, started since. One that is
+    /// ahead says nothing (the local clock may have stood while the machine slept); before the clock is synced
+    /// nothing is known either.
+    pub fn is_of_a_later_start(
+        &self,
+        sent_us: u64,
+        server_time_us: u64,
+        received_us: u64,
+        slack_us: u64,
+    ) -> bool {
+        let halfway = sent_us + received_us.saturating_sub(sent_us) / 2;
+        self.is_synced()
+            && self
+                .server_time_us(halfway)
+                .is_some_and(|expected| server_time_us.saturating_add(slack_us) < expected)
+    }
+
     /// Record that a ping went out at `local_now_us`.
     pub fn note_ping_sent(&mut self, local_now_us: u64) {
         self.last_ping_us = Some(local_now_us);
     }
+}
+
+/// The middle one of `values` (between the two middle ones when there is an even number).
+fn median(mut values: Vec<u64>) -> Option<u64> {
+    values.sort_unstable();
+    let high = *values.get(values.len() / 2)?;
+    let low = values[(values.len() - 1) / 2];
+    Some(low + (high - low) / 2)
+}
+
+fn median_of_distances(values: impl Iterator<Item = u64>, from: u64) -> Option<u64> {
+    median(values.map(|v| v.abs_diff(from)).collect())
 }
 
 /// Converts between server time and simulation ticks at a fixed tick rate.
@@ -361,7 +387,36 @@ mod tests {
     }
 
     #[test]
-    fn jitter_is_the_mean_deviation_of_the_round_trips() {
+    fn a_clock_that_started_anew_is_another_one() {
+        let mut sync = ClockSync::new(config());
+        assert!(!sync.is_of_a_later_start(9_000_000, 0, 9_040_000, 1_000_000));
+        for i in 0..8 {
+            exchange(&mut sync, 1_000_000 + i * 1_000_000, 20_000, 20_000);
+        }
+        let ahead = sync.offset_us().expect("samples");
+        let server = |local: u64| local.saturating_add_signed(ahead);
+        let later = |t| sync.is_of_a_later_start(70_000_000, t, 70_040_000, 1_000_000);
+        assert!(!later(server(70_020_000)));
+        assert!(!later(server(70_020_000) - 900_000));
+        assert!(later(server(70_020_000) - 1_100_000));
+        assert!(later(server(0) + 3_000_000), "a program that has just begun");
+        assert!(!later(server(90_000_000)), "this machine slept");
+    }
+
+    #[test]
+    fn round_trips_that_waited_for_a_machine_that_stood_still_are_no_jitter() {
+        let mut sync = ClockSync::new(config());
+        for i in 0..16_u64 {
+            let waited = if (8..11).contains(&i) { 900_000 } else { 0 };
+            let at = 1_000_000 + i * 2_000_000;
+            exchange(&mut sync, at, 20_000 + i % 2 * 1_000 + waited, 20_000);
+        }
+        let jitter = sync.jitter_us().expect("samples");
+        assert!(jitter <= 1_000, "{jitter}");
+    }
+
+    #[test]
+    fn jitter_is_the_typical_deviation_of_the_round_trips() {
         let mut sync = ClockSync::new(config());
         for (i, rtt) in [40_000_u64, 60_000, 40_000, 60_000, 40_000, 60_000]
             .iter()
@@ -372,7 +427,7 @@ mod tests {
         assert_eq!(
             sync.jitter_us(),
             Some(10_000),
-            "values 40 and 60 ms around the mean 50 ms"
+            "values 40 and 60 ms around the median 50 ms"
         );
     }
 

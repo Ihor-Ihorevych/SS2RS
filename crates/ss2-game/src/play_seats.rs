@@ -667,6 +667,12 @@ impl PlaySession {
             return;
         }
         let was_over = self.game_over();
+        self.keep_seat_of_leaver(slot);
+        // T08-114: he gets out of what he rides as with the key: a craft is not left on its side, its gun does not
+        // go on turning.
+        if self.seat_rides(slot) {
+            self.as_player(slot, Self::dismount);
+        }
         if self.seat_info[slot.index()].take().is_none() {
             return;
         }
@@ -1052,6 +1058,18 @@ impl coop::CoopHost for PlaySession {
     fn protect_joiner(&mut self, slot: u8) {
         self.as_player(PlayerSlot(slot), |s| {
             s.protect_boot();
+        });
+    }
+
+    fn let_go(&mut self, slot: PlayerSlot) {
+        self.as_player(slot, |s| {
+            if s.gameplay.carried_prop().is_some() && s.gameplay.carrier_slot() == u32::from(slot.0) {
+                s.gameplay.release_prop(Vec3::ZERO);
+            }
+            // Out of a craft in the air he would fall, maybe to his death: it hovers where he left it.
+            if s.riding().is_some_and(|ride| !s.gameplay.ride_flies(ride)) {
+                s.dismount();
+            }
         });
     }
 

@@ -41,6 +41,7 @@ struct FakeGame {
     names: Vec<String>,
     resynced: Vec<u8>,
     protected: Vec<u8>,
+    let_go: Vec<u8>,
     said: Vec<(u8, String)>,
 }
 
@@ -73,6 +74,9 @@ impl CoopHost for FakeGame {
     }
     fn protect_joiner(&mut self, slot: u8) {
         self.protected.push(slot);
+    }
+    fn let_go(&mut self, slot: PlayerSlot) {
+        self.let_go.push(slot.0);
     }
 }
 
@@ -170,6 +174,33 @@ fn a_silent_player_repeats_their_last_input_without_pressing_again() {
     assert_eq!(game.steps[0][1].1.pressed, pressed::USE);
     assert_eq!(game.steps[1][1].1.pressed, 0);
     assert_eq!(game.steps[1][1].1.yaw, 1.0);
+}
+
+/// T08-114: a guest whose line is dead holds nothing for longer than ten seconds; one who loads holds nothing yet.
+#[test]
+fn a_player_who_is_silent_for_ten_seconds_lets_go_of_what_he_holds() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "A".into(),
+    });
+    let mut run = |rt: &mut HostRuntime<FakeHostLink>, ticks: u32| {
+        for _ in 0..ticks {
+            rt.frame(&mut game, &NetInput::default(), TICK, 0);
+        }
+        game.let_go.clone()
+    };
+    assert!(run(&mut rt, 1300).is_empty(), "he loads");
+    rt.link_mut().incoming.extend([
+        HostLinkEvent::Ready { slot: 1, stamp: 1 },
+        input_event(1, 1, 0.0),
+    ]);
+    assert!(
+        run(&mut rt, 590).is_empty(),
+        "a silence his line may come back from"
+    );
+    assert_eq!(run(&mut rt, 20), [1]);
 }
 
 #[test]

@@ -57,7 +57,7 @@ pub(crate) struct CoopApp {
     /// The level of the game that runs (empty before a client has one).
     level: String,
     /// The announcement a client is loading the level of.
-    following: Option<u32>,
+    following: Option<(u32, u32)>,
     /// The clock of the last [`CoopApp::idle`].
     idle_at: u64,
     /// T08-043: the weapon and grenade presses of the last moments.
@@ -232,10 +232,12 @@ impl CoopApp {
             rt.adopt_announced();
             return None;
         }
-        if self.following == Some(a.counter) {
+        // T08-114: a host who was started again counts his levels anew.
+        let start = (rt.hosts_before(), a.counter);
+        if self.following == Some(start) {
             return None;
         }
-        self.following = Some(a.counter);
+        self.following = Some(start);
         Some(a.level)
     }
 
@@ -555,6 +557,11 @@ impl CoopApp {
             // T08-074: the sentence says what happened and what to do.
             ConnState::Refused(r) => Some((ss2_ui::coop_addr::refused_text(r, addr), true)),
             ConnState::Lost(r) => Some((ss2_ui::coop_addr::lost_text(r), true)),
+            // T08-114: how long there is hope, so that nobody sits before a picture that never moves again.
+            ConnState::Connected(_) if rt.link().reconnect_left_us().is_some() => {
+                let left = rt.link().reconnect_left_us().unwrap_or(0).div_ceil(1_000_000);
+                Some((format!("Reconnecting to the host... {left}"), false))
+            }
             ConnState::Connected(_) => match rt.link().snapshot_age_us() {
                 None => Some(("Waiting for the host's first snapshot...".into(), true)),
                 // T08-113: a host who starts the level again, loads a game or chooses a level answers all the while.
