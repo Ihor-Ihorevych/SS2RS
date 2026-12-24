@@ -1032,14 +1032,17 @@ impl Renderer {
         let asked = Instant::now();
         let picture = surface.get_current_texture();
         self.picture_wait = asked.elapsed();
+        // A suboptimal picture is drawn and presented, and the surface configured after: configuring while
+        // the picture is held panics.
+        let mut suboptimal = false;
         let frame = match picture {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(false);
             }
-            wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
-                self.reconfigure_surface();
-                return Ok(false);
+            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                suboptimal = true;
+                frame
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 return self.surface_unusable().map(|()| false);
@@ -1090,6 +1093,9 @@ impl Renderer {
         }
         drop(timed);
         self.queue.present(frame);
+        if suboptimal {
+            self.reconfigure_surface();
+        }
         self.text.trim();
         self.tracker.frame_ok();
         Ok(true)
