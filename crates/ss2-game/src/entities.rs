@@ -3026,6 +3026,10 @@ pub struct GameplayWorld {
     /// T06-015b: a copy of the static sound commands for the co-op clients, like `tap_messages`.
     #[serde(skip)]
     tap_statics: Option<Vec<StaticSoundCommand>>,
+    /// T08-093: a copy of the one-shot effects for the co-op clients, like `tap_messages`, each with the seat whose
+    /// machine shows it already.
+    #[serde(skip)]
+    tap_effects: Option<Vec<(spawners::EffectEvent, Option<u8>)>>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
     /// The static models that break (T09-163, `breakables`).
@@ -3292,6 +3296,7 @@ impl GameplayWorld {
             replica_mechanisms: Default::default(),
             tap_messages: None,
             tap_statics: None,
+            tap_effects: None,
             props_revision: 0,
             scenery: breakables::Scenery::default(),
             items_revision: 0,

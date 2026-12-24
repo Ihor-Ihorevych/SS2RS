@@ -53,6 +53,8 @@ pub struct NetTapped {
     pub messages: Vec<super::ScriptMessage>,
     /// The commands scripts gave the level's sound entities (T06-015b).
     pub statics: Vec<super::StaticSoundCommand>,
+    /// The one-shot effects, each with the seat whose machine shows it already (T08-093).
+    pub effects: Vec<(super::spawners::EffectEvent, Option<u8>)>,
 }
 
 #[derive(Clone, Copy)]
@@ -420,6 +422,11 @@ impl GameplayWorld {
             (false, true) => self.tap_statics = None,
             _ => {}
         }
+        match (on, self.tap_effects.is_some()) {
+            (true, false) => self.tap_effects = Some(Vec::new()),
+            (false, true) => self.tap_effects = None,
+            _ => {}
+        }
     }
 
     /// The seat the sounds made from now on belong to.
@@ -435,6 +442,11 @@ impl GameplayWorld {
             voices,
             messages: self
                 .tap_messages
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default(),
+            effects: self
+                .tap_effects
                 .as_mut()
                 .map(std::mem::take)
                 .unwrap_or_default(),

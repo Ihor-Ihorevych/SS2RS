@@ -7,6 +7,10 @@
 //! ([`EventReceiver`]) drops the copies it has already seen, hands the events to the game exactly
 //! once and **in order**, and reports how far it got ([`EventReceiver::ack_seq`]).
 //!
+//! One packet holds only so many events, and a busy fight makes more of them in a round trip than fit. So what was
+//! never sent goes out at once in packets of its own ([`EventLog::fresh_packet`], T08-094), and only the oldest
+//! unacknowledged packet is repeated.
+//!
 //! Two limits keep it honest. An event that is **too old to matter** (an explosion effect from
 //! ten seconds ago) is dropped from the log, and the packet says where the log now starts so a
 //! client does not wait forever for it. A client that **joins late** starts after the events
@@ -22,6 +26,9 @@ const MAX_PENDING: u64 = 4_096;
 /// The most events a packet may say were lost. A larger jump is a broken number, which would end delivery for good.
 const MAX_SKIP: u64 = 1 << 32;
 
+/// How many calls of [`EventCursor::next_round`] without a new acknowledgement make what was sent count as lost.
+const LOST_AFTER: u32 = 30;
+
 /// The limits of the event stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventConfig {
@@ -36,7 +43,7 @@ pub struct EventConfig {
 impl Default for EventConfig {
     fn default() -> Self {
         Self {
-            max_events: 256,
+            max_events: 2_048,
             max_events_per_packet: 16,
             max_age_ticks: 600,
         }
@@ -68,6 +75,10 @@ pub struct EventPacket<E> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventCursor {
     acked: u64,
+    /// The last event sent at least once.
+    sent: u64,
+    /// The rounds since the last new acknowledgement.
+    waited: u32,
 }
 
 impl EventCursor {
@@ -78,7 +89,33 @@ impl EventCursor {
 
     /// The client has every event up to and including `seq` (an acknowledgement never goes back).
     pub fn ack(&mut self, seq: u64) {
-        self.acked = self.acked.max(seq);
+        if seq > self.acked {
+            self.acked = seq;
+            self.waited = 0;
+        }
+    }
+
+    /// Every event up to and including `seq` was sent.
+    pub fn note_sent(&mut self, seq: u64) {
+        self.sent = self.sent.max(seq);
+    }
+
+    /// Call once for every round of packets. A client that confirms nothing of what it was sent for thirty
+    /// rounds has lost its link for a while: it gets only the repeated packet until it answers, and then everything
+    /// after that again.
+    pub fn next_round(&mut self) {
+        if self.sent <= self.acked {
+            self.waited = 0;
+            return;
+        }
+        self.waited = self.waited.saturating_add(1);
+        if self.is_silent() {
+            self.sent = self.acked;
+        }
+    }
+
+    fn is_silent(&self) -> bool {
+        self.waited >= LOST_AFTER
     }
 
     /// The highest acknowledged sequence number.
@@ -146,9 +183,24 @@ impl<E: Clone> EventLog<E> {
     /// The packet for a client: every event after its acknowledgement, oldest first, at most
     /// `max_events_per_packet`. Asking again repeats them: that is the redundancy.
     pub fn packet(&self, cursor: &EventCursor) -> EventPacket<E> {
+        self.packet_after(cursor, cursor.acked)
+    }
+
+    /// The packet of the events the client was never sent; empty when there is none, and for a client that has
+    /// fallen silent.
+    pub fn fresh_packet(&self, cursor: &EventCursor) -> EventPacket<E> {
+        let after = if cursor.is_silent() {
+            self.latest_seq()
+        } else {
+            cursor.sent.max(cursor.acked)
+        };
+        self.packet_after(cursor, after)
+    }
+
+    fn packet_after(&self, cursor: &EventCursor, after: u64) -> EventPacket<E> {
         let events = self
             .entries
-            .range(cursor.acked.saturating_add(1)..)
+            .range(after.saturating_add(1)..)
             .take(self.config.max_events_per_packet.max(1))
             .map(|(_, e)| e.clone())
             .collect();
@@ -164,6 +216,7 @@ impl<E: Clone> EventLog<E> {
     pub fn join_cursor(&self) -> EventCursor {
         EventCursor {
             acked: self.latest_seq(),
+            ..EventCursor::default()
         }
     }
 }
@@ -506,5 +559,48 @@ mod tests {
             }
             assert!(rx.pending.len() <= MAX_PENDING as usize);
         }
+    }
+
+    /// T08-094: one round of packets for a client, as the transport sends them.
+    fn round(log: &EventLog<u32>, cursor: &mut EventCursor) -> Vec<EventPacket<u32>> {
+        cursor.next_round();
+        let mut out = Vec::new();
+        let mut packet = log.packet(cursor);
+        while let Some(last) = packet.events.last() {
+            cursor.note_sent(last.seq);
+            out.push(packet);
+            packet = log.fresh_packet(cursor);
+        }
+        out
+    }
+
+    #[test]
+    fn new_events_go_out_at_once_and_a_silent_client_gets_no_flood() {
+        let mut log = EventLog::new(EventConfig {
+            max_events_per_packet: 4,
+            ..EventConfig::default()
+        });
+        let mut cursor = EventCursor::new();
+        let mut client = EventReceiver::new(EventCursor::new());
+        for i in 1..=10 {
+            log.emit(0, i);
+        }
+        assert_eq!(round(&log, &mut cursor).len(), 3, "all ten at once");
+        // Nothing of it is confirmed: the oldest packet alone is repeated, for ever.
+        for _ in 0..200 {
+            assert_eq!(round(&log, &mut cursor).len(), 1);
+        }
+        log.emit(0, 11);
+        // The link is back: what was lost follows the first answer.
+        let got = client.receive(&round(&log, &mut cursor)[0]);
+        assert_eq!(got.len(), 4);
+        cursor.ack(client.ack_seq());
+        let mut rest = Vec::new();
+        for packet in round(&log, &mut cursor) {
+            rest.extend(client.receive(&packet).into_iter().map(|e| e.event));
+        }
+        assert_eq!(rest, [5, 6, 7, 8, 9, 10, 11]);
+        cursor.ack(client.ack_seq());
+        assert!(round(&log, &mut cursor).is_empty());
     }
 }

@@ -176,6 +176,14 @@ impl GameplayWorld {
             .map_or(Vec3::ZERO, |(_, velocity)| *velocity)
     }
 
+    /// Remember how fast `entity` moved as it exploded ([`Self::death_velocity`]).
+    pub(crate) fn note_death_velocity(&mut self, entity: EntityId, velocity: Vec3) {
+        if self.death_velocities.len() >= MAX_QUEUED {
+            self.death_velocities.pop_front();
+        }
+        self.death_velocities.push_back((entity, velocity));
+    }
+
     /// The corpses that started to sink since the last call, for the presentation.
     pub fn take_corpse_sinks(&mut self) -> Vec<CorpseSink> {
         std::mem::take(&mut self.corpse_sinks)
@@ -184,7 +192,13 @@ impl GameplayWorld {
     /// Queue a one-shot effect for the presentation ([`Self::take_effect_events`]): a weapon's
     /// (T09-015h, the beam's miss effect). Bounded like the other presentation queues, the
     /// oldest dropped, so a session nobody watches does not grow.
-    pub fn queue_effect(&mut self, event: EffectEvent) {
+    /// `seat` is the player whose own machine shows it by itself, `None` when no client does (T08-093).
+    pub fn queue_effect(&mut self, event: EffectEvent, seat: Option<u8>) {
+        if let Some(tap) = &mut self.tap_effects
+            && tap.len() < MAX_QUEUED
+        {
+            tap.push((event.clone(), seat));
+        }
         if self.effect_events.len() >= MAX_QUEUED {
             self.effect_events.remove(0);
         }

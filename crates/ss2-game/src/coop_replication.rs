@@ -747,13 +747,27 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         replica.events_before_join = replica.events_before_join.saturating_add(1);
         return;
     }
+    // T08-093: the own shots and breath are shown here as they happen.
+    if event.shown_by() == Some(replica.local) {
+        return;
+    }
     let sound = event.to_world_sound(&|host| session.gameplay.replica_local_id(host));
     if let Some(sound) = sound {
         session.gameplay.inject_world_sound(sound);
         return;
     }
     let gameplay = &session.gameplay;
-    if let Some(fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+    if let Some(mut fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+        // T09-829: what the app asks the worlds for, as on the host.
+        match (&mut fx, &event) {
+            (crate::combat_fx::CombatFx::Burst(b), NetEvent::Burst { velocity, .. }) => {
+                b.id = session.projectiles.note_replica_burst(*velocity);
+            }
+            (crate::combat_fx::CombatFx::Death(d), NetEvent::Death { velocity, .. }) => {
+                session.gameplay.note_death_velocity(d.entity, *velocity);
+            }
+            _ => {}
+        }
         // T08-070: the host's burst ends the missile this client predicted of it, at once.
         if let crate::combat_fx::CombatFx::Burst(b) = &fx {
             session.projectiles.end_predicted_at(b.source, b.position);
@@ -796,6 +810,21 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                     scheme_id: scheme,
                     params_path,
                 });
+        }
+        NetEvent::Effect {
+            effect,
+            at,
+            rotation,
+            stretch,
+            ..
+        } => {
+            let event = crate::entities::EffectEvent {
+                effect,
+                position: at,
+                rotation,
+                stretch,
+            };
+            session.gameplay.queue_effect(event, None);
         }
         NetEvent::Say(line) => session.gameplay.inject_message(line),
         NetEvent::Mission(sync) => session.gameplay.apply_mission_sync(&sync),
@@ -1509,8 +1538,23 @@ impl PlaySession {
         }
         made.extend(tapped.messages.into_iter().map(NetEvent::Say));
         made.extend(tapped.statics.into_iter().map(NetEvent::StaticSound));
-        for fx in self.fx.take_tap() {
-            made.extend(NetEvent::from_fx(&fx));
+        let speed = |fx: &crate::combat_fx::CombatFx| match fx {
+            crate::combat_fx::CombatFx::Burst(b) => self.projectiles.burst_velocity(b.id),
+            crate::combat_fx::CombatFx::Death(d) => self.gameplay.death_velocity(d.entity),
+            _ => Vec3::ZERO,
+        };
+        for (fx, seat) in self.fx.take_tap() {
+            made.extend(NetEvent::from_fx(&fx, seat.map(PlayerSlot), &speed));
+        }
+        // T08-093: what enemies appear in, and the beams that end in the air.
+        for (event, seat) in tapped.effects {
+            made.push(NetEvent::Effect {
+                effect: event.effect,
+                at: event.position,
+                rotation: event.rotation,
+                stretch: event.stretch,
+                seat: seat.map(PlayerSlot),
+            });
         }
         // Puppets hurt or dead.
         let mut now = BTreeMap::new();
@@ -1597,7 +1641,16 @@ impl PlaySession {
             made.push(NetEvent::Mission(mission));
         }
         self.collect_clips(&mut made);
+        // T08-093: not what the only other player's own machine has shown.
+        let others: Vec<_> = self
+            .seated()
+            .into_iter()
+            .filter(|s| *s != self.local)
+            .collect();
         for e in made {
+            if others.iter().all(|s| e.shown_by() == Some(*s)) {
+                continue;
+            }
             self.coop_note(e);
         }
     }

@@ -40,12 +40,14 @@ fn samples() -> Vec<NetEvent> {
             at: p,
             direction: Vec3::X,
             contact: Some((p, Vec3::Y, 3)),
+            velocity: Vec3::new(1.5, -2.0, 0.25),
         },
         NetEvent::Impact {
             surface: surface(),
             point: p,
             normal: Vec3::Y,
             direction: Vec3::X,
+            seat: Some(slot),
         },
         NetEvent::Death {
             entity: 7,
@@ -56,12 +58,14 @@ fn samples() -> Vec<NetEvent> {
             up_ratio: 3.0,
             hotspot: 4.0,
             falloff: 5.0,
+            velocity: Vec3::new(1.5, -2.0, 0.25),
         },
         NetEvent::ModelBroke {
             model: s(),
             position: p,
             rotation: Quat::IDENTITY,
             stretch: 1.0,
+            velocity: Vec3::new(1.5, -2.0, 0.25),
         },
         NetEvent::CorpseSink {
             position: p,
@@ -165,6 +169,39 @@ fn samples() -> Vec<NetEvent> {
             stretch: 1.0,
             strength: 0.5,
         },
+        NetEvent::Effect {
+            effect: s(),
+            at: p,
+            rotation: Quat::IDENTITY,
+            stretch: 1.0,
+            seat: None,
+        },
+        NetEvent::Touch {
+            beam: true,
+            surface: surface(),
+            point: p,
+            normal: Vec3::Y,
+            direction: Vec3::X,
+            seat: Some(slot),
+        },
+        NetEvent::Trail {
+            start: p,
+            direction: Vec3::X,
+            length: 4.0,
+            moving: true,
+            seat: None,
+        },
+        NetEvent::Bubbles {
+            at: p,
+            rotation: Quat::IDENTITY,
+            seat: Some(slot),
+        },
+        NetEvent::PuppetWater {
+            params_path: s(),
+            drown: true,
+            at: p,
+            rotation: Quat::IDENTITY,
+        },
     ]
 }
 
@@ -214,6 +251,11 @@ fn has_a_sample(event: &NetEvent) {
         | NetEvent::PropLand { .. }
         | NetEvent::ToolFlew { .. }
         | NetEvent::PropSplash { .. }
+        | NetEvent::Effect { .. }
+        | NetEvent::Touch { .. }
+        | NetEvent::Trail { .. }
+        | NetEvent::Bubbles { .. }
+        | NetEvent::PuppetWater { .. }
         | NetEvent::Mission { .. } => {}
     }
 }
@@ -236,7 +278,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (9, 0xab77_c25e_c63c_6673),
+        (11, 0xe8d6_38f8_fd7d_59e3),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

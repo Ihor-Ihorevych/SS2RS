@@ -1694,12 +1694,13 @@ impl GameplayWorld {
             });
         }
         if let Some(effect) = self.effect_file(extras) {
-            self.effect_events.push(EffectEvent {
+            let event = EffectEvent {
                 effect,
                 position: origin.position,
                 rotation: effect_facing(launch.velocity, origin.rotation),
                 stretch: 1.0,
-            });
+            };
+            self.queue_effect(event, None);
         }
         self.delayed_spawns.push(DelayedSpawn {
             due: now + f64::from(delay),

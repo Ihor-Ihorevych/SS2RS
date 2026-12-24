@@ -52,7 +52,7 @@ pub struct ModelBreak {
     #[serde(default)]
     pub bare: bool,
     /// How fast it was moving as it broke, metres a second: the pieces of a debris effect that transfers velocity
-    /// fly with it. A co-op client is not told it.
+    /// fly with it.
     #[serde(default)]
     pub velocity: Vec3,
 }

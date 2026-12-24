@@ -302,68 +302,95 @@ pub struct PuppetWater {
     pub rotation: Quat,
 }
 
+impl CombatFx {
+    /// Whether a co-op host copies it for its clients. Every kind is named here, so that a new one cannot be forgotten
+    /// (T08-093); the rest a client works out from what it draws.
+    fn for_clients(&self) -> bool {
+        match self {
+            Self::Broke(_)
+            | Self::Burst(_)
+            | Self::Impact(_)
+            | Self::Trail(_)
+            | Self::Death(_)
+            | Self::CorpseSink(_)
+            | Self::Touch { .. }
+            | Self::PropSplash { .. }
+            | Self::PropLand(_)
+            | Self::Bubbles { .. }
+            | Self::PuppetWater(_)
+            | Self::ToolFlew(_)
+            | Self::ModelFlame { .. } => true,
+            // Steps come from the bodies a client animates, the flames from who burns in the snapshot.
+            Self::Wade { .. } | Self::Step { .. } | Self::Ignite { .. } => false,
+        }
+    }
+}
+
 /// The events waiting for the presentation, bounded (module docs).
 #[derive(Clone, Debug, Default)]
-pub struct FxQueue(VecDeque<CombatFx>, Option<Vec<CombatFx>>);
+pub struct FxQueue {
+    waiting: VecDeque<CombatFx>,
+    /// The copy for the co-op clients, each with the seat whose machine shows it already.
+    tap: Option<Vec<(CombatFx, Option<u8>)>>,
+    /// The seat whose doing the events pushed now are ([`Self::set_seat`]).
+    seat: Option<u8>,
+}
 
 impl FxQueue {
     /// Add `event`, dropping the oldest when [`MAX_QUEUED`] wait.
     pub fn push(&mut self, event: CombatFx) {
-        if let Some(tap) = &mut self.1
+        if let Some(tap) = &mut self.tap
             && tap.len() < MAX_QUEUED
-            && matches!(
-                event,
-                CombatFx::Burst(_)
-                    | CombatFx::Impact(_)
-                    | CombatFx::Death(_)
-                    | CombatFx::Broke(_)
-                    | CombatFx::CorpseSink(_)
-                    | CombatFx::ModelFlame { .. }
-                    | CombatFx::PropLand(_)
-            )
+            && event.for_clients()
         {
-            tap.push(event.clone());
+            tap.push((event.clone(), self.seat));
         }
-        if self.0.len() >= MAX_QUEUED {
-            self.0.pop_front();
+        if self.waiting.len() >= MAX_QUEUED {
+            self.waiting.pop_front();
         }
-        self.0.push_back(event);
+        self.waiting.push_back(event);
+    }
+
+    /// What is pushed from now on is the doing of the player in `seat`, whose own machine shows it by itself; `None`:
+    /// of nobody's machine (T08-093).
+    pub(crate) fn set_seat(&mut self, seat: Option<u8>) {
+        self.seat = seat;
     }
 
     /// Forget what was added since `len` events waited (a replayed step's, T08-071).
     pub(crate) fn truncate(&mut self, len: usize) {
-        self.0.truncate(len);
+        self.waiting.truncate(len);
     }
 
     /// How many wait.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.waiting.len()
     }
 
     /// Whether none waits.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.waiting.is_empty()
     }
 
     /// Start or stop copying the shared kinds of events for the co-op clients (T08-037).
     pub fn set_tap(&mut self, on: bool) {
-        match (on, self.1.is_some()) {
-            (true, false) => self.1 = Some(Vec::new()),
-            (false, true) => self.1 = None,
+        match (on, self.tap.is_some()) {
+            (true, false) => self.tap = Some(Vec::new()),
+            (false, true) => self.tap = None,
             _ => {}
         }
     }
 
-    /// What was copied since the last call.
-    pub fn take_tap(&mut self) -> Vec<CombatFx> {
-        self.1.as_mut().map(std::mem::take).unwrap_or_default()
+    /// What was copied since the last call, each with the seat whose machine shows it already.
+    pub fn take_tap(&mut self) -> Vec<(CombatFx, Option<u8>)> {
+        self.tap.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Everything waiting, oldest first.
     pub fn take(&mut self) -> Vec<CombatFx> {
-        std::mem::take(&mut self.0).into()
+        std::mem::take(&mut self.waiting).into()
     }
 }
 

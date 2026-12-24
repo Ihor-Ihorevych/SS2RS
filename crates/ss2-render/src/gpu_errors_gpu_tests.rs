@@ -49,6 +49,40 @@ fn a_refused_resource_inside_checked_is_logged_and_counted_not_a_panic() {
     assert_eq!(&img.pixels[..4], &[0, 255, 0, 255]);
 }
 
+/// A picture whose commands are refused while a game is under way is skipped, and the next one is drawn.
+#[test]
+fn a_refused_picture_does_not_end_a_game_under_way() {
+    let _gpu = gpu_test_guard();
+    let mut r = match Renderer::new_offscreen((32, 32)) {
+        Ok(r) => r,
+        Err(RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("renderer creation failed: {e}"),
+    };
+    let device = r.device_for_tests().clone();
+    // As `request_gpu` does for a window.
+    crate::gpu_errors::go_on_after_errors(&device);
+    for _ in 0..3 {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("not for copies"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("refused"),
+        });
+        encoder.copy_buffer_to_buffer(&buffer, 0, &buffer, 0, 16);
+        r.queue_for_tests().submit(Some(encoder.finish()));
+    }
+    let img = r
+        .render_frame_to_image(&crate::UiFrame::new(), Color([0.0, 1.0, 0.0, 1.0]))
+        .unwrap();
+    assert_eq!(&img.pixels[..4], &[0, 255, 0, 255]);
+}
+
 #[test]
 fn the_gpu_report_names_the_adapters_the_device_and_what_is_missing() {
     let _gpu = gpu_test_guard();

@@ -492,6 +492,12 @@ impl Renderer {
         &self.device
     }
 
+    /// The device's queue, for the same tests.
+    #[cfg(test)]
+    pub(crate) fn queue_for_tests(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     /// Destroy the GPU device, as a driver reset would (tests of recovery).
     #[cfg(test)]
     pub(crate) fn destroy_device_for_tests(&self) {
