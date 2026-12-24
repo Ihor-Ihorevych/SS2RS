@@ -427,6 +427,11 @@ impl BlobShadows {
             if drawn.contains(&i) {
                 continue;
             }
+            // Before its light is worked out, which goes over the level's lights: most casters are behind the view or
+            // too far away for a shadow.
+            if !share_of(caster, camera, aspect).is_some_and(|share| share >= CULL_SIZE) {
+                continue;
+            }
             let Some((direction, colour)) = renderer.average_light(caster.transform, caster.bounds)
             else {
                 continue;
