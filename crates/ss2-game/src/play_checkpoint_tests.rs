@@ -146,6 +146,19 @@ fn a_death_puts_the_level_back_to_the_start_of_the_current_chapter() {
     assert_eq!(s.gameplay.item_count(), 1);
 }
 
+/// T09-834: in a team a death takes no weapon: what the player holds stays, and what another
+/// player (the host, whose inventory the chapter save keeps) held is not handed out.
+#[test]
+fn a_team_respawn_keeps_the_weapons_the_player_holds() {
+    let (mut s, _, _) = level();
+    assert!(s.seat_player(crate::coop::PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.set_checkpoint_carry(carry("2"));
+    let given = s.boot_inventory(PlayerBoot::Respawn, &carry("9")).unwrap();
+    assert!(given.weapons.contains_key("9"), "{given:?}");
+    assert!(!given.weapons.contains_key("2"), "{given:?}");
+}
+
 /// The two-chapter level with the second chapter current, its enemy dead, and that chapter's
 /// placement.
 fn second_chapter_begun() -> (PlaySession, EntityId, Vec3) {

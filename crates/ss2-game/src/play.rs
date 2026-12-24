@@ -3632,6 +3632,14 @@ impl PlaySession {
     #[must_use]
     pub fn boot_inventory(&self, boot: PlayerBoot, before: &PlayerCarry) -> Option<PlayerCarry> {
         let chapter = self.gameplay.current_chapter_start()?;
+        // T09-834: a team's respawn resets no world and takes no weapon: what the player holds, the
+        // earlier chapters' and this one's (`chapter-restore-players.md` section 1, boot type 6),
+        // which is what a continue gives.
+        let boot = if boot == PlayerBoot::Respawn && self.is_coop() {
+            PlayerBoot::Continue
+        } else {
+            boot
+        };
         // A death goes back to the weapons the chapter began with; a continue adds to what the
         // player held (`chapter-restore-players.md` section 1, column C).
         let saved = self.checkpoint.as_ref().and_then(|c| c.carry.as_ref());
