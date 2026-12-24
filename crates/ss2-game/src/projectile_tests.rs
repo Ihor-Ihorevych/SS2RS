@@ -1102,6 +1102,10 @@ fn a_projectile_without_a_life_after_touch_bursts_on_its_touch() {
         assert!(seconds < 1.0, "never burst");
     }
     assert!(seconds < 0.5, "burst at {seconds}");
+    // T09-829: the speed it had is kept for the pieces of its model.
+    let id = world.take_bursts()[0].id;
+    let flew = world.burst_velocity(id);
+    assert!((flew - Vec3::new(0.0, 0.0, -30.0)).length() < 1.0, "{flew}");
 }
 
 // ---------------------------------------------------------------------------------------------

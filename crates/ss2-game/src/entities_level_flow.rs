@@ -157,6 +157,9 @@ pub struct ParticleEffectSetup {
     pub stretch: f32,
     /// `en_bAutoStart`: started at boot (the script commands are refused for it).
     pub auto_start: bool,
+    /// The entity's serial (`CEntity.1`), by which the level says which vis group its effect is in.
+    #[serde(default)]
+    pub serial: Option<u32>,
 }
 
 /// What a static sound entity was last told to do (`StaticSoundState`, `PlayOnce`/`PlayLooping`/
@@ -715,6 +718,7 @@ impl GameplayWorld {
                             effect: effect.clone(),
                             stretch,
                             auto_start: auto,
+                            serial: super::mover_parts::serial_of(record),
                         });
                     }
                     // T09-292: its own sound, played as a sound entity's while the effect runs.

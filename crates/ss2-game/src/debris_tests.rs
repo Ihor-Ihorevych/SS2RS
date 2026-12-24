@@ -53,6 +53,19 @@ fn broke() -> ModelBreak {
     )
 }
 
+/// T09-829: a direction the file fixes is not turned with the model.
+#[test]
+fn a_fixed_way_is_a_way_of_the_world() {
+    let mut effect = plank(Spread::Point);
+    effect.alternatives[0].direction = Vec3::X;
+    let mut at = broke();
+    at.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let mut debris = Debris::default();
+    debris.spawn(&effect, &at);
+    let velocity = debris.pieces()[0].velocity;
+    assert!((velocity - Vec3::X * 5.0).length() < 1e-3, "{velocity}");
+}
+
 #[test]
 fn a_piece_flies_falls_lies_and_goes() {
     let (world, gravity) = (floor(), Vec3::new(0.0, -20.0, 0.0));

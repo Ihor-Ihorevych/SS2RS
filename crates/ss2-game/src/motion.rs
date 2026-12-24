@@ -177,6 +177,10 @@ pub struct Motion {
     /// `ma_fHorAngleForMaxSteering`, radians, of one that measures that radius anew while it
     /// turns at this limit (`ma_bAdjustSteeringRadius`); `None` for every other.
     pub steer_limit: Option<f32>,
+    /// `ma_fHorAngleForMaxSteering` of an aircraft, radians: below it the turn slows
+    /// ([`crate::facing::Turning::step_eased`]); 0 for every other (T09-858).
+    #[serde(default)]
+    pub turn_ease: f32,
 }
 
 /// The speeds of the enemy size classes 0 to 5 for a point that is run through; another value
@@ -411,8 +415,18 @@ impl Motion {
                 .unwrap_or(45.0)
                 .to_radians()
         });
+        // The original eases every puppet's turn so; only the aircraft's is built.
+        let turn_ease = if model == Model::Aircraft {
+            moving
+                .and_then(|m| float(m, "SMovingAbilities", "ma_fHorAngleForMaxSteering"))
+                .unwrap_or(0.0)
+                .to_radians()
+        } else {
+            0.0
+        };
         Some(Self {
             model,
+            turn_ease,
             pass_speed,
             steer_radius,
             steer_limit,

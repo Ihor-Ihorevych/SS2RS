@@ -640,6 +640,8 @@ pub(crate) struct WorldGpu {
     fog: Option<Fog>,
     /// Whether the sky takes the flat fog colour while there is fog ([`WorldGpu::set_sky_fog`]).
     sky_fog: bool,
+    /// Whether the level's static geometry is drawn (a developer's switch).
+    draw_static: bool,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
@@ -1221,6 +1223,7 @@ impl WorldGpu {
             sky: None,
             fog: None,
             sky_fog: false,
+            draw_static: true,
             camera,
             camera_group,
             material_layout,
@@ -2528,6 +2531,11 @@ impl WorldGpu {
         self.sky_fog = on;
     }
 
+    /// See [`crate::Renderer::set_draw_static`].
+    pub(crate) fn set_draw_static(&mut self, on: bool) {
+        self.draw_static = on;
+    }
+
     /// Replace the particles drawn from the next [`WorldGpu::encode`] on (T04-013). Nothing changes if a texture
     /// handle is stale or unknown.
     pub(crate) fn set_particles(
@@ -2810,7 +2818,9 @@ impl WorldGpu {
                 pass.draw_indexed(i * 6..i * 6 + 6, 0, 0..1);
             }
         }
-        if let Some(instances) = &self.instances {
+        if let Some(instances) = &self.instances
+            && self.draw_static
+        {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, instances.slice(..));
@@ -2833,14 +2843,17 @@ impl WorldGpu {
             }
         }
         pass.set_bind_group(0, &self.camera_group, &[]);
-        self.layered.encode(&mut pass, &self.meshes);
-        self.crumbs.encode(
-            &mut pass,
-            &self.meshes,
-            camera.position,
-            &frustum,
-            crumbs::view_scale(&camera.projection, aspect) * self.view_distance,
-        );
+        if self.draw_static {
+            self.layered.encode(&mut pass, &self.meshes);
+            self.crumbs.encode(
+                &mut pass,
+                &self.meshes,
+                camera.position,
+                &frustum,
+                crumbs::view_scale(&camera.projection, aspect) * self.view_distance,
+                |group| self.lod.group_drawn(group),
+            );
+        }
         if !self.skinned.is_empty() {
             pass.set_pipeline(&self.skinned_pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
@@ -2871,7 +2884,7 @@ impl WorldGpu {
         // Water after the opaque geometry, which shows through it (T04-066); after the refraction when something
         // refracts (a river's refraction is drawn under its surface, T04-078).
         pass.set_bind_group(0, &self.camera_group, &[]);
-        if self.refraction.is_empty() {
+        if self.refraction.is_empty() && self.draw_static {
             self.water.encode(&mut pass, &self.meshes);
         }
         // T04-081: each refracting draw reads its own crop of the picture at that point in the pass.
@@ -2930,7 +2943,9 @@ impl WorldGpu {
                 ..refraction_pass
             });
             pass.set_bind_group(0, &self.camera_group, &[]);
-            self.water.encode(&mut pass, &self.meshes);
+            if self.draw_static {
+                self.water.encode(&mut pass, &self.meshes);
+            }
             pass
         };
         // Blended surfaces of the world and its models after everything opaque (RFC 0013 amendment 17).
@@ -3253,7 +3268,9 @@ impl WorldGpu {
                 && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
                 && d.opacity > 0.0
         };
-        if let Some(instances) = &self.instances {
+        if let Some(instances) = &self.instances
+            && self.draw_static
+        {
             for b in self
                 .batches
                 .iter()
@@ -3270,7 +3287,7 @@ impl WorldGpu {
             }
         }
         let mut sorted: Vec<(f32, f32, Sorted)> = Vec::new();
-        if self.instances.is_some() {
+        if self.instances.is_some() && self.draw_static {
             for (batch, b) in self.batches.iter().enumerate() {
                 for (instance, placed) in (b.instances.start..).zip(&b.boxes) {
                     if b.lod

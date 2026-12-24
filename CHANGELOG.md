@@ -57,6 +57,7 @@ mod author.
 - Custom Level (and F1 on the difficulty screen) opens the original's single player set-up screen: difficulty, lives, rocket jumping, sprinting, combo weapons and the two enemy multipliers, then START GAME. The level list leaves out the deathmatch levels and opens on the level played last.
 - PLAY DEMOS on the main menu lists the install's recorded demos and plays one in the demo viewer; Esc goes back.
 - **High-DPI screens:** on a display scaled above 100 %, small text no longer shrinks below a readable size (T10-057b).
+- Demo viewer (`ss2-app --demo-view`): shows the weapons in the recorded player's hands, models for the shots and pickups, doors opening as they did in the recording, and a line from each original enemy to ours of the same kind (T11-020).
 - **Gamepad:** editing a name with a pad opens a keyboard on the screen (T10-012b).
 - **Accessibility:** "Text size" is on the options screen, "High contrast" reaches the HUD and menus, the protanopia and deuteranopia modes recolour the health and air bars, and "Reduce flashing" also softens the Serious Bomb's white-out and fades to white (T10-010b).
 - Mods: the main menu has a SELECT MOD page that lists the mods of your install, tells which can run and switches them on or off for the next start; `ss2-app --mod NAME` starts with a mod for one run (`--mod none` is the plain game). Sam 2 Renovation runs; a mod that needs program code of its own (InSamnity! 2) is named and the game starts without it, and so does a mod that is broken or missing. Saves remember their mods and the game says so when they are loaded with other ones, and a co-op host with a mod no longer lets in a player without it.
@@ -236,6 +237,23 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Smoke, glows and grass tufts that belong to such a group go with it, so no effect floats where its building is gone (T04-145).
+- A character's effect meant for the first round of a repeating animation no longer starts again every round (T09-844).
+- Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).
+- The pieces of bursting comets, rocks and snowballs, and of bodies burst by later hits, fly on as these moved; pieces whose way the game's data fixes are no longer turned with the broken model (T09-829).
+- A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
+- A crouched player leaning on a wall no longer stands up into a low ceiling.
+- Particle effects left far behind no longer keep places in the particle budget.
+- Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
+- Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
+- An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
+- Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
 - A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
 - The footballer now carries his ball (T09-849).

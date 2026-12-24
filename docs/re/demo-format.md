@@ -219,11 +219,60 @@ Two things the data shows about these members:
   its created value is sent again). The rule of section 5 and `replication.md` 3.4 would put it back to the baseline;
   what differs for these two classes was not traced.
 - **The held weapon** is player members 63 and 66: the string is the weapon's tool file, `PlayerWeapon_<name>_R.ctl`
-  or `_L.ctl`; an empty string (or an index the table does not have) means nothing in that hand (**medium**).
+  or `_L.ctl`; an empty string (or an index the table does not have) means nothing in that hand (**medium**). In
+  a demo of the installed build member 63 held the `_L` file and 66 the `_R` one, so a reader takes the side from
+  the file's name (**seen** in one demo).
 
-Not decoded: the static level entities that arrive by an initial update carry no class in the stream (their class is in
-the level file, by the id of the remap list), so doors and level props are not read; the external joint (`0xC`), the
-classes `0x21`, `0x17024` and the voting and world info entities have no table here.
+**The static level entities** arrive by an initial update and carry no class in the stream: their class is in the level
+file, by the id of the remap list (`Timeline::build_with_level` takes it from the caller; the five demos' ids all
+resolve). Their tables (**high**: every body of the five demos reads to its end; the base entity has no replicated
+member of its own):
+
+| Class | Members (in index order) |
+|---|---|
+| door (`SDoorEntity`), 5 | locked (bit), animation flags, current animation (string index, `Open`), seconds into it (float), door state (`EDoorState`: 1 closed, 2 closing, 3 opening, 4 open) |
+| animated mover, 12 | default placement 0-6, relative path (bit), animation config, looping (bit), current animation (string index), seconds into it (float) |
+| static model, 15 | current model, hidden (bit), flags, animated by a macro (bit), animation action, animation name (string index), fade in, cut back, fade into the new state (floats), animation flags, speed, strength (floats), wait (bit), loop count, seconds into the animation (floats) |
+
+A door that is opening sends the seconds into its `Open` animation each step, and a closing one the seconds into the
+same animation played backwards (the animation flags become 4, medium); it lasts about 0.5 s on the doors seen. An
+update that leaves the state out keeps the last one (as for the player's classes, medium).
+
+The external joint (`0xC`), the classes `0x21`, `0x17024` and the voting and world info entities have no table here.
+
+### 8. Remote calls (T11-018)
+
+A call's **function number** counts through the target's class chain, root first: each class adds the functions of its
+own function list, network functions or not, in that list's order. So a number means something only with the target's
+class. `CEntity` adds 3 and `CBaseEntity` 89; a puppet class adds 152 more, a legged character 25 more. Read from the
+installed build's static class tables; every call of the two demos recorded on that build whose target the stream
+knows carries the flags and the argument size of the function so numbered (**high**).
+
+The arguments travel in the order the function declares them, four bytes each for a number, a flag, an entity handle
+and a name (a string table index); a vector is three floats.
+
+The shipped demos come from an **older build** with different numbers for some puppet calls. There a number is named
+only where what the calls carry says which function it is (the animation, weapon tool file and shooting names), or
+where the targets and the number agree with the installed build (**medium**):
+
+| Function | Arguments | Installed | Shipped |
+|---|---|---|---|
+| `OnItemPicked` (item) | only the first player picks (flag), picker | 93 | 93 |
+| `Destroy` (prop; static model 94 installed) | cascade (flag) | 93 | 93 |
+| `OnProjectileKilled` (generic projectile) | none | 97 | 97 |
+| `StoreTool` (puppet) | at once (flag), tool | 97 | 98 |
+| `DoGenericAnimation` (puppet) | animation | 99 | 110 |
+| `DoGenericShooting` (puppet) | shots, shooting process | 112 | 113 |
+| `DoExplode` (puppet) | none | 137 | 132 |
+| `DoStartPatroling`, `DoStopPatroling` (puppet) | none | 148, 149 | 148, 149 |
+| `PlayEnteringIntoRideSequence`, `PlayExitingFromRideSequence` (legged) | way to the seat, seat, ride, ... | 245, 246 | 250, 251 |
+| `DoGenericLeapOntoFoe` (legged) | leap | 248 | 261 |
+| `DoKnockOut` (legged) | impulse (vector), add it (flag) | 261 | 244 |
+
+`ss2_format_dem::calls` has the whole installed table (104 network functions). **There is no call for the player's
+fire**: the input that fires goes to the server, which a demo does not hold, so the player's shots show as projectile
+creates and falling ammunition counts. **A death is the alive bit**, not a call. On a level entity the class (and so the
+name) needs the level file.
 
 ### 6b. The game info (T09-791)
 
@@ -293,12 +342,9 @@ has 2,331 position samples. `Demo_0002` (`5_1_Village`, 38.2 s): 37 enemies (13 
 
 - Answered (T11-018): the members after the puppet's, and the descriptors of the player, the brain, projectiles,
   items, debris, props, effects and weapons (section 6c).
-- **The remote call function ids are still open**: which number is which call (shots, pickups, deaths). The calls
-  are few (about 100 to 250 in a demo) and their ids, targets and argument sizes read; nothing in the stream names
-  them. An id seems to mean something only together with its target class (id 93 is reliable with 4 argument bytes
-  on a prop and unreliable with 8 on items), and the ids seen in the shipped demos and in the locally recorded ones
-  differ in part. How ids are assigned was not traced.
-- The member tables of the static level entities' classes (doors) in the stream, and level id to class from the world.
+- Answered (T11-018): the remote call numbers (section 8) and the members of the static level entities (section 6c).
+  Open: the numbers of the shipped demos' build for functions those demos do not call, and calls on a target the stream
+  never created (seen in the long local recording).
 - Which three player members the shipped demos lack.
 - The two unknown bytes of the session parameters.
 - Answered (T09-791): the difficulty and the game parameters are in the stream, in the game info entity

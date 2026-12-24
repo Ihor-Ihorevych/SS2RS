@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::bits::{Kind, Value, decode_members};
+use crate::calls::{self, RemoteCall};
 use crate::classes::{self, PLAYER_PUPPET};
 use crate::game_info::{GAME_INFO, GameInfo};
 use crate::members::{self, Thing};
@@ -42,6 +43,8 @@ pub struct EntityRecord {
     pub in_snapshot: bool,
     /// Time of the delete message, if any.
     pub deleted_at: Option<i64>,
+    /// The body model of an item made at run time (a `.mdl` path).
+    pub model: Option<String>,
     /// The parameter file path (puppets and projectiles).
     pub params: Option<String>,
     /// Time the alive flag went false or the health reached 0 (puppets).
@@ -65,8 +68,9 @@ pub struct EntityRecord {
     /// The player's view pitch samples `(time, radians)`, positive looking up (from the brain that
     /// drives the player).
     pub pitch_track: Vec<(i64, f32)>,
-    /// What the player holds in the right and in the left hand: `(time, hand, tool file)`, hand 0
-    /// is the right one; `None` when the hand holds no tool the stream has named.
+    /// What the player holds in either hand: `(time, hand, tool file)`; `None` when the hand holds
+    /// no tool the stream has named. `hand` is the member (0 the first), which is not the same side
+    /// in every demo: the file's `_R` or `_L` says the side.
     pub tool_track: Vec<(i64, u8, Option<String>)>,
     /// The position members of a thing as last sent (projectiles, items, debris, props).
     placed: [Option<f32>; 3],
@@ -81,6 +85,7 @@ impl EntityRecord {
             created_at,
             in_snapshot: false,
             deleted_at: None,
+            model: None,
             params: None,
             died_at: None,
             min_health: None,
@@ -107,7 +112,7 @@ impl EntityRecord {
         i.checked_sub(1).map(|i| self.pitch_track[i].1)
     }
 
-    /// The tool file held in `hand` (0 right, 1 left) at `t` (the player).
+    /// The tool file of member `hand` (0 or 1) at `t` (the player).
     pub fn tool_at(&self, hand: u8, t: i64) -> Option<&str> {
         let i = self.tool_track.partition_point(|(s, _, _)| *s <= t);
         self.tool_track[..i]
@@ -207,6 +212,8 @@ const TOOL_RIGHT: u8 = 63;
 const TOOL_LEFT: u8 = 66;
 /// A projectile's parameter file.
 const PROJECTILE_PARAMS: u8 = 3;
+/// An item's body model.
+const ITEM_BODY: u8 = 20;
 
 /// One brain: the puppet it drives and its pitch samples.
 #[derive(Default)]
@@ -249,6 +256,17 @@ impl Brains {
     }
 }
 
+/// A level door at one moment, as the server last said.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DoorSample {
+    /// 1 closed, 2 closing, 3 opening, 4 open (`None`: not sent, the level's own state).
+    pub state: Option<u32>,
+    /// Seconds into the current animation, as last sent.
+    pub offset: f32,
+    /// Locked, when sent.
+    pub locked: Option<bool>,
+}
+
 /// The timeline of a whole demo.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timeline {
@@ -267,11 +285,34 @@ pub struct Timeline {
     /// The level-file id of the chapter the player was in when the recording began, as the
     /// player puppet says (`None`: the stream does not say).
     pub chapter: Option<u32>,
+    /// Every remote call, in stream order.
+    pub calls: Vec<RemoteCall>,
+    /// The level's doors by their level-file id: `(time, door)`, one sample per change. Filled by
+    /// [`Timeline::build_with_level`] only.
+    pub doors: BTreeMap<u32, Vec<(i64, DoorSample)>>,
+    /// The demo was recorded by the older build of the demos that ship with the game.
+    pub shipped_build: bool,
+}
+
+/// True for the class name of a level door (`SDoorEntity`).
+fn is_door(class: &str) -> bool {
+    class.get(1..) == Some("DoorEntity")
 }
 
 impl Timeline {
     /// Builds the timeline.
     pub fn build(demo: &Demo) -> Timeline {
+        Timeline::build_with_level(demo, |_| None)
+    }
+
+    /// [`Timeline::build`] for a caller that has the level: `level_class` gives the class name (as
+    /// the world file writes it, `SDoorEntity`) of the level entity with an id. The stream does not
+    /// carry the class of the entities the level holds, so without it their doors are not read and
+    /// the calls on them stay unnamed.
+    pub fn build_with_level<'a>(
+        demo: &Demo,
+        level_class: impl Fn(u32) -> Option<&'a str>,
+    ) -> Timeline {
         let mut tl = Timeline {
             start_time: demo.start_time,
             end_time: demo.blocks.last().map_or(demo.start_time, |b| b.time),
@@ -284,6 +325,8 @@ impl Timeline {
         let mut player_kinds: &[Kind] = &members::PLAYER_KINDS;
         let mut brains = Brains::default();
         let mut chapter = None;
+        // calls are named once the build is known; each keeps its target's class until then
+        let mut targets: Vec<Option<&str>> = Vec::new();
         for (t, m) in demo.messages() {
             match m {
                 Message::StringIndex { string, index } => {
@@ -321,6 +364,7 @@ impl Timeline {
                         // the demos shipped with the game were recorded without three members
                         if !decode_members(body, player_kinds).complete {
                             player_kinds = &members::PLAYER_KINDS_SHIPPED;
+                            tl.shipped_build = true;
                         }
                     }
                     if *class_code == PLAYER_PUPPET && chapter.is_none() {
@@ -349,6 +393,13 @@ impl Timeline {
                         }
                         None => continue,
                     };
+                    let e = &tl.entities[i];
+                    if e.class_code.is_none()
+                        && let Some(id) = e.level_id
+                        && level_class(id).is_some_and(is_door)
+                    {
+                        tl.apply_door(id, t, body);
+                    }
                     tl.apply(i, t, body, player_kinds);
                     if tl.entities[i].class_code == Some(BRAIN) {
                         brains.apply(*handle, t, body);
@@ -359,8 +410,35 @@ impl Timeline {
                         tl.entities[i].deleted_at = Some(t);
                     }
                 }
+                Message::Rpc {
+                    reliable,
+                    handle,
+                    function,
+                    args,
+                    ..
+                } => {
+                    let code = live.get(handle).and_then(|&i| tl.entities[i].class_code);
+                    let level_id = code.is_none().then(|| remap.get(handle).copied()).flatten();
+                    targets.push(match code {
+                        Some(code) => calls::class_of_code(code),
+                        None => level_id.and_then(&level_class),
+                    });
+                    tl.calls.push(RemoteCall {
+                        time: t,
+                        handle: *handle,
+                        level_id,
+                        reliable: *reliable,
+                        id: *function,
+                        name: None,
+                        args: args.clone(),
+                    });
+                }
                 _ => {}
             }
+        }
+        let shipped = tl.shipped_build;
+        for (call, class) in tl.calls.iter_mut().zip(targets) {
+            call.name = class.and_then(|c| calls::name_of(c, call.id, shipped));
         }
         tl.chapter = chapter.and_then(|handle| remap.get(&handle).copied());
         for (puppet, pitch) in brains.tracks() {
@@ -445,6 +523,35 @@ impl Timeline {
         }
     }
 
+    /// Folds a door's update into its samples. A member an update leaves out keeps its last value.
+    fn apply_door(&mut self, level_id: u32, t: i64, body: &[u8]) {
+        if body.is_empty() {
+            return;
+        }
+        let m = decode_members(body, &members::DOOR_KINDS);
+        let samples = self.doors.entry(level_id).or_default();
+        let mut now = samples.last().map_or_else(DoorSample::default, |(_, s)| *s);
+        if let Some(v) = m.get(0).and_then(Value::as_u32) {
+            now.locked = Some(v != 0);
+        }
+        if let Some(v) = m.get(3).and_then(Value::as_f32) {
+            now.offset = v;
+        }
+        if let Some(v) = m.get(4).and_then(Value::as_u32) {
+            now.state = Some(v);
+        }
+        if samples.last().is_none_or(|(_, last)| *last != now) {
+            samples.push((t, now));
+        }
+    }
+
+    /// The door with level id `id` at `t`, if the stream has said anything about it by then.
+    pub fn door_at(&self, id: u32, t: i64) -> Option<DoorSample> {
+        let samples = self.doors.get(&id)?;
+        let i = samples.partition_point(|(s, _)| *s <= t);
+        i.checked_sub(1).map(|i| samples[i].1)
+    }
+
     /// Applies a body to a thing that is not a puppet: its position, and a projectile's
     /// parameter file.
     fn apply_thing(
@@ -463,6 +570,11 @@ impl Timeline {
             && let Some(ix) = m.get(PROJECTILE_PARAMS).and_then(Value::as_u32)
         {
             e.params = strings.get(&ix).cloned();
+        }
+        if thing == Thing::Item
+            && let Some(ix) = m.get(ITEM_BODY).and_then(Value::as_u32)
+        {
+            e.model = strings.get(&ix).filter(|s| !s.is_empty()).cloned();
         }
         let Some((now, original)) = thing.position_members() else {
             return;

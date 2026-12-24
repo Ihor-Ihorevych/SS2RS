@@ -1005,6 +1005,22 @@ fn a_prop_of_a_model_stored_in_the_world_has_its_hulls_and_is_free() {
     );
 }
 
+/// T09-860: a spawner's template is no prop yet; its model is loaded for its copies.
+#[test]
+fn a_template_s_model_stored_in_the_world_is_loaded_too() {
+    let bytes = crate::prop_hulls::tests::world_with_a_model();
+    let parsed = ss2_sim::wld_records::ParsedWld::parse(&bytes).unwrap();
+    let template =
+        Record::new(1, "SPropEntity").member("SPropEntity", "200", RecordValue::Ref(Some(9)));
+    let mut world = GameplayWorld::new();
+    world.collect_in_world_mechanisms(&[template], &parsed);
+    assert!(world.props.is_empty());
+    assert_eq!(
+        world.in_world_prop_models().into_iter().collect::<Vec<_>>(),
+        [(9, "\nworld#9".to_string())]
+    );
+}
+
 #[test]
 fn a_prop_active_on_start_falls_only_when_nothing_holds_it_up() {
     let active =

@@ -98,6 +98,22 @@ fn the_nearer_surface_wins_whatever_the_draw_order() {
     }
 }
 
+#[test]
+fn the_static_geometry_is_left_out_while_it_is_switched_off() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![batch(mesh, RED, -3.0)]).unwrap();
+    r.set_draw_static(false);
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert_eq!(px(&img, 32, 32), SKY_PX);
+    r.set_draw_static(true);
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(close(px(&img, 32, 32), [255, 0, 0, 255], 2));
+}
+
 /// Multisampling (RFC 0013 amendment 34): the nearer surface still wins, the world's edge takes a share of the samples
 /// (a pixel that is neither the sky nor the square), and the same edge without it is all or nothing.
 #[test]

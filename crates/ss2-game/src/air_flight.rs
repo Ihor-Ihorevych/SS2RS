@@ -44,8 +44,8 @@
 //! (drive away, back up), which no shipped non-strafer asks for, are not done.
 //!
 //! **Stand-ins, labelled:** the motors are arithmetic on the velocity, not the original's joint,
-//! and the heading turns at its top rate at once (the files' angular accelerations reach it in
-//! 0.02 to 0.24 s); the level's solid geometry does not stop a legged flier (an aircraft it does,
+//! and the heading takes its turn rate at once (the files' angular accelerations reach it in
+//! 0.02 to 0.24 s; an aircraft's falls near the end of the turn, T09-858); the level's solid geometry does not stop a legged flier (an aircraft it does,
 //! T09-740); fliers pass through each other and the walking characters; a flier that comes down on
 //! a player slides off his head instead of the original's physics pushing it. Flying bosses are
 //! PR #1213's (T09-020b), which moves them with the same altitude rule plus acceleration.

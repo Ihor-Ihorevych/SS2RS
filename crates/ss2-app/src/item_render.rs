@@ -635,6 +635,18 @@ pub(crate) fn rebuild(
     world: &GameplayWorld,
     cache: &mut ItemModelCache,
 ) -> (Vec<WorldBatch>, ItemDraws, ItemModelReport) {
+    rebuild_with(renderer, vfs, world, cache, true)
+}
+
+/// [`rebuild`], with or without the pickups: the demo viewer draws those itself, as the original had
+/// them (T11-020).
+pub(crate) fn rebuild_with(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    world: &GameplayWorld,
+    cache: &mut ItemModelCache,
+    pickups: bool,
+) -> (Vec<WorldBatch>, ItemDraws, ItemModelReport) {
     // One instance-transform list per distinct model path, in first-seen order, plus which
     // entities share it (for `ItemDraws`).
     let mut order: Vec<String> = Vec::new();
@@ -646,6 +658,7 @@ pub(crate) fn rebuild(
     // one is not here).
     let drawn = world
         .alive_items()
+        .filter(|_| pickups)
         .map(|i| {
             let path = i.model_path.as_deref().map(Cow::Borrowed);
             (path, i.drawn_transform(), i.entity)

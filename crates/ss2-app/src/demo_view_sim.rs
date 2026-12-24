@@ -19,7 +19,7 @@ use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
 use crate::demo_compare::{self, MAX_DT, Prepared};
-use crate::demo_view_model::{DemoModel, Ghost, Sample, Side};
+use crate::demo_view_model::{DemoModel, Ghost, LevelItem, Sample, Side};
 
 /// A demo ready to be viewed: both sides' entities over time, and the level behind them.
 pub(crate) struct Loaded {
@@ -72,6 +72,46 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
         pre_roll,
         "demo viewer: our level started"
     );
+    // The level's doors and pickups, before our run takes or moves any: the recording names them
+    // by level id alone, so the timeline is read again with their classes (T11-020).
+    let serial =
+        |session: &PlaySession, id: EntityId| match session.gameplay().model().get(id, "serial") {
+            Ok(ss2_sim::PropertyValue::U32(serial)) => Some(serial),
+            _ => None,
+        };
+    let mut level_items: Vec<LevelItem> = session
+        .gameplay()
+        .alive_items()
+        .filter_map(|i| {
+            Some(LevelItem {
+                level_id: serial(&session, i.entity)?,
+                model: i.model_path.clone()?,
+                transform: i.drawn_transform(),
+                gone: None,
+            })
+        })
+        .collect();
+    let mut classes: BTreeMap<u32, &str> = level_items
+        .iter()
+        .map(|i| (i.level_id, "SItemEntity"))
+        .collect();
+    classes.extend(
+        session
+            .gameplay()
+            .doors()
+            .filter_map(|(id, _)| Some((serial(&session, id)?, "SDoorEntity"))),
+    );
+    let full = Timeline::build_with_level(&demo, |id| classes.get(&id).copied());
+    crate::demo_view_model::mark_taken(&full, &mut level_items);
+    let doors = full
+        .doors
+        .iter()
+        .map(|(&id, samples)| {
+            let samples = samples.iter().map(|&(t, d)| (full.seconds(t), d));
+            (id, samples.collect())
+        })
+        .collect();
+
     let player = tl.player().ok_or("the demo has no player puppet")?;
     let deaths = demo_compare::recorded_deaths(&tl);
 
@@ -196,7 +236,9 @@ pub(crate) fn load(demo_path: &Path, data: &Path) -> Result<Loaded, String> {
                 .iter()
                 .map(|(t, hand, file)| (tl.seconds(*t), *hand, file.clone()))
                 .collect(),
-            things: crate::demo_view_model::things(&tl),
+            things: crate::demo_view_model::things(&full, &level_items),
+            level_items,
+            doors,
             duration,
         },
         session,

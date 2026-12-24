@@ -85,6 +85,16 @@ impl GameplayWorld {
     }
 
     /// Whether `id` still exists in the entity model (a destroyed puppet does not).
+    /// What `macIsSinglePlayer` answers: the session says it before the scripts run (T09-855).
+    pub(crate) fn set_single_player(&mut self, single: bool) {
+        self.single_player = single;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn single_player(&self) -> bool {
+        self.single_player
+    }
+
     fn exists(&self, id: EntityId) -> bool {
         self.model.world().class_of(id).is_ok()
     }
