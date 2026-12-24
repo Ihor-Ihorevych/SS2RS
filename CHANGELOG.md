@@ -252,7 +252,6 @@ mod author.
 - A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
 - A crouched player leaning on a wall no longer stands up into a low ceiling.
 - Particle effects left far behind no longer keep places in the particle budget.
-- Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
 - Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
 - An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
 - Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
