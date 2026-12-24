@@ -946,13 +946,35 @@ impl Renderer {
         clear: Color,
         world: Option<&Camera>,
     ) -> Result<(), RenderError> {
+        let drawn = self.draw_scene(scene, clear, world);
+        if !matches!(drawn, Ok(true)) {
+            self.hand_over();
+        }
+        drawn.map(drop)
+    }
+
+    /// Give the GPU what was written for a picture that was not drawn (T03-046). What the world is sent every frame
+    /// waits for the next submission and is let go of only after it: a hidden or minimised window has none, and the
+    /// memory of a game that goes on behind it grew by half a megabyte a frame.
+    fn hand_over(&self) {
+        self.queue.submit([]);
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
+    /// [`Renderer::render_scene`]; `Ok(false)` when there was nothing to draw on.
+    fn draw_scene(
+        &mut self,
+        scene: &dyn UiScene,
+        clear: Color,
+        world: Option<&Camera>,
+    ) -> Result<bool, RenderError> {
         // No surface (the app is in the background): nothing to draw on, nothing wrong either.
         if matches!(self.target, Target::Parked { .. }) {
-            return Ok(());
+            return Ok(false);
         }
         self.check_device()?;
         if self.size.0 == 0 || self.size.1 == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let Target::Window { surface, .. } = &self.target else {
             return Err(RenderError::Surface(
@@ -965,14 +987,14 @@ impl Renderer {
         let frame = match picture {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
+                return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
                 self.reconfigure_surface();
-                return Ok(());
+                return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                return self.surface_unusable();
+                return self.surface_unusable().map(|()| false);
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 return Err(RenderError::Surface("surface validation error".into()));
@@ -1022,7 +1044,7 @@ impl Renderer {
         self.queue.present(frame);
         self.text.trim();
         self.tracker.frame_ok();
-        Ok(())
+        Ok(true)
     }
 
     /// Draw `list` into the offscreen texture and read it back as RGBA8.
@@ -2695,6 +2717,35 @@ mod tests {
             color: Color([1.0, 0.0, 0.0, 1.0]),
         });
         list
+    }
+
+    /// T03-046: what is sent for pictures that are not drawn (here for want of a window) is let go of.
+    #[test]
+    fn a_game_that_goes_on_unseen_does_not_pile_up_gpu_memory() {
+        let _gpu = crate::gpu::gpu_test_guard();
+        let Some(mut renderer) = offscreen_or_skip((16, 16)) else {
+            return;
+        };
+        let texel = TextureData::solid([255; 4]);
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            for _ in 0..50 {
+                renderer.create_texture(&texel).unwrap();
+                renderer.clear_world();
+                assert!(
+                    renderer
+                        .render(&DrawList::default(), Color([0.0; 4]))
+                        .is_err()
+                );
+            }
+            renderer.finish_gpu_work();
+            let Some(report) = renderer.device.generate_allocator_report() else {
+                eprintln!("SKIPPED (this backend does not report its memory)");
+                return;
+            };
+            held.push(report.allocations.len());
+        }
+        assert!(held[3] <= held[0] + 8, "{held:?}");
     }
 
     #[test]
