@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a death by a script, lava or a wrecked ride comes back at the chapter; a teammate who leaves as the last with a life ends the game for everyone; Restart Chapter after a load keeps the lives of those not back yet.
 - Co-op: a saved game keeps every player's lives, kills, score and deaths, each gets his own back under the same name.
 - Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
 - Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.

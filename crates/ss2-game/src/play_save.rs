@@ -58,10 +58,10 @@ pub enum StateError {
 #[serde(default)]
 pub(super) struct SavedSeat {
     slot: u8,
-    name: String,
+    pub(super) name: String,
     lives: u32,
-    kills: u32,
-    score: i64,
+    pub(super) kills: u32,
+    pub(super) score: i64,
     deaths: u32,
 }
 

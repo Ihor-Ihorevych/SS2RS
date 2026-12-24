@@ -35,7 +35,7 @@ fn kill(s: &mut PlaySession) {
     s.spawn_protection = 0.0;
     s.apply_damage_to_player(Damage {
         amount: 1.0e6,
-        damage_type: DamageType::Unset,
+        damage_type: DamageType::Piercing,
         dealer: Dealer::World,
         direction: Vec3::ZERO,
         point: Vec3::ZERO,
@@ -940,23 +940,12 @@ fn a_burn_takes_the_serious_score_of_who_lit_it() {
     assert_eq!(other.score, worth, "the first player's power-up is his own");
 }
 
-/// T09-855: the team put to the chapter's place stands around it, each at his own offset.
-#[test]
-fn a_script_that_brings_the_team_to_the_chapter_spreads_it() {
-    let mut s = team();
-    s.teleport_to_chapter_place(PlayerSlot(0));
-    s.as_seat(PlayerSlot(1), |s| {
-        s.teleport_to_chapter_place(PlayerSlot(1))
-    });
-    let feet = |s: &PlaySession, i| s.player_info(PlayerSlot(i)).unwrap().feet;
-    assert!((feet(&s, 0) - feet(&s, 1)).length() > 0.4);
-}
-
 /// again (the original's rule for `DMT_KILLER`).
 #[test]
 fn a_death_by_a_killer_does_not_respawn_in_place() {
     for (damage_type, stays) in [
         (crate::projectile::DamageType::Killer, false),
+        (crate::projectile::DamageType::Unset, false),
         (crate::projectile::DamageType::Piercing, true),
     ] {
         let mut s = team();
@@ -992,4 +981,31 @@ fn all_foes_died_comes_when_the_last_living_player_leaves() {
     assert!(!all_foes_died_pending(&mut s, id), "the second one lives");
     s.unseat_player(PlayerSlot(1));
     assert!(all_foes_died_pending(&mut s, id));
+}
+
+/// T09-855: a dead player with lives who leaves a team otherwise out of them ends the game, and
+/// the clients are told.
+#[test]
+fn a_team_is_told_it_is_out_when_the_last_with_a_life_leaves() {
+    let mut s = team();
+    assert!(s.seat_player(PlayerSlot(2), "Three"));
+    s.set_respawn_on_fire(true);
+    s.coop_tap_refresh();
+    s.game_mode.set_lives_state(0, false);
+    kill(&mut s);
+    s.as_seat(PlayerSlot(1), |s| {
+        s.game_mode.set_lives_state(0, false);
+        kill(s);
+    });
+    s.as_seat(PlayerSlot(2), kill);
+    assert!(!s.game_over());
+    crate::play::coop_replication::take_events(&mut s);
+    s.unseat_player(PlayerSlot(2));
+    assert!(s.game_over());
+    let told = crate::play::coop_replication::take_events(&mut s);
+    assert!(
+        told.iter()
+            .any(|b| crate::play::coop_replication::NetEvent::decode(b)
+                == Some(crate::play::coop_replication::NetEvent::TeamOutOfLives))
+    );
 }

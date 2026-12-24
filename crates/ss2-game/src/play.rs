@@ -1901,9 +1901,10 @@ impl PlaySession {
                     .unwrap_or(away);
                 self.blow_hits_player(owner, damage, &blow, direction);
             }
+            // **Stand-in**: an enemy's hit has a type (it respawns in place, T09-855).
             _ => self.apply_damage_to_player(Damage {
                 amount: damage,
-                damage_type: DamageType::Unset,
+                damage_type: DamageType::Piercing,
                 dealer: Dealer::World,
                 direction: away,
                 point: eye,
@@ -2815,10 +2816,13 @@ impl PlaySession {
             self.queue_voice(event);
         }
         if outcome.died {
-            // T09-855: not in place after a killer's volume (the original's rule for
-            // `DMT_KILLER`), nor after a death in a ride.
-            self.respawn_at_chapter =
-                damage.damage_type == DamageType::Killer || self.drive.is_some();
+            // T09-855: the original respawns in place only after a death of some other type than
+            // `DMT_KILLER`, `DMT_ABYSS` and `DMT_NONE` (a script, the ground's material, a ride's
+            // end). A death in the seat one drives goes to the chapter too (**stand-in**).
+            self.respawn_at_chapter = matches!(
+                damage.damage_type,
+                DamageType::Killer | DamageType::Abyss | DamageType::Unset
+            ) || self.drive.is_some();
             self.fell = crate::moving_anim::fall_direction(damage.direction, self.camera.yaw());
             self.note_abyss_death(&damage);
             self.note_death_cause(&damage, from);

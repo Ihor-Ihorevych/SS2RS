@@ -241,6 +241,20 @@ impl PlaySession {
             .collect()
     }
 
+    /// What a loaded save kept of players not back yet, after "Restart Chapter" (T09-855): their
+    /// lives stay, their board is the chapter start's.
+    fn restart_returning(&mut self) {
+        let records = self.checkpoint.as_ref().map(|c| c.seats.as_slice());
+        let Some(records) = records.filter(|r| !r.is_empty()) else {
+            return;
+        };
+        for saved in &mut self.returning {
+            let record = records.iter().find(|r| r.name == saved.name);
+            saved.kills = record.map_or(0, |r| r.kills);
+            saved.score = record.map_or(0, |r| r.score);
+        }
+    }
+
     /// The lives and the board of a team after "Restart Chapter" (T09-855). The player at this
     /// screen gets his lives as the chapter began; a player of another machine keeps those he has
     /// (`chapter-restore-players.md` section 1: boot type 3 on a client sets column B to 0), and
@@ -352,13 +366,12 @@ impl PlaySession {
             return false;
         }
         self.return_to_chapter(ResetKind::Restart);
-        // T09-855: what a save kept of one not back yet is of a later time than the chapter's.
-        self.returning.clear();
         // The playing time goes back with the chapter's saved statistics (boot type 3); a death keeps it.
         if let Some(seconds) = self.checkpoint.as_ref().and_then(|c| c.seconds) {
             self.play_time = seconds;
         }
         self.rebuild_player();
+        self.restart_returning();
         if self.is_coop() {
             self.restore_seats();
             self.protect_boot();

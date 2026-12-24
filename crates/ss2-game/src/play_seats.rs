@@ -663,6 +663,7 @@ impl PlaySession {
         if slot == self.local || slot.index() >= coop::MAX_PLAYERS {
             return;
         }
+        let was_over = self.game_over();
         if self.seat_info[slot.index()].take().is_none() {
             return;
         }
@@ -683,17 +684,18 @@ impl PlaySession {
         self.gameplay.remove_player(slot.0.into());
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         self.push_session_rules();
+        // The one who leaves may be the last with a life.
+        if !was_over && self.is_coop() && self.game_over() {
+            self.coop_note(super::coop_replication::NetEvent::TeamOutOfLives);
+        }
         if lived && self.seat_count() > 0 {
             let living = self
                 .seated()
                 .into_iter()
                 .any(|s| self.as_player(s, |s| s.vitals.is_alive()) == Some(true));
             if !living {
-                // As at the last death: the hunters are told, and the clients of a team out.
+                // As at the last death: the hunters are told.
                 self.gameplay.player_died();
-                if self.game_over() {
-                    self.coop_note(super::coop_replication::NetEvent::TeamOutOfLives);
-                }
             }
         }
     }

@@ -779,3 +779,57 @@ fn a_save_keeps_each_players_lives_and_board() {
         assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().score, 40);
     }
 }
+
+/// T09-855: a script that brings the team to the chapter stands each at his own offset.
+#[test]
+fn a_script_that_brings_the_team_to_the_chapter_spreads_it() {
+    use crate::coop::PlayerSlot;
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let at = s.scene().start().position + Vec3::new(0.0, 0.0, 3.0);
+    let report = s.gameplay.spawn_records(&[
+        Record::new(1, "CWorldInfoEntity").member(
+            "CWorldInfoEntity",
+            "2",
+            RecordValue::Ref(Some(10)),
+        ),
+        record(10, "CChapterInfoEntity", at),
+    ]);
+    let world = report.entities[0].1.expect("spawned");
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.step_seats(&[], DT);
+    s.gameplay.action_for_test(
+        crate::macros::MacroValue::Entity(world),
+        "TeleportPlayersToCurentChapter",
+        &[],
+    );
+    s.step_seats(&[], DT);
+    let feet = |s: &PlaySession, i| s.player_info(PlayerSlot(i)).unwrap().feet;
+    let apart = feet(&s, 1) - feet(&s, 0);
+    assert!(Vec3::new(apart.x, 0.0, apart.z).length() > 0.9, "{apart}");
+}
+
+/// T09-855: after a load and a restart, one who is not back yet keeps the lives of the save and
+/// has the board of the chapter's start.
+#[test]
+fn a_restart_before_a_teammate_is_back_keeps_his_lives() {
+    use crate::coop::PlayerSlot;
+    let (mut s, second, _) = level();
+    let (mut loaded, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.credit_seat(1, 30);
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    s.credit_seat(1, 100);
+    s.as_seat(PlayerSlot(1), |s| s.game_mode.set_lives_state(1, false));
+    loaded
+        .load_state(&s.save_state().expect("encodes"))
+        .expect("loads");
+    assert!(loaded.restart_chapter());
+    assert!(loaded.seat_player(PlayerSlot(1), "Client"));
+    let stats = loaded.player_stats(PlayerSlot(1)).unwrap();
+    assert_eq!((stats.kills, stats.score), (1, 30));
+    assert_eq!(loaded.seat_lives(PlayerSlot(1)), (1, false));
+}
