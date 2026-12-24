@@ -1390,6 +1390,7 @@ impl App {
         self.pending_load = None;
         self.autosave_due = false;
         self.close_slots();
+        self.forget_profile_pages();
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1677,7 +1678,9 @@ impl App {
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
-        if let Some(dir) = &self.save_dir {
+        // A client's own records are of its own games (T10-155).
+        let client = self.coop.as_ref().is_some_and(|c| c.is_client());
+        if let Some(dir) = self.save_dir.as_ref().filter(|_| !client) {
             let level = playing
                 .session
                 .level_statistics(self.levels.par_seconds(&playing.level_id));
@@ -1704,7 +1707,7 @@ impl App {
         // T08-022c: the others keep what they hold too.
         self.pending_team = playing.seat_weapons.team();
         // T10-077: a client's own campaign is not where the host's game is.
-        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
+        if !client {
             self.autosave_next_level(id, carry);
         }
     }
@@ -1806,10 +1809,22 @@ impl App {
             _ => self.menu.open_pause(),
         }
         self.controls.release_all();
+        self.drop_held_scope();
         self.release_play_touch();
         self.menu_keys.clear();
         self.stick_armed = false;
         self.capture_cursor(false);
+    }
+
+    /// T09-855: a player who holds the scope (T10-010b) loses it when the game is held: the button's release is not
+    /// heard under a menu, the console or Netricsa.
+    fn drop_held_scope(&mut self) {
+        if self.game.accessibility.scope == ss2_ui::accessibility::HoldMode::Hold
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(zoom) = playing.sniper_zoom.as_mut()
+        {
+            zoom.deactivate();
+        }
     }
 
     fn leave_game(&mut self) {
@@ -1830,6 +1845,7 @@ impl App {
         self.pending_team.clear();
         self.autosave_due = false;
         self.close_slots();
+        self.forget_profile_pages();
         self.phase = None;
         self.refresh_continue();
         self.controls.release_all();
@@ -5199,6 +5215,7 @@ impl AppHandler for App {
                 if opened {
                     // What the game holds when the console opens is let go, so a key does not stay down behind it.
                     self.controls.release_all();
+                    self.drop_held_scope();
                 }
                 return self.control();
             }
