@@ -125,6 +125,65 @@ five-second windows after the first, then the highest 99th percentile of them.
 Another machine, size and quality than the table above, so the two do not compare. One run each. Not measured: a
 fight, full screen, and the original on the same machine (T12-021).
 
+## Measured 2026-12-24: load, step and think costs (T09-327)
+
+`crates/ss2-game/tests/horde_cost.rs`, a release build with the install's data, no window:
+
+```
+cargo test --release -p ss2-game --test horde_cost -- --ignored --nocapture --test-threads 1
+```
+
+A laptop (22 logical processors, 32 GB, on Windows) that was busy with other builds. Read the milliseconds as
+rough: runs of one build differ by up to about 40 %.
+
+### Before and after two days of work
+
+The same harness at commit `0e37a14f` and at the merge of about 1,000 commits later (`d02c7990`), six runs of each
+in turns, the median of the runs.
+
+| Scene | Measure | `0e37a14f` | `d02c7990` |
+|---|---|---|---|
+| `1_1` load, all stages | ms | 2931 | 2371 |
+| `1_1` load, scene / collision / spawn / resolve | ms | 1010 / 287 / 757 / 932 | 812 / 107 / 573 / 921 |
+| `7_7` load, all stages | ms | 3462 | 2665 |
+| `7_7` load, scene / collision / spawn / resolve | ms | 1154 / 152 / 972 / 1173 | 846 / 60 / 543 / 1209 |
+| `1_1` start, one tick | median ms | 0.49 | 0.36 |
+| `7_7` start, one tick | median ms | 0.86 | 0.83 |
+| 30 more enemies at the start of `1_1`, one tick | median ms | 1.48 | 1.28 |
+| 200 more enemies, one tick | median ms | 9.34 | 7.45 |
+| 200 more props, their first 3 s, one tick | median ms | 0.72 | 0.51 |
+| 200 more props, the 7 s after, one tick | median ms | 0.82 | 0.61 |
+
+No scene is slower by more than 10 %. The fights of the two builds are not the same fight (behaviour changed
+between them): 16 and 17 of the enemies had a foe with 30, 95 and 93 with 200. A tick here is
+`PlaySession::update` with the player standing, not shooting and kept alive. The load is the game's stages up to
+the first tick, without the models and textures the app uploads.
+
+### What a think step costs
+
+`GameplayWorld::think_ai` alone, 8 kinds of enemy of `1_1` around the start, no scripts, the mean of 240 ticks
+(two runs).
+
+| Horde | 50 | 150 | 300 | 600 |
+|---|---|---|---|---|
+| quiet, near the player (stepped every tick), ms | | 1.0 to 1.3 | | 3.8 to 4.1 |
+| quiet, far from him (stepped every 32nd tick), ms | | 0.9 to 1.2 | | 2.7 to 3.5 |
+| enemies near him (fighting or looking), ms | 1.4 to 2.0 | 4.2 to 5.6 | 6.9 to 8.1 | 11.2 to 11.6 |
+
+A path search to the player (`NavGraph::find_waypoints`) took 0.002 to 0.006 ms on average in `1_1` and `7_7`, at
+most 0.022 ms at the 99th percentile.
+
+What follows for the AI budget (the constants stay):
+
+- A quiet puppet costs 5 to 9 microseconds when stepped and nearly as much when it coasts, so the cap of 150
+  thoughts (`think_rate::THOUGHT_CAP`) bounds about 1 ms of a 16.7 ms tick. It only binds from a few hundred
+  quiet puppets on, and a lower cap would save little: coasting keeps their animation and floor.
+- The bands hold back quiet puppets only, so they do not touch a fight's cost, which is 19 to 40 microseconds a
+  puppet. 600 enemies awake at once take two thirds of a tick.
+- The path budget (8 requests a tick) is under 0.2 ms even at the slowest search seen.
+
+Not measured: a phone, the draw and upload of these hordes, and a horde that the player shoots.
+
 ## Settings
 
 | `SS2_PROFILE` | Effect |
