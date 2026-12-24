@@ -74,6 +74,24 @@ fn session(a: &App) -> &PlaySession {
     }
 }
 
+/// T12-024: a test that calls `run_script` once per frame, in a loop, must still play a game in
+/// which time passes (the first frame of every call used to have a delta of zero, so such a test
+/// ran a world that stood still, and passed).
+#[test]
+fn a_script_of_one_frame_at_a_time_lets_the_clock_and_the_level_run() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let (clock, time) = (a.clock, session(&a).stats().time);
+    for _ in 0..60 {
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+    let passed = (a.clock - clock).as_secs_f32();
+    assert!((passed - 1.0).abs() < 0.01, "a second of frames: {passed}");
+    let ran = session(&a).stats().time - time;
+    assert!(ran > 0.9, "the level's own time ran: {ran}");
+}
+
 #[test]
 fn closing_the_window_exits() {
     let mut a = app();
@@ -243,8 +261,7 @@ fn digit_keys_and_the_wheel_route_to_weapon_switching_while_playing_without_a_cr
 /// explodes.
 #[test]
 fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
-    // Batches of frames: a `run_script` call's first frame has a zero delta, so one frame per
-    // call would never advance sim time (see the T09-039 test below).
+    // Batches of frames, so that the loop does not stop to look at the clock on every frame.
     const FRAME_BATCH: usize = 8;
 
     let dir = ss2_testkit::require_game_data!();
@@ -322,12 +339,8 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
 /// projectile itself — a flying rocket is never an impact mark, the explosion leaves one, and it
 /// is gone again about 1 s of *sim* time later, not any wall-clock measurement of this test.
 ///
-/// Frames are run in batches of `FRAME_BATCH` rather than one `run_script` call per frame
-/// (as the sibling test above now does too): `run_script`'s own `DELTA` only applies from the *second*
-/// frame of a given call on (its `report.frames == 0` guard, there to give the very first frame
-/// of a whole script a zero delta), so a call of one `ScriptStep::Frame` at a time never actually
-/// advances sim time at all — every batch here still wastes its own first frame the same way, but
-/// the other `FRAME_BATCH - 1` do not.
+/// Frames are run in batches of `FRAME_BATCH`, as the sibling test above does. Every frame of a
+/// `run_script` call has a delta of 1/60 s (T12-024; the first frame of a call used to have none).
 #[test]
 fn firing_records_a_projectile_marker_and_its_impact_mark_fades_then_expires() {
     const FRAME_BATCH: usize = 8;
@@ -467,7 +480,10 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     // Resume (the first pause item).
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.is_playing());
+    let time = session(&a).stats().time;
     run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 20));
+    // (T12-024) Without this, a game in which no time passes would pass the next line as well.
+    assert!(session(&a).stats().time > time, "the world runs again");
     assert_eq!(session(&a).feet(), paused_at, "W was released by the pause");
     // Pause again and quit to the menu: the level is gone.
     run_script(&mut a, tap(KeyCode::Escape));
@@ -1381,13 +1397,13 @@ fn fire_key(a: &mut App, pressed: bool) {
     );
 }
 
-/// Run frame pairs (the first frame of a script call has no time step, the second has) until the
-/// session reports an explosion, returning its direct damage; panics after 20 s of wall time.
+/// Run frames, one at a time (the session's list of explosions is the last frame's alone), until
+/// the session reports an explosion, returning its direct damage; panics after 20 s of wall time.
 fn run_until_explosion(a: &mut App) -> ss2_game::projectile::Explosion {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         assert!(Instant::now() < until, "nothing exploded");
-        run_script(a, [ScriptStep::Frame, ScriptStep::Frame]);
+        run_script(a, [ScriptStep::Frame]);
         if let Some(e) = session(a).last_explosions().first() {
             return *e;
         }
@@ -1432,7 +1448,7 @@ fn the_klodovik_gun_fires_its_blast_and_spends_one_klodovik() {
     let until = Instant::now() + Duration::from_secs(20);
     while klodoviks(&a) == 3 {
         assert!(Instant::now() < until, "nothing thrown");
-        run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+        run_script(&mut a, [ScriptStep::Frame]);
     }
     fire_key(&mut a, false);
     let e = run_until_explosion(&mut a);
@@ -2034,6 +2050,9 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     assert_eq!(session(&a).stats().time, time, "the world stands");
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.level_end.is_none() && a.is_playing());
+    // (T12-024) And it goes on once "Continue" is chosen: the line above would hold in a world that never ran.
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 10));
+    assert!(session(&a).stats().time > time, "the world runs again");
 
     a.show_statistics(Some(TEST_ROOM_ID.to_string()));
     run_script(&mut a, tap(KeyCode::Enter));

@@ -18,6 +18,7 @@ Use `tracing` (`info!`, `warn!`, …) with the crate name as the target. Binarie
 
 - Crates are `ss2-*`; modules and files are `snake_case`; one clear responsibility per file.
 - Public items are documented. Tests live next to the code (`#[cfg(test)]`) or in `tests/`.
+- A test that drives the app lets time pass. `ss2_platform_api::run_script` gives every frame a delta of 1/60 s (also the first frame of each call; until T12-024 it was zero, so a test that called it once per frame played a world that stood still). Pass many frames in one call or use `run_frames(app, n)`; to see what the app does on a window's very first frame use `run_script_from_start`. Where a test needs a frame of another length (a loading stall, a zero step), call `app.frame(&FrameInfo { .. })` itself. A test that claims "nothing moves" (paused, behind a menu) must also show that something moves when it is not paused.
 - Keep GPU/window/OS types out of headless crates (`ss2-ui`, `ss2-core`, parsers, simulation).
 
 ## Performance

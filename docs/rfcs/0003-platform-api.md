@@ -56,7 +56,7 @@ pub trait AppHandler {
 }
 ```
 
-One thread, `event` before the `frame` that should see it; `frame` also runs while suspended (the app decides whether to render, audio/net may keep ticking). `FrameInfo` carries wall-clock `delta` for rendering and the fixed-timestep accumulator (T03-013); simulation never reads it. `run_script(handler, steps)` drives a handler with `Event`/`Frame` steps and a fixed 1/60 s delta, stopping at the first `Exit`: the test double for the window loop, and what the headless server and CI use.
+One thread, `event` before the `frame` that should see it; `frame` also runs while suspended (the app decides whether to render, audio/net may keep ticking). `FrameInfo` carries wall-clock `delta` for rendering and the fixed-timestep accumulator (T03-013); simulation never reads it. `run_script(handler, steps)` drives a handler with `Event`/`Frame` steps and a fixed 1/60 s delta (every frame, also the first one of each call, so that a test calling it once per frame still lets time pass; `run_script_from_start` gives the first frame the zero delta of a real window's first frame, `run_frames(handler, n)` runs n frames), stopping at the first `Exit`: the test double for the window loop, and what the headless server and CI use.
 
 Not in the contract: window creation, cursor capture, display modes (T03-017), the fixed-timestep driver itself (T03-013), the settings schema (T03-014), the console (T03-015).
 
