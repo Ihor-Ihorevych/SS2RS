@@ -132,6 +132,8 @@ impl WorldGpu {
             )
         }));
         self.lod.vis_drawn.clear();
+        // A batch holds the group of each of its placements.
+        self.kept_list.clear();
     }
 
     /// The quality's `lod_bias` ([`ss2_render_api::model_lod::distance_factor`]), from the next frame on.
