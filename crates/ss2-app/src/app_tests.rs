@@ -2822,3 +2822,54 @@ fn the_cheat_panel_does_not_open_under_a_page() {
     a.coop_screen = None;
     assert!(a.open_cheats_page());
 }
+
+/// T09-855: the host is done with the campaign's end first and leaves. The client's own automatic save is not removed
+/// with that game's end.
+#[test]
+fn a_client_whose_host_left_the_campaigns_end_keeps_its_own_autosave() {
+    use ss2_game::coop::{CoopReplica, PlayerSlot};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot, queue_event, take_events,
+    };
+    let (mut a, dir) = playing_with_saves("client-end");
+    let (mut host, host_dir) = playing_with_saves("client-end-host");
+    let file = dir.join(saves::AUTO_SAVE);
+    crate::save_writer::flush();
+    assert!(file.exists());
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.seat_player(PlayerSlot(1), "Ann");
+    queue_event(&mut theirs.session, &NetEvent::CampaignEnd(String::new()));
+    let events = take_events(&mut theirs.session);
+    let snapshot = encode_snapshot(&theirs.session, PlayerSlot(1));
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays");
+    };
+    mine.session.become_replica(PlayerSlot(1));
+    apply_snapshot(&mut mine.session, 1, 0, &snapshot);
+    for event in &events {
+        apply_event(&mut mine.session, event);
+    }
+    a.pause();
+    a.advance(1.0 / 60.0);
+    assert!(a.level_end.is_some() && a.campaign_ending);
+    a.coop_leave = Some("the host is gone".to_owned());
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.is_none());
+    a.leave_statistics();
+    assert!(a.phase.is_none(), "the sequence went on to the menu");
+    crate::save_writer::flush();
+    assert!(file.exists(), "the client's own save stays");
+    drop_saves(&dir);
+    drop_saves(&host_dir);
+}

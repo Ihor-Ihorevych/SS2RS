@@ -830,6 +830,8 @@ struct App {
     pending_end_movie: Option<String>,
     /// T09-269: the campaign's end sequence runs (outro, statistics, ending movie); it ends in the main menu.
     campaign_ending: bool,
+    /// The end sequence being played is the one a co-op host ended: the saves here are none of that game's.
+    campaign_of_host: bool,
     /// The level being loaded is a campaign start or a level change: its episode and intro movies play once it is in.
     entry_movies: bool,
     /// The finger that stands for the mouse in the menus, scrolls a list and long-presses (T03-004, T03-051, `app_touch`).
@@ -1251,6 +1253,7 @@ impl App {
             boot_movies: false,
             pending_end_movie: None,
             campaign_ending: false,
+            campaign_of_host: false,
             entry_movies: false,
             touch_path: settings_path
                 .as_deref()
@@ -3958,6 +3961,7 @@ impl App {
             self.hud.close_netricsa();
             self.close_slots();
             self.leave_level(None);
+            self.campaign_of_host = true;
             self.level_over(None, Some(movie));
         }
     }

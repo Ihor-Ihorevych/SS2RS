@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a joined player whose host leaves during the campaign's ending no longer loses the single-player automatic save (T09-855).
 - The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
