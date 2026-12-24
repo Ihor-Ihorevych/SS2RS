@@ -37,6 +37,7 @@ fn event(
     places: Vec<(String, Placement)>,
 ) -> BlastEvent {
     BlastEvent {
+        first_pass_only: false,
         kind,
         id: String::new(),
         seconds,
@@ -175,6 +176,7 @@ fn a_ride_s_shooting_clip_sends_its_script_events() {
         name: "Fire".into(),
         seconds: 1.0,
         blasts: vec![BlastEvent {
+            first_pass_only: false,
             id: "ArrowFired".into(),
             ..event(BlastKind::Macro, 0.4, 0.0, Vec::new())
         }],

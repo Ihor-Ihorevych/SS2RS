@@ -362,7 +362,8 @@ impl SlotScreen {
                 None
             }
             (SlotMode::Save, Some(entry)) if entry < self.entries.len() => {
-                self.confirm = Some(Confirm { entry, yes: false });
+                // The original's "Overwrite?" opens on "yes".
+                self.confirm = Some(Confirm { entry, yes: true });
                 None
             }
             (SlotMode::Load | SlotMode::Movies | SlotMode::Mods, Some(entry)) => self
@@ -496,7 +497,8 @@ impl SlotScreen {
             }
         };
         match input {
-            UiInput::Nav(NavInput::Back) => self.confirm = None,
+            // The original's popups swallow "back": only a button answers.
+            UiInput::Nav(NavInput::Back) => {}
             UiInput::Nav(NavInput::Activate) => return self.answer(confirm.yes),
             UiInput::Nav(_) => {
                 self.confirm = Some(Confirm {

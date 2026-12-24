@@ -37,10 +37,10 @@ Per `ai.md`: a character's behavior has **states**, each with **land/air/water b
 
 **Notable data findings** (5 of the 137 resolved attempts; the per-character table marks each blank):
 
-- **`levitator.cb`** names a melee attack **`Kick`** and **`spawner.cb`** a melee attack **`HandKick`**, but `levitator.ep` and `spawner.ep` have **no melee attack at all** (`enemies-tables.md`). By `puppet-attacks.md` section 7 step 2, a request for a missing attack id prints a console error and does nothing: these two bands' melee action is **dead** on the shipped data.
-- **`zumzum.cb`** has an empty `Default` state and only three **behavior-wide** shots (`ShootSpit`, `ShootHands`, `ShootButt`, weights 10/1/1). They do not match `zumzum.ep` (`FlyByFire`, `FlyFire`, `FireNeedle`), but they are exactly three of the four shooting processes of **`fly.ep`** (an aircraft whose projectiles are `ZumSpit`, `ZumBeam` and `ZumZums`, `enemies-tables.md`). So the join by file name above is wrong for this file (**medium**: by the names; a placed puppet chooses its `.cb` by pointer, `brain-assignment.md` section 5, and the ZumZum arena places aircraft entities `Fly_01` to `Fly_03`, but which entity links `zumzum.cb` was not listed).
+- **`levitator.cb`** names a melee attack **`Kick`** and **`spawner.cb`** a melee attack **`HandKick`**, and **both are dead data** (T01-438; **high**): in all the worlds the only parameter file linked to `levitator.cb` is `levitator.ep` (8 placed puppets, 18 property records) and to `spawner.cb` is `spawner.ep` (24 and 48), and neither file has any melee attack. By `puppet-attacks.md` section 7 step 2 a request for a missing attack id prints a console error and does nothing.
+- **`zumzum.cb`** has an empty `Default` state and only three **behavior-wide** shots (`ShootSpit`, `ShootHands`, `ShootButt`, weights 10/1/1). Its **only** user in the data (worlds, and no parameter, resource, model or character-tool file or level script names it) is the ZumZum boss itself, with `zumzum.ep` (1 placed puppet and 1 property record, one world; T01-438, **high**), which has none of the three (`FlyByFire`, `FlyFire`, `FireNeedle`), although the same names are processes of `fly.ep`. So **the three actions are dead** for the only puppet that could run them: a shooting process that is not found ends the attack at once (`puppet-attacks.md` section 4). The boss's own shots are started some other way, not traced here.
 
-**Open (needs T01-434 or T01-126):** the action-selection formula itself (weight, validity term, frequency-over-position graph, randomization of the period); whether bands are tried nearest-first as `ai.md` infers; whether the `levitator.cb` and `spawner.cb` melee actions are dead, and which puppet links `zumzum.cb`.
+**Open (needs T01-434 or T01-126):** the action-selection formula itself (weight, validity term, frequency-over-position graph, randomization of the period); whether bands are tried nearest-first as `ai.md` infers.
 
 ## 2. Units and order of the land speed members (`SPuppetEnvironmentParams.3/.4/.7`)
 
@@ -146,7 +146,7 @@ So an ordinary civilian's behavioural repertoire is: stand, greet or ignore the 
 
 ## Reader invariants
 
-1. A `.cb`/`.ep` pair is matched here by **file stem**, verified against `cb_idName` for the enemies/bosses/animals group (`enemies_verify.py`'s and `ai_verify.py`'s own counts agree with the names they print); a reader that needs the true run-time binding (which placed entity's `pp_` parameters pick which behavior) must use the puppet entity's own behavior reference, not file names — the zumzum and civilian findings above show file-stem matching can be wrong or incomplete.
+1. A `.cb`/`.ep` pair is matched here by **file stem**, verified against `cb_idName` for the enemies/bosses/animals group (`enemies_verify.py`'s and `ai_verify.py`'s own counts agree with the names they print); a reader that needs the true run-time binding (which placed entity's `pp_` parameters pick which behavior) must use the puppet entity's own behavior reference, not file names (the civilians show that stem matching is incomplete).
 2. The land speed members are `pep_fSpeedMin`/`Max`/`WalkVelocity` at positions `.3`/`.4`/`.7` in every one of the 258 environment records of the install (`puppet-record-members.md`, re-confirmed by this page's script using the same positions); a reader must not treat them as three directions.
 3. A projectile's "second set" (`p.11`–`p.14`) is only read by the engine when the firer's fire power is above 0; a puppet's `CShootingProcess` blast always fires at 0 (`puppet-attacks.md` section 5.2), so a reader implementing enemy attacks may ignore the second set entirely for that path (but must keep it for the player's chargeable weapons, T01-075, and for any other caller not covered here).
 4. `EnemySize` is a 6-value enumeration (`ES_EX_SMALL` 0 .. `ES_BOSS` 5), class default 1 (`ES_SMALL`); 103 of 126 puppet files do not store the member and keep the default.
@@ -156,7 +156,7 @@ So an ordinary civilian's behavioural repertoire is: stand, greet or ignore the 
 1. **The action-selection formula** (`ai.md` open question 2, closed by **T01-126**): weights, validity terms, the frequency-over-position graph, period randomization, whether bands are tried nearest first; needs the oracle capture **T01-434**.
 2. **Whether the difficulty speed multiplier is applied to a puppet, and where** (health and damage are confirmed, above): **T01-434**'s measurement on two difficulties.
 3. **The kick**: answered in section 4 (T01-438), except the hidden damage arithmetic and the two unnamed calls on a puppet victim.
-4. **The zumzum/levitator/spawner data findings** (section 1): whether these are genuinely dead actions or the behavior comes from elsewhere; a one-line check in the oracle capture would settle it.
+4. **The zumzum/levitator/spawner data findings**: answered in section 1 (T01-438): dead actions.
 5. ~~Which placed NPC entity uses which generic civilian behavior~~ Answered: the record's `.cb` pointer (section 7).
 6. **Attack cadence end to end** still needs the model's animation lengths (`.mdl`, not read here) to turn the wait/aim/after numbers of section 1 into a true shots-per-second figure; `puppet-attacks.md` open question 1 (**T01-263**) already covers the run-time half of this.
 

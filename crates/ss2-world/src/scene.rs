@@ -606,6 +606,17 @@ pub struct SkinnedInstance {
     pub materials: Option<u32>,
 }
 
+/// The collision of one placement's own hulls ([`LevelScene::own_hulls`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnHulls {
+    /// Whether the placement they belong to is of an animated model.
+    pub animated: bool,
+    /// Its model: what the entity turns into when it breaks is another one and has none of these hulls.
+    pub model: u32,
+    /// What collides, in that model's space.
+    pub collision: CollisionData,
+}
+
 /// A place a player can start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpawnPoint {
@@ -698,6 +709,10 @@ pub struct LevelScene {
     /// parts. The original reads a material's arguments from what the placement hands down (its own colours, a
     /// tree's `LeavesColor`, a terrain's layer colours) before the stored values.
     pub material_sets: Vec<Vec<u32>>,
+    /// The placements that collide with their own primitive hulls and not their model's collision mesh (T09-139),
+    /// by the entity's serial, in the model's own space like [`ModelData::collision`]. Read it through
+    /// [`LevelScene::static_collision`] and [`LevelScene::animated_collision`].
+    pub own_hulls: std::collections::BTreeMap<u32, OwnHulls>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -1101,6 +1116,39 @@ fn texel_bytes(t: &TextureData) -> usize {
 }
 
 impl LevelScene {
+    /// What collides at `placement`, a placement of [`LevelScene::models`]: its own hulls, else its model's.
+    #[must_use]
+    pub fn static_collision(&self, placement: &Instance) -> Option<&CollisionData> {
+        self.own_hull(placement.entity, false, placement.model)
+            .or_else(|| {
+                let model = self.models.get(placement.model as usize)?;
+                model.collision.as_ref()
+            })
+    }
+
+    /// [`LevelScene::static_collision`] for a placement of an animated model.
+    #[must_use]
+    pub fn animated_collision(&self, placement: &SkinnedInstance) -> Option<&CollisionData> {
+        self.own_hull(placement.entity, true, placement.model)
+            .or_else(|| {
+                let model = self.skinned_models.get(placement.model as usize)?;
+                model.collision.as_ref()
+            })
+    }
+
+    /// The hulls of its own that the placement of entity `entity` with model `model` (`animated`: an animated
+    /// one) collides with.
+    #[must_use]
+    pub fn own_hull(
+        &self,
+        entity: Option<u32>,
+        animated: bool,
+        model: u32,
+    ) -> Option<&CollisionData> {
+        let own = self.own_hulls.get(&entity?)?;
+        (own.animated == animated && own.model == model).then_some(&own.collision)
+    }
+
     /// Take the texels out of the scene (T02-021), so that whoever puts them on the GPU can drop them there: the
     /// textures are returned in order and each is left behind as a white 1 x 1 stand-in (a cube map's with six faces)
     /// with the same wrapping, as a texture that cannot be read is, so the scene stays valid and every texture index
@@ -1799,6 +1847,7 @@ impl LevelScene {
             skinned_models: Vec::new(),
             skinned_instances: Vec::new(),
             movable: MovablePlacements::default(),
+            own_hulls: std::collections::BTreeMap::new(),
             breakables: Vec::new(),
             crumbs: Vec::new(),
             lights: Vec::new(),

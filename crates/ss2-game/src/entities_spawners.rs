@@ -1234,16 +1234,14 @@ impl GameplayWorld {
         })
     }
 
-    /// Every spawner at work whose spawn source has died is told now, not at its next spawn
-    /// (T09-114): what waits for the last of its enemies goes on at once.
+    /// Every spawner with a run whose spawn source has died is told now, not at its next spawn
+    /// (T09-114): what waits for the last of its enemies goes on at once. That holds between two
+    /// `SpawnGroup` commands too, where it has no spawn pending (T09-827).
     fn lose_dead_spawn_sources(&mut self) {
         let lost: Vec<usize> = (self.spawn_sources.iter())
             .filter(|(_, source)| self.puppets.get(source).is_some_and(|p| !p.alive))
             .filter_map(|(&spawner, _)| self.runtime_index(spawner))
-            .filter(|&i| {
-                self.spawners[i].state != State::Idle
-                    && self.spawn_source_of(self.spawners[i].entity).is_some()
-            })
+            .filter(|&i| self.spawn_source_of(self.spawners[i].entity).is_some())
             .collect();
         for i in lost {
             self.lose_spawn_source(i, self.spawner_clock);

@@ -13,7 +13,7 @@
 //! floats or sinks ([`crate::fluids`]). A prop nobody has touched sleeps where the editor put it.
 //!
 //! **What this is.** A prop that is hit or pushed wakes as the [`crate::free_body::FreeBody`] a
-//! thrown prop already is (T09-158): one ball that does not turn, with gravity, the surfaces' friction on
+//! thrown prop already is (T09-158): a ball, or its own box when it is compact (T09-814), with gravity, the surfaces' friction on
 //! what it lies on, and the water's lift and drag. [`hit_impulse`] is the hit's impulse; the push is
 //! [`push_kick`]; [`limit`] keeps the walker from walking into the side of a prop he pushes (so he
 //! does not climb it: he pushes it, or jumps onto it).
@@ -21,7 +21,7 @@
 //! **Turning** (T09-124). The impulse acts where the hit met the prop, so one off the middle turns
 //! it as well ([`twist`]). One that lies on the floor turns over only when the hit gives it the
 //! energy to get over its own edge or into the air ([`turns_over`]); a weaker one slides it. The
-//! body itself is still the ball of [`crate::free_body`], the turning is
+//! body itself is still that of [`crate::free_body`], the turning is
 //! [`crate::entities::GameplayWorld`]'s for a thrown prop.
 //!
 //! **Stand-ins, labelled.** The energy rule stands for the solver's contacts; the blast of a

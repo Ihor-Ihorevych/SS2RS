@@ -848,18 +848,19 @@ impl GameplayWorld {
         // away and draws the next. A looping clip sends them in every round (T09-271): the rounds
         // are owed ahead, up to [`LOOP_ROUNDS_AHEAD_SECONDS`] of play, and the end of the shooting
         // takes back what is left ([`Self::stop_clip`]).
+        let period = if seconds > 0.0 { seconds / speed } else { 0.0 };
         let events = self
             .puppets
             .get(&id)
             .and_then(|p| p.params_path.as_deref())
             .and_then(|p| self.anims.puppet_clips.get(p))
-            .map_or_else(Vec::new, |(clips, _)| clip_moments(clips, clip, 0.0, speed));
-        let events = if looped {
-            let period = if seconds > 0.0 { seconds / speed } else { 0.0 };
-            repeat_moments(events, period)
-        } else {
-            events
-        };
+            .map_or_else(Vec::new, |(clips, _)| {
+                if looped {
+                    looping_moments(clips, clip, speed, period)
+                } else {
+                    clip_moments(clips, clip, 0.0, speed, |_| true)
+                }
+            });
         if !events.is_empty() {
             self.owe_clip_events(id, events);
         }
@@ -994,7 +995,7 @@ impl GameplayWorld {
             None => (clip.to_string(), Length::Unresolved),
         };
         let events = known.as_ref().map_or_else(Vec::new, |(clips, _)| {
-            clip_moments(clips, clip, offset, 1.0)
+            clip_moments(clips, clip, offset, 1.0, |_| true)
         });
         self.owe_clip_events(id, events);
         // The macro layer holds one clip: the layer is cleared first.
@@ -1490,6 +1491,21 @@ impl GameplayWorld {
     }
 }
 
+/// The events a looping play of `clip` owes: every round's, and once those that come in the
+/// first round only (`AnimEventFlags` bit 1).
+fn looping_moments(
+    clips: &crate::model_clips::ModelClips,
+    clip: &str,
+    speed: f32,
+    period: f32,
+) -> Vec<super::boss::ClipMoment> {
+    let every = clip_moments(clips, clip, 0.0, speed, |e| !e.first_pass_only);
+    let mut moments = repeat_moments(every, period);
+    moments.extend(clip_moments(clips, clip, 0.0, speed, |e| e.first_pass_only));
+    moments.sort_by(|a, b| a.0.total_cmp(&b.0));
+    moments
+}
+
 /// The script events (`CSamMacroEvent`) of `clip` among `clips`, each when it comes in a play
 /// from `offset` seconds in at `speed` times its own pace, with where the model's attachments are
 /// then (model space).
@@ -1522,11 +1538,12 @@ fn clip_moments(
     clip: &str,
     offset: f32,
     speed: f32,
+    keep: impl Fn(&crate::model_clips::BlastEvent) -> bool,
 ) -> Vec<super::boss::ClipMoment> {
     clips.clip_info(clip).map_or_else(Vec::new, |(c, _)| {
         c.blasts
             .iter()
-            .filter(|e| e.kind == crate::model_clips::BlastKind::Macro)
+            .filter(|e| e.kind == crate::model_clips::BlastKind::Macro && keep(e))
             .map(|e| {
                 let places = e
                     .places

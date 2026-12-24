@@ -536,6 +536,13 @@ pub enum Motion {
     },
 }
 
+/// A body's own hull as its sweeps take it (T09-814): the shape and its middle from the origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Whole {
+    pub(crate) shape: Shape,
+    pub(crate) middle: Vec3,
+}
+
 /// One free body (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FreeBody {
@@ -734,6 +741,83 @@ impl FreeBody {
         surfaces: Surfaces<'_>,
         wet: &dyn Fn(Vec3) -> Wet,
     ) -> Vec3 {
+        self.step_shape(
+            physics,
+            shape_of(hull),
+            middle,
+            origin,
+            gravity,
+            no_gravity,
+            dt,
+            surfaces,
+            wet,
+        )
+    }
+
+    /// [`Self::step_wet`] of a body with a hull of its own (T09-814): it is swept as `whole`
+    /// where that is clear of everything before and after the step and its middle went through
+    /// no wall or floor, and as the ball `hull` at `middle` where not (made against a wall,
+    /// turned into the floor by a hit, in a gap narrower than it). A box pushed out of what it
+    /// is in can come out under a floor; the ball's step is the one that stands then.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_whole<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        whole: Option<Whole>,
+        hull: &Hull,
+        middle: Vec3,
+        origin: Vec3,
+        gravity: f32,
+        no_gravity: bool,
+        dt: f32,
+        surfaces: Surfaces<'_>,
+        wet: &dyn Fn(Vec3) -> Wet,
+    ) -> Vec3 {
+        if let Some(w) = whole {
+            let filter = self.filter();
+            let clear = |origin: Vec3| {
+                let mut found = Vec::new();
+                physics
+                    .overlap(&shrunk(w.shape), origin + w.middle, &filter, &mut found)
+                    .is_ok()
+                    && found.is_empty()
+            };
+            if clear(origin) {
+                let mut body = *self;
+                let to = body.step_shape(
+                    physics, w.shape, w.middle, origin, gravity, no_gravity, dt, surfaces, wet,
+                );
+                let went = to - origin;
+                // (The ground search and the way back home move it through things on purpose.)
+                let through = !self.auto_fall
+                    && to != self.home
+                    && Ray::new(origin + w.middle, went)
+                        .and_then(|ray| physics.raycast(&ray, went.length(), &filter))
+                        .is_some();
+                if !through && clear(to) {
+                    *self = body;
+                    return to;
+                }
+            }
+        }
+        self.step_wet(
+            physics, hull, middle, origin, gravity, no_gravity, dt, surfaces, wet,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_shape<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        shape: Shape,
+        middle: Vec3,
+        origin: Vec3,
+        gravity: f32,
+        no_gravity: bool,
+        dt: f32,
+        surfaces: Surfaces<'_>,
+        wet: &dyn Fn(Vec3) -> Wet,
+    ) -> Vec3 {
         if !(origin.is_finite() && middle.is_finite() && dt.is_finite() && dt > 0.0) {
             return origin;
         }
@@ -745,7 +829,6 @@ impl FreeBody {
                 self.home = ground;
             }
         }
-        let shape = shape_of(hull);
         let pull = if no_gravity { 0.0 } else { gravity.max(0.0) };
         match self.motion {
             Motion::Still => return origin,
@@ -980,6 +1063,17 @@ fn inside<S: SpatialQuery + ?Sized>(
             half_height,
             radius: (radius - INSIDE).max(0.0),
         },
+        // (A prop's own box, T09-814: what only touches it does not hold it.)
+        Shape::Box { half_extents } => Shape::Box {
+            half_extents: (half_extents - Vec3::splat(INSIDE)).max(half_extents * 0.5),
+        },
+        Shape::TurnedBox {
+            half_extents,
+            rotation,
+        } => Shape::TurnedBox {
+            half_extents: (half_extents - Vec3::splat(INSIDE)).max(half_extents * 0.5),
+            rotation,
+        },
         other => other,
     };
     let dynamics = QueryFilter {
@@ -1022,6 +1116,44 @@ fn way_out<S: SpatialQuery + ?Sized>(
         }
     }
     None
+}
+
+/// `shape` smaller by [`SKIN`] / 2 each way: what touches it is not inside it.
+fn shrunk(shape: Shape) -> Shape {
+    let less = |v: f32| (v - SKIN * 0.5).max(v * 0.5);
+    let half = |h: Vec3| Vec3::new(less(h.x), less(h.y), less(h.z));
+    match shape {
+        Shape::Sphere { radius } => Shape::Sphere {
+            radius: less(radius),
+        },
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => Shape::Capsule {
+            half_height,
+            radius: less(radius),
+        },
+        Shape::TurnedCapsule {
+            half_height,
+            radius,
+            rotation,
+        } => Shape::TurnedCapsule {
+            half_height,
+            radius: less(radius),
+            rotation,
+        },
+        Shape::Box { half_extents } => Shape::Box {
+            half_extents: half(half_extents),
+        },
+        Shape::TurnedBox {
+            half_extents,
+            rotation,
+        } => Shape::TurnedBox {
+            half_extents: half(half_extents),
+            rotation,
+        },
+        other => other,
+    }
 }
 
 /// The shape a body's hull is swept as.

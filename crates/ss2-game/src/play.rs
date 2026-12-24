@@ -1881,7 +1881,8 @@ impl PlaySession {
         let owner = puppet.target_id();
         let owner_collider = puppet.collider_id();
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-        let forward = rotation * Vec3::NEG_Z;
+        // T09-823: a lob's added pitch raises what the barrel's window is measured from.
+        let forward = rotation * Quat::from_rotation_x(aim.pitch) * Vec3::NEG_Z;
         // The blast's attachment on the model at the puppet's stretch, else its eye (T09-147).
         let eye = puppet.eye_point(self.ai_profile.eye_height);
         let origin = aim.origin.map_or_else(

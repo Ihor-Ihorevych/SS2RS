@@ -376,6 +376,8 @@ pub struct ShootSeries {
     pub must_stop: bool,
     /// `sp_bSkipLookMatchPause`.
     pub skip_look_pause: bool,
+    /// `sp_bAdjustPicthToThrow` (the spelling is the game's): a puppet about to lob raises its aim (T09-823).
+    pub adjust_pitch: bool,
     /// `sp_fWaitBeforeShooting`.
     pub wait_before: f32,
     /// `sp_idPrepareAnimation` (empty: none).
@@ -716,6 +718,7 @@ pub(crate) fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
         stop_angle: f("sp_fStopAttackAngle", -1.0),
         must_stop: flag_of(sp, "sp_bMustStopToShoot"),
         skip_look_pause: flag_of(sp, "sp_bSkipLookMatchPause"),
+        adjust_pitch: flag_of(sp, "sp_bAdjustPicthToThrow"),
         wait_before: f("sp_fWaitBeforeShooting", 0.0),
         prepare: ident_of(sp, "sp_idPrepareAnimation"),
         aim_animation: ident_of(sp, "sp_idAimAnimation"),

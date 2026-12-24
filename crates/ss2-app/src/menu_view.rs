@@ -353,6 +353,7 @@ pub(crate) fn click(
     before: Option<&Place>,
     after: Option<&Place>,
     input: UiInput,
+    on_button: bool,
 ) -> Option<&'static str> {
     use ss2_core::input::NavInput;
     let before = before?;
@@ -369,7 +370,8 @@ pub(crate) fn click(
         UiInput::Nav(NavInput::Up | NavInput::Down | NavInput::Left | NavInput::Right) => {
             Some(MOVE_SOUND)
         }
-        UiInput::PointerReleased(_) => screen_changed.then_some(SELECT_SOUND),
+        // A button that keeps the screen (a question, a cheat, a switch) sounds as well.
+        UiInput::PointerReleased(_) => (screen_changed || on_button).then_some(SELECT_SOUND),
         UiInput::PointerMoved(_) => {
             (!screen_changed && Some(before) != after).then_some(MOVE_SOUND)
         }
@@ -389,15 +391,36 @@ mod tests {
         let below = Place::Menu(ScreenId::Title, Some(1));
         let single = Place::Menu(ScreenId::SingleNew, Some(0));
         let down = UiInput::Nav(NavInput::Down);
-        assert_eq!(click(Some(&main), Some(&below), down), Some(MOVE_SOUND));
-        assert_eq!(click(Some(&main), Some(&main), down), Some(MOVE_SOUND));
+        assert_eq!(
+            click(Some(&main), Some(&below), down, false),
+            Some(MOVE_SOUND)
+        );
+        assert_eq!(
+            click(Some(&main), Some(&main), down, false),
+            Some(MOVE_SOUND)
+        );
         let enter = UiInput::Nav(NavInput::Activate);
-        assert_eq!(click(Some(&main), Some(&single), enter), Some(SELECT_SOUND));
-        assert_eq!(click(Some(&main), None, enter), Some(SELECT_SOUND));
+        assert_eq!(
+            click(Some(&main), Some(&single), enter, false),
+            Some(SELECT_SOUND)
+        );
+        assert_eq!(click(Some(&main), None, enter, false), Some(SELECT_SOUND));
         let back = UiInput::Nav(NavInput::Back);
-        assert_eq!(click(Some(&single), Some(&main), back), Some(BACK_SOUND));
-        assert_eq!(click(Some(&main), Some(&main), back), Some(BACK_SOUND));
-        assert_eq!(click(None, Some(&main), enter), None);
+        assert_eq!(
+            click(Some(&single), Some(&main), back, false),
+            Some(BACK_SOUND)
+        );
+        assert_eq!(
+            click(Some(&main), Some(&main), back, false),
+            Some(BACK_SOUND)
+        );
+        assert_eq!(click(None, Some(&main), enter, false), None);
+        let up = UiInput::PointerReleased(ss2_ui::Vec2 { x: 0.0, y: 0.0 });
+        assert_eq!(click(Some(&main), Some(&main), up, false), None);
+        assert_eq!(
+            click(Some(&main), Some(&main), up, true),
+            Some(SELECT_SOUND)
+        );
     }
 
     #[test]

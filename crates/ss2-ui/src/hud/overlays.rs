@@ -14,7 +14,7 @@ use crate::geometry::{Rect, Vec2};
 
 use super::{
     BAR_HEIGHT, BarCfg, COUNT_BUF, HudCmd, HudFrame, HudImage, HudMetrics, HudResources,
-    NUMBER_SCALE, WHITE, argb, draw_bar, format_count,
+    NUMBER_SCALE, SimpleStack, WHITE, argb, draw_bar, format_count,
 };
 use super::{BitmapFont, HAlign, HUD_H, HUD_W};
 
@@ -35,7 +35,7 @@ const DISTANCE_SCALE: f32 = 0.15;
 const FALLBACK_PX: f32 = 14.0;
 
 /// `SBossSimpleHudElementParams`: position, name offset, bar offset, bar length and holder tile.
-const BOSS_POS: (f32, f32) = (210.0, 45.0);
+pub(crate) const BOSS_POS: (f32, f32) = (210.0, 45.0);
 const BOSS_TEXT: (f32, f32) = (40.0, 10.0);
 /// The boss's picture: offset from the position and its stretch.
 const BOSS_ICON: (f32, f32, f32) = (4.723, 6.92, 0.19);
@@ -139,6 +139,52 @@ pub fn boss(
     icon: Option<u8>,
     flash: Option<f32>,
 ) {
+    let shown = BossShown {
+        name,
+        ratio,
+        icon,
+        flash,
+    };
+    boss_under(m, res, out, &shown, 0.0);
+}
+
+/// What [`boss`] shows, for [`Hud::draw_in_with`](super::Hud::draw_in_with), which stacks it (T10-162).
+pub struct BossShown<'a> {
+    /// The name over the bar.
+    pub name: &'a str,
+    /// The boss's health of its maximum.
+    pub ratio: f32,
+    /// Its [`HudImage::BossIcon`] number.
+    pub icon: Option<u8>,
+    /// The seconds of the flash of an invulnerable boss.
+    pub flash: Option<f32>,
+}
+
+/// The stacked elements that are not part of the HUD's state.
+#[derive(Default)]
+pub struct StackExtras<'a> {
+    /// The boss fight's bar, if one is on.
+    pub boss: Option<BossShown<'a>>,
+    /// The active power-ups.
+    pub power_ups: &'a [PowerUpShown],
+}
+
+/// [`boss`], `dy` canvas units under its place; returns the height it takes in the stack.
+pub(crate) fn boss_under(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    shown: &BossShown<'_>,
+    dy: f32,
+) -> f32 {
+    let &BossShown {
+        name,
+        ratio,
+        icon,
+        flash,
+    } = shown;
+    let pos = (BOSS_POS.0, BOSS_POS.1 + dy);
+    let mut height = BAR_HEIGHT + 14.0;
     // The bar is centred although it starts in the left third.
     let m = &m.anchored((HUD_W / 2.0, BOSS_POS.1));
     let mut bar = BOSS_BAR;
@@ -147,24 +193,25 @@ pub fn boss(
         bar.phase1 = argb(BOSS_FLASH[usize::from(dark)]);
     }
     let fill = (ratio / BOSS_BAR_MAX + BOSS_BAR_FLOOR).clamp(0.0, 1.0);
-    draw_bar(m, res, out, BOSS_POS, &bar, fill, 0.0);
+    draw_bar(m, res, out, pos, &bar, fill, 0.0);
     if let Some(index) = icon {
         let image = HudImage::BossIcon(index);
         if let Some((w, h)) = (res.image_size)(image) {
             let (ix, iy, stretch) = BOSS_ICON;
             let rect = m.rect(
-                BOSS_POS.0 + ix,
-                BOSS_POS.1 + iy,
+                pos.0 + ix,
+                pos.1 + iy,
                 w as f32 * stretch,
                 h as f32 * stretch,
             );
             out.image(image, rect, WHITE);
+            height = height.max(iy + h as f32 * stretch);
         }
     }
     if name.eq_ignore_ascii_case("cecil") {
-        return;
+        return height;
     }
-    let at = m.point(BOSS_POS.0 + BOSS_TEXT.0, BOSS_POS.1 + BOSS_TEXT.1);
+    let at = m.point(pos.0 + BOSS_TEXT.0, pos.1 + BOSS_TEXT.1);
     line(
         m,
         out,
@@ -175,6 +222,7 @@ pub fn boss(
         HAlign::Left,
         WHITE,
     );
+    height
 }
 
 /// The action message of what the use key would use.
@@ -353,12 +401,23 @@ pub fn power_ups(
     out: &mut HudFrame,
     active: &[PowerUpShown],
 ) {
+    power_ups_under(m, res, out, active, &mut SimpleStack::default());
+}
+
+/// [`power_ups`] on the HUD's running height: the first stands at its place unless a power-up was drawn last.
+pub(crate) fn power_ups_under(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    active: &[PowerUpShown],
+    stack: &mut SimpleStack,
+) {
     let m = &m.anchored(POWER_POS);
-    let mut y = POWER_POS.1;
     for index in POWER_ORDER {
         let Some(p) = active.iter().find(|p| p.index == index) else {
             continue;
         };
+        let y = POWER_POS.1 + stack.under(POWER_POS);
         let image = HudImage::PowerUp(index);
         let mut height = BAR_HEIGHT + 14.0;
         if let Some((w, h)) = (res.image_size)(image) {
@@ -400,6 +459,6 @@ pub fn power_ups(
             HAlign::Left,
             WHITE,
         );
-        y += height;
+        stack.drew(POWER_POS, height);
     }
 }

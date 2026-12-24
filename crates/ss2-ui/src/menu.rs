@@ -365,12 +365,12 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: ProfileSettings,
             },
             Item::Button {
-                label: "EXTRAS",
-                action: Extras,
+                label: "SELECT MOD",
+                action: Mods,
             },
             Item::Button {
-                label: "MODS",
-                action: Mods,
+                label: "EXTRAS",
+                action: Extras,
             },
             Item::Button {
                 label: "CHOOSE GAME FOLDER",
@@ -389,6 +389,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "NEW GAME",
                 action: Open(ScreenId::Difficulty),
+            },
+            Item::Button {
+                label: "LOAD GAME",
+                action: LoadGame,
             },
             Item::Button {
                 label: "CUSTOM LEVEL",
@@ -447,6 +451,11 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "LOAD GAME",
                 action: LoadGame,
+            },
+            // The player's own page of settings, as the original's in-game menu has it.
+            Item::Button {
+                label: "PROFILE SETTINGS",
+                action: ProfileSettings,
             },
             Item::Button {
                 label: "OPTIONS",
@@ -546,6 +555,8 @@ pub fn leave_question(role: CoopRole) -> Question {
 pub struct Menu {
     pub(crate) stack: Vec<ScreenId>,
     pub(crate) focus: usize,
+    /// The main menu's focused row when a screen was last opened over it.
+    main_focus: usize,
     pub(crate) settings: Settings,
     pub(crate) pressed: Option<usize>,
     /// Whether the main menu offers "Continue".
@@ -555,9 +566,11 @@ pub struct Menu {
     /// The tabbed options screen the host attached (T04-052); the options screen shows it instead of the built-in rows while there is one.
     pub(crate) options: Option<OptionsPanel>,
     /// The yes/no question over the screen, if one is open (T10-090).
-    question: Option<Asked>,
+    pub(crate) question: Option<Asked>,
     /// T08-073: the co-op part of this machine (words the Quit question of the pause menu).
     coop_role: CoopRole,
+    /// The level's score is frozen already: "Continue Playing" has nothing left to ask.
+    score_frozen: bool,
 }
 
 /// One step of typing into a text row of the options screen.
@@ -577,6 +590,7 @@ impl Menu {
         let mut m = Menu {
             stack: vec![ScreenId::Main],
             focus: 0,
+            main_focus: 0,
             settings: settings.clamped(),
             pressed: None,
             can_continue: false,
@@ -584,9 +598,20 @@ impl Menu {
             options: None,
             question: None,
             coop_role: CoopRole::None,
+            score_frozen: false,
         };
         m.reset_focus();
         m
+    }
+
+    /// Tell the menu whether the level's score is frozen already (the game-over screen's "Continue Playing").
+    pub fn set_score_frozen(&mut self, frozen: bool) {
+        self.score_frozen = frozen;
+    }
+
+    /// The difficulty in force, by its name in [`Settings::difficulty`]: the difficulty screen opens on it.
+    pub fn set_difficulty(&mut self, name: &str) {
+        self.settings.difficulty = name.to_string();
     }
 
     /// T08-073: tell the menu whether this machine hosts or has joined a co-op game.
@@ -876,6 +901,7 @@ impl Menu {
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::RestartChapter => vec![MenuCommand::RestartChapter],
+                        Question::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
                         Question::LeaveGame
                         | Question::LeaveCoopClient
                         | Question::LeaveCoopHost => self.perform(Action::QuitToMenu),
@@ -922,8 +948,11 @@ impl Menu {
         self.pressed = None;
         self.question = None;
         self.focus = if self.screen() == ScreenId::Difficulty {
-            // Normal.
-            2
+            // As the original: the button of the stored difficulty, Normal without a known one.
+            let stored = &self.settings.difficulty;
+            (ss2_core::settings::DIFFICULTY_NAMES.iter())
+                .position(|n| n.eq_ignore_ascii_case(stored))
+                .unwrap_or(2)
         } else {
             items(self.screen()).iter().position(focusable).unwrap_or(0)
         };
@@ -1001,7 +1030,15 @@ impl Menu {
             Action::Resume => vec![MenuCommand::Resume],
             Action::Quit => vec![MenuCommand::Quit],
             Action::ChooseGameFolder => vec![MenuCommand::ChooseGameFolder],
-            Action::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
+            // The original asks first, in a single player whose score still counts.
+            Action::ContinuePlaying => {
+                if self.score_frozen || self.coop_role != CoopRole::None {
+                    return vec![MenuCommand::ContinuePlaying];
+                }
+                self.pressed = None;
+                self.question = Some(Asked::new(Question::ContinuePlaying));
+                Vec::new()
+            }
             Action::RestartLevel => vec![MenuCommand::RestartLevel],
             Action::AskRestartChapter => {
                 // Only the host decides a restart in a co-op game (T09-241).
@@ -1022,6 +1059,9 @@ impl Menu {
                 } else {
                     screen
                 };
+                if self.screen() == ScreenId::Title {
+                    self.main_focus = self.focus;
+                }
                 self.stack.push(screen);
                 self.reset_focus();
                 if screen == ScreenId::Options {
@@ -1059,6 +1099,15 @@ impl Menu {
         if self.stack.len() > 1 {
             self.stack.pop();
             self.reset_focus();
+            // The original's main menu sets the focus only when it is made: it keeps the row it was left on.
+            // The other screens choose theirs each time they come back.
+            if self.screen() == ScreenId::Title
+                && items(self.screen())
+                    .get(self.main_focus)
+                    .is_some_and(focusable)
+            {
+                self.focus = self.main_focus;
+            }
             Vec::new()
         } else if matches!(self.screen(), ScreenId::Pause | ScreenId::PauseOriginal) {
             vec![MenuCommand::Resume]
@@ -1073,6 +1122,72 @@ mod tests {
     use super::*;
     use ss2_core::input::NavInput;
     use ss2_core::settings::Settings;
+
+    #[test]
+    fn the_main_menu_keeps_its_row_after_a_screen_over_it() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.perform(Action::Open(ScreenId::About));
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.focused(), Some(0));
+        nav(&mut m, NavInput::Down);
+        nav(&mut m, NavInput::Down);
+        assert_eq!(m.focused(), Some(2), "Options");
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.screen(), ScreenId::Title);
+        assert_eq!(m.focused(), Some(2));
+    }
+
+    #[test]
+    fn the_single_player_screen_offers_loading_without_a_game_to_continue() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.open_single();
+        assert_eq!(m.screen(), ScreenId::SingleNew);
+        assert_eq!(m.focused(), Some(0), "New Game");
+        nav(&mut m, NavInput::Down);
+        assert_eq!(nav(&mut m, NavInput::Activate), vec![MenuCommand::LoadGame]);
+    }
+
+    #[test]
+    fn continuing_without_lives_asks_until_the_score_is_frozen() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.open_game_over();
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert_eq!(
+            m.question().map(|q| q.lines),
+            Some(Question::ContinuePlaying.lines())
+        );
+        // "No" has the focus.
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert!(m.question().is_none());
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Left);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::ContinuePlaying]
+        );
+        m.set_score_frozen(true);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::ContinuePlaying]
+        );
+    }
+
+    #[test]
+    fn the_difficulty_screen_opens_on_the_stored_difficulty() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.set_difficulty("serious");
+        m.perform(Action::Open(ScreenId::Difficulty));
+        assert_eq!(m.focused(), Some(4));
+        m.go_back();
+        m.set_difficulty("tourist");
+        m.perform(Action::Open(ScreenId::Difficulty));
+        assert_eq!(m.focused(), Some(0));
+    }
 
     fn nav(m: &mut Menu, i: NavInput) -> Vec<MenuCommand> {
         m.handle(UiInput::Nav(i))
@@ -1321,6 +1436,7 @@ mod tests {
     #[test]
     fn continue_playing_emits_its_command() {
         let mut m = Menu::new(Settings::default());
+        m.set_score_frozen(true);
         m.open_game_over();
         assert_eq!(
             nav(&mut m, NavInput::Activate),
@@ -1403,6 +1519,48 @@ mod tests {
             vec![MenuCommand::Cheat(CheatButton::GiveAll)]
         );
         assert_eq!(m.screen(), ScreenId::PauseOriginal);
+    }
+
+    #[test]
+    fn the_pause_menu_has_the_players_settings_between_load_and_options() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.open_pause();
+        nav_n(&mut m, NavInput::Down, 3);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::OpenProfileSettings]
+        );
+        assert_eq!(m.screen(), ScreenId::PauseOriginal);
+        nav(&mut m, NavInput::Down);
+        nav(&mut m, NavInput::Activate);
+        assert_eq!(m.screen(), ScreenId::Options);
+    }
+
+    #[test]
+    fn a_release_counts_as_a_click_only_over_the_button_pressed() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        let rects = m.item_rects();
+        let centre = |i: usize| crate::Vec2 {
+            x: rects[i].x + rects[i].w / 2.0,
+            y: rects[i].y + rects[i].h / 2.0,
+        };
+        let quit = items(ScreenId::Title).len() - 1;
+        let at = centre(quit);
+        assert!(!m.release_activates(at), "nothing was pressed");
+        m.handle(UiInput::PointerPressed(at));
+        assert!(m.release_activates(at));
+        assert!(!m.release_activates(centre(0)));
+        m.handle(UiInput::PointerReleased(at));
+        // The question "Quit?" keeps the screen: its buttons count too.
+        let yes = m.question().expect("the question").yes;
+        let yes = crate::Vec2 {
+            x: yes.x + yes.w / 2.0,
+            y: yes.y + yes.h / 2.0,
+        };
+        m.handle(UiInput::PointerPressed(yes));
+        assert!(m.release_activates(yes));
     }
 
     #[test]

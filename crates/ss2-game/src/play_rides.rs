@@ -48,11 +48,11 @@ use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
 use crate::entities::BarrierMover;
 use crate::hitscan::ScatterRng;
-use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
+use crate::projectile::{DamageHit, DamageType, ProjectileSpawn, TargetId};
 use crate::ride_flight::{self, Flight, FlightState};
 use crate::rides::{
-    GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED,
-    SEAT_RIDER_DIES,
+    GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_OWN_WEAPON,
+    SEAT_PLAYER_DAMAGED, SEAT_RIDER_DIES,
 };
 use crate::third_person;
 
@@ -64,7 +64,7 @@ const AIM_DISTANCE: f32 = 300.0;
 /// still counts as squeezing the spring fully, metres (T09-436).
 const RAY_LEAD: f32 = 0.5;
 /// The damage that kills the rider of a seat that dies with its ride, more than any health.
-const RIDER_DEATH: f32 = 1.0e6;
+const RIDER_DEATH: f32 = crate::entities::INSTAKILL_DAMAGE;
 
 /// The angle from the way the player looks to the way the body of a walker without the strafe
 /// ability faces for the movement keys `movement`, radians, positive to the left: where the keys
@@ -217,6 +217,29 @@ impl PlaySession {
     pub fn seat_rides(&self, slot: crate::coop::PlayerSlot) -> bool {
         let rider = crate::entities::player_entity_id(u32::from(slot.0));
         self.gameplay.ride_of(rider).is_some()
+    }
+
+    /// Whether the player's seat makes him put his own weapons down: he sits in a ride on a seat without
+    /// `SF_RIDER_CAN_SHOOT_OWN_WEAPON` (T09-821).
+    #[must_use]
+    pub fn weapons_put_down(&self) -> bool {
+        self.puts_down(self.me())
+    }
+
+    /// [`Self::weapons_put_down`] of the player in `slot`: whether nothing shows in his hands.
+    #[must_use]
+    pub fn seat_weapons_put_down(&self, slot: crate::coop::PlayerSlot) -> bool {
+        self.puts_down(crate::entities::player_entity_id(u32::from(slot.0)))
+    }
+
+    fn puts_down(&self, rider: EntityId) -> bool {
+        self.gameplay.ride_of(rider).is_some_and(|(ride, seat)| {
+            self.gameplay.ride_profile(ride).is_some_and(|p| {
+                p.seats
+                    .get(seat)
+                    .is_some_and(|s| s.flags & SEAT_OWN_WEAPON == 0)
+            })
+        })
     }
 
     /// The use key as far as rides go: get out of the ride, or into the one whose free seat the
@@ -506,6 +529,15 @@ impl PlaySession {
         let Some(mut drive) = self.drive.take() else {
             return;
         };
+        // T09-837: a ride that died under him by anything but a hit on him (his own blast,
+        // a shot at the craft itself, a script) takes its rider along like any other death.
+        if self.gameplay.take_wrecked_rider(self.me()) {
+            let point = self.feet();
+            self.drive = Some(drive);
+            self.dismount();
+            self.die_with_the_ride(point);
+            return;
+        }
         let profile = match seated {
             Some((ride, _)) if ride == drive.ride => self.gameplay.ride_profile(ride),
             _ => None,
@@ -1248,13 +1280,22 @@ impl PlaySession {
             // T09-168: the rider of a seat that dies with its ride (`SF_RIDER_DIES_WITH_RIDE`, the
             // player's helicopter) dies with it.
             if flags.is_some_and(|f| f & SEAT_RIDER_DIES != 0) {
-                self.apply_damage_to_player(Damage {
-                    amount: RIDER_DEATH,
-                    ..*damage
-                });
+                self.die_with_the_ride(damage.point);
             }
         }
         true
+    }
+
+    /// The lethal hit of a seat with `SF_RIDER_DIES_WITH_RIDE`: it goes through the moment of
+    /// grace of getting off.
+    fn die_with_the_ride(&mut self, point: Vec3) {
+        self.apply_damage_to_player(Damage {
+            amount: RIDER_DEATH,
+            damage_type: DamageType::Unset,
+            dealer: Dealer::World,
+            direction: Vec3::ZERO,
+            point,
+        });
     }
 
     /// How the player sits in his ride or gets on or off it now (module docs), for his body;
