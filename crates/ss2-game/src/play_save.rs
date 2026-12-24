@@ -299,6 +299,9 @@ impl PlaySession {
         }
         let seats = std::mem::take(&mut state.seats);
         self.put_state(state);
+        // The shots' copy of the materials was saved without the colliders' ones too.
+        self.projectiles
+            .set_surfaces(self.gameplay.surfaces().clone());
         self.returning = seats;
         // T08-083: the copies for the co-op clients are not saved; a host that loads goes on making them.
         self.gameplay.net_tap(self.coop_events_on());

@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- After loading a game, grenades, loose things and shots meet props and doors as what they are made of again, not as a default material (T09-855).
 - A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
 - A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).
 - With two different weapons in the hands, getting into a vehicle while the left one's beam runs no longer leaves that beam on screen (T09-855).
