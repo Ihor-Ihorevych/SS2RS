@@ -596,6 +596,10 @@ pub struct Corpse {
     /// that cannot burst. A save from before it was saved reads it as `None`.
     #[serde(default)]
     body: Option<corpse_body::CorpseBody>,
+    /// At rest on a mover's part or a door, which carries it (T09-860). The host's own: the last
+    /// member and left out while there is none, so the snapshot's corpse record stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rest: Option<Box<corpse_fall::CorpseRest>>,
 }
 
 impl Corpse {
@@ -4294,6 +4298,7 @@ impl GameplayWorld {
                         Some(down) => down.killed(p),
                         None => corpse_fall::CorpseFall::of(p),
                     },
+                    rest: None,
                     body: p.death.map(|death| corpse_body::CorpseBody {
                         entity: *id,
                         target_id: p.target_id,

@@ -10,14 +10,21 @@
 //!
 //! A barrier field stops it, whoever it was (T09-381, [`super::barriers`]).
 //!
+//! One that comes to rest on a mover's part or a door goes with it, and falls when that is gone or
+//! has left it (T09-860). A body at rest on the level itself keeps nothing and costs nothing.
+//!
 //! **Stand-ins**, there being no rigid-body solver here: until it goes limp (and for good when its
 //! model has no such body) it is stepped with the walkers' own [`Ground`] (floor, walls, fall), keeps
 //! the hull it stood in and slides on the floor against a fixed friction; the limp box meets the
-//! level as a piece of debris does ([`crate::debris`]).
+//! level as a piece of debris does ([`crate::debris`]). A carried body is moved and not turned, as
+//! the living riders are.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 
+use super::DoorRiding;
+use super::Riding;
 use super::{GameplayWorld, PuppetRuntime};
 use crate::damage::is_impact_exempt;
 use crate::debris::boxes::{self, Build, Tumbler};
@@ -53,6 +60,10 @@ const LONGEST: f32 = 6.0;
 const RISE: f32 = 2.0;
 /// A body that goes limp has its middle at least this far above its feet, metres (**stand-in**).
 const LOWEST: f32 = 0.1;
+/// How far above and below the foot of a body at rest what carries it is looked for, metres.
+const SUPPORT_REACH: f32 = 0.3;
+/// A support that moves further than this in one step has left the body behind, metres.
+const LEFT_BEHIND: f32 = 2.0;
 
 /// The impulse a hit gives the body it kills, kilogram metres per second: a pellet's own, or a
 /// blast's ([`hit_impulse`]). **Stand-in:** a blow whose own impulse is not known pushes by its
@@ -452,6 +463,33 @@ impl CorpseFall {
     }
 }
 
+/// What moves under a body at rest.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Support {
+    Part(Riding),
+    Door(DoorRiding),
+}
+
+/// A body at rest on something that may move: its fall is kept, to be taken up again.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct CorpseRest {
+    on: Support,
+    fall: CorpseFall,
+}
+
+impl CorpseFall {
+    /// What it lay on has left: it falls from where it is, with no speed of its own.
+    fn wake(&mut self) {
+        self.velocity = Vec3::ZERO;
+        self.ground = Ground::default();
+        self.started = false;
+        self.age = self.age.min(LONGEST * 0.5);
+        if let Some(body) = &mut self.limp {
+            (body.velocity, body.spin, body.still) = (Vec3::ZERO, Vec3::ZERO, 0.0);
+        }
+    }
+}
+
 /// Where a corpse's model stands.
 #[derive(Clone, Copy, Debug)]
 struct Placed {
@@ -493,14 +531,18 @@ impl GameplayWorld {
     /// Move the bodies that have not come to rest for `dt` seconds against `physics` (module
     /// docs). The session calls it every frame, before [`Self::tick_corpses`].
     pub fn step_corpses<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
-        if !(dt.is_finite() && dt > 0.0) || self.corpses.iter().all(|c| c.fall.is_none()) {
+        if !(dt.is_finite() && dt > 0.0) {
+            return;
+        }
+        self.carry_resting_corpses(physics);
+        if self.corpses.iter().all(|c| c.fall.is_none()) {
             return;
         }
         let water: Vec<_> = self
             .fluids()
             .map(|(_, fluid, at)| (fluid.clone(), at))
             .collect();
-        let platforms = self.has_mover_parts();
+        let platforms = self.has_closing_colliders();
         let fields = self.barrier_set();
         let env = GroundEnv {
             physics: &fields.around(physics, super::barriers::Mover::Corpse),
@@ -509,7 +551,8 @@ impl GameplayWorld {
             platforms,
             doors: &[],
         };
-        for corpse in &mut self.corpses {
+        let mut corpses = std::mem::take(&mut self.corpses);
+        for corpse in &mut corpses {
             let Some(mut fall) = corpse.fall.take() else {
                 continue;
             };
@@ -536,8 +579,69 @@ impl GameplayWorld {
             corpse.moved(at - corpse.position);
             if goes_on {
                 corpse.fall = Some(fall);
+            } else if platforms {
+                // A walker's footing says what it stands on even at an edge.
+                let on = fall
+                    .ground
+                    .platform()
+                    .filter(|_| fall.limp.is_none())
+                    .and_then(|part| self.ride(part))
+                    .map(Support::Part)
+                    .or_else(|| self.support_under(physics, corpse.position));
+                corpse.rest = on.map(|on| Box::new(CorpseRest { on, fall }));
             }
         }
+        self.corpses = corpses;
+    }
+
+    /// The mover's part or the door right under `foot`.
+    fn support_under<S: SpatialQuery + ?Sized>(&self, physics: &S, foot: Vec3) -> Option<Support> {
+        let ray = Ray::new(foot + Vec3::Y * SUPPORT_REACH, Vec3::NEG_Y)?;
+        let hit = physics.raycast(&ray, SUPPORT_REACH * 2.0, &platforms_only())?;
+        self.rider_on(hit.collider)
+            .map(Support::Part)
+            .or_else(|| self.door_rider_on(hit.collider, foot).map(Support::Door))
+    }
+
+    /// The bodies at rest on something that moves go with it (T09-860). One whose support is gone,
+    /// has jumped away, or, a door, is no longer under it, falls again.
+    fn carry_resting_corpses<S: SpatialQuery + ?Sized>(&mut self, physics: &S) {
+        if self.corpses.iter().all(|c| c.rest.is_none()) {
+            return;
+        }
+        let mut corpses = std::mem::take(&mut self.corpses);
+        for corpse in &mut corpses {
+            let Some(mut rest) = corpse.rest.take() else {
+                continue;
+            };
+            let at = corpse.position;
+            let carried = match rest.on {
+                Support::Part(riding) => self
+                    .carry_rider(riding, at)
+                    .map(|(to, riding)| (to, Support::Part(riding))),
+                Support::Door(riding) => self
+                    .carry_door_rider(riding, at)
+                    .map(|(to, riding)| (to, Support::Door(riding))),
+            };
+            let carried = carried.filter(|&(to, on)| {
+                to.distance(at) <= LEFT_BEHIND
+                    && (to == at
+                        || matches!(on, Support::Part(_))
+                        || self.support_under(physics, to).is_some())
+            });
+            let Some((to, on)) = carried else {
+                rest.fall.wake();
+                corpse.fall = Some(rest.fall);
+                continue;
+            };
+            if to != at {
+                corpse.model_transform = Mat4::from_translation(to - at) * corpse.model_transform;
+                corpse.moved(to - at);
+            }
+            rest.on = on;
+            corpse.rest = Some(rest);
+        }
+        self.corpses = corpses;
     }
 }
 

@@ -307,3 +307,45 @@ fn a_puppet_whose_door_goes_falls_although_it_stands_still() {
     let y = world.puppet(puppet).unwrap().position.y;
     assert!((y + 3.0).abs() < 1e-3, "on the floor: {y}");
 }
+
+/// T09-860: a body at rest on a door goes with it, and falls when the door is not there.
+#[test]
+fn a_corpse_on_a_door_goes_with_it_and_falls_when_it_is_gone() {
+    let mut world = GameplayWorld::new();
+    let door = sliding_door(&mut world, false, false);
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 3.0, 0.0])),
+        ..Record::new(10, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(10))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    world.spawn_records(&[record]);
+    world.damage_targets_mut()[0].receive_damage(crate::projectile::DamageHit {
+        impulse: None,
+        amount: 300.0,
+        damage_type: crate::projectile::DamageType::Punch,
+        dealer: crate::play::PLAYER_TARGET,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+    world.sync_deaths();
+    let mut physics = crate::entities::corpse_fall::tests::floor();
+    let mut lie = |world: &mut GameplayWorld, ticks: u32| {
+        for _ in 0..ticks {
+            world.think_mechanisms(1.0 / 60.0);
+            physics.set_dynamic(world.colliders());
+            world.step_corpses(&physics, 1.0 / 60.0);
+        }
+        world.corpses().next().unwrap().position
+    };
+    let from = lie(&mut world, 180);
+    assert!((from.y - 2.0).abs() < 0.05, "on the door: {from}");
+    world.door_open(door);
+    let at = lie(&mut world, 90);
+    assert!(at.x - from.x > 3.5, "4 m along with it: {at}");
+    world.set_door_collision(false);
+    let down = lie(&mut world, 180);
+    assert!(down.y.abs() < 0.05, "on the floor: {down}");
+}
