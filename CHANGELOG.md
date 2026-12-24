@@ -72,6 +72,7 @@ mod author.
 
 ### Fixed
 
+- Menus: the move and back sounds play on every press, as in the original, also when nothing changes.
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
 - On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).

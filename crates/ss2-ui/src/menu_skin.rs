@@ -102,7 +102,8 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
 }
 
-/// The focused item's brightness at `time` seconds: from grey 0x90 to white and back once a second.
+/// The focused item's brightness at `time` seconds: a sine between grey 0x90 and white, as the original pulses it.
+/// The period of one second is a stand-in: the original's was not read (`docs/re/gui.md`).
 pub fn focus_color(time: f32) -> Color {
     let pulse = ((time * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
     let low = 0x90 as f32 / 255.0;
