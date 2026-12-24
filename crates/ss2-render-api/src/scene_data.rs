@@ -627,6 +627,9 @@ pub struct LayeredMaterial {
     pub mask_uv: [f32; 4],
     /// The layers in order; the first is the bottom one, a missing one is skipped.
     pub layers: [Option<MaterialLayer>; 5],
+    /// How far the second and the third layer are turned, in degrees: their coordinates turn about (0.5, 0.5) before
+    /// the tiling (RFC 0013 amendment 61). The other layers cannot be turned.
+    pub turns: [f32; 2],
     /// The shade textures: the result is multiplied by twice each of them.
     pub shades: [Option<MaterialLayer>; 2],
     /// What the material's modifiers change over time (the layers' and shades' tilings, RFC 0013 amendment 23); `None`
