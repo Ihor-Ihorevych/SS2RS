@@ -5575,7 +5575,9 @@ impl AppHandler for App {
                 repeat,
             }) => self.key_pressed(key, repeat),
             PlatformEvent::Input(InputEvent::Scroll { dy, .. }) => {
-                if let Some(profiles) = &mut self.profile_screen {
+                if let Some(wizard) = &mut self.wizard {
+                    wizard.wheel(dy);
+                } else if let Some(profiles) = &mut self.profile_screen {
                     profiles.wheel(dy);
                 } else if let Some(slots) = &mut self.slots {
                     slots.wheel(dy);

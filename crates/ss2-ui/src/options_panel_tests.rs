@@ -203,6 +203,39 @@ fn the_countdown_keeps_on_enter_and_puts_back_on_escape_or_when_it_runs_out() {
 }
 
 #[test]
+fn the_countdown_is_answered_with_the_pointer_by_its_yes_and_no_buttons() {
+    for original in [false, true] {
+        for (keep, size) in [(true, "1280x720"), (false, "800x600")] {
+            let mut p = panel();
+            p.set_original(original);
+            press(&mut p, NavInput::Down);
+            press(&mut p, NavInput::Right);
+            press(&mut p, NavInput::Down);
+            press(&mut p, NavInput::Down);
+            press(&mut p, NavInput::Activate);
+            answer_yes(&mut p);
+            assert!(p.is_confirming());
+            let label = if keep { "YES" } else { "NO" };
+            let mut list = DrawList::default();
+            p.draw_into(&mut list);
+            let at = list
+                .texts
+                .iter()
+                .find(|t| t.text == label)
+                .expect("the button is drawn")
+                .pos;
+            let at = Vec2 {
+                x: at.x,
+                y: at.y + 10.0,
+            };
+            assert_eq!(p.handle(UiInput::PointerPressed(at)), PanelOutcome::APPLIED);
+            assert!(!p.is_confirming());
+            assert_eq!(p.screen().applied("size"), Some(size));
+        }
+    }
+}
+
+#[test]
 fn back_drops_what_is_pending_and_leaves() {
     let mut p = panel();
     press(&mut p, NavInput::Down);

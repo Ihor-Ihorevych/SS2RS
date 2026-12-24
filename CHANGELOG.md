@@ -237,6 +237,12 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Menus: a long page caption (at the largest menu text size) is shrunk so that it no longer runs into the logo.
+- Save and load: a very long save name is shrunk beside the picture and in the overwrite question instead of running over the list and out of the box.
+- Choosing the game folder: with more than five folders found, the mouse wheel and a dragging finger now reach the rest.
+- Options: a long name of a slider row (a larger text size or a translation) is shrunk so that it no longer runs under the slider.
+- Menus on wide windows: the overwrite / throw-out question of the lists and the "Keep these settings?" question now darken the whole window: the sides of a window wider than 16:9 and the top and bottom of a 4:3 one stayed bright.
+- Options: the "Keep these settings?" question after changing the display mode or resolution now has YES and NO buttons, so it can be answered with the mouse or by touch instead of only running out.
 - Glass and other see-through surfaces no longer come out darker below full render scale, the "sky fog" setting is no longer lost when anti-aliasing or texture options are applied, and a resized window can no longer crash the game on a "suboptimal" picture; the shine on a model fades out with it in the distance (T09-855).
 - On a phone, a touch that the system takes away (a back gesture, the notification shade) no longer presses the menu button under it (T09-855).
 - Alt+Tab with the mouse button held over a menu no longer clicks what is under it (T09-855).

@@ -196,7 +196,8 @@ impl App {
     fn menu_context(&self) -> MenuContext {
         let picker = self.picker_shown();
         MenuContext {
-            scrollable: self.profile_screen.is_some()
+            scrollable: self.wizard.as_ref().is_some_and(|w| w.scrollable())
+                || self.profile_screen.is_some()
                 || self.slots.is_some()
                 || picker.is_some()
                 || self
@@ -247,7 +248,9 @@ impl App {
     fn pan_menu_list(&mut self, dy: f32) {
         // (Without a window, as in a test, a pixel is a canvas unit.)
         let dy = dy / self.canvas().map_or(1.0, |canvas| canvas.scale);
-        if let Some(profiles) = &mut self.profile_screen {
+        if let Some(wizard) = &mut self.wizard {
+            wizard.pan(dy);
+        } else if let Some(profiles) = &mut self.profile_screen {
             profiles.pan(dy);
         } else if let Some(slots) = &mut self.slots {
             slots.pan(dy);

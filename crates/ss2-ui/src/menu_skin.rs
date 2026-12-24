@@ -446,6 +446,17 @@ impl MenuSkin {
     }
 
     /// Text at a place of the original screen (`y` its top) in a font at `scale`.
+    /// A list page's caption, top left, shrunk to end before the logo at 398 units.
+    fn page_caption(out: &mut HudFrame, font: &BitmapFont, caption: &str) {
+        let at = Vec2 {
+            x: 54.5 * SX,
+            y: 70.5 * SY,
+        };
+        let height = font.line_height() as f32 * ZURICH_SCALE * SY;
+        let (left, room) = (HAlign::Left, 340.0 * SX);
+        Self::line(out, font, caption, at, height, left, WHITE, room);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn text(
         out: &mut HudFrame,
@@ -561,10 +572,9 @@ impl MenuSkin {
                     ScreenId::About => "ABOUT",
                     _ => "SINGLEPLAY",
                 };
-                let left = HAlign::Left;
                 let page = page_of(screen);
                 let caption = self.say(page, caption);
-                Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
+                Self::page_caption(out, zurich, &caption);
                 if screen == ScreenId::About {
                     self.draw_about_text(out);
                 }
@@ -661,13 +671,12 @@ impl MenuSkin {
             shaped(370.0, 15.0, 225.0, 75.0),
             WHITE,
         );
-        let left = HAlign::Left;
         let caption = if view.caption.is_empty() {
             self.say("Options", "OPTIONS")
         } else {
             Cow::Borrowed(view.caption.as_str())
         };
-        Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
+        Self::page_caption(out, zurich, &caption);
 
         let pulse = focus_color(time);
         // The links of the hub: the main menu's way, centred text and the focused one pulsing, without a strip.
@@ -745,7 +754,12 @@ impl MenuSkin {
                 r.x + 8.0 * SX,
                 HAlign::Left,
                 label_color,
-                r.w * 0.45,
+                // A slider's track starts at 0.42 of the row; a translated caption is shrunk to end before it.
+                if row.fraction.is_some() {
+                    r.w * 0.42 - 12.0 * SX
+                } else {
+                    r.w * 0.45
+                },
             );
             if let Some(fraction) = row.fraction {
                 let track = Rect {
@@ -905,10 +919,7 @@ impl MenuSkin {
         );
 
         if let Some(prompt) = &view.confirm {
-            out.quad(
-                stretched(0.0, 0.0, 640.0, 480.0),
-                Color([0.0, 0.0, 0.0, 0.6]),
-            );
+            out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
             let panel = stretched(120.0, 170.0, 400.0, 130.0);
             out.quad(panel, Color([0.0, 0.0, 0.0, 0.85]));
             let middle = HAlign::Center;
@@ -923,7 +934,10 @@ impl MenuSkin {
                 WHITE,
             );
             let help = self.say("Panel", "Enter keeps them, Esc goes back to the old ones.");
-            Self::text(out, verdana, small, &help, 320.0, 260.0, middle, PALE_BLUE);
+            Self::text(out, verdana, small, &help, 320.0, 238.0, middle, PALE_BLUE);
+            for (rect, label) in view.confirm_buttons.into_iter().zip(["YES", "NO"]) {
+                self.draw_popup_button(rect, &self.say("Popup", label), false, time, out);
+            }
         }
         if let Some(question) = &view.question {
             self.draw_question(question, time, out);

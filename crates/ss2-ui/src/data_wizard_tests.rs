@@ -1355,3 +1355,26 @@ fn every_screen_is_written_through_the_table() {
         assert!(texts(&wizard).iter().any(|t| t == want), "{want}");
     }
 }
+
+#[test]
+fn the_wheel_and_a_dragging_finger_reach_the_folders_below_the_fifth() {
+    let shows = |w: &DataWizard, row: usize| w.row_rects().iter().any(|(r, _)| *r == row);
+    let mut w = found(8);
+    assert!(w.scrollable());
+    assert!(!shows(&w, 7));
+    for _ in 0..8 {
+        w.wheel(-1.0);
+    }
+    assert!(shows(&w, 7) && !shows(&w, 0));
+    for _ in 0..8 {
+        w.wheel(1.0);
+    }
+    assert!(shows(&w, 0));
+    // A finger moving up pulls the rows below into view.
+    w.pan(-2000.0);
+    assert!(shows(&w, 7));
+    w.pan(f32::NAN);
+    w.pan(2000.0);
+    assert!(shows(&w, 0));
+    assert!(!found(5).scrollable() && !manual().scrollable());
+}
