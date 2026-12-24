@@ -26,6 +26,12 @@ const MAX_CATCH_UP: u32 = 5;
 /// The most inputs of one remote player kept waiting; older ones are merged away so a late burst cannot lag them.
 const MAX_QUEUED_INPUTS: usize = 6;
 
+/// T09-029b: a client from which no input arrives for this many ticks (half a second, chosen: the inputs go out in
+/// every packet with the ones before them, so a gap that long is a link that is gone, not a lost packet) lets go of
+/// its keys on the host: it keeps looking where it looked, but no longer walks, fires or holds anything down for the
+/// seat's hold of a minute.
+const SILENT_RELEASE_TICKS: u32 = 30;
+
 /// How long the host holds a joiner's stream while its game loads the level before it gives up waiting for its
 /// "ready" and streams anyway (T08-013b); a very slow disk can take a minute.
 const READY_TIMEOUT_US: u64 = 120_000_000;
@@ -501,6 +507,8 @@ struct RemoteInputs {
     last: NetInput,
     /// The last client tick fed to the game.
     used_tick: u32,
+    /// T09-029b: how many ticks in a row no input of the client was there to use.
+    silent_ticks: u32,
     /// The player's name, kept for the next level's session.
     name: String,
     /// T08-013b: since when (the app clock) the client's game is loading the level; it gets no snapshots and its body
@@ -801,9 +809,16 @@ impl<L: HostLink> HostRuntime<L> {
             if let Some((tick, input)) = seat.queue.pop_front() {
                 seat.used_tick = tick;
                 seat.last = input;
+                seat.silent_ticks = 0;
             } else {
                 // No news: keep going as before, without pressing again.
                 seat.last.pressed = 0;
+                seat.silent_ticks = seat.silent_ticks.saturating_add(1);
+                if seat.silent_ticks > SILENT_RELEASE_TICKS {
+                    // ... until the silence is too long for a lost packet: the keys come up.
+                    seat.last.movement = [0; 3];
+                    seat.last.buttons = 0;
+                }
             }
             inputs.push((PlayerSlot(*slot), seat.last));
         }
