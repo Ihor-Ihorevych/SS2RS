@@ -477,6 +477,21 @@ impl GameplayWorld {
         })
     }
 
+    /// The parts whose boxes carry their entity's collider, by that id, for the floor probe
+    /// ([`crate::ground::GroundEnv::owned`], T09-855).
+    pub(crate) fn owned_part_ids(&self) -> Vec<(u64, usize)> {
+        let mut ids: Vec<(u64, usize)> = self
+            .mover_parts
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, part)| !self.mover_part_gone(part))
+            .filter_map(|(index, part)| Some((self.static_collider(part.entity?)?.0, index)))
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// A body now stands on part `part` (T07-061): remember where the part is.
     pub(super) fn ride(&self, part: usize) -> Option<Riding> {
         (part < self.mover_parts.parts.len()).then(|| Riding {

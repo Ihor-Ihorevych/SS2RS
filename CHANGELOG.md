@@ -87,6 +87,8 @@ mod author.
 
 ### Fixed
 
+- A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
+- Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - Co-op: gates, closed arenas, launch pads and hidden scenery now change for every player when the level's scripts change them. A gate that had opened could go on stopping the other players (T08-095).
 - Co-op: river currents and updraughts carry the other players smoothly, explosions shake their view, and they see the right boss bar and the bars over mini-bosses (T08-095).

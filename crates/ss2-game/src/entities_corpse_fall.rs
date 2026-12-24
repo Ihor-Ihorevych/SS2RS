@@ -610,6 +610,7 @@ impl GameplayWorld {
             .map(|(_, fluid, at)| (fluid.clone(), at))
             .collect();
         let platforms = self.has_closing_colliders();
+        let owned = self.owned_part_ids();
         let fields = self.barrier_set();
         let env = GroundEnv {
             physics: &fields.around(physics, super::barriers::Mover::Corpse),
@@ -617,6 +618,7 @@ impl GameplayWorld {
             gravity: self.gravity,
             platforms,
             doors: &[],
+            owned: &owned,
         };
         let mut corpses = std::mem::take(&mut self.corpses);
         for corpse in &mut corpses {

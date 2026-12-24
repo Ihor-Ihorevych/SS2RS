@@ -6035,12 +6035,14 @@ impl GameplayWorld {
         let barrier_modes = &self.barriers;
         // T09-125: the floor under the puppets (`crate::ground`).
         let door_ids = self.door_floor_ids();
+        let owned_ids = self.owned_part_ids();
         let ground_env = crate::ground::GroundEnv {
             physics,
             nav,
             gravity: self.gravity,
             platforms: self.has_closing_colliders(),
             doors: &door_ids,
+            owned: &owned_ids,
         };
         // T09-132: a door or a lift that closed on a puppet standing still puts it out of its way.
         if self.has_closing_colliders() {

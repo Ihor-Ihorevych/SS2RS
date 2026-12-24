@@ -48,12 +48,14 @@ impl GameplayWorld {
             return Vec3::ZERO;
         }
         let barriers = self.barrier_set();
+        let owned = self.owned_part_ids();
         let env = crate::ground::GroundEnv {
             physics,
             nav: self.nav.as_ref(),
             gravity: self.gravity,
             platforms: self.has_mover_parts(),
             doors: &[],
+            owned: &owned,
         };
         let Some(puppet) = self.puppets.get_mut(&EntityId::from_u64(id)) else {
             return Vec3::ZERO;
