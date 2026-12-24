@@ -5384,15 +5384,8 @@ impl AppHandler for App {
         if self.mouse_as_finger(&event) {
             return self.control();
         }
-        // T10-165: a demo takes the keys and the mouse.
-        if self.demo.is_some() && self.demo_event(&event) {
-            return self.control();
-        }
-        // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
-        if self.movie.is_some() && self.movie_event(&event) {
-            return self.control();
-        }
-        // T10-005b: the D-pad is followed in play too, so that a direction let go in a level does not stay held for the next menu.
+        // T10-005b: the D-pad is followed in play too (and under a movie or a demo, T09-855), so that a direction let go
+        // there does not stay held for the next menu.
         if let PlatformEvent::Input(InputEvent::GamepadButton {
             button, pressed, ..
         }) = &event
@@ -5413,6 +5406,14 @@ impl AppHandler for App {
                 GamepadAxis::LeftStickY => self.stick_xy.1 = *value,
                 _ => {}
             }
+        }
+        // T10-165: a demo takes the keys and the mouse.
+        if self.demo.is_some() && self.demo_event(&event) {
+            return self.control();
+        }
+        // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
+        if self.movie.is_some() && self.movie_event(&event) {
+            return self.control();
         }
         if let PlatformEvent::Input(InputEvent::Key {
             key,

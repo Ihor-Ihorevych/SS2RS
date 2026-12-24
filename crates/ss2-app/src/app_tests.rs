@@ -2924,3 +2924,20 @@ fn a_co_op_client_that_backs_out_of_a_loading_level_leaves_the_game() {
     assert!(a.coop.is_none(), "the session is left");
     assert!(a.phase.is_none());
 }
+
+/// T09-855: a D-pad direction let go while a movie plays is not held for the menu after it.
+#[test]
+fn a_direction_let_go_under_a_movie_is_let_go() {
+    let mut a = app();
+    let up = |pressed| {
+        PlatformEvent::Input(InputEvent::GamepadButton {
+            pad: GamepadId(0),
+            button: GamepadButton::DPadUp,
+            pressed,
+        })
+    };
+    a.event(up(true));
+    a.movie = Some(crate::movie_screen::MovieScreen::new(Vec::new()));
+    a.event(up(false));
+    assert_eq!(a.dpad_xy.1, 0.0);
+}

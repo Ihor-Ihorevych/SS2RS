@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- A D-pad direction released while a movie or a demo plays no longer keeps scrolling the next menu (T09-855).
 - Co-op: Escape on a joined player's loading screen now leaves the game, and a host that goes back to the level list keeps its players (T09-855).
 - Co-op: the other players can shoot, throw grenades and pick things up while the host has the pause menu, Netricsa or the console open (T09-855).
 - Co-op: a joined player whose host leaves during the campaign's ending no longer loses the single-player automatic save (T09-855).
