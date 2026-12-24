@@ -687,6 +687,27 @@ fn a_prop_that_can_be_used_is_not_taken() {
     assert!(!used(&world));
 }
 
+/// T09-814: a crate is swept as its box; a log, a ball and a prop of several hulls are not.
+#[test]
+fn only_a_compact_box_is_swept_as_its_own_hull() {
+    let hull = |kind| PlacedHull {
+        kind,
+        position: Vec3::new(1.0, 2.5, 0.0),
+        rotation: Quat::IDENTITY,
+        body: true,
+        hinged: false,
+    };
+    let origin = Vec3::new(1.0, 2.0, 0.0);
+    let boxed = |half| hull(HullKind::Box { half });
+    let crate_box = boxed(Vec3::new(0.8, 0.6, 0.9));
+    let whole = whole_of(&[crate_box], origin).unwrap();
+    assert_eq!(whole.middle, Vec3::new(0.0, 0.5, 0.0));
+    assert!(matches!(whole.shape, Shape::TurnedBox { .. }), "{whole:?}");
+    assert!(whole_of(&[boxed(Vec3::new(0.9, 7.4, 0.2))], origin).is_none());
+    assert!(whole_of(&[hull(HullKind::Sphere { radius: 0.5 })], origin).is_none());
+    assert!(whole_of(&[crate_box, crate_box], origin).is_none());
+}
+
 /// T09-828: the hands' own motion stays with a thing let go; a throw adds to it.
 #[test]
 fn a_prop_put_down_keeps_the_speed_the_hands_gave_it() {
@@ -741,4 +762,35 @@ fn a_prop_that_breaks_in_the_hands_is_told_as_thrown() {
     world.carry_prop(&QueryWorld::default(), Vec3::ZERO, Vec3::X, 2.0, 1.0 / 60.0);
     assert_eq!(world.carried_prop(), None);
     assert_eq!(world.named_event_counts.get("ObjectThrown"), Some(&1));
+}
+
+/// T09-829: a heavy prop, or one with "disable centering", hangs from the point it was taken hold of; another is
+/// brought by its middle.
+#[test]
+fn a_heavy_prop_hangs_from_where_it_was_taken_hold_of() {
+    for (mass, by_grip, off) in [
+        (33.3_f32, false, false),
+        (33.3, true, true),
+        (300.0, false, true),
+    ] {
+        let (mut world, ids) = world();
+        let stone = ids[2];
+        world.props.get_mut(&stone).unwrap().mass = mass;
+        world.props.get_mut(&stone).unwrap().by_grip = by_grip;
+        let eye = Vec3::new(20.4, 2.0, 0.0);
+        assert!(world.take_prop_from(stone, eye, Vec3::NEG_Y));
+        let grab = world.props.get(&stone).unwrap().grab;
+        assert!(grab.x > 0.2, "{grab}");
+        let physics = QueryWorld::default();
+        for _ in 0..600 {
+            world.carry_prop(&physics, eye, Vec3::NEG_Z, 2.0, 1.0 / 60.0);
+        }
+        let prop = world.props.get(&stone).unwrap();
+        let middle = bounds_of(prop.hulls()).unwrap().center();
+        let held = middle + if off { prop.grab } else { Vec3::ZERO };
+        assert!(
+            (held.x - eye.x).abs() < 0.05,
+            "{mass} kg, {by_grip}: {middle}, grab {grab}"
+        );
+    }
 }

@@ -48,14 +48,14 @@ fn movable_models(scene: &LevelScene) -> Vec<(u32, &str, Transform)> {
 fn placed_model(scene: &LevelScene, at: PlacementRef) -> Option<(&str, Option<&CollisionData>)> {
     match at {
         PlacementRef::Static(i) => {
-            let model = scene.models.get(scene.instances.get(i)?.model as usize)?;
-            Some((&model.name, model.collision.as_ref()))
+            let inst = scene.instances.get(i)?;
+            let model = scene.models.get(inst.model as usize)?;
+            Some((&model.name, scene.static_collision(inst)))
         }
         PlacementRef::Animated(i) => {
-            let model = scene
-                .skinned_models
-                .get(scene.skinned_instances.get(i)?.model as usize)?;
-            Some((&model.name, model.collision.as_ref()))
+            let inst = scene.skinned_instances.get(i)?;
+            let model = scene.skinned_models.get(inst.model as usize)?;
+            Some((&model.name, scene.animated_collision(inst)))
         }
     }
 }
@@ -81,8 +81,11 @@ fn telling_setups(scene: &LevelScene, serials: &BTreeSet<u32>) -> Vec<StaticSetu
                 .skinned_models
                 .iter()
                 .find(|m| m.name.eq_ignore_ascii_case(model));
-            let collision = fixed
-                .and_then(|m| m.collision.as_ref())
+            let collision = scene
+                .own_hulls
+                .get(&serial)
+                .map(|own| &own.collision)
+                .or_else(|| fixed.and_then(|m| m.collision.as_ref()))
                 .or_else(|| animated.and_then(|m| m.collision.as_ref()));
             let bounds = bounds_of(collision, fixed, at)
                 .unwrap_or_else(|| Aabb::new(at.translation, at.translation));
@@ -272,15 +275,19 @@ fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
     for (serial, (phases, at)) in apart {
         let bounds = phases
             .iter()
-            .map(|phase| {
+            .enumerate()
+            .map(|(k, phase)| {
                 let is = |m: &&ModelData| m.name.eq_ignore_ascii_case(&phase.model);
                 let model = scene.models.iter().find(is);
                 let animated = scene
                     .skinned_models
                     .iter()
                     .find(|m| m.name.eq_ignore_ascii_case(&phase.model));
-                let collision = model
-                    .and_then(|m| m.collision.as_ref())
+                // The hulls of the entity's own are those of its whole phase.
+                let own = scene.own_hulls.get(&serial).filter(|_| k == 0);
+                let collision = own
+                    .map(|own| &own.collision)
+                    .or_else(|| model.and_then(|m| m.collision.as_ref()))
                     .or_else(|| animated.and_then(|m| m.collision.as_ref()));
                 bounds_of(collision, model, at)
                     .unwrap_or_else(|| Aabb::new(at.translation, at.translation))

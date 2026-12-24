@@ -104,8 +104,13 @@ impl GameplayWorld {
             return;
         }
         let grip = *prop.grip.get_or_insert(view.inverse() * prop.rotation);
-        let to = turned_towards(prop.rotation, view * grip, TURN_SPEED * dt.max(0.0));
+        let from = prop.rotation;
+        let to = turned_towards(from, view * grip, TURN_SPEED * dt.max(0.0));
         self.turn_prop(id, to, false);
+        // The point it was taken hold of turns with it.
+        if let Some(prop) = self.props.get_mut(&id) {
+            prop.grab = prop.rotation * from.inverse() * prop.grab;
+        }
     }
 
     /// One tick of the turning of the prop `id`, let go by the player: its velocity was `before`

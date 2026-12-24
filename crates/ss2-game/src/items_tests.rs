@@ -417,7 +417,7 @@ fn an_ammo_pack_gives_every_entry_of_its_list() {
         Some(&mut weapons),
     )
     .expect("always needed");
-    assert_eq!(picked.score, 30);
+    assert_eq!(picked.score, 5);
     assert_eq!(weapons.ammo_mut().count(AmmoKind::Bullets), 300);
     assert_eq!(weapons.ammo_mut().count(AmmoKind::Shells), 100);
     assert_eq!(weapons.ammo_mut().count(AmmoKind::Rockets), 0);

@@ -1568,13 +1568,10 @@ fn a_serious_damage_pickup_multiplies_the_players_own_outgoing_damage() {
     );
 }
 
-/// "Serious score" (`ggp_slSeriousScoreMultiplier` = 5, `crate::power_ups` module docs): the
-/// power-up's own pickup score is credited unmultiplied (it is what *starts* the multiplier, not
-/// a beneficiary of it — same order the original's `OnPicked` then `ReceivePowerUp` implies), but
-/// a second pickup collected afterwards, while the power-up is active, scores five times its own
-/// fixed amount.
+/// T09-834: "serious score" multiplies what the player brain receives (kills), never a pickup's
+/// score, which the original hands to the game info directly (`item-classes.md` section 5 rule 7).
 #[test]
-fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
+fn serious_score_does_not_multiply_a_pickup() {
     let mut s = session();
     let at = s.camera().position;
     let report =
@@ -1589,6 +1586,8 @@ fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
         "the power-up's own fixed pickup score (item-classes.md rule 7), unmultiplied"
     );
     assert!(s.is_power_up_active(PowerUpIndex::Score));
+
+    assert_eq!(s.scored(100), 100 * power_ups::SCORE_MULTIPLIER, "a kill");
 
     let report = s.gameplay.spawn_records(&[Record {
         placement: Some(Transform::from_translation([at.x, at.y, at.z])),
@@ -1605,8 +1604,8 @@ fn a_serious_score_pickup_multiplies_later_score_but_not_its_own() {
     assert_eq!(picked.len(), 1);
     assert_eq!(
         s.game_mode().score(),
-        50 + 100 * power_ups::SCORE_MULTIPLIER,
-        "the treasure's own 100 points, times 5, on top of the power-up's own unmultiplied 50"
+        50 + 100,
+        "the treasure's own 100 points, on top of the power-up's own 50"
     );
 }
 
@@ -2261,6 +2260,7 @@ fn the_miss_graph_walks_a_burst_of_bullets_off_the_player() {
                 spec,
                 ratio,
                 origin: None,
+                pitch: 0.0,
             },
         );
         s.health() < crate::player::NOMINAL_HEALTH
@@ -3144,6 +3144,7 @@ fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
             clip: "Smash".into(),
             seconds: Some(1.2),
             blasts: vec![BlastEvent {
+                first_pass_only: false,
                 kind: BlastKind::Melee,
                 id: "Blow".into(),
                 seconds: 0.5,
@@ -4393,4 +4394,33 @@ fn a_usual_blow_throws_the_player_a_few_metres() {
     let along = Vec3::new(way.x, 0.0, way.z).length();
     println!("thrown {along} m");
     assert!(along > 0.8 && along < 6.0, "{along}");
+}
+
+/// T09-823: the throw's pitch raises the window the barrel may turn in: a high lob leaves as aimed, not cut to the
+/// level window.
+#[test]
+fn a_lob_leaves_through_the_raised_barrel_window() {
+    let climb = |pitch: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let spec = crate::aim::AimSpec {
+            decline_pitch: 10.0,
+            ..crate::aim::AimSpec::STAND_IN
+        };
+        let lob = ProjectileClass {
+            falls_under_gravity: true,
+            ..flat_class(40.0)
+        };
+        let aim = ShotAim {
+            spec,
+            pitch,
+            ..ShotAim::STAND_IN
+        };
+        s.fire_enemy_shot(who, EnemyShot::Projectile(lob, 1), aim);
+        let velocity = s.projectiles().views().next().expect("lobbed").velocity;
+        (velocity.y / velocity.length()).asin().to_degrees()
+    };
+    assert!(climb(0.0) < 11.0, "{}", climb(0.0));
+    let raised = climb(std::f32::consts::FRAC_PI_4);
+    assert!(raised > 35.0, "{raised}");
 }

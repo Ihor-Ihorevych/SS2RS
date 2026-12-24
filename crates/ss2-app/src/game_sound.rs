@@ -66,6 +66,8 @@ use crate::world_sound::{FightAudio, source_range};
 
 /// How long a sound that is cut off by another on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
+/// How long before the end of its round a loop that was told to stop is stopped, seconds.
+const LOOP_END_MARGIN: f32 = 0.05;
 /// The weapon entity's number of sound sources.
 const WEAPON_SOURCES: usize = 4;
 
@@ -124,6 +126,8 @@ struct Emitter {
     voice: Option<VoiceId>,
     /// Whether that play loops.
     looping: bool,
+    /// The pitch that play was given, its random part in: it takes `length / pitch` seconds.
+    pitch: f32,
     /// The clock when it started.
     started: f32,
     /// An autoplay start still to come.
@@ -159,6 +163,7 @@ impl LevelSounds {
                 sound,
                 voice: None,
                 looping: false,
+                pitch: 1.0,
                 started: 0.0,
                 start_at,
                 stop_at: None,
@@ -224,10 +229,23 @@ impl LevelSounds {
                 continue;
             };
             match *command {
-                StaticSoundCommand::PlayOnce(_) => self.start(audio, i, false),
+                StaticSoundCommand::PlayOnce(_) => {
+                    self.start(audio, i, false);
+                    // `StatePlayOnce` stops it after the file's length, whatever the pitch: a lowered one is cut.
+                    // An effect entity's sound plays out.
+                    let e = &mut self.emitters[i];
+                    if e.pitch < 1.0 && !e.setup.of_effect {
+                        e.stop_at = length_of(e.sound)
+                            .filter(|l| *l > 0.0)
+                            .map(|l| self.clock + l);
+                    }
+                }
                 StaticSoundCommand::PlayOnceWait(_, fade_in, fade_out) => {
                     self.start(audio, i, false);
-                    let length = length_of(self.emitters[i].sound).filter(|l| *l > 0.0);
+                    let pitch = self.emitters[i].pitch;
+                    let length = length_of(self.emitters[i].sound)
+                        .map(|l| l / pitch)
+                        .filter(|l| *l > 0.0);
                     // Without the length the fade-out cannot be placed: only the fade-in is done.
                     self.emitters[i].fade = Some((
                         fade_in,
@@ -244,11 +262,13 @@ impl LevelSounds {
                 StaticSoundCommand::StopLooping(_) => {
                     let e = &mut self.emitters[i];
                     if e.looping && e.voice.is_some_and(|v| audio.is_playing(v)) {
-                        // The loop that is playing finishes, then it stops: at the next multiple of the sound's length.
-                        match length_of(e.sound).filter(|l| *l > 0.0) {
+                        // The loop that is playing finishes, then it stops: just short of the next multiple of the
+                        // time one round takes at its pitch, so that no next round is heard to start.
+                        match length_of(e.sound).map(|l| l / e.pitch).filter(|l| *l > 0.0) {
                             Some(length) => {
                                 let into = (self.clock - e.started).max(0.0);
-                                e.stop_at = Some(self.clock + length - into % length);
+                                let rest = length - into % length - LOOP_END_MARGIN;
+                                e.stop_at = Some(self.clock + rest.max(0.0));
                             }
                             None => self.stop(audio, i),
                         }
@@ -334,6 +354,7 @@ impl LevelSounds {
             audio.stop(old, CUT);
         }
         e.looping = looping;
+        e.pitch = params.pitch;
         e.started = self.clock;
         e.stop_at = None;
         match audio.play(e.sound, &params) {

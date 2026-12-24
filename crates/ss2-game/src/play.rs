@@ -1875,7 +1875,8 @@ impl PlaySession {
         let owner = puppet.target_id();
         let owner_collider = puppet.collider_id();
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-        let forward = rotation * Vec3::NEG_Z;
+        // T09-823: a lob's added pitch raises what the barrel's window is measured from.
+        let forward = rotation * Quat::from_rotation_x(aim.pitch) * Vec3::NEG_Z;
         // The blast's attachment on the model at the puppet's stretch, else its eye (T09-147).
         let eye = puppet.eye_point(self.ai_profile.eye_height);
         let origin = aim.origin.map_or_else(
@@ -3386,9 +3387,9 @@ impl PlaySession {
     }
 
     /// `delta` scaled by [`power_ups::SCORE_MULTIPLIER`] while [`PowerUpIndex::Score`] is active
-    /// (T09-049: `ggp_slSeriousScoreMultiplier`, `crate::power_ups` module docs) — every score
-    /// credit this session hands to [`Self::game_mode`]'s own `add_score` goes through this
-    /// first, so a kill or a pickup made during "serious score" is worth five times as much.
+    /// (T09-049: `ggp_slSeriousScoreMultiplier`, `crate::power_ups` module docs) — every kill's
+    /// score goes through this before [`Self::game_mode`]'s own `add_score`, so a kill made during
+    /// "serious score" is worth five times as much. A pickup's score does not (T09-834).
     fn scored(&self, delta: i64) -> i64 {
         if self.is_power_up_active(PowerUpIndex::Score) {
             delta.saturating_mul(power_ups::SCORE_MULTIPLIER)
@@ -3439,7 +3440,9 @@ impl PlaySession {
             self.gameplay
                 .collect_pickups(&hull, &mut self.vitals, &mut self.pickups, weapons);
         for p in &picked {
-            self.game_mode.add_score(self.scored(i64::from(p.score)));
+            // T09-834: a pickup's score goes to the game info, past the player brain's "serious
+            // score" multiplier (`item-classes.md` section 5 rule 7).
+            self.game_mode.add_score(i64::from(p.score));
             if let ItemEffect::PowerUp(index) = p.effect {
                 // T09-049: start/extend this power-up's own timer ("later end time wins",
                 // `crate::power_ups` module docs) — no deathmatch mode exists yet
@@ -3626,12 +3629,37 @@ impl PlaySession {
         self.boot.take()
     }
 
+    /// What a player who joins the level gets (boot type 8): the **current** chapter's health,
+    /// armour and ammunition, its weapons and, unless it takes the weapons away, the earlier
+    /// chapters' (`chapter-restore-players.md` section 1, row 8); `None` for a level without
+    /// chapters.
+    #[must_use]
+    pub fn join_inventory(&self) -> Option<PlayerCarry> {
+        let mut chapter = self
+            .gameplay
+            .current_chapter_start()?
+            .clone()
+            .for_enemies(self.enemy_multiplier());
+        if !chapter.lose_weapons {
+            chapter.weapons |= self.gameplay.earlier_chapter_weapons();
+        }
+        Some(chapter.level_start(None))
+    }
+
     /// What `boot` gives a player who held `before`, from the current chapter
     /// ([`ChapterStart::reboot`](crate::chapter_start::ChapterStart::reboot)); `None` for a level
     /// without chapters, which leaves the inventory as it is.
     #[must_use]
     pub fn boot_inventory(&self, boot: PlayerBoot, before: &PlayerCarry) -> Option<PlayerCarry> {
         let chapter = self.gameplay.current_chapter_start()?;
+        // T09-834: a team's respawn resets no world and takes no weapon: what the player holds, the
+        // earlier chapters' and this one's (`chapter-restore-players.md` section 1, boot type 6),
+        // which is what a continue gives.
+        let boot = if boot == PlayerBoot::Respawn && self.is_coop() {
+            PlayerBoot::Continue
+        } else {
+            boot
+        };
         // A death goes back to the weapons the chapter began with; a continue adds to what the
         // player held (`chapter-restore-players.md` section 1, column C).
         let saved = self.checkpoint.as_ref().and_then(|c| c.carry.as_ref());

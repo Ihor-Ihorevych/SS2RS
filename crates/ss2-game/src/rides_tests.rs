@@ -389,3 +389,25 @@ fn the_turrets_tilt_by_their_joints_and_carry_their_seats() {
     .unwrap();
     assert!(dino.gun_limits.is_none() && !dino.seats[0].on_gun);
 }
+
+/// T09-837: the seat of a rolling ball turns at the speed its file gives, not a hovercraft's.
+#[test]
+fn a_rolling_ball_s_seat_turns_at_its_own_speed() {
+    let member = |name: &str, value: f32| ss2_format_ep::ParamMember {
+        owner: "SRollingBallPuppetParams".into(),
+        name: name.into(),
+        value: ss2_format_ep::ParamValue::Float(value.into()),
+    };
+    let params = ss2_format_ep::EntityParams {
+        class_chain: Vec::new(),
+        root: ss2_format_ep::ParamObject {
+            class: "SRollingBallPuppetParams".into(),
+            members: vec![
+                member("rbpp_fMaxLinearVelocity", 15.0),
+                member("rbpp_fSeatRotationVelocity", 360.0),
+            ],
+        },
+    };
+    let turn = super::mobility(&params).unwrap().turn;
+    assert!((turn - std::f32::consts::TAU).abs() < 1e-5, "{turn}");
+}

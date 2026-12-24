@@ -789,3 +789,39 @@ fn a_part_along_the_axes_or_sheared_keeps_a_plain_box() {
     let sheared = Mat4::from_scale(Vec3::new(4.0, 1.0, 1.0)) * Mat4::from_rotation_y(0.7);
     assert!(turn_of(sheared).is_none());
 }
+
+/// T09-139: a set-apart placement with hulls of its own collides with them, not with its model's mesh.
+#[test]
+fn a_carried_placement_collides_with_its_own_hulls() {
+    let mut scene = scene();
+    let platform = *scene.instances.last().unwrap();
+    let mut own = scene.static_collision(&platform).unwrap().clone();
+    for p in &mut own.positions {
+        p.y *= 2.0;
+    }
+    let own = ss2_world::scene::OwnHulls {
+        animated: false,
+        model: platform.model,
+        collision: own,
+    };
+    scene.own_hulls.insert(SERIAL, own);
+    // What the entity turns into is of another model: these hulls are not its.
+    let mut later = platform;
+    later.model = u32::try_from(scene.models.len()).unwrap();
+    let phase = scene.models[platform.model as usize].clone();
+    scene.models.push(phase);
+    let of_later = scene.static_collision(&later);
+    assert_eq!(
+        of_later,
+        scene.models[later.model as usize].collision.as_ref()
+    );
+    let serials = mover_child_serials(&records());
+    assert_eq!(scene.detach_entities(&serials), 1);
+    let mut physics = build_static(&scene).unwrap();
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&records());
+    world.register_mover_parts(&scene);
+    physics.set_dynamic(world.colliders());
+    let (y, moving) = top_below(&physics, 0.0, 0.0).unwrap();
+    assert!(moving && (y - 0.6).abs() < 1e-3, "{y}");
+}

@@ -1100,6 +1100,7 @@ fn one_shot_series_take_the_shoot_animations_in_turn() {
         name: name.into(),
         seconds: 0.5,
         blasts: vec![BlastEvent {
+            first_pass_only: false,
             kind: BlastKind::Shoot,
             id: "B".into(),
             seconds: 0.1,

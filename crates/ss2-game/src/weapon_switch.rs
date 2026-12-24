@@ -114,15 +114,15 @@ pub fn strength_rank(index: u16) -> Option<u8> {
         .map(|p| p as u8)
 }
 
-/// The circular saw (0), the zap gun (1) and the Colt (12) — without the saw in `deathmatch`
+/// The circular saw (0), the zap gun (1) and the Colt (12) — without the zap gun in `deathmatch`
 /// (`docs/re/weapon-pickups.md` section 2, `samGetDefaultWeapons`).
 #[must_use]
 pub fn starting_weapons(deathmatch: bool) -> OwnedWeapons {
     let mut owned = OwnedWeapons::EMPTY;
     if !deathmatch {
-        owned.insert(0);
+        owned.insert(1);
     }
-    owned.insert(1);
+    owned.insert(0);
     owned.insert(12);
     owned
 }
@@ -694,6 +694,12 @@ impl PlayerWeapons {
     #[must_use]
     pub fn may_zoom(&self) -> bool {
         self.current == Some(crate::sniper_zoom::SNIPER) && self.pending_to.is_none()
+    }
+
+    /// Whether a ride has the weapons down ([`Self::set_riding`]).
+    #[must_use]
+    pub const fn put_down_for_ride(&self) -> bool {
+        self.riding
     }
 
     /// Say every frame whether the player sits in a ride. Getting in puts both weapons down and getting out takes

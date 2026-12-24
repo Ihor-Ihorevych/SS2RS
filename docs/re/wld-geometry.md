@@ -61,6 +61,8 @@ A **hull** (`CHull`, an aspect) is a collision shape:
 | `CPrimitiveHull` | 7,804 | a **primitive** described by `CPrimitiveHull.1` (`CPrimitiveDesc`: `PrimitiveType` + three floats) | `CDynamicBody` 3,247, `CKinematicBody` 1,708, `CHybridBody` 1,302, null 1,547 |
 | `CDummyHull`, `CForceFieldHull`, `CFluidHull` | 200 / 36 / not counted | markers, force fields and fluids | null |
 
+A static model entity has **one model hull or primitive hulls, never both** (T09-139, data scan of every discovered level: 21,193 and 226; 41 of the 226 also a dummy hull): its mechanism is made by name when the model has one, else from the mesh (`CStaticModelEntity::SetupCollision`). The loader collides the primitives in place of the mesh.
+
 `CHull.9` points to the owning entity's mechanism (checked for all 22,094 hulls of entities with a mechanism: no exception). A primitive hull with a **body** is a physics object (pickups, props, doors); a model hull without a body is static level geometry.
 
 **Primitive descriptors.** `PrimitiveType` values over all primitive hulls: 1 (4,534), 0 (1,410), 3 (959), 2 (901). Type 0 has only its first parameter set in 1,272 of 1,410 (a one-parameter shape: most likely a **sphere** of that radius; the pickups of the three smallest worlds all use 2.0), the other types use three parameters. The editor primitive renderables use the same descriptor class (types 1: 24,091, 4: 18,403, 0: 14,940, 3: 1,098, 2: 8).

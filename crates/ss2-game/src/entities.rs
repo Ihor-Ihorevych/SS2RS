@@ -846,6 +846,10 @@ pub struct PuppetRuntime {
     /// The characters that are not evil: their hits are not another enemy's.
     #[serde(default)]
     pub(crate) friends: Arc<BTreeSet<TargetId>>,
+    /// The puppets of its own character class (the same parameter file), itself among them: none
+    /// of them can hurt another but with an explosion.
+    #[serde(default)]
+    pub(crate) kin: Arc<BTreeSet<TargetId>>,
     /// How fast a fixed mount's gun turns, radians per second (`tpp_fRotationSpeed`); `None`
     /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
     /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
@@ -913,6 +917,9 @@ pub struct PuppetRuntime {
     /// The puppet's tactics, path markers and patrol (T09-046, [`crate::patrol`]).
     #[serde(default)]
     pub patrol: crate::patrol::PatrolState,
+    /// Where a puppet with an `en_fAllowedMovingRange` is tied to (T09-831).
+    #[serde(default)]
+    pub moving_range: crate::movers::MovingRange,
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
     #[serde(default)]
     pub ground: crate::ground::Ground,
@@ -1632,6 +1639,8 @@ enum PendingAttack {
 impl PuppetRuntime {
     /// Whether this puppet takes `hit` at all (T09-227; `docs/re/puppet-entity-classes.md`
     /// section 7, `ReceivesDamageFrom`, and `docs/re/puppet-damage.md` section 1 step 1). A hit
+    /// from another puppet of its own character class ([`Self::kin`]) counts only when it is an
+    /// explosion: kleers do not kill each other with their bones (T09-843). A hit
     /// with no dealer ([`crate::projectile::NO_DEALER`]: a script's damage), one the puppet
     /// dealt itself, and the kill sentinel always count. Otherwise an evil or neutral puppet
     /// takes it from anyone, and every other one (good, semi-neutral: the Simbas, the
@@ -1643,6 +1652,11 @@ impl PuppetRuntime {
             || hit.amount >= KILL_SENTINEL
         {
             return true;
+        }
+        if hit.damage_type != crate::projectile::DamageType::Explosion
+            && self.kin.contains(&hit.dealer)
+        {
+            return false;
         }
         if matches!(self.alignment, Alignment::Evil | Alignment::Neutral) {
             return true;
@@ -3433,6 +3447,7 @@ impl GameplayWorld {
             just_spawned: false,
             examine: None,
             friends: Arc::default(),
+            kin: Arc::default(),
             turn_rate: None,
             gun_accel: None,
             gun: crate::turret::GunMotion::default(),
@@ -3450,6 +3465,7 @@ impl GameplayWorld {
             senses: Senses::default(),
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
+            moving_range: crate::movers::MovingRange::default(),
             ground: crate::ground::Ground::default(),
             on_arc: false,
             riding: None,
@@ -4290,6 +4306,7 @@ impl GameplayWorld {
         if !dead.is_empty() {
             self.roster_serial += 1;
         }
+        self.note_wrecks();
         self.puppets.retain(|_, p| p.alive);
         gone + broken
     }
@@ -6712,7 +6729,7 @@ impl GameplayWorld {
                     }
                     PendingAttack::Shoot(..) | PendingAttack::Brain => true,
                 });
-            let steering = crate::ai::Steering {
+            let mut steering = crate::ai::Steering {
                 attack_allowed,
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
                 // T09-045: a navigation mover walks to its own waypoint instead, and a failed
@@ -6738,6 +6755,29 @@ impl GameplayWorld {
                 time_since_start: now - puppet.blackboard.mover_started,
                 movement_goal_override,
             };
+            // T09-831: a puppet tied to a place does not leave it after its foe. The marker
+            // movers, a patrol and a path are not held (`ValidateAndSetGoalPoint`).
+            let range = puppet.senses.allowed_moving_range;
+            if range >= 0.0 {
+                let centre = puppet
+                    .moving_range
+                    .centre(puppet.position, puppet.blackboard.foe);
+                let held = nav_command == NavCommand::Mover
+                    && match patrol.drive {
+                        patrol_glue::Drive::Free | patrol_glue::Drive::Steer(_) => true,
+                        patrol_glue::Drive::Goal(_) => patrol.uses_navigation,
+                        patrol_glue::Drive::Stand => false,
+                    };
+                if held {
+                    steering.confine(
+                        puppet.position,
+                        target,
+                        engagement.chase_speed,
+                        dt,
+                        (centre, range),
+                    );
+                }
+            }
             // T09-044: whenever the attack pacing says an attack is due, the brain's own action
             // selection (`crate::action_select::handle_moment`, moment `Action`) decides what
             // starts: the band's `Action` list from `enemy_attacks::band_handler` (a single
@@ -6985,6 +7025,8 @@ impl GameplayWorld {
                             facing::Look::At(facing::heading_of(d))
                         }),
                 };
+                // T09-831: at the last marker of a patrol it turns the way the marker faces.
+                let look = patrol.face.map_or(look, facing::Look::At);
                 let ava = brain_plan
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
@@ -6999,7 +7041,7 @@ impl GameplayWorld {
                     standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
                     allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
-                    cone: if look_ahead {
+                    cone: if look_ahead || patrol.face.is_some() {
                         0.0
                     } else {
                         motion.look_cone.to_radians()

@@ -123,7 +123,7 @@ The base `CWeaponItemEntity` (`weapon-classes.md` section 8) supplies `OnCreate`
 
 1. A placed ammunition item's `ai_aiAmmoIndex` equals the class's kind (10 classes, 733 items on this page and 194 more on the other pages: the script prints each); the pack's is -1.
 2. A placed weapon pickup's index is the class's; its quantity is the class constant; quantity, index, params links are set in every pickup of the 37 newer worlds (9 older worlds lack the quantity).
-3. Ammunition amounts: grenades 10, hand grenades 6, Klodovik 1, napalm 50, plasma 50, rockets 8, shells 20, sniper bullets 5, bullets 100, cannon balls 4; score 5 each; respawn 30 s.
+3. Ammunition amounts: grenades 10, hand grenades 6, Klodovik 1, napalm 50, plasma 50, rockets 8, shells 20, sniper bullets 5, bullets 100, cannon balls 4; score 5 each (the ammunition pack too: it has no score of its own, T09-834); respawn 30 s.
 4. Weapon pickup score 100, respawn 10 s (cannon 30 s).
 5. No world places `CColtItemEntity`, `CFlamerItemEntity`, `CZapGunItemEntity` or `CNapalmItemEntity`; weapons without an ammunition kind are never dropped.
 6. A container entry's kind is an `AmmoIndex` 0 to 11 and in the data 1 to 10; quantities are non-negative integers (0 occurs).
@@ -139,6 +139,6 @@ The base `CWeaponItemEntity` (`weapon-classes.md` section 8) supplies `OnCreate`
 1. **Amounts.** A rockets pickup in single player at multiplier 1 gives 8 rockets (cap 50); two give 16; at 49 rockets the count becomes 50 (clamp) and at 50 `IsNeeded` is false. A shells pickup gives 20.
 2. **Weapon pickup.** `CUziItemEntity`: index 4, quantity 100. A player without the Uzi takes it (`IsNeeded` true), receives the Uzi and 100 bullets; a player who has the Uzi and 1,000 bullets (the cap) does not take it.
 3. **Serious bomb.** The pickup (index 11, quantity 1) is needed by a player with 0 bombs even if the player already owns the weapon; in co-op with `sgp_bDisableSeriousBombs` the items are hidden.
-4. **Drop.** A player dying with the rocket launcher and 12 rockets drops a `CRocketLauncherItemEntity` with quantity 12 (not 8) that deletes itself after 10 s; a player dying with only the Colt drops nothing.
+4. **Drop.** A player dying in a deathmatch with the rocket launcher and 12 rockets drops a `CRocketLauncherItemEntity` with quantity 12 (not 8) that deletes itself after 10 s; a player dying with only the Colt drops nothing.
 5. **Pack.** A pack whose container holds (shells 100) gives 100 shells and nothing else; one with (bullets 300, plasma 200, rockets 5, shells 200) gives the four (script: 6 pack containers have exactly these contents).
 6. **Data.** 271 `SShellsItemEntity` in 47 worlds all with kind 9; 78 `SAmmoPackItemEntity` with kind -1; 34 `SSeriousBombItemEntity` all with `en_bOnlyFirstPlayerPicks` 1.

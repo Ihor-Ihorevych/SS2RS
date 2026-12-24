@@ -296,7 +296,8 @@
 //!
 //! An [`Instance`] takes the world rotation, translation and per-axis scale of its static model
 //! (`wld-geometry.md`); a negative scale is kept as it is (the renderer draws both faces). It is
-//! collidable when its entity has a hull and the model has collision.
+//! collidable when its entity has a hull and the model has collision, or the entity has primitive hulls of its own
+//! that stand for the model's ([`LevelScene::own_hulls`]).
 //!
 //! The spawn points (T07-040; `chapter-restore-players.md` sections 2.8 and 2.9, T01-210) follow
 //! the original's start rule:
@@ -352,7 +353,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::scene::{
     Attachment, BloomVolume, CollisionData, CollisionSurfaces, HazeVolume, Instance, LevelScene,
-    LoadProgress, LoadStage, Lods, ModelCull, ModelData, ModelPart, SkinnedInstance,
+    LoadProgress, LoadStage, Lods, ModelCull, ModelData, ModelPart, OwnHulls, SkinnedInstance,
     SkinnedModelData, SkyData, SpawnPoint,
 };
 use frame::Frame;
@@ -930,6 +931,7 @@ fn scene_of_world(
     let mut instance_source = Vec::new();
     // Same, for each skinned instance (T04-047).
     let mut skinned_instance_source = Vec::new();
+    let mut own_hulls = std::collections::BTreeMap::new();
     for (m, path) in world.static_models.iter().zip(&placement_model) {
         let skinned = path.as_ref().and_then(|p| skinned_index.get(p)).copied();
         let Some(model) = path
@@ -957,11 +959,27 @@ fn scene_of_world(
             rotation: rotation / length,
             scale: m.scale,
         };
+        // Hulls of the entity's own stand for its model's collision mesh (T09-139).
+        let mesh = if skinned.is_some() {
+            skinned_models[model as usize].collision.as_ref()
+        } else {
+            models[model as usize].collision.as_ref()
+        };
+        let mut collides = mesh.is_some();
+        if let Some(own) = crate::own_hulls::collision(&m.hulls, transform.matrix(), mesh) {
+            let own = OwnHulls {
+                animated: skinned.is_some(),
+                model,
+                collision: own,
+            };
+            own_hulls.insert(m.serial, own);
+            collides = true;
+        }
         if skinned.is_some() {
             skinned_instances.push(SkinnedInstance {
                 model,
                 transform,
-                collidable: m.has_hull && skinned_models[model as usize].collision.is_some(),
+                collidable: m.has_hull && collides,
                 // Its own player (T04-048), playing what the level says for this placement (T09-275).
                 animation: skin::placed_player(
                     &skinned_models[model as usize],
@@ -979,7 +997,7 @@ fn scene_of_world(
         instances.push(Instance {
             model,
             transform,
-            collidable: m.has_hull && models[model as usize].collision.is_some(),
+            collidable: m.has_hull && collides,
             // Set after the textures, below.
             lightmap: None,
             entity: Some(m.serial),
@@ -1287,6 +1305,7 @@ fn scene_of_world(
         crumbs,
         lights,
         material_sets,
+        own_hulls,
     };
     debug_assert!(scene.validate().is_ok(), "{:?}", scene.validate());
     (scene, loader.report)
