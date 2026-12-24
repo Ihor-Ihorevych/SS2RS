@@ -100,4 +100,5 @@ declared: 2 file references, 2 identifiers, 9 types, 3 objects
 file size   799 bytes
 explained   799 bytes (100.0000%)
   of which opaque (a word of unknown meaning or raw byte arrays): 10 bytes
+    6 bytes in 3 byte array(s) of CBlob.1
 undecoded   0 bytes in 0 range(s)

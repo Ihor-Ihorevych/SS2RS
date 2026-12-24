@@ -99,7 +99,7 @@ lines. Strings are the file's Latin-1 bytes shown as the characters with those c
 ## `--unknown`: what no decoder explained
 
 `--unknown` prints only the header lines and the coverage block, and exits `1` if any byte is undecoded. On the testkit fixture `broken` (object 1 has a member of a class with no known encoding, so
-objects 1 and 2 cannot be decoded):
+object 1 cannot be decoded; decoding goes on with object 2):
 
 ```
 $ meta-dump --unknown broken.meta
@@ -110,26 +110,32 @@ status: problems
 
 == coverage
 file size   406 bytes
-explained   377 bytes (92.8571%)
+explained   389 bytes (95.8128%)
   of which opaque (a word of unknown meaning or raw byte arrays): 4 bytes
-undecoded   29 bytes in 1 range(s)
-  0x00000169..0x00000186  29 bytes  in OBJS
+undecoded   17 bytes in 1 range(s)
+  0x00000169..0x0000017a  17 bytes  in OBJS
     reason: object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding
-    | 01 00 00 00 02 00 00 00 01 00 00 00 01 02 03 04 05 02 00 00 00 01 00 00 00 21 00 00 00
+    | 01 00 00 00 02 00 00 00 01 00 00 00 01 02 03 04 05
 
 == problems
 - object 1 (type 2) at byte 361 does not decode: invalid CTSEMETA object data: at byte 373: unsupported type 50: external type `CMysteryClass` has no known encoding
-- 2 of 3 object records were not decoded
+- 1 of 3 object records were not decoded
 ```
 
 How the numbers are made. Every byte of the file starts as unexplained. The tool marks the header, every frame section the container parser consumed (`INFO` to `OBTY`/`EDTY`, the `OBJS` tag and count,
-`EDOB`, the footer) and every object record that **decoded and ended exactly where the next record starts**. What stays unmarked is reported as a range with the section it lies in, the reason (the first
-decode error when the range starts where decoding stopped) and a hex preview. Object records are decoded in file order, so one record that fails hides **everything after it** up to `EDOB` (the
-decoder cannot find the next record without the previous one); that is a limit of the format, not of the tool. The ranges can be as small as one byte (a stray byte before `EDOB`).
+`EDOB`, the footer) and every object record that **decoded and ended exactly where the next record starts**. What stays unmarked is reported as a range with the section it lies in, the reason (the
+decode error when the range starts where a record failed) and a hex preview. The ranges can be as small as one byte (a stray byte before `EDOB`).
+
+**Resynchronizing (a heuristic).** The format does not say where a record ends, so after a record that fails to decode the tool searches forward for the header (object id and type) of that or a later
+`OBTY` entry. A candidate is taken only if its record decodes **and** ends where the following header (for the last entry: `EDOB` or the end of the object data) stands; at most 64 candidates are decoded
+for one failure. The skipped bytes stay undecoded, and the problem line and the range's reason say that the next record was found this way. Such a record can in principle be wrong. Without an
+acceptable candidate everything up to `EDOB` is one range, and the extra records after `EDOB` are then not read.
 
 **"Explained" is a statement about structure, not about meaning.** Bytes of raw byte arrays (`CStaticArray<UBYTE>`: texture pixels, vertex and index buffers, animation data) and the first `INFO`
 word (a flag of unknown meaning) are *read* by the decoder and so count as explained, but nobody knows what is in them. The report prints that share separately (`of which opaque`). The number to
 look at for "how much of the file do we understand" is `explained - opaque`.
+
+The raw byte arrays are also listed by the member that holds them (`Class.member`, with the number of arrays and their bytes, largest first), in the text coverage block and as `coverage.byte_arrays`.
 
 A file whose frame does not parse (bad magic, truncated, ...) gets `status: damaged`, the parser's message, the header if it is readable, and the rest of the file as one undecoded range.
 
@@ -182,7 +188,7 @@ computed from the sizes the format prescribes and **checked against the section 
   them; review the diff).
 - **Offsets**: every printed offset is checked against the real bytes (the tag at a chunk offset, the index at a reference offset, the type id at a type offset, the record header at an object offset),
   for format 8 and for the old formats 4, 5 and 7; the chunks must tile the file.
-- **Coverage**: on a fixture in which exactly 29 bytes are undecoded the report must give exactly that range, its section and its hex; one stray byte before `EDOB` must give one undecoded byte.
+- **Coverage**: on a fixture in which exactly 17 bytes are undecoded the report must give exactly that range, its section and its hex; one stray byte before `EDOB` must give one undecoded byte.
 - **Damage**: every truncation (all rejected) and three single-byte corruptions of every byte of five fixtures, in all three formats and with `--raw --unknown`; absurd counts in every counted section;
   noise. No panic, `decoded + undecoded == size`, ranges inside the file and in order.
 - **Binary**: the real `meta-dump` executable on files and on a synthetic install (the newest patch wins), exit codes 0/1/2, determinism between runs.
@@ -244,8 +250,8 @@ CTSEMETA is compared as one section. Only the common length is compared, and byt
 
 - **The meaning of the bytes.** "Explained" means the generic decoder read them; raw byte arrays (about three quarters of the bytes of the install) and the `INFO` flag word are opaque. `meta-dump` does not
   interpret them (that is what the per-format loaders are for).
-- **Values are generic.** Members are named by the file's own numbers (`CTestItem.1`), not by game field names, and no class-specific view exists.
-- **Object records after a failed one** are not decoded, so on a file where decoding stops everything after it up to `EDOB` is one range. Resynchronizing would need knowledge the format does not give.
+- **Values are generic.** Members are named by the file's own numbers (`CTestItem.1`); only the menu layout and puppet record classes that a spec names also show the declared name
+  (`SPuppetHealthParams.1 (php_slMaxHealth)`, `src/labels.rs`). No class-specific view exists.
 - **A hex-only mode for files whose frame does not parse** exists only as the damaged report (the readable header and one undecoded range); no table is recovered from a half-readable frame.
 - **RON is checked against this repository's own parser only**, not the `ron` crate (not in the dependency tree). The subset used (anonymous structs, lists, strings, numbers, `None`, the `implicit_some`
   extension) is plain RON, but that was not machine-verified against the crate.
