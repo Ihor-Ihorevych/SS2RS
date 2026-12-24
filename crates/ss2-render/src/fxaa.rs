@@ -5,6 +5,8 @@
 //! before the interface is drawn on top. No multisampling is involved, so it costs one extra texture and one pass.
 //! The shader is `fxaa.wgsl`; its tuning is [`FxaaSettings`], the usual values of the algorithm.
 
+use crate::guarded::GuardedDevice;
+
 use ss2_render_api::anti_aliasing::FxaaSettings;
 
 struct Scene {
@@ -22,6 +24,9 @@ pub(crate) struct FxaaGpu {
     format: wgpu::TextureFormat,
     settings: FxaaSettings,
     scene: Option<Scene>,
+    /// The pipeline and the scene texture were made (T04-153): when the driver refused one, the picture goes on without
+    /// FXAA.
+    ok: bool,
 }
 
 impl FxaaGpu {
@@ -69,7 +74,7 @@ impl FxaaGpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let (pipeline, ok) = device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
             label: Some("fxaa"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -114,32 +119,49 @@ impl FxaaGpu {
             format,
             settings: FxaaSettings::default(),
             scene: None,
+            ok,
         }
     }
 
     /// The texture the world is drawn into this frame, made or remade for `size`: the view in the frame's format
-    /// (what the drawing passes use).
-    pub(crate) fn scene(&mut self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+    /// (what the drawing passes use). `fallback` (the frame) instead when FXAA cannot be had: the pipeline or the
+    /// texture was refused, and [`FxaaGpu::encode`] then draws nothing.
+    pub(crate) fn scene(
+        &mut self,
+        device: &wgpu::Device,
+        size: (u32, u32),
+        fallback: &wgpu::TextureView,
+    ) -> wgpu::TextureView {
+        if !self.ok {
+            return fallback.clone();
+        }
         let size = (size.0.max(1), size.1.max(1));
         if self.scene.as_ref().is_none_or(|s| s.size != size) {
             let stored = self.format.remove_srgb_suffix();
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("fxaa scene"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
+            let Some(texture) = crate::guarded::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("fxaa scene"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: stored,
+                    // COPY_SRC: the refraction reads a copy of the picture (T04-078).
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[self.format],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: stored,
-                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[self.format],
-            });
+            ) else {
+                self.ok = false;
+                self.scene = None;
+                return fallback.clone();
+            };
             let view = |format| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
                     format: Some(format),
@@ -163,7 +185,7 @@ impl FxaaGpu {
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::TextureView,
     ) {
-        let Some(scene) = &self.scene else {
+        let Some(scene) = self.scene.as_ref().filter(|_| self.ok) else {
             return;
         };
         let s = &self.settings;

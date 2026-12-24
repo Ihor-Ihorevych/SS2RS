@@ -24,6 +24,7 @@ use super::{
     TextureHandle, WorldGpu, fog_neutral,
 };
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
 use crate::particles::blend_state;
 use ss2_render_api::scene_data::MeshVertex;
 
@@ -437,7 +438,7 @@ impl PassesGpu {
             (_, false) => (&self.pass_shader, &self.pass_layout),
             (_, true) => (&self.pass_shader, &self.pass_skinned_layout),
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
             label: Some("material pass"),
             layout: Some(layout),
             vertex: wgpu::VertexState {

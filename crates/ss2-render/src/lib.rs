@@ -26,6 +26,9 @@ mod gpu_errors_gpu_tests;
 mod gpu_timer;
 #[cfg(test)]
 mod gpu_timer_gpu_tests;
+mod guarded;
+#[cfg(test)]
+mod guarded_gpu_tests;
 mod hud_frame;
 mod image_diff;
 mod images;
