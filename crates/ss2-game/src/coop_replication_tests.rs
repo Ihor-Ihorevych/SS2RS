@@ -2448,3 +2448,35 @@ fn a_late_joiner_looks_as_the_current_chapter_does() {
     apply_snapshot(&mut replica, 2, 0, &bytes);
     assert_eq!((replica.camera.yaw(), replica.camera.pitch()), (0.5, 0.1));
 }
+
+/// T08-111: the others hear and see a seat fire his gun when he does, not when the fire key throws a prop he holds or
+/// shoots a ride's guns (his own weapons are put down or his hands are full then).
+#[test]
+fn others_are_not_told_of_a_gun_that_is_not_fired() {
+    use crate::coop::held;
+    let (mut host, _) = pair();
+    let slot = PlayerSlot(1);
+    host.seat_player(slot, "Two");
+    host.set_held_weapon(slot, Some(2));
+    host.step_seats(&[], DT);
+    let fired = |host: &mut PlaySession| {
+        take_events(host)
+            .iter()
+            .filter_map(|b| NetEvent::decode(b))
+            .any(|e| matches!(e, NetEvent::WeaponFired { .. }))
+    };
+    let _ = fired(&mut host);
+    let fire = NetInput {
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    // The prop in his hands is thrown by the key.
+    host.as_player(slot, |s| s.fire_taken = true);
+    host.step_seats(&[(slot, fire)], DT);
+    assert!(!fired(&mut host), "a throw is no shot");
+    // Hands free again: the key fires the gun.
+    host.step_seats(&[(slot, NetInput::default())], DT);
+    host.as_player(slot, |s| s.fire_taken = false);
+    host.step_seats(&[(slot, fire)], DT);
+    assert!(fired(&mut host), "a shot is told");
+}

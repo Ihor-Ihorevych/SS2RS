@@ -89,6 +89,18 @@ jobs:
           cp LICENSE NOTICE README.md "dist/${name}/"
           ls -l "dist/${name}"
 
+      - name: The programs need nothing that is not a part of Windows (T12-022)
+        if: runner.os == 'Windows'
+        run: |
+          name="${{ steps.meta.outputs.name }}"
+          for program in "dist/${name}"/*.exe; do
+            if dlls=$(grep -aoiE '(vcruntime|msvcp|concrt)[0-9a-z_]*\.dll' "${program}" | sort -u) && [ -n "${dlls}" ]; then
+              echo "::error::${program} needs the Visual C++ package: ${dlls}"
+              exit 1
+            fi
+            echo "${program}: no Visual C++ runtime needed"
+          done
+
       - name: Smoke-test the packaged binary
         run: |
           name="${{ steps.meta.outputs.name }}"
