@@ -150,6 +150,9 @@ pub struct Mobility {
     /// A walker without the strafe ability (the dinosaurs): it turns its body to where the keys
     /// send it and walks there, instead of side-stepping (T09-285).
     pub turns_to_walk: bool,
+    /// How a rolling ball jumps (T09-849); `None` for every other ride.
+    #[serde(default)]
+    pub ball_jump: Option<crate::hover::BallJump>,
     /// How a walking ride's body turns (T09-495); `None` for a ride that is not a walker.
     #[serde(default)]
     pub footing: Option<Footing>,
@@ -669,6 +672,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
             lean: lean_of(root),
             hover: hover_of(root),
             turns_to_walk: false,
+            ball_jump: None,
             footing: None,
         });
     }
@@ -689,8 +693,21 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         lean: None,
         hover: None,
         turns_to_walk: false,
+        ball_jump: Some(ball_jump_of(&params.root)),
         footing: None,
     })
+}
+
+/// The jump of a rolling ball's parameter file.
+fn ball_jump_of(root: &ParamObject) -> crate::hover::BallJump {
+    let most = number(root, "rbpp_fMaxJumpVelocity").unwrap_or(0.0);
+    crate::hover::BallJump {
+        jump: (number(root, "rbpp_fMinJumpVelocity").unwrap_or(most), most),
+        slope_cos: number(root, "rbpp_fMaxValidSlopeForJump")
+            .unwrap_or(60.0)
+            .to_radians()
+            .cos(),
+    }
 }
 
 /// The suspension, jets and jump of a hovercraft's parameter file; `None` when it names no spring.
@@ -763,6 +780,7 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
         lean: None,
         hover: None,
         turns_to_walk: motion.abilities & crate::motion::MA_CAN_STRAFE_H == 0,
+        ball_jump: None,
         footing: Some(Footing {
             standing_turn: land.standing_rotation.max.to_radians(),
             look_cone: motion.look_cone.to_radians(),
