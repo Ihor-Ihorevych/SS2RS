@@ -2034,6 +2034,14 @@ impl Renderer {
         self.world.set_vis_boxes(boxes, placements, flares);
     }
 
+    /// More placements (by model-to-world matrix) and the vis box each is in, for the items, props and doors made after
+    /// the level was sent (RFC 0013 amendment 60, T04-145): they are judged like the placements of
+    /// [`Renderer::set_vis_boxes`], whose boxes they name. Give a placement that stays where it is; one that moves is
+    /// drawn as long as it is not in the list. Call it before the batches that hold the placements are set.
+    pub fn add_vis_placements(&mut self, placements: &[(ss2_core::math::Mat4, Option<usize>)]) {
+        self.world.add_vis_placements(placements);
+    }
+
     /// Which vis box's group the effect of each entity (by its serial) is in, for [`Renderer::hidden_vis_effects`]; the
     /// boxes are those of [`Renderer::set_vis_boxes`]. Replaces the earlier list.
     pub fn set_vis_effects(&mut self, effects: impl IntoIterator<Item = (u32, usize)>) {

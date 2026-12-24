@@ -110,6 +110,7 @@ mod touch_options;
 mod touch_overlay;
 mod tracers;
 mod viewmodel;
+mod vis_things;
 mod weapon_keys;
 mod weapon_loops;
 mod wizard_scene;

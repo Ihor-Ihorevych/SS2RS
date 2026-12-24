@@ -1324,6 +1324,16 @@ New:
   itself leaves out, asked before the frame.
 - `ss2_particles::ParticleSystem::set_hidden`: leaves an effect out of the frames built; it is stepped as ever.
 
+### Amendment 60: items, props and doors in a vis group (T04-145)
+
+- `ss2_format_wld::World::vis_things` and `ss2_world::scene::LevelScene::vis_things`: the box of each entity that is no
+  static model and whose model is in a group (items, props, doors, portals, characters), by the entity's serial in the
+  file.
+- `ss2_render::Renderer::add_vis_placements`: more placements by matrix with their box, for what the app makes after
+  the level was sent (items, props and doors); judged like those of `set_vis_boxes`, and a placement given two boxes is
+  in none. Call it before the batches that hold them are set. Give only a placement that stays where it is: one that is
+  not given is drawn wherever the eye is.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

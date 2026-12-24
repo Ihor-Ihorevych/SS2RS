@@ -391,12 +391,26 @@ impl LevelParticles {
 
     /// Hand this frame's particles, as `camera` sees them, to `renderer` (loading the textures they need the first
     /// time).
-    pub(crate) fn draw(&mut self, renderer: &mut Renderer, vfs: Option<&dyn Vfs>, camera: &Camera) {
+    ///
+    /// `item_groups` is the vis box of each item that is in one ([`crate::item_render::ItemDraws::groups`]): the glow
+    /// of an item past its box's distance is left out like the item.
+    pub(crate) fn draw(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        camera: &Camera,
+        item_groups: &BTreeMap<EntityId, usize>,
+    ) {
         self.keep_up(renderer);
         let hidden = renderer.hidden_vis_effects(camera);
         for e in &self.entities {
             let off = e.serial.is_some_and(|s| hidden.contains(&s));
             self.system.set_hidden(e.handle, off);
+        }
+        if !item_groups.is_empty() {
+            let mut drawn = Vec::new();
+            renderer.vis_groups_drawn(camera, &mut drawn);
+            self.items.hide(&mut self.system, item_groups, &drawn);
         }
         self.system.build_frame(camera, &mut self.frame);
         self.textures.resize(self.system.textures().len(), None);

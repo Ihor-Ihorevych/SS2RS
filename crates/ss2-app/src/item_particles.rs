@@ -94,6 +94,22 @@ impl ItemParticles {
         self.follow(items, system);
     }
 
+    /// Leave out the glow of each item whose vis group `drawn` says is not drawn (`groups` is the group of each item
+    /// that is in one), and put it back for the rest.
+    pub(crate) fn hide(
+        &self,
+        system: &mut ParticleSystem,
+        groups: &BTreeMap<EntityId, usize>,
+        drawn: &[bool],
+    ) {
+        for (entity, &handle) in &self.live {
+            let off = groups
+                .get(entity)
+                .is_some_and(|&g| drawn.get(g) == Some(&false));
+            system.set_hidden(handle, off);
+        }
+    }
+
     fn follow<'a>(
         &mut self,
         items: impl Iterator<Item = (EntityId, &'a str, Mat4)>,
@@ -154,5 +170,39 @@ mod tests {
         assert_eq!(system.len(), 1, "one per item whose model has an effect");
         particles.follow(std::iter::empty(), &mut system);
         assert_eq!(system.len(), 0, "taken with the item");
+    }
+
+    #[test]
+    fn the_glow_of_an_item_in_a_hidden_vis_group_is_left_out() {
+        let effect = Arc::new(effect(1, 0.0, 10.0, 1.0));
+        let mut particles = ItemParticles {
+            effects: BTreeMap::from([("glowing".to_string(), effect)]),
+            live: BTreeMap::new(),
+        };
+        let mut system = ParticleSystem::new(SystemConfig::default());
+        let (a, b) = (EntityId::new(1, 0), EntityId::new(2, 0));
+        let at = Mat4::from_translation(Vec3::new(0.0, 0.0, -10.0));
+        particles.follow(
+            [(a, "glowing", at), (b, "glowing", at)].into_iter(),
+            &mut system,
+        );
+        for _ in 0..30 {
+            system.update(1.0 / 60.0, Vec3::ZERO);
+        }
+        let camera = ss2_render_api::Camera::default();
+        let vertices = |system: &mut ParticleSystem| {
+            let mut frame = ss2_render_api::particles::ParticleFrame::default();
+            system.build_frame(&camera, &mut frame);
+            frame.vertices.len()
+        };
+        let both = vertices(&mut system);
+        assert!(both > 0);
+        // `a` is in group 1, `b` in no group: only `a` goes.
+        let groups = BTreeMap::from([(a, 1)]);
+        particles.hide(&mut system, &groups, &[true, false]);
+        let one = vertices(&mut system);
+        assert!(one > 0 && one < both, "{one} of {both}");
+        particles.hide(&mut system, &groups, &[false, true]);
+        assert_eq!(vertices(&mut system), both, "back when the group is seen");
     }
 }

@@ -246,8 +246,12 @@ impl Stage {
     pub(super) fn picture(&mut self, camera: &Camera, name: &str, particles: bool) -> Vec<u8> {
         self.puppets();
         if particles {
-            self.particles
-                .draw(&mut self.renderer, Some(self.game.vfs()), camera);
+            self.particles.draw(
+                &mut self.renderer,
+                Some(self.game.vfs()),
+                camera,
+                &Default::default(),
+            );
         } else {
             self.renderer
                 .set_particles(&ParticleFrame::default())
@@ -672,16 +676,22 @@ fn heavy(stage: &mut Stage) {
     let mut time = |particles: bool| {
         stage.picture(&cam, "heavy_fight", particles);
         if particles {
-            stage
-                .particles
-                .draw(&mut stage.renderer, Some(stage.game.vfs()), &cam);
+            stage.particles.draw(
+                &mut stage.renderer,
+                Some(stage.game.vfs()),
+                &cam,
+                &Default::default(),
+            );
         }
         let started = std::time::Instant::now();
         for _ in 0..30 {
             if particles {
-                stage
-                    .particles
-                    .draw(&mut stage.renderer, Some(stage.game.vfs()), &cam);
+                stage.particles.draw(
+                    &mut stage.renderer,
+                    Some(stage.game.vfs()),
+                    &cam,
+                    &Default::default(),
+                );
             }
             stage
                 .renderer

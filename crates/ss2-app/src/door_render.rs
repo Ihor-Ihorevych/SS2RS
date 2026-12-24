@@ -81,6 +81,7 @@ use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, model_part_uvs, pass_looks,
     shade_look, skinned_part_uvs, skinned_refraction,
 };
+use crate::vis_things::VisThings;
 
 /// How far into the open animation a door at `openness` (`[0, 1]`) shows, given the clip's own
 /// `duration` (module docs): the one formula that makes opening play the clip forwards and
@@ -400,6 +401,7 @@ pub(crate) fn rebuild(
     world: &mut GameplayWorld,
     cache: &mut DoorModelCache,
     base_skinned: &[SkinnedDraw],
+    vis: &mut VisThings,
 ) -> (
     Vec<SkinnedDraw>,
     Vec<WorldBatch>,
@@ -414,6 +416,8 @@ pub(crate) fn rebuild(
         model_transform: Mat4,
         model_path: Option<String>,
         open_anim: Option<String>,
+        /// The vis box whose group it is in (T04-145).
+        group: Option<usize>,
     }
     let snaps: Vec<Snap> = world
         .doors()
@@ -424,6 +428,7 @@ pub(crate) fn rebuild(
                 model_transform: placement.model_transform,
                 model_path: placement.model_path.clone(),
                 open_anim: placement.open_anim.clone(),
+                group: None,
             })
         })
         .chain(
@@ -435,6 +440,7 @@ pub(crate) fn rebuild(
                     model_transform,
                     model_path: Some(model.to_string()),
                     open_anim: Some("Activate".to_string()),
+                    group: None,
                 }),
         )
         .chain(
@@ -446,8 +452,13 @@ pub(crate) fn rebuild(
                     model_transform,
                     model_path: Some(model.to_string()),
                     open_anim: Some("Opening".to_string()),
+                    group: None,
                 }),
         )
+        .map(|snap| Snap {
+            group: vis.group_of(world, snap.id, &snap.model_transform),
+            ..snap
+        })
         .collect();
 
     let mut draws = base_skinned.to_vec();
@@ -558,6 +569,13 @@ pub(crate) fn rebuild(
         resolved.insert(snap.id);
         report.resolved += 1;
     }
+    // T04-145: a door in a vis group is not drawn past its box's distance; it collides all the same.
+    let placed: Vec<(Mat4, Option<usize>)> = snaps
+        .iter()
+        .filter(|s| s.group.is_some() && resolved.contains(&s.id))
+        .map(|s| (s.model_transform, s.group))
+        .collect();
+    renderer.add_vis_placements(&placed);
     (
         draws,
         batches,
@@ -807,8 +825,14 @@ mod tests {
                 continue;
             }
             total_doors += world.door_count();
-            let (draws, batches, door_draws, report) =
-                rebuild(&mut renderer, &vfs, &mut world, &mut cache, &[]);
+            let (draws, batches, door_draws, report) = rebuild(
+                &mut renderer,
+                &vfs,
+                &mut world,
+                &mut cache,
+                &[],
+                &mut VisThings::default(),
+            );
             total_resolved += report.resolved;
             if report.resolved > 0 {
                 assert!(
