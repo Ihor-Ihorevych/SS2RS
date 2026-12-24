@@ -2675,13 +2675,13 @@ impl PlaySession {
         // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
-        // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
+        // T08-037: a player just seated or just out of a ride has a moment of grace.
         // T09-807: the god cheat stops every hit, the lethal ones too (`trigger-area-rules.md` 6).
         if self.cheat_god {
             return;
         }
         let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
-            || self.spawn_protection > 0.0
+            || self.spawn_protected()
             || self.gameplay.current_camera().is_some()
             // T09-773: a script's `BeInvulnerable`.
             || self.gameplay.player_script_invulnerable(self.active_slot());
@@ -3731,6 +3731,12 @@ impl PlaySession {
         for flung in self.gameplay.take_flung_tools() {
             self.fx.push(CombatFx::ToolFlew(flung));
         }
+    }
+
+    /// Whether the moment of grace of a player just booted or out of a ride shields him now:
+    /// never while he rides (`IsInvulnerable` of the player's brain).
+    fn spawn_protected(&self) -> bool {
+        self.spawn_protection > 0.0 && self.riding().is_none()
     }
 
     /// The collision world of the level, for presentation that falls on it (T09-160's debris).

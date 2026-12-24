@@ -567,9 +567,9 @@ impl PlaySession {
         self.push_session_rules();
         self.as_player(slot, |s| {
             s.respawn();
-            // T08-037: a moment with no damage for a player who just came in. A stand-in: the
-            // original's value is not known.
-            s.spawn_protection = SPAWN_PROTECTION;
+            // T08-037: no damage for a player who just came in; the clock starts with his
+            // first action.
+            s.spawn_protection = UNTIL_HE_ACTS;
             // T08-076: not on top of each other: the original's table of whole metres around the
             // chapter's start (`docs/re/door-mover-rules.md` section 10), in the chapter's frame.
             if slot.0 > 0 {
@@ -643,6 +643,7 @@ impl PlaySession {
         }
         let mut skip = false;
         let mut pinged = Vec::new();
+        let mut acted = Vec::new();
         for (slot, input) in inputs {
             if let Some(Some(seat)) = self.seat_info.get_mut(slot.index())
                 && input.is_sane()
@@ -655,7 +656,15 @@ impl PlaySession {
                     pinged.push(*slot);
                 }
                 seat.last_input = *input;
+                acted.push(*slot);
             }
+        }
+        for slot in acted {
+            self.as_player(slot, |s| {
+                if s.spawn_protection == UNTIL_HE_ACTS {
+                    s.spawn_protection = SPAWN_PROTECTION;
+                }
+            });
         }
         if skip && let Some(current) = self.gameplay.current_camera() {
             self.gameplay.camera_user_break(current.entity);
@@ -746,9 +755,13 @@ impl PlaySession {
     }
 }
 
-/// Seconds of no damage for a player just seated (T08-037). **Stand-in**: the original's
-/// value is not known.
-pub const SPAWN_PROTECTION: f32 = 1.5;
+/// Seconds of no damage for a player just seated, from his first action
+/// (`docs/re/players-session-classes.md` 7.5: the multiplayer boot protection). It does not
+/// shield him while he rides ([`PlaySession::spawn_protected`]).
+pub const SPAWN_PROTECTION: f32 = 3.0;
+
+/// `spawn_protection` of a seat whose client has not acted yet: the time does not run.
+const UNTIL_HE_ACTS: f32 = f32::MAX;
 
 /// One seat of the session besides its body.
 pub(super) struct SeatInfo {
@@ -952,7 +965,7 @@ impl coop::CoopHost for PlaySession {
 
     fn protect_joiner(&mut self, slot: u8) {
         self.as_player(PlayerSlot(slot), |s| {
-            s.spawn_protection = s.spawn_protection.max(SPAWN_PROTECTION);
+            s.spawn_protection = UNTIL_HE_ACTS;
         });
     }
 

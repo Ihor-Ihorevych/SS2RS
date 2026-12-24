@@ -141,6 +141,12 @@ enum Phase {
     Playing(Box<Playing>),
 }
 
+/// Whether the combo wielding switch is refused now: while riding, with the hands full or
+/// through the sniper's scope.
+fn dual_barred(session: &PlaySession, zoom: Option<&SniperZoom>) -> bool {
+    session.riding().is_some() || session.hands_busy() || zoom.is_some_and(SniperZoom::is_zoomed)
+}
+
 struct Playing {
     session: PlaySession,
     /// This level's sounds (T06-024): its sound entities and the player's weapon.
@@ -2498,6 +2504,7 @@ impl App {
             && let Some(Phase::Playing(playing)) = &mut self.phase
             && let Some(weapons) = playing.weapons.as_mut()
         {
+            weapons.bar_dual_wielding(dual_barred(&playing.session, playing.sniper_zoom.as_ref()));
             weapons.hold_choose_left(pressed && !cutscene);
         }
         // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
@@ -2577,16 +2584,9 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.session.riding().is_some()
-            || playing.session.hands_busy()
-            || playing
-                .sniper_zoom
-                .as_ref()
-                .is_some_and(SniperZoom::is_zoomed)
-        {
-            return;
-        }
+        let barred = dual_barred(&playing.session, playing.sniper_zoom.as_ref());
         if let Some(weapons) = playing.weapons.as_mut() {
+            weapons.bar_dual_wielding(barred);
             weapons.toggle_dual_wielding();
         }
     }
@@ -3216,6 +3216,10 @@ impl App {
                 if let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
+                    weapons.bar_dual_wielding(dual_barred(
+                        &playing.session,
+                        playing.sniper_zoom.as_ref(),
+                    ));
                     weapons.hold_choose_left(self.controls.choose_left_held());
                     self.hud.set_choosing_left(weapons.choosing_left());
                     weapons.set_alt_trigger(

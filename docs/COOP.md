@@ -136,8 +136,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   menu entry for it yet).
 - **Enemies** pick the nearest living player; their toughness scales with the number of players.
 - **Dying.** Lives are per seat and a team rule applies: a seat should not stay dead for good while a teammate lives
-  (T08-055). A respawn at a checkpoint gives a short protection of 1.5 s (the value is a guess, not measured against the
-  original). A dead player watches a living teammate from behind (T08-061): **secondary fire** (right mouse button) shows the next living teammate and **jump** the previous one (both can be rebound in the controls menu); the watched player's name and the two keys show low on the screen. The camera is pulled in where a wall is in the way, the view moves on by itself when the watched player dies, and it returns to your own body at the respawn (fire, after the first second). With nobody alive the usual death view stays. Each player respawns alone, while the team has lives left (T08-023b); a team with no lives left sees "Game over", and the host's Continue refills the lives and restarts the chapter for everyone.
+  (T08-055). A player who joins is protected for 3 s from his first action, as in the original, and not while he rides. A dead player watches a living teammate from behind (T08-061): **secondary fire** (right mouse button) shows the next living teammate and **jump** the previous one (both can be rebound in the controls menu); the watched player's name and the two keys show low on the screen. The camera is pulled in where a wall is in the way, the view moves on by itself when the watched player dies, and it returns to your own body at the respawn (fire, after the first second). With nobody alive the usual death view stays. Each player respawns alone, while the team has lives left (T08-023b); a team with no lives left sees "Game over", and the host's Continue refills the lives and restarts the chapter for everyone.
 - **Cutscenes (T08-075).** A script's camera sequence runs on the host; each client plays the same clip from its own data (letterbox, fade, no HUD, the listener at the camera) while its world keeps following the snapshots behind it, and it ends when the host's camera ends. Fire or secondary fire on a client is sent to the host, which breaks the camera for the script as if its own player had pressed it: **any player can skip** (the original sends `UserBreak` from a client to the host). A client that joins during a sequence sees none; one that leaves ends nothing. Stand-ins: the clip starts on the client when the message arrives (a little after the host's), and a camera or clip the client's data lacks shows nothing.
 - **Weapons and ammo belong to the host's copy of your seat.** What you pick up and which weapon you hold is decided by the
   host and shown to you; your weapon keys are requests.
@@ -149,7 +148,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Joining a running game** works at any time while there is a free seat: the new player loads the host's level, says
   it is ready, and then gets the whole world in one go (about half a second on a good link; a big world is sent at a pace
   that leaves the other players' stream alone). He appears at the current chapter's start place, a step to the side of
-  the others there, with the chapter's weapons and 1.5 s of protection; while his game is still loading his body is
+  the others there, with the chapter's weapons and protection for 3 s from his first action; while his game is still loading his body is
   protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far and scripted music are not carried over.
 
 ## 5. Diagnostics
@@ -243,7 +242,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
 - The dedicated server is `ss2-app --dedicated` (T08-004); it answers the LAN search with its name, level, players and password flag (T08-019b), and `docs/DEDICATED_SERVER.md` has its small Linux build. The older `ss2-server` program still serves no game.
-- The spawn protection value (1.5 s) and a few co-op rules are stand-ins (the roadmap lines T08-052 and T08-055 are done; what
+- A few co-op rules are stand-ins (the roadmap lines T08-052 and T08-055 are done; what
   they and `T08-068` left is listed there). The dead body of another player is a stand-in too.
 - Prediction near enemies, foliage and props still corrects more often than it should on a slow link (T08-071, partly done:
   on the village at 117 ms the corrections fell from 565 to 89 in 27 s, the largest 0.24 m, no snap; the cause left is the

@@ -6,7 +6,7 @@ use ss2_core::math::Vec3;
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
-use crate::coop::{CoopReplica as _, PlayerSlot};
+use crate::coop::{CoopReplica as _, NetInput, PlayerSlot};
 use crate::damage::{Damage, Dealer};
 use crate::play::{DeathCause, PLAYER_TARGET, PlayInput, PlaySession};
 use crate::projectile::{DamageType, Explosion};
@@ -22,9 +22,9 @@ fn team() -> PlaySession {
         s.update(&PlayInput::default(), DT);
     }
     assert!(s.seat_player(PlayerSlot(1), "Two"));
-    s.step_seats(&[], DT);
-    // Past the spawn protection of the new seat.
-    for _ in 0..120 {
+    // Past the spawn protection of the new seat: it runs from his first action.
+    s.step_seats(&[(PlayerSlot(1), NetInput::default())], DT);
+    for _ in 0..200 {
         s.step_seats(&[], DT);
     }
     s
@@ -216,7 +216,8 @@ fn the_dead_flag_and_the_stats_of_a_seat_reach_the_replica() {
 fn team_of_three() -> PlaySession {
     let mut s = team();
     assert!(s.seat_player(PlayerSlot(2), "Three"));
-    for _ in 0..150 {
+    s.step_seats(&[(PlayerSlot(2), NetInput::default())], DT);
+    for _ in 0..200 {
         s.step_seats(&[], DT);
     }
     s
