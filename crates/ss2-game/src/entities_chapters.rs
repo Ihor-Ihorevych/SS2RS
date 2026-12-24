@@ -61,7 +61,7 @@ use ss2_physics::query::DynamicCollider;
 use super::level_flow::{ObjectiveSave, StaticSoundCommand, StaticSoundMode};
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::chapter_start::ChapterStart;
-use crate::items::ItemEffect;
+use crate::items::{ItemEffect, effect_for_class};
 use crate::triggers::GameEvent;
 
 /// Most links followed along a chapter chain (`SetCurrentChapter`'s own guard against a loop).
@@ -146,6 +146,9 @@ pub(super) struct Chapters {
     pub(super) level_exit: Option<String>,
     /// `SBaseEntity.1` of every placed entity that names a chapter.
     linked: BTreeMap<EntityId, EntityId>,
+    /// The weapons of the pickups placed in each chapter, a bit per index (T09-834). Kept apart
+    /// from the items, which are gone once taken.
+    placed_weapons: BTreeMap<EntityId, u32>,
     /// How many entities the boot rule left shut down.
     shut_down: usize,
     /// The chapters with `en_bAutoFallDown` off.
@@ -195,6 +198,9 @@ impl GameplayWorld {
             if let Some(chapter) = linked(record, &MemberKey::named("SBaseEntity", "1"), &entity_of)
             {
                 self.chapters.linked.insert(id, chapter);
+                if let Some(ItemEffect::Weapon { index, .. }) = effect_for_class(&record.class) {
+                    *self.chapters.placed_weapons.entry(chapter).or_insert(0) |= 1 << index;
+                }
             }
             if record.class == "CWorldInfoEntity" {
                 if let Some(first) = linked(
@@ -314,17 +320,24 @@ impl GameplayWorld {
     }
 
     /// A bit per weapon that the chapters before the current one add, counted from the last of
-    /// them that takes the weapons away (`AddWeaponsFromPastChapters`).
+    /// them that takes the weapons away, and per weapon pickup placed in those chapters; no
+    /// pickup counts when the current chapter takes the weapons away
+    /// (`AddWeaponsFromPastChapters`).
     #[must_use]
     pub fn earlier_chapter_weapons(&self) -> u32 {
         let current = self.chapters.current;
+        let loses = current
+            .and_then(|c| self.chapters.starts.get(&c))
+            .is_some_and(|c| c.lose_weapons);
         self.chapter_chain()
             .into_iter()
             .take_while(|&c| current.is_some_and(|now| c != now))
-            .filter_map(|c| self.chapters.starts.get(&c))
-            .fold(0, |bits, chapter| {
+            .filter_map(|c| Some((c, self.chapters.starts.get(&c)?)))
+            .fold(0, |bits, (id, chapter)| {
                 let kept = if chapter.lose_weapons { 0 } else { bits };
-                kept | chapter.weapons
+                let placed = self.chapters.placed_weapons.get(&id);
+                let placed = placed.filter(|_| !loses).copied().unwrap_or(0);
+                kept | chapter.weapons | placed
             })
     }
 

@@ -186,7 +186,13 @@ fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
             RecordValue::Ref(Some(10)),
         ),
         chapter(10, 100, 2).member("CChapterInfoEntity", "2", RecordValue::Ref(Some(11))),
-        chapter(11, 70, 4),
+        chapter(11, 70, 6),
+        // A weapon that lay in the first chapter counts too.
+        record(20, "SUziItemEntity", at + Vec3::X * 20.0).member(
+            "SBaseEntity",
+            "1",
+            RecordValue::Ref(Some(10)),
+        ),
     ]);
     let second = report.entities[2].1.expect("spawned");
     s.update(&PlayInput::default(), DT);
@@ -194,9 +200,10 @@ fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
     s.update(&PlayInput::default(), DT);
     let joined = s.join_inventory().expect("a chapter");
     assert_eq!(joined.health, 70);
-    for weapon in ["2", "4"] {
+    for weapon in ["2", "4", "6"] {
         assert!(joined.weapons.contains_key(weapon), "{weapon}: {joined:?}");
     }
+    assert_eq!(s.gameplay.earlier_chapter_weapons(), 1 << 2 | 1 << 4, "the chapter before and its Uzi");
 }
 
 /// The two-chapter level with the second chapter current, its enemy dead, and that chapter's
