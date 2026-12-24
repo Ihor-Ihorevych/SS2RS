@@ -159,6 +159,46 @@ fn a_team_respawn_keeps_the_weapons_the_player_holds() {
     assert!(!given.weapons.contains_key("2"), "{given:?}");
 }
 
+/// T09-834: who joins gets the current chapter's loadout with the earlier chapters' weapons.
+#[test]
+fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let at = s.scene().start().position;
+    let chapter = |id, health, weapon: u32| {
+        record(id, "CChapterInfoEntity", at)
+            .member(
+                "CChapterInfoEntity",
+                "en_slHealth",
+                RecordValue::Int(health),
+            )
+            .member(
+                "CChapterInfoEntity",
+                "en_ulWeaponsAddedToPlayer",
+                RecordValue::Int((1 << weapon).into()),
+            )
+    };
+    let report = s.gameplay.spawn_records(&[
+        Record::new(1, "CWorldInfoEntity").member(
+            "CWorldInfoEntity",
+            "2",
+            RecordValue::Ref(Some(10)),
+        ),
+        chapter(10, 100, 2).member("CChapterInfoEntity", "2", RecordValue::Ref(Some(11))),
+        chapter(11, 70, 4),
+    ]);
+    let second = report.entities[2].1.expect("spawned");
+    s.update(&PlayInput::default(), DT);
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    let joined = s.join_inventory().expect("a chapter");
+    assert_eq!(joined.health, 70);
+    for weapon in ["2", "4"] {
+        assert!(joined.weapons.contains_key(weapon), "{weapon}: {joined:?}");
+    }
+}
+
 /// The two-chapter level with the second chapter current, its enemy dead, and that chapter's
 /// placement.
 fn second_chapter_begun() -> (PlaySession, EntityId, Vec3) {

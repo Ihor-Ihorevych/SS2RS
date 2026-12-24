@@ -3626,6 +3626,23 @@ impl PlaySession {
         self.boot.take()
     }
 
+    /// What a player who joins the level gets (boot type 8): the **current** chapter's health,
+    /// armour and ammunition, its weapons and, unless it takes the weapons away, the earlier
+    /// chapters' (`chapter-restore-players.md` section 1, row 8); `None` for a level without
+    /// chapters.
+    #[must_use]
+    pub fn join_inventory(&self) -> Option<PlayerCarry> {
+        let mut chapter = self
+            .gameplay
+            .current_chapter_start()?
+            .clone()
+            .for_enemies(self.enemy_multiplier());
+        if !chapter.lose_weapons {
+            chapter.weapons |= self.gameplay.earlier_chapter_weapons();
+        }
+        Some(chapter.level_start(None))
+    }
+
     /// What `boot` gives a player who held `before`, from the current chapter
     /// ([`ChapterStart::reboot`](crate::chapter_start::ChapterStart::reboot)); `None` for a level
     /// without chapters, which leaves the inventory as it is.
