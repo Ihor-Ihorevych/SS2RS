@@ -814,3 +814,40 @@ fn a_long_caption_of_a_slider_row_ends_before_the_slider() {
     assert!(end > row.x, "the caption is drawn");
     assert!(end <= row.x + row.w * 0.42, "{end} runs into the slider");
 }
+
+#[test]
+fn a_long_save_name_stays_beside_the_list_and_inside_the_question() {
+    use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen, picture_rect};
+    let long = "W".repeat(400);
+    let entry = SlotEntry::new("a.ss2save", &long, "1_1_jungle", "Jungle");
+    let mut slots = SlotScreen::new(SlotMode::Save, vec![entry]);
+    slots.handle(UiInput::Nav(NavInput::Down));
+    // The letters in the small font whose top is within `rows` (in 640 by 480 units): their left and right ends.
+    let span = |slots: &SlotScreen, rows: (f32, f32)| {
+        let mut frame = HudFrame::default();
+        skin().draw_slots(&slots.view(), 0.25, &mut frame);
+        frame
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                HudCmd::Image { image, rect, .. }
+                    if *image == HudImage::Menu(MenuImage::VerdanaFont)
+                        && rect.y >= rows.0 * SY
+                        && rect.y < rows.1 * SY =>
+                {
+                    Some((rect.x, rect.x + rect.w))
+                }
+                _ => None,
+            })
+            .fold((f32::MAX, f32::MIN), |a, b| (a.0.min(b.0), a.1.max(b.1)))
+    };
+    // Under the picture: clear of the list left of it, which ends at 364.5 units.
+    assert!(picture_rect().x > 364.5 * SX);
+    let (left, right) = span(&slots, (290.0, 310.0));
+    assert!(left >= 364.5 * SX && right <= 640.0 * SX, "{left} {right}");
+    slots.handle(UiInput::Nav(NavInput::Activate));
+    assert!(slots.asking());
+    // In the question's box, 150 to 490 units across.
+    let (left, right) = span(&slots, (220.0, 240.0));
+    assert!(left >= 150.0 * SX && right <= 490.0 * SX, "{left} {right}");
+}

@@ -105,40 +105,21 @@ impl MenuSkin {
             };
             out.quad(outer, Color([0.0, 0.0, 0.0, 0.8]));
             image(out, MenuImage::Level, frame, WHITE);
-            let middle = HAlign::Center;
-            let x = 485.0;
-            Self::text(
-                out,
-                zurich,
-                ZURICH_SCALE * 0.85,
-                &entry.level,
-                x,
-                274.0,
-                middle,
-                WHITE,
-            );
-            Self::text(
-                out,
-                verdana,
-                small,
-                &entry.name,
-                x,
-                298.0,
-                middle,
-                PALE_BLUE,
-            );
-            Self::text(
-                out,
-                verdana,
-                small,
-                &entry.date,
-                x,
-                312.0,
-                middle,
-                PALE_BLUE,
-            );
+            // Centred under the picture and shrunk to stay clear of the list, which ends at 364.5 units.
+            let room = 240.0 * SX;
+            let mut put = |font: &BitmapFont, scale: f32, text: &str, y: f32, color: Color| {
+                let at = Vec2 {
+                    x: 485.0 * SX,
+                    y: y * SY,
+                };
+                let height = font.line_height() as f32 * scale * SY;
+                Self::line(out, font, text, at, height, HAlign::Center, color, room);
+            };
+            put(zurich, ZURICH_SCALE * 0.85, &entry.level, 274.0, WHITE);
+            put(verdana, small, &entry.name, 298.0, PALE_BLUE);
+            put(verdana, small, &entry.date, 312.0, PALE_BLUE);
             for (y, line) in [326.0, 340.0, 354.0].into_iter().zip(&entry.details) {
-                Self::text(out, verdana, small, line, x, y, middle, WHITE);
+                put(verdana, small, line, y, WHITE);
             }
         }
 
@@ -218,9 +199,13 @@ impl MenuSkin {
                 middle,
                 WHITE,
             );
-            Self::text(
-                out, verdana, small, &ask.name, 320.0, 228.0, middle, PALE_BLUE,
-            );
+            let at = Vec2 {
+                x: 320.0 * SX,
+                y: 228.0 * SY,
+            };
+            let height = verdana.line_height() as f32 * small * SY;
+            let room = 320.0 * SX;
+            Self::line(out, verdana, &ask.name, at, height, middle, PALE_BLUE, room);
             for (rect, label, focused) in [
                 (ask.yes, self.say("Popup", "YES"), ask.yes_focused),
                 (ask.no, self.say("Popup", "NO"), !ask.yes_focused),
