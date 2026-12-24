@@ -131,9 +131,10 @@ pub(crate) fn pad_prompts(keys: &KeyMap) -> PadPrompts {
 }
 
 /// Whether the level's own sound (music, ambience, voices, weapon loops) is heard: in the original the local pause that
-/// Netricsa's page brings suspends the sound list as the pause menu does, so it falls silent while the page is open.
-pub(super) fn world_sound_heard(playing: bool, netricsa_open: bool) -> bool {
-    playing && !netricsa_open
+/// Netricsa's page and the console bring suspends the sound list as the pause menu does, so it falls silent while one of
+/// them is up. `console_holds` is the console open in a game of one's own (a network game is not paused by it).
+pub(super) fn world_sound_heard(playing: bool, netricsa_open: bool, console_holds: bool) -> bool {
+    playing && !netricsa_open && !console_holds
 }
 
 impl App {
@@ -264,11 +265,12 @@ fn description_scroll_of_key(key: KeyCode) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_level_is_silent_while_netricsa_is_open() {
+    fn the_level_is_silent_while_netricsa_or_the_console_holds_it() {
         use super::world_sound_heard;
-        assert!(world_sound_heard(true, false));
-        assert!(!world_sound_heard(true, true));
-        assert!(!world_sound_heard(false, false));
+        assert!(world_sound_heard(true, false, false));
+        assert!(!world_sound_heard(true, true, false));
+        assert!(!world_sound_heard(true, false, true));
+        assert!(!world_sound_heard(false, false, false));
     }
 
     use super::*;

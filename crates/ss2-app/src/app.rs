@@ -1268,6 +1268,11 @@ impl App {
         }
     }
 
+    /// Whether the open console holds the world: in a game of one's own, not in a network one.
+    fn console_holds_the_world(&self) -> bool {
+        self.dev.is_open() && self.coop.is_none()
+    }
+
     fn is_playing(&self) -> bool {
         self.state.scene == Scene::Playing
             && self.level_end.is_none()
@@ -2817,7 +2822,7 @@ impl App {
         }
         self.tell_save_problems();
         // T10-158: a single-player game also stands behind the console, as in the original.
-        let console = self.dev.is_open() && self.coop.is_none();
+        let console = self.console_holds_the_world();
         let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
         let mut follow_level: Option<String> = None;
         let mut client_end: Option<String> = None; // T09-269
@@ -5483,7 +5488,11 @@ impl AppHandler for App {
         }
         self.sound.sync(
             &self.state.settings,
-            netricsa::world_sound_heard(self.is_playing(), self.netricsa_open()),
+            netricsa::world_sound_heard(
+                self.is_playing(),
+                self.netricsa_open(),
+                self.console_holds_the_world(),
+            ),
             menu,
         );
         let ticking = Instant::now();
