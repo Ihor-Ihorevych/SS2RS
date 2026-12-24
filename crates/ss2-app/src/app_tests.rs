@@ -2668,6 +2668,32 @@ fn the_right_button_goes_back_in_a_menu() {
     assert_eq!(a.menu.screen(), ScreenId::Title);
 }
 
+/// T10-018b: a host's pause menu opens the settings of the profile in play too, with no list to change profiles on in the
+/// middle of the game, and leaving the page lands on the host's menu again.
+#[test]
+fn a_hosts_pause_menu_opens_profile_settings_without_the_list() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.menu.set_original(true);
+    run_script(&mut a, tap(KeyCode::Escape));
+    a.menu.set_coop_role(ss2_ui::CoopRole::Host);
+    a.menu.open_pause();
+    assert_eq!(a.menu.screen(), ScreenId::PauseHost);
+    for _ in 0..3 {
+        a.dispatch(UiInput::Nav(NavInput::Down));
+    }
+    a.dispatch(UiInput::Nav(NavInput::Activate));
+    assert!(a.profile_screen.as_ref().is_some_and(|s| s.in_settings()));
+    run_script(&mut a, [right_click()]);
+    assert!(
+        a.profile_screen.is_none(),
+        "no profile list behind the page"
+    );
+    assert_eq!(a.menu.screen(), ScreenId::PauseHost);
+    assert!(matches!(a.phase, Some(Phase::Playing(_))));
+}
+
 /// T10-163: in the game the right button stays the player's, and on the pause menu's Profile Settings it leaves the page straight
 /// for the pause menu, with the game still there.
 #[test]

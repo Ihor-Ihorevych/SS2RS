@@ -60,11 +60,11 @@ quote is typed, not taken. The text the opening key makes is dropped.
   cheated (no medal or bonus). `spawn <character> [count]` makes characters the level already uses.
 - **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on. With `sv_cheats 1` in
   single player, `physics` (collision triangles and moving colliders within 25 m) and `navigation` (the navigation mesh's
-  rectangles) draw too (`dev_layers.rs`); `culling`, `net` and `audio` have no lines.
+  rectangles) draw too (`dev_layers.rs`).
 - **Looking round a level (T11-005):** there is no separate viewer program. `map <level id>` (or `--level`, `--chapter`) enters a level and `noclip`
-  flies through it. With `sv_cheats 1`, `r_debug render` marks the level's lights (a point light with the sphere it reaches), `r_debug misc` marks
+  flies through it. With `sv_cheats 1`, `r_debug culling` draws the level's view boxes (red while hidden) with what each holds, and `r_debug audio` names the sounding voices at their places. `r_debug net` marks the other players of a co-op game with their ping and loss, without cheats. With `sv_cheats 1`, `r_debug render` marks the level's lights (a point light with the sphere it reaches), `r_debug misc` marks
   the 40 nearest entities within 25 m with class and name, and `inspect` prints the entity looked at (class, name, id, place; walls do not hide one).
-- **Variables:** `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
+- **Variables:** `r_draw_world 0` leaves out the level's static geometry (placed models, terrain, water, crumbs; refracting surfaces stay; only with `sv_cheats 1`); `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
   each frame the platform's delta); `net_graph` shows the network figures of a co-op run in a bottom right box (T08-044; in single player it says there is no
   session); `r_gpu_times` shows the GPU time of each render pass (T04-019b). All are off at start.
 - **Commands:** `map <level id>` starts a level (a wrong id is answered in the console), `quit` leaves the program, plus the console's own `help`, `cvarlist`, `set`, `toggle`, `reset`.
@@ -75,7 +75,7 @@ quote is typed, not taken. The text the opening key makes is dropped.
 
 ## Not covered
 
-- `spawn` of a character the level does not use, and lines for `r_debug culling`, `net` and `audio`.
+- `spawn` of a character the level does not use.
 - **Text metrics.** The cursor is a bar character inside the text (the UI has no font metrics to place a caret exactly), so with a proportional font the line may shift slightly as the bar moves.
 - Selection, copy and paste, a mouse wheel, a **key to scroll to the end**, a log line filter.
 - Not tried with keys in the running window.

@@ -722,6 +722,8 @@ pub struct LevelScene {
     pub vis_members: std::collections::BTreeMap<u32, usize>,
     /// The position and the vis box of each flare that is in a group.
     pub vis_flares: Vec<(Vec3, usize)>,
+    /// The vis box of each effect entity whose effect is in a group, by the entity's serial.
+    pub vis_effects: std::collections::BTreeMap<u32, usize>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -732,6 +734,8 @@ pub struct CrumbField {
     pub max_distance: f32,
     /// Over how many metres before `max_distance` a crumb fades out (0: it stops at once).
     pub fade_length: f32,
+    /// The vis box whose group the field is in ([`LevelScene::vis_boxes`]).
+    pub vis_box: Option<usize>,
     /// The light the crumbs are lit by; `None` lights them by their colour alone.
     pub light: Option<CrumbLight>,
     /// World-space boxes that hold the crumbs, for culling: [`Crumb::tile`] indexes them.
@@ -1801,6 +1805,7 @@ impl LevelScene {
             vis_boxes: Vec::new(),
             vis_members: Default::default(),
             vis_flares: Vec::new(),
+            vis_effects: Default::default(),
             name: "test room".to_string(),
             gravity: Vec3::new(0.0, -30.0, 0.0),
             models: vec![ModelData {

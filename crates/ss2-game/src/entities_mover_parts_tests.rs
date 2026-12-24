@@ -849,3 +849,68 @@ fn a_puppet_whose_platform_goes_falls_although_it_stands_still() {
     let y = rig.world.puppet(id).unwrap().position.y;
     assert!(y.abs() < 1e-3, "on the floor: {y}");
 }
+
+/// [`rig_with`] a puppet that stands on the platform, or at `at`, killed there.
+fn rig_with_a_corpse(at: Vec3) -> Rig {
+    let (mut rig, _) = rig_with(vec![puppet_at(10, at)]);
+    for _ in 0..60 {
+        tick(&mut rig);
+    }
+    let hit = crate::projectile::DamageHit {
+        impulse: None,
+        amount: 300.0,
+        damage_type: crate::projectile::DamageType::Punch,
+        dealer: crate::play::PLAYER_TARGET,
+        direction: Vec3::ZERO,
+        point: at,
+    };
+    rig.world.damage_targets_mut()[0].receive_damage(hit);
+    rig.world.sync_deaths();
+    assert_eq!(rig.world.corpses().count(), 1);
+    lie(&mut rig, 180);
+    rig
+}
+
+fn lie(rig: &mut Rig, ticks: u32) {
+    for _ in 0..ticks {
+        tick(rig);
+        rig.world.step_corpses(&rig.physics, DT);
+    }
+}
+
+fn corpse_of(rig: &Rig) -> (Vec3, Vec3) {
+    let c = rig.world.corpses().next().unwrap();
+    (c.position, c.model_transform.w_axis.truncate())
+}
+
+/// T09-860: a body at rest on a lift goes up with it, and falls when the lift is gone.
+#[test]
+fn a_corpse_on_a_lift_goes_with_it_and_falls_when_it_is_gone() {
+    let mut rig = rig_with_a_corpse(Vec3::new(1.0, 0.4, -1.0));
+    let (from, model) = corpse_of(&rig);
+    assert!((from.y - 0.4).abs() < 1e-2, "on the platform: {from}");
+    rig.world.mover_play(rig.mover, 1.0);
+    lie(&mut rig, 90);
+    let (at, model_at) = corpse_of(&rig);
+    assert!((at.y - 4.4).abs() < 0.05, "4 m up with it: {at}");
+    assert!(
+        (model_at - model - (at - from)).length() < 1e-3,
+        "and drawn there"
+    );
+    // Another phase of its destruction: the part is not there any more.
+    rig.world.mover_parts.parts[0].phase = 1;
+    lie(&mut rig, 180);
+    let (down, _) = corpse_of(&rig);
+    assert!(down.y.abs() < 0.05, "on the floor: {down}");
+}
+
+/// T09-860: a body at rest on the level itself keeps nothing.
+#[test]
+fn a_corpse_beside_the_lift_keeps_nothing_and_stays() {
+    let mut rig = rig_with_a_corpse(Vec3::new(6.0, 0.0, -7.0));
+    let (from, _) = corpse_of(&rig);
+    assert!(rig.world.corpses[0].rest.is_none());
+    rig.world.mover_play(rig.mover, 1.0);
+    lie(&mut rig, 90);
+    assert_eq!(corpse_of(&rig).0, from);
+}

@@ -1456,6 +1456,61 @@ fn a_spawner_hears_of_its_source_s_death_at_once() {
     assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
 }
 
+/// T09-855: as in play, where the dead source is taken off the roster before the spawners think again.
+#[test]
+fn a_spawner_hears_of_a_source_that_is_already_off_the_roster() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([(300, object(300, "CSpawnEffectConfiguration", &[]))].into());
+    let slow = Spec {
+        single: 20.0,
+        ..Spec::new(3, 3)
+    };
+    let slow = with_member(
+        spawner(100, 200, &slow),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(300)),
+    );
+    let report = world.spawn_records(&[slow, puppet(200), puppet(201)]);
+    let (id, source) = (report.entities[0].1.unwrap(), report.entities[2].1.unwrap());
+    world.set_spawn_source(id, Some(source));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0);
+    world.puppets.get_mut(&source).unwrap().alive = false;
+    world.sync_deaths();
+    assert!(run_for(&mut world, 60.0).is_empty(), "nothing comes later");
+    for (_, spawnee) in made {
+        world.credit_spawnee_death(spawnee);
+    }
+    assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
+}
+
+/// T09-855: the crate of `3_2` is no puppet and is not used (T09-114): breaking it does not end its spawner.
+#[test]
+fn a_source_that_is_no_puppet_does_not_end_its_spawner_when_it_goes() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([(300, object(300, "CSpawnEffectConfiguration", &[]))].into());
+    let slow = Spec {
+        single: 2.0,
+        ..Spec::new(3, 3)
+    };
+    let slow = with_member(
+        spawner(100, 200, &slow),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(300)),
+    );
+    let report = world.spawn_records(&[slow, puppet(200), object(201, "CModelHolderEntity", &[])]);
+    let (id, source) = (report.entities[0].1.unwrap(), report.entities[2].1.unwrap());
+    world.set_spawn_source(id, Some(source));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let before = run_for(&mut world, 1.0).len();
+    world.model.destroy(source).expect("it was there");
+    world.model.flush_destroyed();
+    world.sync_deaths();
+    assert_eq!(before + run_for(&mut world, 60.0).len(), 3);
+}
+
 const SOURCE_PARAMS: &str = "content/test/source.ep";
 
 /// The `Spawn` clip of a source, `seconds` long, with a release event at each of `releases`.

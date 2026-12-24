@@ -6804,6 +6804,26 @@ fn a_hit_on_a_corpse_bursts_it_when_the_damage_reaches_the_threshold() {
     assert!(world.take_death_explosions().is_empty(), "once");
 }
 
+/// T09-829: the pieces of a body that a later hit bursts take the speed it has then.
+#[test]
+fn a_corpse_that_bursts_as_it_moves_gives_its_speed_to_the_pieces() {
+    let (mut world, id) = puppet_with_death(200, true);
+    world.puppet_mut(id).unwrap().health = 10.0;
+    hit_of(&mut world, id, 150.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    world.corpses[0].fall = Some(corpse_fall::CorpseFall::flying(Vec3::new(6.0, 0.0, 0.0)));
+    world.damage_targets_mut()[0].receive_damage(crate::projectile::DamageHit {
+        impulse: None,
+        amount: 300.0,
+        damage_type: DamageType::Impact,
+        dealer: crate::projectile::TargetId(0),
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+    assert_eq!(world.take_death_explosions().len(), 1);
+    assert_eq!(world.death_velocity(id), Vec3::new(6.0, 0.0, 0.0));
+}
+
 /// T09-567: a body that can still burst is still hit and still bursts after a quick save and a
 /// load, with the damage it had already taken counted.
 #[test]

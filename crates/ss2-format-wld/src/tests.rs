@@ -389,6 +389,14 @@ fn world_file(v: Variant) -> Vec<u8> {
             &[("2", 121)],
         ));
         b.type_block(TypeBlock::class(
+            123,
+            "CEffectRenderable",
+            1,
+            5,
+            Some(120),
+            &[],
+        ));
+        b.type_block(TypeBlock::class(
             122,
             "CVisBoxRenderable",
             1,
@@ -967,6 +975,10 @@ fn world_file(v: Variant) -> Vec<u8> {
         let outer = (v.vis == VisKind::Cycle).then_some(201);
         b.object(200, 122, vis_box(5.0, outer, [40.0, 10.0, 20.0], 100.0));
         b.object(201, 122, vis_box(6.0, Some(200), [4.0, 2.0, 6.0], 3.0e38));
+        // An effect renderable of the first static model's entity, in the inner box's group.
+        let at = (IDENTITY, [0.0, 0.0, 0.0]);
+        let effect = aspect(Some(12), at, at, Some(3)).object_ref(Some(201));
+        b.object(210, 123, effect.finish());
     }
     b.object(11, 23, Vec::new());
     b.object(
@@ -1405,9 +1417,12 @@ fn a_static_model_names_the_vis_box_it_is_a_member_of() {
     assert_vec(inner.size, [4.0, 2.0, 6.0]);
     assert_eq!(world.static_models[0].vis_box, Some(1));
     assert_eq!(world.static_models[1].vis_box, None);
+    // The entity of an effect renderable in a group, by its serial.
+    assert_eq!(world.vis_effects, vec![(1, 1)]);
     let plain = World::from_bytes(&world_file(NORMAL)).unwrap();
     assert!(plain.vis_boxes.is_empty());
     assert_eq!(plain.static_models[0].vis_box, None);
+    assert!(plain.vis_effects.is_empty());
 }
 
 #[test]

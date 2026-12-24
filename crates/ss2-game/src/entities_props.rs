@@ -447,6 +447,11 @@ fn in_world_name(object: u32) -> String {
     format!("\nworld#{object}")
 }
 
+/// The object a model's name of [`in_world_name`] stands for.
+fn in_world_of(name: &str) -> Option<u32> {
+    name.strip_prefix("\nworld#")?.parse().ok()
+}
+
 /// The hulls of the model at `path` as a prop in the pose `pose` makes them
 /// ([`PropMechanism::read_posed`]).
 fn posed_mechanism(
@@ -772,11 +777,13 @@ impl GameplayWorld {
     /// The object ids of the models stored in the world that its props started with (T09-154), for
     /// the presentation to load ([`PropRuntime::model_key`] names them). A prop broken into a file
     /// model by now is listed too: a restart or an earlier save shows it whole with no new load.
+    /// So are the models of a spawner's templates (T09-860): their copies come later.
     #[must_use]
     pub fn in_world_prop_models(&self) -> BTreeMap<u32, String> {
         self.props
             .values()
             .filter_map(|p| p.in_world)
+            .chain(self.prop_models.keys().filter_map(|key| in_world_of(key)))
             .map(|object| (object, in_world_name(object)))
             .collect()
     }

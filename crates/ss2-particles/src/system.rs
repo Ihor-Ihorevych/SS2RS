@@ -47,6 +47,8 @@ struct Entry {
     auto_remove: bool,
     /// How opaque it is drawn, 1 as authored.
     opacity: f32,
+    /// Left out of the frames built; it is stepped as ever.
+    hidden: bool,
 }
 
 struct Slot {
@@ -193,6 +195,7 @@ impl ParticleSystem {
             textures,
             auto_remove,
             opacity: 1.0,
+            hidden: false,
         };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -241,6 +244,13 @@ impl ParticleSystem {
     pub fn set_opacity(&mut self, h: EffectHandle, opacity: f32) {
         if let Some(e) = self.entry_mut(h) {
             e.opacity = opacity.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Leave `h` out of the frames built, or draw it again. It goes on living: only the picture changes.
+    pub fn set_hidden(&mut self, h: EffectHandle, hidden: bool) {
+        if let Some(e) = self.entry_mut(h) {
+            e.hidden = hidden;
         }
     }
 
@@ -348,6 +358,9 @@ impl ParticleSystem {
         let forward = camera.forward();
         for (si, slot) in self.slots.iter().enumerate() {
             let Some(entry) = &slot.entry else { continue };
+            if entry.hidden {
+                continue;
+            }
             let fx = entry.instance.effect();
             for (ei, (em, pe)) in entry
                 .instance

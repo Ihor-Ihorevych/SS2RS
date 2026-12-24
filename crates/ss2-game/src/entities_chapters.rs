@@ -548,6 +548,8 @@ impl GameplayWorld {
                 next.push_static_sound(StaticSoundCommand::Stop(setup.entity));
             }
         }
+        // T09-855: the copy of the level may be from before a client came; the host goes on making its copies.
+        next.net_tap(self.tap_messages.is_some());
     }
 
     /// T08-057: a co-op replica follows the host's reset to a chapter. The world is made again from
