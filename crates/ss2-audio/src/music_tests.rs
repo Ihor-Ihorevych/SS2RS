@@ -101,8 +101,11 @@ fn a_started_slot_plays_its_track_at_its_gain() {
     let mut rig = rig();
     let slots = [slot("Music/A.OGG", 1, 0.5), MusicSlot::default()];
     rig.player.update(&rig.engine, &slots);
-    rig.wait_stream(0, 4_096);
-    rig.play(20_000);
+    // In pieces: on a busy machine the decoder may not keep up with a device that never pauses.
+    for _ in 0..10 {
+        rig.wait_stream(0, 4_096);
+        rig.play(2_000);
+    }
     let out = rig.device.captured();
     let start = first_sound(&out);
     let frames = rig.stereo.len() / 2;
