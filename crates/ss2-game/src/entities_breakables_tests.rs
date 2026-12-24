@@ -208,6 +208,27 @@ fn a_break_is_told_and_range_damage_leaves_a_blast() {
     assert!(world.take_death_explosions().is_empty());
 }
 
+/// T09-855: a co-op client deals no damage, so it keeps no blast of a model that breaks on it.
+#[test]
+fn a_replica_keeps_no_blast_of_a_broken_model() {
+    let mut setup = palm(1);
+    if let Some(custom) = &mut setup.phases[0].custom {
+        custom.range = Some(crate::props::RangeDamage {
+            damage: 40.0,
+            hot_spot: 1.0,
+            falloff: 5.0,
+            impulse: 0.0,
+            up_ratio: 0.0,
+        });
+    }
+    let (mut world, ids) = world(&[model(1)], vec![setup]);
+    world.set_replica_mode(true);
+    assert!(world.break_static(ids[0], false));
+    world.settle_scenery();
+    assert_eq!(world.take_model_breaks().len(), 1);
+    assert!(world.take_death_explosions().is_empty());
+}
+
 /// A wall, a house, a bridge: a model whose destruction setup has no custom data (what every model
 /// has that the original's `CanReceiveRangeDamage` and model damage routine skip) or is not on the
 /// roster at all. T09-610.

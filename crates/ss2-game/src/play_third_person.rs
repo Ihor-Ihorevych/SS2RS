@@ -198,12 +198,14 @@ impl PlaySession {
         stretch: f32,
         dt: f32,
     ) -> ss2_core::math::Mat4 {
+        let owned = self.gameplay.owned_part_ids();
         let env = crate::ground::GroundEnv {
             physics: &self.physics,
             nav: None,
             gravity: self.scene.gravity.y.abs(),
             platforms: true,
             doors: &[],
+            owned: &owned,
         };
         corpse.step(&env, body.limp_way(), stretch, dt)
     }

@@ -615,6 +615,33 @@ fn an_enemy_keeps_the_time_of_its_next_look_over_a_load() {
     assert_eq!(puppet.foes.look_at, next);
 }
 
+/// T09-855: what the props and doors are made of is read from the level's models, not saved: a
+/// loaded game takes it from the level again, for the free bodies and for the shots.
+#[test]
+fn a_loaded_game_knows_what_its_props_are_made_of() {
+    use ss2_physics::query::{ColliderId, PhysMaterialId};
+    let rubber = crate::free_body::Surface {
+        bounce: 0.9,
+        ..crate::free_body::Surface::DEFAULT
+    };
+    let level = || {
+        let mut s = session();
+        s.gameplay
+            .surfaces
+            .note_collider(ColliderId(7), || Some(rubber));
+        s
+    };
+    let mut loaded = level();
+    loaded
+        .load_state(&level().save_state().expect("encodes"))
+        .expect("loads");
+    let met = loaded
+        .gameplay
+        .surfaces()
+        .met(Some(ColliderId(7)), PhysMaterialId::default());
+    assert_eq!(met.bounce, 0.9);
+}
+
 /// The enemies look at the player and wait out their reaction delay (T09-096): the next update
 /// takes him as the foe and acts on it.
 fn let_enemies_react(s: &mut PlaySession) {

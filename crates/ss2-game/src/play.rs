@@ -455,6 +455,10 @@ pub struct PlaySession {
     foe_slots: Vec<crate::coop::PlayerSlot>,
     /// A seat is due to come back in a team (no world reset).
     respawn_due: bool,
+    /// The death of the player at play was one that does not respawn in place (T09-855).
+    respawn_at_chapter: bool,
+    /// What a loaded save kept of players who have not taken a seat again (T09-855).
+    returning: Vec<save::SavedSeat>,
     /// What the level's killers did to the seats this tick, not yet taken by the seat.
     killer_hits: Vec<(crate::coop::PlayerSlot, f32, DamageType)>,
 }
@@ -610,6 +614,8 @@ impl PlaySession {
             world_phase: true,
             foe_slots: Vec::new(),
             respawn_due: false,
+            respawn_at_chapter: false,
+            returning: Vec::new(),
             killer_hits: Vec::new(),
         };
         // T09-125: a puppet without a floor falls by the level's own gravity.
@@ -943,12 +949,8 @@ impl PlaySession {
                 // has just sent to its place: the placement is where the mover is now, not where it
                 // stood before this tick's mechanisms (T09-623).
                 self.gameplay.place_movers();
-                self.for_each_player(|s| {
-                    let (feet, yaw) = s.start_place();
-                    s.teleport(feet);
-                    let (sin, cos) = yaw.sin_cos();
-                    s.look_at(s.camera.position() + Vec3::new(-sin, 0.0, -cos));
-                });
+                // T09-855: each at his own offset, as the original places them.
+                self.for_each_player(|s| s.teleport_to_chapter_place(s.active));
             }
             // T08-084: a team's players step into the co-op portals.
             self.step_portals(dt);
@@ -1201,10 +1203,11 @@ impl PlaySession {
                 });
                 drop(targets);
                 for victim in &burned {
-                    let score = self.scored(self.gameplay.kill_score_of(*victim));
+                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
+                    // T09-855: his own Serious Score, as for a shot.
+                    let score = self.scored_by(seat, self.gameplay.kill_score_of(*victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
-                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
                     self.credit_seat(seat, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
@@ -1471,6 +1474,8 @@ impl PlaySession {
         self.step_third_person(dt);
         if host {
             self.step_hazards(dt);
+        } else {
+            self.push_by_force_fields(dt);
         }
         // T08-035: a player of a team comes back alone, the world goes on.
         if host && self.respawn_due {
@@ -1744,7 +1749,11 @@ impl PlaySession {
                         centre,
                         delta / distance,
                         distance,
-                        &crate::hull::past_characters(),
+                        &QueryFilter {
+                            // Not what a broken model left where it stood.
+                            exclude: Some(blast.collider),
+                            ..crate::hull::past_characters()
+                        },
                     ) {
                         None => true,
                         Some(hit) => victim.is_some_and(|v| projectile::met(v, &hit)),
@@ -1780,7 +1789,8 @@ impl PlaySession {
             let physics = &self.physics;
             let mut targets = self.gameplay.damage_targets_mut();
             for target in &mut targets {
-                if target.target_id() == blast.dealer {
+                // As a projectile's blast: one that takes no range damage does not hear of it.
+                if target.target_id() == blast.dealer || !target.takes_area_damage() {
                     continue;
                 }
                 // The nearest of the target's blast points that the blast reaches (T09-147: a
@@ -1898,9 +1908,10 @@ impl PlaySession {
                     .unwrap_or(away);
                 self.blow_hits_player(owner, damage, &blow, direction);
             }
+            // **Stand-in**: an enemy's hit has a type (it respawns in place, T09-855).
             _ => self.apply_damage_to_player(Damage {
                 amount: damage,
-                damage_type: DamageType::Unset,
+                damage_type: DamageType::Piercing,
                 dealer: Dealer::World,
                 direction: away,
                 point: eye,
@@ -2201,6 +2212,36 @@ impl PlaySession {
         }
     }
 
+    /// T08-097: a launch pad throws a co-op client's own player at once, as the host does ([`Self::step_hazards`]).
+    pub(super) fn thrown_by_a_pad(&mut self, dt: f32) {
+        if self.mode != Mode::Walk || !self.vitals.is_alive() || dt <= 0.0 {
+            return;
+        }
+        let walker = &self.walker;
+        let thrown = self
+            .gameplay
+            .pad_under(&self.player_hull(), walker.velocity, |s| {
+                walker.launched_within(s)
+            });
+        if let Some((velocity, air)) = thrown {
+            self.walker.launch(velocity, air);
+        }
+    }
+
+    /// T09-346: a force field (a river's current, an updraught) pushes the player along it. A co-op client does it for
+    /// its own player as the host does (T08-095).
+    fn push_by_force_fields(&mut self, dt: f32) {
+        let on_foot = (self.mode == Mode::Walk && self.vitals.is_alive() && dt > 0.0)
+            .then(|| (self.player_hull(), self.walker.velocity));
+        if let Some(velocity) = self.gameplay.step_force_fields(on_foot, dt) {
+            // A push that lifts him off the ground, or the ground's friction would eat it.
+            if velocity.y > self.walker.velocity.y + 1.0e-3 {
+                self.walker.grounded = false;
+            }
+            self.walker.velocity = velocity;
+        }
+    }
+
     /// T09-142: the level's killers against the player and the puppets, then the freezing zones
     /// against the player (`crate::hazards`). A flying (debug) camera is no player to them.
     fn step_hazards(&mut self, dt: f32) {
@@ -2297,15 +2338,7 @@ impl PlaySession {
                 });
             }
         }
-        // T09-346: a force field (a river's current, an updraught) pushes the player along it.
-        let on_foot = player.map(|hull| (hull, self.walker.velocity));
-        if let Some(velocity) = self.gameplay.step_force_fields(on_foot, dt) {
-            // A push that lifts him off the ground, or the ground's friction would eat it.
-            if velocity.y > self.walker.velocity.y + 1.0e-3 {
-                self.walker.grounded = false;
-            }
-            self.walker.velocity = velocity;
-        }
+        self.push_by_force_fields(dt);
         for amount in self
             .gameplay
             .take_script_player_damage_for(self.active_slot())
@@ -2713,10 +2746,12 @@ impl PlaySession {
             voice(&mut self.gameplay, "UnderWaterBubbles");
             // T07-063: seen as well as heard, at the eye.
             let eye = self.camera.camera();
+            self.fx.set_seat(Some(self.active.0));
             self.fx.push(CombatFx::Bubbles {
                 position: eye.position,
                 rotation: eye.rotation,
             });
+            self.fx.set_seat(None);
         }
         if events.warning {
             voice(&mut self.gameplay, "Drown");
@@ -2812,9 +2847,21 @@ impl PlaySession {
             self.queue_voice(event);
         }
         if outcome.died {
+            // T09-855: the original respawns in place only after a death of some other type than
+            // `DMT_KILLER`, `DMT_ABYSS` and `DMT_NONE` (a script, the ground's material, a ride's
+            // end). A death in the seat one drives goes to the chapter too (**stand-in**).
+            self.respawn_at_chapter = matches!(
+                damage.damage_type,
+                DamageType::Killer | DamageType::Abyss | DamageType::Unset
+            ) || self.drive.is_some();
             self.fell = crate::moving_anim::fall_direction(damage.direction, self.camera.yaw());
             self.note_abyss_death(&damage);
             self.note_death_cause(&damage, from);
+            // T09-855: a dead rider of a team leaves his seat to the others (the original takes
+            // a dead puppet out of the ride's riders).
+            if self.is_coop() && self.drive.is_some() {
+                self.dismount();
+            }
             self.deaths += 1;
             self.death_message = DEATH_MESSAGE_SECONDS;
             // T09-322: `AllFoesDied` only when no player is left; with another one alive the
@@ -2850,6 +2897,7 @@ impl PlaySession {
     pub fn respawn(&mut self) {
         self.dying = None;
         self.abyss_fall = None;
+        self.respawn_at_chapter = false;
         if self.drive.is_some() {
             self.dismount();
         }
@@ -2860,7 +2908,7 @@ impl PlaySession {
         let eye = self.walker.eye(&self.walk);
         self.camera.set_position(eye);
         let (sin, cos) = yaw.sin_cos();
-        self.camera.look_at(eye + Vec3::new(-sin, 0.0, -cos));
+        self.look_at(eye + Vec3::new(-sin, 0.0, -cos));
         self.view = PlayerView::new();
         self.last_fall_damage = None;
         // The chapter the player is in; a level without a chain has the marker at its start.
@@ -2918,11 +2966,12 @@ impl PlaySession {
             .set_position(feet + Vec3::Y * self.walk.eye_height);
     }
 
-    /// Turn the view so that it looks at `point` from where the eyes are now (a test or a
-    /// diagnostic that aims a shot).
+    /// Turn the view so that it looks at `point` from where the eyes are now. The player of a co-op client is told
+    /// (T08-096): the view he sends is his own machine's.
     pub fn look_at(&mut self, point: Vec3) {
         if point.is_finite() {
             self.camera.look_at(point);
+            self.coop_note_turned();
         }
     }
 
@@ -4051,18 +4100,22 @@ impl PlaySession {
             self.end_predicted_shot(fired.as_ref().is_ok_and(|o| !o.spawned.is_empty()));
         }
         let outcome = fired?;
+        // T08-093: the shooter's own machine shows what follows by itself.
+        let seat = Some(self.active.0);
+        self.fx.set_seat(seat);
         // T09-015h: everything the beam met, and its miss effect when that is nothing.
         for tick in &outcome.beams {
             for hit in &tick.hits {
                 self.touched(weapon_contact::BEAM_EVENT, hit.touched(tick.direction));
             }
             if let (Some(point), Some(effect)) = (tick.miss_point(), &tick.miss_effect) {
-                self.gameplay.queue_effect(EffectEvent {
+                let event = EffectEvent {
                     effect: effect.clone(),
                     position: point,
                     rotation: tick.miss_rotation(),
                     stretch: 1.0,
-                });
+                };
+                self.gameplay.queue_effect(event, seat);
             }
         }
         // T09-015g: what the saw's middle ray met, for the effect and the sound of its surface
@@ -4079,6 +4132,7 @@ impl PlaySession {
         );
         // T09-014: and the tracers they leave.
         combat_fx::hitscan_trails(weapon_index, &outcome.hitscan, &mut self.fx);
+        self.fx.set_seat(None);
         // T09-050: credit each hitscan/projectile-launch kill's own `GetKillScore` *before*
         // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
         // reason: `kill_score_of` needs the puppet still here).
@@ -4200,3 +4254,7 @@ enum InView {
 #[cfg(test)]
 #[path = "play_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "play_states_tests.rs"]
+mod states_tests;

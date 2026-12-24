@@ -83,6 +83,7 @@ pub mod power_ups;
 pub mod projectile;
 pub mod projectile_data;
 mod projectile_lag;
+mod prop_body;
 pub mod prop_hulls;
 pub mod prop_push;
 pub mod props;

@@ -318,7 +318,7 @@ pub struct PlayerWeapons {
     #[serde(default)]
     dual_switch: bool,
     /// The combo switch is refused now ([`Self::bar_dual_wielding`]).
-    #[serde(skip)]
+    #[serde(default)]
     dual_barred: bool,
     /// The weapon wanted in the left hand while combo wielding.
     #[serde(default)]
@@ -732,8 +732,18 @@ impl PlayerWeapons {
                     });
                 }
             }
+            // T09-855: the left one goes down too, or a beam of it would stay drawn.
+            if let Some(mut left) = self.left.take()
+                && let Some(data) = cache.get(vfs, left.weapon)
+            {
+                for event in left.machine.begin_put_down(&data.timing, true) {
+                    out.push(InventoryEvent::Left {
+                        weapon: left.weapon,
+                        event,
+                    });
+                }
+            }
             (self.desired, self.pending_to) = (Some(to), None);
-            self.left = None;
         } else {
             if self.equip(to, cache, vfs, &mut out) {
                 self.desired = None;

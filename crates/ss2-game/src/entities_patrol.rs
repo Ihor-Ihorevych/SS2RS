@@ -264,7 +264,7 @@ impl GameplayWorld {
     /// The patrols a script started that have ended since the last call: the latent calls to wake
     /// (the macro host's `advance` returns them).
     pub(super) fn take_patrol_latent_ends(&mut self) -> Vec<EntityId> {
-        let mut ended = Vec::new();
+        let mut ended = std::mem::take(&mut self.dead_patrol_ends);
         for puppet in self.puppets.values_mut() {
             if puppet.patrol.take_latent_end() {
                 ended.push(puppet.entity);
@@ -287,13 +287,7 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
-        // T09-162: a vehicle without a behaviour patrols too (`rides_glue::drive_patrols`).
-        if !PATROL_COMMANDS.contains(&name)
-            || !targets.iter().all(|&t| {
-                self.puppets
-                    .get(&t)
-                    .is_some_and(|p| !p.passive || self.ride_profile(t).is_some())
-            })
+        if !PATROL_COMMANDS.contains(&name) || !targets.iter().all(|t| self.puppets.contains_key(t))
         {
             return None;
         }
@@ -305,6 +299,8 @@ impl GameplayWorld {
             .unwrap_or("?");
         *self.patrol_commands.entry(command).or_insert(0) += targets.len();
         let mut outcome = ActionOutcome::Done;
+        // A puppet without a behaviour patrols too: its brain still takes the patrol
+        // (`docs/re/brain-assignment.md` section 4), and `rides_glue::drive_patrols` walks it.
         for &t in targets {
             let Some(puppet) = self.puppets.get_mut(&t) else {
                 continue;

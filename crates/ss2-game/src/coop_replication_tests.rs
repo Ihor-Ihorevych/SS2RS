@@ -296,12 +296,14 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             at,
             direction: up,
             contact: Some((at, up, 3)),
+            velocity: Vec3::new(-12.5, 0.25, 511.0),
         },
         NetEvent::Impact {
             surface: NetSurface::Model("b.mdl".into()),
             point: at,
             normal: up,
             direction: -up,
+            seat: Some(PlayerSlot(1)),
         },
         NetEvent::Death {
             entity: 4,
@@ -312,12 +314,14 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             up_ratio: 0.5,
             hotspot: 1.0,
             falloff: 3.0,
+            velocity: Vec3::new(4.0, -9.5, 0.0),
         },
         NetEvent::ModelBroke {
             model: "m.mdl".into(),
             position: at,
             rotation: Quat::IDENTITY,
             stretch: 1.0,
+            velocity: Vec3::new(1.5, -2.0, 0.25),
         },
         NetEvent::CorpseSink {
             position: at,
@@ -2191,4 +2195,256 @@ fn the_others_see_which_way_a_player_fell() {
 /// To the left of a player turned by `yaw`.
 fn left_of(yaw: f32) -> Vec3 {
     Vec3::new(-yaw.cos(), 0.0, yaw.sin())
+}
+
+/// T09-829: the pieces of what bursts or explodes fly on at its speed on a client too: each of two projectiles that
+/// burst in one step keeps its own.
+#[test]
+fn a_client_knows_how_fast_what_burst_and_what_exploded_was_moving() {
+    use crate::combat_fx::{CombatFx, DeathBurst, ProjectileBurst, ProjectileSource};
+    let (mut host, mut replica) = pair();
+    joined(&mut host, &mut replica);
+    let _ = replica.take_combat_fx();
+    let flew = [Vec3::new(30.0, 2.5, -7.0), Vec3::new(0.0, -60.0, 0.0)];
+    for velocity in flew {
+        let id = host.projectiles.note_replica_burst(velocity);
+        host.add_combat_fx(CombatFx::Burst(ProjectileBurst {
+            id,
+            source: ProjectileSource(9),
+            fire_power: 1.0,
+            position: Vec3::ONE,
+            direction: velocity.normalize(),
+            contact: None,
+        }));
+    }
+    let victim = host.gameplay().alive_puppets().next().unwrap().entity;
+    let ran = Vec3::new(-3.0, 0.0, 6.0);
+    host.gameplay_mut().note_death_velocity(victim, ran);
+    host.add_combat_fx(CombatFx::Death(DeathBurst {
+        entity: victim,
+        params_path: "d.ep".into(),
+        transform: Mat4::IDENTITY,
+        stretch: 1.0,
+        impulse: 1.0,
+        up_ratio: 0.5,
+        hotspot: 1.0,
+        falloff: 3.0,
+    }));
+    let slid = Vec3::new(0.0, 1.0, -2.0);
+    host.add_combat_fx(CombatFx::Broke(crate::debris::ModelBreak {
+        velocity: slid,
+        ..crate::debris::ModelBreak::new("m.mdl".into(), Vec3::ONE, Quat::IDENTITY, 1.0)
+    }));
+    host.coop_collect();
+    deliver(&mut host, &mut replica);
+    let mut bursts = Vec::new();
+    let mut deaths = Vec::new();
+    let mut broke = Vec::new();
+    for fx in replica.take_combat_fx() {
+        match fx {
+            CombatFx::Burst(b) => bursts.push(replica.projectiles().burst_velocity(b.id)),
+            CombatFx::Death(d) => deaths.push(replica.gameplay().death_velocity(d.entity)),
+            CombatFx::Broke(b) => broke.push(b.velocity),
+            _ => {}
+        }
+    }
+    assert_eq!(bursts, flew);
+    assert_eq!(deaths, [ran]);
+    assert_eq!(broke, [slid]);
+}
+
+/// The fight's effects of a tick, one of each kind a client is told, made while `seat` shoots.
+fn one_of_each(host: &mut PlaySession, seat: Option<u8>) {
+    use crate::combat_fx::{BulletTrail, CombatFx, PuppetWater, Surface, SurfaceImpact};
+    let impact = SurfaceImpact {
+        surface: Surface::World(ss2_physics::query::PhysMaterialId(3)),
+        point: Vec3::ONE,
+        normal: Vec3::Y,
+        direction: Vec3::NEG_Y,
+    };
+    let event = crate::weapon_contact::SAW_EVENT;
+    host.fx.set_seat(seat);
+    host.fx.push(CombatFx::Impact(impact.clone()));
+    host.fx.push(CombatFx::Touch { event, impact });
+    host.fx.push(CombatFx::Trail(BulletTrail {
+        start: Vec3::ONE,
+        direction: Vec3::X,
+        length: 12.5,
+        moving: true,
+    }));
+    host.fx.push(CombatFx::Bubbles {
+        position: Vec3::ONE,
+        rotation: Quat::IDENTITY,
+    });
+    host.fx.set_seat(None);
+    host.fx.push(CombatFx::PuppetWater(PuppetWater {
+        params_path: "d.ep".into(),
+        drown: true,
+        position: Vec3::ONE,
+        rotation: Quat::IDENTITY,
+    }));
+    host.fx.push(CombatFx::PropSplash {
+        point: Vec3::ONE,
+        stretch: 2.0,
+    });
+    host.fx
+        .push(CombatFx::ToolFlew(crate::puppet_tools::FlungTool {
+            model: "club.mdl".into(),
+            position: Vec3::ONE,
+            rotation: Quat::IDENTITY,
+            stretch: 1.0,
+            velocity: Vec3::X,
+            spin: Vec3::Y,
+            life: 3.0,
+        }));
+    host.gameplay_mut().queue_effect(
+        crate::entities::EffectEvent {
+            effect: "beam.pfx".into(),
+            position: Vec3::ONE,
+            rotation: Quat::IDENTITY,
+            stretch: 1.0,
+        },
+        seat,
+    );
+}
+
+/// T08-093: what an enemy appears in, tracers, saw and beam sparks, bubbles, flung tools and splashes reach a client.
+#[test]
+fn a_client_sees_the_effects_of_the_others_fight() {
+    let (mut host, mut replica) = pair();
+    joined(&mut host, &mut replica);
+    let _ = (host.take_combat_fx(), replica.take_combat_fx());
+    one_of_each(&mut host, None);
+    assert_eq!(deliver(&mut host, &mut replica), 8);
+    let (made, seen) = (host.take_combat_fx(), replica.take_combat_fx());
+    assert_eq!(made.len(), 7);
+    assert_eq!(seen, made);
+    let effects = replica.gameplay_mut().take_effect_events();
+    assert_eq!(effects, host.gameplay_mut().take_effect_events());
+    assert_eq!(effects.len(), 1);
+}
+
+/// T08-093: his own shots are shown by his own machine, once; they are only sent when a third player looks on.
+#[test]
+fn a_client_does_not_see_its_own_shots_twice() {
+    let (mut host, mut replica) = pair();
+    joined(&mut host, &mut replica);
+    let _ = replica.take_combat_fx();
+    one_of_each(&mut host, Some(1));
+    assert_eq!(
+        deliver(&mut host, &mut replica),
+        3,
+        "nobody else to show them"
+    );
+    assert_eq!(replica.take_combat_fx().len(), 3);
+    assert!(host.seat_player(PlayerSlot(2), "Three"));
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    one_of_each(&mut host, Some(1));
+    assert_eq!(deliver(&mut host, &mut replica), 8, "the third sees them");
+    assert_eq!(replica.take_combat_fx().len(), 3);
+    assert!(replica.gameplay_mut().take_effect_events().is_empty());
+}
+
+/// T08-095: the switches cross in a snapshot, and a field's push is the client's own as well: an updraught lifts him
+/// before the host says so, until a script on the host turns it off.
+#[test]
+fn an_updraught_lifts_a_client_until_the_host_switches_it_off() {
+    let (mut host, mut replica) = pair();
+    let mut id = None;
+    for s in [&mut host, &mut replica] {
+        let record = Record {
+            placement: Some(ss2_sim::Transform::from_translation([0.0; 3])),
+            ..Record::new(90, "CForceFieldEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(90))
+        .member("CForceFieldEntity", "en_bEnabled", RecordValue::Int(1));
+        let field = s.gameplay_mut().spawn_records(&[record]).entities[0]
+            .1
+            .unwrap();
+        s.gameplay_mut().insert_force_field(
+            field,
+            crate::force_fields::ForceField {
+                lo: Vec3::splat(-200.0),
+                hi: Vec3::splat(200.0),
+                force: 10_000.0,
+                speed: 40.0,
+                direction: Vec3::Y,
+                drag: 0.0,
+            },
+        );
+        id = Some(field);
+    }
+    let id = id.unwrap();
+    joined(&mut host, &mut replica);
+    let up = |s: &mut PlaySession, from: u32| {
+        let before = s.feet().y;
+        for tick in from..from + 10 {
+            s.predict(tick, &NetInput::default(), DT);
+        }
+        s.feet().y - before
+    };
+    assert!(up(&mut replica, 1) > 0.2, "the client rises by itself");
+    let outcome =
+        host.gameplay_mut()
+            .action_for_test(crate::macros::MacroValue::Entity(id), "Disable", &[]);
+    assert!(matches!(outcome, crate::macros::ActionOutcome::Done));
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 4, 0, &bytes);
+    assert_eq!(replica.gameplay().force_field_enabled(id), Some(false));
+    replica.walker.velocity = Vec3::ZERO;
+    assert!(up(&mut replica, 11) <= 0.0, "and not after it is off");
+}
+
+/// T08-096: a client looks where the host's respawn, script or ride turned him, and the host's own view stays its own.
+#[test]
+fn a_client_looks_where_the_host_turned_him() {
+    let (mut host, mut replica) = pair();
+    joined(&mut host, &mut replica);
+    replica.camera.set_view(2.0, 0.3);
+    host.as_player(PlayerSlot(1), |s| {
+        s.teleport(Vec3::new(1.0, 0.0, 1.0));
+        s.look_at(s.camera.position() + Vec3::new(1.0, 1.0, 0.0));
+    });
+    let turned = host.as_player(PlayerSlot(1), |s| (s.camera.yaw(), s.camera.pitch()));
+    deliver(&mut host, &mut replica);
+    let seen = (replica.camera.yaw(), replica.camera.pitch());
+    assert_eq!(Some(seen), turned);
+    assert!((seen.0 - 2.0).abs() > 0.1);
+    // The host's own turn is nobody else's.
+    host.look_at(Vec3::new(0.0, 0.0, 50.0));
+    deliver(&mut host, &mut replica);
+    assert_eq!((replica.camera.yaw(), replica.camera.pitch()), seen);
+}
+
+/// T08-098: who joins at a later chapter looks the way that chapter does, and only then: the view is his own after it.
+#[test]
+fn a_late_joiner_looks_as_the_current_chapter_does() {
+    let (mut host, mut replica) = pair();
+    let turned = ss2_core::math::Quat::from_rotation_y(2.0);
+    let records = [(90, [0.0, 0.0, 0.0, 1.0]), (91, turned.to_array())].map(|(id, rotation)| {
+        let mut at = Transform::from_translation([id as f32 - 90.0, 0.0, 0.0]);
+        at.rotation = rotation;
+        let next = (id == 90).then_some(91);
+        Record {
+            placement: Some(at),
+            ..Record::new(id, "CChapterInfoEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(id.into()))
+        .member("CChapterInfoEntity", "2", RecordValue::Ref(next))
+    });
+    let mut second = None;
+    for s in [&mut host, &mut replica] {
+        second = s.gameplay_mut().spawn_records(&records).entities[1].1;
+    }
+    assert!(host.gameplay_mut().activate_chapter(second.unwrap()));
+    host.seat_player(PlayerSlot(1), "Late");
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &bytes);
+    assert_eq!(replica.gameplay().current_chapter(), second);
+    assert!((replica.camera.yaw() - 2.0).abs() < 1.0e-3);
+    replica.camera.set_view(0.5, 0.1);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    assert_eq!((replica.camera.yaw(), replica.camera.pitch()), (0.5, 0.1));
 }

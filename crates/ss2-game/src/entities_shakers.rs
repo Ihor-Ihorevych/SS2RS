@@ -117,6 +117,13 @@ impl GameplayWorld {
         Some(ActionOutcome::Done)
     }
 
+    /// The shakers' clock goes on; the shakes that died down are forgotten.
+    pub(super) fn step_shakes(&mut self, dt: f32) {
+        self.shake_clock += f64::from(dt);
+        let now = self.shake_clock;
+        self.burst_shakes.retain(|(_, s)| !s.is_over(now));
+    }
+
     /// What the shakers do to a view whose eye is at `eye` now.
     #[must_use]
     pub fn view_shake(&self, eye: Vec3) -> ViewShake {

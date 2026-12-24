@@ -52,5 +52,6 @@ pub mod statistics_screen;
 pub mod subtitles;
 #[cfg(test)]
 mod subtitles_tests;
+mod tap_snap;
 pub mod theme;
 pub mod touch_keyboard;

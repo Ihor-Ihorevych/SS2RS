@@ -218,6 +218,7 @@ pub(super) fn lie<S: SpatialQuery>(
                 gravity: env.gravity,
                 platforms: env.platforms,
                 doors: env.doors,
+                owned: env.owned,
             };
             let stretch = puppet.puppet_stretch();
             let (mut stands, mut foot) = (puppet.model_transform, puppet.position);

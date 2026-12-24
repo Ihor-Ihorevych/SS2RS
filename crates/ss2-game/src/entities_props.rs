@@ -1522,9 +1522,10 @@ impl PropRuntime {
         }
     }
 
-    /// Whether it rolls: it is a ball.
+    /// Whether it rolls: it is a ball, or a round thing that lies (T09-814).
     pub(super) fn is_round(&self) -> bool {
         matches!(self.hulls.as_slice(), [hull] if matches!(hull.kind, prop_hulls::HullKind::Sphere { .. }))
+            || crate::prop_body::rolling_axis(&self.hulls).is_some()
     }
 }
 
@@ -1683,6 +1684,21 @@ impl GameplayWorld {
                 ..PropMechanism::default()
             }),
         );
+    }
+
+    /// Harness: the box prop `id` deals `range` around itself when it breaks.
+    pub(crate) fn test_give_range_damage(&mut self, id: EntityId, range: props::RangeDamage) {
+        let path = self.props.get(&id).and_then(|p| p.model_path.clone());
+        if let Some(data) = path
+            .and_then(|p| self.prop_models.get_mut(&p))
+            .and_then(Option::as_mut)
+        {
+            data.custom = Some(props::Custom {
+                range: Some(range),
+                health: 10,
+                body_type: 0,
+            });
+        }
     }
 
     /// T08-071 harness: the prop `id` is in a player's hands.

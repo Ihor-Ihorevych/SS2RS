@@ -613,7 +613,7 @@ fn run_box(
         .map(|_| {
             at = body.step_whole(
                 world,
-                Some(whole),
+                &[whole],
                 &ball,
                 middle,
                 at,
@@ -628,8 +628,7 @@ fn run_box(
         .collect()
 }
 
-/// A crate, a plank and a tall post (the levels' props are swept as their box only when it is
-/// compact: the shapes here try the sweep itself).
+/// A crate, a plank and a tall post.
 const PROPS: [Vec3; 3] = [
     Vec3::splat(0.5),
     Vec3::new(2.0, 0.1, 0.25),

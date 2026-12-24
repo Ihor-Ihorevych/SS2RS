@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
 - Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
@@ -87,7 +88,16 @@ mod author.
 
 ### Fixed
 
-- The save list shows each save's date in your own time zone, summer time included (Windows).
+- Co-op: launch pads throw the other players the moment they step on one, without a jerk (T08-097).
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way, and so does who joins in the middle of a level (T08-096, T08-098).
+- Co-op: gates, closed arenas, launch pads and hidden scenery now change for every player when the level's scripts change them. A gate that had opened could go on stopping the other players (T08-095).
+- Co-op: river currents and updraughts carry the other players smoothly, explosions shake their view, and they see the right boss bar and the bars over mini-bosses (T08-095).
+- Co-op: in a busy fight, sounds, explosions and messages no longer reach the other players up to two seconds late, or not at all (T08-094).
+- Co-op: every player now sees the flash an enemy appears in, bullet tracers, the sparks of the others' saw and beam, bubbles, splashes and thrown-away weapons, and no longer sees and hears the hits of their own bullets twice (T08-093).
+- Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
+- An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
+- A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
+- Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
 - The game does less work in every frame of play: the weapon in view and the level's scenery are no longer built anew each time, and the shadows of large enemies such as Kwongo cost less (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
@@ -272,6 +282,47 @@ mod author.
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.
 - Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.
+- A loose barrel lies on its side and rolls only across it, chairs and other things made of several parts no longer sink into the floor, and a thrown thing does not turn into a wall or the floor (T09-814).
+- The loading screen no longer stops for about half a second when a level's files have been read (T02-044).
+- Co-op: a death by a script, lava or a wrecked ride comes back at the chapter; a teammate who leaves as the last with a life ends the game for everyone; Restart Chapter after a load keeps the lives of those not back yet.
+- Co-op: a saved game keeps every player's lives, kills, score and deaths, each gets his own back under the same name.
+- Co-op: when the last living player leaves the game, the level and the players are told that nobody is left.
+- Co-op: a player killed by a level's killer zone comes back at the chapter, not inside the zone; a rider who dies leaves the seat at once.
+- Co-op: players a script brings to the chapter, or who come back to it after a death, stand around it instead of inside one another.
+- With an enemy multiplier, a spawner with a line, V, pie or rectangle formation makes its group to fit it by the enemies' size, as the original does.
+- Menus: holding Enter or Escape acts once, as in the original; a held Escape no longer pauses the game again right after resuming it.
+- Menus: Back on the main menu and on a yes/no popup makes no sound, as in the original.
+- Saves: a one-off effect a script had started and that was over no longer plays again after every load.
+- Saves: the pieces of broken things lying about or still flying are there again after a load.
+- Menus: a mouse button clicks as it goes down, as in the original, and after a click the button under the resting pointer has the focus at once.
+- A character that has no behaviour of its own walks a patrol the level's script orders of it, and no longer only vehicles do.
+- A boss's rock and other shots whose model is not centred on its origin are met where the model is: Kwongo's first rock no longer bursts on a turret in front of the player.
+- A game saved under water is heard as under water again after it is loaded.
+- A breaking object that leaves a wreck behind still hurts what stands around it when it blows up (T09-855).
+- A moving platform that can also break, or that a level script watches for hits, carries the player and loose things again (T09-855).
+- An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
+- After loading a game, grenades, loose things and shots meet props and doors as what they are made of again, not as a default material (T09-855).
+- The blast of an exploding enemy, barrel or crate no longer counts as a shot at the targets and switches that only a direct hit should set off (T09-855).
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
+- A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
+- Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
+- The save list shows each save's date in your own time zone, summer time included (Windows).
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
+- Co-op: a level that ends while the host has the pause menu, Netricsa or the save list open shows its statistics to him too, not behind the menu (T09-855).
+- A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
+- A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).
+- With two different weapons in the hands, getting into a vehicle while the left one's beam runs no longer leaves that beam on screen (T09-855).
+- A game saved in the first moment after you get out of a vehicle keeps your short protection from damage when it is loaded (T09-855).
+- In large fights with the finer levels of detail (Ultra), models at the edge of the 64 nearest no longer flicker between two levels.
+- Levels load a little faster, by up to about 60 ms for each weapon you carry or can find there, and a dedicated server no longer stops for as long when a player first takes one up.
+- Co-op: after Restart Chapter a teammate is no longer hurt by a level killer that had caught him before the restart.
+- Co-op: a chapter reached while the first player lies dead is saved too, and Restart Chapter leaves teammates their own lives and puts everyone's kills and score back to the chapter's start.
+- Co-op: a driver who dies with no life left leaves the seat, so a teammate can take the vehicle.
+- Co-op: an enemy that burns to death scores with the Serious Score of the player who set it alight.
+- Co-op: a box carried onto a pressure plate weighs once, under the player who holds it, not once more for every teammate standing there.
+- Phones: the menus keep clear of a notch or rounded corners instead of being cut at that edge.
+- Touch: a tap that just misses a row of the level, profile or save list picks that row.
+- The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - A rider who dies in his seat no longer goes on firing the ride's guns.
 - Co-op: an enemy rocket that hits one player now also hurts the teammates standing next to him.
 - Co-op: the Serious Score power-up applies to the kills of the player who has it, also with rockets and other projectiles.

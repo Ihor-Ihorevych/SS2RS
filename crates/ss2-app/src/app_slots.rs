@@ -474,6 +474,7 @@ mod tests {
             progress: None,
             mods: Vec::new(),
             totals: None,
+            debris: Vec::new(),
         };
         let save = ss2_game::save_game::SaveGame {
             info,

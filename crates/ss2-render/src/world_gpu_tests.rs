@@ -3144,3 +3144,197 @@ fn a_list_that_starts_the_same_keeps_its_start_and_draws_as_a_new_one() {
     assert!(pictures[1] != pictures[2] && pictures[2] != pictures[3]);
     assert!(pictures[0] == pictures[8]);
 }
+
+/// T03-046: a pane with nothing behind it but the sky shows the sky, which is drawn after the opaque world and before
+/// what blends over it; a surface far away still hides the sky.
+#[test]
+fn a_pane_shows_the_sky_behind_it_and_a_far_wall_hides_it() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    test_sky(&mut r);
+    let mesh = r.create_mesh(&square()).unwrap();
+    let mut pane = batch(mesh, [1.0; 4], -3.0);
+    pane.shade = Some(crate::ShadeLook {
+        colour: [0.0, 0.0, 0.0, 0.5],
+        full_bright: true,
+        blend: ss2_render_api::particles::ParticleBlend::Alpha,
+        base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+        shades: [None; 3],
+        add: None,
+        second_uv: [false; 4],
+        third_uv: [false; 4],
+        one_sided: false,
+        layers: None,
+        animation: None,
+    });
+    r.set_world(vec![pane]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    let (through, sky) = (px(&img, 32, 32), px(&img, 1, 32));
+    assert!(close(sky, test_sky_colour(CubeFace::NegZ), 3), "{sky:?}");
+    let sum = |c: [u8; 4]| c[..3].iter().map(|v| u32::from(*v)).sum::<u32>();
+    assert!(
+        sum(through) > 0 && sum(through) < sum(sky),
+        "a black pane darkens the sky behind it: {through:?} over {sky:?}"
+    );
+    // Far past the sky cube's own size.
+    let mut wall = batch(mesh, RED, 0.0);
+    wall.instances = vec![Mat4::from_scale_rotation_translation(
+        Vec3::splat(2000.0),
+        Quat::IDENTITY,
+        Vec3::new(0.0, 0.0, -3000.0),
+    )];
+    r.set_world(vec![wall]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert!(close(px(&img, 32, 32), [255, 0, 0, 255], 2));
+}
+
+/// T03-046: the instances of a batch that the view cannot show are left out of its draws, whatever their order, and
+/// those it shows a corner of are kept.
+#[test]
+fn what_the_view_cannot_show_is_not_drawn() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let place = |x: f32, z: f32| Mat4::from_translation(Vec3::new(x, 0.0, z));
+    let mut many = batch(mesh, RED, 0.0);
+    many.instances = vec![
+        place(0.0, 5.0),
+        place(0.0, -5.0),
+        place(1.0, -5.0),
+        place(60.0, -5.0),
+        // Its near edge reaches into the view.
+        place(-3.5, -5.0),
+        place(0.0, 40.0),
+    ];
+    let behind = batch(mesh, GREEN, 9.0);
+    r.set_world(vec![many, behind]).unwrap();
+    let seen = |camera: &Camera| -> Vec<Vec<(u32, u32)>> {
+        let ends = |run: std::ops::Range<u32>| (run.start, run.end);
+        let batches = r.runs_seen(camera).into_iter();
+        batches
+            .map(|runs| runs.into_iter().map(ends).collect())
+            .collect()
+    };
+    assert_eq!(seen(&camera()), [vec![(1, 3), (4, 5)], vec![]]);
+    // Turned round, the others.
+    let back = Camera {
+        rotation: Quat::from_rotation_y(std::f32::consts::PI),
+        ..camera()
+    };
+    assert_eq!(seen(&back), [vec![(0, 1), (5, 6)], vec![(6, 7)]]);
+}
+
+/// T03-046: where a cut-out surface's first config draws nothing, its blended later config is laid on what is behind the
+/// surface, be it the sky or a wall that comes later in the list (the soft edges of icicles).
+#[test]
+fn a_blended_later_config_lies_on_the_sky_and_on_a_wall_drawn_after_it() {
+    use ss2_render_api::particles::ParticleBlend;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    test_sky(&mut r);
+    let mesh = r.create_mesh(&square()).unwrap();
+    let icicle = WorldBatch {
+        // Every texel of the first config is cut out.
+        tint: [1.0, 1.0, 1.0, 0.2],
+        alpha_cutoff: Some(0.5),
+        passes: vec![crate::PassLook {
+            texture: None,
+            alpha_cutoff: None,
+            program: crate::PassLookProgram::Shade(crate::ShadeLook {
+                colour: [0.0, 0.0, 0.0, 0.5],
+                full_bright: true,
+                blend: ParticleBlend::Alpha,
+                base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+                shades: [None; 3],
+                add: None,
+                second_uv: [false; 4],
+                third_uv: [false; 4],
+                one_sided: false,
+                layers: None,
+                animation: None,
+            }),
+            replaces_base: false,
+            one_sided: false,
+            lightmapped: false,
+        }],
+        ..batch(mesh, RED, -3.0)
+    };
+    let mut wall = batch(mesh, GREEN, 0.0);
+    wall.instances = vec![Mat4::from_translation(Vec3::new(0.0, 0.0, -3.1))];
+    let sum = |c: [u8; 4]| c[..3].iter().map(|v| u32::from(*v)).sum::<u32>();
+    for rest in [Vec::new(), vec![wall]] {
+        let mut middle = |list: Vec<WorldBatch>| {
+            r.set_world(list).unwrap();
+            let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+            sum(px(&img, 32, 32))
+        };
+        let bare = middle(rest.clone());
+        let mut list = vec![icicle.clone()];
+        list.extend(rest);
+        let covered = middle(list);
+        assert!(
+            covered > 0 && covered * 10 < bare * 9,
+            "darkened: {covered} from {bare}"
+        );
+    }
+}
+
+/// T03-046: a batch with a later config of another shader, drawn in two runs because the instance between them is past
+/// its cull distance: each run is drawn with the first config's own material (the graphics library stopped the game).
+#[test]
+fn a_batch_with_later_configs_is_drawn_in_several_runs() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::SpecularMaterial;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_mesh_cull(
+        mesh,
+        ss2_render_api::model_cull::MeshCull {
+            cull: 20.0,
+            fade_length: 0.0,
+            object_cull: 100.0,
+            bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+        },
+    )
+    .unwrap();
+    let place = |x: f32, z: f32| Mat4::from_translation(Vec3::new(x, 0.0, z));
+    let shiny = WorldBatch {
+        instances: vec![place(-1.5, -5.0), place(0.0, -60.0), place(1.5, -5.0)],
+        passes: vec![crate::PassLook {
+            texture: None,
+            alpha_cutoff: None,
+            program: crate::PassLookProgram::Specular(SpecularMaterial {
+                colour: [0.0, 0.0, 0.0, 1.0],
+                specular_colour: [0.0; 3],
+                power: 1.0,
+                gloss: 0.0,
+                full_bright: true,
+                blend: ParticleBlend::Additive,
+                base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+                detail: None,
+                shade: None,
+            }),
+            replaces_base: false,
+            one_sided: false,
+            lightmapped: false,
+        }],
+        ..batch(mesh, RED, 0.0)
+    };
+    r.set_world(vec![shiny]).unwrap();
+    let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    for x in [18, 46] {
+        let c = px(&img, x, 32);
+        assert!(c[0] > 100 && c[1] < 20 && c[2] < 20, "at {x}: {c:?}");
+    }
+    let between = px(&img, 32, 32);
+    assert!(between[0] < 100, "nothing between them: {between:?}");
+}

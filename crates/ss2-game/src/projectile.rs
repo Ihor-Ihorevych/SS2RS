@@ -124,9 +124,6 @@ pub fn clear_of_floor(world: &dyn SpatialQuery, at: Vec3, rise: f32) -> Vec3 {
 /// the hit shape does not turn with the body's spin, so a turn never brings it into a floor).
 fn body_shape(p: &Projectile) -> (Shape, Vec3) {
     let hull = p.class.shot_down.hull.at(p.fire_power);
-    if hull.half_height <= 0.0 {
-        return (Shape::Sphere { radius: p.ball }, Vec3::ZERO);
-    }
     let level = Vec3::new(p.facing.x, 0.0, p.facing.z);
     let heading = if level.length_squared() > 1e-4 {
         (-level.x).atan2(-level.z)
@@ -135,6 +132,10 @@ fn body_shape(p: &Projectile) -> (Shape, Vec3) {
     };
     let pitch = p.facing.y.clamp(-1.0, 1.0).asin();
     let facing = Quat::from_rotation_y(heading) * Quat::from_rotation_x(pitch);
+    // The middle is where the model has it: Kwongo's rock stands on its origin, 4.6 m under it.
+    if hull.half_height <= 0.0 {
+        return (Shape::Sphere { radius: p.ball }, facing * hull.centre);
+    }
     let axis = (facing * hull.axis).try_normalize().unwrap_or(Vec3::Y);
     let shape = Shape::TurnedCapsule {
         half_height: hull.half_height,
@@ -1367,7 +1368,7 @@ impl ProjectileWorld {
     }
 
     /// How fast the projectile `id` was flying as it burst, metres a second: the pieces of its
-    /// model take it (T09-829). Zero for one not known, as on a co-op client. **Stand-in:** it is
+    /// model take it (T09-829). Zero for one not known. **Stand-in:** it is
     /// the speed of its flight; what the original's contact leaves of it was not read.
     #[must_use]
     pub fn burst_velocity(&self, id: ProjectileId) -> Vec3 {
@@ -1376,6 +1377,24 @@ impl ProjectileWorld {
             .rev()
             .find(|(known, _)| *known == id)
             .map_or(Vec3::ZERO, |&(_, velocity)| velocity)
+    }
+
+    /// Remember how fast a projectile that burst on the co-op host was flying, and give the id to ask
+    /// [`Self::burst_velocity`] with: the host's own id is not sent, and this world's are its predicted missiles'.
+    pub(crate) fn note_replica_burst(&mut self, velocity: Vec3) -> ProjectileId {
+        const FIRST: u64 = u64::MAX;
+        const LAST: u64 = 1 << 63;
+        let known = self.burst_velocities.iter().map(|(id, _)| id.0);
+        let id = known
+            .filter(|id| *id >= LAST)
+            .min()
+            .map_or(FIRST, |id| id - 1);
+        if self.burst_velocities.len() >= crate::combat_fx::MAX_QUEUED {
+            self.burst_velocities.pop_front();
+        }
+        self.burst_velocities
+            .push_back((ProjectileId(id), velocity));
+        ProjectileId(id)
     }
 
     /// The bursts since the last call, oldest first (presentation only: what to draw where a projectile ended).

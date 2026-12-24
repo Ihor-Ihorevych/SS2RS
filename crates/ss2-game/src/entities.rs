@@ -269,6 +269,11 @@ mod diamonds_glue;
 
 pub use diamonds_glue::{DiamondFlare, HandLooks, HandPart};
 
+// What scripts switched, for the co-op clients.
+#[path = "entities_switches.rs"]
+mod switches;
+pub use switches::SwitchesNet;
+
 // Camera shakers.
 #[path = "entities_shakers.rs"]
 mod shaker_glue;
@@ -1202,6 +1207,10 @@ struct ResolvedPuppet {
     behavior_failed: bool,
     /// The movement record of the parameter file ([`Motion`]).
     motion: Option<Motion>,
+    /// The parameter file's size class, which says how a multiplied spawner fits its group into
+    /// a formation (T09-817).
+    #[serde(default = "small_enemy")]
+    enemy_size: u8,
     /// The behaviour's animation ids resolved for the puppet's model (T09-090), when the model
     /// could be read.
     clips: Option<crate::model_clips::SharedClips>,
@@ -1517,6 +1526,9 @@ impl ResolveFiles {
             brain,
             behavior_failed,
             motion,
+            enemy_size: params
+                .and_then(|path| crate::motion::read_enemy_size(vfs, path))
+                .unwrap_or_else(small_enemy),
             clips,
             death,
             corpse,
@@ -1527,6 +1539,11 @@ impl ResolveFiles {
             loadout,
         }
     }
+}
+
+/// The size class of a parameter file that does not say: the class's own default.
+fn small_enemy() -> u8 {
+    1
 }
 
 /// The widest hull radius, metres, a boss has and still collides with the scenery as any character does
@@ -2738,6 +2755,7 @@ impl GameplayWorld {
         self.anims.adopt_clips(&fresh.anims);
         self.music.air_control = fresh.music.air_control;
         self.enemy_heights = fresh.enemy_heights;
+        self.surfaces.adopt_colliders(&fresh.surfaces);
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }
@@ -2834,6 +2852,8 @@ pub struct GameplayWorld {
     resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>,
     /// The parameter files whose puppets the player's auto-aim leaves alone (T09-191).
     no_auto_aim: std::collections::BTreeSet<String>,
+    /// The patrol calls of puppets that left the roster dead, not yet woken (T09-855).
+    dead_patrol_ends: Vec<EntityId>,
     /// Death explosions noticed and not yet applied ([`Self::take_death_explosions`]).
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
@@ -3026,6 +3046,13 @@ pub struct GameplayWorld {
     /// T06-015b: a copy of the static sound commands for the co-op clients, like `tap_messages`.
     #[serde(skip)]
     tap_statics: Option<Vec<StaticSoundCommand>>,
+    /// T08-093: a copy of the one-shot effects for the co-op clients, like `tap_messages`, each with the seat whose
+    /// machine shows it already.
+    #[serde(skip)]
+    tap_effects: Option<Vec<(spawners::EffectEvent, Option<u8>)>>,
+    /// T08-095: the shakers as the host last told them.
+    #[serde(skip)]
+    replica_shakes: Vec<u8>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
     /// The static models that break (T09-163, `breakables`).
@@ -3210,6 +3237,7 @@ impl GameplayWorld {
             named_event_counts: BTreeMap::new(),
             resolved_cache: BTreeMap::new(),
             no_auto_aim: std::collections::BTreeSet::new(),
+            dead_patrol_ends: Vec::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
             death_velocities: std::collections::VecDeque::new(),
@@ -3292,6 +3320,8 @@ impl GameplayWorld {
             replica_mechanisms: Default::default(),
             tap_messages: None,
             tap_statics: None,
+            tap_effects: None,
+            replica_shakes: Vec::new(),
             props_revision: 0,
             scenery: breakables::Scenery::default(),
             items_revision: 0,
@@ -4251,6 +4281,13 @@ impl GameplayWorld {
         // T09-855: while the dead are still on the roster, so their spawners hear of it.
         self.lose_dead_spawn_sources();
         for id in &dead {
+            // T09-855: dying leaves the patrol state, which wakes the script that ordered it.
+            if let Some(p) = self.puppets.get_mut(id) {
+                p.patrol.stop_patrol();
+                if p.patrol.take_latent_end() {
+                    self.dead_patrol_ends.push(*id);
+                }
+            }
             // T09-075: a puppet with a death spawner fires it where it died.
             if self.death_spawners.contains_key(id)
                 && let Some(p) = self.puppets.get(id)
@@ -4565,9 +4602,7 @@ impl GameplayWorld {
         // T09-070: the chapter boot runs every macro entity once, before the first trigger test.
         let booted = self.macros.booted();
         self.boot_macros();
-        self.shake_clock += f64::from(dt);
-        let now = self.shake_clock;
-        self.burst_shakes.retain(|(_, s)| !s.is_over(now));
+        self.step_shakes(dt);
         self.flush_damage_reports();
         self.step_timer(dt);
         // T09-020g: a player born since the last tick is told once the scripts run.
@@ -6000,12 +6035,14 @@ impl GameplayWorld {
         let barrier_modes = &self.barriers;
         // T09-125: the floor under the puppets (`crate::ground`).
         let door_ids = self.door_floor_ids();
+        let owned_ids = self.owned_part_ids();
         let ground_env = crate::ground::GroundEnv {
             physics,
             nav,
             gravity: self.gravity,
             platforms: self.has_closing_colliders(),
             doors: &door_ids,
+            owned: &owned_ids,
         };
         // T09-132: a door or a lift that closed on a puppet standing still puts it out of its way.
         if self.has_closing_colliders() {
@@ -6613,6 +6650,14 @@ impl GameplayWorld {
                     .iter()
                     .map(|name| (puppet.entity, (*name).to_string())),
             );
+            // The marker's `Die` or `Disappear`: its events are told, nothing else is done.
+            if !puppet.alive || puppet.hidden {
+                puppet.moments.discard_hits();
+                puppet.actions.interrupt();
+                path_budget.cancel(puppet.entity.to_u64());
+                puppet.nav.reset();
+                continue;
+            }
             if patrol.suppress_navigation && (puppet.nav.is_navigating() || puppet.nav.is_failed())
             {
                 path_budget.cancel(puppet.entity.to_u64());

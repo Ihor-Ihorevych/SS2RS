@@ -17,6 +17,11 @@ use ss2_vfs::levels::discover_levels;
 
 const DT: f32 = 1.0 / 20.0;
 
+/// 25 s. The small spiders come from the big one, which first finishes the series it is shooting
+/// (`docs/re/puppet-spawning.md` section 2: it becomes a spawn source only from its default
+/// state; some 7 s), then lets one go 2.25 s into its spawning clip, and the next ones later.
+const ALL_HAVE_COME: usize = 500;
+
 fn step(world: &mut GameplayWorld, physics: &QueryWorld, profile: &AiProfile, at: Vec3) {
     world.sync_player(0, at, true, 100.0);
     world.think_triggers(DT, at);
@@ -104,19 +109,19 @@ fn the_big_spider_that_loses_health_brings_the_small_ones() {
     assert_eq!(world.alive_puppets().count(), before, "not hurt enough");
     // 200 more, 3600: the small spiders come.
     hurt(&mut world, 200.0);
-    for _ in 0..80 {
+    for _ in 0..ALL_HAVE_COME {
         step(&mut world, &physics, &profile, at);
     }
     let after = world.alive_puppets().count();
     assert!(after > before, "{before} -> {after}: no small spiders came");
     // The script asks again each 500 points further down (3200), not for every hit.
     hurt(&mut world, 100.0);
-    for _ in 0..40 {
+    for _ in 0..ALL_HAVE_COME {
         step(&mut world, &physics, &profile, at);
     }
     assert_eq!(world.alive_puppets().count(), after, "3500: not yet");
     hurt(&mut world, 400.0);
-    for _ in 0..80 {
+    for _ in 0..ALL_HAVE_COME {
         step(&mut world, &physics, &profile, at);
     }
     assert!(world.alive_puppets().count() > after, "3100: more come");

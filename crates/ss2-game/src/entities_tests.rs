@@ -2759,6 +2759,42 @@ fn a_script_patrol_is_latent_sends_marker_events_and_a_foe_stops_it() {
     assert_eq!(outcome, crate::macros::ActionOutcome::Done);
 }
 
+/// T09-855: a patroller that dies on the way wakes the script that sent it, though it leaves the
+/// roster before the scripts tick.
+#[test]
+fn a_patrol_of_a_puppet_that_dies_wakes_its_script() {
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(EntityId::new(1001, 0))],
+    );
+    world.puppet_mut(puppet).unwrap().alive = false;
+    world.sync_deaths();
+    assert!(world.puppet(puppet).is_none());
+    assert_eq!(world.take_patrol_latent_ends(), [puppet]);
+    assert!(world.take_patrol_latent_ends().is_empty(), "once");
+}
+
+/// T09-855: `dm_dockingbay` orders a patrol of a puppet placed without a behaviour, no vehicle.
+#[test]
+fn a_puppet_without_a_behaviour_walks_the_patrol_a_script_orders() {
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    world.puppet_mut(puppet).unwrap().passive = true;
+    let outcome = world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(EntityId::new(1001, 0))],
+    );
+    assert_eq!(outcome, crate::macros::ActionOutcome::Latent(puppet));
+    let physics = QueryWorld::new();
+    for _ in 0..600 {
+        world.think_rides(&physics, 1.0 / 60.0);
+    }
+    let at = world.puppet(puppet).unwrap().position;
+    assert!(at.z < -20.0, "{at}");
+}
+
 /// A puppet with the auto-patrol flag starts walking its nearest marker chain on its first think
 /// and turns on the last (`brain-movement.md` 5.4).
 #[test]
@@ -6104,6 +6140,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
         ResolvedPuppet {
             kill_score: 0,
             sniper_multiplier: 1.0,
+            enemy_size: 1,
             turn_rate: Some(1.5),
             gun_accel: Some((4.0, 5.0)),
             gun_limits: None,
@@ -7367,6 +7404,46 @@ fn a_patrol_that_ends_in_die_does_not_kill_the_boss() {
             boss,
             "boss: {boss}"
         );
+    }
+}
+
+/// A puppet a patrol's `Die` or `Disappear` ends is gone from that tick: the blow that was due then
+/// is not struck.
+#[test]
+fn a_puppet_a_patrol_kills_does_not_strike_in_the_same_tick() {
+    use crate::tactics::OnLastMarker;
+    for on_last in [OnLastMarker::Die, OnLastMarker::Disappear] {
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let marker = Vec3::new(0.0, 0.0, -20.0);
+        let player = [marker + Vec3::new(0.0, 0.0, -1.0)];
+        let at_marker = || {
+            let (mut world, puppet, tactics) = patrol_world(1, &[patrol_tactic(on_last)]);
+            world.puppet_mut(puppet).unwrap().position = marker;
+            (world, puppet, tactics[0])
+        };
+        let (mut world, ..) = at_marker();
+        let due = (0..600)
+            .find(|_| {
+                !world
+                    .think_ai(&physics, &player, &profile, 1.0 / 60.0)
+                    .is_empty()
+            })
+            .expect("a puppet beside the player strikes");
+        let (mut world, puppet, tactic) = at_marker();
+        for _ in 1..due {
+            world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+        }
+        // The tactic is taken a tick early, a step off its only marker: the mover orders the walk.
+        let p = world.puppet_mut(puppet).unwrap();
+        p.position = marker + Vec3::X;
+        p.patrol.desired_tactic = Some(tactic);
+        world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+        // The blow is due in the tick the puppet arrives, and the chain ends in `Die`.
+        world.puppet_mut(puppet).expect("still walking").position = marker;
+        let events = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+        assert!(world.puppet(puppet).is_none(), "{on_last:?}");
+        assert!(events.is_empty(), "{events:?}");
     }
 }
 

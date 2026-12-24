@@ -266,6 +266,8 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
     let mut play = super::seats::play_input_of(input);
     // Using things is the host's.
     play.use_object = false;
+    // T08-097: before the walk, for the host runs its pads before this player's step.
+    s.thrown_by_a_pad(dt);
     s.update(&play, dt);
 }
 

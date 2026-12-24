@@ -97,8 +97,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   the host's address must be given to the others by hand (the banner shows it when the router forwards the port).
 - **Traffic:** a few kB per second per player. A snapshot is capped at about 6 kB per client; far enemies are sent less often.
   Read `net_graph 1` (section 5) for the real figures.
-- **Player limit:** 4 players (the app sets it, `MAX_PLAYERS` in `coop_net.rs`). The game layer allows up to 8 seats
-  (`ss2_game::coop::MAX_PLAYERS`), but the app does not offer more. A fifth player is refused with "server full".
+- **Player limit:** 4 players with the host unless the host sets another number on SESSION SETTINGS (2 to 8). Who comes after
+  that is refused with "The host is full".
 
 ## 4. In the game
 
@@ -117,7 +117,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   seconds. While you type the keyboard does not move you; the mouse still looks. At most 200 characters; the host passes on
   five lines at once and one a second after that from each player, and drops the rest.
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
-- **PLAYERS** in the host's pause menu lists who else is in the game, with the ping; Enter or a click on a player asks,
+- **PLAYERS** in the host's pause menu shows the address others join at, and lists who else is in the game, with the ping; Enter or a click on a player asks,
   and YES throws him out, as the console's `kick` does.
 - **`kick 2`** in the host's console throws the player in slot 2 out; he reads that the host did it. He can join again: there
   is no ban list. His game does not come back by itself: for a minute the host answers what still arrives from that
@@ -135,8 +135,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   single-player game stops at Netricsa, the pause menu and the console.
 - **A dead player's body** lies on the floor where he fell (a stand-in: the original has no death clip for the player model, so the body just falls over backwards in about half a second) until his respawn; a dual-wielding player shows both weapons; wading and diving of other players splash and sound as your own.
 - **The rules of the original and what we do about them** are in [`COOP_RULES.md`](COOP_RULES.md): a dead player comes back where he fell (not after an abyss), enemies get half as tough again per extra player.
-- **Friendly fire is off**: players do not hurt each other (an option in the game layer, `set_coop_friendly_fire`; no
-  menu entry for it yet).
+- **Friendly fire is off** unless the host switches it on in COOPERATIVE SETTINGS: players do not hurt each other.
 - **Enemies** pick the nearest living player; their toughness scales with the number of players.
 - **Dying.** Lives are per seat and a team rule applies: a seat should not stay dead for good while a teammate lives
   (T08-055). A player who is booted (joins, comes back, is put to the chapter with the team) is protected for 3 s from his next action, as in the original, and not while he rides. A dead player watches a living teammate from behind (T08-061): **secondary fire** (right mouse button) shows the next living teammate and **jump** the previous one (both can be rebound in the controls menu); the watched player's name and the two keys show low on the screen. The camera is pulled in where a wall is in the way, the view moves on by itself when the watched player dies, and it returns to your own body at the respawn (fire, after the first second). With nobody alive the usual death view stays. Each player respawns alone, while the team has lives left (T08-023b); a team with no lives left sees "Game over", and the host's Continue refills the lives and restarts the chapter for everyone.
@@ -222,8 +221,8 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - **"The host refused: ..."** The reasons the code knows: version mismatch (the message says the host's version: update the
   older side), schema mismatch (same version, different message layout: use the same build), mod mismatch, bad password, server
   full, banned, invalid name (empty, too long, control characters), name taken (another player has it: use `--name`), auth
-  failed, rate limited (too many wrong tries: wait). The app sets no password and has no mods today, so the ones you will see
-  are version, schema, full and name taken.
+  failed, rate limited (too many wrong tries: wait). A password is only asked for when the host set one, and a mod mismatch
+  means that the two games were not started with the same mods.
 - **Clients wait about 10 s after the host quit.** The host says goodbye on every normal exit (menu QUIT, closing the window, the
   console `quit`, an error or a panic caught in the main loop); a killed process (Ctrl+C in the terminal, Task Manager, a crash that
   aborts) cannot, so the clients only notice by the 10 s timeout. Quit with the menu to be sure.

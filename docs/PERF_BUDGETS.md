@@ -337,8 +337,21 @@ kept. Not measured: dropping textures while the worker is still decoding, which 
 one at a time.
 
 The longest frame of the same load (one run a level) was 628, 863 and 615 ms in the three levels, far above the
-80 ms a frame the upload works for. It is behind the loading screen; which step takes it was not identified (the
-log line `level entered in steps` names the longest step of the entry).
+80 ms a frame the upload works for. It was found on 2026-12-24 (T02-044) by timing the parts of each frame: the
+frame that takes the loaded level also made the upload's entry (about 40 ms), read the HUD's pictures (150 to
+300 ms, one call) and did its first 80 ms of upload. The entry and the HUD's pictures now have a frame each and the
+upload starts in the third. Measured with the same test, release profile, same laptop, longest frame of the whole
+load, its range over six runs before and three after:
+
+| Level | Before (ms) | After (ms) |
+|---|---:|---:|
+| `1_1_jungle` | 364 to 503 | 182 to 205 |
+| `3_2_chifang_city` | 319 to 490 | 200 to 213 |
+| `7_7_mental` | 342 to 558 | 184 to 210 |
+
+What is left over 100 ms are single steps that are not cut: one model of an enemy, a weapon or an item, the
+pipelines of one kind of material pass, the rest of the world after the last texture (to 330 ms in one
+`7_7_mental` run), and the first frame of play.
 
 ## 6. Regression policy
 

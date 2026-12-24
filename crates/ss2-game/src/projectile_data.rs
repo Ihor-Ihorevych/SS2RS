@@ -25,7 +25,6 @@
 //! module's own docs originally left to T09-035, since it is a property of the **weapon**'s file,
 //! not the projectile's.
 
-use ss2_core::math::Vec3;
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
@@ -101,10 +100,12 @@ fn flight_hull(shapes: &[crate::hull::Primitive]) -> FlightHull {
         radius: radius.max(crate::projectile::PROBE_RADIUS),
         half_height,
         axis: shape.axes[1],
+        // A ball keeps no offset along the flight: it bursts at its origin, which one behind
+        // would have carried through the wall.
         centre: if half_height > 0.0 {
             shape.centre
         } else {
-            Vec3::ZERO
+            shape.centre.with_z(0.0)
         },
         stretch: (1.0, 1.0),
     }

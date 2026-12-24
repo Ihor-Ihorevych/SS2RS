@@ -384,17 +384,7 @@ impl Motion {
                 get("ma_fPatrolingDeccelMultiplier"),
             )
         });
-        let size = root
-            .members
-            .iter()
-            .filter_map(|m| m.value.as_object())
-            .find(|o| o.class == "CMiscPupeptParams")
-            .and_then(|o| match o.get("CMiscPupeptParams", "8") {
-                Some(ParamValue::Enum { value, .. }) => Some(*value),
-                Some(v) => v.as_i64().map(|i| i as u32),
-                None => None,
-            })
-            .unwrap_or(1);
+        let size = enemy_size_of(root);
         let pass_speed = *PASS_SPEEDS.get(size as usize).unwrap_or(&5.0);
         let on = |name: &str| {
             moving
@@ -415,7 +405,7 @@ impl Motion {
                 .unwrap_or(45.0)
                 .to_radians()
         });
-        // The original eases every puppet's turn so; only the aircraft's is built.
+        // The original eases aircraft, hover craft and wheeled vehicles so, not walkers or turrets.
         let turn_ease = if model == Model::Aircraft {
             moving
                 .and_then(|m| float(m, "SMovingAbilities", "ma_fHorAngleForMaxSteering"))
@@ -451,6 +441,29 @@ impl Motion {
         let bytes = vfs.read(&path).ok()?;
         Self::from_params(&EntityParams::from_bytes(&bytes).ok()?)
     }
+}
+
+/// `mpp_esEnemySize` of a parameter file's root: 0 to 5, and 1 when the file does not store it.
+fn enemy_size_of(root: &ParamObject) -> u32 {
+    root.members
+        .iter()
+        .filter_map(|m| m.value.as_object())
+        .find(|o| o.class == "CMiscPupeptParams")
+        .and_then(|o| match o.get("CMiscPupeptParams", "8") {
+            Some(ParamValue::Enum { value, .. }) => Some(*value),
+            Some(v) => v.as_i64().map(|i| i as u32),
+            None => None,
+        })
+        .unwrap_or(1)
+}
+
+/// The size class of the parameter file at `path`, whatever its puppet's class (a rolling ball has
+/// one too, though no [`Motion`]); `None` when it cannot be read.
+#[must_use]
+pub fn read_enemy_size(vfs: &dyn Vfs, path: &str) -> Option<u8> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    let params = EntityParams::from_bytes(&bytes).ok()?;
+    Some(u8::try_from(enemy_size_of(&params.root)).unwrap_or(u8::MAX))
 }
 
 fn float(o: &ParamObject, owner: &str, name: &str) -> Option<f32> {

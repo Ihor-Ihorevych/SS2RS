@@ -35,7 +35,7 @@ fn kill(s: &mut PlaySession) {
     s.spawn_protection = 0.0;
     s.apply_damage_to_player(Damage {
         amount: 1.0e6,
-        damage_type: DamageType::Unset,
+        damage_type: DamageType::Piercing,
         dealer: Dealer::World,
         direction: Vec3::ZERO,
         point: Vec3::ZERO,
@@ -905,4 +905,187 @@ fn a_fire_of_the_second_player_turns_and_scores_for_him() {
     }
     assert_eq!(s.player_stats(PlayerSlot(1)).unwrap().kills, 1);
     assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().kills, 0);
+}
+
+/// T09-855: a burn's kill is multiplied by the Serious Score of who lit it.
+#[test]
+fn a_burn_takes_the_serious_score_of_who_lit_it() {
+    let burn = |holder: u8| {
+        let mut s = team();
+        let id = hunter(&mut s);
+        let target =
+            crate::projectile::DamageTarget::target_id(s.gameplay_mut().puppet(id).unwrap());
+        let now = s.play_time;
+        s.as_seat(PlayerSlot(holder), |s| {
+            s.power_ups
+                .receive(crate::items::PowerUpIndex::Score, now, false);
+        });
+        let before = crate::entities::GameplayWorld::blame_seat(1);
+        s.flames.ignite(target, Vec3::Y);
+        crate::entities::GameplayWorld::blame_seat(before);
+        let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+        puppet.health = 1.0;
+        puppet.kill_score = 100;
+        let worth = s.gameplay.kill_score_of(target);
+        assert!(worth > 0);
+        for _ in 0..70 {
+            s.step_seats(&[], DT);
+        }
+        (s.player_stats(PlayerSlot(1)).unwrap(), worth)
+    };
+    let (mine, worth) = burn(1);
+    assert_eq!(mine.kills, 1);
+    assert_eq!(mine.score, worth * crate::power_ups::SCORE_MULTIPLIER);
+    let (other, worth) = burn(0);
+    assert_eq!(other.score, worth, "the first player's power-up is his own");
+}
+
+/// T09-855: a player whom a killer's volume or something without a damage type killed starts at the chapter, not
+/// where he died and would die again (the original's rule).
+#[test]
+fn a_death_by_a_killer_does_not_respawn_in_place() {
+    for (damage_type, stays) in [
+        (crate::projectile::DamageType::Killer, false),
+        (crate::projectile::DamageType::Unset, false),
+        (crate::projectile::DamageType::Piercing, true),
+    ] {
+        let mut s = team();
+        s.teleport(s.feet() + Vec3::new(3.0, 0.0, -3.0));
+        let died_at = s.feet();
+        s.spawn_protection = 0.0;
+        s.apply_damage_to_player(Damage {
+            amount: 1.0e6,
+            damage_type,
+            dealer: Dealer::World,
+            direction: Vec3::ZERO,
+            point: died_at,
+        });
+        s.update(&PlayInput::default(), DT);
+        assert!(s.vitals.is_alive());
+        assert_eq!(
+            (s.feet() - died_at).length() < 0.5,
+            stays,
+            "{damage_type:?}"
+        );
+    }
+}
+
+/// T09-855: when the last living player leaves the others' hunters are told that all are dead.
+#[test]
+fn all_foes_died_comes_when_the_last_living_player_leaves() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    hold_second_player_asleep(&mut s, id);
+    s.spawn_protection = 0.0;
+    s.set_respawn_on_fire(true);
+    kill(&mut s);
+    assert!(!all_foes_died_pending(&mut s, id), "the second one lives");
+    s.unseat_player(PlayerSlot(1));
+    assert!(all_foes_died_pending(&mut s, id));
+}
+
+/// T09-855: a dead player with lives who leaves a team otherwise out of them ends the game, and
+/// the clients are told.
+#[test]
+fn a_team_is_told_it_is_out_when_the_last_with_a_life_leaves() {
+    let mut s = team();
+    assert!(s.seat_player(PlayerSlot(2), "Three"));
+    s.set_respawn_on_fire(true);
+    s.coop_tap_refresh();
+    s.game_mode.set_lives_state(0, false);
+    kill(&mut s);
+    s.as_seat(PlayerSlot(1), |s| {
+        s.game_mode.set_lives_state(0, false);
+        kill(s);
+    });
+    s.as_seat(PlayerSlot(2), kill);
+    assert!(!s.game_over());
+    crate::play::coop_replication::take_events(&mut s);
+    s.unseat_player(PlayerSlot(2));
+    assert!(s.game_over());
+    let told = crate::play::coop_replication::take_events(&mut s);
+    assert!(
+        told.iter()
+            .any(|b| crate::play::coop_replication::NetEvent::decode(b)
+                == Some(crate::play::coop_replication::NetEvent::TeamOutOfLives))
+    );
+}
+
+/// The wreck a barrel turns into does not stand in the way of the barrel's own blast.
+#[test]
+fn a_barrel_s_blast_is_not_stopped_by_the_wreck_it_leaves() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    // Clear of the floor, which would hide the lowest point of the puppet.
+    puppet.position.y += 0.5;
+    let (at, health) = (puppet.position, puppet.health);
+    let world = s.gameplay_mut();
+    let half = Vec3::new(0.4, 0.6, 0.4);
+    let barrel = world.test_add_box_prop(900, at + Vec3::new(3.0, 0.0, 0.0), half, 10.0);
+    // The wreck stands where the barrel stood, about its placement.
+    world.test_give_substitute(barrel, Vec3::ZERO, half);
+    world.test_give_range_damage(
+        barrel,
+        crate::props::RangeDamage {
+            damage: 60.0,
+            hot_spot: 8.0,
+            falloff: 12.0,
+            impulse: 0.0,
+            up_ratio: 0.0,
+        },
+    );
+    assert!(world.break_prop(barrel, false));
+    world.sync_deaths();
+    s.physics.set_dynamic(s.gameplay.colliders());
+    s.apply_death_explosions();
+    // Gone from the roster: it died of the blast.
+    let left = s.gameplay_mut().puppet_mut(id).map(|p| p.health);
+    assert!(
+        left.is_none_or(|left| left < health),
+        "{left:?} of {health}"
+    );
+}
+
+/// T09-855: a death explosion is range damage as a rocket's is, so a model that takes none (it is
+/// on the roster only because a script asked for its direct hits) does not tell of one.
+#[test]
+fn a_death_explosion_is_no_hit_on_a_model_that_takes_no_range_damage() {
+    use crate::macros::MacroValue;
+    use ss2_sim::{Record, RecordValue, Transform};
+    let mut s = team();
+    let id = hunter(&mut s);
+    let at = s.gameplay_mut().puppet_mut(id).unwrap().position + Vec3::new(3.0, 1.0, 0.0);
+    let world = s.gameplay_mut();
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(7, "CStaticModelEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(7));
+    let doll = world.spawn_records(&[record]).entities[0].1.unwrap();
+    world.set_event_log(true);
+    world.action_for_test(MacroValue::Entity(doll), "ReportDamage", &[]);
+    let around = ss2_render_api::Aabb::new(at - Vec3::splat(0.5), at + Vec3::splat(0.5));
+    let setup = crate::entities::StaticSetup::telling(7, "doll.mdl", around, 0..0);
+    assert_eq!(world.register_static_breakables(vec![setup]), 1);
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.death = Some(crate::enemy_attacks::DeathExplosion {
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 60.0,
+        falloff: 12.0,
+        hotspot: 8.0,
+        impulse: 0.0,
+        up_ratio: 0.0,
+    });
+    puppet.accumulated_damage = 1000;
+    puppet.alive = false;
+    world.sync_deaths();
+    s.apply_death_explosions();
+    for _ in 0..3 {
+        s.gameplay_mut().think_triggers(0.05, Vec3::splat(100.0));
+    }
+    let log = s.gameplay_mut().take_event_log();
+    let damaged = log.iter().filter(|(name, _)| name == "Damaged").count();
+    assert_eq!(damaged, 0, "{log:?}");
 }

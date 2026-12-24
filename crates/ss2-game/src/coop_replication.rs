@@ -21,7 +21,7 @@
 //! u8 version | u8 viewer | u8 partial | u8 players | players * PLAYER
 //! PROGRESS (fixed) | u16 n | bitmap | n * PUPPET (64) | u16 n | bitmap | n * BODY (55) items |
 //! u16 n | bitmap | n * BODY props
-//! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet slot), doors, movers, portals, diamond hands, effects, tools of the dead,
+//! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet slot), doors, movers, portals, diamond hands, effects, switches, tools of the dead,
 //! projectiles, corpses, level exit | (partial) destroyed ids
 //! ```
 //!
@@ -61,7 +61,7 @@ use crate::puppet_anim::AnimIntent;
 ///
 /// **Bump it with every change of the snapshot layout.** It is part of the number the connect handshake and the LAN
 /// reply carry (`ss2-app`'s `coop_net::handshake`), so builds that differ are refused (T08-080). Only ever raise it.
-pub const VERSION: u8 = 15;
+pub const VERSION: u8 = 16;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -475,6 +475,7 @@ fn write_snapshot(
     w.blob(&rmp_serde::to_vec(&net.portals).unwrap_or_default());
     w.blob(&rmp_serde::to_vec(&net.hands).unwrap_or_default());
     w.blob(&net.effects);
+    w.blob(&rmp_serde::to_vec(&net.switches).unwrap_or_default());
     w.blob(&rmp_serde::to_vec(&net.body_tools).unwrap_or_default());
     match sel.and_then(|s| s.reach_m) {
         Some(reach) => {
@@ -527,8 +528,9 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         );
         return;
     };
-    let mut new_world = replica.applied == 0;
-    if replica.applied == 0 {
+    let first = replica.applied == 0;
+    let mut new_world = first;
+    if first {
         // A client that joins late takes the host's epoch as it is: nothing to rebuild.
         replica.epoch = decoded.epoch;
     }
@@ -663,6 +665,11 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     // T08-015: the lifts and doors are drawn with the local player, at his newest predicted tick.
     session.mechanisms_to_newest();
     session.place_remote();
+    // T08-098: who comes in stands at the current chapter's place, which may be a later one than his level began with, and
+    // looks as it does. (The heading in the snapshot is that of an input he has not sent yet.)
+    if first && let Some(place) = session.gameplay.current_chapter_placement() {
+        session.camera.set_view(place.yaw, 0.0);
+    }
     if new_world {
         show_host_camera(session);
     }
@@ -747,13 +754,28 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         replica.events_before_join = replica.events_before_join.saturating_add(1);
         return;
     }
+    // T08-093: the own shots and breath are shown here as they happen.
+    let local = replica.local;
+    if event.shown_by() == Some(local) {
+        return;
+    }
     let sound = event.to_world_sound(&|host| session.gameplay.replica_local_id(host));
     if let Some(sound) = sound {
         session.gameplay.inject_world_sound(sound);
         return;
     }
     let gameplay = &session.gameplay;
-    if let Some(fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+    if let Some(mut fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+        // T09-829: what the app asks the worlds for, as on the host.
+        match (&mut fx, &event) {
+            (crate::combat_fx::CombatFx::Burst(b), NetEvent::Burst { velocity, .. }) => {
+                b.id = session.projectiles.note_replica_burst(*velocity);
+            }
+            (crate::combat_fx::CombatFx::Death(d), NetEvent::Death { velocity, .. }) => {
+                session.gameplay.note_death_velocity(d.entity, *velocity);
+            }
+            _ => {}
+        }
         // T08-070: the host's burst ends the missile this client predicted of it, at once.
         if let crate::combat_fx::CombatFx::Burst(b) = &fx {
             session.projectiles.end_predicted_at(b.source, b.position);
@@ -796,6 +818,27 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                     scheme_id: scheme,
                     params_path,
                 });
+        }
+        NetEvent::Effect {
+            effect,
+            at,
+            rotation,
+            stretch,
+            ..
+        } => {
+            let event = crate::entities::EffectEvent {
+                effect,
+                position: at,
+                rotation,
+                stretch,
+            };
+            session.gameplay.queue_effect(event, None);
+        }
+        // T08-096: a respawn, a teleport or a ride turned him.
+        NetEvent::View { slot, yaw, pitch } => {
+            if slot == local {
+                session.camera.set_view(yaw, pitch);
+            }
         }
         NetEvent::Say(line) => session.gameplay.inject_message(line),
         NetEvent::Mission(sync) => session.gameplay.apply_mission_sync(&sync),
@@ -1013,6 +1056,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     world.portals = read_blob::<Vec<(EntityId, bool, f32)>>(r.blob()?)?;
     world.hands = read_blob::<crate::entities::HandLooks>(r.blob()?)?;
     world.effects = r.blob()?.to_vec();
+    world.switches = read_blob::<crate::entities::SwitchesNet>(r.blob()?)?;
     world.body_tools = read_blob::<Vec<(EntityId, Vec<u32>)>>(r.blob()?)?;
     let projectiles = r.blob()?.to_vec();
     world.corpses = read_blob::<Vec<crate::entities::Corpse>>(r.blob()?)?;
@@ -1371,6 +1415,17 @@ impl PlaySession {
         }
     }
 
+    /// The host turned the view of the seat at play (a respawn, a teleport, a ride): its client is to look that way.
+    pub(super) fn coop_note_turned(&mut self) {
+        if self.replica.is_none() && self.active != self.local {
+            self.coop_note(NetEvent::View {
+                slot: self.active,
+                yaw: self.camera.yaw(),
+                pitch: self.camera.pitch(),
+            });
+        }
+    }
+
     /// Turns the copying on or off as seats come and go; on, it starts from what is now, so
     /// nothing of before is told.
     pub(super) fn coop_tap_refresh(&mut self) {
@@ -1509,8 +1564,23 @@ impl PlaySession {
         }
         made.extend(tapped.messages.into_iter().map(NetEvent::Say));
         made.extend(tapped.statics.into_iter().map(NetEvent::StaticSound));
-        for fx in self.fx.take_tap() {
-            made.extend(NetEvent::from_fx(&fx));
+        let speed = |fx: &crate::combat_fx::CombatFx| match fx {
+            crate::combat_fx::CombatFx::Burst(b) => self.projectiles.burst_velocity(b.id),
+            crate::combat_fx::CombatFx::Death(d) => self.gameplay.death_velocity(d.entity),
+            _ => Vec3::ZERO,
+        };
+        for (fx, seat) in self.fx.take_tap() {
+            made.extend(NetEvent::from_fx(&fx, seat.map(PlayerSlot), &speed));
+        }
+        // T08-093: what enemies appear in, and the beams that end in the air.
+        for (event, seat) in tapped.effects {
+            made.push(NetEvent::Effect {
+                effect: event.effect,
+                at: event.position,
+                rotation: event.rotation,
+                stretch: event.stretch,
+                seat: seat.map(PlayerSlot),
+            });
         }
         // Puppets hurt or dead.
         let mut now = BTreeMap::new();
@@ -1597,7 +1667,16 @@ impl PlaySession {
             made.push(NetEvent::Mission(mission));
         }
         self.collect_clips(&mut made);
+        // T08-093: not what the only other player's own machine has shown.
+        let others: Vec<_> = self
+            .seated()
+            .into_iter()
+            .filter(|s| *s != self.local)
+            .collect();
         for e in made {
+            if others.iter().all(|s| e.shown_by() == Some(*s)) {
+                continue;
+            }
             self.coop_note(e);
         }
     }

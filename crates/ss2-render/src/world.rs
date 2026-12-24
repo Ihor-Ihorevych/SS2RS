@@ -324,8 +324,8 @@ pub struct SkyBatch {
     pub wall_v: f32,
 }
 
-/// Half the size of the sky cube drawn around the camera (it never writes depth, so its size only has to clear the
-/// near plane).
+/// Half the size of the sky cube drawn around the camera (it is drawn at the far plane, so its size changes
+/// nothing).
 const SKY_HALF_SIZE: f32 = 10.0;
 
 struct GpuSky {
@@ -402,6 +402,8 @@ struct GpuSkinnedDraw {
     opacity: f32,
     /// What its lighting buffer holds as the faded share (`model_lod::fade_byte`: 0 whole).
     faded: u8,
+    /// Whether the draw had the finer levels of a bias below 0 in the last frame (`model_lod::FINE_MARGIN`).
+    fine: bool,
     /// [`MAX_BONES`] skin matrices.
     palette: wgpu::Buffer,
     palette_group: wgpu::BindGroup,
@@ -534,6 +536,8 @@ struct GpuBatch {
     /// world, what it is sorted back to front by its distance to (RFC 0013 amendment 29; [`crate::blend_order`]);
     /// empty for the others.
     boxes: Vec<PlacedBox>,
+    /// Each instance's box in the world: one outside the view is not drawn.
+    placed: Vec<Aabb>,
     /// For a batch whose mesh is a level of a model: which instances are drawn at this level, by distance.
     lod: Option<model_lod::BatchLod>,
 }
@@ -1060,13 +1064,13 @@ impl WorldGpu {
             None,
             true,
         );
-        // The sky is drawn first, behind everything, and leaves the depth buffer to the world.
+        // The sky is drawn where the world left the depth buffer empty (`WorldGpu::encode_sky`).
         let sky_pipeline = make_pipeline(
             "sky",
             false,
-            wgpu::CompareFunction::Always,
+            wgpu::CompareFunction::GreaterEqual,
             &layout,
-            "vs_main",
+            "vs_sky",
             &static_buffers,
             None,
             false,
@@ -1695,10 +1699,10 @@ impl WorldGpu {
                     look
                 }
             };
+            let own = self.meshes[mesh as usize].bounds;
             let boxes = if order_dependent(look.blend) {
                 let placements =
                     placements.get_or_insert_with(|| self.placement_boxes(rest.iter()));
-                let own = self.meshes[mesh as usize].bounds;
                 b.instances
                     .iter()
                     .map(|m| {
@@ -1714,6 +1718,7 @@ impl WorldGpu {
                 look,
                 instances: first..last,
                 boxes,
+                placed: b.instances.iter().map(|m| own.transformed(*m)).collect(),
                 lod: self.lod.batch_of(mesh, &b.instances),
             });
         }
@@ -2259,6 +2264,7 @@ impl WorldGpu {
             instance,
             opacity: 1.0,
             faded: 0,
+            fine: false,
             palette,
             palette_group,
             pending: None,
@@ -2722,7 +2728,7 @@ impl WorldGpu {
             &self.skinned,
         );
         let aspect = size.0 as f32 / size.1.max(1) as f32;
-        // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
+        // Culls the static instances (T03-046) and the skinned draws below (T04-048).
         let frustum = Frustum::from_camera(camera, aspect);
         let view_limit = (camera.position, self.view_distance);
         self.lod.begin_frame(camera, aspect, self.view_distance);
@@ -2811,46 +2817,7 @@ impl WorldGpu {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let Some(sky) = &self.sky {
-            pass.set_pipeline(&self.sky_pipeline);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_vertex_buffer(0, self.sky_mesh.vertices.slice(..));
-            pass.set_vertex_buffer(1, self.sky_instance.slice(..));
-            pass.set_vertex_buffer(2, self.sky_mesh.lightmap_uvs.slice(..));
-            pass.set_vertex_buffer(3, self.wide_uvs_of(&self.sky_mesh).slice(..));
-            pass.set_index_buffer(self.sky_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            for (i, material) in (0u32..).zip(&sky.faces) {
-                let Some(material) = material else {
-                    continue;
-                };
-                pass.set_bind_group(1, material, &[]);
-                pass.draw_indexed(i * 6..i * 6 + 6, 0, 0..1);
-            }
-        }
-        if let Some(instances) = &self.instances
-            && self.draw_static
-        {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            pass.set_vertex_buffer(1, instances.slice(..));
-            for b in self.batches.iter().filter(|b| b.look.blend.is_none()) {
-                let mesh = &self.meshes[b.mesh as usize];
-                pass.set_bind_group(1, &b.look.material, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-                pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                for run in self.drawn_runs(b) {
-                    if !b.look.replaced {
-                        pass.draw_indexed(0..mesh.index_count, 0, run.clone());
-                    }
-                    if !b.look.passes.is_empty() {
-                        self.draw_batch_passes(&mut pass, b, run);
-                        pass.set_pipeline(&self.pipeline);
-                    }
-                }
-            }
-        }
+        self.encode_opaque_static(&mut pass, &frustum, false);
         pass.set_bind_group(0, &self.camera_group, &[]);
         if self.draw_static {
             self.layered.encode(&mut pass, &self.meshes);
@@ -2863,33 +2830,11 @@ impl WorldGpu {
                 |group| self.lod.group_drawn(group),
             );
         }
-        if !self.skinned.is_empty() {
-            pass.set_pipeline(&self.skinned_pipeline);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            let plain = |d: &&GpuSkinnedDraw| d.blend.is_none() && d.refraction.is_none();
-            for d in self.skinned.iter().filter(plain) {
-                if !skinned_draw_drawn(&frustum, view_limit, d.bounds, d.transform)
-                    || d.opacity <= 0.0
-                {
-                    continue;
-                }
-                let mesh = &self.skinned_meshes[d.mesh as usize];
-                pass.set_bind_group(1, &d.material, &[]);
-                pass.set_bind_group(2, &d.palette_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(1, d.instance.slice(..));
-                pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-                pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                if !d.replaced {
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-                }
-                if !d.passes.is_empty() {
-                    self.draw_skinned_passes(&mut pass, d);
-                    pass.set_pipeline(&self.skinned_pipeline);
-                }
-            }
-        }
+        self.encode_opaque_skinned(&mut pass, &frustum, view_limit, false);
+        self.encode_sky(&mut pass);
+        // Where their own depth is cut out, their later configs lie on the sky (T03-046).
+        self.encode_opaque_static(&mut pass, &frustum, true);
+        self.encode_opaque_skinned(&mut pass, &frustum, view_limit, true);
         // Water after the opaque geometry, which shows through it (T04-066); after the refraction when something
         // refracts (a river's refraction is drawn under its surface, T04-078).
         pass.set_bind_group(0, &self.camera_group, &[]);
@@ -2967,6 +2912,103 @@ impl WorldGpu {
         drop(pass);
         let (target, resolve) = Self::colour_target(&self.msaa_colour, view);
         self.flares.encode(device, encoder, target, resolve, depth);
+    }
+
+    /// The opaque surfaces of the static world that have (`over`) or have not a later config that blends over what is
+    /// behind them.
+    fn encode_opaque_static(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum, over: bool) {
+        if let Some(instances) = &self.instances
+            && self.draw_static
+        {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            pass.set_vertex_buffer(1, instances.slice(..));
+            let chosen = |b: &&GpuBatch| {
+                b.look.blend.is_none() && passes::over_what_is_behind(&b.look.passes) == over
+            };
+            for b in self.batches.iter().filter(chosen) {
+                let mesh = &self.meshes[b.mesh as usize];
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+                pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for run in self.drawn_runs(b, frustum) {
+                    if !b.look.replaced {
+                        // Every run's own: the later configs of the run before left theirs bound.
+                        pass.set_bind_group(1, &b.look.material, &[]);
+                        pass.draw_indexed(0..mesh.index_count, 0, run.clone());
+                    }
+                    if !b.look.passes.is_empty() {
+                        self.draw_batch_passes(pass, b, run);
+                        pass.set_pipeline(&self.pipeline);
+                    }
+                }
+            }
+        }
+    }
+
+    /// [`WorldGpu::encode_opaque_static`] for the skinned draws.
+    fn encode_opaque_skinned(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frustum: &Frustum,
+        view_limit: (Vec3, f32),
+        over: bool,
+    ) {
+        if !self.skinned.is_empty() {
+            pass.set_pipeline(&self.skinned_pipeline);
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            let plain = |d: &&GpuSkinnedDraw| {
+                d.blend.is_none()
+                    && d.refraction.is_none()
+                    && passes::over_what_is_behind(&d.passes) == over
+            };
+            for d in self.skinned.iter().filter(plain) {
+                if !skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                    || d.opacity <= 0.0
+                {
+                    continue;
+                }
+                let mesh = &self.skinned_meshes[d.mesh as usize];
+                pass.set_bind_group(1, &d.material, &[]);
+                pass.set_bind_group(2, &d.palette_group, &[]);
+                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(1, d.instance.slice(..));
+                pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
+                pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
+                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                if !d.replaced {
+                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                }
+                if !d.passes.is_empty() {
+                    self.draw_skinned_passes(pass, d);
+                    pass.set_pipeline(&self.skinned_pipeline);
+                }
+            }
+        }
+    }
+
+    /// The sky, where nothing has written depth: its vertices lie at the far plane, so what the world covers is never
+    /// shaded twice. Draw it after what is opaque in every config and before what blends over it: a cut-out surface's
+    /// blended later config also colours the texels the first one cut out, which have no depth (the tips of icicles).
+    fn encode_sky(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let Some(sky) = &self.sky else {
+            return;
+        };
+        pass.set_pipeline(&self.sky_pipeline);
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_vertex_buffer(0, self.sky_mesh.vertices.slice(..));
+        pass.set_vertex_buffer(1, self.sky_instance.slice(..));
+        pass.set_vertex_buffer(2, self.sky_mesh.lightmap_uvs.slice(..));
+        pass.set_vertex_buffer(3, self.wide_uvs_of(&self.sky_mesh).slice(..));
+        pass.set_index_buffer(self.sky_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (i, material) in (0u32..).zip(&sky.faces) {
+            let Some(material) = material else {
+                continue;
+            };
+            pass.set_bind_group(1, material, &[]);
+            pass.draw_indexed(i * 6..i * 6 + 6, 0, 0..1);
+        }
     }
 
     /// Make (or remake) the multisampled colour target for a `view` of `size`; nothing without multisampling.
@@ -3285,7 +3327,7 @@ impl WorldGpu {
                 .iter()
                 .filter(|b| !order_dependent(b.look.blend))
             {
-                for run in self.drawn_runs(b) {
+                for run in self.drawn_runs(b, frustum) {
                     self.draw_blended_batch(pass, instances, b, run);
                 }
             }
@@ -3299,6 +3341,9 @@ impl WorldGpu {
         if self.instances.is_some() && self.draw_static {
             for (batch, b) in self.batches.iter().enumerate() {
                 for (instance, placed) in (b.instances.start..).zip(&b.boxes) {
+                    if !b.seen(instance, frustum) {
+                        continue;
+                    }
                     if b.lod
                         .as_ref()
                         .is_some_and(|l| !self.lod.shows(l, b.instances.start, instance))

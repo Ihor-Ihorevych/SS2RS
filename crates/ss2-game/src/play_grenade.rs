@@ -15,7 +15,7 @@ use crate::weapon_data::{AmmoKind, Inventory};
 #[serde(default)]
 pub(super) struct Throwing {
     /// Read at the first throw.
-    data: Option<HandGrenade>,
+    pub(super) data: Option<HandGrenade>,
     /// Seconds until the next throw.
     wait: f32,
 }

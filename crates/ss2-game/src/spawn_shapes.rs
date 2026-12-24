@@ -330,6 +330,40 @@ pub struct Formation {
     pub random: bool,
 }
 
+/// The distance between two places of a group for an enemy of each size class (`mpp_esEnemySize`, 0
+/// to 5), metres, and the one for any other value.
+const PLACE_SPACING: ([f32; 6], f32) = ([1.0, 3.0, 5.0, 10.0, 20.0, 50.0], 10.0);
+/// The most places one side or arc of a formation counts.
+const MOST_PLACES: i32 = 100;
+
+impl Shape {
+    /// How many places the shape has for enemies of size class `size`: the group a multiplied spawner
+    /// makes into it (T09-817, `docs/re/mechanism-classes-spawners.md` section 6).
+    #[must_use]
+    pub fn places(&self, size: u8) -> u32 {
+        let spacing = *PLACE_SPACING
+            .0
+            .get(usize::from(size))
+            .unwrap_or(&PLACE_SPACING.1);
+        // The original cuts the fraction off and holds every count to 1..=100.
+        let fit = |share: f32| (share as i32).clamp(1, MOST_PLACES) as u32;
+        match self {
+            Self::Line { length } => fit(length / spacing) + 1,
+            Self::V { length, .. } => 2 * fit(length / spacing) + 1,
+            Self::PieSlice {
+                inner,
+                outer,
+                width,
+            } => fit((outer - inner) / spacing * (width * 0.05)) + 1,
+            // The second rectangle's sides.
+            Self::Rect {
+                width_b, depth_b, ..
+            } => 2 * (fit(width_b / spacing) + fit(depth_b / spacing)),
+            Self::Markers(list) => list.items.len() as u32,
+        }
+    }
+}
+
 impl Formation {
     /// This formation with its markers at the placements `now` gives ([`MarkerList::moved`]), or
     /// `None` when it has no marker that follows a mover.

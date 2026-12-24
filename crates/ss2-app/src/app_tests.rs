@@ -2115,6 +2115,22 @@ fn a_level_end_without_a_playable_movie_goes_straight_to_the_statistics() {
     }
 }
 
+/// T09-855: a co-op game goes on behind the host's pause menu, so the level can end under it: the statistics take
+/// the screen, and the key that leaves them is heard by them and not by the hidden menu.
+#[test]
+fn a_level_that_ends_under_the_pause_menu_shows_its_statistics() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.movies_on = false;
+    a.pause();
+    a.level_over(None, None);
+    assert_eq!(a.state.scene, Scene::Playing);
+    assert!(a.level_end.is_some());
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(a.level_end.is_none() && a.is_playing());
+}
+
 /// T10-047: "Single Player, New Game, Hard" keeps the difficulty and starts loading the campaign's first level.
 #[test]
 fn new_game_with_a_difficulty_sets_it_and_loads() {
@@ -3160,4 +3176,190 @@ fn a_press_on_a_menu_ended_by_a_lost_focus_chooses_nothing() {
     )));
     a.dispatch(UiInput::PointerReleased(resume));
     assert_eq!(a.state.scene, Scene::Menu);
+}
+
+/// T02-044: the frame that makes an entry and the one that reads the HUD's pictures do no step of the level.
+#[test]
+fn an_entry_gives_its_start_and_the_huds_pictures_a_frame_each() {
+    use super::entry::Turn;
+    assert_eq!(
+        [0, 1, 2, u8::MAX].map(Turn::of),
+        [Turn::Made, Turn::Hud, Turn::Work, Turn::Work]
+    );
+}
+
+fn held(key: KeyCode) -> ScriptStep {
+    InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: true,
+    }
+    .into()
+}
+
+#[test]
+fn a_held_enter_or_escape_acts_once_a_press() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    // OPTIONS is the fourth row of the main menu.
+    for _ in 0..3 {
+        run_script(&mut a, tap(KeyCode::ArrowDown));
+    }
+    let main = a.menu_place();
+    run_script(&mut a, [key(KeyCode::Enter, true)]);
+    let hub = a.menu_place();
+    assert_ne!(hub, main);
+    run_script(&mut a, [held(KeyCode::Enter), held(KeyCode::Enter)]);
+    assert_eq!(a.menu_place(), hub, "a held Enter went on choosing");
+    run_script(&mut a, [key(KeyCode::Enter, false)]);
+    // Esc and Backspace that went down in the menu, still held.
+    a.menu_keys.extend([KeyCode::Escape, KeyCode::Backspace]);
+    run_script(&mut a, [held(KeyCode::Escape), held(KeyCode::Backspace)]);
+    assert_eq!(a.menu_place(), hub, "a held Back went on going back");
+    run_script(&mut a, tap(KeyCode::Escape));
+    assert_ne!(a.menu_place(), hub);
+}
+
+#[test]
+fn a_held_escape_does_not_pause_the_game_again() {
+    let mut a = app();
+    let Some(_room) = entering_room(&mut a) else {
+        return;
+    };
+    until_playing(&mut a);
+    run_script(&mut a, [held(KeyCode::Escape)]);
+    assert!(a.is_playing(), "a repeat of Escape paused the game");
+}
+
+#[test]
+fn back_is_silent_on_the_main_menu_and_on_a_yes_no_popup() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    let back = UiInput::Nav(NavInput::Back);
+    let swallowed = |a: &mut App| {
+        let (before, asked) = (a.menu_place(), a.asks_yes_or_no());
+        a.take_input(back);
+        a.swallows_back(before.as_ref(), asked)
+    };
+    assert!(swallowed(&mut a), "the main menu");
+    // QUIT is the last row, and asks first.
+    run_script(&mut a, tap(KeyCode::ArrowUp));
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(a.asks_yes_or_no());
+    assert!(swallowed(&mut a), "the popup");
+    assert!(a.asks_yes_or_no(), "Back does not answer it");
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    for _ in 0..3 {
+        run_script(&mut a, tap(KeyCode::ArrowDown));
+    }
+    run_script(&mut a, tap(KeyCode::Enter));
+    assert!(!swallowed(&mut a), "leaving the options sounds");
+}
+
+/// Run `a` as if in a window of the menus' own size, with the mouse over the middle of the main menu's row `row`.
+fn pointer_over_row(a: &mut App, row: usize) {
+    let r = a.menu.item_rects()[row];
+    a.cursor = Vec2 {
+        x: r.x + r.w * 0.5,
+        y: r.y + r.h * 0.5,
+    };
+}
+
+#[test]
+fn a_mouse_clicks_as_it_goes_down_and_a_finger_as_it_is_lifted() {
+    let button = |pressed| -> ScriptStep {
+        InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        }
+        .into()
+    };
+    let menu = || {
+        let mut a = app();
+        a.menu.set_original(true);
+        a.menu.open_main();
+        a.test_canvas = Canvas::fit(ss2_ui::CANVAS_W as u32, ss2_ui::CANVAS_H as u32);
+        // OPTIONS.
+        pointer_over_row(&mut a, 3);
+        a
+    };
+    let mut a = menu();
+    run_script(&mut a, [button(true)]);
+    assert_eq!(a.menu.screen(), ScreenId::Options, "a mouse's press");
+    let hub = a.menu_place();
+    run_script(&mut a, [button(false)]);
+    assert_eq!(a.menu_place(), hub, "its release says nothing");
+
+    let mut a = menu();
+    a.finger_click = true;
+    run_script(&mut a, [button(true)]);
+    assert_eq!(a.menu.screen(), ScreenId::Title, "a finger landing");
+    run_script(&mut a, [button(false)]);
+    assert_eq!(a.menu.screen(), ScreenId::Options);
+}
+
+#[test]
+fn after_a_click_the_row_under_the_resting_pointer_has_the_focus() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    a.test_canvas = Canvas::fit(ss2_ui::CANVAS_W as u32, ss2_ui::CANVAS_H as u32);
+    let rows = a.menu.item_rects();
+    // QUIT, the last row, asks first; its "no" lies over another row.
+    run_script(&mut a, tap(KeyCode::ArrowUp));
+    run_script(&mut a, tap(KeyCode::Enter));
+    let grid = || {
+        (0..1080).step_by(8).flat_map(|y| {
+            (0..1920).step_by(8).map(move |x| Vec2 {
+                x: x as f32,
+                y: y as f32,
+            })
+        })
+    };
+    let (no, row) = grid()
+        .find_map(|p| {
+            let row = rows.iter().position(|r| r.contains(p))?;
+            run_script(&mut a, tap(KeyCode::ArrowLeft));
+            let yes = a.menu.question_focus();
+            a.take_input(UiInput::PointerMoved(p));
+            (yes == Some(true) && a.menu.question_focus() == Some(false)).then_some((p, row))
+        })
+        .expect("a \"no\" over a row");
+    assert_ne!(row, rows.len() - 1);
+    a.cursor = no;
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        }
+        .into()],
+    );
+    assert!(a.menu.question().is_none());
+    assert_eq!(a.menu.focused(), Some(row));
+}
+
+#[test]
+fn a_button_let_go_that_did_not_go_down_on_the_menu_moves_no_focus() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    a.test_canvas = Canvas::fit(ss2_ui::CANVAS_W as u32, ss2_ui::CANVAS_H as u32);
+    pointer_over_row(&mut a, 3);
+    let focus = a.menu.focused();
+    assert_ne!(focus, Some(3));
+    // The fire button of a game a menu has opened over.
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        }
+        .into()],
+    );
+    assert_eq!(a.menu.focused(), focus);
 }

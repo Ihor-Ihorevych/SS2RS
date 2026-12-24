@@ -1381,3 +1381,22 @@ fn a_secret_with_no_finder_goes_to_the_closest_player() {
     act(&mut world, ids[0], "MarkFulfilled", &[]);
     assert_eq!(world.take_script_messages()[0].player, near);
 }
+
+#[test]
+fn an_effects_age_counts_from_its_last_start_and_is_saved() {
+    let (mut world, ids) = spawn(&[
+        plain(1, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(0)),
+        plain(2, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(1)),
+    ]);
+    assert_eq!(world.effect_age(ids[0]), None, "never started");
+    assert_eq!(world.effect_age(ids[1]), Some(0.0), "started at boot");
+    let second = TRIGGER_TICK_HZ as u64;
+    world.flow_advance(2 * second);
+    act(&mut world, ids[0], "Start", &[]);
+    world.flow_advance(5 * second);
+    assert_eq!(world.effect_age(ids[0]), Some(3.0));
+    assert_eq!(world.effect_age(ids[1]), Some(5.0));
+    let saved = rmp_serde::to_vec_named(&world.flow).unwrap();
+    world.flow = rmp_serde::from_slice(&saved).unwrap();
+    assert_eq!(world.effect_age(ids[0]), Some(3.0));
+}

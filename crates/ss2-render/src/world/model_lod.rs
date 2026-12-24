@@ -9,7 +9,7 @@
 //! ([`LodState::update`]), the runs of consecutive instances that are drawn and each instance's opacity; a skinned draw
 //! is judged by its transform ([`LodState::opacity_of_skinned`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
@@ -17,7 +17,7 @@ use ss2_render_api::model_cull::{
     MeshCull, PlacementCull, VisBox, box_distance, cull_factor, stretch_of, vis_groups_drawn,
 };
 use ss2_render_api::model_lod::{MeshLod, lod_distance};
-use ss2_render_api::{Camera, Projection};
+use ss2_render_api::{Camera, Frustum, Projection, Visibility};
 
 use super::{GpuBatch, MeshHandle, SkinnedMeshHandle, WorldGpu};
 use crate::context::RenderError;
@@ -41,13 +41,64 @@ impl Iterator for Runs<'_> {
     }
 }
 
+/// The parts of a batch's runs whose instances the view can show ([`WorldGpu::drawn_runs`]).
+pub(super) struct SeenRuns<'a> {
+    batch: &'a GpuBatch,
+    frustum: &'a Frustum,
+    runs: Runs<'a>,
+    /// What is left of the run being cut.
+    rest: Range<u32>,
+}
+
+impl Iterator for SeenRuns<'_> {
+    type Item = Range<u32>;
+
+    fn next(&mut self) -> Option<Range<u32>> {
+        loop {
+            let seen = |i: &u32| self.batch.seen(*i, self.frustum);
+            if let Some(start) = self.rest.clone().find(seen) {
+                let end = (start + 1..self.rest.end)
+                    .find(|i| !seen(i))
+                    .unwrap_or(self.rest.end);
+                self.rest.start = end;
+                return Some(start..end);
+            }
+            self.rest = self.runs.next()?;
+        }
+    }
+}
+
+impl GpuBatch {
+    /// Whether the view can show `instance` (an index into the instance buffer). Never `false` for one it shows.
+    pub(super) fn seen(&self, instance: u32, frustum: &Frustum) -> bool {
+        self.placed
+            .get((instance - self.instances.start) as usize)
+            .is_none_or(|b| frustum.test_aabb(*b) != Visibility::Outside)
+    }
+}
+
 impl WorldGpu {
-    /// The instance ranges of `b` to draw: all of them, or for a batch whose mesh has a level of detail or a cull
-    /// distance the runs that are drawn at the frame's eye.
-    pub(super) fn drawn_runs<'a>(&self, b: &'a GpuBatch) -> Runs<'a> {
-        match &b.lod {
-            Some(lod) => Runs::Some(lod.runs.iter().cloned()),
-            None => Runs::All(Some(b.instances.clone())),
+    /// Per batch, the instance ranges `camera` can show on a square target, for the tests.
+    #[cfg(test)]
+    pub(crate) fn runs_seen(&self, camera: &Camera) -> Vec<Vec<Range<u32>>> {
+        let frustum = Frustum::from_camera(camera, 1.0);
+        let batches = self.batches.iter();
+        batches
+            .map(|b| self.drawn_runs(b, &frustum).collect())
+            .collect()
+    }
+
+    /// The instance ranges of `b` to draw: those the view can show, of all of them or, for a batch whose mesh has a
+    /// level of detail or a cull distance, of the runs that are drawn at the frame's eye.
+    pub(super) fn drawn_runs<'a>(&self, b: &'a GpuBatch, frustum: &'a Frustum) -> SeenRuns<'a> {
+        SeenRuns {
+            batch: b,
+            frustum,
+            runs: match &b.lod {
+                Some(lod) => Runs::Some(lod.runs.iter().cloned()),
+                None => Runs::All(Some(b.instances.clone())),
+            },
+            rest: 0..0,
         }
     }
 
@@ -132,6 +183,8 @@ impl WorldGpu {
             )
         }));
         self.lod.vis_drawn.clear();
+        // A batch holds the group of each of its placements.
+        self.kept_list.clear();
     }
 
     /// The quality's `lod_bias` ([`ss2_render_api::model_lod::distance_factor`]), from the next frame on.
@@ -186,8 +239,12 @@ impl WorldGpu {
                 .iter()
                 .map(|d| (d.mesh, d.transform.w_axis.truncate())),
         );
-        for d in &mut self.skinned {
-            let opacity = self.lod.opacity_of_skinned(d.mesh, &d.transform);
+        let fine = self
+            .lod
+            .fine_models(self.skinned.iter().map(|d| (d.transform, d.fine)));
+        for (d, fine) in self.skinned.iter_mut().zip(fine) {
+            d.fine = fine;
+            let opacity = self.lod.opacity_of_skinned(d.mesh, &d.transform, fine);
             d.opacity = opacity;
             let faded = fade_byte(opacity);
             if faded != d.faded {
@@ -222,6 +279,10 @@ fn one_group<K: std::hash::Hash + Eq>(
 /// below 0). The rest of a crowd is judged at 0: with 200 characters and a bias of -2 the finer levels cost about
 /// 1.4 ms of a frame (`docs/LOD.md`).
 const FINE_MODELS: usize = 64;
+
+/// How far past [`LodState::fine_reach`], as a share of it, a model that has the finer levels keeps them: without the
+/// margin two models that change places around the reach would change their level every frame.
+const FINE_MARGIN: f32 = 0.1;
 
 /// The share of an instance that is faded away, 0 (whole) to 255 (gone), for an opacity.
 fn fade_byte(opacity: f32) -> u8 {
@@ -423,6 +484,29 @@ impl LodState {
         }
     }
 
+    /// Which of the skinned draws (`(transform, had it)`) take a bias below 0 this frame: those within
+    /// [`Self::fine_reach`], and those that had it within [`FINE_MARGIN`] past it. The draws of one model stand at one
+    /// place and are judged alike (one that had it is enough), so that exactly one of its levels is drawn.
+    fn fine_models(&self, draws: impl Iterator<Item = (Mat4, bool)> + Clone) -> Vec<bool> {
+        // No limit this frame: nothing to remember or to match.
+        if self.fine_reach.is_infinite() {
+            return draws.map(|_| true).collect();
+        }
+        let had: HashSet<[u32; 16]> = draws
+            .clone()
+            .filter(|(_, had)| *had)
+            .map(|(m, _)| super::matrix_key(&m))
+            .collect();
+        draws
+            .map(|(m, _)| {
+                let distance = self.eye.distance(m.w_axis.truncate());
+                distance <= self.fine_reach
+                    || distance <= self.fine_reach * (1.0 + FINE_MARGIN)
+                        && had.contains(&super::matrix_key(&m))
+            })
+            .collect()
+    }
+
     /// How opaque a placement of a mesh with `tag` is drawn: 0 where the level of detail is another or the model is
     /// past its cull distance, 1 whole, between while it fades out.
     fn opacity(
@@ -538,18 +622,14 @@ impl LodState {
     }
 
     /// How opaque the skinned draw of skinned mesh `mesh` placed by `transform` is drawn at this eye (1 for a mesh
-    /// with neither a level of detail nor a cull distance).
-    pub(super) fn opacity_of_skinned(&self, mesh: u32, transform: &Mat4) -> f32 {
+    /// with neither a level of detail nor a cull distance). `fine` is what [`Self::fine_models`] says of the draw.
+    pub(super) fn opacity_of_skinned(&self, mesh: u32, transform: &Mat4, fine: bool) -> f32 {
         let group = self.vis_members.get(&super::matrix_key(transform));
         if !self.group_drawn(group.copied()) {
             return 0.0;
         }
         // Past the nearest models, no finer than the original's distances; the cull distance keeps the bias.
-        let level_bias = if self.eye.distance(transform.w_axis.truncate()) > self.fine_reach {
-            self.bias.max(0.0)
-        } else {
-            self.bias
-        };
+        let level_bias = if fine { self.bias } else { self.bias.max(0.0) };
         match self.skinned.get(&mesh) {
             Some(tag) => self.opacity(
                 tag,
@@ -663,7 +743,7 @@ mod tests {
         let mut s = state_at(Vec3::ZERO);
         s.tag_skinned(0).lod = Some(MeshLod::new(lods(), 0).unwrap());
         s.bias = -2.0;
-        let shown = |s: &LodState, x: f32| s.opacity_of_skinned(0, &at(x)) > 0.0;
+        let shown = |s: &LodState, x: f32| drawn(s, 0, at(x)) > 0.0;
         // Two parts each, 0.35 apart: the 64th model stands at 22.05.
         let crowd = |n: u32| (0..n).flat_map(|i| [(0, Vec3::X * (i as f32 * 0.35)); 2]);
         s.limit_fine_levels(crowd(FINE_MODELS as u32 - 1));
@@ -677,11 +757,48 @@ mod tests {
         assert!(!shown(&s, 25.0));
     }
 
+    /// The opacity of a draw that has no earlier frame.
+    fn drawn(s: &LodState, mesh: u32, transform: Mat4) -> f32 {
+        let fine = s.fine_models([(transform, false)].into_iter())[0];
+        s.opacity_of_skinned(mesh, &transform, fine)
+    }
+
+    #[test]
+    fn a_model_at_the_limit_of_the_finer_levels_does_not_change_level_every_frame() {
+        let mut s = state_at(Vec3::ZERO);
+        s.bias = -2.0;
+        // The two levels of one model: the finest ends at 10, at 40 with the bias.
+        s.tag_skinned(0).lod = Some(MeshLod::new(lods(), 0).unwrap());
+        s.tag_skinned(1).lod = Some(MeshLod::new(lods(), 1).unwrap());
+        let mut had = [false, false];
+        let mut frame = |s: &mut LodState, x: f32, reach: f32| {
+            s.fine_reach = reach;
+            let fine = s.fine_models([(at(x), had[0]), (at(x), had[1])].into_iter());
+            had = [fine[0], fine[1]];
+            [0, 1].map(|mesh| s.opacity_of_skinned(mesh, &at(x), fine[mesh as usize]) > 0.0)
+        };
+        assert_eq!(frame(&mut s, 20.0, 20.1), [true, false]);
+        // Another model takes its rank, and gives it back.
+        for reach in [19.9, 20.1, 19.9, 19.9] {
+            assert_eq!(frame(&mut s, 20.0, reach), [true, false]);
+        }
+        // Well past the margin it takes the original's distances, and inside the margin it stays with them.
+        assert_eq!(frame(&mut s, 25.0, 20.0), [false, true]);
+        assert_eq!(frame(&mut s, 21.0, 20.0), [false, true]);
+        assert_eq!(frame(&mut s, 19.0, 20.0), [true, false]);
+        // A part that is new to the list is judged with the rest of its model.
+        s.fine_reach = 20.0;
+        assert_eq!(
+            s.fine_models([(at(21.0), true), (at(21.0), false), (at(21.5), false)].into_iter()),
+            [true, true, false]
+        );
+    }
+
     #[test]
     fn a_zoomed_view_judges_models_nearer() {
         let mut s = state_at(Vec3::ZERO);
         s.tag_skinned(3).lod = Some(MeshLod::new(lods(), 0).unwrap());
-        let shown = |s: &LodState, mesh: u32, x: f32| s.opacity_of_skinned(mesh, &at(x)) > 0.0;
+        let shown = |s: &LodState, mesh: u32, x: f32| drawn(s, mesh, at(x)) > 0.0;
         assert!(!shown(&s, 3, 12.0));
         s.zoom = 0.5;
         assert!(shown(&s, 3, 12.0));
@@ -792,11 +909,11 @@ mod tests {
             b.runs.clone()
         };
         assert_eq!(seen(&mut s, &mut b, 0.0), vec![0..3]);
-        assert_eq!(s.opacity_of_skinned(7, &member), 1.0);
+        assert_eq!(drawn(&s, 7, member), 1.0);
         // Beside the member, but 299 m from its box.
         assert_eq!(seen(&mut s, &mut b, 300.0), vec![1..3]);
-        assert_eq!(s.opacity_of_skinned(7, &member), 0.0);
-        assert_eq!(s.opacity_of_skinned(7, &free), 1.0);
+        assert_eq!(drawn(&s, 7, member), 0.0);
+        assert_eq!(drawn(&s, 7, free), 1.0);
         assert!(s.batch_of(7, &[free]).is_none());
     }
 
@@ -853,11 +970,11 @@ mod tests {
     fn a_skinned_draw_fades_with_its_distance() {
         let mut s = state_at(Vec3::ZERO);
         s.tag_skinned(3).cull = Some(model(150.0));
-        assert_eq!(s.opacity_of_skinned(3, &at(50.0)), 1.0);
-        let faded = s.opacity_of_skinned(3, &at(146.0));
+        assert_eq!(drawn(&s, 3, at(50.0)), 1.0);
+        let faded = drawn(&s, 3, at(146.0));
         assert!((faded - 0.5).abs() < 1e-5, "{faded}");
-        assert_eq!(s.opacity_of_skinned(3, &at(300.0)), 0.0);
-        assert_eq!(s.opacity_of_skinned(9, &at(300.0)), 1.0);
+        assert_eq!(drawn(&s, 3, at(300.0)), 0.0);
+        assert_eq!(drawn(&s, 9, at(300.0)), 1.0);
     }
 
     #[test]

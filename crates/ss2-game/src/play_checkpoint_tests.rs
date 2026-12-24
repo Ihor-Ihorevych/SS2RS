@@ -677,3 +677,178 @@ fn the_scripts_of_a_co_op_game_are_not_told_single_player() {
     host.update(&PlayInput::default(), DT);
     assert!(!host.gameplay.single_player());
 }
+
+/// T09-855: the chapter is saved while the first seat lies dead and the others play on.
+#[test]
+fn a_chapter_reached_while_the_first_player_is_dead_is_saved() {
+    use crate::coop::PlayerSlot;
+    let (mut s, second, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.set_respawn_on_fire(true);
+    s.update(&PlayInput::default(), DT);
+    s.game_mode.set_lives_state(0, false);
+    s.spawn_protection = 0.0;
+    kill_player(&mut s);
+    assert!(s.out_of_lives_in_team());
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    assert!(
+        !s.checkpoint_wants_carry(),
+        "a dead player's hands are not asked, nor is the game saved"
+    );
+    s.spawn_protection = 0.0;
+    assert!(s.restart_chapter());
+    assert_eq!(s.gameplay.current_chapter(), Some(second));
+}
+
+/// T09-855: a restart gives the host his lives of the chapter's start, a client keeps his own
+/// (not the host's), and the board of each is the chapter start's, not the abandoned attempt's.
+#[test]
+fn a_team_restart_gives_each_player_his_own_lives_and_board() {
+    use crate::coop::PlayerSlot;
+    let (mut s, second, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.game_mode.set_lives_state(7, false);
+    s.as_seat(PlayerSlot(1), |s| s.game_mode.set_lives_state(3, false));
+    s.credit_seat(1, 100);
+    assert!(s.set_player_name(PlayerSlot(0), "Before"));
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    // Since: both play on, and a third comes.
+    s.game_mode.set_lives_state(5, false);
+    s.as_seat(PlayerSlot(1), |s| s.game_mode.set_lives_state(1, false));
+    s.credit_seat(0, 40);
+    s.credit_seat(1, 50);
+    assert!(s.seat_player(PlayerSlot(2), "Late"));
+    s.as_seat(PlayerSlot(2), |s| s.game_mode.set_lives_state(0, true));
+    s.credit_seat(2, 60);
+    assert!(s.set_player_name(PlayerSlot(0), "Renamed"));
+    assert!(s.restart_chapter());
+    let board = |s: &PlaySession, slot| {
+        let stats = s.player_stats(PlayerSlot(slot)).unwrap();
+        (stats.kills, stats.score, s.seat_lives(PlayerSlot(slot)))
+    };
+    assert_eq!(board(&s, 0), (0, 0, (7, false)));
+    assert_eq!(board(&s, 1), (1, 100, (1, false)));
+    assert_eq!(board(&s, 2), (0, 0, (0, false)));
+}
+
+/// T09-855: what a killer dealt a teammate in the world before a restart does not reach him in
+/// the new one.
+#[test]
+fn a_restart_drops_a_killer_s_hits_that_wait_for_a_teammate() {
+    use crate::coop::PlayerSlot;
+    let (mut s, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.killer_hits
+        .push((PlayerSlot(1), 1.0e6, DamageType::Unset));
+    assert!(s.restart_chapter());
+    assert!(s.killer_hits.is_empty());
+}
+
+/// when he takes a seat again, under the same name.
+#[test]
+fn a_save_keeps_each_players_lives_and_board() {
+    use crate::coop::PlayerSlot;
+    let (mut s, _, _) = level();
+    let (mut loaded, _, _) = level();
+    let (mut early, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.as_seat(PlayerSlot(1), |s| {
+        s.game_mode.set_lives_state(1, false);
+        s.deaths = 2;
+    });
+    s.credit_seat(0, 40);
+    s.credit_seat(1, 100);
+    let bytes = s.save_state().expect("encodes");
+    // One who sits there as the save is loaded, and one who comes after.
+    assert!(early.seat_player(PlayerSlot(1), "Client"));
+    early.load_state(&bytes).expect("loads");
+    loaded.load_state(&bytes).expect("loads");
+    // Saved again before he is back: still his.
+    let again = loaded.save_state().expect("encodes");
+    loaded.load_state(&again).expect("loads");
+    assert!(loaded.seat_player(PlayerSlot(2), "Client"));
+    for (s, slot) in [(&early, 1), (&loaded, 2)] {
+        let stats = s.player_stats(PlayerSlot(slot)).unwrap();
+        assert_eq!((stats.kills, stats.score, stats.deaths), (1, 100, 2));
+        assert_eq!(s.seat_lives(PlayerSlot(slot)), (1, false));
+        assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().score, 40);
+    }
+}
+
+/// T09-855: a script that brings the team to the chapter stands each at his own offset.
+#[test]
+fn a_script_that_brings_the_team_to_the_chapter_spreads_it() {
+    use crate::coop::PlayerSlot;
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let at = s.scene().start().position + Vec3::new(0.0, 0.0, 3.0);
+    let report = s.gameplay.spawn_records(&[
+        Record::new(1, "CWorldInfoEntity").member(
+            "CWorldInfoEntity",
+            "2",
+            RecordValue::Ref(Some(10)),
+        ),
+        record(10, "CChapterInfoEntity", at),
+    ]);
+    let world = report.entities[0].1.expect("spawned");
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.step_seats(&[], DT);
+    s.gameplay.action_for_test(
+        crate::macros::MacroValue::Entity(world),
+        "TeleportPlayersToCurentChapter",
+        &[],
+    );
+    s.step_seats(&[], DT);
+    let feet = |s: &PlaySession, i| s.player_info(PlayerSlot(i)).unwrap().feet;
+    let apart = feet(&s, 1) - feet(&s, 0);
+    assert!(Vec3::new(apart.x, 0.0, apart.z).length() > 0.9, "{apart}");
+}
+
+/// T09-855: after a load and a restart, one who is not back yet keeps the lives of the save and
+/// has the board of the chapter's start.
+#[test]
+fn a_restart_before_a_teammate_is_back_keeps_his_lives() {
+    use crate::coop::PlayerSlot;
+    let (mut s, second, _) = level();
+    let (mut loaded, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.credit_seat(1, 30);
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    s.credit_seat(1, 100);
+    s.as_seat(PlayerSlot(1), |s| s.game_mode.set_lives_state(1, false));
+    loaded
+        .load_state(&s.save_state().expect("encodes"))
+        .expect("loads");
+    assert!(loaded.restart_chapter());
+    assert!(loaded.seat_player(PlayerSlot(1), "Client"));
+    let stats = loaded.player_stats(PlayerSlot(1)).unwrap();
+    assert_eq!((stats.kills, stats.score), (1, 30));
+    assert_eq!(loaded.seat_lives(PlayerSlot(1)), (1, false));
+}
+
+/// T09-855: a game saved while the player waited for his first action after a team's restart is
+/// not unhurtable for ever when loaded.
+#[test]
+fn a_loaded_game_s_wait_for_the_first_action_runs_out() {
+    let (mut s, _, _) = level();
+    s.update(&PlayInput::default(), DT);
+    s.protect_boot();
+    let (mut loaded, _, _) = level();
+    loaded
+        .load_state(&s.save_state().expect("encodes"))
+        .unwrap();
+    for _ in 0..240 {
+        loaded.update(&PlayInput::default(), DT);
+    }
+    let health = loaded.health();
+    loaded.hurt_by_world(10.0);
+    assert!(loaded.health() < health);
+}

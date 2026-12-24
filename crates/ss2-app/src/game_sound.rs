@@ -1482,6 +1482,15 @@ impl AppAudio {
         }
     }
 
+    /// Everything the weapons in hand keep playing ends: they are replaced with no events.
+    pub(crate) fn drop_weapon_loops(&mut self, sounds: &mut LevelAudio) {
+        self.hush_weapons(sounds);
+        if let Some(audio) = &mut self.audio {
+            sounds.saw.forget(audio);
+            sounds.left.saw.forget(audio);
+        }
+    }
+
     /// Stop the loops a held trigger keeps: for a frame in which the player's weapons do not run (T09-853).
     pub(crate) fn hush_weapons(&mut self, sounds: &mut LevelAudio) {
         if let Some(audio) = &mut self.audio {

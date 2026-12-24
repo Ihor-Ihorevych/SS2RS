@@ -420,6 +420,18 @@ impl LevelPicker {
         }
     }
 
+    /// Where a tap at `p` goes (T03-072): a near miss of the list counts for its nearest level, up to `reach`
+    /// canvas units. The scroll bar and a drag of it are as they were.
+    pub fn snap_tap(&self, p: Vec2, reach: f32) -> Vec2 {
+        if self.dragging.is_some() || self.track_hit(p) {
+            return p;
+        }
+        let rows = (self.scroll..self.rows.len().min(self.scroll + VISIBLE_ROWS))
+            .filter(|&i| matches!(self.rows[i], Row::Level(_)))
+            .map(|i| row_rect(i - self.scroll));
+        crate::tap_snap::snap(p, reach, rows, &[])
+    }
+
     /// The level row drawn under canvas point `p`.
     fn level_row_at(&self, p: Vec2) -> Option<usize> {
         (self.scroll..self.rows.len().min(self.scroll + VISIBLE_ROWS)).find(|&i| {
@@ -701,5 +713,21 @@ mod tests {
                 assert!(r.x + r.w <= CANVAS_W && r.y + r.h <= crate::geometry::CANVAS_H);
             }
         }
+    }
+
+    // T03-072: a finger in the gap under a level starts it; the header above the first level counts for it.
+    #[test]
+    fn a_tap_just_off_a_level_counts_for_it() {
+        let mut p = LevelPicker::new(entries(3));
+        let level = row_rect(1);
+        let near = Vec2 {
+            x: level.x + 10.0,
+            y: level.y - 1.0,
+        };
+        let at = p.snap_tap(near, 100.0);
+        assert_eq!(p.level_row_at(near), None);
+        assert_eq!(p.level_row_at(at), Some(1));
+        p.handle(UiInput::PointerPressed(at));
+        assert!(p.handle(UiInput::PointerReleased(at)).is_some());
     }
 }

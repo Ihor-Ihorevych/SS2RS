@@ -5,6 +5,8 @@
 //! how each effect is spread. The rest of a destruction configuration (shakers, the substitute model) is not read
 //! here.
 
+use std::collections::BTreeSet;
+
 use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_meta::{Container, Decoded, MetaDeserialize, ObjectRef, Value};
@@ -576,7 +578,7 @@ fn template_material(c: &Container<'_>, d: &Decoded) -> Option<String> {
     mat(member(d, &chosen.value, "CMechanismTemplate", "4").and_then(Value::as_ref_id)).or_else(
         || {
             let root = member(d, &chosen.value, "CMechanismTemplate", "3")?;
-            part_material(c, d, root, 0)
+            part_material(c, d, root, 0, &mut BTreeSet::new())
         },
     )
 }
@@ -594,8 +596,20 @@ const MAX_PART_DEPTH: usize = 16;
 
 /// The first physical material of a mechanism part, its shapes or its child parts (depth first): the part's own
 /// first, then each shape's, then those of the children.
-fn part_material(c: &Container<'_>, d: &Decoded, part: &Value, depth: usize) -> Option<String> {
+fn part_material(
+    c: &Container<'_>,
+    d: &Decoded,
+    part: &Value,
+    depth: usize,
+    seen: &mut BTreeSet<u32>,
+) -> Option<String> {
     if depth > MAX_PART_DEPTH {
+        return None;
+    }
+    // A part is read once: parts that name each other would else be walked once for every path to them.
+    if let Value::Ref(Some(id)) = part
+        && !seen.insert(*id)
+    {
         return None;
     }
     let part = resolved(d, part)?;
@@ -621,7 +635,7 @@ fn part_material(c: &Container<'_>, d: &Decoded, part: &Value, depth: usize) -> 
     };
     children
         .iter()
-        .find_map(|child| part_material(c, d, child, depth + 1))
+        .find_map(|child| part_material(c, d, child, depth + 1, seen))
 }
 
 /// The material of the default mechanism template of the external template holder (`.mch`) the file names.

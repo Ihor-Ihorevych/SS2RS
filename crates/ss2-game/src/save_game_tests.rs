@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Quat, Vec3};
 
 use super::*;
 use crate::difficulty::Difficulty;
@@ -34,6 +34,7 @@ fn info() -> SaveInfo {
         }),
         mods: vec!["sam2renovation".to_string()],
         totals: None,
+        debris: Vec::new(),
     }
 }
 
@@ -337,8 +338,8 @@ fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    // The nine fields of the header, the six of what a teammate carries and the four of the progress.
-    assert_eq!(tried, 19);
+    // The ten fields of the header, the six of what a teammate carries and the four of the progress.
+    assert_eq!(tried, 20);
     assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
 }
 
@@ -546,4 +547,26 @@ fn the_list_reads_only_the_head_of_a_file() {
         SaveGame::from_bytes(cut),
         Err(SaveGameError::Damaged)
     ));
+}
+
+#[test]
+fn the_pieces_of_broken_models_are_saved() {
+    let mut debris = crate::debris::Debris::default();
+    debris.fling(
+        "a.mdl",
+        Vec3::Y,
+        Quat::IDENTITY,
+        1.0,
+        Vec3::X,
+        Vec3::ZERO,
+        5.0,
+        Default::default(),
+    );
+    let mut save = save_named("pieces", Vec::new());
+    save.info.debris = debris.pieces().to_vec();
+    let bytes = save.to_bytes().unwrap();
+    assert_eq!(
+        SaveGame::from_bytes(&bytes).unwrap().info.debris,
+        debris.pieces()
+    );
 }
