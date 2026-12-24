@@ -249,9 +249,6 @@ mod author.
 - An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
 - Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- Phones: the menus keep clear of a notch or rounded corners instead of being cut at that edge.
-- Touch: a tap that just misses a row of the level, profile or save list picks that row.
-- The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - Menus: a long page caption (at the largest menu text size) is shrunk so that it no longer runs into the logo.
 - Save and load: a very long save name is shrunk beside the picture and in the overwrite question instead of running over the list and out of the box.
 - Choosing the game folder: with more than five folders found, the mouse wheel and a dragging finger now reach the rest.
@@ -274,6 +271,9 @@ mod author.
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.
 - Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.
+- Phones: the menus keep clear of a notch or rounded corners instead of being cut at that edge.
+- Touch: a tap that just misses a row of the level, profile or save list picks that row.
+- The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
 - A rider who dies in his seat no longer goes on firing the ride's guns.
 - Co-op: an enemy rocket that hits one player now also hurts the teammates standing next to him.
 - Co-op: the Serious Score power-up applies to the kills of the player who has it, also with rockets and other projectiles.

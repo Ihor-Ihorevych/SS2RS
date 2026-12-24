@@ -318,7 +318,7 @@ pub struct PlayerWeapons {
     #[serde(default)]
     dual_switch: bool,
     /// The combo switch is refused now ([`Self::bar_dual_wielding`]).
-    #[serde(skip)]
+    #[serde(default)]
     dual_barred: bool,
     /// The weapon wanted in the left hand while combo wielding.
     #[serde(default)]
