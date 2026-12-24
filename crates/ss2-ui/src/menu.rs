@@ -589,6 +589,11 @@ impl Menu {
         m
     }
 
+    /// The difficulty in force, by its name in [`Settings::difficulty`]: the difficulty screen opens on it.
+    pub fn set_difficulty(&mut self, name: &str) {
+        self.settings.difficulty = name.to_string();
+    }
+
     /// T08-073: tell the menu whether this machine hosts or has joined a co-op game.
     pub fn set_coop_role(&mut self, role: CoopRole) {
         self.coop_role = role;
@@ -922,8 +927,11 @@ impl Menu {
         self.pressed = None;
         self.question = None;
         self.focus = if self.screen() == ScreenId::Difficulty {
-            // Normal.
-            2
+            // As the original: the button of the stored difficulty, Normal without a known one.
+            let stored = &self.settings.difficulty;
+            (ss2_core::settings::DIFFICULTY_NAMES.iter())
+                .position(|n| n.eq_ignore_ascii_case(stored))
+                .unwrap_or(2)
         } else {
             items(self.screen()).iter().position(focusable).unwrap_or(0)
         };
@@ -1073,6 +1081,19 @@ mod tests {
     use super::*;
     use ss2_core::input::NavInput;
     use ss2_core::settings::Settings;
+
+    #[test]
+    fn the_difficulty_screen_opens_on_the_stored_difficulty() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.set_difficulty("serious");
+        m.perform(Action::Open(ScreenId::Difficulty));
+        assert_eq!(m.focused(), Some(4));
+        m.go_back();
+        m.set_difficulty("tourist");
+        m.perform(Action::Open(ScreenId::Difficulty));
+        assert_eq!(m.focused(), Some(0));
+    }
 
     fn nav(m: &mut Menu, i: NavInput) -> Vec<MenuCommand> {
         m.handle(UiInput::Nav(i))

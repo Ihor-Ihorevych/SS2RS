@@ -1947,6 +1947,8 @@ impl App {
                 _ => {}
             },
             Scene::Menu => {
+                // The difficulty screen opens on the difficulty in force.
+                self.menu.set_difficulty(&self.state.settings.difficulty);
                 let commands = self.menu.handle(input);
                 self.run_menu_commands(commands);
             }
