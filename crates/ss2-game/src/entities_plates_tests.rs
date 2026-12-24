@@ -808,3 +808,47 @@ fn a_carried_prop_weighs_under_its_carrier_only() {
     assert_eq!(settle(1), empty_handed, "another's box weighs nothing here");
     assert!(settle(0) < empty_handed, "his own does");
 }
+
+/// T09-855: three stones rest on the plate and hold it down; saved, the loaded world holds it as
+/// the other does, and lets it up as the other does once a stone is taken off.
+#[test]
+fn a_plate_held_down_by_stones_stays_down_across_a_load() {
+    let (mut world, ids) = world();
+    let mut physics = QueryWorld::default();
+    physics.set_dynamic(world.colliders());
+    for (i, &stone) in ids[2..].iter().enumerate() {
+        assert!(world.take_prop(stone));
+        let over = Vec3::new(i as f32 * 1.2 - 1.2, 2.0, 0.0);
+        for _ in 0..240 {
+            world.carry_prop(&physics, over, Vec3::NEG_Y, 1.0, 1.0 / 60.0);
+        }
+        assert!(world.release_prop(Vec3::ZERO));
+        run(&mut world, &mut physics, 2.0);
+    }
+    assert!(offset(&world, ids[0]) < -0.29);
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    loaded.adopt_level_data(&world);
+    let mut their = QueryWorld::default();
+    their.set_dynamic(loaded.colliders());
+    let same = |world: &GameplayWorld, loaded: &GameplayWorld, when: &str| {
+        for &id in &[ids[0], ids[2], ids[3], ids[4]] {
+            let (a, b) = (world.prop(id).unwrap(), loaded.prop(id).unwrap());
+            assert!((a.position - b.position).length() < 1e-3, "{when}: {id:?}");
+        }
+    };
+    for tick in 0..120 {
+        run(&mut world, &mut physics, 1.0 / 60.0);
+        run(&mut loaded, &mut their, 1.0 / 60.0);
+        same(&world, &loaded, &format!("resting, tick {tick}"));
+    }
+    for (w, p) in [(&mut world, &mut physics), (&mut loaded, &mut their)] {
+        assert!(w.take_prop(ids[4]));
+        for _ in 0..240 {
+            w.carry_prop(p, Vec3::new(20.0, 2.0, 0.0), Vec3::NEG_Y, 1.0, 1.0 / 60.0);
+        }
+        run(w, p, 2.0);
+    }
+    assert!(offset(&loaded, ids[0]) > -0.01, "it came up");
+    same(&world, &loaded, "a stone taken off");
+}
