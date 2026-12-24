@@ -1599,6 +1599,8 @@ impl ResolveFiles {
 /// `Copy` (both payloads are) so `think_ai` can both match it for the attack event and read it
 /// again afterwards for [`puppet_anim::AttackFireKind`] without fighting the borrow checker.
 #[derive(Clone, Copy)]
+// (A class is plain data, copied; boxing it would cost the `Copy` of the attack.)
+#[allow(clippy::large_enum_variant)]
 enum PendingAttack {
     /// The resolved melee damage.
     Melee(f32),

@@ -156,6 +156,7 @@ mod author.
 - A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
 - Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
+- Cannon balls, rockets, grenades and other shots are now as big as in the original: a cannon ball no longer flies and rolls sunk into the floor, and a shot that passes close by an enemy or a wall now meets it.
 - In the third-person view, and on other players, Sam puts a weapon away before he draws the next one instead of swapping them in an instant (T09-218).
 - The cutscene cameras that follow a target (in Deserted Base, Land of Giants and Military Base) aim as the original works it out: the turn to the target comes on top of the camera path's own rotation.
 - Enemies hop onto a lift or another moving part of a level that they walk into, as onto a rock (T09-148).

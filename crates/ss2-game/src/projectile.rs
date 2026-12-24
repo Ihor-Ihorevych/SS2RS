@@ -40,10 +40,18 @@
 //!   (or a puppet). The body is a solid ball that spins (T09-310): a contact's friction acts on the
 //!   point of the ball that touches, so it slows the slide and turns the ball, and a ball that grips
 //!   (no slip left at the touching point) rolls on, its turn following its speed
-//!   ([`ProjectileView::turned`]). **Stand-ins:** the ball's radius is [`PROBE_RADIUS`] unless
-//!   [`ProjectileWorld::set_ball`] says another (a spawner's carrying projectile, T09-797), and a ball
-//!   that rolls loses a fifth of the friction a slide would, as a rolling resistance. The body's bounce
-//!   multiplier is taken as 1.
+//!   ([`ProjectileView::turned`]). A ball that rolls loses a fifth of the friction a slide would, as
+//!   a rolling resistance (**stand-in**). The body's bounce multiplier is taken as 1.
+//! - **The body** (T09-814): the sweep's shape is the hull of the model's mechanism at the model's
+//!   stretch ([`crate::shot_down::FlightHull`]): nearly every projectile's is a sphere (a cannon
+//!   ball's has a radius of 0.94 m, a rocket's 0.45 m), and a capsule that lies across the flight
+//!   (the spawn capsule, the egg, the plasma turret's ball) is swept as itself, turned as at the
+//!   launch. A class without a hull is the ball of [`PROBE_RADIUS`], or of
+//!   [`ProjectileWorld::set_ball`]. A body that starts well inside the level meets the level as that
+//!   small ball until it is out. **Stand-ins:** a capsule along the flight is a ball of its radius, a
+//!   disc (the blades) the ball of its thickness, only the hull nearest the origin counts, a ball's
+//!   offset from the origin is left out, and the hit shape does not turn with the spin. Cost: one
+//!   sweep a body and step, as before; one in a gap or by a wall costs an overlap and three sweeps.
 //! - **Life after a touch** (`en_fProjectileLifeAfterTouch`, set by a spawn effect's carrying
 //!   projectile, T09-310): with a value of 0 or more, the first touch of any kind starts a countdown of
 //!   that many seconds, the projectile bounces on meanwhile and then explodes, whatever
@@ -51,9 +59,6 @@
 //!   [`ProjectileWorld::set_life_after_touch`] sets it; the session sets it on a spawner's carrying
 //!   projectile (T09-311, `entities_spawners`), and [`ProjectileWorld::set_delivery`] makes the world
 //!   report where that projectile ended ([`ProjectileWorld::take_deliveries`]).
-//! - **Provisional:** [`PROBE_RADIUS`], the sphere this module casts to detect a touch: the
-//!   projectile's own collision radius (its mechanism's hull) is not a value this crate's
-//!   clean-room sources give a number for.
 //! - **Target acquisition** (T09-015: `CBaseProjectileEntity::AcquireSeekTarget`/`OnStep`): a homing
 //!   projectile with no target given at spawn searches every `seek.frequency` seconds among the
 //!   hostile [`DamageTarget`]s (a puppet's shot: the player, [`ProjectileWorld::set_player`]) for
@@ -69,9 +74,9 @@
 //! - **Shot out of the air** (T09-785): [`crate::shot_down`].
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::ballistics::{ignore_collider, sweep_hit};
+use ss2_physics::ballistics::ignore_collider;
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
+use ss2_physics::query::{ColliderId, Hit, QueryFilter, Shape, SpatialQuery};
 
 use crate::combat_fx::{ProjectileBurst, ProjectileContact, ProjectileSource, ProjectileView};
 use crate::damage::{Dealer, KillCredit};
@@ -81,9 +86,8 @@ use crate::shot_down::{Missile, ShotDown};
 /// How long the carriers of spawners' spawnees pass each other, seconds (T09-786).
 const CARRIERS_PASS_SECONDS: f32 = 2.0;
 
-/// The sphere this module casts each step to detect a touch against the world. **Provisional**
-/// (module docs): the real projectile's own collision radius is not a number the clean-room specs
-/// give.
+/// The ball of a projectile whose model gives no hull (**provisional**), and the one a bigger body
+/// meets the level as when it starts inside it.
 pub const PROBE_RADIUS: f32 = 0.1;
 
 /// How long a missile launched by a remote seat is judged against the targets where that seat saw
@@ -111,6 +115,93 @@ pub fn clear_of_floor(world: &dyn SpatialQuery, at: Vec3, rise: f32) -> Vec3 {
         .and_then(|ray| world.raycast(&ray, rise + PROBE_RADIUS, &filter));
     let lift = floor.map_or(0.0, |hit| hit.point.y + rise - at.y);
     at + Vec3::Y * lift.max(0.0)
+}
+
+/// The shape `p` is swept as and where its middle is from the projectile's origin: the ball, or
+/// for a capsule that lies across the flight the capsule, turned as at the launch (**stand-in**:
+/// the hit shape does not turn with the body's spin, so a turn never brings it into a floor).
+fn body_shape(p: &Projectile) -> (Shape, Vec3) {
+    let hull = p.class.shot_down.hull.at(p.fire_power);
+    if hull.half_height <= 0.0 {
+        return (Shape::Sphere { radius: p.ball }, Vec3::ZERO);
+    }
+    let level = Vec3::new(p.facing.x, 0.0, p.facing.z);
+    let heading = if level.length_squared() > 1e-4 {
+        (-level.x).atan2(-level.z)
+    } else {
+        0.0
+    };
+    let pitch = p.facing.y.clamp(-1.0, 1.0).asin();
+    let facing = Quat::from_rotation_y(heading) * Quat::from_rotation_x(pitch);
+    let axis = (facing * hull.axis).try_normalize().unwrap_or(Vec3::Y);
+    let shape = Shape::TurnedCapsule {
+        half_height: hull.half_height,
+        radius: hull.radius,
+        rotation: Quat::from_rotation_arc(Vec3::Y, axis),
+    };
+    (shape, facing * hull.centre)
+}
+
+/// The first thing `p`'s body meets on its way of `delta`; the hit's distance is how far the
+/// projectile has then flown.
+///
+/// A body bigger than the old ball of [`PROBE_RADIUS`] that starts well inside the level (fired
+/// by a wall or along a floor, or in a gap narrower than it) meets the level as that ball, so it
+/// never stops where the ball went through; the moving colliders meet the whole body.
+fn meet(
+    p: &Projectile,
+    world: &dyn SpatialQuery,
+    delta: Vec3,
+    filter: &QueryFilter,
+) -> Option<Hit> {
+    let (shape, offset) = body_shape(p);
+    let at = p.position + offset;
+    let hit = world.shapecast(&shape, at, delta, filter).unwrap_or(None);
+    let in_level = hit.is_some_and(|h| h.started_overlapping && h.collider.is_none());
+    if !in_level || !deep_in_level(&shape, at, world, filter) {
+        return hit;
+    }
+    let movers = QueryFilter {
+        statics: false,
+        ..*filter
+    };
+    let whole = world.shapecast(&shape, at, delta, &movers).unwrap_or(None);
+    let ball = Shape::Sphere {
+        radius: PROBE_RADIUS,
+    };
+    let core = world
+        .shapecast(&ball, p.position, delta, filter)
+        .unwrap_or(None);
+    match (whole, core) {
+        (Some(a), Some(b)) => Some(if a.distance <= b.distance { a } else { b }),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Whether `shape` at `at` is in the level by more than it may be when it merely touches.
+fn deep_in_level(shape: &Shape, at: Vec3, world: &dyn SpatialQuery, filter: &QueryFilter) -> bool {
+    let less = |radius: f32| (radius - 2.0 * SLIDE_GAP).max(0.0);
+    let smaller = match *shape {
+        Shape::Sphere { radius } if radius > PROBE_RADIUS => Shape::Sphere {
+            radius: less(radius),
+        },
+        Shape::TurnedCapsule {
+            half_height,
+            radius,
+            rotation,
+        } => Shape::TurnedCapsule {
+            half_height,
+            radius: less(radius),
+            rotation,
+        },
+        _ => return false,
+    };
+    let statics = QueryFilter {
+        dynamics: false,
+        ..*filter
+    };
+    let mut found = Vec::new();
+    world.overlap(&smaller, at, &statics, &mut found).is_ok() && !found.is_empty()
 }
 
 /// The velocity and spin after a contact with a surface of unit `normal` (module docs, "Bounce"),
@@ -1085,8 +1176,7 @@ impl ProjectileWorld {
                 front_only: true,
                 ..QueryFilter::default()
             };
-            let hit =
-                sweep_hit(world, p.ball, p.position, p.position + delta, &filter).unwrap_or(None);
+            let hit = meet(p, world, delta, &filter);
             if hit.is_some_and(|h| h.distance <= delta.length()) {
                 // The host says what its own does there (a burst, a bounce): it waits at the wall.
                 p.coasted = MAX_COAST;
@@ -1178,9 +1268,11 @@ impl ProjectileWorld {
     }
 
     /// Fly projectile `id` as a ball of `radius` metres instead of [`PROBE_RADIUS`] (T09-797: a
-    /// spawner's carrying projectile, whose model says how big it is).
+    /// spawner's carrying projectile, whose model says how big it is). Does nothing for one whose
+    /// class has its hull (T09-814).
     pub fn set_ball(&mut self, id: ProjectileId, radius: f32) {
-        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+        let hull_less = |p: &&mut Projectile| p.class.shot_down.hull.radius <= 0.0;
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id).filter(hull_less) {
             p.ball = radius.max(0.01);
         }
     }
@@ -1459,7 +1551,15 @@ impl ProjectileWorld {
             spin: Vec3::ZERO,
             turned: Quat::IDENTITY,
             touched_at: None,
-            ball: PROBE_RADIUS,
+            ball: match event
+                .class
+                .shot_down
+                .hull
+                .at(event.fire_power.clamp(0.0, 1.0))
+            {
+                hull if hull.radius > 0.0 => hull.radius,
+                _ => PROBE_RADIUS,
+            },
             life_after_touch: no_life_after_touch(),
             explode_at: None,
             hit_at_once: false,
@@ -1704,21 +1804,22 @@ impl ProjectileWorld {
         mut exclude: Option<ColliderId>,
         targets: &[&dyn DamageTarget],
     ) -> Option<ss2_physics::query::Hit> {
-        let skipped: Vec<ColliderId> = targets
+        let mut skipped: Vec<ColliderId> = targets
             .iter()
             .filter(|t| p.pierced.contains(&t.target_id()))
             .map(|t| t.collider_id())
             .collect();
+        // What was left out to begin with (the launcher) stays left out.
+        skipped.extend(exclude);
         let mut passed: Vec<ColliderId> = Vec::new();
         for _ in 0..=skipped.len() {
             let filter = ignore_collider(exclude);
-            let found =
-                sweep_hit(world, p.ball, p.position, p.position + delta, &filter).unwrap_or(None);
+            let found = meet(p, world, delta, &filter);
             match found {
                 Some(h) if h.collider.is_some_and(|c| skipped.contains(&c)) => {
                     let c = h.collider?;
                     if passed.contains(&c) {
-                        return None;
+                        break;
                     }
                     passed.push(c);
                     exclude = Some(c);
@@ -1726,7 +1827,13 @@ impl ProjectileWorld {
                 other => return other,
             }
         }
-        None
+        // The body is in more than one of them at once and a cast leaves out only one: the level
+        // still stops it (**stand-in**: a further mover is met once it is out of one of them).
+        let level = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        meet(p, world, delta, &level)
     }
 
     /// The rest of a step of a projectile that went through what it met: up to the next thing in
@@ -1742,7 +1849,7 @@ impl ProjectileWorld {
         let next = Self::sweep_past_pierced(p, world, delta, exclude, targets)
             .filter(|h| h.distance <= way);
         // A little short of it, so that the next sweep starts outside.
-        let share = next.map_or(1.0, |h| ((h.distance - p.ball) / way).clamp(0.0, 1.0));
+        let share = next.map_or(1.0, |h| ((h.distance - PROBE_RADIUS) / way).clamp(0.0, 1.0));
         p.position += delta * share;
     }
 
@@ -1808,11 +1915,12 @@ impl ProjectileWorld {
                     Self::fly_on(p, world, delta, exclude, targets);
                 } else {
                     // Breakable scenery is part of the static world until its damage is dealt.
-                    p.position = h.point + h.normal * p.ball;
+                    p.position += delta * (h.distance / delta.length()).clamp(0.0, 1.0);
                 }
                 return StepOutcome::Through(id, h.point, Some(deadly));
             }
-            p.position = h.point + h.normal * p.ball;
+            // Where the body's origin is when it touches, whatever shape it has.
+            p.position += delta * (h.distance / delta.length()).clamp(0.0, 1.0);
             let counts_down = p.life_after_touch >= 0.0;
             if counts_down && p.explode_at.is_none() {
                 p.explode_at = Some(p.age + p.life_after_touch);
@@ -1848,10 +1956,9 @@ impl ProjectileWorld {
                 // Sliding: the rest of this step runs along the surface.
                 p.position += h.normal * SLIDE_GAP;
                 let left = 1.0 - (h.distance / delta.length()).clamp(0.0, 1.0);
-                let to = p.position + velocity * (dt * left);
-                let blocked = sweep_hit(world, p.ball, p.position, to, &QueryFilter::default());
-                if matches!(blocked, Ok(None)) {
-                    p.position = to;
+                let rest = velocity * (dt * left);
+                if meet(p, world, rest, &QueryFilter::default()).is_none() {
+                    p.position += rest;
                 }
             }
         } else {

@@ -33,6 +33,7 @@ fn rocket(s: &mut PlaySession) -> ProjectileId {
         shot_down: ShotDown {
             health: 20.0,
             radius: 0.3,
+            ..ShotDown::default()
         },
         life_time: 1000.0,
         ..test_projectile(0.0, SPEED)
