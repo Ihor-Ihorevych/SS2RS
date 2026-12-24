@@ -822,8 +822,10 @@ impl<L: HostLink> HostRuntime<L> {
             }
             inputs.push((PlayerSlot(*slot), seat.last));
         }
-        game.step(&inputs, dt);
         self.tick = self.tick.wrapping_add(1);
+        // T12-027: a new level's game counts on with the connection, for the shots are judged by this clock.
+        game.set_host_tick(self.tick);
+        game.step(&inputs, dt);
 
         for event in game.take_events() {
             self.link.send_event(&event);

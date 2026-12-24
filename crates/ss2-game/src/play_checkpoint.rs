@@ -34,7 +34,7 @@ use super::PlaySession;
 use crate::campaign::PlayerCarry;
 use crate::chapter_start::PlayerBoot;
 use crate::coop::PlayerSlot;
-use crate::entities::{ChapterPlacement, ChapterSave, ResetKind};
+use crate::entities::{ChapterPlacement, ChapterSave, GameplayWorld, ResetKind};
 use crate::flames::Flames;
 use crate::items::PlayerPickups;
 use crate::player::PlayerVitals;
@@ -177,6 +177,13 @@ impl PlaySession {
         if self.level_boot.is_none() && !self.gameplay.scripts_booted() {
             self.level_boot = Some(Box::new(self.gameplay.clone()));
         }
+    }
+
+    /// The world as the level file made it (where it put each thing), once the session has gone beyond that: `None`
+    /// before the first step of a new game, whose world is still that one.
+    #[must_use]
+    pub fn level_world(&self) -> Option<&GameplayWorld> {
+        self.level_boot.as_deref()
     }
 
     /// Make the chapter save if a chapter has become current. A dead player keeps the one before,

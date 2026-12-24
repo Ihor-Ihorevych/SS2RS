@@ -257,6 +257,7 @@ mod author.
 - A homing shot that gets stuck, such as one of the Klodovik creatures, now blows up within about half a second, as in the original, instead of lying there until its time runs out (T09-846).
 - "Restart Chapter" now takes the playing time back with the chapter, so the time spent on the lost attempt no longer counts against the level's time bonus (T09-852).
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
+- Co-op: on every level after the first, a guest's shots again hit a running enemy where he sees it (he had to aim ahead of it by his ping); a guest whose connection drops for a moment is no longer turned round, and sees every enemy if the host restarted the chapter meanwhile. And in a loaded game, a thing you had carried or thrown far no longer vanishes while you stand near it (T12-027).
 - After loading a saved game, enemy rockets and other missiles can be shot out of the air again, and they push and pierce as they should (T09-852).
 - Enemies react sooner and keep acting as in the original: they strike as soon as you step into reach instead of waiting out a slower pause, go on deciding what to do while you are out of sight, and act right after their first "spotted you" animation (T09-840).
 - Hopping off lava or deadly swamp and back on no longer burns you again at once; the ticks keep their own beat (T04-144).
