@@ -67,7 +67,7 @@ use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
-use crate::frame_limit::FrameLimiter;
+use crate::frame_limit::{self, FrameLimiter};
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
@@ -5623,8 +5623,16 @@ impl AppHandler for App {
             self.redraw();
         }
         self.end_stats_frame(was_playing, drawing.elapsed(), started.elapsed());
-        // T10-130: the options' maximum frame rate.
-        self.frame_limiter.wait(self.game.video.max_fps);
+        // T10-130: the options' maximum frame rate; T09-854: and 20 for a window without the focus.
+        let keeps_rate = self.hosting_coop()
+            || self.dedicated.is_some()
+            || self.frames_left.is_some()
+            || self.stats.as_ref().is_some_and(FrameStats::reports);
+        self.frame_limiter.wait(frame_limit::in_force(
+            self.game.video.max_fps,
+            self.window_focused,
+            keeps_rate,
+        ));
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {
