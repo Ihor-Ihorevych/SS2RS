@@ -165,6 +165,8 @@ session_state! {
         // T09-780: without it the first tick after a load takes the player for a new one, and every
         // enemy looks around again at once.
         foe_slots: Vec<crate::coop::PlayerSlot>,
+        // The moment of grace after a ride (T09-774) still runs in a loaded game.
+        spawn_protection: f32,
     }
     kept: {
         fell,
@@ -176,7 +178,6 @@ session_state! {
         coop_events,
         coop_host,
         coop_views,
-        spawn_protection,
         spectate,
         scene,
         physics,
