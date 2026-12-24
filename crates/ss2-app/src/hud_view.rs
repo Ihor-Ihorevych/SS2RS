@@ -413,9 +413,10 @@ impl HudView {
         self.radar.as_ref()
     }
 
-    /// Whether a level script keeps Netricsa's icon up.
-    pub(crate) fn set_netricsa(&mut self, shown: bool) {
-        self.netricsa = shown;
+    /// Whether a level script keeps Netricsa's icon up; `subtitles` is Netricsa's subtitle option, without which
+    /// the icon is not shown (`ShowNetricsaIconInternal`).
+    pub(crate) fn set_netricsa(&mut self, shown: bool, subtitles: bool) {
+        self.netricsa = shown && subtitles;
     }
 
     /// Show Netricsa's icon for `seconds`: a found secret's message.
@@ -575,15 +576,19 @@ impl HudView {
 
     /// Advance the HUD by `dt` seconds with this frame's values.
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
-        self.hud.update(dt, state);
         // T04-031b: a player back from the dead comes out of black with no old flashes, however he was respawned (a
         // co-op respawn in place puts no chapter back, and a client only sees his health return).
         let dead = state.health <= 0.0;
         if self.was_dead && !dead {
             self.restart_fade();
-            self.hud.damage.clear();
+            self.hud.player_booted();
+        }
+        if dead && !self.was_dead {
+            self.hud.player_died();
+            self.netricsa_left = 0.0;
         }
         self.was_dead = dead;
+        self.hud.update(dt, state);
         self.boot_age += dt;
         self.target_age += dt;
         self.netricsa_left = (self.netricsa_left - dt).max(0.0);
@@ -664,6 +669,12 @@ impl HudView {
                 way_mark(&mut self.frame, m, &res, mark, self.way_pulse);
             }
         }
+        if state.on_camera
+            && !state.visible
+            && let Some(m) = &metrics
+        {
+            overlays::power_ups_on_camera(m, &res, &mut self.frame, &self.power_ups);
+        }
         // The use key's prompt, or over a cutscene's shot the one that says how to skip it (T10-021).
         if (state.visible || state.on_camera)
             && let (Some(m), Some(prompt)) = (&metrics, &self.prompt)
@@ -673,6 +684,7 @@ impl HudView {
         // T09-582: the icon is one of the elements drawn over a cutscene camera's shot too.
         if (state.visible || state.on_camera)
             && let Some(m) = &metrics
+            && !self.was_dead
             && (self.netricsa || self.netricsa_left > 0.0)
             && let Some((w, h)) = assets.image_size(HudImage::NetricsaIcon)
         {
@@ -1023,6 +1035,18 @@ fn ammo_name(kind: AmmoKind) -> &'static str {
     }
 }
 
+/// Whether a script's line is written and whether it is heard: a player who is not alive gets neither
+/// (`SayNetricsaInternal` and its two siblings), else the options of its speaker decide.
+pub(crate) fn line_reaches(alive: bool, subtitles: bool, voice: bool) -> (bool, bool) {
+    (alive && subtitles, alive && voice)
+}
+
+/// The ammunition the left hand's element shows: the left weapon's kind when it is another than the right's,
+/// also when the right weapon (the Colt) has none (`CAmmoHudElement::PrepareRenderingParameters`).
+pub(crate) fn left_ammo_kind(right: Option<AmmoKind>, left: Option<AmmoKind>) -> Option<AmmoKind> {
+    left.filter(|&kind| Some(kind) != right)
+}
+
 /// A speaker of `ss2_game` as the HUD's talker.
 pub(crate) fn talker_of(speaker: ss2_game::entities::Speaker) -> Talker {
     match speaker {
@@ -1134,6 +1158,45 @@ mod tests {
         view.hit(5.0, None);
         view.update(0.1, &alive);
         assert!(view.hud.damage.any());
+    }
+
+    /// T10-160: the dead are told nothing, and what was on the screen for them is gone when they are back.
+    #[test]
+    fn a_dead_player_hears_no_lines_and_returns_to_an_empty_screen() {
+        assert_eq!(line_reaches(true, true, false), (true, false));
+        assert_eq!(line_reaches(false, true, true), (false, false));
+        let alive = HudState::default();
+        let dead = HudState {
+            health: 0.0,
+            ..HudState::default()
+        };
+        let mut view = HudView::new();
+        view.say(Talker::Netricsa, "Watch the plane", 30.0);
+        view.picked(&ItemEffect::Treasure { score: 10 }, false);
+        view.update(0.1, &alive);
+        assert!(view.hud.messages.shown().is_some());
+        view.update(0.1, &dead);
+        assert!(view.hud.messages.shown().is_none());
+        view.update(0.1, &alive);
+        assert!(view.hud.pickup.shown().is_none());
+    }
+
+    #[test]
+    fn the_left_hand_shows_its_ammunition_beside_a_weapon_without_any() {
+        let bullets = Some(AmmoKind::Bullets);
+        assert_eq!(left_ammo_kind(None, bullets), bullets);
+        assert_eq!(left_ammo_kind(Some(AmmoKind::Shells), bullets), bullets);
+        assert_eq!(left_ammo_kind(bullets, bullets), None);
+        assert_eq!(left_ammo_kind(bullets, None), None);
+    }
+
+    #[test]
+    fn netricsas_icon_goes_with_her_subtitles() {
+        let mut view = HudView::new();
+        view.set_netricsa(true, false);
+        assert!(!view.netricsa);
+        view.set_netricsa(true, true);
+        assert!(view.netricsa);
     }
 
     #[test]

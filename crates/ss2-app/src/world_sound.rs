@@ -609,6 +609,19 @@ impl FightAudio {
             })
     }
 
+    /// The break sounds of the models that broke as projectiles burst
+    /// ([`crate::combat_particles::CombatParticles::projectile_breaks`]).
+    pub(crate) fn projectiles_broke(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        broke: &[ss2_game::debris::ModelBreak],
+    ) {
+        for at in broke {
+            self.broke(audio, vfs, &at.model, at.position);
+        }
+    }
+
     /// The destruction sounds of `model`, at `position`: all of them, as the effects of one
     /// configuration start together.
     fn broke(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, model: &str, position: Vec3) {

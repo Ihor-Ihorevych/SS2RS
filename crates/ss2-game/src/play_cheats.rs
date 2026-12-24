@@ -6,11 +6,16 @@
 //! reach (it spares a puppet told to be invulnerable), and `skip` taking the first next level the
 //! chapters name.
 
+use ss2_core::math::{Quat, Vec3};
+
 use super::{Mode, PlaySession};
 use crate::player::PlayerVitals;
 use crate::projectile::DamageType;
 use crate::weapon_data::{AmmoKind, ammo_cap, player_weapon_indices, weapon_named};
 use crate::weapon_switch::PlayerWeapons;
+
+/// How far in front of the player `spawn` puts what it makes, metres.
+const SPAWN_AHEAD: f32 = 6.0;
 
 impl PlaySession {
     /// Switch god mode (no hit hurts, as with invulnerability) and notarget (no enemy sees a player).
@@ -40,6 +45,54 @@ impl PlaySession {
     pub fn cheat_kill_all(&mut self) -> usize {
         self.cheated = true;
         self.kill_every_enemy(DamageType::KillAllCheat)
+    }
+
+    /// `spawn <name> [count]` (T10-134): put `count` of a character of this level a few metres in
+    /// front of the player, side by side and facing him. Returns what was done.
+    ///
+    /// # Errors
+    /// The level has no such character (the reply lists those it has), or none could be made.
+    pub fn cheat_spawn(&mut self, name: &str, count: u32) -> Result<String, String> {
+        let eye = self.camera.position();
+        let forward = self.camera().forward();
+        let ahead = Vec3::new(forward.x, 0.0, forward.z)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z);
+        // Short of a wall, but not inside the player.
+        let reach = ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            eye,
+            ahead,
+            SPAWN_AHEAD + 1.0,
+            &ss2_physics::ballistics::ignore_collider(None),
+        )
+        .map_or(SPAWN_AHEAD, |hit| (hit.distance - 1.0).max(1.5));
+        let at = eye + ahead * reach - Vec3::Y * self.walk.eye_height;
+        let facing = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
+        let side = ahead.cross(Vec3::Y);
+        let mut made = 0;
+        for i in 0..count {
+            let off =
+                side * (f32::from(i.div_ceil(2) as u16) * if i % 2 == 0 { -2.0 } else { 2.0 });
+            if self.gameplay.cheat_spawn(name, at + off, facing).is_none() {
+                break;
+            }
+            made += 1;
+        }
+        if made == 0 {
+            let names = self.gameplay.cheat_spawn_names();
+            return Err(format!(
+                "there is no {name} in this level; it has: {}",
+                if names.is_empty() {
+                    "no characters".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            ));
+        }
+        self.physics.set_dynamic(self.gameplay.colliders());
+        self.cheated = true;
+        Ok(format!("spawned {made} x {name}"))
     }
 
     /// End the level as if its way out had been reached. `false` when the level names no next one.

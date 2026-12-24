@@ -53,6 +53,8 @@ pub(crate) enum ConsoleRequest {
     Play(String),
     /// T06-025: say what the sound system is doing.
     SoundInfo,
+    /// T11-005: say which entity is looked at.
+    Inspect,
 }
 
 /// The console, its view and the frame-time window of the overlay.
@@ -70,6 +72,8 @@ pub(crate) struct DevConsole {
     /// T10-134: the cheat commands and `r_debug`.
     cheats: Cheats,
     debug: DebugConsole,
+    /// T11-005: the names over the entities, placed by the app each frame.
+    labels: DrawList,
     /// The key that opened the console also sends its text right after it: drop that text.
     swallow_text: bool,
 }
@@ -86,7 +90,6 @@ impl DevConsole {
         let debug = DebugConsole::register(&mut console);
         debug_assert!(cheats.is_ok() && debug.is_ok());
         let (cheats, debug) = (cheats.unwrap_or_default(), debug.unwrap_or_default());
-        cheats.refuse_spawn(); // nothing creates an entity by a class name yet
         // The boxes for what has no model are part of the picture, so that overlay starts on.
         debug.set(DebugCategory::Gameplay, true);
         let mut view = ConsoleView::new(SCROLLBACK);
@@ -104,6 +107,7 @@ impl DevConsole {
             requests,
             cheats,
             debug,
+            labels: DrawList::default(),
             swallow_text: false,
         }
     }
@@ -169,6 +173,15 @@ impl DevConsole {
                 )),
             },
         )?;
+        let queue = Rc::clone(requests);
+        console.register_command(
+            "inspect",
+            "say which entity you look at: class, name, place (needs sv_cheats 1)",
+            move |_, _| {
+                queue.borrow_mut().push(ConsoleRequest::Inspect);
+                Ok(String::new())
+            },
+        )?;
         audio::register(console, requests)
     }
 
@@ -185,6 +198,11 @@ impl DevConsole {
     /// Whether `sv_cheats` is on.
     pub(crate) fn cheats_on(&self) -> bool {
         self.flag("sv_cheats")
+    }
+
+    /// The names to write over the world this frame (T11-005); empty for none.
+    pub(crate) fn set_labels(&mut self, labels: DrawList) {
+        self.labels = labels;
     }
 
     /// Switch `debug`'s overlays as `r_debug` left them.
@@ -304,6 +322,7 @@ impl DevConsole {
     /// What the console and the overlays draw this frame (canvas units); `None` when there is nothing to draw.
     pub(crate) fn overlay(&self) -> Option<DrawList> {
         let mut list = DrawList::default();
+        append(&mut list, self.labels.clone());
         if self.flag("r_show_fps") {
             append(
                 &mut list,

@@ -55,6 +55,9 @@ pub(super) const BOSS_FLASH_PERIOD: f32 = 0.5;
 const BOSS_BAR_MAX: f32 = 1.04;
 const BOSS_BAR_FLOOR: f32 = 0.04;
 
+/// `PUI_INVISIBILITY`, the one power-up element that is also drawn over a cutscene camera's shot.
+const INVISIBILITY: u8 = 6;
+
 /// The seven power-up elements, stacked at one position in the order the original creates them.
 const POWER_POS: (f32, f32) = (4.0, 100.0);
 const POWER_ICON: (f32, f32, f32) = (-3.0, 5.0, 0.225);
@@ -328,6 +331,19 @@ pub fn distance(
         HAlign::Center,
         color,
     );
+}
+
+/// The part of the stack drawn over a cutscene camera's shot: of the seven elements only Invisibility's entry is
+/// flagged "render on camera".
+pub fn power_ups_on_camera(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    active: &[PowerUpShown],
+) {
+    if let Some(p) = active.iter().find(|p| p.index == INVISIBILITY) {
+        power_ups(m, res, out, std::slice::from_ref(p));
+    }
 }
 
 /// The active power-ups, one element under the other: icon, bar of the time left and the seconds.

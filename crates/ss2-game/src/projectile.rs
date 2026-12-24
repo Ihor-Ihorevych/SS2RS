@@ -65,12 +65,11 @@
 //!   the best one inside its seeking cone and range and outside its own turning circles, aims ahead
 //!   of it by `seek.prediction_ratio`, and gives the target up once it is gone, closer than
 //!   `stop_seeking_distance` or behind it. The plasma rifle, the Klodovik gun and the zap gun
-//!   launch homing projectiles. **Not read**: the "has it moved" self-destruct check (a homing
-//!   projectile that covers less than a quarter of the distance it should in a quarter second
-//!   explodes; a wall touch already explodes it here).
+//!   launch homing projectiles. **Not found** in `OnStep`: the "has it moved" check of
+//!   `bp_fSeekMovedCheckPeriod`; a stopped projectile only stops steering there.
 //! - **Piercing** (T09-787): [`DamageTarget::piercing_resilience`].
 //! - **Not modelled**: the random spin a model gets at creation (a rendering
-//!   concern, out of scope here); puppet-only effects (`bp_bExplodesOnPuppets`).
+//!   concern, out of scope here).
 //! - **Shot out of the air** (T09-785): [`crate::shot_down`].
 
 use ss2_core::math::{Quat, Vec3};
@@ -936,6 +935,9 @@ struct Projectile {
     /// stands, whatever its fuse period.
     #[serde(default)]
     hit_at_once: bool,
+    /// What it was told it hit, when that was something that takes damage.
+    #[serde(default)]
+    hit_at_once_on: Option<TargetId>,
     /// What the session handed to [`ProjectileWorld::set_delivery`]: told back at its end.
     #[serde(default)]
     delivery: Option<u64>,
@@ -1563,6 +1565,7 @@ impl ProjectileWorld {
             life_after_touch: no_life_after_touch(),
             explode_at: None,
             hit_at_once: false,
+            hit_at_once_on: None,
             delivery: None,
             pierced: Vec::new(),
             shot: self.launch_predicted.map_or(self.launch_shot, |(s, _)| s),
@@ -1624,11 +1627,26 @@ impl ProjectileWorld {
 
     /// Tell projectile `id` it hit something at the moment it was made (`docs/re/projectile-launch.md` section 2.3,
     /// a muzzle behind a wall): it explodes on its next step at its start, without moving, even inside its
-    /// `bp_fDontExplodePeriod`. Medium confidence; a piercing class would go on, and none is fired by a player
-    /// weapon.
+    /// `bp_fDontExplodePeriod`. A piercing one is not told of a puppet ([`Self::pierces_at_all`]).
     pub fn hit_at_once(&mut self, id: ProjectileId) {
         if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
             p.hit_at_once = true;
+        }
+    }
+
+    /// Whether projectile `id` has a piercing power (the cannon ball).
+    #[must_use]
+    pub fn pierces_at_all(&self, id: ProjectileId) -> bool {
+        self.live
+            .iter()
+            .any(|p| p.id == id && p.class.piercing_power(p.fire_power) >= 1.0)
+    }
+
+    /// [`hit_at_once`](Self::hit_at_once) with what it hit: that takes the direct damage too.
+    pub fn hit_at_once_on(&mut self, id: ProjectileId, struck: TargetId) {
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+            p.hit_at_once = true;
+            p.hit_at_once_on = Some(struck);
         }
     }
 
@@ -1864,7 +1882,7 @@ impl ProjectileWorld {
     ) -> StepOutcome {
         p.age += dt;
         if p.hit_at_once {
-            return StepOutcome::Explode(None, None);
+            return StepOutcome::Explode(p.hit_at_once_on, None);
         }
         if p.spin != Vec3::ZERO {
             p.turned = (Quat::from_scaled_axis(p.spin * dt) * p.turned).normalize();
@@ -1925,12 +1943,13 @@ impl ProjectileWorld {
             if counts_down && p.explode_at.is_none() {
                 p.explode_at = Some(p.age + p.life_after_touch);
             }
+            // Scenery that breaks is part of the static world, not a puppet.
+            let on_puppet =
+                touched.is_some() && h.collider.is_some() && p.class.explodes_on_puppets;
             let bursts = !counts_down
-                && (p.class.explodes_on_first_touch
-                    // Scenery that breaks is part of the static world, not a puppet.
-                    || (touched.is_some() && h.collider.is_some() && p.class.explodes_on_puppets)
-                    || p.bounces_left == 0);
-            if bursts && !too_young_to_explode {
+                && (p.class.explodes_on_first_touch || on_puppet || p.bounces_left == 0);
+            // The period holds back a burst on the level, never one on a puppet.
+            if bursts && (!too_young_to_explode || (on_puppet && !counts_down)) {
                 let contact = ProjectileContact {
                     point: h.point,
                     normal: h.normal,

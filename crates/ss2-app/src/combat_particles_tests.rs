@@ -663,3 +663,27 @@ fn a_puppet_s_bubbles_are_its_own_model_s() {
     b.frame(vec![water(false)], Vec::new(), Vec::new());
     assert_eq!(b.combat.one_shot_count(), 1);
 }
+
+/// T09-828: a burst breaks the projectile's model where it burst.
+#[test]
+fn a_burst_breaks_the_projectile_s_model() {
+    let burst = bursts_of_a_real_flight()[0];
+    let visual = ProjectileVisual {
+        model: "comet.mdl".into(),
+        trail: Vec::new(),
+        explosion: Vec::new(),
+        stretch: (2.0, 2.0),
+        surface_event: String::new(),
+        upward: false,
+        horizontal: false,
+        spin: (Vec3::ZERO, Vec3::ZERO),
+    };
+    let combat = CombatParticles::with(vec![(burst.source, visual)], Vec::new(), None);
+    let broke = combat.projectile_breaks(&[CombatFx::Burst(burst)]);
+    assert_eq!(broke.len(), 1);
+    assert_eq!(
+        (broke[0].model.as_str(), broke[0].stretch),
+        ("comet.mdl", 2.0)
+    );
+    assert_eq!(broke[0].position, burst.position);
+}

@@ -1368,3 +1368,15 @@ fn play_once_wait_waits_longer_for_a_lowered_sound() {
         "6 s of fade fit in the 8 s it takes"
     );
 }
+
+/// T09-825: a secret marked with no finder belongs to the player closest to it.
+#[test]
+fn a_secret_with_no_finder_goes_to_the_closest_player() {
+    let mut record = plain(1, "CSecretEntity");
+    record.placement = Some(ss2_sim::Transform::from_translation([10.0, 0.0, 0.0]));
+    let (mut world, ids) = spawn(&[record]);
+    world.sync_player(0, ss2_core::math::Vec3::ZERO, true, 100.0);
+    let near = world.sync_player(1, ss2_core::math::Vec3::new(9.0, 0.0, 0.0), true, 100.0);
+    act(&mut world, ids[0], "MarkFulfilled", &[]);
+    assert_eq!(world.take_script_messages()[0].player, near);
+}

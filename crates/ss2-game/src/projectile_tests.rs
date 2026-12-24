@@ -2062,3 +2062,47 @@ fn a_body_inside_two_it_passes_still_meets_the_wall_and_never_its_launcher() {
         assert!((hit.distance - 0.5).abs() < 1e-3, "{}", hit.distance);
     }
 }
+
+/// T09-828: `bp_fDontExplodePeriod` does not hold back the burst on a puppet.
+#[test]
+fn a_young_projectile_still_bursts_on_a_puppet() {
+    let mut class = grenade_class(5.0);
+    class.dont_explode_period = 1.5;
+    class.falls_under_gravity = false;
+    class.flying_speed = 30.0;
+    let target = TestTarget::new(7, Vec3::new(0.0, 0.0, -5.0)).puppet();
+    let (_, bursts) = fly_through(class, &[target], None);
+    assert_eq!(bursts.len(), 1);
+    assert!(bursts[0].position.z > -6.0, "{:?}", bursts[0].position);
+}
+
+#[test]
+fn a_projectile_told_what_it_hit_at_once_gives_it_the_direct_hit() {
+    let mut world = ProjectileWorld::new();
+    let start = Vec3::new(0.0, 5.0, 0.0);
+    let id = world.spawn(basic_spawn(
+        grenade_class(3.0),
+        start,
+        Vec3::new(0.0, 0.0, -1.0),
+    ));
+    world.hit_at_once_on(id, TargetId(7));
+    let e = world.step(DT, &floor_world(), GRAVITY, &[]);
+    assert_eq!(
+        e[0].direct_hit,
+        Some(DirectHit {
+            target: TargetId(7)
+        })
+    );
+}
+
+#[test]
+fn only_a_projectile_with_piercing_power_pierces_at_all() {
+    let mut world = ProjectileWorld::new();
+    let at = Vec3::new(0.0, 5.0, 0.0);
+    let plain = world.spawn(basic_spawn(grenade_class(3.0), at, Vec3::NEG_Z));
+    let mut class = grenade_class(3.0);
+    class.piercing.at_zero = 300.0;
+    let ball = world.spawn(basic_spawn(class, at, Vec3::NEG_Z));
+    assert!(!world.pierces_at_all(plain));
+    assert!(world.pierces_at_all(ball));
+}

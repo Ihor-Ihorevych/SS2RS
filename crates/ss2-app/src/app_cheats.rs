@@ -18,11 +18,31 @@ impl App {
 
     /// How fast the world runs now (T09-817): the time commands' factor, in a single-player game with cheats on.
     pub(super) fn time_factor(&mut self) -> f32 {
-        let locked = self.coop.is_some() || self.coop_wait || self.dedicated.is_some();
-        if locked || !self.dev.cheats_on() {
+        if !self.developer_on() {
             return 1.0;
         }
         self.dev.cheats().time_factor()
+    }
+
+    /// T11-005: whether the developer's layers may be drawn: `sv_cheats` on, and not a co-op
+    /// game.
+    pub(super) fn developer_on(&self) -> bool {
+        let locked = self.coop.is_some() || self.coop_wait || self.dedicated.is_some();
+        !locked && self.dev.cheats_on()
+    }
+
+    /// The console's `inspect` (T11-005).
+    pub(super) fn print_inspect(&mut self) {
+        let said = match &self.phase {
+            Some(Phase::Playing(playing)) if self.developer_on() => {
+                Ok(crate::dev_layers::inspect(&playing.session))
+            }
+            _ => Err("inspect needs sv_cheats 1 and a single-player level".to_owned()),
+        };
+        match said {
+            Ok(text) => self.dev.print(text, LineKind::Output),
+            Err(text) => self.dev.print(text, LineKind::Error),
+        }
     }
 
     /// A button of the cheat panel: the console's own command, so the two share their rules.
@@ -74,8 +94,7 @@ impl App {
                 )),
                 CheatRequest::SkipLevel if playing.session.cheat_skip_level() => continue,
                 CheatRequest::SkipLevel => Err("this level names no next level".to_owned()),
-                // The command itself refuses it (`Cheats::refuse_spawn`).
-                CheatRequest::Spawn { .. } => continue,
+                CheatRequest::Spawn { class, count } => playing.session.cheat_spawn(&class, count),
             };
             match said {
                 Ok(text) => self.dev.print(text, LineKind::Output),

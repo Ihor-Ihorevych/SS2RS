@@ -686,3 +686,59 @@ fn a_prop_that_can_be_used_is_not_taken() {
     world.props.get_mut(&stone).unwrap().destroyed = true;
     assert!(!used(&world));
 }
+
+/// T09-828: the hands' own motion stays with a thing let go; a throw adds to it.
+#[test]
+fn a_prop_put_down_keeps_the_speed_the_hands_gave_it() {
+    let (mut world, ids) = world();
+    let physics = QueryWorld::default();
+    let eye = world.prop(ids[2]).unwrap().position + Vec3::Y * 2.0;
+    assert!(world.take_prop(ids[2]));
+    world.carry_prop(&physics, eye, Vec3::X, 2.0, 1.0 / 60.0);
+    assert!(world.release_prop(Vec3::ZERO));
+    let velocity = world.prop(ids[2]).unwrap().loose.unwrap().velocity();
+    assert!(velocity.x > 1.0, "{velocity}");
+}
+
+/// T09-828: a prop whose record has "collision effects" off makes none.
+#[test]
+fn a_prop_with_collision_effects_off_throws_up_no_splash() {
+    let mut record = prop(1, [0.0, 0.0, 0.0], STONE);
+    record = record.member("SPropEntity", "11", RecordValue::Int(0));
+    let mut spawned = GameplayWorld::new();
+    let id = spawned.spawn_records(&[record]).entities[0].1.unwrap();
+    assert!(spawned.prop(id).unwrap().effects_off);
+
+    let (mut world, mut physics, stone) = lake(500.0);
+    world.props.get_mut(&stone).unwrap().effects_off = true;
+    assert!(splashes_in(&mut world, &mut physics, 1.0).is_empty());
+}
+
+/// T09-828: nothing is taken from under one's own feet, and what one comes to stand on is let go.
+#[test]
+fn a_player_neither_takes_nor_keeps_the_prop_it_stands_on() {
+    let (mut world, ids) = world();
+    let stone = ids[2];
+    let (low, high) = world.prop_box(stone).unwrap();
+    let top = Vec3::new((low.x + high.x) * 0.5, high.y, (low.z + high.z) * 0.5);
+    let eye = top + Vec3::Y * 1.7;
+    world.sync_player(0, top, true, 100.0);
+    assert!(!world.take_prop_from(stone, eye, Vec3::NEG_Y));
+
+    world.sync_player(0, top + Vec3::X * 5.0, true, 100.0);
+    assert!(world.take_prop_from(stone, eye, Vec3::NEG_Y));
+    world.sync_player(0, top, true, 100.0);
+    world.carry_prop(&QueryWorld::default(), eye, Vec3::NEG_Y, 2.0, 1.0 / 60.0);
+    assert_eq!(world.carried_prop(), None);
+}
+
+/// T09-828: a thing that breaks in the hands is told as let go.
+#[test]
+fn a_prop_that_breaks_in_the_hands_is_told_as_thrown() {
+    let (mut world, ids) = world();
+    assert!(world.take_prop(ids[2]));
+    world.props.get_mut(&ids[2]).unwrap().destroyed = true;
+    world.carry_prop(&QueryWorld::default(), Vec3::ZERO, Vec3::X, 2.0, 1.0 / 60.0);
+    assert_eq!(world.carried_prop(), None);
+    assert_eq!(world.named_event_counts.get("ObjectThrown"), Some(&1));
+}

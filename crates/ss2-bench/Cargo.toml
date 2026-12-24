@@ -24,6 +24,8 @@ ss2-platform-api = { path = "../ss2-platform-api" }
 ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-physics = { path = "../ss2-physics" }
 ss2-ui = { path = "../ss2-ui" }
+ss2-game = { path = "../ss2-game" }
+ss2-sim = { path = "../ss2-sim" }
 
 [dev-dependencies]
 criterion.workspace = true

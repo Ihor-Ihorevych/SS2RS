@@ -498,3 +498,33 @@ fn a_thick_ray_does_not_reach_behind_a_wall() {
     ];
     assert_eq!(graze(0.5, Some(across)).target, None);
 }
+
+#[test]
+fn what_the_wall_test_meets_takes_every_pellet() {
+    let collider = ColliderId(5);
+    let mut dummy = Dummy {
+        id: TargetId(1),
+        collider,
+        position: Vec3::new(0.0, 0.0, -0.3),
+        received: Vec::new(),
+        dies: true,
+    };
+    let met = Hit {
+        collider: Some(collider),
+        point: Vec3::new(0.0, 0.0, -0.3),
+        normal: Vec3::Z,
+        distance: 0.3,
+        material: PhysMaterialId(0),
+        triangle: None,
+        started_overlapping: false,
+    };
+    let mut hits = wall_hits(&COLT, Vec3::ZERO, Vec3::NEG_Z, 0.3);
+    let mut targets: [&mut dyn DamageTarget; 1] = [&mut dummy];
+    strike_wall(&COLT, &mut hits, met, TargetId(0), 1.0, &mut targets);
+    assert_eq!(hits[0].target, Some(TargetId(1)));
+    assert!(hits[0].killed);
+    assert_eq!(
+        dummy.received,
+        vec![(10.0, DamageType::Bullet, TargetId(0), Vec3::NEG_Z)]
+    );
+}

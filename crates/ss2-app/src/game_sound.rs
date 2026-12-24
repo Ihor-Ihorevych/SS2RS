@@ -1440,6 +1440,18 @@ impl AppAudio {
         }
     }
 
+    /// The break sounds of the projectiles' models that broke as they burst.
+    pub(crate) fn projectiles_broke(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        broke: &[ss2_game::debris::ModelBreak],
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.fight.projectiles_broke(audio, vfs, broke);
+        }
+    }
+
     /// The player shivers in the cold (T09-318).
     pub(crate) fn shiver(&mut self, sounds: &mut LevelAudio, volume: f32) {
         if let Some(audio) = &mut self.audio {

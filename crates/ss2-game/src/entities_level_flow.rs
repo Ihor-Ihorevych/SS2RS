@@ -1133,11 +1133,18 @@ impl GameplayWorld {
         if name != "MarkFulfilled" {
             return None;
         }
-        let finder = match args.first() {
-            Some(&MacroValue::Entity(e)) if self.players.contains_key(&e) => e,
-            _ => super::player_entity_id(self.acting_slot),
+        let named = match args.first() {
+            Some(&MacroValue::Entity(e)) if self.players.contains_key(&e) => Some(e),
+            _ => None,
         };
         for &t in targets {
+            // With no finder named it is the player closest to the secret.
+            let finder = named
+                .or_else(|| {
+                    let at = self.entity_position(t)?;
+                    self.closest_player(at, f32::MAX)
+                })
+                .unwrap_or_else(|| super::player_entity_id(self.acting_slot));
             let Some(found) = self.flow.secrets.get_mut(&t) else {
                 continue;
             };

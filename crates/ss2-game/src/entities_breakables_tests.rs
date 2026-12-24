@@ -578,3 +578,25 @@ fn an_effect_on_a_model_that_breaks_stops_emitting_and_sounding() {
         [StaticSoundCommand::Stop(ids[1])]
     );
 }
+
+/// T09-828: a break of every phase deals the blast of the first phase only.
+#[test]
+fn a_kick_through_every_phase_blasts_once() {
+    let mut setup = palm(1);
+    for p in &mut setup.phases {
+        if let Some(custom) = &mut p.custom {
+            custom.range = Some(crate::props::RangeDamage {
+                damage: 40.0,
+                hot_spot: 1.0,
+                falloff: 5.0,
+                impulse: 0.0,
+                up_ratio: 0.0,
+            });
+        }
+    }
+    let (mut world, _) = world(&[model(1)], vec![setup]);
+    hit(&mut world, 100.0, DamageType::Kicking);
+    world.settle_scenery();
+    assert_eq!(world.take_model_breaks().len(), 2);
+    assert_eq!(world.take_death_explosions().len(), 1);
+}
