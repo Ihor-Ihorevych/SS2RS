@@ -891,8 +891,9 @@ struct App {
     touch_synthetic: bool,
     /// Whether the mouse events being handled are a menu finger's ([`app_touch`]): it acts when lifted.
     finger_click: bool,
-    /// The left button that is down has already clicked what it went down on: its release says nothing.
-    press_used: bool,
+    /// The mouse's left button that went down over a menu and is not up yet: whether it has already clicked what it
+    /// went down on. `None` for one that went down elsewhere (the fire button of a game a menu opened over).
+    menu_press: Option<bool>,
     /// A canvas for tests, which have no window.
     #[cfg(test)]
     test_canvas: Option<Canvas>,
@@ -1325,7 +1326,7 @@ impl App {
             touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
             finger_click: false,
-            press_used: false,
+            menu_press: None,
             #[cfg(test)]
             test_canvas: None,
             mouse_finger_down: false,
@@ -1516,14 +1517,22 @@ impl App {
             return;
         }
         if pressed {
-            self.press_used = false;
             self.pointer(UiInput::PointerPressed);
-            if !self.press_clicks() {
+            let clicks = self.press_clicks();
+            self.menu_press = Some(clicks);
+            if !clicks {
                 return;
             }
-            self.press_used = true;
-        } else if std::mem::take(&mut self.press_used) {
-            return;
+        } else {
+            match self.menu_press.take() {
+                Some(true) => return,
+                Some(false) => {}
+                // Not a click: the pointer's place says nothing about the focus.
+                None => {
+                    self.pointer(UiInput::PointerReleased);
+                    return;
+                }
+            }
         }
         self.pointer(UiInput::PointerReleased);
         self.pointer(UiInput::PointerMoved);
@@ -2829,6 +2838,15 @@ impl App {
     /// Input while a level is being played: Esc and Start pause, a click takes the mouse back (after focus was
     /// lost), F12 still takes a screenshot, everything else goes to the controls.
     fn play_input(&mut self, input: InputEvent) {
+        if matches!(
+            input,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                ..
+            }
+        ) {
+            self.menu_press = None;
+        }
         // T09-580, T09-581: while a cutscene camera is the view a fire press skips it, and no press
         // does what it does in play.
         let cutscene = self.cutscene_is_view();

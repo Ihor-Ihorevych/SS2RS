@@ -3326,3 +3326,24 @@ fn after_a_click_the_row_under_the_resting_pointer_has_the_focus() {
     assert!(a.menu.question().is_none());
     assert_eq!(a.menu.focused(), Some(row));
 }
+
+#[test]
+fn a_button_let_go_that_did_not_go_down_on_the_menu_moves_no_focus() {
+    let mut a = app();
+    a.menu.set_original(true);
+    a.menu.open_main();
+    a.test_canvas = Canvas::fit(ss2_ui::CANVAS_W as u32, ss2_ui::CANVAS_H as u32);
+    pointer_over_row(&mut a, 3);
+    let focus = a.menu.focused();
+    assert_ne!(focus, Some(3));
+    // The fire button of a game a menu has opened over.
+    run_script(
+        &mut a,
+        [InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        }
+        .into()],
+    );
+    assert_eq!(a.menu.focused(), focus);
+}
