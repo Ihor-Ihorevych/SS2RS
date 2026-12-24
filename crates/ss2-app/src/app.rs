@@ -1299,6 +1299,7 @@ impl App {
             match request {
                 ConsoleRequest::Quit => self.exit = true,
                 ConsoleRequest::Players => self.print_players(), // T08-062
+                ConsoleRequest::Inspect => self.print_inspect(),
                 ConsoleRequest::Kick(slot) => {
                     let (text, kind) = match &mut self.coop {
                         Some(coop) if !coop.is_client() => match coop.kick(slot) {
@@ -3770,6 +3771,7 @@ impl App {
         let mut debug_lines = Vec::new();
         // T11-005: asked before the level is borrowed below.
         let developer = self.developer_on();
+        self.dev.set_labels(DrawList::default());
         // T10-047: the original's menus, once their pictures and fonts are read.
         if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
             self.menu_view.load(renderer, vfs);
@@ -4630,6 +4632,11 @@ impl App {
                     {
                         tracing::warn!(error = %e, "viewmodel weapon not hidden");
                     }
+                }
+                if developer {
+                    let labels =
+                        crate::dev_layers::labels(&playing.debug_draw, &camera, window.0, window.1);
+                    self.dev.set_labels(labels);
                 }
                 // T04-013: the effect entities' particles, stepped by the play time since the last
                 // frame (a paused game holds them still) and seen from the final camera.

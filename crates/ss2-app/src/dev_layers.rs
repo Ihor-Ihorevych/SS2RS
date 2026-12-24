@@ -1,16 +1,103 @@
 //! The developer's layers over the world (roadmap T10-134, T11-005): `r_debug physics` (the
-//! collision triangles and moving colliders) and `r_debug navigation` (the navigation mesh), as
-//! lines round the camera. Drawn only with `sv_cheats 1` in the single-player game.
+//! collision triangles and moving colliders), `navigation` (the navigation mesh), `render` (the
+//! level's lights) and `misc` (every entity, with its class and name), as lines and labels round
+//! the camera; and the console's `inspect` (the entity looked at). Only with `sv_cheats 1` in the
+//! single-player game.
 
 use ss2_core::math::Vec3;
 use ss2_game::physics_debug;
 use ss2_game::play::PlaySession;
 use ss2_physics::geometry::Aabb;
 use ss2_physics::spatial::Layers;
-use ss2_render_api::{DebugCategory, DebugColor, DebugDraw};
+use ss2_render_api::scene_data::{SceneLight, SceneLightKind};
+use ss2_render_api::{Camera, DebugCategory, DebugColor, DebugDraw, Sphere};
+use ss2_ui::{Color, DrawList, TextAlign, TextRun};
 
 /// How far round the camera a layer is drawn, metres.
 const REACH: f32 = 25.0;
+/// How far `inspect` looks, metres.
+const INSPECT_REACH: f32 = 100.0;
+/// The most entities marked at once, nearest first: more labels cannot be read.
+const MARKED: usize = 40;
+
+/// What `inspect` says: the entity the view rests on.
+pub(crate) fn inspect(session: &PlaySession) -> String {
+    let camera = session.camera();
+    session
+        .gameplay()
+        .inspect_looked_at(
+            camera.position,
+            camera.rotation * Vec3::NEG_Z,
+            INSPECT_REACH,
+        )
+        .map_or_else(
+            || "nothing is looked at".to_owned(),
+            |e| {
+                let p = e.position;
+                format!(
+                    "{} \"{}\" id {} at {:.1} {:.1} {:.1}",
+                    e.class,
+                    e.name,
+                    e.id.index(),
+                    p.x,
+                    p.y,
+                    p.z
+                )
+            },
+        )
+}
+
+/// The labels of `debug` as `camera` sees them in a window of `width` by `height` pixels.
+pub(crate) fn labels(debug: &DebugDraw, camera: &Camera, width: f32, height: f32) -> DrawList {
+    let mut list = DrawList::default();
+    let Some(canvas) = crate::window_canvas(width as u32, height as u32) else {
+        return list;
+    };
+    let view_projection = camera.view_projection(width / height.max(1.0));
+    for label in debug.project_labels(view_projection, ss2_core::math::Vec2::new(width, height)) {
+        list.texts.push(TextRun {
+            pos: canvas.to_canvas(ss2_ui::Vec2 {
+                x: label.position.x,
+                y: label.position.y,
+            }),
+            text: label.text.into(),
+            size: 16.0,
+            color: Color([1.0, 1.0, 0.6, 1.0]),
+            align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
+        });
+    }
+    list
+}
+
+/// A light: a cross where it stands, a line the way it shines and, for a point light, the sphere
+/// it reaches.
+fn draw_light(debug: &mut DebugDraw, light: &SceneLight) {
+    let colour = if light.dark {
+        DebugColor::MAGENTA
+    } else {
+        DebugColor::YELLOW
+    };
+    let at = light.position;
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        debug.line_on_top(
+            DebugCategory::Render,
+            at - axis * 0.25,
+            at + axis * 0.25,
+            colour,
+        );
+    }
+    match light.kind {
+        SceneLightKind::Point { fall_off, .. } => {
+            debug.sphere(DebugCategory::Render, Sphere::new(at, fall_off), colour);
+        }
+        SceneLightKind::Directional { .. } => {
+            let to = at + light.rotation * Vec3::NEG_Z * 2.0;
+            debug.line(DebugCategory::Render, at, to, colour);
+        }
+    }
+}
 
 /// Draw the layers that are on in `debug` round the camera of `session`.
 pub(crate) fn draw(debug: &mut DebugDraw, session: &PlaySession) {
@@ -57,6 +144,22 @@ pub(crate) fn draw(debug: &mut DebugDraw, session: &PlaySession) {
                     DebugColor::BLUE,
                 );
             }
+        }
+    }
+    if on(debug, DebugCategory::Render) {
+        for light in &session.scene().lights {
+            if light.position.distance(centre) <= REACH {
+                draw_light(debug, light);
+            }
+        }
+    }
+    if on(debug, DebugCategory::Misc) {
+        let near = session.gameplay().inspect_near(centre, REACH);
+        for e in near.into_iter().take(MARKED) {
+            let top = e.position + Vec3::Y * 0.6;
+            debug.line(DebugCategory::Misc, e.position, top, DebugColor::WHITE);
+            let text = format!("{} {}", e.class, e.name);
+            debug.label(DebugCategory::Misc, top, text.trim_end(), DebugColor::WHITE);
         }
     }
 }

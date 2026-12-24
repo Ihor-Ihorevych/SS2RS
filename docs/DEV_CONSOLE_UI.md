@@ -61,6 +61,9 @@ quote is typed, not taken. The text the opening key makes is dropped.
 - **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on. With `sv_cheats 1` in
   single player, `physics` (collision triangles and moving colliders within 25 m) and `navigation` (the navigation mesh's
   rectangles) draw too (`dev_layers.rs`); `culling`, `net` and `audio` have no lines.
+- **Looking round a level (T11-005):** there is no separate viewer program. `map <level id>` (or `--level`, `--chapter`) enters a level and `noclip`
+  flies through it. With `sv_cheats 1`, `r_debug render` marks the level's lights (a point light with the sphere it reaches), `r_debug misc` marks
+  the 40 nearest entities within 25 m with class and name, and `inspect` prints the entity looked at (class, name, id, place; walls do not hide one).
 - **Variables:** `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
   each frame the platform's delta); `net_graph` shows the network figures of a co-op run in a bottom right box (T08-044; in single player it says there is no
   session); `r_gpu_times` shows the GPU time of each render pass (T04-019b). All are off at start.

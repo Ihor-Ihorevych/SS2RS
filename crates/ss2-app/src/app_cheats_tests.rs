@@ -189,3 +189,14 @@ fn the_collision_layer_needs_cheats() {
     type_line(&mut a, "sv_cheats 1");
     assert!(lines(&a) > without, "{} lines", lines(&a));
 }
+
+/// T11-005: `inspect` answers only with cheats on.
+#[test]
+fn inspect_needs_cheats() {
+    let mut a = in_the_room();
+    type_line(&mut a, "inspect");
+    assert!(shown(&a).contains("needs sv_cheats"), "{}", shown(&a));
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "inspect");
+    assert!(shown(&a).contains("nothing is looked at"), "{}", shown(&a));
+}

@@ -23,6 +23,20 @@ impl App {
         !locked && self.dev.cheats_on()
     }
 
+    /// The console's `inspect` (T11-005).
+    pub(super) fn print_inspect(&mut self) {
+        let said = match &self.phase {
+            Some(Phase::Playing(playing)) if self.developer_on() => {
+                Ok(crate::dev_layers::inspect(&playing.session))
+            }
+            _ => Err("inspect needs sv_cheats 1 and a single-player level".to_owned()),
+        };
+        match said {
+            Ok(text) => self.dev.print(text, LineKind::Output),
+            Err(text) => self.dev.print(text, LineKind::Error),
+        }
+    }
+
     /// A button of the cheat panel: the console's own command, so the two share their rules.
     pub(super) fn cheat_button(&mut self, button: CheatButton) {
         self.dev.run(match button {
