@@ -95,8 +95,8 @@
 //!   puppet standing on it is carried by its motion (`crate::entities::GameplayWorld::think_ai`),
 //!   walking or not, until it walks or falls off: a **stand-in** for what the original's solver
 //!   does with a rigid body on a moving support (not read). The auto-jump takes a part's face as
-//!   the static level's (T09-148, as the original does). A door's it still does not: a scan of the
-//!   campaign's levels as loaded found no door collider at all (their doors are movers).
+//!   the static level's (T09-148, as the original does). A door's face it still does not take: its collider is
+//!   told from a prop's by nothing the sweep knows (T09-148, open).
 //! - **Not touched**: fliers and aircraft (the air medium), fixed mounts, and a puppet that
 //!   nothing knows a floor for (it keeps the height it has, as before this module).
 //!
