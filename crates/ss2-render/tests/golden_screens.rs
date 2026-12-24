@@ -25,6 +25,7 @@ use ss2_render::{
     Fill, Filter, ImageHandle, ImageRgba8, Insets, NineSliceDraw, RenderError, Renderer, UiCommand,
     UiFrame, UvRect, push_hud_frame,
 };
+use ss2_ui::accessibility::SubtitleStyle;
 use ss2_ui::coop_menu::{Build, CoopMenu, FoundGame};
 use ss2_ui::coop_overlays::{
     ChatBox, ChatConfig, ChatKey, ChatKind, CoopOverlays, Nameplate, PingKind, PingProjection,
@@ -1375,14 +1376,17 @@ enum Shot2d {
     Hud,
     /// The HUD hurt: low health, a flash on the left edge, a script line and a pickup line.
     HudHurt,
+    /// A script line, the game's subtitle, as the player asked for it: large, on a solid box (T10-015b).
+    HudSubtitles,
 }
 
-const SHOTS_2D: [Shot2d; 5] = [
+const SHOTS_2D: [Shot2d; 6] = [
     Shot2d::Panels,
     Shot2d::List,
     Shot2d::Target,
     Shot2d::Hud,
     Shot2d::HudHurt,
+    Shot2d::HudSubtitles,
 ];
 
 fn word_2d(shot: Shot2d) -> &'static str {
@@ -1392,6 +1396,7 @@ fn word_2d(shot: Shot2d) -> &'static str {
         Shot2d::Target => "target",
         Shot2d::Hud => "hud",
         Shot2d::HudHurt => "hud_hurt",
+        Shot2d::HudSubtitles => "hud_subtitles",
     }
 }
 
@@ -1517,7 +1522,7 @@ fn frame_2d(shot: Shot2d, r: &mut Renderer) -> UiFrame {
     let mut f = UiFrame::new();
     match shot {
         // The HUD is made per size by `hud_scene`.
-        Shot2d::Hud | Shot2d::HudHurt => {}
+        Shot2d::Hud | Shot2d::HudHurt | Shot2d::HudSubtitles => {}
         Shot2d::Panels => {
             let tile = r.create_image(&tile_image()).unwrap();
             label(&mut f, 80.0, 40.0, 44.0, "9-slice panels");
@@ -1765,7 +1770,7 @@ fn one_shot_2d(shot: Shot2d) {
         r.resize(size.0, size.1);
         // The HUD is laid out in window pixels, so it is made again for each size.
         let frame = match shot {
-            Shot2d::Hud | Shot2d::HudHurt => hud_scene(shot, &mut r, size),
+            Shot2d::Hud | Shot2d::HudHurt | Shot2d::HudSubtitles => hud_scene(shot, &mut r, size),
             _ => frame.clone(),
         };
         let img = r.render_frame_to_image(&frame, theme::BACKGROUND).unwrap();
@@ -1782,7 +1787,7 @@ fn check_2d(shot: Shot2d, size: (u32, u32), img: &ImageRgba8) {
         size,
         "{what}: the image has the size asked for"
     );
-    if matches!(shot, Shot2d::Hud | Shot2d::HudHurt) {
+    if matches!(shot, Shot2d::Hud | Shot2d::HudHurt | Shot2d::HudSubtitles) {
         // The HUD spreads over the whole window, bars included: it has checks of its own.
         check_hud(shot, size, img);
         return;
@@ -1838,7 +1843,7 @@ fn check_2d(shot: Shot2d, size: (u32, u32), img: &ImageRgba8) {
                 "{what}: the second row is where it should be"
             );
         }
-        Shot2d::Panels | Shot2d::Target | Shot2d::Hud | Shot2d::HudHurt => {}
+        Shot2d::Panels | Shot2d::Target | Shot2d::Hud | Shot2d::HudHurt | Shot2d::HudSubtitles => {}
     }
 }
 
@@ -2051,6 +2056,17 @@ fn hud_scene(shot: Shot2d, r: &mut Renderer, size: (u32, u32)) -> UiFrame {
         hud.update(0.3, &state);
         hud.update(0.3, &state);
     }
+    if shot == Shot2d::HudSubtitles {
+        hud.set_subtitle_style(SubtitleStyle {
+            size_factor: 1.5,
+            background_alpha: 1.0,
+            text: [1.0; 3],
+        });
+        hud.messages
+            .say(Talker::Netricsa, "A test line for the subtitles.", 6.0);
+        hud.update(0.3, &state);
+        hud.update(0.3, &state);
+    }
     let mut hud_frame = HudFrame::default();
     hud.draw(size, &state, &res, &mut hud_frame);
     // A bar without one of its pictures is not drawn at all, which a new golden would hide.
@@ -2151,6 +2167,11 @@ fn the_hurt_hud_matches_its_goldens_at_every_size() {
 }
 
 #[test]
+fn the_hud_s_subtitle_line_matches_its_goldens_at_every_size() {
+    one_shot_2d(Shot2d::HudSubtitles);
+}
+
+#[test]
 fn nine_slice_panels_match_their_goldens_at_every_size() {
     one_shot_2d(Shot2d::Panels);
 }
@@ -2207,7 +2228,7 @@ fn every_2d_renderer_screen_has_a_golden_at_every_size() {
         missing.is_empty(),
         "missing goldens (run with UPDATE_GOLDEN=1): {missing:?}"
     );
-    assert_eq!(SHOTS_2D.len() * SIZES.len(), 25);
+    assert_eq!(SHOTS_2D.len() * SIZES.len(), 30);
 }
 
 /// Needs no adapter: a golden missing from the matrix is a failure even where the rendering tests skip.
