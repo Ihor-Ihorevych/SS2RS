@@ -9,7 +9,9 @@ use ss2_core::input::NavInput;
 ///
 /// An item is ahead if its centre is ahead of the focused one's (distance along the direction above zero) and no more
 /// than twice that distance to the side; the nearest in a straight line wins, the first of two equally near. With
-/// nothing ahead the focus wraps: the same search from a canvas further back, among the items behind.
+/// nothing ahead the focus wraps: the same search from a canvas further back, among the items behind. Stand-ins:
+/// how far back the original starts that search was not read, and taking only items behind (so left and right do
+/// nothing in a column) is our choice.
 pub(crate) fn neighbour(
     rects: &[Rect],
     can: impl Fn(usize) -> bool,

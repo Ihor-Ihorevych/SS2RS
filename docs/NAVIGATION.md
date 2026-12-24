@@ -4,7 +4,7 @@ Each screen of `ss2_ui` keeps its own focus and takes the same `UiInput`s from e
 
 ## The menu screens (`Menu`)
 
-- **A direction** moves by the screen's geometry, as the original does (`docs/re/gui.md`, `crates/ss2-ui/src/nav.rs`): ahead of the focused item and no more than twice that far to the side, the nearest wins; with nothing ahead it wraps to the items behind. A slider takes left and right itself.
+- **A direction** moves by the screen's geometry, as the original does (`docs/re/gui.md`, `crates/ss2-ui/src/nav.rs`): ahead of the focused item and no more than twice that far to the side, the nearest wins; with nothing ahead it wraps to the items behind (taking only those, so left and right do nothing in a column, is our choice; the original's second search was read only as starting beyond the opposite side of the screen). A slider takes left and right itself.
 - **The pointer:** hovering focuses, a press on a slider's bar sets it, anything else acts on release over the item the press was on.
 - **A question** takes every input while it is open, so the focus cannot leave it, and Back does not close it.
 - **Where the focus starts:** the first item (Normal on the difficulty screen). The original takes the last gadget of its list, but how that list is ordered against what is on screen is not known, so this stays ours.

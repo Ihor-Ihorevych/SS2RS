@@ -2091,7 +2091,7 @@ pub fn build_screen_with_all_rows(
         screen.leave_unchosen("msaa");
     }
     // The two limits follow the connection type, and editing one makes the type Custom (the original's connection box).
-    if screen.row("connection_type").is_some() {
+    if NETWORK_ROWS.iter().all(|id| screen.row(id).is_some()) {
         let (up, down) = current.network.limits();
         screen.load("max_bps_down", &down.to_string())?;
         screen.load("max_bps_up", &up.to_string())?;
