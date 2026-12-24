@@ -2,7 +2,7 @@
 
 Status: **the build pipeline works (T03-006, T03-048) and the app runs on a real phone** (a POCO X6 Pro, 2026-12-19): it reads the game
 from `/sdcard/SeriousSam2`, shows the touch controls and plays a level; see "Phone play notes" below for what was measured and what is still
-untried. The APK is debug-signed, a stand-in for a store product.
+untried. Releases and nightly builds are signed with the project's release key (T03-103); an APK you build yourself is debug-signed.
 
 ## How it is built
 
@@ -33,9 +33,26 @@ scripts/android-apk.sh          # -> target/android/apk/ss2rs.apk
 adb install -r target/android/apk/ss2rs.apk
 ```
 
-The APK is signed with a **debug key** (`~/.android/debug.keystore`, created on first use, the one Android Studio
-uses). No key is in the repository. A store release needs a real key, supplied by the owner as a CI secret (T03-048,
-T03-024).
+An APK built this way, and the one the `ci.yml` workflow keeps, is signed with a **debug key** (`~/.android/debug.keystore`,
+created on first use, the one Android Studio uses). No key is in the repository.
+
+### The release key
+
+Android installs an update only over an app that was signed with the same key. The APK of a release and of the nightly build is
+therefore signed with one key that never changes (T03-103): the job `sign-android` of `release.yml` runs
+`scripts/android-sign.sh` with the key from two repository secrets, which the owner has set:
+
+| Secret | What it is |
+|---|---|
+| `ANDROID_KEYSTORE` | the keystore file with the one key in it, base64 |
+| `ANDROID_KEYSTORE_PASSWORD` | its password |
+
+- The job compiles nothing, and it does not run for pull requests: no code of a dependency or of a stranger runs where the key is.
+- **The key cannot be replaced.** If the file or its password is lost, nobody who has the app can update it: it has to be removed
+  (which deletes its saves) and installed again. The owner keeps both, with copies, outside the repository.
+- Without the secrets (a fork) a nightly build keeps its throwaway debug signature, with a warning, and a tagged release fails.
+- An APK from before 2026-12-25, or one you built or signed yourself, has another key: remove it once before you install
+  a release or a nightly build.
 
 CI builds the same APK in the `android` job of `ci.yml` and keeps it for 14 days as the workflow artifact
 `ss2rs-android-<commit>`; the release workflow attaches it to releases and nightly builds as
@@ -75,9 +92,8 @@ The emulator's Vulkan is a translation layer over the host GPU; if the renderer 
 `wgpu` gave (the manifest makes Vulkan optional, so the OpenGL ES path is the fallback). Report it with the log.
 
 **Store release (a plan, nothing built).** `cargo apk` makes only an APK. A Play Store upload needs an `.aab` signed with an
-upload key that **the owner makes and keeps** (supplied to CI as a repository secret, never committed; the workflows would
-read it from the secret and write it to a temporary file). The likely route is a second job that packs the same libraries with
-`bundletool` once the app has a `GameActivity` and Java parts (T03-021); until then the debug-signed APK is for testing only.
+upload key (the release key above, or one of its own). The likely route is a second job that packs the same libraries with
+`bundletool` once the app has a `GameActivity` and Java parts (T03-021).
 
 ## Playing from a folder in the main storage (T03-080)
 

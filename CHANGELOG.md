@@ -185,6 +185,7 @@ mod author.
 - Many grunts, tanks, gunners, witches and others in 20 levels fight as their level tells them to, most of them firing short bursts while they run at you, instead of all alike.
 - Platforms, bridges and doors that move and stand at an angle are solid exactly where you see them, instead of in a bigger block around them.
 - Android: the game no longer hangs when you swipe it away and open it again, or open it again after EXIT.
+- Android: from now on a newer version installs over the older one and keeps your saves. A test build from before has to be removed one last time (T03-103).
 - Shots no longer stop at walls that are not there: an enemy in plain view inside a container or a house, or seen out of one, gets the crosshair's marker and can be hit, with every weapon. Enemies see and shoot through the same places.
 - Co-op: turning the mouse wheel fast could leave a second player with one gun on the screen while another one fired. The two can no longer differ, and a stronger weapon a second player picks up comes to the hand.
 - Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.
