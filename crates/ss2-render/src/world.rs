@@ -735,6 +735,7 @@ impl WorldGpu {
         samples: u32,
         generation: u64,
         sampling: ss2_render_api::texture_sampling::WorldSampling,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let samples = samples.max(1);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -923,7 +924,7 @@ impl WorldGpu {
                 },
             ],
         });
-        let outlines = outlines::OutlinesGpu::new(device, &palette_layout);
+        let outlines = outlines::OutlinesGpu::new(device, &palette_layout, cache);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world layout"),
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout)],
@@ -1051,7 +1052,7 @@ impl WorldGpu {
                 }),
                 multisample: multisample(samples, coverage),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let pipeline = make_pipeline(
@@ -1189,16 +1190,23 @@ impl WorldGpu {
                 &[255, 255, 255, 255],
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let crumbs =
-            crumbs::CrumbsGpu::new(device, format, samples, &camera_layout, &material_layout);
-        let layered = layered::LayeredGpu::new(device, format, samples, &camera_layout);
-        let water = water::WaterGpu::new(device, format, samples, &camera_layout);
+        let crumbs = crumbs::CrumbsGpu::new(
+            device,
+            format,
+            samples,
+            &camera_layout,
+            &material_layout,
+            cache,
+        );
+        let layered = layered::LayeredGpu::new(device, format, samples, &camera_layout, cache);
+        let water = water::WaterGpu::new(device, format, samples, &camera_layout, cache);
         let refraction = refraction::RefractionGpu::new(
             device,
             format,
             samples,
             &camera_layout,
             &palette_layout,
+            cache,
         );
         let passes = passes::PassesGpu::new(
             device,
@@ -1208,6 +1216,7 @@ impl WorldGpu {
             &camera_layout,
             &material_layout,
             &palette_layout,
+            cache,
         );
         Self {
             pipeline,
@@ -1263,15 +1272,15 @@ impl WorldGpu {
             ),
             texture_memory: crate::bc::TextureMemory::default(),
             known_textures: HashMap::new(),
-            debug_lines: DebugLinesGpu::new(device, format, samples),
-            particles: ParticlesGpu::new(device, format, samples),
-            flares: FlaresGpu::new(device, format, samples),
+            debug_lines: DebugLinesGpu::new(device, format, samples, cache),
+            particles: ParticlesGpu::new(device, format, samples, cache),
+            flares: FlaresGpu::new(device, format, samples, cache),
             crumbs,
             layered,
             water,
             refraction,
             outlines,
-            viewmodel_particles: ParticlesGpu::new(device, format, samples),
+            viewmodel_particles: ParticlesGpu::new(device, format, samples, cache),
             lights: None,
             lights_generation: 0,
             #[cfg(test)]

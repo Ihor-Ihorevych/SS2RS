@@ -119,7 +119,11 @@ struct Scene {
 }
 
 impl BloomGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bloom"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
@@ -187,7 +191,7 @@ impl BloomGpu {
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         let additive = wgpu::BlendState {

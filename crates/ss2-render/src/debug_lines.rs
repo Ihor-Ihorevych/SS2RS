@@ -40,7 +40,12 @@ pub(crate) struct DebugLinesGpu {
 }
 
 impl DebugLinesGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("debug lines"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
@@ -121,7 +126,7 @@ impl DebugLinesGpu {
                 }),
                 multisample: multisample(samples, false),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
         };
         Self {

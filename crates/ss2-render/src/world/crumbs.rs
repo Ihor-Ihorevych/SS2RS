@@ -124,6 +124,7 @@ impl CrumbsGpu {
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
         material_layout: &wgpu::BindGroupLayout,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("crumbs"),
@@ -201,7 +202,7 @@ impl CrumbsGpu {
             }),
             multisample: multisample(samples, true),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         Self {
             pipeline,

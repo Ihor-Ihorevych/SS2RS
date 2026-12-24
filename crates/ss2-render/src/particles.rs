@@ -104,7 +104,12 @@ pub(crate) struct ParticlesGpu {
 }
 
 impl ParticlesGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particles"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
@@ -216,7 +221,7 @@ impl ParticlesGpu {
                     }),
                     multisample: multisample(samples, false),
                     multiview_mask: None,
-                    cache: None,
+                    cache,
                 })
             })
             .collect();

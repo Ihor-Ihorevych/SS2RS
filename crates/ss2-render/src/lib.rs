@@ -38,6 +38,10 @@ mod nine_slice;
 pub mod particles;
 #[cfg(test)]
 mod particles_gpu_tests;
+mod pipeline_cache;
+#[cfg(test)]
+mod pipeline_cache_gpu_tests;
+mod pipeline_cache_open;
 mod plan;
 mod quality_test;
 mod scissor;

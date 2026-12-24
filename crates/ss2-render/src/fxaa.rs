@@ -25,7 +25,11 @@ pub(crate) struct FxaaGpu {
 }
 
 impl FxaaGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fxaa"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
@@ -92,7 +96,7 @@ impl FxaaGpu {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("fxaa sampler"),

@@ -21,6 +21,7 @@ use crate::batch::Vertex;
 use crate::bc::TextureMemory;
 use crate::gpu::{self, Gpu, GpuConfig, LostSignal, RecoveryTracker, Verdict};
 use crate::images::{GpuImage, ImageStore, Recipe, Source};
+use crate::pipeline_cache::PipelineStore;
 use crate::plan::{BatchKind, Plan};
 use crate::text::TextPainter;
 use crate::ui_frame::{ImageHandle, ListAndFrame, UiFrame, UiScene, replay_order, would_loop};
@@ -99,6 +100,7 @@ fn ui_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
+    cache: Option<&wgpu::PipelineCache>,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("ui"),
@@ -135,7 +137,7 @@ fn ui_pipelines(
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache,
             })
     };
     let straight = make_pipeline("ui", "fs_main", wgpu::BlendState::ALPHA_BLENDING);
@@ -217,6 +219,9 @@ pub struct Renderer {
     blit_vertices: wgpu::Buffer,
     instance: wgpu::Instance,
     config: GpuConfig,
+    /// The adapter's identity and its pipeline cache, when there is one (T05-008).
+    adapter_info: wgpu::AdapterInfo,
+    pipeline_store: Option<PipelineStore>,
     lost: LostSignal,
     report: gpu::DeviceReport,
     tracker: RecoveryTracker,
@@ -242,6 +247,17 @@ fn to_wgpu_color(c: Color) -> wgpu::Color {
 }
 
 impl Renderer {
+    /// The pipeline cache and the adapter it is for (tests, T05-008).
+    #[cfg(test)]
+    pub(crate) fn pipeline_store_for_tests(&self) -> Option<PipelineStore> {
+        self.pipeline_store.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn adapter_info_for_tests(&self) -> &wgpu::AdapterInfo {
+        &self.adapter_info
+    }
+
     /// Whether textures can be transparent black past their edge on this device (else they hold the edge).
     #[cfg(test)]
     pub(crate) fn has_texture_borders(&self) -> bool {
@@ -289,7 +305,15 @@ impl Renderer {
     /// Create a renderer drawing into an offscreen RGBA8 texture. Tries a hardware adapter and
     /// then a software fallback; returns [`RenderError::NoAdapter`] if neither exists.
     pub fn new_offscreen(size: (u32, u32)) -> Result<Renderer, RenderError> {
-        let gpu_config = GpuConfig::from_env();
+        Self::new_offscreen_with_config(size, GpuConfig::from_env())
+    }
+
+    /// [`Renderer::new_offscreen`] with the GPU configuration given instead of read from the environment: for a caller
+    /// that keeps a pipeline cache folder of its own ([`GpuConfig::pipeline_cache_dir`], T05-008).
+    pub fn new_offscreen_with_config(
+        size: (u32, u32),
+        gpu_config: GpuConfig,
+    ) -> Result<Renderer, RenderError> {
         let instance = gpu::make_instance(&gpu_config, None);
         let gpu = pollster::block_on(gpu::request_gpu(&instance, None, None, &gpu_config))?;
         let texture = capture_texture(&gpu.device, gpu.format, (size.0.max(1), size.1.max(1)))?;
@@ -309,7 +333,14 @@ impl Renderer {
             config,
             alpha_mode: _,
             surface_usage: _,
+            adapter_info,
+            pipeline_store,
         } = gpu;
+        // T05-008: the pipeline cache of this device, from its file; inside the scopes, so that a refusal is logged.
+        let pipeline_store = pipeline_store.or_else(|| {
+            PipelineStore::open(&device, &adapter_info, config.pipeline_cache_dir.as_deref())
+        });
+        let cache = pipeline_store.as_ref().map(PipelineStore::cache);
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("viewport"),
             contents: bytemuck::cast_slice(&[size.0.max(1) as f32, size.1.max(1) as f32, 0.0, 0.0]),
@@ -387,7 +418,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&bgl), Some(&texture_layout), Some(&sampler_layout)],
             immediate_size: 0,
         });
-        let (pipeline, pipeline_premultiplied) = ui_pipelines(&device, &layout, format);
+        let (pipeline, pipeline_premultiplied) = ui_pipelines(&device, &layout, format, cache);
         let white_texture = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -416,9 +447,9 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let text = TextPainter::new(&device, &queue, format);
-        let world = WorldGpu::new(&device, &queue, format, 1, 0, Default::default());
-        let bloom = BloomGpu::new(&device, format);
-        let gamma = GammaGpu::new(&device, format);
+        let world = WorldGpu::new(&device, &queue, format, 1, 0, Default::default(), cache);
+        let bloom = BloomGpu::new(&device, format, cache);
+        let gamma = GammaGpu::new(&device, format, cache);
         let timer = GpuTimer::new(&device, &queue);
         let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-scale upscale quad"),
@@ -465,6 +496,8 @@ impl Renderer {
             blit_vertices,
             instance,
             config,
+            adapter_info,
+            pipeline_store,
             lost,
             report,
             tracker: RecoveryTracker::default(),
@@ -599,6 +632,7 @@ impl Renderer {
             fresh.msaa,
             self.world.generation() + 1,
             self.sampling,
+            fresh.pipeline_store.as_ref().map(PipelineStore::cache),
         );
         fresh.world.set_refraction_mip(self.world.refraction_mip());
         fresh.world.set_view_distance(self.world.view_distance());
@@ -831,6 +865,7 @@ impl Renderer {
             samples,
             self.world.generation() + 1,
             sampling,
+            self.pipeline_store.as_ref().map(PipelineStore::cache),
         );
         world.set_refraction_mip(self.world.refraction_mip());
         world.set_view_distance(self.world.view_distance());
@@ -852,13 +887,14 @@ impl Renderer {
         };
         let previous = crate::shader_source::set(file, Some(source));
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let ui = ui_pipelines(&self.device, &self.ui_layout, self.format);
+        let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
+        let ui = ui_pipelines(&self.device, &self.ui_layout, self.format, cache);
         let world = self.new_world(self.msaa, self.sampling);
         // The pipelines that are otherwise built when first needed.
         while world.prepare_pipelines(&self.device) {}
-        let bloom = BloomGpu::new(&self.device, self.format);
-        let gamma = GammaGpu::new(&self.device, self.format);
-        let fxaa = FxaaGpu::new(&self.device, self.format);
+        let bloom = BloomGpu::new(&self.device, self.format, cache);
+        let gamma = GammaGpu::new(&self.device, self.format, cache);
+        let fxaa = FxaaGpu::new(&self.device, self.format, cache);
         if let Some(error) = pollster::block_on(scope.pop()) {
             crate::shader_source::set(file, previous);
             return Err(crate::shader_source::first_error_line(&error.to_string()).to_owned());
@@ -887,7 +923,8 @@ impl Renderer {
     pub fn set_fxaa(&mut self, on: bool) {
         self.fxaa = on;
         if on && self.fxaa_gpu.is_none() {
-            self.fxaa_gpu = Some(FxaaGpu::new(&self.device, self.format));
+            let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
+            self.fxaa_gpu = Some(FxaaGpu::new(&self.device, self.format, cache));
         }
     }
 
@@ -1267,6 +1304,8 @@ impl Renderer {
                     config: self.config.clone(),
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
                     surface_usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    adapter_info: self.adapter_info.clone(),
+                    pipeline_store: self.pipeline_store.clone(),
                 };
                 let mut temporary = Self::build(gpu, Target::Offscreen { texture }, size);
                 // The images are made again in the temporary renderer's own format.
@@ -1794,7 +1833,13 @@ impl Renderer {
     /// is first drawn and hold that frame. `false` when there is nothing left to build. For a loading screen: call it
     /// until then, as often as a frame has time for.
     pub fn prepare_pipelines(&self) -> bool {
-        self.world.prepare_pipelines(&self.device)
+        let more = self.world.prepare_pipelines(&self.device);
+        if !more && let Some(store) = &self.pipeline_store {
+            // T05-008: everything is built, so what the driver learned is written for the next run (on a thread of
+            // its own, once).
+            store.save_in_background();
+        }
+        more
     }
 
     /// Upload a mesh for the world. The handle lasts until the world is dropped (see
