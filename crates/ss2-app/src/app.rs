@@ -2015,6 +2015,11 @@ impl App {
             self.controls.release_all();
             self.release_touch();
             self.release_play_touch();
+            // T09-855: the release that follows a lost focus clicks nothing: the press is taken back.
+            self.dispatch(UiInput::PointerReleased(ss2_ui::Vec2 {
+                x: -1.0e5,
+                y: -1.0e5,
+            }));
         }
     }
 
@@ -2234,10 +2239,10 @@ impl App {
                 // The worker finishes on its own; its result is dropped.
                 // T09-855: a joined player has no level list to go back to: it leaves the game.
                 Some(Phase::Loading(_)) if input == UiInput::Nav(NavInput::Back) => {
+                    self.drop_pending_carry();
                     if self.coop.as_ref().is_some_and(|c| c.is_client()) {
                         self.coop_leave = Some("Left the co-op game".to_owned());
                     } else {
-                        self.drop_pending_carry();
                         self.phase = Some(Phase::Picking(self.new_picker()));
                     }
                 }
@@ -2862,7 +2867,9 @@ impl App {
         }
         // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
         // next and previous on the release; a held key asks once.
+        // T09-855: and none while the level is still being entered: it would act at its start.
         if !cutscene
+            && !self.entering()
             && self.controls.is_weapon_key(binding)
             && let Some(req) = self.controls.weapon_event(binding, pressed, repeat)
         {

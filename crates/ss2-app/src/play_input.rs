@@ -321,6 +321,7 @@ impl PlayControls {
         self.throw_grenade = false;
         self.ping = false;
         self.chat = false;
+        self.weapons.release_all();
     }
 
     /// Forget everything held (pausing, losing focus).

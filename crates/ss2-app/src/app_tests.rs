@@ -3084,3 +3084,54 @@ fn an_arrow_of_the_loading_screen_let_go_under_the_menu_is_let_go() {
     a.start_event(&arrow(false));
     assert!(!a.loading_screen.arrow_held());
 }
+
+/// T09-855: a weapon key pressed on the loading screen is not the game's, so its release later switches nothing.
+#[test]
+fn a_weapon_key_pressed_on_the_loading_screen_is_not_the_games() {
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Wanted;
+    assert!(a.enter_step(None).unwrap() && a.entering());
+    a.start_key = entry::StartKey::Off;
+    a.event(PlatformEvent::Input(InputEvent::Key {
+        key: KeyCode::B,
+        pressed: true,
+        repeat: false,
+    }));
+    let next = ss2_platform_api::Binding::Key(KeyCode::B);
+    assert!(a.controls.is_weapon_key(next) && a.is_playing());
+    assert!(a.controls.weapon_event(next, false, false).is_none());
+}
+
+/// T09-855: Alt+Tab with the button held over a menu's row does not choose it.
+#[test]
+fn a_press_on_a_menu_ended_by_a_lost_focus_chooses_nothing() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.pause();
+    let click = |a: &mut App, at| {
+        a.dispatch(UiInput::PointerPressed(at));
+        a.dispatch(UiInput::PointerReleased(at));
+    };
+    // The first thing from the top that a click chooses: "Resume".
+    let resume = (0..96)
+        .map(|i| ss2_ui::Vec2 {
+            x: ss2_ui::geometry::CANVAS_W / 2.0,
+            y: ss2_ui::geometry::CANVAS_H * i as f32 / 96.0,
+        })
+        .find(|&at| {
+            click(&mut a, at);
+            a.state.scene == Scene::Playing
+        })
+        .expect("the pause menu has a row that resumes");
+    a.pause();
+    a.dispatch(UiInput::PointerPressed(resume));
+    a.event(PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(
+        false,
+    )));
+    a.dispatch(UiInput::PointerReleased(resume));
+    assert_eq!(a.state.scene, Scene::Menu);
+}
