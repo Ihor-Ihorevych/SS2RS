@@ -897,6 +897,17 @@ pub(crate) fn chosen_output_device(paths: Option<&PlatformPaths>) -> Option<Stri
         .output_device
 }
 
+/// Where the mod choice of the profile in use is, and the first profile's, which a profile without its own shares.
+pub(crate) fn mod_stores(paths: Option<&PlatformPaths>) -> (Option<PathBuf>, Option<PathBuf>) {
+    let own = paths.and_then(|paths| {
+        let store = crate::profiles::ProfileStore::open(&paths.config_dir, &paths.save_dir);
+        let settings = store.paths(store.active()).settings;
+        settings.parent().map(crate::mod_choice::store_path)
+    });
+    let shared = paths.map(|p| crate::mod_choice::store_path(&p.config_dir));
+    (own, shared)
+}
+
 /// Run the interactive app.
 pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // T10-094: the player's files are those of the profile that was in use last (the first one's are where they always were).
@@ -936,9 +947,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
     app.save_dir = in_use.map(|p| p.saves);
-    app.mods_page.store = options
-        .paths
-        .map(|p| crate::mod_choice::store_path(&p.config_dir));
+    app.mods_page.set_stores(mod_stores(options.paths));
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
@@ -2636,33 +2645,52 @@ impl App {
         match wizard.poll() {
             Outcome::Continue => {}
             Outcome::Ready(levels) => {
-                if let Some(vfs) = levels.shared_vfs() {
-                    self.sound.set_vfs(vfs);
-                }
-                self.levels = Arc::new(levels);
-                // The profile of the newly chosen install may have other keys.
-                let imported = self
-                    .levels
-                    .vfs()
-                    .map(controls::import_profile)
-                    .unwrap_or_default();
-                self.profile_crosshair = CrosshairChoice::from_imported(&imported);
-                self.load_language();
-                self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
-                self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
-                let keys = self
-                    .key_defaults
-                    .clone()
-                    .load_over(self.bindings_path.as_deref());
-                self.controls.set_keys(keys);
-                self.menu_view.reset(self.renderer.as_mut());
-                self.menu.set_original(false);
+                self.use_levels(levels);
                 self.close_wizard();
+                self.mods_of_new_folder();
             }
             // Opened from the menu, quitting goes back to it with the levels of before.
             Outcome::Quit if self.wizard_from_menu => self.close_wizard(),
             Outcome::Quit => self.exit = true,
         }
+    }
+
+    /// Play with `levels` from now on: another install (the wizard) or other mods (the mod page). Only from a menu with no
+    /// level behind it: everything read from the old files is dropped, to be read again from the new ones.
+    fn use_levels(&mut self, levels: Levels) {
+        if let Some(vfs) = levels.shared_vfs() {
+            self.sound.set_vfs(vfs);
+        }
+        // Not in unit tests: the hash is the process's own, and the co-op tests run beside this.
+        #[cfg(not(test))]
+        crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
+        self.levels = Arc::new(levels);
+        // The profile of the newly chosen install may have other keys.
+        let imported = self
+            .levels
+            .vfs()
+            .map(controls::import_profile)
+            .unwrap_or_default();
+        self.profile_crosshair = CrosshairChoice::from_imported(&imported);
+        self.hud.drop_assets(self.renderer.as_mut());
+        self.load_language();
+        self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
+        self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
+        let keys = self
+            .key_defaults
+            .clone()
+            .load_over(self.bindings_path.as_deref());
+        self.controls.set_keys(keys);
+        self.install_ramp = self
+            .levels
+            .vfs()
+            .map(crate::display_ramp::from_install)
+            .unwrap_or_default();
+        self.loading_screen.forget(self.renderer.as_mut());
+        self.hot_reload = Default::default();
+        self.slots_picture = None;
+        self.menu_view.reset(self.renderer.as_mut());
+        self.menu.set_original(false);
     }
 
     fn close_wizard(&mut self) {
@@ -5442,7 +5470,7 @@ impl PlatformApp for App {
 
 #[cfg(test)]
 #[path = "app_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 #[path = "options_app_tests.rs"]

@@ -165,7 +165,7 @@ impl MenuSkin {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
             SlotMode::Movies => "play",
-            SlotMode::Mods => "on / off",
+            SlotMode::Mods => "on / off, left / right: order",
         };
         let at = right - key - 4.0;
         Self::text(out, verdana, small, select, at, bar_y + 2.0, end, PALE_BLUE);

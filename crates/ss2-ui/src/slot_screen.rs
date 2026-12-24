@@ -78,7 +78,8 @@ pub enum SlotMode {
     /// The Extras page (T10-091): the entries are the game's movies; choosing one gives [`SlotCommand::Load`] with it.
     Movies,
     /// The mod page (T13-007): the entries are the install's mods, the row's right text says on or off, the details
-    /// describe the mod; choosing one gives [`SlotCommand::Load`] with its id and the host turns it on or off.
+    /// describe the mod; choosing one gives [`SlotCommand::Load`] with its id and the host turns it on or off. Left
+    /// and right give [`SlotCommand::Move`]: the host changes the load order (T13-007b).
     Mods,
 }
 
@@ -138,6 +139,8 @@ pub enum SlotCommand {
     Overwrite(String, String),
     /// Close the screen.
     Back,
+    /// The mod page: move the mod earlier (`false`) or later (`true`) in the load order.
+    Move(String, bool),
 }
 
 /// Where the pointer was pressed, until it is released.
@@ -267,6 +270,13 @@ impl SlotScreen {
     /// The focused row, for the sound of moving it.
     pub fn focus(&self) -> usize {
         self.focus
+    }
+
+    /// Put the focus on the row of `file`, when it is in the list (the mod page's rows move with the load order).
+    pub fn focus_file(&mut self, file: &str) {
+        if let Some(i) = self.entries.iter().position(|e| e.file == file) {
+            self.set_focus(i + self.offset());
+        }
     }
 
     /// New entries after the host changed something (the mod page turns a mod on or off); the focus stays on its row.
@@ -436,6 +446,14 @@ impl SlotScreen {
             UiInput::Nav(NavInput::Activate) => return self.activate(self.focus),
             UiInput::Nav(NavInput::Down) => self.step(1),
             UiInput::Nav(NavInput::Up) => self.step(-1),
+            UiInput::Nav(side @ (NavInput::Left | NavInput::Right))
+                if self.mode == SlotMode::Mods =>
+            {
+                let later = side == NavInput::Right;
+                return self
+                    .focused()
+                    .map(|e| SlotCommand::Move(e.file.clone(), later));
+            }
             UiInput::Nav(NavInput::Right) => self.step(VISIBLE_ROWS as isize - 1),
             UiInput::Nav(NavInput::Left) => self.step(1 - VISIBLE_ROWS as isize),
             UiInput::PointerMoved(p) => {

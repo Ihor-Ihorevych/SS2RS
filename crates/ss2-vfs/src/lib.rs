@@ -64,11 +64,12 @@ pub use loose::LooseContent;
 pub use memory::MemoryVfs;
 pub use modcheck::{
     Lint, ModCheckEnv, ModFinding, ModLayer, ModReport, ModSpec, ModSummary, ModUnderTest,
-    check_install_mods, check_mods, installed_mod_names,
+    ReferenceReader, check_install_mods, check_install_mods_with, check_mods, check_mods_with,
+    installed_mod_names,
 };
 pub use modinstall::{
     DescriptorSource, InstalledMod, InstalledMods, ModProblem, MountedArchive, MountedMods,
-    ProblemKind, mount_mods, scan_installed_mods,
+    ProblemKind, mount_mods, read_mod_thumbnail, scan_installed_mods,
 };
 pub use modload::{
     BASE_MOD_ID, LoadOrderError, LoadPlan, ModNode, PlannedMod, REQUIRES_MOD_KEY, Why,

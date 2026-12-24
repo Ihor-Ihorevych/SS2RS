@@ -319,8 +319,11 @@ fn launch(
         }
     }
     // T13-001b: the command line, then the choice saved in the configuration folder, then the install's own.
-    let mod_store = paths.map(|p| mod_choice::store_path(&p.config_dir));
-    let mod_choice = mod_choice::ModChoiceInput::new(options.mods.clone(), mod_store.as_deref());
+    let (own, shared) = app::mod_stores(paths);
+    let mod_choice = mod_choice::ModChoiceInput::new(
+        options.mods.clone(),
+        mod_choice::read_path(own.as_deref(), shared.as_deref()),
+    );
     let open = |dir: &std::path::Path| {
         tracing::info!("game data folder {}", dir.display());
         level_session::GameData::open_with_mods(dir, &mod_choice)

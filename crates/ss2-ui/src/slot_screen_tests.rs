@@ -199,3 +199,22 @@ fn back_from_a_page_below_returns_to_the_list() {
         Some(SlotCommand::Back)
     );
 }
+
+#[test]
+fn left_and_right_move_the_focused_mod_and_still_page_the_other_lists() {
+    let entry = |id: &str| SlotEntry::new(id, id, "", "");
+    let mut screen = SlotScreen::new(SlotMode::Mods, vec![entry("a"), entry("b")]);
+    screen.focus_file("b");
+    assert_eq!(
+        screen.handle(UiInput::Nav(NavInput::Left)),
+        Some(SlotCommand::Move("b".to_owned(), false))
+    );
+    assert_eq!(
+        screen.handle(UiInput::Nav(NavInput::Right)),
+        Some(SlotCommand::Move("b".to_owned(), true))
+    );
+    assert_eq!(screen.focus(), 1);
+    let mut load = SlotScreen::new(SlotMode::Load, vec![entry("a"), entry("b")]);
+    load.focus_file("b");
+    assert_eq!(load.handle(UiInput::Nav(NavInput::Left)), None);
+}

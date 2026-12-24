@@ -47,6 +47,7 @@ three names.
 | MOD034 | warning | A reference key has an empty value. | Give the path, or remove the key |
 | MOD035 | warning | A `LEVEL` `.nfo` has no `.wld` of the same name next to it ([example](#a-level-without-its-world-mod035)). | Add the `.wld`, or remove the `.nfo` |
 | MOD036 | warning | A reference points to a file of the wrong type, for example a `.png` as `THUMBNAIL` ([example](#the-wrong-type-of-file-mod036)). | Use the type the key needs: `.mdl`, `.tex` or `.ogv` |
+| MOD037 | warning | (`ss2-modcheck`) A level, model, material or parameter file of the mod names files that exist nowhere. | Add the files, fix the paths in the editor, or name the mod that has them in `REQUIRES_MOD` |
 | MOD038 | error | Entries of an archive have names that are not valid paths (`..`, a drive letter, control characters); they are **not loaded**. | Repack with plain relative names |
 | MOD039 | warning | Entries of one archive repeat a path (same name twice, or only the case or the slashes differ); the last one wins. | Keep one entry per path |
 | MOD040 | warning | File names that Windows cannot hold: `<>"\|?*`, a trailing space or dot, or a device name such as `CON`, `NUL`, `COM1`. | Rename them |
@@ -56,6 +57,8 @@ three names.
 | MOD044 | warning | A file or folder of the mod cannot be read or inspected. | Check the permissions and that the archive is intact |
 | MOD045 | error | A loose folder holds two names that differ only by case. The game sees one file; a case-sensitive system sees two. | Rename one |
 | MOD046 | warning | Native code or foreign archives inside the mod: `.dll`, `.exe`, `.module`, `.so`, `.gro` ([example](#native-code-inside-the-mod-mod046)). | Remove them; see the [modding policy](../MODDING_POLICY.md) |
+| MOD047 | warning | (`ss2-modcheck`) A level, model, material or parameter file of the mod cannot be read. | Save it again with the game's editor |
+| MOD048 | note | Files lie loose beside the archives of an installed mod; the game does not load them. | Pack them into the `.gro` |
 | MOD050 | note | How many of the mod's files replace game files, and the biggest types ([example](#a-file-that-replaces-a-game-file-mod050-mod051)). | Nothing: this is what the mod changes |
 | MOD051 | warning | The mod replaces files that change how the game *plays*: `.wld`, `.ep`, `.rsc`, or the game's own `SeriousSam2.mod`/`.nfo` or the mod-selection files `DefaultMod.txt`/`CurrentMod.txt` (one finding per kind). | Intended? Every player needs the same files |
 | MOD060 | warning | Two mods of the load order provide the same files and at least one differs (or could not be compared). Only a hypothetical: how the game combines mods is not decided. | Enable one mod at a time, or order them |

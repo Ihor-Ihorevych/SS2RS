@@ -3547,6 +3547,7 @@ dependencies = [
  "ss2-render-api",
  "ss2-testkit",
  "ss2-vfs",
+ "tempfile",
 ]
 
 [[package]]

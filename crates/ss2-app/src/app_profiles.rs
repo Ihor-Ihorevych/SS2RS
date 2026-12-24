@@ -283,6 +283,7 @@ impl App {
         let options_path = options::options_file(&paths.settings);
         self.options_path = Some(options_path.clone());
         self.save_dir = Some(paths.saves);
+        self.mods_page.store = dir.as_deref().map(crate::mod_choice::store_path);
 
         let core = Settings::load_from(&paths.settings);
         let mut loaded = options::load(&core, Some(&options_path));
@@ -321,6 +322,11 @@ impl App {
         self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
         self.settings_in_force();
         self.run_effects(effects);
+        // The profile may play with other mods.
+        match self.switch_mods() {
+            Ok(notices) => notices.iter().for_each(|n| tracing::warn!("{n}")),
+            Err(e) => tracing::warn!("the profile's mods could not be mounted: {e}"),
+        }
         self.refresh_continue();
     }
 }
