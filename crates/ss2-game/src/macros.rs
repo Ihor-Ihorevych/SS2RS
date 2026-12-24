@@ -45,6 +45,18 @@
 //!   finished `Run`) schedules it at the current tick. Ties run in scheduling order (FIFO,
 //!   vector 28) because that is the queue's own rule. A non-`Async` `Action` runs inline
 //!   (`EnterLatent_t`): it creates no queue entry unless the host says it must suspend.
+//! * **A `Send` and the threads waiting for it** (T09-857, `main-loop.md` section 7: "runs them at
+//!   once, inside the send, before it returns"). The original's send finds the threads stopped at
+//!   a `Wait` on that sender and event and runs each of them on, at once; the sending thread goes
+//!   on afterwards. So does the interpreter: a `Send` statement settles the waiting threads it
+//!   wakes before the sender's next statement ([`MAX_SEND_DEPTH`] sends deep; deeper, the old
+//!   order: after the sender blocks). A **handler** (`On (…)`) is not run by the send: the original
+//!   starts its body as a new thread that runs at the next pass of the interpreter, so a handler
+//!   still runs after the sender goes on, and a hit's `Damaged` handler (which the engine, not a
+//!   script, sends) reads the health after the hit. The copy of the event that goes on through the
+//!   host (other listeners, the counts) therefore reaches only handlers when it arrives back
+//!   ([`MacroRuntime::deliver_event`]): a thread that began waiting after the `Send` does not hear
+//!   it ("an event sent before the `Wait` was reached is not heard").
 //! * **Conditions** (`On (…)` handlers and condition `Wait`s) are small state machines fed two
 //!   kinds of input: a delivered named event (`GameEvent::Named` from `crate::triggers`, matched
 //!   by event name and by the object the event is on) and a per-tick poll. `every (c)` makes a
@@ -89,6 +101,14 @@ pub const MAX_THREADS: usize = 4_096;
 /// Most "host timers, then due threads" rounds one tick may take before the rest waits for the
 /// next call (a script that keeps restarting a zero-delay latent action must not hang the game).
 pub const MAX_SETTLE_ROUNDS: usize = 64;
+/// Most `Send` statements that may run the threads they wake inside each other. The original's
+/// interpreter nests its passes 100 deep before it warns of infinite recursion; a script chain
+/// that is deeper than this here (a ping-pong of two threads that wait for each other's event)
+/// falls back to waking the rest after the sender blocks.
+pub const MAX_SEND_DEPTH: u32 = 32;
+/// Most script sends whose copy has not come back from the host yet that are remembered
+/// ([`MacroRuntime::deliver_event`]); the oldest is forgotten beyond it.
+const MAX_INLINE_SENDS: usize = 1_024;
 
 /// A value as a script sees it.
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -435,6 +455,14 @@ pub struct MacroRuntime {
     /// Calls made on a group (T09-256), by name: answered with nothing, as the original does.
     group_calls: BTreeMap<String, usize>,
     executed: usize,
+    /// How deep the running `Send` statements are inside each other (module docs). Never saved:
+    /// no thread runs while a game is saved.
+    #[serde(skip)]
+    send_depth: u32,
+    /// The sends whose waiting threads already ran inside the `Send` and whose copy has not come
+    /// back from the host yet, `(event, object)` in the order they were sent
+    /// ([`Self::deliver_event`]).
+    inline_sends: Vec<(String, EntityId)>,
 }
 
 /// Who waits on a latent slot.
@@ -509,6 +537,8 @@ impl MacroRuntime {
             unsupported: BTreeMap::new(),
             group_calls: BTreeMap::new(),
             executed: 0,
+            send_depth: 0,
+            inline_sends: Vec::new(),
         }
     }
 
@@ -849,19 +879,78 @@ impl MacroRuntime {
     }
 
     /// A named event was delivered (`crate::triggers::GameEvent::Named`): feed it to every armed
-    /// handler and waiting condition, then run whatever it woke.
+    /// handler and waiting condition, then run whatever it woke. The copy of an event a script
+    /// sent itself (T09-857) is fed to the handlers only: the threads waiting for it ran inside
+    /// the `Send` already, and one that began waiting later must not hear it.
     pub fn deliver_event(
         &mut self,
         name: &str,
         object: Option<EntityId>,
         host: &mut dyn MacroHost,
     ) {
-        self.feed(Input::Event { name, object }, host);
+        let own_send = object.and_then(|o| {
+            let at = self
+                .inline_sends
+                .iter()
+                .position(|(n, sender)| n == name && *sender == o)?;
+            self.inline_sends.remove(at);
+            Some(())
+        });
+        let input = Input::Event { name, object };
+        if own_send.is_none() {
+            for id in self.feed_waiting(input, host) {
+                self.queue.set(key(id), self.tick, 0);
+            }
+        }
+        self.feed_handlers(input, host);
         self.run_due(host);
     }
 
     fn feed(&mut self, input: Input<'_>, host: &mut dyn MacroHost) {
-        // Waiting threads first (in thread order), then handlers (in arming order).
+        for id in self.feed_waiting(input, host) {
+            self.queue.set(key(id), self.tick, 0);
+        }
+        self.feed_handlers(input, host);
+    }
+
+    /// The `Send` statement of thread `sender` (T09-857, module docs): the host takes the event
+    /// on, then the threads waiting for it run on before the sender's next statement.
+    fn send_event(&mut self, object: Option<EntityId>, event: &str, host: &mut dyn MacroHost) {
+        host.send_event(object, event);
+        let Some(object) = object else {
+            return;
+        };
+        if self.send_depth >= MAX_SEND_DEPTH {
+            self.count("Send (nested too deep, woken after the sender)".to_string());
+            return;
+        }
+        if self.inline_sends.len() >= MAX_INLINE_SENDS {
+            self.inline_sends.remove(0);
+        }
+        self.inline_sends.push((event.to_string(), object));
+        let input = Input::Event {
+            name: event,
+            object: Some(object),
+        };
+        let woken = self.feed_waiting(input, host);
+        self.send_depth += 1;
+        for id in woken {
+            // A thread an earlier one of them ended (`ExitAllThreads`) is gone.
+            if self
+                .threads
+                .get(&id)
+                .is_some_and(|t| matches!(t.state, ThreadState::Scheduled))
+            {
+                self.run_thread(id, host);
+            }
+        }
+        self.send_depth -= 1;
+    }
+
+    /// Feed `input` to every waiting thread (in thread order); the ones whose condition fired are
+    /// returned, state `Scheduled`, for the caller to queue or run.
+    fn feed_waiting(&mut self, input: Input<'_>, host: &mut dyn MacroHost) -> Vec<u32> {
+        let mut woken = Vec::new();
         let waiting: Vec<u32> = self
             .threads
             .iter()
@@ -884,11 +973,17 @@ impl MacroRuntime {
             };
             let fired = self.fire(&expr, &mut arm, input, scope, host);
             if fired {
-                self.queue.set(key(id), self.tick, 0);
+                woken.push(id);
             } else if let Some(thread) = self.threads.get_mut(&id) {
                 thread.state = ThreadState::Waiting(expr, arm);
             }
         }
+        woken
+    }
+
+    /// Feed `input` to every armed handler (in arming order), starting a thread for each that
+    /// fires.
+    fn feed_handlers(&mut self, input: Input<'_>, host: &mut dyn MacroHost) {
         for i in 0..self.handlers.len() {
             if !self.handlers[i].active {
                 continue;
@@ -1318,7 +1413,7 @@ impl MacroRuntime {
                 }
                 MacroStatement::SendEvent { object, event } => {
                     let target = self.eval(object, scope, host);
-                    host.send_event(target.entity(), event);
+                    self.send_event(target.entity(), event, host);
                 }
                 MacroStatement::If { clauses, otherwise } => {
                     let mut chosen = None;
