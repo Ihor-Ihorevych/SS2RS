@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a box carried onto a pressure plate weighs once, under the player who holds it, not once more for every teammate standing there.
 - Co-op: a player who joins in the place of one who left finds the items that one had picked up.
 - Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.
