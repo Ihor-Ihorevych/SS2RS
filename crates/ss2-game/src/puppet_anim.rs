@@ -279,6 +279,7 @@ mod tests {
             serial,
             speed: 1.0,
             looping: false,
+            snap: false,
         };
         let mut slots = SlotShows::default();
         slots.advance("Fire", play(1), &throw, 0.5);

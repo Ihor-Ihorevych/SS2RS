@@ -1162,6 +1162,7 @@ fn one_shot_series_take_the_shoot_animations_in_turn() {
         looping: false,
         period: 0.0,
         scale_speed: false,
+        snap: false,
     };
     let (mut brain, _) = brain_with(animation("Dance"));
     brain.attacks.shoot = vec![(

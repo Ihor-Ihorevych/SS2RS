@@ -392,6 +392,8 @@ pub struct ClipPlay {
     /// Times its own speed; below 0 it plays backwards.
     pub speed: f32,
     pub looping: bool,
+    /// It starts at once, with no cross-fade from what was shown before (T09-849).
+    pub snap: bool,
 }
 
 impl Default for ClipPlay {
@@ -400,6 +402,7 @@ impl Default for ClipPlay {
             serial: 0,
             speed: 1.0,
             looping: false,
+            snap: false,
         }
     }
 }

@@ -71,8 +71,9 @@
 //! once with its model and drawn as plain world batches on their bone, the way a level's own
 //! animated placements draw theirs (T04-046, `crate::level_session::pose_attachments`):
 //! [`attachment_batches`] poses them every frame from each puppet's current animation, and the
-//! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
-//! shown later by game code) or an empty one is not drawn.
+//! caller sends them with the world. An empty slot is not drawn, nor a hidden one (most of them:
+//! muzzle flashes and the like) until the parameter file or a clip's event shows it (T09-849,
+//! T09-850).
 //!
 //! **Character tools in hand** (T09-214, T09-215, `docs/re/puppet-tools.md` section 4 and
 //! `mounted-tools.md`): what each character holds is the game's
@@ -1241,10 +1242,14 @@ pub(crate) fn pose(
                 (Some(old), Some(new)) => !old.same(new),
                 (old, new) => old.is_some() != new.is_some(),
             };
+            // T09-849: an aim or shot clip whose file asks for no blend starts at once.
+            let snap = acted && scripted.as_ref().is_some_and(|(_, play)| play.snap);
             if let Some((animation, at)) = movement {
                 let changed = slot.player.animation != animation
                     || slot.body.map(|b| b.animation) != body.map(|b| b.animation);
-                if acted || (slot.moving && changed) {
+                if snap {
+                    slot.fades.clear();
+                } else if acted || (slot.moving && changed) {
                     slot.fades.replace(before, time);
                 }
                 slot.player = if puppet.is_some_and(|p| lies_down(intent, p)) {
@@ -1265,9 +1270,9 @@ pub(crate) fn pose(
                 }
                 // T09-226: a clip that replaces another (a wound over a walk, a stand after a blow) is
                 // cross-faded from it over the puppet's lerp time; a seat's clip is not.
-                if acted || (restart && !slot.seated) {
+                if !snap && (acted || (restart && !slot.seated)) {
                     slot.fades.replace(before, time);
-                } else if restart {
+                } else if restart || snap {
                     slot.fades.clear();
                 }
             }
@@ -1671,7 +1676,11 @@ pub(crate) fn attachment_batches(
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;
         };
-        if model.held.is_empty() {
+        if !model
+            .held
+            .iter()
+            .any(|held| slot_shown(&held.name, held.shown, &slot.shown))
+        {
             continue;
         }
         let own;

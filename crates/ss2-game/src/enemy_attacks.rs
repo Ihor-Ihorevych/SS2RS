@@ -318,6 +318,9 @@ pub struct ShootAnim {
     pub period: f32,
     /// `sa_bScaleAnimationSpeed`: play the clip faster or slower so that it fits the period.
     pub scale_speed: bool,
+    /// `sa_bLerpShootAnimation` is off: the clip starts at once, with no cross-fade (T09-849).
+    #[serde(default)]
+    pub snap: bool,
 }
 
 /// One blast of a shooting process (`CSingleBlast`): what an `Shoot blast` event of that id fires.
@@ -384,6 +387,9 @@ pub struct ShootSeries {
     pub prepare: String,
     /// `sp_idAimAnimation` (empty: none).
     pub aim_animation: String,
+    /// `sp_bLerpInAimAnimation` is off: the aim clip starts at once, with no cross-fade (T09-849).
+    #[serde(default)]
+    pub aim_snap: bool,
     /// `sp_fAimTime`.
     pub aim_time: f32,
     /// `sp_asaShootAnimations`.
@@ -724,12 +730,14 @@ pub(crate) fn shoot_series_of(sp: &ParamObject, vfs: &dyn Vfs) -> ShootSeries {
         prepare: ident_of(sp, "sp_idPrepareAnimation"),
         aim_animation: ident_of(sp, "sp_idAimAnimation"),
         aim_time: f("sp_fAimTime", 0.0),
+        aim_snap: !flag_of(sp, "sp_bLerpInAimAnimation"),
         animations: objects_of(sp, "sp_asaShootAnimations")
             .map(|a| ShootAnim {
                 id: ident_of(a, "sa_idShootAnimation"),
                 looping: flag_of(a, "sa_bLoopShootAnimation"),
                 period: as_f32(a, "sa_fShootPeriod").unwrap_or(-1.0),
                 scale_speed: flag_of(a, "sa_bScaleAnimationSpeed"),
+                snap: !flag_of(a, "sa_bLerpShootAnimation"),
             })
             .collect(),
         consecutive_reload: ident_of(sp, "sp_idConsecutiveShootReloadAnimation"),
