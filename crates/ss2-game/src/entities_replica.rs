@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_sim::{EntityId, MemberKey, RecordValue};
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 
 use super::{Corpse, GameplayWorld, PuppetRuntime, moving_anim};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
@@ -40,6 +40,15 @@ pub fn kind_hash(text: &str) -> u32 {
         h = h.wrapping_mul(0x0100_0193);
     }
     h
+}
+
+/// The [`kind_hash`] of a template's parameter file as a puppet made from it reports it (0 for a
+/// template with none, as a puppet without one reports).
+fn template_kind(template: &Record) -> u32 {
+    match template.find(&MemberKey::named("SPuppetEntity", "en_pppPuppetParams")) {
+        Some(RecordValue::File(t) | RecordValue::Text(t)) => kind_hash(t),
+        _ => 0,
+    }
 }
 
 /// What a co-op host copied since the last call ([`GameplayWorld::net_tap_take`]).
@@ -302,24 +311,37 @@ impl GameplayWorld {
             return None;
         }
         let setup = self.spawner_setups.get(&spawner)?;
-        let mut candidates = vec![std::sync::Arc::clone(&setup.template)];
-        if let Some(multi) = &setup.extras.multi {
-            candidates.extend(
-                multi
-                    .templates
-                    .iter()
-                    .map(|(r, _)| std::sync::Arc::clone(r)),
-            );
-        }
-        let key = MemberKey::named("SPuppetEntity", "en_pppPuppetParams");
-        let template = candidates
-            .iter()
-            .find(|r| {
-                kind != 0
-                    && matches!(r.find(&key), Some(RecordValue::Text(t)) if kind_hash(t) == kind)
-            })
-            .or_else(|| candidates.first())
-            .cloned()?;
+        let template = match setup
+            .extras
+            .multi
+            .as_ref()
+            .filter(|m| !m.templates.is_empty())
+        {
+            // A multi-spawner's own record is no template: its spawnee is one of the templates it
+            // lists, the one whose parameter file the host's puppet reports. The file is read as
+            // the host's puppet reads it (a level's records name it as a file, ours as text; the
+            // path is the record's own on both sides, so it is hashed as it stands). Several
+            // templates of one file are the same kind to the replica: the first stands for all.
+            Some(multi) => multi
+                .templates
+                .iter()
+                .map(|(r, _)| r)
+                .find(|r| template_kind(r) == kind)
+                .cloned(),
+            None => Some(std::sync::Arc::clone(&setup.template)),
+        };
+        let Some(template) = template else {
+            // The snapshot lists the entity again, so this is tried again at every snapshot: say
+            // so once per spawner and kind, not at every one.
+            if self.replica_unmade.insert((spawner.to_u64(), kind)) {
+                tracing::warn!(
+                    spawner = spawner.to_u64(),
+                    kind,
+                    "T08-110: no template of the spawner has the kind of the host's spawnee; it is not made"
+                );
+            }
+            return None;
+        };
         let (_, rotation, _) = transform.to_scale_rotation_translation();
         let local = self.spawn_copy(&template, position, rotation.to_array())?;
         self.spawned_by.insert(local, spawner);

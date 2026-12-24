@@ -603,6 +603,114 @@ fn a_multi_spawner_makes_its_templates_by_weight() {
     assert_eq!(health, [100.0, 100.0, 200.0, 100.0, 100.0, 200.0]);
 }
 
+/// T08-110: a level whose multi-spawner (300, spawner 100) makes three kinds, each named by a
+/// parameter file the way a level's records name it (a file, not text).
+fn multi_of_three_kinds() -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let weighted = |id: u32, template: u32| {
+        (
+            id,
+            object(
+                id,
+                "CWeightedSpawnTemplate",
+                &[
+                    (
+                        "CWeightedSpawnTemplate",
+                        "4",
+                        RecordValue::Ref(Some(template)),
+                    ),
+                    ("CWeightedSpawnTemplate", "3", RecordValue::Int(1)),
+                ],
+            ),
+        )
+    };
+    let provider = object(
+        950,
+        "CSpawnTemplateProvider",
+        &[(
+            "CSpawnTemplateProvider",
+            "1",
+            RecordValue::List(vec![
+                RecordValue::Ref(Some(951)),
+                RecordValue::Ref(Some(952)),
+                RecordValue::Ref(Some(953)),
+            ]),
+        )],
+    );
+    world.set_spawner_objects(
+        [
+            (950, provider),
+            weighted(951, 210),
+            weighted(952, 211),
+            weighted(953, 212),
+        ]
+        .into(),
+    );
+    let multi = Record::new(300, "SMultiSpawnerEntity").member(
+        "SMultiSpawnerProperties",
+        "2",
+        RecordValue::Ref(Some(950)),
+    );
+    let template = |id: u32, health: i64, file: &str| {
+        puppet_with_health(id, health)
+            .member("SPuppetEntity", "40", RecordValue::Int(1))
+            .member(
+                "SPuppetEntity",
+                "en_pppPuppetParams",
+                RecordValue::File(file.into()),
+            )
+    };
+    let report = world.spawn_records(&[
+        spawner(100, 300, &Spec::new(6, 6)),
+        multi,
+        template(210, 100, "Content/Grunt.ep"),
+        template(211, 200, "Content/Beast.ep"),
+        template(212, 300, "Content/Hugo.ep"),
+    ]);
+    (world, report.entities[0].1.unwrap())
+}
+
+/// T08-110: a level's records name the parameter file as a file, and a multi-spawner's own record
+/// names none and is no puppet: a co-op client makes each of the host's spawnees from the
+/// template of its own kind, and every one of them.
+#[test]
+fn a_replica_makes_every_spawnee_of_a_multi_spawner_of_its_kind() {
+    let (mut host, spawner) = multi_of_three_kinds();
+    let (mut client, _) = multi_of_three_kinds();
+    assert!(host.trigger_spawner_simple(spawner, &effective()));
+    let made = run_for(&mut host, 2.0);
+    assert_eq!(made.len(), 6);
+    let missed = client.replica_apply(&host.replica_capture());
+    assert_eq!(missed, 0);
+    assert_eq!(client.puppet_count(), 6);
+    let mut kinds = Vec::new();
+    for (_, id) in &made {
+        let local = client.replica_local_id(id.to_u64());
+        let path = |w: &GameplayWorld, e| w.puppet(e).unwrap().params_path.clone();
+        assert_eq!(path(&client, local), path(&host, *id));
+        kinds.push(path(&host, *id).unwrap());
+    }
+    kinds.sort();
+    kinds.dedup();
+    assert_eq!(kinds.len(), 3, "every kind is among the spawnees");
+}
+
+/// T08-110: a spawnee whose kind no template of its spawner has is not made from a template of
+/// another kind (nor from the multi-spawner's own record); it is counted as missed.
+#[test]
+fn a_replica_does_not_make_a_spawnee_from_a_template_of_another_kind() {
+    let (mut host, spawner) = multi_of_three_kinds();
+    let (mut client, _) = multi_of_three_kinds();
+    assert!(host.trigger_spawner_simple(spawner, &effective()));
+    assert_eq!(run_for(&mut host, 2.0).len(), 6);
+    let mut net = host.replica_capture();
+    for p in &mut net.puppets {
+        p.kind = crate::entities::replica::kind_hash("Content/Nobody.ep");
+    }
+    assert_eq!(client.replica_apply(&net), 6);
+    assert_eq!(client.puppet_count(), 0);
+}
+
 #[test]
 fn a_cone_launcher_gives_the_spawnee_an_upward_velocity() {
     let mut world = GameplayWorld::new();
