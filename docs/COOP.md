@@ -120,7 +120,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **PLAYERS** in the host's pause menu lists who else is in the game, with the ping; Enter or a click on a player asks,
   and YES throws him out, as the console's `kick` does.
 - **`kick 2`** in the host's console throws the player in slot 2 out; he reads that the host did it. He can join again: there
-  is no ban list.
+  is no ban list. His game does not come back by itself: for a minute the host answers what still arrives from that
+  connection with the goodbye again, in case the first one was lost.
 - **Characters** (T09-009): *CHARACTER* on the multiplayer screen is who the others see you as (and you, in the third-person view). The
   list is the `.nfo` files of `Models/Player`; the choice is kept in `coop.toml`. A machine that does not have the character shows Sam.
   A stand-in: everybody still has Sam's voice.
