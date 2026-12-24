@@ -316,6 +316,11 @@ impl PlaySession {
             self.claim_saved_seat(slot);
         }
         self.restored = false;
+        // T09-855: a co-op game saved before this player's first action must not stay unhurtable
+        // where nobody waits for that action.
+        if self.spawn_protection == super::seats::UNTIL_HE_ACTS {
+            self.spawn_protection = super::seats::SPAWN_PROTECTION;
+        }
         // The scope is the app's, which starts unzoomed.
         self.zoom_fov_multiplier = 1.0;
         self.zoom_damage_scale = 1.0;
