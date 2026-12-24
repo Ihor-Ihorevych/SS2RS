@@ -332,6 +332,8 @@ Confidence **medium**: the rule is the one our renderer ports from the original'
 - **Scatter.** The grid step is the entity's gap. Each grid point draws three numbers from the engine's random table by a number made from the point; it shifts by up to half the gap less the random margin along x and z, takes height and shade blended from the four cells around it, picks the bag of one of those cells with the blend weights, then the first kind whose running probability passes the first number (none past the density). It is turned about the world's vertical axis at random, sized within the kind's range and coloured from the gradient times the shade.
 - **Settings.** `crm_bAllowRendering` switches crumbs off; `crm_fDensityBias` divides the gap; `crm_fDistanceBias` multiplies the draw distance and fade length (both biases kept in 0.2 to 5).
 - **Baking.** The renderable can bake a layout again through the layout's map baker; the worlds store the baked cells, so a player's game needs no baker.
+- **The instance record** (`CCrumbInstance`, T01-137; **high** for the numbers, **medium** for the meanings, as our loader reads it from the worlds). It is what the renderable's member `.1` points at and has 8 members: `.1` gap, `.2` random margin, `.3` draw distance, `.10` fade length (numbers), `.4` the configuration, `.5` the layout, `.8` the target renderable, `.9` the light (references).
+- **Editor records.** `CCrumbMapBaker` (7 members) and `CCrumbMapMask` (6 members) have no code in any of the decompiled modules; their members are described only by the type tables of the world files, which were not opened for this.
 
 ### 8. Launchers, launch velocities and the puppet's projectile parameters
 
@@ -395,7 +397,7 @@ Ranked by what blocks an implementer. Task IDs are **new** (appended to `docs/ro
 4. ~~Flames.~~ **Answered (T01-134)**, see 5.4.
 5. ~~Debris: who creates it, `CDebrisLaunchParams`, the toughness rules.~~ **Answered (T01-135)**, see 7.1: the toughness/break-velocity formula is now exact, and `CreateEffectEntity`/`CDebrisLaunchParams` is confirmed to be the same generic effect-creation mechanism particles and sound use. `CDFXDebris` of the models stays `destruction.md`'s own coverage. **Still open**: the sound events on debris.
 6. **Launchers and launch velocities**: call sites, the base class and the free-fall solution are answered in section 8.2 (T01-136). Open: the per-instance values of the 166 + 524 launchers in the worlds (the script reports counts only). **T01-136.**
-7. **Crumbs**: the scatter is in section 7.3; the member layout of the map-baker, map-mask and instance records (editor side) was not read.
+7. **Crumbs**: the scatter and the instance record are in section 7.3; the members of the map-baker and map-mask records (editor side, **T01-137**) are not read.
 8. **Run-time checks on the original** of the numbers of this page (speed, life time, explosion radius and damage, homing turn rate, flame ticks, scatter distribution, debris lifetime; needs T01-038/T01-039). **T01-138.**
 9. Smaller: the value of `CBulletsItemEntity::GetPickupAmount` (T01-108); the exact identifier of the collision category of the flamer projectile (T01-131: `CFlamerProjectileParams::GetCollisionCategory` returns a pre-resolved global `IDENT`, read in full, but the string literal behind it could not be traced to its initializer in this reading); `en_pmcBody` of the bullet and the one remaining editor-only member. ~~The meaning of `PF_FALLING`~~ and ~~`IsAimable`~~ are **answered** (T01-131, see "Enumerations" and 5.2 above).
 
