@@ -31,6 +31,8 @@ struct Variant {
     bloom: BloomKind,
     /// Whether and how the world has an authored navigation mesh (object 95).
     nav: NavKind,
+    /// Whether the world has vis boxes.
+    vis: VisKind,
 }
 
 /// The navigation mesh of the synthetic world (object 95; T07-050).
@@ -71,6 +73,17 @@ enum HazeKind {
     WithRecord,
     /// The same haze without a property record and without a parent.
     WithoutRecord,
+}
+
+/// The vis boxes of the synthetic world (renderables 200 and 201).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VisKind {
+    /// No vis box, and model renderables without `CRenderable.2`.
+    Absent,
+    /// Box 201 in box 200; the first static model is a member of 201, the second of none.
+    Nested,
+    /// [`VisKind::Nested`], but box 200 is a member of 201.
+    Cycle,
 }
 
 /// The chapter chain of the synthetic world.
@@ -131,6 +144,7 @@ const NORMAL: Variant = Variant {
     haze: HazeKind::Absent,
     bloom: BloomKind::Absent,
     nav: NavKind::Absent,
+    vis: VisKind::Absent,
 };
 
 /// The lightmap pixels: 4 x 4 BGR (format code 0), so a test can check each texel.
@@ -363,12 +377,32 @@ fn world_file(v: Variant) -> Vec<u8> {
         &[("1", 4), ("3", 17), ("4", 54)],
     ));
     b.type_block(TypeBlock::pointer(18, "CModelInstance*", 16));
+    let grouped = v.vis != VisKind::Absent;
+    if grouped {
+        b.type_block(TypeBlock::pointer(121, "CRenderable*", 120));
+        b.type_block(TypeBlock::class(
+            120,
+            "CRenderable",
+            1,
+            5,
+            Some(14),
+            &[("2", 121)],
+        ));
+        b.type_block(TypeBlock::class(
+            122,
+            "CVisBoxRenderable",
+            1,
+            5,
+            Some(120),
+            &[("1", 4), ("2", 1)],
+        ));
+    }
     b.type_block(TypeBlock::class(
         19,
         "CModelRenderable",
         3,
         5,
-        Some(14),
+        Some(if grouped { 120 } else { 14 }),
         &[("1", 18)],
     ));
     b.type_block(TypeBlock::class(
@@ -913,18 +947,27 @@ fn world_file(v: Variant) -> Vec<u8> {
         b.object(9, 35, entity(7).object_ref(Some(first)).finish());
     }
     // Renderable 10 (child of hull 12): local differs from world.
-    b.object(
-        10,
-        19,
-        aspect(
+    b.object(10, 19, {
+        let a = aspect(
             Some(12),
             (IDENTITY, [0.0, 0.0, 1.0]),
             (ROT_Y90, [6.0, 0.0, 0.0]),
             Some(3),
-        )
-        .object_ref(Some(13))
-        .finish(),
-    );
+        );
+        let a = if grouped { a.object_ref(Some(201)) } else { a };
+        a.object_ref(Some(13)).finish()
+    });
+    if grouped {
+        let vis_box = |x: f32, group: Option<u32>, size: [f32; 3], cull: f32| {
+            let at = (IDENTITY, [x, 0.0, 0.0]);
+            let b = aspect(None, at, at, None).object_ref(group);
+            let b = size.into_iter().fold(b, ObjectBytes::f32);
+            b.f32(cull).finish()
+        };
+        let outer = (v.vis == VisKind::Cycle).then_some(201);
+        b.object(200, 122, vis_box(5.0, outer, [40.0, 10.0, 20.0], 100.0));
+        b.object(201, 122, vis_box(6.0, Some(200), [4.0, 2.0, 6.0], 3.0e38));
+    }
     b.object(11, 23, Vec::new());
     b.object(
         12,
@@ -952,18 +995,12 @@ fn world_file(v: Variant) -> Vec<u8> {
             })
             .finish(),
     );
-    b.object(
-        14,
-        19,
-        aspect(
-            None,
-            (IDENTITY, [0.0, 2.0, 0.0]),
-            (IDENTITY, [0.0, 2.0, 0.0]),
-            Some(4),
-        )
-        .object_ref(Some(16))
-        .finish(),
-    );
+    b.object(14, 19, {
+        let at = (IDENTITY, [0.0, 2.0, 0.0]);
+        let a = aspect(None, at, at, Some(4));
+        let a = if grouped { a.object_ref(None) } else { a };
+        a.object_ref(Some(16)).finish()
+    });
     b.object(15, 33, Vec::new());
     b.object(
         16,
@@ -1349,6 +1386,37 @@ fn a_static_model_is_placed_by_its_renderables_world_placement() {
     let p = m.transform().transform_point3(Vec3::new(0.0, 0.0, 1.0));
     // (0,0,1) -> scale (0,0,-1) -> rotate 90 deg about y: (-1,0,0) -> translate by (6,0,0).
     assert_vec(p, [5.0, 0.0, 0.0]);
+}
+
+#[test]
+fn a_static_model_names_the_vis_box_it_is_a_member_of() {
+    let world = World::from_bytes(&world_file(Variant {
+        vis: VisKind::Nested,
+        ..NORMAL
+    }))
+    .unwrap();
+    let [outer, inner] = world.vis_boxes[..] else {
+        panic!("two boxes, got {:?}", world.vis_boxes);
+    };
+    assert_eq!((outer.cull_distance, outer.parent), (Some(100.0), None));
+    // The files' very large distance is no limit; a box can be in another one.
+    assert_eq!((inner.cull_distance, inner.parent), (None, Some(0)));
+    assert_vec(inner.translation, [6.0, 0.0, 0.0]);
+    assert_vec(inner.size, [4.0, 2.0, 6.0]);
+    assert_eq!(world.static_models[0].vis_box, Some(1));
+    assert_eq!(world.static_models[1].vis_box, None);
+    let plain = World::from_bytes(&world_file(NORMAL)).unwrap();
+    assert!(plain.vis_boxes.is_empty());
+    assert_eq!(plain.static_models[0].vis_box, None);
+}
+
+#[test]
+fn vis_boxes_that_are_members_of_one_another_are_an_error() {
+    let cycle = world_file(Variant {
+        vis: VisKind::Cycle,
+        ..NORMAL
+    });
+    assert!(World::from_bytes(&cycle).is_err());
 }
 
 #[test]

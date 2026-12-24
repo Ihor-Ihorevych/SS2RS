@@ -2110,6 +2110,8 @@ fn a_texture_repeats_holds_its_edge_or_ends_at_its_border_as_its_wrap_codes_say(
     assert_eq!(wraps(0x50, 0x50, 0), (true, true, false));
     assert_eq!(wraps(0x51, 0x50, 0), (false, true, false));
     assert_eq!(wraps(0x50, 0x52, 0), (true, false, true));
+    // A code that is none of the three holds the edge.
+    assert_eq!(wraps(0x53, 0x50, 0), (false, true, false));
     // A border with a colour holds the edge.
     assert_eq!(wraps(0x52, 0x52, 0x0080_8080), (false, false, false));
 }
@@ -2218,6 +2220,7 @@ fn marker(serial: u32, x: f32, next: Option<usize>) -> Marker {
 
 fn chain_world(spawn_markers: Vec<Marker>, first_chapter: Option<usize>) -> World {
     World {
+        vis_boxes: Vec::new(),
         gravity: Vec3::new(0.0, -30.0, 0.0),
         entity_count: 0,
         static_models: Vec::new(),
@@ -2394,6 +2397,36 @@ fn an_animated_glass_surface_gets_the_refraction_material() {
     let (id, uv_map, mask_map, _) = loader.skinned_material(Some(&material));
     assert_eq!((uv_map, mask_map), (Some(2), Some(3)));
     assert!(loader.materials[id as usize].refraction.is_some());
+}
+
+/// T04-144: the layers from the third on count only while each before them has a texture.
+#[test]
+fn a_terrain_layer_after_an_empty_one_is_not_drawn() {
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let mut material = terrain_material();
+    for (member, value) in &mut material.configs[0].params {
+        if *member == 30 {
+            *value = Param::Texture(TextureRef::None);
+        }
+    }
+    let (id, ..) = loader.material(Some(&material));
+    let look = loader.materials[id as usize].layered.as_ref().unwrap();
+    let drawn = look.layers.map(|l| l.is_some());
+    assert_eq!(drawn, [true, true, false, false, false]);
 }
 
 #[test]

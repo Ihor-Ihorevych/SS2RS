@@ -1350,6 +1350,8 @@ pub(crate) struct Playing<'a> {
     /// Seconds into this pass of the animation.
     pub phase: f32,
     pub looped: bool,
+    /// How many passes of a looping animation came before this one (0 for one played once).
+    pub pass: u32,
     pub position: Vec3,
     /// Whether it is an enemy: how far it is heard.
     pub evil: bool,
@@ -1357,6 +1359,16 @@ pub(crate) struct Playing<'a> {
     pub alive: bool,
     /// The water it stands in, if any (T07-065: its steps splash).
     pub wading: Option<ss2_game::fluids::Wading>,
+}
+
+/// How many passes of an animation `length` seconds long came before the one `since` seconds after its start.
+pub(crate) fn pass_of(since: f32, length: f32, looped: bool) -> u32 {
+    if looped && length > 0.0 {
+        // A negative or NaN count is 0.
+        (since / length).floor() as u32
+    } else {
+        0
+    }
 }
 
 /// What everything drawn with a model plays at `time` seconds. A clip a level script started
@@ -1401,6 +1413,7 @@ pub(crate) fn playing<'a>(
             clip: &animation.name,
             phase,
             looped,
+            pass: pass_of(since, animation.duration, looped),
             position: slot.transform.w_axis.truncate(),
             // A body is no longer on the roster: only an enemy's is noisy.
             evil: world

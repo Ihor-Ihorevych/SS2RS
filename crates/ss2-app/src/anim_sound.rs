@@ -55,7 +55,7 @@ const LOOP_CUT: Duration = Duration::from_millis(15);
 /// The animation sounds of one model: by animation name (lower case), when and what.
 struct Table {
     model: String,
-    clips: BTreeMap<String, Vec<(f32, AnimCue)>>,
+    clips: BTreeMap<String, Vec<(f32, AnimCue, bool)>>,
     /// A puppet's own hearing ranges.
     ranges: PuppetSoundOverrides,
     /// How big its step's splash in water is (`pfx_fStepEffectStretch`).
@@ -190,8 +190,10 @@ impl AnimAudio {
                 continue;
             };
             let ranges = table.ranges.ranges(now.evil);
-            for (delay, cue) in events {
-                if !crossed(*delay, from, mark) {
+            for (delay, cue, first_only) in events {
+                if !crossed(*delay, from, mark)
+                    || (*first_only && !in_first_pass(*delay, from, mark, now.pass))
+                {
                     continue;
                 }
                 match cue {
@@ -352,11 +354,14 @@ impl AnimAudio {
                 let Some(Some(table)) = self.static_tables.get(model) else {
                     continue;
                 };
-                for (delay, cue) in table.clips.get(&key.1).into_iter().flatten() {
+                let pass = crate::puppet_render::pass_of(at, clip.seconds.unwrap_or(0.0), looped);
+                for (delay, cue, first_only) in table.clips.get(&key.1).into_iter().flatten() {
                     let AnimCue::Scheme(event) = cue else {
                         continue;
                     };
-                    if !crossed(*delay, from, mark) {
+                    if !crossed(*delay, from, mark)
+                        || (*first_only && !in_first_pass(*delay, from, mark, pass))
+                    {
                         continue;
                     }
                     let choices = self.book.choices(audio, vfs, &table.model, event);
@@ -387,15 +392,16 @@ fn read_table(
     let events = anim_sounds(vfs, &model)
         .map_err(|why| tracing::warn!("no animation sounds: {why}"))
         .ok()?;
-    let mut clips = BTreeMap::<String, Vec<(f32, AnimCue)>>::new();
+    let mut clips = BTreeMap::<String, Vec<(f32, AnimCue, bool)>>::new();
     for e in events {
         if let AnimCue::Scheme(event) = &e.cue {
             book.choices(audio, vfs, &model, event);
         }
-        clips
-            .entry(e.clip.to_ascii_lowercase())
-            .or_default()
-            .push((e.delay, e.cue));
+        clips.entry(e.clip.to_ascii_lowercase()).or_default().push((
+            e.delay,
+            e.cue,
+            e.first_pass_only,
+        ));
     }
     Some(Table {
         model,
@@ -413,6 +419,13 @@ pub(crate) fn crossed(delay: f32, from: f32, mark: f32) -> bool {
     } else {
         delay > from || delay <= mark
     }
+}
+
+/// Whether the event at `delay`, crossed in the span `from`..`mark` of pass `pass`, is one of a looping play's first
+/// pass: when the loop wrapped in this span, the events after `from` are still the pass before's.
+fn in_first_pass(delay: f32, from: f32, mark: f32, pass: u32) -> bool {
+    let wrapped = from > mark && delay > from;
+    pass.saturating_sub(u32::from(wrapped)) == 0
 }
 
 /// The span of an animation passed since the last frame, as `(after, up to and including)`;

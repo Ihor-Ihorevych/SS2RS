@@ -332,6 +332,8 @@ pub(crate) struct AnimSound {
     pub clip: String,
     pub delay: f32,
     pub cue: AnimCue,
+    /// Heard in the first pass of a looping play only (`AnimEventFlags` bit 1).
+    pub first_pass_only: bool,
 }
 
 /// Seconds from the first frame of `animation` to `event`.
@@ -375,6 +377,7 @@ pub(crate) fn anim_sounds(
                     clip: animation.name.clone(),
                     delay: delay_of(animation, event),
                     cue,
+                    first_pass_only: event.flags & 1 != 0,
                 });
             }
         }

@@ -1304,6 +1304,18 @@ loading screen; the app calls it once, after the last picture of a level that is
 - Only the level's own models and the puppets are given a distance; doors, movers, items, what flies and the view model
   keep 0.
 
+### Amendment 57: vis groups (T04-145)
+
+The original stops drawing the members of a vis box's group beyond the box's cull distance (`docs/re/wld-visibility.md`).
+New:
+
+- `ss2_render_api::model_cull`: `VisBox` (placement of the box, half size, cull distance, the box it is nested in) and
+  `vis_groups_drawn` (which groups an eye sees).
+- `ss2_world::scene::LevelScene::{vis_boxes, vis_members, vis_flares}`: the level's boxes, the box of each placement that
+  is in a group (by entity) and of each flare (by position).
+- `ss2_render::Renderer::set_vis_boxes`: the boxes, every placement by matrix with its group, and the grouped flares;
+  before `set_world`. A group past its distance is not drawn (no fade); collision is unchanged.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

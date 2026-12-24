@@ -83,7 +83,7 @@
 //! A terrain material (`CTerrainShaderArgs`, `mtr.md`) is not one texture: `.1` is a **blend mask** over its own UV
 //! map (`.2`; tiling `.3`, `.4` stretch and `.5`, `.6` offset), the groups `.10` to `.50` are up to five layers
 //! (texture, UV map, stretch, offset and the colour in the group's seventh member) and `.60`, `.70` two shade
-//! textures (T04-065). Drawing only the first layer, untiled, is what made the ground a blur. Such a material
+//! textures (T04-065); a layer from the third on counts only while each before it has a texture (T04-144). Drawing only the first layer, untiled, is what made the ground a blur. Such a material
 //! keeps the first layer as its base texture and gets a [`LayeredMaterial`]; the parts drawn with it carry the
 //! mask's coordinates in [`ModelPart::mask_uvs`]. The layers use the mesh's coordinates (the first layer's UV
 //! map; in the retail terrains every layer names the same one). How the layers combine is the renderer's matter
@@ -334,7 +334,7 @@ use ss2_format_mdl::{
 };
 use ss2_format_mtr::{Material, MaterialFile, Param, ShaderConfig, TextureRef};
 use ss2_format_skl::Skeleton;
-use ss2_format_tex::{PixelFormat, Texture, WRAP_BORDER, WRAP_CLAMP};
+use ss2_format_tex::{PixelFormat, Texture, WRAP_BORDER, WRAP_REPEAT};
 use ss2_format_wld::{Bloom, Haze, Light, LightKind, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
 use ss2_render_api::material_animation::{
@@ -1277,7 +1277,31 @@ fn scene_of_world(
         .map(|n| n.rsplit_once('.').map_or(n, |(stem, _)| stem))
         .unwrap_or_default()
         .to_string();
+    let vis_boxes = world
+        .vis_boxes
+        .iter()
+        .map(|b| ss2_render_api::model_cull::VisBox {
+            rotation: b.rotation,
+            center: b.translation,
+            half: b.size * 0.5,
+            cull: b.cull_distance,
+            parent: b.parent,
+        })
+        .collect();
+    let vis_members = world
+        .static_models
+        .iter()
+        .filter_map(|m| Some((m.serial, m.vis_box?)))
+        .collect();
+    let vis_flares = world
+        .flares
+        .iter()
+        .filter_map(|f| Some((f.translation, f.vis_box?)))
+        .collect();
     let scene = LevelScene {
+        vis_boxes,
+        vis_members,
+        vis_flares,
         hazes,
         blooms,
         flares,
@@ -3447,7 +3471,13 @@ impl<'a> Loader<'a> {
                 ],
             })
         };
-        let layers = [10, 20, 30, 40, 50].map(&mut layer);
+        let mut layers = [10, 20].map(&mut layer).to_vec();
+        // The original adds the layers from the third on while each has a texture and stops at the first without one.
+        for group in [30, 40, 50] {
+            let before = layers.len() == 2 || layers.last().is_some_and(Option::is_some);
+            layers.push(before.then(|| layer(group)).flatten());
+        }
+        let layers: [Option<MaterialLayer>; 5] = std::array::from_fn(|i| layers[i]);
         let shades = [60, 70].map(&mut layer);
         // A modifier on a texture that is not drawn changes nothing seen; it is left out.
         let drawn = |t: &LayeredTarget| {
@@ -4255,7 +4285,8 @@ fn texture_data(t: &Texture, max: u32) -> std::result::Result<TextureData, Strin
             (TexelFormat::Rgba8, vec![all], (w, h))
         }
     };
-    let repeats = |wrap| ![WRAP_CLAMP, WRAP_BORDER].contains(&wrap);
+    // Any other code than repeat holds the edge (`docs/re/tex-flags.md`, "Wrap codes").
+    let repeats = |wrap| wrap == WRAP_REPEAT;
     let out = TextureData {
         width,
         height,
