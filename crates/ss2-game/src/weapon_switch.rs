@@ -696,6 +696,12 @@ impl PlayerWeapons {
         self.current == Some(crate::sniper_zoom::SNIPER) && self.pending_to.is_none()
     }
 
+    /// Whether a ride has the weapons down ([`Self::set_riding`]).
+    #[must_use]
+    pub const fn put_down_for_ride(&self) -> bool {
+        self.riding
+    }
+
     /// Say every frame whether the player sits in a ride. Getting in puts both weapons down and getting out takes
     /// the same ones up again (`PutDownWeapons`): each time they are new weapons that come up, so no charge, spin
     /// or beam survives a ride.

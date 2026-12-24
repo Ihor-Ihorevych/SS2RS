@@ -20,6 +20,8 @@ use ss2_ui::hud::{AmmoIcon, BitmapFont, GlyphRect, HudFrame, HudImage, HudResour
 use ss2_vfs::{Vfs, VfsPath};
 
 const HUD: &str = "content/serioussam2/textures/interface/hud";
+/// The frost over a freezing player's screen (`fhep_ptxTexture`, T10-161).
+const FROST_SPRITE: &str = "content/serioussam2/textures/effects/frost/frost_003.tex";
 /// Netricsa's own pictures (T10-008).
 const NETRICSA: &str = "content/serioussam2/textures/interface/netricsa";
 const AMMO: &str = "content/serioussam2/textures/interface/ammoicons";
@@ -395,6 +397,7 @@ impl HudAssets {
             let path = format!("{AMMO}/{name}.tex");
             assets.add_texture(renderer, vfs, HudImage::RideAmmo(index), &path);
         }
+        assets.add_texture(renderer, vfs, HudImage::FrostSprite, FROST_SPRITE);
         // The damage band and arrow: the file as it is (left and right edges) and turned a quarter (top and
         // bottom), because the renderer draws no rotated pictures.
         for (side, flat, name) in [

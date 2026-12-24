@@ -258,6 +258,15 @@ impl AimSpec {
         }
     }
 
+    /// The pitch a lob at `distance` metres adds to the line to its mark, radians: the blast's pitch graph, else 45
+    /// degrees. Also the added pitch of the puppet that prepares it (T09-823).
+    #[must_use]
+    pub fn throw_pitch(&self, distance: f32) -> f32 {
+        self.pitch_graph
+            .map_or(DEFAULT_LOB_PITCH_DEG, |graph| graph.value(distance))
+            .to_radians()
+    }
+
     /// The scatter ring of the shot at `ratio` of its series: both radii times the scatter graph.
     #[must_use]
     pub fn ring_at(&self, ratio: f32) -> ScatterRing {
@@ -282,6 +291,10 @@ pub struct ShotAim {
     /// when the model or the clip is not known (the caller then starts the shot at the puppet's
     /// eye).
     pub origin: Option<Placement>,
+    /// The added pitch of the series (`sp_bAdjustPicthToThrow`), radians up: how far the puppet's aim is raised, and
+    /// with it the barrel's window (T09-823).
+    #[serde(default)]
+    pub pitch: f32,
 }
 
 impl ShotAim {
@@ -290,6 +303,7 @@ impl ShotAim {
         spec: AimSpec::STAND_IN,
         ratio: 0.0,
         origin: None,
+        pitch: 0.0,
     };
 }
 
@@ -503,10 +517,7 @@ pub fn solve(spec: &AimSpec, ratio: f32, payload: Payload, input: &AimInput) -> 
             } else {
                 0.0
             };
-            let extra = spec
-                .pitch_graph
-                .map_or(DEFAULT_LOB_PITCH_DEG, |gr| gr.value(dist))
-                .to_radians();
+            let extra = spec.throw_pitch(dist);
             let pitch = (base + extra).min(MAX_LOB_PITCH);
             match solve_free_fall(input.origin, pitch, aim, lead, g) {
                 Some(v) => {

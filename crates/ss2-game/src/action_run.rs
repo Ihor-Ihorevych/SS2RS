@@ -545,6 +545,20 @@ impl ActionRunner {
         self.latent.as_ref().and_then(find)
     }
 
+    /// How far the running shot series raises the puppet's aim, radians up (T09-823,
+    /// [`ShootRun::added_pitch`]).
+    #[must_use]
+    pub fn added_pitch(&self) -> f32 {
+        fn find(l: &Latent) -> Option<f32> {
+            match l {
+                Latent::Shoot(s) => Some(s.added_pitch()),
+                Latent::List { child, .. } => child.as_deref().and_then(find),
+                _ => None,
+            }
+        }
+        self.latent.as_ref().and_then(find).unwrap_or(0.0)
+    }
+
     /// How that animation is played.
     #[must_use]
     pub fn animation_play(&self) -> ClipPlay {

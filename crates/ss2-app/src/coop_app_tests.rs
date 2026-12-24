@@ -116,8 +116,12 @@ use ss2_game::play::coop_debug::first_difference;
 const DT: f32 = 1.0 / 60.0;
 
 fn host_app(level: &str) -> CoopApp {
+    host_app_on(0, level)
+}
+
+fn host_app_on(port: u16, level: &str) -> CoopApp {
     let args = CoopArgs {
-        role: CoopRole::Host { port: 0 },
+        role: CoopRole::Host { port },
         name: "Host".into(),
         dedicated: false,
         password: String::new(),
@@ -162,8 +166,16 @@ fn client_app(port: u16) -> CoopApp {
 #[test]
 fn a_client_joins_through_a_tcp_tunnel_address() {
     // The host takes the TCP port of its UDP port's number, which another program may hold: then it plays without.
+    // The system says which TCP port is free: UDP ports it picks itself can all lie in a range closed to TCP.
     let mut app = (0..20)
-        .map(|_| host_app("room"))
+        .filter_map(|_| {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .ok()?
+                .local_addr()
+                .ok()
+        })
+        .filter(|at| std::net::UdpSocket::bind(at).is_ok())
+        .map(|at| host_app_on(at.port(), "room"))
         .find(takes_tunnels)
         .expect("a port that is free for UDP and TCP");
     let mut game = session();
