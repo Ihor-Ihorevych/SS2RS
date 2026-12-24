@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: an enemy rocket that hits one player now also hurts the teammates standing next to him.
 - Co-op: the Serious Score power-up applies to the kills of the player who has it, also with rockets and other projectiles.
 - Co-op: kills made with a ride count for the rider in the statistics.
 - Co-op: an extra life earned while you are out of lives now lets you respawn.

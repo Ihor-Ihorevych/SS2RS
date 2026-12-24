@@ -1480,6 +1480,17 @@ impl PlaySession {
                     point: explosion.position,
                 });
             }
+            self.hurt_others_with_blast(&explosion);
+        }
+    }
+
+    /// T09-855: the blast of a shot that ended on the player at play reaches those beside him.
+    fn hurt_others_with_blast(&mut self, explosion: &Explosion) {
+        let me = self.active;
+        for slot in self.seated() {
+            if slot != me {
+                self.as_player(slot, |s| s.hurt_player_with_blasts(&[*explosion]));
+            }
         }
     }
 
@@ -1510,6 +1521,7 @@ impl PlaySession {
                 let from = crate::coop::PlayerSlot(explosion.shooter);
                 self.apply_damage_from_seat(harm, Some(from));
             }
+            self.hurt_others_with_blast(&explosion);
         }
     }
 
@@ -2060,9 +2072,14 @@ impl PlaySession {
     /// player is no collider a projectile can touch: [`PlaySession::update`] finds a shot that
     /// reaches the hull, and ends it there).
     fn hurt_player_with_explosions(&mut self) {
-        let points = self.hit_hull().blast_points();
         let explosions: Vec<Explosion> = self.last_explosions.clone();
-        for explosion in explosions {
+        self.hurt_player_with_blasts(&explosions);
+    }
+
+    /// [`Self::hurt_player_with_explosions`] of `explosions`.
+    fn hurt_player_with_blasts(&mut self, explosions: &[Explosion]) {
+        let points = self.hit_hull().blast_points();
+        for &explosion in explosions {
             // T08-052: a player's blast is "own" only for the seat that fired it; for any other
             // seat it is friendly fire, which a team has off by default.
             let by_player = explosion.owner == PLAYER_TARGET;

@@ -747,6 +747,37 @@ fn an_extra_life_brings_back_the_player_at_play_who_was_out() {
 }
 
 #[test]
+fn a_shot_that_ends_on_one_player_blasts_the_other_too() {
+    use crate::projectile::{ProjectileSpawn, TargetId};
+    let mut s = team();
+    let other = s.player_info(PlayerSlot(1)).unwrap();
+    let mut class = crate::play::tests::test_projectile(5.0, 0.01);
+    class.area_damage = crate::projectile::Pair::flat(20.0);
+    class.damage_hotspot = crate::projectile::Pair::flat(4.0);
+    class.damage_falloff = crate::projectile::Pair::flat(10.0);
+    // On the first player's far side from the second.
+    let away = (s.feet() - other.feet).normalize() * 0.4;
+    s.projectiles.spawn(ProjectileSpawn {
+        class,
+        position: s.feet() + away + Vec3::Y,
+        direction: Vec3::Y,
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: TargetId(99),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    });
+    s.spawn_protection = 0.0;
+    s.as_player(PlayerSlot(1), |s| s.spawn_protection = 0.0);
+    let mine = s.health();
+    s.step_seats(&[], DT);
+    assert!(s.health() < mine, "the one it met");
+    assert!(s.player_info(PlayerSlot(1)).unwrap().health < other.health);
+}
+
+#[test]
 fn serious_score_is_the_shooters_own() {
     use crate::items::PowerUpIndex;
     use crate::projectile::DamageTarget as _;
