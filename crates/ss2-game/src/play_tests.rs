@@ -3747,6 +3747,32 @@ fn nothing_is_prompted_while_usage_is_off_or_the_thing_is_out_of_reach() {
     assert!(!s.usable_in_view());
 }
 
+/// T09-855: a shot that flies past the player's middle and on to a wall in one step meets him.
+#[test]
+fn a_fast_shot_that_ends_behind_the_player_still_meets_him() {
+    let mut s = session();
+    s.update(&PlayInput::default(), DT);
+    s.spawn_protection = 0.0;
+    let chest = s.feet() + Vec3::Y;
+    s.projectiles.spawn(crate::projectile::ProjectileSpawn {
+        // Sixty metres a step: far past him and into the room's wall.
+        class: test_projectile(40.0, 3600.0),
+        position: chest - Vec3::Z * 3.0,
+        direction: Vec3::Z,
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: crate::projectile::TargetId(99),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    });
+    let before = s.health() + s.armor();
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.health() + s.armor(), before - 40.0);
+    assert_eq!(s.projectiles().len(), 0);
+}
+
 // ---- T08-035: several players in one session ----------------------------------------------
 
 use crate::coop::{CoopHost, NetInput, PlayerSlot, held};

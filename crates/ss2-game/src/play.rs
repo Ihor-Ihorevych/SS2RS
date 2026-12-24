@@ -1028,6 +1028,20 @@ impl PlaySession {
                 } else {
                     self.projectiles.set_other_players(Vec::new());
                 }
+                // T09-855: who a shot can meet on its way through this step.
+                let mut bodies = Vec::new();
+                let friends_too = self.friendly_fire_on();
+                for slot in self.seated() {
+                    let body = self.as_player(slot, |s| {
+                        s.vitals.is_alive().then(|| projectile::ShotBody {
+                            slot: slot.0,
+                            hull: s.hit_hull(),
+                            friends_too,
+                        })
+                    });
+                    bodies.extend(body.flatten());
+                }
+                self.projectiles.set_player_bodies(bodies);
                 let targets = self.gameplay.damage_target_refs();
                 // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
                 self.projectiles.set_player(Some(projectile::SeekPoint {
