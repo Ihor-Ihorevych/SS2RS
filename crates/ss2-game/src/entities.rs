@@ -7814,7 +7814,7 @@ fn settle_in_place<S: SpatialQuery>(
 }
 
 /// The unit horizontal direction a puppet faces (its model's own forward, the negative Z axis).
-pub(crate) fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
+fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
     let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
     let forward = rotation * Vec3::NEG_Z;
     Vec3::new(forward.x, 0.0, forward.z)
