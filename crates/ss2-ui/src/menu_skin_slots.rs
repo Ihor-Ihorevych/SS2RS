@@ -23,6 +23,7 @@ impl MenuSkin {
             SlotMode::Load => "LOAD GAME",
             SlotMode::Movies => "MOVIES",
             SlotMode::Mods => "SELECT MOD",
+            SlotMode::Players => "PLAYERS",
         };
         let left = HAlign::Left;
         let page = match view.mode {
@@ -30,6 +31,7 @@ impl MenuSkin {
             SlotMode::Load => "LoadGame",
             SlotMode::Movies => "Movies",
             SlotMode::Mods => "Mods",
+            SlotMode::Players => "Players",
         };
         let caption = self.say(page, caption);
         Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
@@ -70,7 +72,7 @@ impl MenuSkin {
                 out,
                 verdana,
                 DESCRIPTION_SCALE,
-                view.mode.nothing(),
+                &self.say(page, view.mode.nothing()),
                 62.0,
                 y,
                 middle,
@@ -166,6 +168,7 @@ impl MenuSkin {
             SlotMode::Load => "load",
             SlotMode::Movies => "play",
             SlotMode::Mods => "on / off, left / right: order",
+            SlotMode::Players => "throw out",
         };
         let at = right - key - 4.0;
         Self::text(
@@ -202,11 +205,15 @@ impl MenuSkin {
             );
             let middle = HAlign::Center;
             let scale = ZURICH_SCALE * 0.8;
+            let asked = match view.mode {
+                SlotMode::Players => "THROW OUT?",
+                _ => "OVERWRITE?",
+            };
             Self::text(
                 out,
                 zurich,
                 scale,
-                &self.say("Popup", "OVERWRITE?"),
+                &self.say("Popup", asked),
                 320.0,
                 202.0,
                 middle,

@@ -107,6 +107,16 @@ const KEYS: &[(&str, &str, &str)] = &[
     ("InGameMenu", "SAVE GAME", "InGameMenu.lnkSaveGame.Name"),
     ("InGameMenu", "LOAD GAME", "InGameMenu.lnkLoadGame.Name"),
     ("InGameMenu", "OPTIONS", "InGameMenu.lnkOptions.Name"),
+    ("InGameMenu", "PLAYERS", "SS2RSMenu.Players"),
+    ("Players", "PLAYERS", "SS2RSMenu.Players"),
+    ("Players", "throw out", "SS2RSMenu.ThrowOut"),
+    ("Players", "back", "SelectMovie.bbrButtonBar.Left00"),
+    (
+        "Players",
+        "Nobody else is in the game.",
+        "SS2RSMenu.NobodyElse",
+    ),
+    ("Popup", "THROW OUT?", "SS2RSMenu.ThrowOutAsk"),
     ("Cheats", "GIVE ALL ITEMS", "Cheats.btnGiveAllItems.Name"),
     ("Cheats", "GOD MODE", "Cheats.btnGodMode.Name"),
     (

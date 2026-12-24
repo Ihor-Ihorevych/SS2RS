@@ -218,3 +218,37 @@ fn left_and_right_move_the_focused_mod_and_still_page_the_other_lists() {
     load.focus_file("b");
     assert_eq!(load.handle(UiInput::Nav(NavInput::Left)), None);
 }
+
+#[test]
+fn a_player_is_thrown_out_only_after_a_yes() {
+    let player = |file: &str, name: &str| SlotEntry::new(file, name, "", "");
+    let mut screen = SlotScreen::new(
+        SlotMode::Players,
+        vec![player("1:Ann", "Ann"), player("2:Bo", "Bo")],
+    );
+    nav(&mut screen, NavInput::Down);
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert_eq!(screen.view().confirm.unwrap().name, "Bo");
+    assert_eq!(nav(&mut screen, NavInput::Activate), None, "no comes first");
+    nav(&mut screen, NavInput::Activate);
+    nav(&mut screen, NavInput::Left);
+    // Ann leaves while it is asked: the question stays with Bo.
+    screen.set_entries(vec![player("2:Bo", "Bo")]);
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(SlotCommand::Load("2:Bo".to_string()))
+    );
+}
+
+#[test]
+fn the_question_goes_when_the_player_it_is_about_leaves() {
+    let player = |file: &str, name: &str| SlotEntry::new(file, name, "", "");
+    let mut screen = SlotScreen::new(SlotMode::Players, vec![player("1:Ann", "Ann")]);
+    nav(&mut screen, NavInput::Activate);
+    nav(&mut screen, NavInput::Left);
+    // Another player takes the seat.
+    screen.set_entries(vec![player("1:Cy", "Cy")]);
+    assert!(!screen.asking());
+    screen.set_entries(Vec::new());
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+}
