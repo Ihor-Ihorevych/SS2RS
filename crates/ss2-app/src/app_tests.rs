@@ -2673,3 +2673,24 @@ fn a_left_level_takes_the_profile_pages_with_it() {
         assert!(a.profile_screen.is_none(), "leave: {leave}");
     }
 }
+
+/// T10-155: a co-op client keeps no record of the host's level among its own.
+#[test]
+fn a_co_op_client_keeps_no_record_of_the_hosts_level() {
+    let (mut a, dir) = playing_with_saves("client-records");
+    let records = dir.join("level_records.toml");
+    let _ = std::fs::remove_file(&records);
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.leave_level(Some(TEST_ROOM_ID));
+    a.leave_level(None);
+    assert!(!records.exists());
+    drop_saves(&dir);
+}

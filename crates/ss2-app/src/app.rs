@@ -1678,7 +1678,9 @@ impl App {
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
-        if let Some(dir) = &self.save_dir {
+        // A client's own records are of its own games (T10-155).
+        let client = self.coop.as_ref().is_some_and(|c| c.is_client());
+        if let Some(dir) = self.save_dir.as_ref().filter(|_| !client) {
             let level = playing
                 .session
                 .level_statistics(self.levels.par_seconds(&playing.level_id));
@@ -1705,7 +1707,7 @@ impl App {
         // T08-022c: the others keep what they hold too.
         self.pending_team = playing.seat_weapons.team();
         // T10-077: a client's own campaign is not where the host's game is.
-        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
+        if !client {
             self.autosave_next_level(id, carry);
         }
     }
