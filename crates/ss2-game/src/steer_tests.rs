@@ -235,3 +235,26 @@ fn the_draws_are_deterministic_and_differ_by_puppet() {
     assert_eq!(heading(11), heading(11));
     assert_ne!(heading(11), heading(12));
 }
+
+/// T09-855: what is left of a de-blocking's time is no time held: stopped in the middle of one, it
+/// is blocked again only after a second of being held.
+#[test]
+fn a_puppet_stopped_while_it_de_blocks_does_not_start_again_at_once() {
+    let mut steer = Steering::for_key(9);
+    for _ in 0..90 {
+        let _ = step(&mut steer, Vec3::ZERO, None);
+        if steer.mode() == Mode::Deblocking {
+            break;
+        }
+    }
+    assert_eq!(steer.mode(), Mode::Deblocking);
+    let stands = Walk {
+        wanted: Vec3::ZERO,
+        ..walk(Vec3::ZERO, None)
+    };
+    let _ = steer.adjust(Switches::default(), &stands, &mut |_| None);
+    for _ in 0..30 {
+        assert_eq!(step(&mut steer, Vec3::ZERO, None), STEP);
+    }
+    assert_eq!(steer.deblock_count(), 1);
+}

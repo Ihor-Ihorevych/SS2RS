@@ -763,19 +763,19 @@ fn an_aircraft_stays_slowed_for_a_while_after_a_goal_it_could_not_turn_to() {
     let ahead = towards(Vec3::new(0.0, 0.0, -1000.0));
     let mut at = Vec3::ZERO;
     for _ in 0..60 {
-        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, None, 1.0 / 60.0);
     }
     let fast = vigour.velocity().length();
     let beside = towards(at + Vec3::new(8.0, 0.0, 0.0));
-    at = vigour.fly_motors(&motors, at, &beside, 10.0, 1.0 / 60.0);
+    at = vigour.fly_motors(&motors, at, &beside, 10.0, None, 1.0 / 60.0);
     // The goal is ahead again, and it goes on braking for a while.
     for _ in 0..30 {
-        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, None, 1.0 / 60.0);
     }
     let slowed = vigour.velocity().length();
     assert!(slowed < fast - 10.0, "{fast} {slowed}");
     for _ in 0..60 {
-        at = vigour.fly_motors(&motors, at, &ahead, 10.0, 1.0 / 60.0);
+        at = vigour.fly_motors(&motors, at, &ahead, 10.0, None, 1.0 / 60.0);
     }
     assert!(vigour.velocity().length() > slowed + 10.0);
 }
@@ -808,4 +808,37 @@ fn a_flier_tied_to_a_place_still_takes_its_altitude() {
     let at = world.puppet(id).unwrap().position;
     assert!(at.x > 1.0, "it goes at the foe: {at}");
     assert!(at.y > 8.0, "over him: {at}");
+}
+
+#[test]
+fn a_bomber_held_at_its_turn_limit_widens_its_steering_circle() {
+    let axis = crate::ride_flight::Axis {
+        top: 15.0,
+        accel: 1000.0,
+        decel: 1000.0,
+    };
+    use crate::air_flight::Motors;
+    let motors = Motors::of_axes(axis, axis, axis);
+    // A goal ahead and 30 m aside: outside the circles of 10 m, inside those of the measure
+    // (15 m/s at 0.35 rad/s is over 40 m).
+    let drive = crate::air_flight::Drive {
+        to: Some(crate::air_flight::Aim {
+            point: Vec3::new(30.0, 0.0, -1.0),
+            pass: true,
+            speed: 15.0,
+        }),
+        yaw: 0.0,
+        strafes: false,
+        thrust: (1.0, 1.0),
+        slowing: false,
+    };
+    let flown = |adjust| {
+        let mut vigour = Vigour::default();
+        for _ in 0..600 {
+            let _ = vigour.fly_motors(&motors, Vec3::ZERO, &drive, 10.0, adjust, 1.0 / 60.0);
+        }
+        vigour.velocity().length()
+    };
+    assert!(flown(None) > 14.0);
+    assert!(flown(Some((0.785, 0.35 / 60.0))) < 14.0);
 }

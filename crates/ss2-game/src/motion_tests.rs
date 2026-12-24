@@ -56,6 +56,7 @@ pub(crate) fn walker() -> Motion {
         patrol_thrust: None,
         pass_speed: 0.0,
         steer_radius: 0.0,
+        steer_limit: None,
     }
 }
 
@@ -781,4 +782,6 @@ fn the_retail_records_name_the_size_step_and_the_steering_radius() {
     assert_eq!((kleer.pass_speed, kleer.steer_radius), (1.0, 0.0));
     let bomber = read("content/seriousSam2/databases/puppets/vehicles/simba_bomber.ep");
     assert_eq!((bomber.pass_speed, bomber.steer_radius), (1.0, 10.0));
+    assert_eq!(bomber.steer_limit, Some(45.0_f32.to_radians()));
+    assert_eq!(kleer.steer_limit, None);
 }

@@ -552,3 +552,73 @@ fn a_reset_to_the_chapter_brings_the_whole_team_to_its_start() {
         assert!(client.distance(start) > 0.3, "not on top of each other");
     }
 }
+
+/// T09-855: what a seat had of the old world is gone in every seat alike.
+#[test]
+fn a_restart_takes_the_old_worlds_things_from_every_seat_alike() {
+    use crate::coop::PlayerSlot;
+    #[derive(serde::Serialize)]
+    struct Open {
+        held: f32,
+        open: std::collections::BTreeMap<u64, f32>,
+    }
+    let bytes = rmp_serde::to_vec_named(&Open {
+        held: 0.5,
+        open: [(7, 1.0)].into(),
+    })
+    .unwrap();
+    let grip: crate::solid_bodies::Grip = rmp_serde::from_slice(&bytes).unwrap();
+    let (mut s, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    let dirty = |s: &mut PlaySession| {
+        s.pickups.add_score(5);
+        s.grip = grip.clone();
+    };
+    dirty(&mut s);
+    s.as_seat(PlayerSlot(1), dirty);
+    assert!(s.restart_chapter());
+    let clean = |s: &mut PlaySession| (s.pickups.score(), s.grip.passes(7));
+    assert_eq!(clean(&mut s), (0, false), "the host");
+    assert_eq!(
+        s.as_seat(PlayerSlot(1), clean),
+        Some((0, false)),
+        "the client"
+    );
+}
+
+/// T09-855: the app drops its scope when the level is put back, so the session's view does too.
+#[test]
+fn a_level_put_back_is_seen_without_the_scope() {
+    let (mut s, _, _) = level();
+    s.update(&PlayInput::default(), DT);
+    s.set_sniper_zoom(0.25, 4.0);
+    assert!(s.restart_chapter());
+    assert!(s.take_restored());
+    assert!(!s.is_zoomed());
+}
+
+/// T09-855: "Restart Chapter" is not a level's start: statistics frozen by "Continue Playing"
+/// stay frozen, at the chapter's time.
+#[test]
+fn a_restart_leaves_the_statistics_frozen() {
+    let (mut s, _, _) = level();
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+    }
+    s.game_mode_mut().set_lives_state(0, true);
+    s.continue_after_game_over();
+    assert!(s.game_mode().frozen_at().is_some_and(|t| t > 1.0));
+    assert!(s.restart_chapter());
+    assert!(
+        s.game_mode().frozen_at().is_some_and(|t| t < 0.5),
+        "{:?}",
+        s.game_mode().frozen_at()
+    );
+    // A chapter saved before "Continue Playing" gives lives back: a death takes one, as ever.
+    use crate::rules::GameMode as _;
+    s.game_mode_mut().set_lives_state(2, false);
+    let mut mode = *s.game_mode();
+    assert_eq!(mode.on_player_death(), crate::rules::DeathOutcome::Respawn);
+    assert_eq!(mode.lives_left(), Some(1));
+}

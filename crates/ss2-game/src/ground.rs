@@ -898,6 +898,15 @@ impl Ground {
         }
     }
 
+    /// What the puppet stood on is gone (T09-855): a standing one looks for its floor at its next
+    /// step, although it does not move.
+    pub(crate) fn unsettle(&mut self) {
+        if matches!(self.footing, Footing::Standing(_)) {
+            self.footing = Footing::Unknown;
+            self.wait = 0;
+        }
+    }
+
     /// A puppet that stands at rest where a door or a mover's part has closed on it (T09-132): the
     /// resolve leaves a standing puppet alone, so the moving collider that came into its hull was
     /// never looked at. The original's solver pushes the body out of a kinematic part and has no

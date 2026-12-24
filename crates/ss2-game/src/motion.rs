@@ -174,6 +174,9 @@ pub struct Motion {
     /// `ma_fInitialSteerRadius` of a puppet that slows down for a goal inside its steering circle
     /// (`ma_bUseSteeringRadius` and `ma_bSlowDownWhenGPIsInSteerR`), metres; 0 for every other.
     pub steer_radius: f32,
+    /// `ma_fHorAngleForMaxSteering`, radians, of one that measures that radius anew while it
+    /// turns at this limit (`ma_bAdjustSteeringRadius`); `None` for every other.
+    pub steer_limit: Option<f32>,
 }
 
 /// The speeds of the enemy size classes 0 to 5 for a point that is run through; another value
@@ -402,10 +405,17 @@ impl Motion {
         } else {
             0.0
         };
+        let steer_limit = (steer_radius > 0.0 && on("ma_bAdjustSteeringRadius")).then(|| {
+            moving
+                .and_then(|m| float(m, "SMovingAbilities", "ma_fHorAngleForMaxSteering"))
+                .unwrap_or(45.0)
+                .to_radians()
+        });
         Some(Self {
             model,
             pass_speed,
             steer_radius,
+            steer_limit,
             environments,
             abilities,
             allowed_angle,

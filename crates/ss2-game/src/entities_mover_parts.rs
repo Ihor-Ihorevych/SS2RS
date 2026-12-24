@@ -500,7 +500,9 @@ impl GameplayWorld {
                 continue;
             };
             let Some((to, riding)) = carried else {
+                // T09-855: what it stood on is gone, so it looks for its floor, walking or not.
                 puppet.riding = None;
+                puppet.ground.unsettle();
                 continue;
             };
             puppet.riding = Some(riding);

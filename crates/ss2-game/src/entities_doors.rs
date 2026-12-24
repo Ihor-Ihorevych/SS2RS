@@ -399,7 +399,9 @@ impl GameplayWorld {
                 continue;
             };
             let Some((to, riding)) = carried else {
+                // T09-855: the hulls it stood on are gone, so it looks for its floor.
                 puppet.door_riding = None;
+                puppet.ground.unsettle();
                 continue;
             };
             puppet.door_riding = Some(riding);

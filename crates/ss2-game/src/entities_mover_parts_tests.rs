@@ -831,3 +831,21 @@ fn a_carried_placement_collides_with_its_own_hulls() {
     let (y, moving) = top_below(&physics, 0.0, 0.0).unwrap();
     assert!(moving && (y - 0.6).abs() < 1e-3, "{y}");
 }
+
+/// T09-855: the platform goes from under a puppet that stands still: it falls at once.
+#[test]
+fn a_puppet_whose_platform_goes_falls_although_it_stands_still() {
+    let (mut rig, spawned) = rig_with(vec![puppet_at(10, Vec3::new(1.0, 1.5, -1.0))]);
+    let id = spawned[0];
+    for _ in 0..60 {
+        tick(&mut rig);
+    }
+    assert_eq!(rig.world.puppet(id).unwrap().ground.platform(), Some(0));
+    // Another phase of its destruction: the part is not there any more.
+    rig.world.mover_parts.parts[0].phase = 1;
+    for _ in 0..60 {
+        tick(&mut rig);
+    }
+    let y = rig.world.puppet(id).unwrap().position.y;
+    assert!(y.abs() < 1e-3, "on the floor: {y}");
+}

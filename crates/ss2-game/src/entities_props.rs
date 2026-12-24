@@ -769,14 +769,15 @@ impl GameplayWorld {
         }
     }
 
-    /// The object ids of the models stored in the world that its props show (T09-154), for the
-    /// presentation to load ([`PropRuntime::model_key`] names them).
+    /// The object ids of the models stored in the world that its props started with (T09-154), for
+    /// the presentation to load ([`PropRuntime::model_key`] names them). A prop broken into a file
+    /// model by now is listed too: a restart or an earlier save shows it whole with no new load.
     #[must_use]
     pub fn in_world_prop_models(&self) -> BTreeMap<u32, String> {
         self.props
             .values()
-            .filter(|p| p.model_path.is_none())
-            .filter_map(|p| Some((p.in_world?, p.model_key()?.into_owned())))
+            .filter_map(|p| p.in_world)
+            .map(|object| (object, in_world_name(object)))
             .collect()
     }
 

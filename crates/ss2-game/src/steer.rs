@@ -5,8 +5,9 @@
 //! decompiled game code; `docs/re/puppet-entity-classes.md` lists the members). A puppet keeps one
 //! steering state (`en_iFeelerSteer`): 0 straight on, 1 or -1 steering round an obstacle, 2
 //! de-blocking. Two switches of the record turn the two behaviours off, `en_bDisableFeelers` and
-//! `en_bDisableDeblocking` (the engine also has a global switch for each; their defaults are not in
-//! the tree, so both are taken as on).
+//! `en_bDisableDeblocking` (the engine also has a global switch for each, both on by default).
+//! Its crowd push (`DoFlocking`) is off by default, so there is none here: see section 5.2 of the
+//! same page.
 //!
 //! - **De-blocking.** While the puppet wants to move, the check compares how far it is from a
 //!   reference position with a quarter of what it covers in a second from a standing start (its
@@ -232,6 +233,10 @@ impl Steering {
         let length = wanted.length();
         let dt = walk.dt;
         if dt.is_nan() || dt <= 0.0 || length / dt < MIN_WANTED_SPEED {
+            // T09-855: while de-blocking the timer is the time left of it, not the time held.
+            if self.mode == Mode::Deblocking {
+                self.timer = 0.0;
+            }
             self.mode = Mode::Straight;
             return wanted;
         }
