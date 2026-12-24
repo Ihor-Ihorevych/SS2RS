@@ -4639,6 +4639,10 @@ impl GameplayWorld {
     pub fn remove_player(&mut self, slot: u32) {
         let id = player_entity_id(slot);
         let _ = self.leave_ride(id);
+        // T09-855: what he carried is nobody's to put down once he is gone.
+        if self.carrier_slot() == slot {
+            self.release_prop(Vec3::ZERO);
+        }
         self.players.remove(&id);
         self.player_hulls.remove(&id);
     }

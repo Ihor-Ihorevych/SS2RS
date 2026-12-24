@@ -705,3 +705,33 @@ fn a_player_who_comes_back_is_protected_from_his_next_action() {
         assert!(!shielded(&mut s), "3 s are over: {slot:?}");
     }
 }
+
+// ---- T09-855: a second seat ----------------------------------------------------------------
+
+/// A prop in the hands of the player in `slot`.
+fn give_a_prop(s: &mut PlaySession, slot: u32) {
+    use ss2_sim::{Record, Transform};
+    let at = s.feet() + Vec3::new(0.0, 1.0, -2.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(7, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        ss2_sim::RecordValue::File("Models/Box.mdl".into()),
+    );
+    let id = s.gameplay_mut().spawn_records(&[record]).entities[0]
+        .1
+        .unwrap();
+    s.gameplay_mut().set_carrier_slot(slot);
+    assert!(s.gameplay_mut().take_prop(id));
+}
+
+#[test]
+fn a_teammate_who_leaves_lets_go_of_what_he_carried() {
+    let mut s = team();
+    give_a_prop(&mut s, 1);
+    s.unseat_player(PlayerSlot(1));
+    assert_eq!(s.gameplay_mut().carried_prop(), None);
+}
