@@ -14,6 +14,7 @@ mod author.
 
 - First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
 - Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
+- Saves survive updates of the game: a save made by an older beta still loads, and one that a version cannot read (made by a newer or by a much older version) is refused with a plain sentence in the load list instead of crashing, and is never touched; the quick save and the automatic save also cost less time in the middle of play (T08-022c).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
 - Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
@@ -92,20 +93,29 @@ mod author.
 
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
 - Computers whose graphics card has only OpenGL (no Vulkan or DirectX 12) can play: the game stopped as soon as a level opened. Anti-aliasing there is FXAA (T04-149).
+- A mod or damaged file can no longer close or freeze the game from a few places: models that break into each other, a looped sound of a few frames played fast, a throw with its speed limits the wrong way round, a shot of a billion bullets; and the touch controls no longer stop the game in a window much taller than wide (T12-025).
 - Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
 - Big fights run lighter: with 100 or more enemies on screen a frame takes about a sixth less time on the same PC (kicks between characters, the floor under each enemy and the models' positions no longer cost time for every enemy each frame); nothing in the game changes (T03-100).
 - Faster and sharper on a laptop's built-in graphics (Intel, AMD): until you choose an anti-aliasing yourself, the game takes the cheaper FXAA there instead of the original's 4x multisampling, which made it lower the picture's resolution (T04-150).
+- Faster on a laptop's built-in graphics: the game smooths the picture (FXAA) at the size it draws it at instead of after stretching it, lowers its resolution by what your graphics chip really takes, raises it again where a level is lighter, and no longer stays small for good after one slow moment (T04-151).
+- On a computer whose processor is the slow part, the picture no longer loses resolution in a big fight, which did not make it any faster (T04-152).
 - Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
 - Windows: the downloaded game starts on a PC without Microsoft's Visual C++ package, instead of saying that `VCRUNTIME140.dll` was not found (T12-022).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
 - Co-op: the Use key of the player who joined shows the markers of the way (beacon and objectives) on his screen too (T08-111).
+- Less stutter in play: the weapons that a later chapter of a level hands out are read while the level loads, not in the frame they are first held (T08-112).
 - Co-op: when the player who joined dies, his view sinks over the body as the host's does, and after a fall out of the level it stays where he fell and watches the body fall (T08-111).
 - Fights no longer stutter when an enemy is blown apart for the first time or a weapon, ammunition or armour first drops: what they need is read behind the loading screen, which takes a moment longer (T03-099).
 - Kleerofski's arena (`4_4`): if the last circle closes while his hand is closing a diamond, he now keeps seeing through walls for the second part of the fight, as in the original, instead of being set back to normal sight a moment later (T09-857).
 - Co-op: the others no longer hear and see a gun fired while a player throws a prop or fires the guns of a vehicle (T08-111).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
+- Minimising the window holds the level behind the pause menu instead of letting enemies shoot you unseen, and a co-op host with its window minimised no longer keeps a processor core busy (T03-101).
+- Coming back to the game with Alt+Tab gives the mouse back to the game at once; a pause of many seconds (the computer slept, a program held the game) no longer counts as playing time or lets enemies and shots jump ahead (T03-101).
+- If the graphics card stops working in the middle of a level (a driver reset or update), the game saves, says so in plain words and ends, and no longer ends with a crash report (T03-101).
+- After a reset of the graphics driver the game waits a few seconds for the card and goes on, instead of ending at the first try (T03-102).
+- A level that cannot be loaded says why over the level list (T03-102).
 - The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).
 - Co-op: launch pads throw the other players the moment they step on one, without a jerk (T08-097).
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way, and so does who joins in the middle of a level (T08-096, T08-098).

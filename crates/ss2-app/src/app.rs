@@ -43,9 +43,7 @@ use ss2_platform_api::{
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, WindowMode,
 };
 use ss2_render::{Renderer, WorldBatch};
-use ss2_render_api::quality::{
-    DynamicResolution, DynamicResolutionConfig, QualitySettings, ShadowQuality,
-};
+use ss2_render_api::quality::{DynamicResolution, QualitySettings, ShadowQuality};
 use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
@@ -133,6 +131,8 @@ mod setup_screen;
 mod slots_screen;
 #[path = "app_touch.rs"]
 mod touch;
+#[path = "app_trouble.rs"]
+mod trouble;
 use crate::touch_overlay::TouchPrefs;
 use ss2_platform::touch_controls::TouchControls;
 
@@ -923,6 +923,8 @@ struct App {
     /// away, T03-008): `window_focused` is the one when the other is not.
     os_focused: bool,
     in_background: bool,
+    /// The window has no area (minimised, T03-101): nothing can be drawn and nobody looks, so a level in play is held.
+    minimised: bool,
     /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
     hud: HudView,
     settings_path: Option<PathBuf>,
@@ -1350,6 +1352,7 @@ impl App {
             window_focused: true,
             os_focused: true,
             in_background: false,
+            minimised: false,
             hud,
             settings_path,
             screenshot_dir,
@@ -1403,7 +1406,7 @@ impl App {
             quality_chosen: loaded.quality_chosen,
             resolution_chosen: loaded.resolution_chosen,
             install_ramp,
-            dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
+            dynres: DynamicResolution::new(crate::gpu_scale::config(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             pending_team: Vec::new(),
@@ -1432,14 +1435,11 @@ impl App {
 
     /// A new dynamic-resolution controller for the ceiling `self.quality` sets (a fresh one starts at the ceiling).
     fn rebuild_dynamic_resolution(&mut self) {
-        self.dynres = DynamicResolution::new(
-            DynamicResolutionConfig::default(),
-            self.quality.render_scale,
-        )
-        .unwrap_or_else(|_| {
-            DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
-                .expect("the default config and a ceiling of 1.0 are always valid")
-        });
+        self.dynres = DynamicResolution::new(crate::gpu_scale::config(), self.quality.render_scale)
+            .unwrap_or_else(|_| {
+                DynamicResolution::new(crate::gpu_scale::config(), 1.0)
+                    .expect("the default config and a ceiling of 1.0 are always valid")
+            });
     }
 
     /// Keep this frame's stage times if it was one of play from start to end, and log the report when one is due.
@@ -3277,6 +3277,15 @@ impl App {
             }
             return;
         }
+        // T03-101: a level is played at steps of at most a tenth of a second, as the original's world is and as the player's
+        // own walking already was (`ss2_physics::controller::MAX_FRAME`). A frame that took longer (the machine slept, a
+        // debugger stopped it, a disk spun up, the window was dragged) is not played to its end: the whole stall went into
+        // the level's time (the statistics and the par time), every enemy's and door's clock, and every shot's flight.
+        let dt = if matches!(self.phase, Some(Phase::Playing(_))) {
+            dt.min(MAX_WORLD_STEP)
+        } else {
+            dt
+        };
         // T09-577: at the next frame, when the chapter's first one is whole.
         if self.state.scene == Scene::Playing && std::mem::take(&mut self.autosave_due) {
             self.autosave();
@@ -3303,7 +3312,10 @@ impl App {
                                 self.coop_leave = Some(format!("Cannot load {name}: {e}"));
                             }
                             self.drop_pending_carry();
-                            self.phase = Some(Phase::Picking(self.new_picker()));
+                            // T03-102: with the reason over the list; it was only in the log.
+                            let mut picker = self.new_picker();
+                            picker.set_note(&trouble::level_failure(&name, &id, &e));
+                            self.phase = Some(Phase::Picking(picker));
                         }
                     }
                 }
@@ -4210,8 +4222,8 @@ impl App {
             match self.enter_step(visible) {
                 Ok(more) => more,
                 Err(e) => {
-                    self.failure = Some(e);
-                    self.exit = true;
+                    // T03-101: the upload after a rebuilt device is where a graphics card that is out of memory shows.
+                    self.stop_for_graphics(&e);
                     return;
                 }
             }
@@ -5464,7 +5476,9 @@ impl App {
             let on = self.dev.gpu_times_on();
             // `SS2_FRAME_STATS=1` logs the pass times with each report.
             let logged = self.stats.as_ref().is_some_and(FrameStats::reports);
-            let supported = renderer.set_gpu_timing(on || logged);
+            // T04-151: the render scale follows the GPU's time, so a game that has it on times its passes.
+            let supported =
+                renderer.set_gpu_timing(on || logged || self.quality.dynamic_resolution);
             let times = renderer.gpu_pass_times();
             self.dev.set_gpu_lines(match (on, supported, times) {
                 (false, ..) => Vec::new(),
@@ -5557,8 +5571,8 @@ impl App {
             stats.record_wait(renderer.picture_wait());
         }
         if let Some(Err(e)) = rendered {
-            self.failure = Some(format!("rendering failed: {e}"));
-            self.exit = true;
+            // T03-101: what the graphics card cannot do any more ends the program, with the game saved and a plain word.
+            self.stop_for_graphics(&format!("rendering failed: {e}"));
             return;
         }
         if self.capture_pending && self.canvas().is_some() {
@@ -5599,6 +5613,9 @@ fn pauses_the_game(event: &LifecycleEvent, phone: bool) -> bool {
 
 /// How far the stick must be pushed to count as held (the navigator's own dead zone).
 const STICK_NEUTRAL: f32 = 0.5;
+
+/// The longest step, in seconds, by which a level in play advances in one frame (T03-101).
+const MAX_WORLD_STEP: f32 = 0.1;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
@@ -5763,6 +5780,11 @@ impl AppHandler for App {
                 self.apply_focus();
                 if pauses_the_game(&event, cfg!(target_os = "android")) {
                     self.pause_if_playing();
+                } else if focused && self.is_playing() {
+                    // T03-101: the platform let go of the mouse when the focus went (the system drops the grab with it): it is
+                    // taken again as the focus comes back, and not only by the click that used to be the way (a click
+                    // that fired a shot, and until it the cursor roamed over the desktop with the camera turning).
+                    self.capture_cursor(true);
                 }
             }
             // T03-008: the app went to the background (Android) or came back: the sound is off and the game held
@@ -5784,6 +5806,8 @@ impl AppHandler for App {
                     width, height, ..
                 }),
             ) => {
+                // T03-101: a window of no area is a minimised one; the next size is its restoring.
+                self.minimised = width == 0 || height == 0;
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(width, height);
                 }
@@ -5894,6 +5918,13 @@ impl AppHandler for App {
             self.begin_coop_wait(args);
         }
         self.start_boot_movies();
+        // T03-101: a minimised window cannot be looked at: the level stands behind the pause menu until the player comes back
+        // and goes on (in a co-op game the menu does not stop the others' world, as ever). Not while the level is still being
+        // put on the GPU, which stands by itself. Asked every frame, not only as the window goes: a level that finishes
+        // loading behind the task bar starts under the menu too.
+        if self.minimised && !self.entering() {
+            self.pause_if_playing();
+        }
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
         self.dev.record_frame(frame.delta);
@@ -5925,12 +5956,24 @@ impl AppHandler for App {
             self.run_menu_commands(commands);
         }
         self.profile_trip_return();
-        // T04-020b: feed this frame's real wall-clock time (not a fixed-step or simulation time) into the
-        // dynamic-resolution controller and apply whatever render scale it (or the quality setting, when
-        // dynamic resolution is off) decides on, before `self.redraw()` below draws this frame.
+        // T04-020b: feed the dynamic-resolution controller and apply whatever render scale it (or the quality
+        // setting, when dynamic resolution is off) decides on, before `self.redraw()` below draws this frame. T04-151: it is
+        // fed the time the GPU took for the last pictures when the device gives it (`gpu_scale`), else this frame's real
+        // wall-clock time (not a fixed-step or simulation time).
         if let Some(renderer) = &mut self.renderer {
             let scale = if self.quality.dynamic_resolution {
-                self.dynres.frame(dt * 1000.0)
+                let playing = self.state.scene == Scene::Playing;
+                // Asked for here as well, so that the first frame to ask has times to wait for.
+                let timed = renderer.set_gpu_timing(true);
+                match crate::gpu_scale::controller_input(
+                    timed.then(|| renderer.gpu_pass_times()),
+                    dt * 1000.0,
+                    playing,
+                    crate::gpu_scale::config().target_ms,
+                ) {
+                    Some(ms) => self.dynres.frame(ms),
+                    None => self.dynres.scale(),
+                }
             } else {
                 self.quality.render_scale
             };
@@ -6028,6 +6071,7 @@ impl AppHandler for App {
             self.game.video.max_fps,
             self.window_focused,
             keeps_rate,
+            self.minimised,
         ));
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
@@ -6162,7 +6206,7 @@ pub(crate) const PHONE_RENDER_SCALE: f32 = 0.75;
 
 /// The bias the models' levels are chosen by: the quality's own on top of the install's `ren_fLODBias`
 /// ([`crate::level_session::install_lod_bias`]), as the particle amount of the install is kept under the quality's.
-fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
+pub(crate) fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
     with_install_bias(
         quality.lod_bias,
         vfs.map_or(0.0, crate::level_session::install_lod_bias),

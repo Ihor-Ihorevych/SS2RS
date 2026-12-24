@@ -63,7 +63,7 @@ fn a_refused_picture_does_not_end_a_game_under_way() {
     };
     let device = r.device_for_tests().clone();
     // As `request_gpu` does for a window.
-    crate::gpu_errors::go_on_after_errors(&device);
+    crate::gpu_errors::go_on_after_errors(&device, &crate::gpu::LostSignal::new());
     for _ in 0..3 {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("not for copies"),

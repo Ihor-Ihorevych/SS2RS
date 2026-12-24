@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::play::TEST_ROOM_ID;
 use ss2_platform_api::{GamepadId, ScriptStep, run_script};
+use ss2_render_api::quality::DynamicResolutionConfig;
 use ss2_ui::ScreenId;
 
 #[test]
@@ -72,6 +73,24 @@ fn session(a: &App) -> &PlaySession {
         Some(Phase::Playing(p)) => &p.session,
         _ => panic!("not playing"),
     }
+}
+
+/// T12-024: a test that calls `run_script` once per frame, in a loop, must still play a game in
+/// which time passes (the first frame of every call used to have a delta of zero, so such a test
+/// ran a world that stood still, and passed).
+#[test]
+fn a_script_of_one_frame_at_a_time_lets_the_clock_and_the_level_run() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let (clock, time) = (a.clock, session(&a).stats().time);
+    for _ in 0..60 {
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+    let passed = (a.clock - clock).as_secs_f32();
+    assert!((passed - 1.0).abs() < 0.01, "a second of frames: {passed}");
+    let ran = session(&a).stats().time - time;
+    assert!(ran > 0.9, "the level's own time ran: {ran}");
 }
 
 #[test]
@@ -243,8 +262,7 @@ fn digit_keys_and_the_wheel_route_to_weapon_switching_while_playing_without_a_cr
 /// explodes.
 #[test]
 fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
-    // Batches of frames: a `run_script` call's first frame has a zero delta, so one frame per
-    // call would never advance sim time (see the T09-039 test below).
+    // Batches of frames, so that the loop does not stop to look at the clock on every frame.
     const FRAME_BATCH: usize = 8;
 
     let dir = ss2_testkit::require_game_data!();
@@ -322,12 +340,8 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
 /// projectile itself — a flying rocket is never an impact mark, the explosion leaves one, and it
 /// is gone again about 1 s of *sim* time later, not any wall-clock measurement of this test.
 ///
-/// Frames are run in batches of `FRAME_BATCH` rather than one `run_script` call per frame
-/// (as the sibling test above now does too): `run_script`'s own `DELTA` only applies from the *second*
-/// frame of a given call on (its `report.frames == 0` guard, there to give the very first frame
-/// of a whole script a zero delta), so a call of one `ScriptStep::Frame` at a time never actually
-/// advances sim time at all — every batch here still wastes its own first frame the same way, but
-/// the other `FRAME_BATCH - 1` do not.
+/// Frames are run in batches of `FRAME_BATCH`, as the sibling test above does. Every frame of a
+/// `run_script` call has a delta of 1/60 s (T12-024; the first frame of a call used to have none).
 #[test]
 fn firing_records_a_projectile_marker_and_its_impact_mark_fades_then_expires() {
     const FRAME_BATCH: usize = 8;
@@ -467,7 +481,10 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     // Resume (the first pause item).
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.is_playing());
+    let time = session(&a).stats().time;
     run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 20));
+    // (T12-024) Without this, a game in which no time passes would pass the next line as well.
+    assert!(session(&a).stats().time > time, "the world runs again");
     assert_eq!(session(&a).feet(), paused_at, "W was released by the pause");
     // Pause again and quit to the menu: the level is gone.
     run_script(&mut a, tap(KeyCode::Escape));
@@ -1283,16 +1300,27 @@ fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resoluti
     )
     .unwrap();
     assert_eq!(a.renderer.as_ref().unwrap().render_scale(), 1.0);
+    // T04-151: a device that times its passes is steered by the GPU's time, which has not come back for a first frame, so the
+    // wall-clock time stands for nothing there; one that cannot is steered by the wall-clock time.
+    let timed = a.renderer.as_mut().unwrap().set_gpu_timing(true);
     // The render itself (there is no window, so it has nowhere to draw) may fail after this and set
     // `a.exit`/`a.failure`; this test only cares what happened to the render scale before that.
     let _ = a.frame(&FrameInfo {
         index: 0,
         delta: Duration::from_millis(50),
     });
-    assert!(
-        a.renderer.as_ref().unwrap().render_scale() < 1.0,
-        "a 50 ms frame against a 10 ms target steps the scale down"
-    );
+    let scale = a.renderer.as_ref().unwrap().render_scale();
+    if timed {
+        assert_eq!(
+            scale, 1.0,
+            "no GPU times yet: a long wall-clock frame says nothing"
+        );
+    } else {
+        assert!(
+            scale < 1.0,
+            "a 50 ms frame against a 10 ms target steps the scale down"
+        );
+    }
 }
 
 #[test]
@@ -1381,13 +1409,13 @@ fn fire_key(a: &mut App, pressed: bool) {
     );
 }
 
-/// Run frame pairs (the first frame of a script call has no time step, the second has) until the
-/// session reports an explosion, returning its direct damage; panics after 20 s of wall time.
+/// Run frames, one at a time (the session's list of explosions is the last frame's alone), until
+/// the session reports an explosion, returning its direct damage; panics after 20 s of wall time.
 fn run_until_explosion(a: &mut App) -> ss2_game::projectile::Explosion {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         assert!(Instant::now() < until, "nothing exploded");
-        run_script(a, [ScriptStep::Frame, ScriptStep::Frame]);
+        run_script(a, [ScriptStep::Frame]);
         if let Some(e) = session(a).last_explosions().first() {
             return *e;
         }
@@ -1432,7 +1460,7 @@ fn the_klodovik_gun_fires_its_blast_and_spends_one_klodovik() {
     let until = Instant::now() + Duration::from_secs(20);
     while klodoviks(&a) == 3 {
         assert!(Instant::now() < until, "nothing thrown");
-        run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+        run_script(&mut a, [ScriptStep::Frame]);
     }
     fire_key(&mut a, false);
     let e = run_until_explosion(&mut a);
@@ -2034,6 +2062,9 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     assert_eq!(session(&a).stats().time, time, "the world stands");
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.level_end.is_none() && a.is_playing());
+    // (T12-024) And it goes on once "Continue" is chosen: the line above would hold in a world that never ran.
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 10));
+    assert!(session(&a).stats().time > time, "the world runs again");
 
     a.show_statistics(Some(TEST_ROOM_ID.to_string()));
     run_script(&mut a, tap(KeyCode::Enter));
@@ -2539,6 +2570,69 @@ fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot()
     );
     until_playing(&mut a);
     crate::save_writer::flush();
+}
+
+/// T08-022c: a save of another version, or of a level this game does not have, is refused in the menu with a plain
+/// sentence; the game being played goes on and the file is not touched.
+#[test]
+fn a_save_that_cannot_be_loaded_says_why_and_leaves_the_game_and_the_file_alone() {
+    use ss2_game::save_game::{FORMAT, SaveGame, SaveInfo};
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    let file = |name: &str, level: &str, format: u32| {
+        let path = folder.path().join(name);
+        let save = SaveGame {
+            info: SaveInfo {
+                level_id: level.to_string(),
+                format,
+                build: "99.0.0".to_string(),
+                ..SaveInfo::default()
+            },
+            weapons: None,
+            state: vec![1, 2, 3],
+        };
+        save.write(&path).unwrap();
+        path
+    };
+    let newer = file("newer.ss2save", TEST_ROOM_ID, FORMAT + 1);
+    let kept = std::fs::read(&newer).unwrap();
+    let said = a.load_save(Some(newer.clone())).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    assert_eq!(std::fs::read(&newer).unwrap(), kept);
+    // The same layout, a state this build cannot read, from a later version.
+    let state = file("state.ss2save", TEST_ROOM_ID, FORMAT);
+    let said = a.load_save(Some(state)).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    // A level that is not there.
+    let gone = file("gone.ss2save", "a_level_of_a_mod_that_is_gone", FORMAT);
+    let said = a.load_save(Some(gone)).unwrap_err();
+    assert!(said.contains("a_level_of_a_mod_that_is_gone"), "{said}");
+    // Nothing was given up for any of them.
+    assert!(a.is_playing() && a.pending_load.is_none());
+    crate::save_writer::flush();
+}
+
+/// T08-022c: the copy of the state that the frame takes gives the thread the save the frame would have encoded.
+#[test]
+fn a_save_encoded_by_the_thread_is_the_save_the_frame_would_have_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    a.write_save_with("later.ss2save", "", true).unwrap();
+    a.write_save_with("now.ss2save", "", false).unwrap();
+    crate::save_writer::flush();
+    let read = |name: &str| ss2_game::save_game::SaveGame::read(&folder.path().join(name)).unwrap();
+    let (later, now) = (read("later.ss2save"), read("now.ss2save"));
+    assert!(!now.state.is_empty());
+    assert_eq!(later.state, now.state);
+    assert_eq!(later.info, now.info);
 }
 
 /// T09-579: the carry of a finished level does not reach a new game or a picked level.

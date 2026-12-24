@@ -89,7 +89,7 @@ fn tilt_rotation(pitch: f32) -> ss2_core::math::Quat {
 }
 
 /// What the session keeps of the ride the player sits in.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct RideDrive {
     ride: EntityId,
     body: Walker,

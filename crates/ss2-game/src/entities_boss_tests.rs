@@ -32,6 +32,27 @@ fn height_at(origin: Vec3, velocity: Vec3, distance: f32) -> f32 {
 }
 
 #[test]
+fn a_throw_window_the_wrong_way_round_is_no_window() {
+    // A mod's parameter file may give a minimum above the maximum (or a NaN): `f32::clamp` would panic on it.
+    let mut description = ThrowDescription::named(Some("ThrowItem"));
+    description.min_speed = 40.0;
+    description.max_speed = 20.0;
+    let origin = Vec3::new(0.0, 6.0, 0.0);
+    let target = Vec3::new(12.0, 0.0, 0.0);
+    assert!(
+        description
+            .launch_velocity(origin, target, Vec3::ZERO, G)
+            .is_finite()
+    );
+    description.max_speed = f32::NAN;
+    assert!(
+        description
+            .launch_velocity(origin, target, Vec3::ZERO, G)
+            .is_finite()
+    );
+}
+
+#[test]
 fn an_item_throw_lands_short_of_the_target_by_the_under_hit() {
     let origin = Vec3::new(0.0, 6.0, 0.0);
     let target = Vec3::new(12.0, 0.0, 0.0);

@@ -213,8 +213,12 @@ mod tests {
         assert!(weapons.is_loaded(AUTO_SHOTGUN));
         assert!(views.holds(AUTO_SHOTGUN, false));
         assert!(!views.holds(AUTO_SHOTGUN, true));
-        // Not found in this level and not carried: read only if it is ever taken up.
-        assert!(!views.holds(COLT, false));
+        // Read only if the level has it (lying, made by a spawner or given by a chapter, T08-112) or it is carried;
+        // one that is none of these is read when it is first taken up.
+        assert_eq!(
+            views.holds(COLT, false),
+            gameplay.level_weapons().contains(&COLT)
+        );
         // The bodies of the players of a co-op game, only when there may be some.
         let count = |bodies| {
             let all = steps(&gameplay, None, false, bodies, &[]);

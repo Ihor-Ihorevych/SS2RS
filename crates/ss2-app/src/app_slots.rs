@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ss2_game::save_game::{SaveInfo, SaveTotals, backup_path};
+use ss2_game::save_game::{SaveGameError, SaveInfo, SaveTotals, backup_path};
 use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
 use ss2_ui::{DrawList, UiInput};
@@ -19,6 +19,8 @@ use crate::loading_screen::level_picture;
 
 /// What stands for the level of a save that cannot be read.
 const DAMAGED: &str = "Damaged save";
+/// What stands for the level of a save whose header another version of the game wrote (T08-022c).
+const OTHER_VERSION: &str = "Save of another version";
 
 /// The name a save is listed by: the one the player typed, else what its file is called ("QUICK SAVE",
 /// "AUTOSAVE", "SAVE 0003").
@@ -117,6 +119,10 @@ fn details(info: &SaveInfo) -> Vec<String> {
     if !mods.is_empty() {
         lines.push(format!("mods: {mods}"));
     }
+    // T08-022c: a save this build refuses (the player sees why before choosing it).
+    if let Err(refused) = info.check_format() {
+        lines.insert(0, refused.to_string());
+    }
     lines
 }
 
@@ -144,8 +150,12 @@ pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemT
                 .or_else(|_| SaveInfo::read(&backup_path(&path)))
                 .unwrap_or_else(|e| {
                     tracing::warn!("cannot read the save {file}: {e}");
+                    let other = !matches!(
+                        e,
+                        SaveGameError::NotASave | SaveGameError::Damaged | SaveGameError::Io(_)
+                    );
                     SaveInfo {
-                        level_name: DAMAGED.to_string(),
+                        level_name: if other { OTHER_VERSION } else { DAMAGED }.to_string(),
                         ..SaveInfo::default()
                     }
                 });
@@ -475,6 +485,7 @@ mod tests {
             mods: Vec::new(),
             totals: None,
             debris: Vec::new(),
+            ..Default::default()
         };
         let save = ss2_game::save_game::SaveGame {
             info,
