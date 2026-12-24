@@ -614,3 +614,26 @@ fn a_kick_through_every_phase_blasts_once() {
     assert_eq!(world.take_model_breaks().len(), 2);
     assert_eq!(world.take_death_explosions().len(), 1);
 }
+
+/// T09-855: the effects on a model end when a phase of it breaks, not on one that stays.
+#[test]
+fn an_effect_on_a_model_that_stays_goes_on() {
+    let effect = |parent| {
+        Record {
+            parent: Some(parent),
+            ..Record::new(2, "CEffectEntity")
+        }
+        .member("CEffectEntity", "en_bAutoStart", RecordValue::Int(1))
+    };
+    let kept = model(1).member(
+        "CStaticModelProperties",
+        "ep_bDisableDestruction",
+        RecordValue::Int(1),
+    );
+    for (record, emits) in [(kept, true), (model(1), false)] {
+        let (mut world, ids) = world(&[record, effect(1)], vec![palm(1)]);
+        hit(&mut world, 1000.0, DamageType::Piercing);
+        let _ = world.settle_scenery();
+        assert_eq!(world.effect_emitting(ids[1]), Some(emits));
+    }
+}
