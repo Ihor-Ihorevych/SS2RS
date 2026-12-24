@@ -44,13 +44,10 @@ fn the_woken_props_of_some_levels_settle_and_stay_in_the_level() {
     // By class of hulls: woken, gone more than 3 m down, still awake at the end.
     let mut table: BTreeMap<String, [usize; 3]> = BTreeMap::new();
     for want in ["1_1_jungle", "2_3_branchester", "3_2_chifang_city", "7_1"] {
-        let Some(info) = levels
+        let info = levels
             .iter()
             .find(|l| l.id.to_ascii_lowercase().starts_with(want))
-        else {
-            println!("no level {want}");
-            continue;
-        };
+            .unwrap_or_else(|| panic!("no level {want}"));
         let scene = load_level(&vfs, &info.wld, &options, &mut |_| {}).unwrap();
         let mut physics = build_static(&scene).unwrap();
         let bytes = vfs.read(&info.wld).unwrap();
@@ -98,4 +95,9 @@ fn the_woken_props_of_some_levels_settle_and_stay_in_the_level() {
         println!("{}: woken, down, awake {here:?}", info.id);
     }
     println!("{table:#?}");
+    let down: usize = table.values().map(|row| row[1]).sum();
+    let awake: usize = table.values().map(|row| row[2]).sum();
+    assert_eq!(down, 0, "props left their level");
+    // As many as with every prop swept as the ball.
+    assert!(awake <= 14, "{awake} did not settle");
 }

@@ -24,40 +24,11 @@ const LYING: f32 = 0.7;
 /// An axis whose upward part is under this rolls (about 17 degrees from level).
 const ROLLS: f32 = 0.3;
 
-/// How many times its thickness a single hull may be long and still be swept as itself.
-const COMPACT: f32 = 4.0;
-
-/// Whether `hull` is a trunk, a plank or a pole.
-fn long(hull: &PlacedHull) -> bool {
-    match hull.kind {
-        HullKind::Sphere { .. } => false,
-        HullKind::Box { half } => half.max_element() > COMPACT * half.min_element(),
-        HullKind::Capsule {
-            half_length,
-            radius,
-        }
-        | HullKind::Cylinder {
-            half_length,
-            radius,
-        } => half_length > COMPACT * radius,
-    }
-}
-
-/// What a free prop with `hulls`, its origin at `position`, is swept as; empty for one that moves
-/// as the ball: one of too many hulls, or a single long one. Measured on the levels' woken props
-/// (`tests/prop_rest.rs`): the logs of `2_3_branchester`, which lie into each other in their
-/// piles, were thrown out of the level when they were swept as long as they are.
+/// What a free prop with `hulls`, its origin at `position`, is swept as; empty for one of more
+/// than [`MAX_PARTS`], which moves as the ball. A cylinder, which cannot probe the world, is the
+/// capsule inside it when it lies (the same side, so it rolls with no corners) and the box round
+/// it when it stands.
 pub(crate) fn parts(hulls: &[PlacedHull], position: Vec3) -> Vec<Whole> {
-    match hulls {
-        [one] if long(one) => Vec::new(),
-        _ => shapes(hulls, position),
-    }
-}
-
-/// Every hull of `hulls` as a shape that can probe the world. A cylinder, which cannot, is the capsule
-/// inside it when it lies (the same side, so it rolls with no corners) and the box round it when
-/// it stands. Empty for more than [`MAX_PARTS`].
-fn shapes(hulls: &[PlacedHull], position: Vec3) -> Vec<Whole> {
     if hulls.len() > MAX_PARTS {
         return Vec::new();
     }
@@ -110,7 +81,7 @@ pub(crate) fn clear<S: SpatialQuery + ?Sized>(
     filter: &QueryFilter,
 ) -> bool {
     let mut found = Vec::new();
-    shapes(hulls, Vec3::ZERO).iter().all(|part| {
+    parts(hulls, Vec3::ZERO).iter().all(|part| {
         found.clear();
         physics
             .overlap(&shrunk(part.shape), part.middle, filter, &mut found)
@@ -119,7 +90,7 @@ pub(crate) fn clear<S: SpatialQuery + ?Sized>(
     })
 }
 
-/// The level axis a prop rolls about: that of one long round hull that lies.
+/// The level axis a prop rolls about: that of one round hull, longer than thick, that lies.
 pub(crate) fn rolling_axis(hulls: &[PlacedHull]) -> Option<Vec3> {
     let [hull] = hulls else {
         return None;
@@ -136,7 +107,7 @@ pub(crate) fn rolling_axis(hulls: &[PlacedHull]) -> Option<Vec3> {
         return None;
     };
     let axis = hull.rotation * Vec3::Y;
-    if half_length <= radius || long(hull) || axis.y.abs() >= ROLLS {
+    if half_length <= radius || axis.y.abs() >= ROLLS {
         return None;
     }
     Vec3::new(axis.x, 0.0, axis.z).try_normalize()

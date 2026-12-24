@@ -1103,3 +1103,75 @@ fn a_prop_does_not_turn_into_the_floor() {
     assert_eq!(prop.rotation, Quat::IDENTITY);
     assert_eq!(prop.spin, Vec3::ZERO);
 }
+
+#[test]
+fn the_boxes_round_two_turned_props_may_overlap_without_a_kick() {
+    let (mut world, mut physics, ids) = world(&[
+        prop(1, [0.0, 0.5, 0.0], BOX),
+        prop(2, [1.3, 0.5, -1.1], BOX),
+    ]);
+    // Two planks side by side on a slant, well apart, each in the box round the other.
+    let slant = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_4);
+    let plank = TemplateHull {
+        kind: HullKind::Box {
+            half: Vec3::new(2.0, 0.5, 0.2),
+        },
+        ..cube(100.0).hulls[0].clone()
+    };
+    for &id in &ids {
+        let at = at(&world, id);
+        let placed = vec![plank.place(at, slant, 1.0)];
+        world.props.get_mut(&id).unwrap().turn_to(slant, at, placed);
+    }
+    let other = at(&world, ids[1]);
+    let way = Vec3::new(1.0, 0.0, 1.0).normalize();
+    world.wake_prop(ids[0]).unwrap().kick(way * 4.0);
+    let mut fastest: f32 = 0.0;
+    for _ in 0..30 {
+        run(&mut world, &mut physics, DT);
+        let body = world.props[&ids[0]].loose.unwrap();
+        fastest = fastest.max(body.velocity().length());
+    }
+    assert!(fastest <= 4.0, "{fastest}");
+    assert_eq!(at(&world, ids[1]), other);
+}
+
+/// T09-814: the ball at the bottom of the middle of a thing drops past a step its legs are on.
+#[test]
+fn a_thing_with_two_legs_on_a_step_does_not_sink_into_it() {
+    let leg = HullKind::Box {
+        half: Vec3::new(0.05, 0.3, 0.05),
+    };
+    let seat = HullKind::Box {
+        half: Vec3::new(0.4, 0.05, 0.4),
+    };
+    let chair = [
+        (seat, Vec3::Y * 0.65),
+        (leg, Vec3::new(0.35, 0.3, 0.35)),
+        (leg, Vec3::new(-0.35, 0.3, 0.35)),
+        (leg, Vec3::new(0.35, 0.3, -0.35)),
+        (leg, Vec3::new(-0.35, 0.3, -0.35)),
+    ];
+    let (mut world, mut physics, id) = shaped(&chair, Vec3::Y, Quat::IDENTITY);
+    // A step 0.2 m high under the legs of one side only.
+    let quad = |x0: f32, x1: f32, y: f32| {
+        [
+            Vec3::new(x0, y, -5.0),
+            Vec3::new(x1, y, -5.0),
+            Vec3::new(x1, y, 5.0),
+            Vec3::new(x0, y, 5.0),
+        ]
+    };
+    let corners = [quad(-5.0, 5.0, 0.0), quad(0.25, 1.0, 0.2)].concat();
+    let ground = TriMesh::new(&corners, &[0, 2, 1, 0, 3, 2, 4, 6, 5, 4, 7, 6]).unwrap();
+    physics
+        .set_static(ground, vec![Default::default(); 4])
+        .unwrap();
+    run(&mut world, &mut physics, 6.0);
+    assert!(
+        (foot(&world, id) - 0.2).abs() < 0.02,
+        "{}",
+        foot(&world, id)
+    );
+    lies_still(&mut world, &mut physics, id);
+}

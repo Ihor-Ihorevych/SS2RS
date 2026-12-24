@@ -297,6 +297,15 @@ impl GameplayWorld {
             let Some((own, their)) = collide(before, normal, mass, other_mass) else {
                 continue;
             };
+            // T09-814: the boxes round two turned props overlap where their hulls are apart. Only
+            // one the step did stop ran into the other: the rest keeps its speed and gets no kick.
+            let stopped =
+                self.props.get(&id).and_then(|p| p.loose).is_some_and(|b| {
+                    (b.velocity() - before).dot(normal) >= -0.5 * before.dot(normal)
+                });
+            if !stopped {
+                continue;
+            }
             let Some(prop) = self.props.get_mut(&id) else {
                 continue;
             };

@@ -36,13 +36,6 @@ fn every_hull_is_a_part_and_a_cylinder_is_a_shape_that_probes() {
     let ball = hull(HullKind::Sphere { radius: 0.5 }, Quat::IDENTITY);
     assert_eq!(parts(&[ball, ball], origin).len(), 2);
     assert!(parts(&[ball; MAX_PARTS + 1], origin).is_empty());
-    // A trunk moves as the ball, and does not roll.
-    let trunk = HullKind::Cylinder {
-        half_length: 5.0,
-        radius: 0.5,
-    };
-    assert!(parts(&[hull(trunk, lying())], origin).is_empty());
-    assert_eq!(rolling_axis(&[hull(trunk, lying())]), None);
 }
 
 #[test]
