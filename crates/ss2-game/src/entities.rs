@@ -6224,7 +6224,9 @@ impl GameplayWorld {
                 .and_then(|f| roster.get(f))
                 .map(|c| c.eye);
             let target = puppet.blackboard.steer_target(foe_position);
-            let horizontal_distance = target
+            // A brain measures its bands to where the foe **is** (`CacheAreaData`), seen or not.
+            let measured = puppet.brain.as_ref().and(foe_position).or(target);
+            let horizontal_distance = measured
                 .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z).length());
             let puppet_rnd = enemy_attacks::deterministic_unit(puppet.entity);
             // T09-088: the speed the puppet wants in the medium it is in now, with its own share
@@ -6694,7 +6696,9 @@ impl GameplayWorld {
                     ..engagement
                 }
             };
-            // An attack needs a foe **seen this tick** (a puppet steering to the foe's last-seen
+            // A brain thinks whether or not it sees its foe (`ThinkPoint`); each action asks for
+            // the sight it needs ([`brain::execute_in`]). A stand-in attack needs a foe **seen this
+            // tick** (a puppet steering to the foe's last-seen
             // point is in range of that point, not of the foe) and, for melee, real 3-D reach:
             // the band test above is horizontal only, so without this a puppet one floor below
             // the player, or standing at the player's old position, would still hit.
@@ -6702,16 +6706,17 @@ impl GameplayWorld {
                 && !puppet.script.ai_disabled
                 && !rising
                 && !source_run.is_some_and(spawners::SourceRun::is_releasing)
-                && seen.is_some_and(|(_, foe)| match pending {
-                    PendingAttack::Melee(_) => {
+                && match pending {
+                    PendingAttack::Brain => true,
+                    PendingAttack::Melee(_) => seen.is_some_and(|(_, foe)| {
                         let reach = puppet
                             .attack
                             .as_ref()
                             .map_or(profile.attack_range, |a| a.melee.map_or(0.0, |m| m.range));
                         (foe - eye).length() <= reach + MELEE_REACH_SLACK
-                    }
-                    PendingAttack::Shoot(..) | PendingAttack::Brain => true,
-                });
+                    }),
+                    PendingAttack::Shoot(..) => seen.is_some(),
+                };
             let steering = crate::ai::Steering {
                 attack_allowed,
                 // T09-113: a shooting series may force its own mover on the puppet while it runs.
@@ -7801,7 +7806,7 @@ fn settle_in_place<S: SpatialQuery>(
 }
 
 /// The unit horizontal direction a puppet faces (its model's own forward, the negative Z axis).
-fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
+pub(crate) fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
     let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
     let forward = rotation * Vec3::NEG_Z;
     Vec3::new(forward.x, 0.0, forward.z)

@@ -845,6 +845,24 @@ fn lose_foe_makes_the_puppet_forget_and_wait_before_looking_again() {
 }
 
 #[test]
+fn a_brain_thinks_about_a_foe_it_does_not_see_from_where_the_foe_is() {
+    let mut cb = sample_behavior();
+    let die = handler(CbMoment::Action, vec![action(CbAction::Die, 1.0)]);
+    let idle = handler(CbMoment::Action, vec![action(CbAction::NoAction, 1.0)]);
+    cb.states[0].land[0].handler = idle;
+    cb.states[0].land[1].handler = die;
+    let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.brain = Some(brain_of(&cb));
+    // The foe is behind its back, far away (`Middle`); it was last seen close by (`Slash`).
+    let foe = -crate::entities::puppet_forward(puppet) * 50.0;
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.blackboard.foe_last_seen = -crate::entities::puppet_forward(puppet) * 2.0;
+    step(&mut world, foe, 1.0);
+    assert!(world.puppet(id).is_none_or(|p| !p.alive));
+}
+
+#[test]
 fn a_forced_foe_is_set_without_sight_and_given_up_at_its_auto_off_time() {
     let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
     let players = [Vec3::new(500.0, 0.0, 0.0), Vec3::new(600.0, 0.0, 0.0)];
