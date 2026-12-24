@@ -4704,7 +4704,6 @@ impl App {
                 if developer {
                     crate::dev_layers::draw(&mut playing.debug_draw, &playing.session);
                 }
-                debug_lines = playing.debug_draw.lines().to_vec();
                 // T09-008: the main view's own field of view (`docs/re/weapon-view.md` section
                 // summary point 5) needs the window's aspect ratio, widened and clamped there.
                 let aspect = self
@@ -4747,7 +4746,40 @@ impl App {
                         tracing::warn!(error = %e, "viewmodel weapon not hidden");
                     }
                 }
+                // T10-134: the layers that need the renderer, the sound system or the co-op run.
                 if developer {
+                    if let Some(renderer) = self.renderer.as_ref() {
+                        let mut drawn = Vec::new();
+                        renderer.vis_groups_drawn(&camera, &mut drawn);
+                        let scene = playing.session.scene();
+                        crate::dev_layers::draw_vis_boxes(&mut playing.debug_draw, scene, &drawn);
+                    }
+                    if let Some(audio) = self.sound.game_audio() {
+                        let voices = audio.sounding();
+                        crate::dev_layers::draw_voices(&mut playing.debug_draw, &voices);
+                    }
+                }
+                // T10-134: who else is in the game is no secret, so `net` needs no cheats.
+                let net = playing
+                    .debug_draw
+                    .overlays()
+                    .is_enabled(ss2_render_api::DebugCategory::Net);
+                if net && let Some(coop) = &self.coop {
+                    let local = playing.session.local_player();
+                    let peers: Vec<_> = other_seats(&playing.session)
+                        .into_iter()
+                        .filter_map(|slot| {
+                            Some(crate::dev_layers::Peer {
+                                name: playing.session.player_name(slot)?.to_owned(),
+                                feet: playing.session.player_info(slot)?.feet,
+                                link: coop.link_of(slot, local),
+                            })
+                        })
+                        .collect();
+                    crate::dev_layers::draw_peers(&mut playing.debug_draw, &peers);
+                }
+                debug_lines = playing.debug_draw.lines().to_vec();
+                if developer || (net && self.coop.is_some()) {
                     let labels =
                         crate::dev_layers::labels(&playing.debug_draw, &camera, window.0, window.1);
                     self.dev.set_labels(labels);
