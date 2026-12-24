@@ -448,10 +448,9 @@ pub fn raise_forced(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) -> Option<S
         return None;
     }
     let name = puppet.script.forced_moment.take()?;
-    let (Some(mut brain), Some(instance)) = (puppet.brain.take(), puppet.script.instance.clone())
-    else {
-        return None;
-    };
+    // Every return after this puts the brain back.
+    let instance = puppet.script.instance.clone()?;
+    let mut brain = puppet.brain.take()?;
     if brain.def.named_moment(&name).is_none()
         && let Ok(def) = brain.def.with_instance(&instance)
     {
