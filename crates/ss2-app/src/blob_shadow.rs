@@ -255,6 +255,14 @@ pub(crate) fn vertex_byte(amount: u8, srgb: bool) -> u8 {
     ((value * 0.5).clamp(0.0, 0.5) * 255.0).round() as u8
 }
 
+/// [`vertex_byte`] of every amount, worked out once.
+pub(crate) fn vertex_bytes(srgb: bool) -> &'static [u8; 256] {
+    static BYTES: std::sync::LazyLock<[[u8; 256]; 2]> = std::sync::LazyLock::new(|| {
+        [false, true].map(|srgb| std::array::from_fn(|amount| vertex_byte(amount as u8, srgb)))
+    });
+    &BYTES[usize::from(srgb)]
+}
+
 fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         c * 12.92

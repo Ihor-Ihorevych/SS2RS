@@ -1796,7 +1796,7 @@ impl Renderer {
     /// Replace what the world draws. Nothing changes if it returns an error (a stale or unknown handle, a
     /// non-finite matrix, tint or cutoff).
     pub fn set_world(&mut self, batches: Vec<WorldBatch>) -> Result<(), RenderError> {
-        self.world.set_world(&self.device, batches)
+        self.world.set_world(&self.device, &self.queue, batches)
     }
 
     /// Replace the ground crumbs the world draws (RFC 0013 amendment 14, T04-064): fields of small instanced meshes,
@@ -2147,6 +2147,12 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) fn batch_looks_built(&self) -> u64 {
         self.world.batch_looks_built
+    }
+
+    /// How many static instances [`Self::set_world`] has made.
+    #[cfg(test)]
+    pub(crate) fn instances_made(&self) -> u64 {
+        self.world.instances_made
     }
 
     /// How many skinned draws GPU objects have been made for, for the tests.

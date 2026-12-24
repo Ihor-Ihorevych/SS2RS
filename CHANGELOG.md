@@ -87,7 +87,7 @@ mod author.
 
 ### Fixed
 
-- The game does less work in every frame of play: the weapon in view is no longer built anew each time, and the level's scenery is sent to the graphics card faster (T03-046).
+- The game does less work in every frame of play: the weapon in view and the level's scenery are no longer built anew each time, and the shadows of large enemies such as Kwongo cost less (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
@@ -237,6 +237,18 @@ mod author.
 - Enemies that aim or shoot snap into the pose where the original does, instead of always blending into it.
 - The footballer's ball leaves his hand when he throws it and is back when he reloads; the Kwongo's house does the same when it throws.
 - The rolling ball the player drives jumps as in the original: at half the speed from a standstill, higher the faster it rolls, at most twice a second and not off steep slopes.
+- Smoke, glows and grass tufts that belong to such a group go with it, so no effect floats where its building is gone (T04-145).
+- A character's effect meant for the first round of a repeating animation no longer starts again every round (T09-844).
+- Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).
+- The pieces of bursting comets, rocks and snowballs, and of bodies burst by later hits, fly on as these moved; pieces whose way the game's data fixes are no longer turned with the broken model (T09-829).
+- A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
+- A crouched player leaning on a wall no longer stands up into a low ceiling.
+- Particle effects left far behind no longer keep places in the particle budget.
+- Co-op: a player who leaves while carrying a thing drops it; before nobody could take it again.
+- Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
+- An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
+- Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
+- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - Menus: a long page caption (at the largest menu text size) is shrunk so that it no longer runs into the logo.
 - Save and load: a very long save name is shrunk beside the picture and in the overwrite question instead of running over the list and out of the box.
 - Choosing the game folder: with more than five folders found, the mouse wheel and a dragging finger now reach the rest.
@@ -271,17 +283,6 @@ mod author.
 - In co-op a dead player's body now goes limp as enemies' do.
 - Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
 - Ice and snow are now slippery under the player.
-- Smoke, glows and grass tufts that belong to such a group go with it, so no effect floats where its building is gone (T04-145).
-- A character's effect meant for the first round of a repeating animation no longer starts again every round (T09-844).
-- Aircraft ease into their new heading, where they turned at full speed up to the end (T09-858).
-- The pieces of bursting comets, rocks and snowballs, and of bodies burst by later hits, fly on as these moved; pieces whose way the game's data fixes are no longer turned with the broken model (T09-829).
-- A corpse on a lift or a door goes with it, and falls when it leaves, where it hung in the air (T09-860).
-- A crouched player leaning on a wall no longer stands up into a low ceiling.
-- Particle effects left far behind no longer keep places in the particle budget.
-- Co-op: the level scripts no longer take the game for single player (the chapter restart of the last Sirius level's boss works).
-- An enemy spawner fed by another enemy (a nest, a carrier) stops when that one dies.
-- Co-op: after a death, a restart of the chapter or a load the other players hear the host's world again and get its script lines and effects.
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
