@@ -337,6 +337,8 @@ impl PlaySession {
         self.weapon_contacts.clear();
         self.body_terms.clear();
         self.player_hits.clear();
+        // T09-855: what a killer of the old world dealt a teammate is not for his new body.
+        self.killer_hits.clear();
     }
 
     /// "Restart Chapter" of the in-game menu (T09-241, boot type 3, `chapter-restore-players.md` row 3):

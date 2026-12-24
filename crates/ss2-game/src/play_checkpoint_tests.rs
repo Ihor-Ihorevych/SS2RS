@@ -733,3 +733,17 @@ fn a_team_restart_gives_each_player_his_own_lives_and_board() {
     assert_eq!(board(&s, 1), (1, 100, (1, false)));
     assert_eq!(board(&s, 2), (0, 0, (0, false)));
 }
+
+/// T09-855: what a killer dealt a teammate in the world before a restart does not reach him in
+/// the new one.
+#[test]
+fn a_restart_drops_a_killer_s_hits_that_wait_for_a_teammate() {
+    use crate::coop::PlayerSlot;
+    let (mut s, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.killer_hits
+        .push((PlayerSlot(1), 1.0e6, DamageType::Unset));
+    assert!(s.restart_chapter());
+    assert!(s.killer_hits.is_empty());
+}
