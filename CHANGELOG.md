@@ -91,7 +91,13 @@ mod author.
 ### Fixed
 
 - Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
+- Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
+- Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
+- Windows: the downloaded game starts on a PC without Microsoft's Visual C++ package, instead of saying that `VCRUNTIME140.dll` was not found (T12-022).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
+- Co-op: the Use key of the player who joined shows the markers of the way (beacon and objectives) on his screen too (T08-111).
+- Co-op: when the player who joined dies, his view sinks over the body as the host's does, and after a fall out of the level it stays where he fell and watches the body fall (T08-111).
+- Co-op: the others no longer hear and see a gun fired while a player throws a prop or fires the guns of a vehicle (T08-111).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
 - The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).
 - Co-op: launch pads throw the other players the moment they step on one, without a jerk (T08-097).

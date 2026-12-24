@@ -110,6 +110,8 @@ pub struct ReplicaState {
     camera: Option<(u64, String)>,
     /// How many shots with a missile this client has predicted (wraps; T08-067).
     pub(super) shots: u8,
+    /// Where the local player stood when the host said he was dead (T08-111), for the view of his death.
+    pub(super) died_at: Option<Vec3>,
 }
 
 /// Calls of [`take_events`] (one per host tick) between two sendings of the roster of names.
@@ -363,8 +365,10 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (cfg, st) = views.viewer(viewer.0);
     if st.lagging(&cfg) {
-        // The client stopped confirming: start it over with a whole snapshot.
-        st.restart();
+        // The client stopped confirming: start it over with a whole snapshot, and repeat that until it confirms one (T09-029b:
+        // the first whole one is often lost with the link that made the client stop, and the partial ones after it never
+        // name what was destroyed meanwhile).
+        st.restart_all_until_confirmed();
     }
     if st.is_new() {
         st.begin(&net);
@@ -1519,7 +1523,11 @@ impl PlaySession {
         let Some(info) = self.player_info(slot) else {
             return;
         };
-        if !firing || !info.alive {
+        // T08-111: not while his own weapons are put down (a ride's guns go off then) or his hands are full (the key
+        // throws the prop): nobody is to hear and see a gun that is not fired.
+        let gun_free = !self.seat_weapons_put_down(slot)
+            && !self.as_player(slot, |s| s.hands_busy()).unwrap_or(false);
+        if !firing || !info.alive || !gun_free {
             self.coop_host.fire.remove(&slot.0);
             return;
         }

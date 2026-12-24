@@ -578,3 +578,7 @@ mod prediction_tests;
 #[cfg(test)]
 #[path = "coop_level_change_tests.rs"]
 mod level_change_tests;
+
+#[cfg(test)]
+#[path = "coop_multi_tests.rs"]
+mod multi_tests;
