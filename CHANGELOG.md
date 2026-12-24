@@ -87,6 +87,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: the "press to use" prompt shows while a teammate carries something.
 - A fast enemy shot that passes through you on its way to a wall now hits you.
 - A rider who dies in his seat no longer goes on firing the ride's guns.
 - Co-op: an enemy rocket that hits one player now also hurts the teammates standing next to him.

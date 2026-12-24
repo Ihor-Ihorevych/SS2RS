@@ -3126,7 +3126,7 @@ impl PlaySession {
     pub fn usable_in_view(&self) -> bool {
         self.riding().is_none()
             && self.vitals.is_alive()
-            && self.gameplay.carried_prop().is_none()
+            && !self.carrying()
             && matches!(self.used_in_view(), Some(InView::Use(_)))
     }
 

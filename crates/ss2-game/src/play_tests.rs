@@ -3773,6 +3773,29 @@ fn a_fast_shot_that_ends_behind_the_player_still_meets_him() {
     assert_eq!(s.projectiles().len(), 0);
 }
 
+/// T09-855: the prompt is there for a player whose teammate has his hands full.
+#[test]
+fn a_teammates_prop_does_not_hide_the_use_prompt() {
+    let mut s = session();
+    at_the_far_wall(&mut s);
+    let z = s.camera().position.z;
+    let near = usable_at(&mut s, 1, Vec3::new(0.0, 0.0, z - 1.5));
+    let record = Record {
+        placement: Some(Transform::from_translation([30.0, 1.0, 30.0])),
+        ..Record::new(9, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let prop = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    s.gameplay.set_carrier_slot(1);
+    assert!(s.gameplay.take_prop(prop));
+    assert!(s.usable_in_view());
+    assert_eq!(s.use_object(), Some(near));
+}
+
 // ---- T08-035: several players in one session ----------------------------------------------
 
 use crate::coop::{CoopHost, NetInput, PlayerSlot, held};
