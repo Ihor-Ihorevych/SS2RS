@@ -38,7 +38,6 @@ use crate::entities::{ChapterPlacement, ChapterSave, ResetKind};
 use crate::flames::Flames;
 use crate::items::PlayerPickups;
 use crate::player::PlayerVitals;
-use crate::rules::GameMode as _;
 
 /// How far above a chapter's placement the search for the ground starts, metres
 /// (`chapter-restore-players.md` section 2.8).
@@ -74,8 +73,8 @@ pub(super) struct Checkpoint {
     /// The playing time when the chapter began (T10-155); `None` in a save of an older build.
     #[serde(default)]
     seconds: Option<f32>,
-    /// Each player's own lives and board when the chapter began (T09-855); empty in a save of an
-    /// older build.
+    /// Each player's own board when the chapter began (T09-855); empty in a save of an older
+    /// build.
     #[serde(default)]
     seats: Vec<SeatRecord>,
 }
@@ -85,7 +84,6 @@ pub(super) struct Checkpoint {
 struct SeatRecord {
     slot: u8,
     name: String,
-    lives: u32,
     kills: u32,
     score: i64,
 }
@@ -104,10 +102,11 @@ impl PlaySession {
     }
 
     /// Whether a chapter has begun whose weapons are not known yet: the owner of the player's
-    /// inventory hands them to [`Self::set_checkpoint_carry`].
+    /// inventory hands them to [`Self::set_checkpoint_carry`]. Not while he lies dead (T09-855):
+    /// what he holds then is not what he goes on with, and no game can be saved.
     #[must_use]
     pub fn checkpoint_wants_carry(&self) -> bool {
-        self.checkpoint.as_ref().is_some_and(|c| c.carry.is_none())
+        self.vitals.is_alive() && self.checkpoint.as_ref().is_some_and(|c| c.carry.is_none())
     }
 
     /// What the player holds as the current chapter begins: a death gives these weapons back.
@@ -226,7 +225,7 @@ impl PlaySession {
         self.coop_note(super::coop_replication::NetEvent::Checkpoint);
     }
 
-    /// Every seated player's lives and board now (T09-855).
+    /// Every seated player's board now (T09-855).
     fn seat_records(&self) -> Vec<SeatRecord> {
         self.seated()
             .into_iter()
@@ -235,7 +234,6 @@ impl PlaySession {
                 Some(SeatRecord {
                     slot: slot.0,
                     name: info.name.clone(),
-                    lives: self.seat_lives(slot).0,
                     kills: info.kills,
                     score: info.score,
                 })
@@ -243,39 +241,39 @@ impl PlaySession {
             .collect()
     }
 
-    /// Give each player of a team his lives, kills and score of the chapter's start (T09-855):
-    /// one who was not there, as one who joins it.
-    fn restore_seat_records(&mut self) {
-        let Some(records) = self
-            .checkpoint
-            .as_ref()
-            .map(|c| c.seats.clone())
-            .filter(|seats| !seats.is_empty())
-        else {
-            // A save of an older build: the lives the chapter kept, for all.
-            let lives = self.checkpoint.as_ref().and_then(|c| c.lives);
-            for info in self.seat_info.iter_mut().flatten() {
-                info.lives = lives;
-            }
-            if let Some((left, over)) = lives {
-                self.game_mode.set_lives_state(left, over);
-            }
+    /// The lives and the board of a team after "Restart Chapter" (T09-855). The player at this
+    /// screen gets his lives as the chapter began; a player of another machine keeps those he has
+    /// (`chapter-restore-players.md` section 1: boot type 3 on a client sets column B to 0), and
+    /// one who had spent them comes back on his last. Kills and score are the chapter start's for
+    /// each; one who was not there then has none.
+    fn restore_seats(&mut self) {
+        let Some(checkpoint) = &self.checkpoint else {
             return;
         };
-        let max = self.game_mode.rules().max_lives();
-        for (slot, info) in self.seat_info.iter_mut().enumerate() {
-            let Some(info) = info else { continue };
-            let record = records
-                .iter()
-                .find(|r| usize::from(r.slot) == slot && r.name == info.name)
-                .or_else(|| records.iter().find(|r| r.name == info.name));
-            let lives = (record.map_or(max, |r| r.lives), false);
-            info.lives = Some(lives);
-            info.kills = record.map_or(0, |r| r.kills);
-            info.score = record.map_or(0, |r| r.score);
-            if slot == self.active.index() {
+        let (mine, records) = (checkpoint.lives, checkpoint.seats.clone());
+        let (local, active) = (self.local.index(), self.active.index());
+        for slot in self.seated() {
+            let lives = match mine {
+                Some(lives) if slot.index() == local => lives,
+                _ => (self.seat_lives(slot).0, false),
+            };
+            if slot.index() == active {
                 self.game_mode.set_lives_state(lives.0, lives.1);
             }
+            let Some(info) = self.seat_info[slot.index()].as_mut() else {
+                continue;
+            };
+            info.lives = Some(lives);
+            if records.is_empty() {
+                continue;
+            }
+            // The player at this screen may have been renamed since.
+            let record = records
+                .iter()
+                .find(|r| r.slot == slot.0 && (slot.index() == local || r.name == info.name))
+                .or_else(|| records.iter().find(|r| r.name == info.name));
+            info.kills = record.map_or(0, |r| r.kills);
+            info.score = record.map_or(0, |r| r.score);
         }
     }
 
@@ -358,7 +356,7 @@ impl PlaySession {
         }
         self.rebuild_player();
         if self.is_coop() {
-            self.restore_seat_records();
+            self.restore_seats();
             self.protect_boot();
             for slot in self.seated() {
                 if slot != self.active {
@@ -420,7 +418,7 @@ impl PlaySession {
         if let Some((health, armor)) = saved.or_else(joined) {
             self.vitals = PlayerVitals::spawn(health as f32, armor as f32);
         }
-        // A team's players have each their own ([`Self::restore_seat_records`]).
+        // A team's players have each their own ([`Self::restore_seats`]).
         if !coop && let Some((left, over)) = lives {
             self.game_mode.set_lives_state(left, over);
         }

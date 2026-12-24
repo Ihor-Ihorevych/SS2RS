@@ -692,13 +692,17 @@ fn a_chapter_reached_while_the_first_player_is_dead_is_saved() {
     assert!(s.out_of_lives_in_team());
     assert!(s.gameplay.activate_chapter(second));
     s.update(&PlayInput::default(), DT);
-    assert!(s.checkpoint_wants_carry(), "the second chapter is saved");
+    assert!(
+        !s.checkpoint_wants_carry(),
+        "a dead player's hands are not asked, nor is the game saved"
+    );
+    s.spawn_protection = 0.0;
     assert!(s.restart_chapter());
     assert_eq!(s.gameplay.current_chapter(), Some(second));
 }
 
-/// T09-855: a restart gives each player of a team his own lives, kills and score as the chapter
-/// began, not the first seat's lives and not the abandoned attempt's board.
+/// T09-855: a restart gives the host his lives of the chapter's start, a client keeps his own
+/// (not the host's), and the board of each is the chapter start's, not the abandoned attempt's.
 #[test]
 fn a_team_restart_gives_each_player_his_own_lives_and_board() {
     use crate::coop::PlayerSlot;
@@ -708,6 +712,7 @@ fn a_team_restart_gives_each_player_his_own_lives_and_board() {
     s.game_mode.set_lives_state(7, false);
     s.as_seat(PlayerSlot(1), |s| s.game_mode.set_lives_state(3, false));
     s.credit_seat(1, 100);
+    assert!(s.set_player_name(PlayerSlot(0), "Before"));
     assert!(s.gameplay.activate_chapter(second));
     s.update(&PlayInput::default(), DT);
     // Since: both play on, and a third comes.
@@ -716,14 +721,15 @@ fn a_team_restart_gives_each_player_his_own_lives_and_board() {
     s.credit_seat(0, 40);
     s.credit_seat(1, 50);
     assert!(s.seat_player(PlayerSlot(2), "Late"));
+    s.as_seat(PlayerSlot(2), |s| s.game_mode.set_lives_state(0, true));
     s.credit_seat(2, 60);
+    assert!(s.set_player_name(PlayerSlot(0), "Renamed"));
     assert!(s.restart_chapter());
     let board = |s: &PlaySession, slot| {
         let stats = s.player_stats(PlayerSlot(slot)).unwrap();
         (stats.kills, stats.score, s.seat_lives(PlayerSlot(slot)))
     };
-    let full = (s.game_mode().rules().max_lives(), false);
     assert_eq!(board(&s, 0), (0, 0, (7, false)));
-    assert_eq!(board(&s, 1), (1, 100, (3, false)));
-    assert_eq!(board(&s, 2), (0, 0, full));
+    assert_eq!(board(&s, 1), (1, 100, (1, false)));
+    assert_eq!(board(&s, 2), (0, 0, (0, false)));
 }
