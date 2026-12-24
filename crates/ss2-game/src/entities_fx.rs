@@ -119,7 +119,10 @@ impl GameplayWorld {
         broke: ModelBreak,
         range: Option<RangeDamage>,
     ) {
-        if let Some(r) = range {
+        // A co-op client deals no damage, so nothing would ever take the blast off the queue.
+        if let Some(r) = range
+            && !self.replica_mode
+        {
             self.pending_explosions.push(PuppetExplosion {
                 entity,
                 // The dealer is never hurt by its own blast: the model's later phase stands.

@@ -2759,6 +2759,23 @@ fn a_script_patrol_is_latent_sends_marker_events_and_a_foe_stops_it() {
     assert_eq!(outcome, crate::macros::ActionOutcome::Done);
 }
 
+/// T09-855: a patroller that dies on the way wakes the script that sent it, though it leaves the
+/// roster before the scripts tick.
+#[test]
+fn a_patrol_of_a_puppet_that_dies_wakes_its_script() {
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(EntityId::new(1001, 0))],
+    );
+    world.puppet_mut(puppet).unwrap().alive = false;
+    world.sync_deaths();
+    assert!(world.puppet(puppet).is_none());
+    assert_eq!(world.take_patrol_latent_ends(), [puppet]);
+    assert!(world.take_patrol_latent_ends().is_empty(), "once");
+}
+
 /// T09-855: `dm_dockingbay` orders a patrol of a puppet placed without a behaviour, no vehicle.
 #[test]
 fn a_puppet_without_a_behaviour_walks_the_patrol_a_script_orders() {

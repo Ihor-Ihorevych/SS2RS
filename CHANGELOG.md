@@ -302,6 +302,12 @@ mod author.
 - A moving platform that can also break, or that a level script watches for hits, carries the player and loose things again (T09-855).
 - An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
 - After loading a game, grenades, loose things and shots meet props and doors as what they are made of again, not as a default material (T09-855).
+- The blast of an exploding enemy, barrel or crate no longer counts as a shot at the targets and switches that only a direct hit should set off (T09-855).
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
+- A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
+- Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
+- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
+- Co-op: a level that ends while the host has the pause menu, Netricsa or the save list open shows its statistics to him too, not behind the menu (T09-855).
 - A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
 - A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).
 - With two different weapons in the hands, getting into a vehicle while the left one's beam runs no longer leaves that beam on screen (T09-855).

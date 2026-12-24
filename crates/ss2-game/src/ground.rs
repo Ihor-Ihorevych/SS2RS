@@ -116,7 +116,7 @@
 use ss2_core::math::Vec3;
 use ss2_physics::controller::{AIR_CONTROL_FACTOR, SWIM_FLAT_PITCH, buoyancy_lift};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{PhysMaterialId, QueryFilter, SpatialQuery};
+use ss2_physics::query::{ColliderId, PhysMaterialId, QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
 use ss2_world::nav::NavGraph;
 
@@ -442,6 +442,10 @@ pub struct GroundEnv<'a, S: SpatialQuery + ?Sized> {
     /// The collider ids of the level's doors, ascending: their tops are floors too (T09-132). Looked for only
     /// with [`Self::platforms`].
     pub doors: &'a [u64],
+    /// The colliders that are a part's boxes under another id, with the part, ascending by id: a
+    /// part that breaks or tells of hits carries its entity's collider (T09-855). Looked for only
+    /// with [`Self::platforms`].
+    pub owned: &'a [(u64, usize)],
 }
 
 /// A floor under a point.
@@ -496,6 +500,14 @@ struct Window {
 }
 
 impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
+    /// The mover's part whose box `collider` is.
+    fn part_of(&self, collider: ColliderId) -> Option<usize> {
+        crate::entities::mover_part_of_collider(collider).or_else(|| {
+            let at = self.owned.binary_search_by_key(&collider.0, |&(id, _)| id);
+            at.ok().map(|i| self.owned[i].1)
+        })
+    }
+
     /// The floor under `(x, z)` in `window`: the first surface of the collision under its top that
     /// is a floor (a steep surface well above the feet is seen through: it is a wall or a
     /// decoration, and the floor is what lies under it); when the collision has none in reach, the
@@ -524,9 +536,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
         for _ in 0..MAX_SEE_THROUGH {
             let ray = Ray::new(Vec3::new(x, start, z), Vec3::NEG_Y)?;
             let hit = self.physics.raycast(&ray, start - bottom, &filter)?;
-            let part = hit
-                .collider
-                .and_then(crate::entities::mover_part_of_collider);
+            let part = hit.collider.and_then(|c| self.part_of(c));
             let up =
                 !hit.started_overlapping && hit.point.y >= bottom && hit.normal.y >= CLIMBABLE_COS;
             let door = hit
@@ -619,7 +629,8 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                     y: down.point.y,
                     normal_y: down.normal.y,
                     lean: [down.normal.x, down.normal.z],
-                    source: crate::entities::mover_part_of_collider(part)
+                    source: self
+                        .part_of(part)
                         .map_or(Source::Collision, |part| Source::Platform { part }),
                     material: down.material,
                 });

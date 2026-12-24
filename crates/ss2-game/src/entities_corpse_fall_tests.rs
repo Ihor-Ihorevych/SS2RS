@@ -32,6 +32,7 @@ fn run(fall: &mut CorpseFall, mut at: Vec3, seconds: f32) -> (Vec3, bool) {
         gravity: 30.0,
         platforms: false,
         doors: &[],
+        owned: &[],
     };
     let mut rests = false;
     for _ in 0..(seconds / DT) as u32 {
@@ -221,6 +222,7 @@ fn go_limp(body: &LimpBody, velocity: Vec3) -> (Vec3, Quat, f32, f32) {
         gravity: 30.0,
         platforms: false,
         doors: &[],
+        owned: &[],
     };
     let way = body.fall("Fall").unwrap();
     let mut fall = CorpseFall::new(velocity, Hull::STAND_IN);
@@ -330,6 +332,7 @@ fn a_dead_player_s_body_goes_limp_at_the_clip_s_event() {
         gravity: 30.0,
         platforms: false,
         doors: &[],
+        owned: &[],
     };
     let body = limp_body(Quat::from_rotation_x(-1.3), 0.6);
     let way = body.fall("Fall").map(|way| (&body, way));

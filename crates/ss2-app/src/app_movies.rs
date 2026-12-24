@@ -105,6 +105,11 @@ impl App {
     /// The level's exit was taken or the scripts asked for the campaign's end: the level's outro, then the statistics,
     /// then (at the end of the campaign) the ending movie.
     pub(crate) fn level_over(&mut self, next: Option<String>, end_movie: Option<String>) {
+        // T09-853: the end may come while a menu is up (a co-op game goes on behind the host's): its movies and
+        // statistics take the screen.
+        self.state.scene = crate::state::Scene::Playing;
+        self.hud.close_netricsa();
+        self.close_slots();
         if let Some(movie) = end_movie {
             self.campaign_ending = true;
             self.pending_end_movie = Some(movie).filter(|m| !m.trim().is_empty());
