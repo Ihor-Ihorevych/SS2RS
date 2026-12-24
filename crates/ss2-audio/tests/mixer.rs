@@ -202,6 +202,25 @@ fn a_loop_wraps_by_the_overshoot_so_a_fractional_step_does_not_drift() {
 }
 
 #[test]
+fn a_loop_shorter_than_its_step_plays_on() {
+    // A sound of three frames (a damaged file, a mod) looped at the highest pitch steps four frames at a time: the
+    // cursor has to wrap by more than one length (it indexed past the end of the samples).
+    let mut m = mixer_with(8);
+    m.add_sound(
+        id(1),
+        SampleBuffer::new(RATE, 1, vec![0.1, 0.2, 0.3]).unwrap(),
+    );
+    let v = m
+        .play(id(1), &PlayParams::sfx().looped().with_pitch(4.0))
+        .unwrap();
+    for _ in 0..20 {
+        render(&mut m, 333);
+        let state = m.voice_state(v).expect("a looped voice does not end");
+        assert!(state.position.is_finite(), "{}", state.position);
+    }
+}
+
+#[test]
 fn a_loop_whose_period_is_not_a_whole_number_of_frames_stays_in_range() {
     let mut m = mixer_with(8);
     let ramp: Vec<f32> = (0..97).map(|i| i as f32 / 97.0).collect();

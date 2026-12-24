@@ -286,8 +286,9 @@ pub struct PhaseData {
     pub breaks: bool,
 }
 
-/// The longest chain followed (the retail chains are a handful of models).
-const CHAIN_LIMIT: usize = 16;
+/// The longest chain followed (the retail chains are a handful of models). A break of every phase stops here too: two
+/// models that name each other as their substitute (a mod) would otherwise break for ever.
+pub(crate) const CHAIN_LIMIT: usize = 16;
 
 /// The models the model at `path` goes through as it breaks, its own first: each one's
 /// substitute after it, until a model cannot break or names none. Empty when `path` cannot break.

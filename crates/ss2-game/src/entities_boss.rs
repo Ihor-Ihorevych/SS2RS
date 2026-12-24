@@ -1357,7 +1357,12 @@ impl ThrowDescription {
         if speed <= 0.0 {
             return velocity;
         }
-        velocity * (speed.clamp(self.min_speed, self.max_speed) / speed)
+        // A window the wrong way round (a mod's file) holds nothing; `f32::clamp` would panic on it.
+        if self.min_speed <= self.max_speed {
+            velocity * (speed.clamp(self.min_speed, self.max_speed) / speed)
+        } else {
+            velocity
+        }
     }
 }
 
