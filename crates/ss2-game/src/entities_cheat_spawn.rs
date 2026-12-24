@@ -56,6 +56,14 @@ impl GameplayWorld {
                         RecordValue::Text(behavior.clone()),
                     );
                 }
+                // A null link: a puppet placed without a behaviour stays without one.
+                if puppet.passive {
+                    record = record.member(
+                        "SPuppetProperties",
+                        "ep_pcbCharacterBehavior",
+                        RecordValue::Ref(None),
+                    );
+                }
                 // What the placed record said of itself: full health, its armour, its side.
                 let health = self.property_f32(puppet.entity, "health_max") as i64;
                 let armor = self.property_f32(puppet.entity, "armor_max") as i64;
@@ -94,7 +102,10 @@ impl GameplayWorld {
                 .find(|r| r.class.eq_ignore_ascii_case(&name))?,
         };
         let id = self.spawn_copy(&record, position, rotation.to_array())?;
-        self.launch_puppet(id, Vec3::ZERO, true);
+        // A flier stays where it is made.
+        if self.puppets.get(&id).is_some_and(|p| !p.flies()) {
+            self.launch_puppet(id, Vec3::ZERO, true);
+        }
         Some(id)
     }
 }

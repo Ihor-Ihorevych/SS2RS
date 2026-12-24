@@ -36,3 +36,24 @@ fn a_character_of_the_level_is_made_once_more_by_its_file_or_class() {
     assert!(world.cheat_spawn("beast", at, Quat::IDENTITY).is_none());
     assert_eq!(world.puppet_count(), 3);
 }
+
+#[test]
+fn a_copy_of_a_puppet_placed_without_a_behaviour_has_none_either() {
+    let mut world = GameplayWorld::new();
+    let statue = puppet_record(7, 100, 100, 0, 0)
+        .member(
+            "SPuppetEntity",
+            "en_pppPuppetParams",
+            RecordValue::Text("Databases/Puppets/Statue.ep".into()),
+        )
+        .member(
+            "SPuppetProperties",
+            "ep_pcbCharacterBehavior",
+            RecordValue::Ref(None),
+        );
+    world.spawn_records(&[statue]);
+    let id = world
+        .cheat_spawn("statue", Vec3::ZERO, Quat::IDENTITY)
+        .unwrap();
+    assert!(world.puppet(id).unwrap().passive);
+}
