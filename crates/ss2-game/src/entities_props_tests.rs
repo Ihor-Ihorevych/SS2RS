@@ -997,6 +997,12 @@ fn a_prop_of_a_model_stored_in_the_world_has_its_hulls_and_is_free() {
         world.in_world_prop_models().into_iter().collect::<Vec<_>>(),
         [(9, "\nworld#9".to_string())]
     );
+    // Broken into a file model when the level is uploaded: a restart shows the whole one again.
+    world.props.get_mut(&id).unwrap().model_path = Some("content/broken.mdl".to_string());
+    assert_eq!(
+        world.in_world_prop_models().into_iter().collect::<Vec<_>>(),
+        [(9, "\nworld#9".to_string())]
+    );
 }
 
 #[test]
