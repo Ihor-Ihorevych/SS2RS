@@ -3987,6 +3987,21 @@ impl App {
             self.menu.set_original(self.menu_view.ready());
         }
         let window_now = self.window.as_ref().map_or((1280, 720), |w| w.size());
+        // T03-071: the screens keep clear of a notch (the HUD has its own insets, in pixels).
+        let covered = self
+            .window
+            .as_ref()
+            .map_or_else(SafeInsets::default, PlatformWindow::safe_insets);
+        let covered = ss2_ui::hud::Insets {
+            left: covered.left,
+            top: covered.top,
+            right: covered.right,
+            bottom: covered.bottom,
+        };
+        crate::set_ui_insets(covered);
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.set_ui_insets(covered);
+        }
         self.menu_view.set_window(window_now);
         self.menu_view.set_accessibility(&self.game.accessibility);
         // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.

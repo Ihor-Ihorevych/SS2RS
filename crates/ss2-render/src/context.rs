@@ -192,6 +192,8 @@ pub struct Renderer {
     render_scale: f32,
     /// The player's UI size ([`Renderer::set_ui_scale`]).
     ui_scale: f32,
+    /// What the system covers along the window's edges ([`Renderer::set_ui_insets`]).
+    ui_insets: ss2_ui::hud::Insets,
     /// How long the last frame waited for the window's next picture ([`Renderer::picture_wait`]).
     picture_wait: std::time::Duration,
     /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
@@ -453,6 +455,7 @@ impl Renderer {
             color_correction: None,
             render_scale: 1.0,
             ui_scale: 1.0,
+            ui_insets: ss2_ui::hud::Insets::default(),
             picture_wait: std::time::Duration::ZERO,
             scaled_target: None,
             fxaa: false,
@@ -581,6 +584,7 @@ impl Renderer {
         fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.set_fxaa(self.fxaa);
         fresh.ui_scale = self.ui_scale;
+        fresh.ui_insets = self.ui_insets;
         fresh.text.min_px = self.text.min_px;
         fresh.world = WorldGpu::new(
             &fresh.device,
@@ -736,6 +740,13 @@ impl Renderer {
         }
     }
 
+    /// What the system covers along the window's edges, in pixels (a notch, rounded corners; none by default): the
+    /// canvas of the draw lists and UI frames keeps clear of it (T03-071), `ScreenMetrics::scaled_in`, as the app's
+    /// pointer map must.
+    pub fn set_ui_insets(&mut self, insets: ss2_ui::hud::Insets) {
+        self.ui_insets = insets;
+    }
+
     /// The display's system scale factor (1.0 for 100 %, the default): above it no line of the embedded font is drawn
     /// smaller than `ss2_ui::scale::min_text_px` (T10-057b).
     pub fn set_system_scale(&mut self, scale: f32) {
@@ -744,7 +755,7 @@ impl Renderer {
 
     /// The canvas the UI is drawn on in a window of `size` pixels (neither side 0).
     fn ui_canvas(&self, size: (u32, u32)) -> Canvas {
-        ScreenMetrics::scaled(size.0, size.1, self.ui_scale)
+        ScreenMetrics::scaled_in(size.0, size.1, self.ui_scale, self.ui_insets)
             .expect("size is non-zero")
             .screen_canvas()
     }

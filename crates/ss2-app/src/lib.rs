@@ -128,6 +128,15 @@ thread_local! {
     /// The player's UI size (T10-057), set with the renderer's by [`set_ui_scale`]. The screens, the pointer and the
     /// renderer all live on the main thread.
     static UI_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// What the system covers along the window's edges (T03-071), set with the renderer's by [`set_ui_insets`].
+    static UI_INSETS: std::cell::Cell<ss2_ui::hud::Insets> = const {
+        std::cell::Cell::new(ss2_ui::hud::Insets {
+            left: 0.0,
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+        })
+    };
 }
 
 /// Lay the screens out at the UI size `scale` from now on; the renderer must be told the same.
@@ -135,9 +144,14 @@ pub(crate) fn set_ui_scale(scale: f32) {
     UI_SCALE.set(scale);
 }
 
+/// Lay the screens out clear of `insets` from now on; the renderer must be told the same.
+pub(crate) fn set_ui_insets(insets: ss2_ui::hud::Insets) {
+    UI_INSETS.set(insets);
+}
+
 /// The metrics the screens and the pointer use in a window of `width` by `height` pixels, at the player's UI size.
 pub(crate) fn window_metrics(width: u32, height: u32) -> Option<ss2_ui::scale::ScreenMetrics> {
-    ss2_ui::scale::ScreenMetrics::scaled(width, height, UI_SCALE.get())
+    ss2_ui::scale::ScreenMetrics::scaled_in(width, height, UI_SCALE.get(), UI_INSETS.get())
 }
 
 /// Run the client with the command line `args` (without the program name) and report how it ended. The desktop
@@ -396,6 +410,27 @@ fn launch(
 
 #[cfg(test)]
 mod ui_scale_tests {
+    // T03-071: with a notch the pointer finds the screen where it is drawn.
+    #[test]
+    fn a_click_lands_on_what_is_drawn_beside_a_notch() {
+        let notch = ss2_ui::hud::Insets {
+            left: 96.0,
+            ..Default::default()
+        };
+        crate::set_ui_insets(notch);
+        let canvas = crate::window_canvas(1920, 1080).unwrap();
+        crate::set_ui_insets(Default::default());
+        // The renderer's map for the same window.
+        let drawn = ss2_ui::scale::ScreenMetrics::scaled_in(1920, 1080, 1.0, notch)
+            .unwrap()
+            .screen_canvas();
+        assert_eq!(canvas, drawn);
+        // The canvas' left edge is drawn right of the notch, and a click there is that edge.
+        let at = drawn.to_screen(ss2_ui::Vec2 { x: 0.0, y: 0.0 });
+        assert_eq!(at.x, 96.0);
+        assert_eq!(canvas.to_canvas(at).x, 0.0);
+    }
+
     #[test]
     fn a_smaller_ui_is_centred_and_the_window_is_still_covered() {
         crate::set_ui_scale(0.5);
