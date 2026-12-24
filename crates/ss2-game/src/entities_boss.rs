@@ -301,6 +301,15 @@ fn handler_ref(record: &Record) -> Option<u32> {
         })
 }
 
+/// `look` (heading and pitch) raised by `added` radians; a puppet that looks at nothing raises it straight `ahead`.
+fn with_added_pitch(look: Option<(f32, f32)>, added: f32, ahead: f32) -> Option<(f32, f32)> {
+    if added == 0.0 {
+        return look;
+    }
+    let (heading, pitch) = look.unwrap_or((ahead, 0.0));
+    Some((heading, pitch + added))
+}
+
 impl GameplayWorld {
     /// The slot of the player `puppet` looks at. The brain numbers the players it was given, which leaves out the dead
     /// and the unseen; the slots are the session's.
@@ -344,15 +353,9 @@ impl GameplayWorld {
         let eye = puppet.eye_point(crate::ai::AiProfile::default().eye_height);
         let look = point.and_then(|point| crate::spine_look::direction_to(eye, point));
         // T09-823: a puppet about to lob raises its look by the throw's pitch.
-        let added = puppet.actions.added_pitch();
-        if added == 0.0 {
-            return look;
-        }
-        let (heading, pitch) = look.unwrap_or_else(|| {
-            let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-            (crate::facing::heading_of(rotation * Vec3::NEG_Z), 0.0)
-        });
-        Some((heading, pitch + added))
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let ahead = crate::facing::heading_of(rotation * Vec3::NEG_Z);
+        with_added_pitch(look, puppet.actions.added_pitch(), ahead)
     }
 
     /// Read the level's moment handlers and give the placed puppets theirs (part of
@@ -1387,3 +1390,19 @@ impl ThrowDescription {
 #[cfg(test)]
 #[path = "entities_boss_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod look_tests {
+    use super::with_added_pitch;
+
+    /// T09-823: a puppet about to lob looks up by the throw's pitch, at its mark or straight ahead.
+    #[test]
+    fn a_throw_raises_the_look() {
+        assert_eq!(with_added_pitch(None, 0.0, 1.0), None);
+        assert_eq!(
+            with_added_pitch(Some((0.5, 0.25)), 0.5, 1.0),
+            Some((0.5, 0.75))
+        );
+        assert_eq!(with_added_pitch(None, 0.5, 1.0), Some((1.0, 0.5)));
+    }
+}

@@ -509,9 +509,12 @@ pub fn unregister_custom(area: &mut TriggerArea, entity: EntityId) -> bool {
 /// toucher, a normal-mode area or one [`deactivate`]d and not [`recharge`]d since (always records [`TriggerArea::last_activator`] either way, like
 /// [`enter_point`]).
 pub fn touch_custom(area: &mut TriggerArea, toucher: EntityId) -> bool {
+    // A deactivated area has no hull until it is recharged (T09-827): nothing touches it.
+    if area.custom && area.activated {
+        return false;
+    }
     area.last_activator = Some(toucher);
-    // A deactivated area has no hull until it is recharged (T09-827).
-    if !area.custom || area.activated {
+    if !area.custom {
         return false;
     }
     let before = area.registered.len();

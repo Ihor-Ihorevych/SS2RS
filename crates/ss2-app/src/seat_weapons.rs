@@ -235,14 +235,14 @@ impl SeatWeapons {
                 tracing::warn!(?slot, error = %e, "a seat's hand grenade could not be thrown");
             }
         }
-        let (alive, riding, busy) = session
+        // T09-821: a ride puts this seat's weapons down too, on the host that fires them.
+        let (alive, put_down, busy) = session
             .as_seat(slot, |s| {
-                (s.vitals().is_alive(), s.riding().is_some(), s.hands_busy())
+                (s.vitals().is_alive(), s.weapons_put_down(), s.hands_busy())
             })
             .unwrap_or_default();
-        weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy);
         session.sync_weapon_rules(weapons);
-        let events = weapons.step(dt, fire_held_of(&input, alive, riding, busy), cache, vfs);
+        let events = step_hands(weapons, &input, (alive, put_down, busy), dt, cache, vfs);
         // T08-092: his shots bend by his own option and his own guns, not by those of the host's player.
         let hands = auto_aim::hands_support(weapons.current(), weapons.left_weapon());
         let hosts = session.swap_auto_aim((input.buttons & held::AUTO_AIM != 0, hands));
@@ -304,6 +304,22 @@ impl SeatWeapons {
         // T08-045: the seat's weapons and ammunition are what its client shows.
         session.set_seat_inventory(slot, weapons.inventory_net());
     }
+}
+
+/// One step of a seat's weapons under its client's `input`, for a player who is `alive`, whose ride has his weapons
+/// `put_down` and whose hands are `busy`.
+fn step_hands(
+    weapons: &mut PlayerWeapons,
+    input: &NetInput,
+    (alive, put_down, busy): (bool, bool, bool),
+    dt: f32,
+    cache: &mut WeaponDataCache,
+    vfs: &dyn Vfs,
+) -> Vec<InventoryEvent> {
+    weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !put_down && !busy);
+    let mut events = weapons.set_riding(put_down, cache, vfs);
+    events.extend(weapons.step(dt, fire_held_of(input, alive, put_down, busy), cache, vfs));
+    events
 }
 
 #[cfg(test)]
@@ -386,6 +402,32 @@ mod tests {
             (true, false),
             "his auto-aim is untouched"
         );
+    }
+
+    /// T09-821: the host's copy of a seat's weapons goes down with its ride and comes back after it.
+    #[test]
+    fn a_ride_puts_a_seat_s_weapons_down_on_the_host() {
+        let vfs = ss2_vfs::MemoryVfs::new();
+        let mut cache = WeaponDataCache::new(false);
+        let mut weapons = PlayerWeapons::new(
+            ss2_game::weapon_switch::starting_weapons(false),
+            AutoChangeWeapon::Off,
+            DEFAULT_WEAPON,
+            &mut cache,
+            &vfs,
+        );
+        for put_down in [true, false] {
+            let who = (true, put_down, false);
+            step_hands(
+                &mut weapons,
+                &NetInput::default(),
+                who,
+                0.01,
+                &mut cache,
+                &vfs,
+            );
+            assert_eq!(weapons.put_down_for_ride(), put_down);
+        }
     }
 
     #[test]

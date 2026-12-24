@@ -144,7 +144,7 @@ enum Phase {
 /// Whether the combo wielding switch is refused now: while riding, with the hands full or
 /// through the sniper's scope.
 fn dual_barred(session: &PlaySession, zoom: Option<&SniperZoom>) -> bool {
-    session.riding().is_some() || session.hands_busy() || zoom.is_some_and(SniperZoom::is_zoomed)
+    session.weapons_put_down() || session.hands_busy() || zoom.is_some_and(SniperZoom::is_zoomed)
 }
 
 struct Playing {
@@ -353,7 +353,7 @@ fn hud_state_of(
     let alive = playing.session.vitals().is_alive();
     // T09-162: a ride's guns have no ammunition and the weapon in hand is put away; so it is
     // while the hands carry a prop (T09-158).
-    let riding = playing.session.riding().is_some() || playing.session.hands_busy();
+    let riding = playing.session.weapons_put_down() || playing.session.hands_busy();
     let ammo = (|| {
         if riding {
             return None;
@@ -447,12 +447,12 @@ fn hud_state_of(
         grenades: playing
             .weapons
             .as_ref()
-            .filter(|_| playing.session.riding().is_none())
+            .filter(|_| !playing.session.weapons_put_down())
             .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
         // T09-802: a player who went on without lives sees neither element, as in the original.
         lives: if frozen { None } else { mode.lives_left() },
         score: (!frozen).then(|| mode.score()),
-        crosshair: (crosshair.show && alive && !zoomed && playing.session.riding().is_none())
+        crosshair: (crosshair.show && alive && !zoomed && !playing.session.weapons_put_down())
             .then_some(CrosshairShown {
                 index: crosshair.index,
                 size: crosshair.size_share(),
@@ -2597,7 +2597,7 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.session.riding().is_some()
+        if playing.session.weapons_put_down()
             || !playing
                 .weapons
                 .as_ref()
@@ -3268,7 +3268,7 @@ impl App {
                     && !playing.session.hands_busy();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
-                let holds_sniper = playing.session.riding().is_none()
+                let holds_sniper = !playing.session.weapons_put_down()
                     && playing
                         .weapons
                         .as_ref()
@@ -3418,7 +3418,7 @@ impl App {
                                 muzzle.fired(&posed, time);
                                 // T09-223: behind him, the weapon in his hand flashes too (none
                                 // in a ride: his hands are empty there, T09-169).
-                                if playing.session.riding().is_none() {
+                                if !playing.session.weapons_put_down() {
                                     playing.player_body.fired(
                                         hand == Hand::Left,
                                         posed.shots().flash_slots(),
@@ -4477,7 +4477,7 @@ impl App {
                         .sniper_zoom
                         .as_ref()
                         .is_some_and(SniperZoom::is_zoomed)
-                        || playing.session.riding().is_some()
+                        || playing.session.weapons_put_down()
                         || playing.session.hands_busy()
                         // T10-020b: nor does a dead player.
                         || !playing.session.vitals().is_alive()

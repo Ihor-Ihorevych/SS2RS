@@ -4395,3 +4395,32 @@ fn a_usual_blow_throws_the_player_a_few_metres() {
     println!("thrown {along} m");
     assert!(along > 0.8 && along < 6.0, "{along}");
 }
+
+/// T09-823: the throw's pitch raises the window the barrel may turn in: a high lob leaves as aimed, not cut to the
+/// level window.
+#[test]
+fn a_lob_leaves_through_the_raised_barrel_window() {
+    let climb = |pitch: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let spec = crate::aim::AimSpec {
+            decline_pitch: 10.0,
+            ..crate::aim::AimSpec::STAND_IN
+        };
+        let lob = ProjectileClass {
+            falls_under_gravity: true,
+            ..flat_class(40.0)
+        };
+        let aim = ShotAim {
+            spec,
+            pitch,
+            ..ShotAim::STAND_IN
+        };
+        s.fire_enemy_shot(who, EnemyShot::Projectile(lob, 1), aim);
+        let velocity = s.projectiles().views().next().expect("lobbed").velocity;
+        (velocity.y / velocity.length()).asin().to_degrees()
+    };
+    assert!(climb(0.0) < 11.0, "{}", climb(0.0));
+    let raised = climb(std::f32::consts::FRAC_PI_4);
+    assert!(raised > 35.0, "{raised}");
+}
