@@ -16,7 +16,6 @@
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::PhysMaterialId;
-use ss2_sim::EntityId;
 
 use super::{GameplayWorld, player_entity_id};
 use crate::free_body::MaterialDamage;
@@ -45,7 +44,6 @@ impl GameplayWorld {
         ground: &dyn Fn(Vec3) -> Option<PhysMaterialId>,
     ) -> (Vec<(u32, f32, DamageType)>, usize) {
         let mut hurt = Vec::new();
-        let mut touched: Vec<EntityId> = Vec::new();
         self.material_slow.clear();
         if self.surfaces.is_empty() || !(dt.is_finite() && dt > 0.0) {
             return (hurt, 0);
@@ -57,7 +55,6 @@ impl GameplayWorld {
             let Some(damage) = ground(feet).and_then(|m| self.surfaces.damage(m)) else {
                 continue;
             };
-            touched.push(entity);
             if due(self.material_last.get(&entity).copied(), now, &damage) {
                 self.material_last.insert(entity, now);
                 hurt.push((slot, damage.amount, DamageType::Unset));
@@ -77,7 +74,6 @@ impl GameplayWorld {
                 continue;
             };
             let last = self.material_last.get(&puppet.entity).copied();
-            touched.push(puppet.entity);
             if !due(last, now, &damage) {
                 continue;
             }
@@ -92,8 +88,6 @@ impl GameplayWorld {
             };
             killed += usize::from(puppet.receive_damage(hit));
         }
-        // An entity off the material forgets its clock (it ticks at once on its next touch).
-        self.material_last.retain(|id, _| touched.contains(id));
         (hurt, killed)
     }
 }

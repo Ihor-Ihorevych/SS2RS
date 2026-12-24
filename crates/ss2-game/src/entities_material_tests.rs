@@ -98,12 +98,15 @@ fn a_puppet_lava_kills_is_counted() {
 }
 
 #[test]
-fn stepping_off_the_material_gives_the_next_touch_a_fresh_clock() {
+fn stepping_off_the_material_does_not_restart_its_clock() {
     let mut world = world_with_materials([500.0, 0.0, 0.0]);
     let feet = [(0, Vec3::ZERO)];
     assert_eq!(world.step_material_damage(&feet, 0.1, &on(2)).0.len(), 1);
     assert!(world.step_material_damage(&feet, 0.1, &on(2)).0.is_empty());
     world.step_material_damage(&feet, 0.1, &on(1));
+    assert!(world.step_material_damage(&feet, 0.1, &on(2)).0.is_empty());
+    // A period after the last blow it burns again, at once.
+    world.step_material_damage(&feet, 1.0, &on(1));
     assert_eq!(world.step_material_damage(&feet, 0.1, &on(2)).0.len(), 1);
 }
 
