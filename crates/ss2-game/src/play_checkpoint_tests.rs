@@ -159,6 +159,56 @@ fn a_team_respawn_keeps_the_weapons_the_player_holds() {
     assert!(!given.weapons.contains_key("2"), "{given:?}");
 }
 
+/// T09-835: a restart gives every player of a team his own inventory back, also from a saved game.
+#[test]
+fn a_team_restart_gives_each_player_his_own_inventory() {
+    use crate::coop::PlayerSlot;
+    let (mut s, _, _) = level();
+    let (mut loaded, _, _) = level();
+    assert!(s.seat_player(PlayerSlot(1), "Client"));
+    s.update(&PlayInput::default(), DT);
+    s.set_checkpoint_carry(carry("2"));
+    assert!(s.checkpoint_wants_team());
+    let mut client = carry("5");
+    client.health = 40;
+    s.set_checkpoint_team(vec![("Client".into(), client)]);
+    assert!(!s.checkpoint_wants_team());
+    loaded
+        .load_state(&s.save_state().expect("encodes"))
+        .expect("loads");
+    assert!(loaded.seat_player(PlayerSlot(1), "Client"));
+    for s in [&mut s, &mut loaded] {
+        assert!(s.restart_chapter());
+        let host = s.boot_inventory(PlayerBoot::Restart, &carry("9")).unwrap();
+        assert!(host.weapons.contains_key("2"), "{host:?}");
+        let client = s
+            .boot_inventory_of(PlayerSlot(1), PlayerBoot::Restart, &carry("9"))
+            .unwrap();
+        assert!(client.weapons.contains_key("5"), "{client:?}");
+        assert!(!client.weapons.contains_key("2"), "{client:?}");
+        let health = s.as_seat(PlayerSlot(1), |s| s.health());
+        assert_eq!(health, Some(40.0));
+    }
+    // One whose inventory is made after the chapter began is kept from then, once.
+    assert!(s.seat_player(PlayerSlot(3), "Slow"));
+    s.add_checkpoint_seat("Slow", carry("7"));
+    s.add_checkpoint_seat("Slow", carry("8"));
+    s.add_checkpoint_seat("Client", carry("8"));
+    for (slot, weapon) in [(3, "7"), (1, "5")] {
+        let given = s
+            .boot_inventory_of(PlayerSlot(slot), PlayerBoot::Restart, &carry("9"))
+            .unwrap();
+        assert!(given.weapons.contains_key(weapon), "{given:?}");
+        assert!(!given.weapons.contains_key("8"), "{given:?}");
+    }
+    // One who was not there when the chapter began is not handed the host's.
+    assert!(s.seat_player(PlayerSlot(2), "Late"));
+    let late = s
+        .boot_inventory_of(PlayerSlot(2), PlayerBoot::Restart, &carry("9"))
+        .unwrap();
+    assert_eq!(Some(late), s.join_inventory());
+}
+
 /// T09-834: who joins gets the current chapter's loadout with the earlier chapters' weapons.
 #[test]
 fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {

@@ -12,10 +12,8 @@ mod author.
 
 ### Added
 
+- Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
-- **High-DPI screens:** on a display scaled above 100 %, small text no longer shrinks below a readable size (T10-057b).
-- **Gamepad:** editing a name with a pad opens a keyboard on the screen (T10-012b).
-- **Accessibility:** "Text size" is on the options screen, "High contrast" reaches the HUD and menus, the protanopia and deuteranopia modes recolour the health and air bars, and "Reduce flashing" also softens the Serious Bomb's white-out and fades to white (T10-010b).
 - **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
 - **Menu size and wide screens:** Options, Video has "Menu size" (50 to 100 %) and "HUD on wide screens", which keeps the HUD near the middle of an ultrawide monitor instead of out at 21:9 (T10-057).
 - Subtitles follow your choices: the story movies' lines are left out for a speaker (Netricsa, Sam, other characters) whose subtitle box you turned off in the Game options, long lines are wrapped instead of running off the screen, and the lines spoken in a level and over cutscene shots use your subtitle size and background (Options, Accessibility).
@@ -56,6 +54,9 @@ mod author.
 - The console `spawn` cheat works: it makes characters of the level in front of you.
 - The in-game menu has "Profile Settings", as in the original: change your name, controls or options without leaving the game, and choose the character for your next co-op game (T10-163).
 - The right mouse button goes back in the menus, as in the original (T10-163).
+- **High-DPI screens:** on a display scaled above 100 %, small text no longer shrinks below a readable size (T10-057b).
+- **Gamepad:** editing a name with a pad opens a keyboard on the screen (T10-012b).
+- **Accessibility:** "Text size" is on the options screen, "High contrast" reaches the HUD and menus, the protanopia and deuteranopia modes recolour the health and air bars, and "Reduce flashing" also softens the Serious Bomb's white-out and fades to white (T10-010b).
 - Mods: the main menu has a SELECT MOD page that lists the mods of your install, tells which can run and switches them on or off for the next start; `ss2-app --mod NAME` starts with a mod for one run (`--mod none` is the plain game). Sam 2 Renovation runs; a mod that needs program code of its own (InSamnity! 2) is named and the game starts without it, and so does a mod that is broken or missing. Saves remember their mods and the game says so when they are loaded with other ones, and a co-op host with a mod no longer lets in a player without it.
 - "Menu size" is now "Menu and HUD size": it makes the HUD smaller too, each part staying in its corner (T10-080).
 - "Auto detect quality" on the Video page now tests how fast your graphics card is and picks the preset for it (T10-143).
@@ -83,6 +84,8 @@ mod author.
 
 ### Fixed
 
+- Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
+- Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
 - The game no longer uses up more and more memory while its window is minimised or hidden and the game goes on, as in co-op (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
@@ -216,6 +219,13 @@ mod author.
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
+- On the easiest difficulty, enemies that heal start healing at the same share of their health as on the others, not earlier, and a boss script that forbids healing now ends it (T09-855).
+- A script that asks a busy enemy spawner for one more enemy now ends that spawner's wave as the original does, instead of adding an extra enemy and letting the wave go on (T09-827).
+- Enemies that weave towards you now do so in the levels that place this order on them (before they ran straight), and the swing grows with the distance left as their files say (T09-832).
+- Vehicles: a hovercraft's turn now speeds up instead of starting at once, the seat on a rolling ball turns to the way you steer instead of where you look, and a level that orders you off a ride shows you climbing off (T09-838).
+- The pieces of a moving thing that breaks, or of a running enemy that bursts, fly on with its speed.
+- Co-op "Restart Chapter" gives every player back his own weapons, ammunition and health, not the host's.
+- A lamp's glow goes out when the lamp breaks, and goes with a model that moves.
 - Enemies that lob look up before they throw, and their high lobs are no longer flattened (T09-823).
 - HUD bars stack as in the original: for example a second power-up also drops by the height of the air, frost and boss bars (T10-162).
 - A freezing player's screen frosts over from the edges with the original's frost picture, instead of four whitened edges (T10-161).

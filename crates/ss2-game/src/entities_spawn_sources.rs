@@ -375,7 +375,7 @@ impl GameplayWorld {
             })
         });
         match posed.or_else(|| self.source_placement(source, &extras)) {
-            Some(at) => self.spawn_one(i, now, made, Some(at)),
+            Some(at) => self.spawn_one(i, now, made, Some(at), false),
             None => self.lose_spawn_source(i, now),
         }
     }

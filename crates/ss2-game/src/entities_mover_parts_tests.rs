@@ -188,6 +188,12 @@ fn a_carried_placement_draws_and_collides_at_the_moved_placement() {
     let live = rig.world.mover_part_matrix(0);
     let lifted = Mat4::from_translation(Vec3::Y * 2.0) * baked;
     assert!(live.abs_diff_eq(lifted, 1e-3), "{live:?} vs {lifted:?}");
+    // T06-068: what hangs on it (a flare) has gone up with it.
+    let moved = rig.world.hung_on_static(SERIAL).expect("still there");
+    assert!(
+        moved.abs_diff_eq(Mat4::from_translation(Vec3::Y * 2.0), 1e-3),
+        "{moved:?}"
+    );
     // ... and the platform's top is where it is drawn, the floor beside it is where it was.
     let (y, moving) = top_below(&rig.physics, 0.0, 0.0).unwrap();
     assert!(moving && (y - 2.4).abs() < 1e-3, "{y}");

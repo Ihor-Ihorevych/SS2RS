@@ -126,7 +126,7 @@ fn page_of(screen: ScreenId) -> &'static str {
         ScreenId::Title | ScreenId::Main | ScreenId::MainContinue => "MainMenu",
         ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
         ScreenId::Difficulty => "SelectDifficulty",
-        ScreenId::PauseOriginal | ScreenId::Pause => "InGameMenu",
+        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Pause => "InGameMenu",
         ScreenId::GameOver => "GameOver",
         ScreenId::Cheats => "Cheats",
         _ => "Options",
@@ -153,6 +153,8 @@ fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
         ScreenId::PauseOriginal | ScreenId::Cheats => {
             (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center)
         }
+        // The in-game menu with one row more, in the same box.
+        ScreenId::PauseHost => (320.0, 165.0 + 30.0 * i, 256.0, HAlign::Center),
         // The original has no layout of its own for the game-over menu (T10-053): three rows in the in-game menu's box, centred on the box.
         ScreenId::GameOver => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         _ => return None,
@@ -543,7 +545,10 @@ impl MenuSkin {
                 let sam = shaped(50.0, 70.0, 250.0, 332.0);
                 image(out, MenuImage::Sam, sam, WHITE);
             }
-            ScreenId::PauseOriginal | ScreenId::GameOver | ScreenId::Cheats => {
+            ScreenId::PauseOriginal
+            | ScreenId::PauseHost
+            | ScreenId::GameOver
+            | ScreenId::Cheats => {
                 background(out, self.area.get(), UNDERLAY_TINT);
                 menu_box(out, 338.0);
             }
@@ -606,7 +611,7 @@ impl MenuSkin {
         let small = DESCRIPTION_SCALE * 0.8;
         let boxed = matches!(
             screen,
-            ScreenId::PauseOriginal | ScreenId::GameOver | ScreenId::Cheats
+            ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::GameOver | ScreenId::Cheats
         );
         let right = if boxed { 465.0 } else { 591.5 };
         let enter = shaped(right - key, bar_y, key, key);

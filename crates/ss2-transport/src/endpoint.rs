@@ -87,6 +87,9 @@ const UNKNOWN_REPLY_EVERY_US: u64 = 250_000;
 const MAX_UNKNOWN_TRACKED: usize = 64;
 /// A tracked stranger is forgotten after this long.
 const UNKNOWN_TRACK_US: u64 = 2_000_000;
+/// The connection of a client that was thrown out is remembered this long: its datagrams are answered with the goodbye
+/// again (the one that was sent may be lost), not with the invitation to rejoin a stranger gets.
+const KICK_TRACK_US: u64 = 60_000_000;
 
 fn send_wire<T: Transport>(t: &mut T, to: PeerId, w: &Wire) {
     let _ = t.send(to, &wire::encode(w));
@@ -258,6 +261,14 @@ fn token_of(bytes: &[u8]) -> Option<Token> {
     Token::try_from(bytes).ok()
 }
 
+/// A client that was thrown out.
+struct Kicked {
+    goodbye: Message,
+    /// When it was thrown out, and when it was last told.
+    at_us: u64,
+    told_us: u64,
+}
+
 /// The host side: sessions, inputs in, snapshots and reliable events out.
 pub struct HostEndpoint<T: Transport> {
     transport: Counted<T>,
@@ -271,6 +282,8 @@ pub struct HostEndpoint<T: Transport> {
     hello_token: Option<(PeerId, Token)>,
     /// Strangers that were told "unknown peer", with the time of the last reply.
     strangers: BTreeMap<PeerId, u64>,
+    /// Clients that were thrown out ([`KICK_TRACK_US`]).
+    kicked: BTreeMap<PeerId, Kicked>,
     /// Peers whose hello was refused, oldest first ([`MAX_REFUSED_TRACKED`]).
     refused: VecDeque<PeerId>,
     log: EventLog<Vec<u8>>,
@@ -306,6 +319,7 @@ impl<T: Transport> HostEndpoint<T> {
             resume: None,
             hello_token: None,
             strangers: BTreeMap::new(),
+            kicked: BTreeMap::new(),
             refused: VecDeque::new(),
             log: EventLog::new(EventConfig::default()),
             tick: 0,
@@ -458,7 +472,9 @@ impl<T: Transport> HostEndpoint<T> {
                 } => {
                     let slot = slot + 1;
                     let client = self.clients.remove(&peer);
-                    self.transport.forget(peer);
+                    if !self.kicked.contains_key(&peer) {
+                        self.transport.forget(peer);
+                    }
                     let acked = client
                         .as_ref()
                         .and_then(|c| c.snaps.acked)
@@ -540,7 +556,22 @@ impl<T: Transport> HostEndpoint<T> {
         }
     }
 
+    /// Whether `peer` was thrown out; it is told again, at most every [`UNKNOWN_REPLY_EVERY_US`].
+    fn tell_kicked(&mut self, peer: PeerId, now_us: u64) -> bool {
+        let Some(k) = self.kicked.get_mut(&peer) else {
+            return false;
+        };
+        if now_us.saturating_sub(k.told_us) >= UNKNOWN_REPLY_EVERY_US {
+            k.told_us = now_us;
+            send_session(&mut self.transport, peer, &k.goodbye);
+        }
+        true
+    }
+
     fn on_datagram(&mut self, peer: PeerId, bytes: &[u8], now_us: u64) {
+        if self.tell_kicked(peer, now_us) {
+            return;
+        }
         let Some(&tag) = bytes.first() else { return };
         if tag < FIRST_WIRE_TAG {
             match session::decode(bytes) {
@@ -659,6 +690,14 @@ impl<T: Transport> HostEndpoint<T> {
     }
 
     fn expire_strangers(&mut self, now_us: u64) {
+        let transport = &mut self.transport;
+        self.kicked.retain(|peer, k| {
+            let keep = now_us.saturating_sub(k.at_us) < KICK_TRACK_US;
+            if !keep {
+                transport.forget(*peer);
+            }
+            keep
+        });
         let old: Vec<PeerId> = self
             .strangers
             .iter()
@@ -852,6 +891,15 @@ impl<T: Transport> HostEndpoint<T> {
             return;
         };
         let out = self.server.kick(session_slot, reason);
+        let now = self.transport.now_us;
+        for o in &out {
+            let kicked = Kicked {
+                goodbye: o.message.clone(),
+                at_us: now,
+                told_us: now,
+            };
+            self.kicked.insert(o.to, kicked);
+        }
         self.send_outgoing(out);
         self.drain_server_events();
     }
