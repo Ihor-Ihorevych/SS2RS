@@ -111,7 +111,7 @@ fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
             .models
             .get(inst.model as usize)
             .ok_or_else(|| bad(format!("instance {i} names a missing model {}", inst.model)))?;
-        if let Some(c) = &model.collision {
+        if let Some(c) = scene.static_collision(inst) {
             out.push(Placed {
                 what: format!("model {}", inst.model),
                 name: &model.name,
@@ -135,7 +135,7 @@ fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
                     inst.model
                 ))
             })?;
-        if let Some(c) = &model.collision {
+        if let Some(c) = scene.animated_collision(inst) {
             out.push(Placed {
                 what: format!("skinned model {}", inst.model),
                 name: &model.name,
