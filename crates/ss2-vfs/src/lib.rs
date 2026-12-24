@@ -64,7 +64,8 @@ pub use loose::LooseContent;
 pub use memory::MemoryVfs;
 pub use modcheck::{
     Lint, ModCheckEnv, ModFinding, ModLayer, ModReport, ModSpec, ModSummary, ModUnderTest,
-    check_install_mods, check_mods, installed_mod_names,
+    ReferenceReader, check_install_mods, check_install_mods_with, check_mods, check_mods_with,
+    installed_mod_names,
 };
 pub use modinstall::{
     DescriptorSource, InstalledMod, InstalledMods, ModProblem, MountedArchive, MountedMods,

@@ -7,6 +7,7 @@
 
 pub mod collision;
 pub mod load;
+pub mod mod_refs;
 pub mod nav;
 pub mod scene;
 pub mod solid_boxes;

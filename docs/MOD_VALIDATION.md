@@ -17,8 +17,14 @@ the same text.
 ## Usage
 
 ```
-ss2-doctor [FOLDER] [--mod NAME]... [--mod-dir DIR]... [--all-mods]
+ss2-doctor [FOLDER] [--mod NAME]... [--mod-dir DIR]... [--all-mods] [--json]
+ss2-modcheck [FOLDER] (--mod NAME | --mod-dir DIR | --all-mods)... [--json]
 ```
+
+`ss2-modcheck` (`cargo run --release -p ss2-world --bin ss2-modcheck -- <install> --mod NAME`) runs the same checks and also
+reads the files that the mod's `.ctl`, `.ep`, `.mat`, `.mdl`, `.rsc` and `.wld` files name (MOD037, MOD047; RFC 0015).
+`--json` prints the report for tools: `patch_level`, `mods`, `findings` (`code`, `severity`, `mod`, `path`, `message`,
+`hint`), `errors`, `warnings`, `notes`.
 
 | Option | Meaning |
 |---|---|
@@ -53,8 +59,8 @@ not layers. The *base* is the install's archives and patches; the install's loos
 `MODEL` (`.mdl`), `LOADING_MODEL` (`.mdl`), `THUMBNAIL` (`.tex`), `LOADING_SCREEN` (`.tex`), `INTRO_MOVIE`,
 `OUTRO_MOVIE`, `EPISODE_MOVIE` (`.ogv`). The key set and the file types come from `docs/re/misc-types.md` and from
 the files of the install. A reference resolves when the file exists in the mod's layers, in the base or among the install's loose files.
-References from the mod's own files into **another mod** do not resolve (one mod is assumed active at a time,
-`docs/re/mods.md`).
+A reference also resolves in the mods that `REQUIRES_MOD` names (directly or not), and through the pairs of the
+mod's `ReplaceHistory.txt`. References into any other mod do not resolve (`docs/re/mods.md`).
 
 ## The lints
 
@@ -84,6 +90,7 @@ cannot work as it is. **Warning** = probably not what the author wants. **Info**
 | MOD034 | warning | a reference key with an empty value | give a path or remove the key |
 | MOD035 | warning | a `LEVEL` `.nfo` without the `.wld` of the same name | add the `.wld` |
 | MOD036 | warning | a reference to a file of an unexpected type (a `.png` as `THUMBNAIL`) | check the path |
+| MOD037 | warning | (`ss2-modcheck`) a game file of the mod names files that exist nowhere; what the base file it replaces already names in vain is not counted | add the file, fix the path, or require the mod that has it |
 | MOD038 | error | archive entries whose names are not valid paths (`..`, drive letter, control characters); they are not loaded | repack with plain names |
 | MOD039 | warning | entries of one archive with the same path (same name twice, or only case/slashes differ); the last wins | keep one |
 | MOD040 | warning | file names not valid on Windows (`<>"\|?*`, trailing space or dot, `CON`, `NUL`, `COM1`...) | rename |
@@ -93,6 +100,8 @@ cannot work as it is. **Warning** = probably not what the author wants. **Info**
 | MOD044 | warning | a file or folder of the mod cannot be read or inspected | check the archive |
 | MOD045 | error | a folder with names that differ only by case (a loose folder on a case-sensitive system) | rename one |
 | MOD046 | warning | native code or archives (`.dll`, `.exe`, `.module`, `.so`, `.gro`) inside the mod | remove; see the [modding policy](MODDING_POLICY.md) |
+| MOD047 | warning | (`ss2-modcheck`) a game file of the mod cannot be read | save it again |
+| MOD048 | info | files lie loose beside the archives of an installed mod; the game does not load them (`ReplaceHistory.txt` and files an `.nfo` names are read) | pack them into the archive |
 | MOD050 | info | how many files replace base files, and the biggest types | nothing |
 | MOD051 | warning | the mod replaces critical files: `.wld`, `.ep`, `.rsc`, or the game's own descriptor or mod-selection files (one finding per type) | intended? every player needs the same files |
 | MOD060 | warning | two mods in the load order provide the same files and at least one differs (or could not be compared) | enable one at a time, or order them |

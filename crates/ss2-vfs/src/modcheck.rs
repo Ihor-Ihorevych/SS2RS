@@ -14,7 +14,9 @@
 //! `THUMBNAIL`, `INTRO_MOVIE`, ...: [`Nfo`]). References inside the binary formats (`.ep`,
 //! `.rsc`, `.wld`, `.mdl`) are not read: see `docs/MOD_VALIDATION.md`, "Not covered".
 
-use std::collections::BTreeMap;
+use crate::modload::{REQUIRES_MOD_KEY, parse_mod_list};
+use crate::modstart::parse_replace_history;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +36,23 @@ const MAX_COMPARE_BYTES: u64 = 8 << 20;
 const EXAMPLES: usize = 3;
 /// The game module the base game loads: the only one a Rust engine can stand in for.
 const BASE_GAME_MODULE: &str = "Sam2Game";
+
+/// The file types whose references a [`ReferenceReader`] is asked for.
+const BINARY_EXTENSIONS: [&str; 6] = ["ctl", "ep", "mat", "mdl", "rsc", "wld"];
+/// A binary file over this size is not read for its references.
+const MAX_BINARY_BYTES: u64 = 256 << 20;
+/// How many files with dangling references get a finding of their own.
+const MAX_DANGLING: usize = 20;
+
+/// Reads the references inside a game file (RFC 0015). The format crates sit above this one, so the
+/// check is handed a reader (`ss2_world::mod_refs::MetaReferences`).
+pub trait ReferenceReader {
+    /// The paths the file `bytes` (at `path`) names, as written there.
+    ///
+    /// # Errors
+    /// What is wrong, when the file cannot be read.
+    fn references(&self, path: &VfsPath, bytes: &[u8]) -> Result<Vec<String>, String>;
+}
 
 /// Every lint of the mod check. The code and the severity of a lint never change; a new lint
 /// gets a new code.
@@ -81,6 +100,8 @@ pub enum Lint {
     LevelWithoutWorld,
     /// `MOD036` a reference to a file of an unexpected type.
     UnexpectedExtension,
+    /// `MOD037` a game file of the mod names a file that exists nowhere.
+    MissingFileReference,
     /// `MOD038` an archive entry whose name is not a valid path (not loaded at all).
     InvalidEntryName,
     /// `MOD039` two entries of one archive have the same path (case, separators or repeated).
@@ -99,6 +120,10 @@ pub enum Lint {
     CaseCollision,
     /// `MOD046` native code or foreign archives inside the mod.
     NativeCodeInside,
+    /// `MOD047` a game file of the mod cannot be read by this engine.
+    BinaryUnreadable,
+    /// `MOD048` files beside the archives in the mod's folder, which the game does not load.
+    LooseFiles,
     /// `MOD050` how many files the mod overrides.
     OverrideSummary,
     /// `MOD051` the mod overrides a file type or file the engine treats as critical.
@@ -117,7 +142,7 @@ pub enum Lint {
 
 impl Lint {
     /// Every lint, in code order.
-    pub const ALL: [Lint; 37] = [
+    pub const ALL: [Lint; 40] = [
         Lint::ModFileMissing,
         Lint::ModFileMalformed,
         Lint::NfoMissing,
@@ -139,6 +164,7 @@ impl Lint {
         Lint::EmptyReference,
         Lint::LevelWithoutWorld,
         Lint::UnexpectedExtension,
+        Lint::MissingFileReference,
         Lint::InvalidEntryName,
         Lint::DuplicateEntry,
         Lint::WindowsUnsafeName,
@@ -148,6 +174,8 @@ impl Lint {
         Lint::Unreadable,
         Lint::CaseCollision,
         Lint::NativeCodeInside,
+        Lint::BinaryUnreadable,
+        Lint::LooseFiles,
         Lint::OverrideSummary,
         Lint::CriticalOverride,
         Lint::ModConflict,
@@ -181,6 +209,7 @@ impl Lint {
             Lint::EmptyReference => "MOD034",
             Lint::LevelWithoutWorld => "MOD035",
             Lint::UnexpectedExtension => "MOD036",
+            Lint::MissingFileReference => "MOD037",
             Lint::InvalidEntryName => "MOD038",
             Lint::DuplicateEntry => "MOD039",
             Lint::WindowsUnsafeName => "MOD040",
@@ -190,6 +219,8 @@ impl Lint {
             Lint::Unreadable => "MOD044",
             Lint::CaseCollision => "MOD045",
             Lint::NativeCodeInside => "MOD046",
+            Lint::BinaryUnreadable => "MOD047",
+            Lint::LooseFiles => "MOD048",
             Lint::OverrideSummary => "MOD050",
             Lint::CriticalOverride => "MOD051",
             Lint::ModConflict => "MOD060",
@@ -224,6 +255,8 @@ impl Lint {
             | Lint::NativeGameModule
             | Lint::GameModuleFileMissing
             | Lint::MissingResource
+            | Lint::MissingFileReference
+            | Lint::BinaryUnreadable
             | Lint::MixedSeparators
             | Lint::EmptyReference
             | Lint::LevelWithoutWorld
@@ -238,6 +271,7 @@ impl Lint {
             Lint::NfoNoAuthor
             | Lint::OutsideContent
             | Lint::PlaceholderLayers
+            | Lint::LooseFiles
             | Lint::OverrideSummary
             | Lint::ModDuplicate => Severity::Info,
         }
@@ -331,6 +365,7 @@ pub struct ModUnderTest {
     id: String,
     layers: Vec<ModLayer>,
     placeholders: Vec<String>,
+    loose_files: Vec<String>,
 }
 
 impl ModUnderTest {
@@ -340,6 +375,7 @@ impl ModUnderTest {
             id: id.into().to_lowercase(),
             layers: Vec::new(),
             placeholders: Vec::new(),
+            loose_files: Vec::new(),
         }
     }
 
@@ -354,6 +390,13 @@ impl ModUnderTest {
     #[must_use]
     pub fn with_placeholder(mut self, name: impl Into<String>) -> Self {
         self.placeholders.push(name.into());
+        self
+    }
+
+    /// Note a file that lies loose in the mod's folder, beside its archives.
+    #[must_use]
+    pub fn with_loose_file(mut self, path: impl Into<String>) -> Self {
+        self.loose_files.push(path.into());
         self
     }
 
@@ -427,6 +470,39 @@ impl ModReport {
     /// `0` when there is no error, `1` otherwise (warnings and notes do not change it).
     pub fn exit_code(&self) -> i32 {
         i32::from(self.errors() > 0)
+    }
+
+    /// The report as JSON for tools: the same findings in the same order, ending in a newline.
+    pub fn to_json(&self) -> String {
+        let mods: Vec<serde_json::Value> = self
+            .mods
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "id": m.id, "name": m.name, "layers": m.layers,
+                    "files": m.files, "overrides": m.overrides,
+                })
+            })
+            .collect();
+        let findings: Vec<serde_json::Value> = self
+            .findings
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "code": f.code(), "severity": label(f.severity()).to_ascii_lowercase(),
+                    "mod": f.mod_id, "path": f.path, "message": f.message, "hint": f.hint,
+                })
+            })
+            .collect();
+        let report = serde_json::json!({
+            "patch_level": self.patch_level.as_ref().map(ToString::to_string),
+            "mods": mods,
+            "findings": findings,
+            "errors": self.errors(),
+            "warnings": self.warnings(),
+            "notes": self.infos(),
+        });
+        format!("{report:#}\n")
     }
 
     /// The report as plain ASCII text for a terminal or a bug report.
@@ -739,6 +815,12 @@ fn parse_patch_requirement(text: &str) -> Option<(u32, u32, u32)> {
 struct Checker<'a> {
     env: &'a ModCheckEnv<'a>,
     m: &'a ModUnderTest,
+    /// The mods `m` requires, directly or not: their files resolve its references too.
+    needed: Vec<&'a ModUnderTest>,
+    /// What `ReplaceHistory.txt` of `m` and of those serves instead of what is asked for.
+    redirects: BTreeMap<VfsPath, VfsPath>,
+    /// What the `.nfo` files name, lower case: those are read also when they lie loose.
+    named: BTreeSet<String>,
     findings: Vec<ModFinding>,
 }
 
@@ -774,9 +856,128 @@ impl Checker<'_> {
     }
 
     fn resolves(&self, path: &VfsPath) -> bool {
-        self.m.layers.iter().any(|l| is_file(l.vfs.as_ref(), path))
-            || is_file(self.env.base, path)
-            || self.env.loose.is_some_and(|l| is_file(l, path))
+        let exists = |path: &VfsPath| {
+            std::iter::once(self.m)
+                .chain(self.needed.iter().copied())
+                .flat_map(|m| &m.layers)
+                .any(|l| is_file(l.vfs.as_ref(), path))
+                || is_file(self.env.base, path)
+                || self.env.loose.is_some_and(|l| is_file(l, path))
+        };
+        exists(path) || self.redirects.get(path).is_some_and(exists)
+    }
+
+    /// Read the references inside the game files the mod provides and report the ones that lead nowhere. A file
+    /// that replaces one of the base game is not blamed for what that one already names in vain.
+    fn binaries(&mut self, files: &BTreeMap<VfsPath, ModFile>, reader: &dyn ReferenceReader) {
+        let mut dangling: Vec<(String, Vec<String>)> = Vec::new();
+        for (path, file) in files {
+            let name = path.as_str();
+            let binary = name
+                .rsplit_once('.')
+                .is_some_and(|(_, e)| BINARY_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+            if !binary || file.size > MAX_BINARY_BYTES {
+                continue;
+            }
+            let read = read_mod_file(self.m, *file, path)
+                .ok_or_else(|| "its bytes cannot be read".to_owned())
+                .and_then(|bytes| reader.references(path, &bytes));
+            let named = match read {
+                Ok(named) => named,
+                Err(why) => {
+                    self.add(
+                        Lint::BinaryUnreadable,
+                        Some(name),
+                        format!("{name} cannot be read ({why})"),
+                        "Save the file again with the game's own editor; a damaged file may stop the level or model from loading.",
+                    );
+                    continue;
+                }
+            };
+            let mut missing: BTreeMap<String, String> = named
+                .into_iter()
+                .filter(|raw| !raw.trim().is_empty())
+                .filter(|raw| !VfsPath::new(raw).is_ok_and(|p| self.resolves(&p)))
+                .map(|raw| (raw.to_lowercase(), raw))
+                .collect();
+            if !missing.is_empty() && is_file(self.env.base, path) {
+                let base = self.env.base.read(path).ok();
+                let before = base.and_then(|bytes| reader.references(path, &bytes).ok());
+                for raw in before.unwrap_or_default() {
+                    missing.remove(&raw.to_lowercase());
+                }
+            }
+            if !missing.is_empty() {
+                dangling.push((name.to_owned(), missing.into_values().collect()));
+            }
+        }
+        let hint = "Add the file to the mod, fix the path in the editor, or name the mod that has it in REQUIRES_MOD.";
+        for (name, missing) in dangling.iter().take(MAX_DANGLING) {
+            let shown: Vec<&str> = missing.iter().take(EXAMPLES).map(String::as_str).collect();
+            let more = if missing.len() > EXAMPLES {
+                ", ..."
+            } else {
+                ""
+            };
+            self.add(
+                Lint::MissingFileReference,
+                Some(name),
+                format!(
+                    "{name} names files that exist nowhere ({}): {}{more}",
+                    missing.len(),
+                    shown.join(", ")
+                ),
+                hint,
+            );
+        }
+        let rest: Vec<String> = dangling
+            .into_iter()
+            .skip(MAX_DANGLING)
+            .map(|d| d.0)
+            .collect();
+        self.add_list(
+            Lint::MissingFileReference,
+            "more files name files that exist nowhere",
+            &rest,
+            hint,
+        );
+    }
+
+    /// The files beside the mod's archives: the game reads none of them but `ReplaceHistory.txt`.
+    fn loose_files(&mut self) {
+        let mut loose: Vec<String> = self
+            .m
+            .loose_files
+            .iter()
+            .filter(|p| {
+                let lower = p.to_lowercase();
+                !lower.ends_with("/replacehistory.txt") && !self.named.contains(&lower)
+            })
+            .cloned()
+            .collect();
+        loose.sort();
+        let native: Vec<String> = loose
+            .iter()
+            .filter(|p| {
+                p.rsplit_once('.').is_some_and(|(_, e)| {
+                    NATIVE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
+                })
+            })
+            .cloned()
+            .collect();
+        self.add_list(
+            Lint::NativeCodeInside,
+            "native code or archives lie in the mod's folder",
+            &native,
+            "Remove them: a mod is data only.",
+        );
+        loose.retain(|p| !native.contains(p));
+        self.add_list(
+            Lint::LooseFiles,
+            "files lie loose beside the archives and the game does not load them",
+            &loose,
+            "Pack them into the mod's .gro archive.",
+        );
     }
 
     fn read_small(vfs: &dyn Vfs, path: &VfsPath) -> Text {
@@ -1279,6 +1480,7 @@ impl Checker<'_> {
                 "Use a relative path below Content/, written like Content/<Mod>/Models/x.mdl.",
             ),
             Reference::Path { path, mixed } => {
+                self.named.insert(path.as_str().to_lowercase());
                 if mixed {
                     self.add(
                         Lint::MixedSeparators,
@@ -1332,12 +1534,47 @@ impl Checker<'_> {
 /// Every mod gets the checks of `docs/MOD_VALIDATION.md`; with more than one mod the files that
 /// two of them provide are reported as conflicts.
 pub fn check_mods(env: &ModCheckEnv<'_>, mods: &[ModUnderTest]) -> ModReport {
+    check_mods_with(env, mods, &[], None)
+}
+
+/// [`check_mods`], reading the references inside the game files with `reader`. `context` are mods that are not
+/// checked but that the checked ones require (their files resolve references).
+pub fn check_mods_with(
+    env: &ModCheckEnv<'_>,
+    mods: &[ModUnderTest],
+    context: &[ModUnderTest],
+    reader: Option<&dyn ReferenceReader>,
+) -> ModReport {
     let mut per_mod: Vec<(ModSummary, Vec<ModFinding>)> = Vec::new();
     let mut tables: Vec<BTreeMap<VfsPath, ModFile>> = Vec::new();
     for m in mods {
+        let mut needed: Vec<&ModUnderTest> = Vec::new();
+        let mut wanted = requires(env, m);
+        let mut at = 0;
+        while at < wanted.len() {
+            let other = mods.iter().chain(context).find(|o| o.id == wanted[at]);
+            at += 1;
+            if let Some(other) = other.filter(|o| o.id != m.id) {
+                for id in requires(env, other) {
+                    if !wanted.contains(&id) {
+                        wanted.push(id);
+                    }
+                }
+                needed.push(other);
+            }
+        }
+        let redirects = needed
+            .iter()
+            .copied()
+            .chain([m])
+            .flat_map(|o| replace_history(env, o))
+            .collect();
         let mut checker = Checker {
             env,
             m,
+            needed,
+            redirects,
+            named: BTreeSet::new(),
             findings: Vec::new(),
         };
         let display = checker.descriptors();
@@ -1361,6 +1598,10 @@ pub fn check_mods(env: &ModCheckEnv<'_>, mods: &[ModUnderTest]) -> ModReport {
             nfos.push((own_nfo.clone(), bytes));
         }
         checker.references(&nfos, &own_nfo);
+        checker.loose_files();
+        if let Some(reader) = reader {
+            checker.binaries(&files, reader);
+        }
         let others: Vec<String> = files
             .keys()
             .filter(|p| {
@@ -1422,6 +1663,33 @@ pub fn check_mods(env: &ModCheckEnv<'_>, mods: &[ModUnderTest]) -> ModReport {
         report.findings.extend(findings);
     }
     report
+}
+
+/// The file `path` of the mod: its topmost layer's copy, else the loose one of the install.
+fn mod_text(env: &ModCheckEnv<'_>, m: &ModUnderTest, path: &str) -> Option<Vec<u8>> {
+    let path = VfsPath::new(path).ok()?;
+    let layers = m.layers.iter().rev().map(|l| l.vfs.as_ref());
+    layers
+        .chain(env.loose)
+        .find(|v| {
+            v.stat(&path)
+                .is_ok_and(|s| s.kind == EntryKind::File && s.size <= MAX_TEXT_BYTES)
+        })
+        .and_then(|v| v.read(&path).ok())
+}
+
+/// The mods `REQUIRES_MOD` of the descriptor names.
+fn requires(env: &ModCheckEnv<'_>, m: &ModUnderTest) -> Vec<String> {
+    mod_text(env, m, &format!("content/{}.nfo", m.id))
+        .and_then(|bytes| Nfo::parse(&bytes).ok())
+        .and_then(|nfo| nfo.get(REQUIRES_MOD_KEY).map(parse_mod_list))
+        .unwrap_or_default()
+}
+
+fn replace_history(env: &ModCheckEnv<'_>, m: &ModUnderTest) -> Vec<(VfsPath, VfsPath)> {
+    mod_text(env, m, &format!("content/{}/ReplaceHistory.txt", m.id))
+        .map(|bytes| parse_replace_history(&String::from_utf8_lossy(&bytes)))
+        .unwrap_or_default()
 }
 
 fn rank(severity: Severity) -> u8 {
@@ -1612,7 +1880,24 @@ fn load_installed(dir: &Path, id: &str, findings: &mut Vec<ModFinding>) -> Optio
             )),
         }
     }
+    for path in loose_of(&on_disk, id) {
+        m = m.with_loose_file(path);
+    }
     Some(m)
+}
+
+/// The files in `folder` that are not archives, as `Content/<id>/...`.
+fn loose_of(folder: &Path, id: &str) -> Vec<String> {
+    let Ok(vfs) = DirectoryVfs::new(folder) else {
+        return Vec::new();
+    };
+    scan_layer(&vfs)
+        .0
+        .into_iter()
+        .map(|(path, _)| path.to_string())
+        .filter(|path| !path.to_ascii_lowercase().ends_with(".gro"))
+        .map(|path| format!("Content/{id}/{path}"))
+        .collect()
 }
 
 fn load_folder(path: &Path, findings: &mut Vec<ModFinding>) -> Option<ModUnderTest> {
@@ -1650,6 +1935,15 @@ fn load_folder(path: &Path, findings: &mut Vec<ModFinding>) -> Option<ModUnderTe
 /// as layers and run [`check_mods`]. A mod or archive that cannot be opened becomes a finding
 /// (`MOD090` to `MOD092`) and the others are still checked.
 pub fn check_install_mods(dir: impl AsRef<Path>, specs: &[ModSpec]) -> ModReport {
+    check_install_mods_with(dir, specs, None)
+}
+
+/// [`check_install_mods`], reading the references inside the game files with `reader`.
+pub fn check_install_mods_with(
+    dir: impl AsRef<Path>,
+    specs: &[ModSpec],
+    reader: Option<&dyn ReferenceReader>,
+) -> ModReport {
     let dir = dir.as_ref();
     let base: LayeredVfs = match mount_install(dir) {
         Ok(base) => base,
@@ -1683,7 +1977,19 @@ pub fn check_install_mods(dir: impl AsRef<Path>, specs: &[ModSpec]) -> ModReport
         loose: loose.as_ref().map(|l| l as &dyn Vfs),
         patch_level: patch_level.as_ref(),
     };
-    let mut report = check_mods(&env, &mods);
+    // The mods that are required and not asked for: read for their files only.
+    let mut context: Vec<ModUnderTest> = Vec::new();
+    let mut wanted: Vec<String> = mods.iter().flat_map(|m| requires(&env, m)).collect();
+    while let Some(id) = wanted.pop() {
+        if mods.iter().chain(&context).any(|m| m.id == id) || mod_archive_names(dir, &id).is_err() {
+            continue;
+        }
+        if let Some(found) = load_installed(dir, &id, &mut Vec::new()) {
+            wanted.extend(requires(&env, &found));
+            context.push(found);
+        }
+    }
+    let mut report = check_mods_with(&env, &mods, &context, reader);
     load_findings.append(&mut report.findings);
     // Keep the order: findings of a mod stay grouped by mod in `render`; the install-level ones
     // (no mod in the summary) come last there.
@@ -1776,7 +2082,7 @@ mod tests {
             c
         });
         assert!(codes.iter().all(|c| c.len() == 6 && c.starts_with("MOD")));
-        assert_eq!(Lint::ALL.len(), 37);
+        assert_eq!(Lint::ALL.len(), 40);
         assert_eq!(Lint::MissingModel.code(), "MOD030");
         assert_eq!(Lint::MissingModel.severity(), Severity::Error);
         assert_eq!(Lint::MissingResource.severity(), Severity::Warning);

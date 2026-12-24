@@ -29,3 +29,4 @@ ss2-format-tex = { path = "../ss2-format-tex" }
 [dev-dependencies]
 ss2-testkit = { path = "../ss2-testkit" }
 flate2.workspace = true
+tempfile.workspace = true

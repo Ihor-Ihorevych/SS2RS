@@ -2,7 +2,7 @@
 //! and, with `--mod`, the mods in it (T13-009); `--list-mods` and `--load-order` show which mods
 //! the install has and how a load order of them sits on the base game (T13-001).
 //!
-//! Usage: `ss2-doctor [FOLDER] [--mod NAME]... [--mod-dir DIR]... [--all-mods] [--list-mods]
+//! Usage: `ss2-doctor [FOLDER] [--mod NAME]... [--mod-dir DIR]... [--all-mods] [--json] [--list-mods]
 //! [--load-order]`. Without a folder
 //! the `SS2_DATA_DIR` variable is used. The report goes to the standard output; the exit code is
 //! 0 when the install (and the mods) are usable (warnings are allowed), 1 when there are errors
@@ -16,7 +16,8 @@ use ss2_vfs::{
     scan_installed_mods,
 };
 
-const USAGE: &str = "Usage: ss2-doctor [FOLDER] [--mod NAME]... [--mod-dir DIR]... [--all-mods]
+const USAGE: &str =
+    "Usage: ss2-doctor [FOLDER] [--mod NAME]... [--mod-dir DIR]... [--all-mods] [--json]
                   [--list-mods] [--load-order]
 
 Checks the folder that holds the game's .gro archives (All_PC_01.gro and the others) and
@@ -27,6 +28,7 @@ Mod checks (the lints and codes: docs/MOD_VALIDATION.md), after the install chec
                  given is the load order, and files two mods share are reported)
   --mod-dir DIR  check a loose mod folder (Content/<Mod>.mod and the files below Content/)
   --all-mods     check every mod folder of the install
+  --json         print the mod report as JSON, and nothing else about the install
 
 Mod loading (docs/MOD_LOADING.md):
   --list-mods    list the mods of the install: name, archives, native module, what each needs
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
     let mut all_mods = false;
     let mut list_mods = false;
     let mut load_order = false;
+    let mut json = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -61,6 +64,7 @@ fn main() -> ExitCode {
             "--all-mods" => all_mods = true,
             "--list-mods" => list_mods = true,
             "--load-order" => load_order = true,
+            "--json" => json = true,
             "--mod" | "--mod-dir" => {
                 let Some(value) = args.next().filter(|v| !v.is_empty()) else {
                     eprintln!(
@@ -106,7 +110,10 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let report = check_install(&folder);
-    print!("{}", report.render());
+    // `--json` prints the mod report alone, for tools.
+    if !json {
+        print!("{}", report.render());
+    }
     let mut code = report.exit_code();
     if all_mods {
         let known: Vec<String> = specs
@@ -125,8 +132,12 @@ fn main() -> ExitCode {
     }
     if !specs.is_empty() {
         let mods = check_install_mods(&folder, &specs);
-        println!();
-        print!("{}", mods.render());
+        if json {
+            print!("{}", mods.to_json());
+        } else {
+            println!();
+            print!("{}", mods.render());
+        }
         code = code.max(mods.exit_code());
     } else if all_mods {
         println!(
