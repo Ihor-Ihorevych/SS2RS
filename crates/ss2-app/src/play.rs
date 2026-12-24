@@ -166,6 +166,11 @@ impl Levels {
         entries
     }
 
+    /// The install's folder, when there is one.
+    pub(crate) fn data_folder(&self) -> Option<&std::path::Path> {
+        self.game.as_ref()?.root()
+    }
+
     /// The level list of "Custom Level" (T10-164): as [`Self::shown_entries`], the install's levels in the order
     /// of their world files' paths, as the original sorts them.
     pub(crate) fn custom_entries(&self) -> Vec<PickerEntry> {

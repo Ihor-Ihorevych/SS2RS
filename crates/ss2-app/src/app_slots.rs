@@ -262,6 +262,14 @@ impl App {
             {
                 self.begin_movies(vec![movie], MovieAfter::Nothing);
             }
+            SlotCommand::Load(file)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Demos) =>
+            {
+                self.play_demo(&file);
+            }
             SlotCommand::Load(file) => {
                 let path = self.save_dir.as_ref().map(|dir| dir.join(&file));
                 if let Err(e) = self.load_save(path) {

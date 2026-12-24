@@ -22,6 +22,7 @@ impl MenuSkin {
             SlotMode::Save => "SAVE GAME",
             SlotMode::Load => "LOAD GAME",
             SlotMode::Movies => "MOVIES",
+            SlotMode::Demos => "PLAY DEMOS",
             SlotMode::Mods => "SELECT MOD",
         };
         let left = HAlign::Left;
@@ -29,6 +30,7 @@ impl MenuSkin {
             SlotMode::Save => "SaveGame",
             SlotMode::Load => "LoadGame",
             SlotMode::Movies => "Movies",
+            SlotMode::Demos => "PlayDemo",
             SlotMode::Mods => "Mods",
         };
         let caption = self.say(page, caption);
@@ -164,7 +166,7 @@ impl MenuSkin {
         let select = match view.mode {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
-            SlotMode::Movies => "play",
+            SlotMode::Movies | SlotMode::Demos => "play",
             SlotMode::Mods => "on / off, left / right: order",
         };
         let at = right - key - 4.0;

@@ -145,7 +145,7 @@ struct Spot {
 fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
     let i = index as f32;
     let (x, y, w, align) = match screen {
-        ScreenId::Title => (425.0, 185.0 + 25.0 * i, 320.0, HAlign::Right),
+        ScreenId::Title => (425.0, 170.0 + 25.0 * i, 320.0, HAlign::Right),
         // The first row, "Continue Playing", is there only with a saved game.
         ScreenId::SingleContinue => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::SingleNew => (320.0, 240.0 + 30.0 * i, 256.0, HAlign::Center),

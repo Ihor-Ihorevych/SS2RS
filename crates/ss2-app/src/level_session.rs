@@ -70,6 +70,8 @@ pub(crate) struct GameData {
     /// The install, its long texts read in the chosen language ([`GameData::set_locale`]).
     vfs: Arc<ss2_vfs::LocalizedVfs>,
     levels: Vec<LevelInfo>,
+    /// The install's folder (T10-165, the demos are read from it); `None` for a file system given ready.
+    root: Option<PathBuf>,
     /// The options screen's crumbs level for the levels loaded from now on ([`GameData::set_crumbs_level`]).
     crumbs_level: AtomicU8,
     /// The mods this run plays with and what was said about the choice (T13-001b).
@@ -131,7 +133,13 @@ impl GameData {
         let mut game = Self::from_vfs(Arc::new(vfs))?;
         game.mods = mods;
         game.loose = loose;
+        game.root = Some(dir.to_path_buf());
         Ok(game)
+    }
+
+    /// The install's folder, when the game was opened from one.
+    pub(crate) fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     /// The loose files watched in the developer mode; `None` without it.
@@ -151,6 +159,7 @@ impl GameData {
         Ok(Self {
             vfs: Arc::new(ss2_vfs::LocalizedVfs::new(vfs)),
             levels,
+            root: None,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
             mods: crate::mod_choice::ModsInUse::default(),
             loose: None,

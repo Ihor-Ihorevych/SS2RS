@@ -106,6 +106,7 @@ fn picking_the_test_room_loads_it_and_walking_moves_through_it() {
     let mut a = app();
     run_script(&mut a, tap(KeyCode::Enter)); // New Game
     run_script(&mut a, tap(KeyCode::Enter)); // the only entry: the test room
+    run_script(&mut a, tap(KeyCode::Enter)); // T10-164: the set-up screen's "start game"
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     until_playing(&mut a);
     let start = session(&a).feet();
@@ -696,6 +697,7 @@ fn l_switches_to_flying_and_the_gamepad_start_button_pauses() {
 #[test]
 fn escape_while_loading_goes_back_to_the_picker() {
     let mut a = app();
+    run_script(&mut a, tap(KeyCode::Enter));
     run_script(&mut a, tap(KeyCode::Enter));
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
@@ -2208,8 +2210,8 @@ fn the_profile_settings_page_renames_and_opens_the_pages_it_links_to() {
     let activate = UiInput::Nav(NavInput::Activate);
     let down = UiInput::Nav(NavInput::Down);
 
-    // The fourth row of the main menu.
-    for _ in 0..3 {
+    // The fifth row of the main menu.
+    for _ in 0..4 {
         a.dispatch(down);
     }
     a.dispatch(activate);
@@ -2406,6 +2408,7 @@ fn a_new_game_or_a_picked_level_drops_the_carry_of_an_earlier_one() {
     a.state.scene = Scene::Playing;
     a.phase = Some(Phase::Picking(a.new_picker()));
     a.pending_carry = carry();
+    a.take_input(UiInput::Nav(NavInput::Activate));
     a.take_input(UiInput::Nav(NavInput::Activate));
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     assert!(a.pending_carry.is_none());

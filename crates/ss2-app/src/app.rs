@@ -106,6 +106,8 @@ mod console_audio;
 mod coop_flow;
 #[path = "app_dedicated.rs"]
 mod dedicated;
+#[path = "app_demos.rs"]
+mod demos;
 #[path = "app_entry.rs"]
 mod entry;
 #[path = "app_keyboard.rs"]
@@ -811,6 +813,8 @@ struct App {
     slots: Option<SlotScreen>,
     /// The single player set-up screen (T10-164), over the level list or the difficulty screen.
     setup: Option<setup_screen::Setup>,
+    /// The demo being watched (T10-165); it has the whole screen.
+    demo: Option<demos::Demo>,
     /// The level whose picture the list shows now.
     slots_picture: Option<String>,
     /// T10-045: where the saves are; `None` in a run that keeps nothing.
@@ -1172,6 +1176,7 @@ impl App {
             profile_trip: Default::default(),
             slots: None,
             setup: None,
+            demo: None,
             slots_picture: None,
             save_dir: None,
             mods_page: mods_flow::ModsPage::default(),
@@ -1392,6 +1397,7 @@ impl App {
         self.autosave_due = false;
         self.close_slots();
         self.setup = None;
+        self.stop_demo();
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1822,6 +1828,7 @@ impl App {
             self.coop_done = true;
             self.coop_wait = false;
         }
+        self.stop_demo();
         self.stop_movies();
         self.hud.close_netricsa();
         self.sound.end_level();
@@ -2026,6 +2033,7 @@ impl App {
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
+                MenuCommand::OpenDemos => self.open_demos(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OptionsApplied => {
@@ -2812,6 +2820,11 @@ impl App {
             return;
         }
         let time_factor = self.time_factor();
+        // T10-165: a demo has the screen.
+        if self.demo.is_some() {
+            self.advance_demo(dt);
+            return;
+        }
         // A story movie stands over everything, the world included.
         if self.movie.is_some() {
             if let Some(coop) = &mut self.coop {
@@ -3846,6 +3859,10 @@ impl App {
 
     fn redraw(&mut self) {
         profiling::profile_scope!("redraw");
+        if self.demo.is_some() {
+            self.redraw_demo();
+            return;
+        }
         let mut world = None;
         // The fog where the camera is (RFC 0013 amendment 4); none outside a level.
         let mut fog = None;
@@ -5203,6 +5220,10 @@ impl AppHandler for App {
             return self.control();
         }
         if self.mouse_as_finger(&event) {
+            return self.control();
+        }
+        // T10-165: a demo takes the keys and the mouse.
+        if self.demo.is_some() && self.demo_event(&event) {
             return self.control();
         }
         // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
