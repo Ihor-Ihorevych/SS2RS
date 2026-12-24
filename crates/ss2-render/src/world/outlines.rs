@@ -12,6 +12,7 @@ use ss2_render_api::skinning::SkinnedVertex;
 
 use super::{GpuTexture, TextureHandle, WorldGpu};
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
 
 /// One outline to draw.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +44,8 @@ pub(super) struct OutlinesGpu {
     matrices_group: wgpu::BindGroup,
     /// The picture, its place in the world's textures, the generation it lives in and its side in pixels.
     atlas: Option<(wgpu::TextureView, TextureHandle, u32)>,
+    /// The pipeline was made (T04-153): otherwise there are no outlines, as for a texture that cannot be made.
+    ok: bool,
 }
 
 impl OutlinesGpu {
@@ -94,7 +97,7 @@ impl OutlinesGpu {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4
         ];
         let instance_attributes = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let (pipeline, ok) = device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
             label: Some("outlines"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -131,6 +134,7 @@ impl OutlinesGpu {
             matrices,
             matrices_group,
             atlas: None,
+            ok,
         }
     }
 
@@ -157,26 +161,31 @@ impl WorldGpu {
         }
         let limit = device.limits().max_texture_dimension_2d;
         let tiles = (limit / side.max(1)).min(MAX_OUTLINES.isqrt());
-        if outlines.is_empty() || side < 4 || tiles == 0 {
+        if outlines.is_empty() || side < 4 || tiles == 0 || !self.outlines.ok {
             return Ok(None);
         }
         let wanted = side * tiles;
         if self.outlines.atlas.as_ref().is_none_or(|a| a.2 != wanted) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("outlines"),
-                size: wgpu::Extent3d {
-                    width: wanted,
-                    height: wanted,
-                    depth_or_array_layers: 1,
+            let Some(texture) = crate::guarded::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("outlines"),
+                    size: wgpu::Extent3d {
+                        width: wanted,
+                        height: wanted,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            ) else {
+                return Ok(None);
+            };
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let index = u32::try_from(self.textures.len())
                 .map_err(|_| RenderError::World("too many textures".into()))?;

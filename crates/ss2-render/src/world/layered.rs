@@ -17,6 +17,7 @@ use wgpu::util::DeviceExt;
 
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
 
 /// One texture of a [`LayeredBatch`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,7 +198,7 @@ impl LayeredGpu {
                 attributes: &mask_attributes,
             }),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
             label: Some("layered"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {

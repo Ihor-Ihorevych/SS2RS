@@ -19,6 +19,7 @@ use super::{
     coverage_write_mask, multisample,
 };
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
 
 /// One part of a crumb model: a mesh with its look (like a [`super::WorldBatch`] without instances).
 #[derive(Clone, Debug, PartialEq)]
@@ -171,7 +172,7 @@ impl CrumbsGpu {
                 attributes: &instance_attributes,
             }),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
             label: Some("crumbs"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {

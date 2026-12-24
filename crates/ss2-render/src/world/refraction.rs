@@ -22,6 +22,7 @@ use super::{
     TextureHandle, WorldGpu, multisample,
 };
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
 
 /// A refracting surface drawn at many places ([`crate::Renderer::set_refraction`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +173,8 @@ pub(super) struct RefractionGpu {
     /// Both stretch and refraction filter the stored colors through a non-sRGB scratch texture.
     scratch_format: wgpu::TextureFormat,
     mip: u32,
+    /// The three pipelines were made (T04-153): otherwise nothing refracts and the surfaces that would are left out.
+    ok: bool,
 }
 
 /// Floats of the material uniform (6 vectors, `refraction.wgsl`'s `Refraction`).
@@ -288,7 +291,7 @@ impl RefractionGpu {
             |layout: &wgpu::PipelineLayout,
              entry: &str,
              buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
                     label: Some("refraction"),
                     layout: Some(layout),
                     vertex: wgpu::VertexState {
@@ -321,8 +324,9 @@ impl RefractionGpu {
                     cache: None,
                 })
             };
-        let pipeline = draw_pipeline(&pipeline_layout, "vs_refraction", &buffers);
-        let skinned_pipeline = draw_pipeline(&skinned_layout, "vs_skinned", &skinned_buffers);
+        let (pipeline, made) = draw_pipeline(&pipeline_layout, "vs_refraction", &buffers);
+        let (skinned_pipeline, skinned_made) =
+            draw_pipeline(&skinned_layout, "vs_skinned", &skinned_buffers);
         let view = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("refraction view"),
             size: 32,
@@ -350,7 +354,7 @@ impl RefractionGpu {
             immediate_size: 0,
         });
         let scratch_format = format.remove_srgb_suffix();
-        let stretch = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let (stretch, stretch_made) = device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
             label: Some("stretch refraction crop"),
             layout: Some(&stretch_layout),
             vertex: wgpu::VertexState {
@@ -399,6 +403,7 @@ impl RefractionGpu {
             none: None,
             scratch_format,
             mip: 0,
+            ok: made && skinned_made && stretch_made,
         }
     }
 
@@ -410,7 +415,7 @@ impl RefractionGpu {
 
     /// Whether anything refracts this frame (as [`RefractionGpu::update`] found): only then is the picture copied.
     pub(super) fn is_empty(&self) -> bool {
-        self.draws.is_empty()
+        self.draws.is_empty() || !self.ok
     }
 
     /// Rewrite every batch's and refracting skinned draw's placements for `camera` on a `size` target (their screen
@@ -500,16 +505,32 @@ impl RefractionGpu {
             .is_none_or(|s| s.texture.size() != size || s.texture.format() != format)
         {
             let stored = format.remove_srgb_suffix();
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("unscaled refraction crop"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[stored],
-            });
+            let Some(texture) = crate::guarded::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("unscaled refraction crop"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[stored],
+                },
+            ) else {
+                // Nothing to copy the picture to: the surfaces read the mid-grey one, as for a target that cannot be copied.
+                self.source = None;
+                if self.none.is_none() {
+                    self.none = Some(picture_group(
+                        device,
+                        &self.behind_layout,
+                        &self.sampler,
+                        &self.view,
+                        white,
+                    ));
+                }
+                return;
+            };
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(stored),
                 ..Default::default()
@@ -556,20 +577,26 @@ impl RefractionGpu {
         for draw in &self.draws {
             let rect = draw.source;
             let size = rect.scratch_size(self.mip);
-            let scratch = self.scratch.entry(size).or_insert_with(|| {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("scaled refraction crop"),
-                    size: extent(size),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.scratch_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.scratch.entry(size) {
+                let Some(texture) = crate::guarded::texture(
+                    device,
+                    &wgpu::TextureDescriptor {
+                        label: Some("scaled refraction crop"),
+                        size: extent(size),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: self.scratch_format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                ) else {
+                    // This surface is left out; the next one may fit.
+                    continue;
+                };
                 let view = texture.create_view(&Default::default());
-                Scratch {
+                slot.insert(Scratch {
                     group: picture_group(
                         device,
                         &self.behind_layout,
@@ -578,8 +605,9 @@ impl RefractionGpu {
                         &view,
                     ),
                     view,
-                }
-            });
+                });
+            }
+            let scratch = &self.scratch[&size];
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
                     origin: wgpu::Origin3d {
