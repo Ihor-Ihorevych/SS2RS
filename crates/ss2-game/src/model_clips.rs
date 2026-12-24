@@ -103,9 +103,6 @@ pub enum BlastKind {
     DrawTool,
     /// A tool put away starts to shrink (`CStoreToolAnimEvent`, over its period).
     StoreTool,
-    /// The same in a draw clip, for when it is played backwards to put the tool away (T09-218): its
-    /// [`BlastEvent::seconds`] are still counted from the clip's start.
-    StoreToolBackwards,
     /// A picked object starts to fly into the hand (`CAttachToolAnimEvent`, over its period).
     AttachTool,
     /// A thrown tool leaves the hand (`CDetachToolAnimEvent`).
@@ -121,6 +118,9 @@ pub enum BlastKind {
     /// T09-114: a spawn source lets a spawnee go at this moment of its spawn animation
     /// (`CPuppetReleaseSpawneeAnimEvent`); the event's `id` names the attachment it leaves.
     ReleaseSpawnee,
+    /// The same in a draw clip, for when it is played backwards to put the tool away (T09-218): its
+    /// [`BlastEvent::seconds`] are still counted from the clip's start.
+    StoreToolBackwards,
 }
 
 /// One attack event of a clip.

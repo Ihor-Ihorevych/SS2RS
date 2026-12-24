@@ -44,7 +44,7 @@
 //!   player's tools have none, so it plays the draw clip **backwards** and shrinks to nothing over
 //!   the period of that clip's store event, from where the backwards play reaches it. Without
 //!   either event it goes at once. A tool that comes to the same limb waits until the old one is
-//!   gone. **Stand-in:** the other players' weapons do this on every machine (the original's
+//!   gone. A tool switched away while it is still being drawn is drawn to the end first. **Stand-in:** the other players' weapons do this on every machine (the original's
 //!   clients were read to take them away at once).
 //!
 //! **What the original does not do, so neither does this.** Sam's model plays no firing clip:
@@ -300,8 +300,8 @@ struct Held {
     /// When it starts to grow (or shrink) and over how long, seconds.
     appear: f32,
     period: f32,
-    /// The size it shrinks from, once it is being put away.
-    storing: Option<f32>,
+    /// Being put away.
+    storing: bool,
 }
 
 impl Held {
@@ -317,15 +317,16 @@ impl Held {
     }
 
     fn size(&self) -> f32 {
-        match self.storing {
-            Some(from) => from * (1.0 - self.through()),
-            None => self.through(),
+        if self.storing {
+            1.0 - self.through()
+        } else {
+            self.through()
         }
     }
 
     /// Put away and gone.
     fn stored(&self) -> bool {
-        self.storing.is_some() && self.elapsed >= self.appear + self.period
+        self.storing && self.elapsed >= self.appear + self.period
     }
 
     /// Whether `tool` needs the place this one takes.
@@ -422,42 +423,48 @@ impl BodyAnimation {
                     elapsed: 0.0,
                     appear: 0.0,
                     period: 0.0,
-                    storing: None,
+                    storing: false,
                 })
                 .collect();
             return;
         }
+        self.leave_unwanted();
+        self.draw_wanted();
+    }
+
+    /// Put away the tools no longer wanted. One still being drawn finishes first; a dead body just
+    /// loses them.
+    fn leave_unwanted(&mut self) {
         let mut index = 0;
         while index < self.held.len() {
             let held = &self.held[index];
-            let kept = held.storing.is_some()
-                || self
-                    .wanted
-                    .iter()
-                    .any(|t| t.path.eq_ignore_ascii_case(&held.tool.path));
-            if kept || self.put_away(index) {
+            let wanted = self
+                .wanted
+                .iter()
+                .any(|t| t.path.eq_ignore_ascii_case(&held.tool.path));
+            let stays = if self.fall.is_some() {
+                wanted
+            } else {
+                wanted || held.storing || held.through() < 1.0 || self.put_away(index)
+            };
+            if stays {
                 index += 1;
             } else {
                 self.held.remove(index);
             }
         }
-        self.draw_wanted();
     }
 
-    /// Start putting `held[index]` away; `false` when it has no clip for that or does not show yet,
-    /// so that it just goes.
+    /// Start putting `held[index]` away; `false` when it has no clip for that, so that it just goes.
     fn put_away(&mut self, index: usize) -> bool {
-        let held = &self.held[index];
-        let size = held.size();
-        let tool = &held.tool;
+        let tool = &self.held[index].tool;
         let (term, kind, reverse) = if tool.store.is_empty() {
             (&tool.draw, BlastKind::StoreToolBackwards, true)
         } else {
             (&tool.store, BlastKind::StoreTool, false)
         };
         let blend = tool.store_blend;
-        let found = self.tool_clip(term, kind);
-        let Some((clip, seconds, event)) = found.filter(|_| size > 0.0) else {
+        let Some((clip, seconds, event)) = self.tool_clip(term, kind) else {
             return false;
         };
         let at = event.seconds.max(0.0);
@@ -465,7 +472,7 @@ impl BodyAnimation {
         held.appear = if reverse { (seconds - at).max(0.0) } else { at };
         held.period = event.period.max(0.0);
         held.elapsed = 0.0;
-        held.storing = Some(size);
+        held.storing = true;
         self.act(clip, seconds, blend, reverse);
         true
     }
@@ -517,7 +524,7 @@ impl BodyAnimation {
                 elapsed: 0.0,
                 appear,
                 period,
-                storing: None,
+                storing: false,
             });
         }
     }
@@ -637,7 +644,7 @@ impl BodyAnimation {
         };
         if self.fall.is_none() {
             self.actions.clear();
-            self.held.retain(|h| h.storing.is_none());
+            self.held.retain(|h| !h.storing);
             self.transition = None;
             let from = Selector {
                 direction,
@@ -647,6 +654,7 @@ impl BodyAnimation {
                 clip: moving_anim::death_clip(&self.clips, &from, 0),
                 elapsed: 0.0,
             });
+            self.leave_unwanted();
         } else if let Some(fall) = &mut self.fall {
             fall.elapsed += dt;
         }
@@ -700,7 +708,9 @@ impl BodyAnimation {
             action.elapsed += dt;
         }
         self.actions.retain(|a| a.elapsed <= a.seconds + lerp);
-        // A limb that has just come free takes its new tool, whose draw starts from here.
+        // A tool drawn to the end may now leave, and a limb that has come free takes its new one,
+        // whose draw starts from here.
+        self.leave_unwanted();
         self.draw_wanted();
     }
 

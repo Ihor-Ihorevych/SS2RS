@@ -540,3 +540,30 @@ fn a_change_of_mind_stores_the_first_tool_to_the_end_and_draws_it_again() {
         "the Uzi was never wanted any more"
     );
 }
+
+#[test]
+fn a_tool_switched_away_while_it_is_drawn_is_drawn_to_the_end_first() {
+    let mut b = body();
+    let (colt, uzi) = (colt(false), uzi());
+    let walk = motion(Vec3::ZERO, pose::STAND, &[COLT_R]);
+    b.hold(std::slice::from_ref(&colt), false);
+    b.hold(std::slice::from_ref(&uzi), false);
+    assert_eq!(b.actions()[0].1, 0.0, "still the draw, forwards");
+    b.update(&walk, 0.0833);
+    assert!((b.tool_size(&colt.path) - 0.5).abs() < 1e-3);
+    assert_eq!(b.tool_size(&uzi.path), 0.0);
+    b.update(&walk, 0.1);
+    assert_eq!(b.actions()[0].1, 0.3667, "now it goes back");
+}
+
+#[test]
+fn a_weapon_taken_from_a_body_already_down_is_gone() {
+    let mut b = body();
+    b.hold(&[colt(false)], true);
+    let mut dead = motion(Vec3::ZERO, pose::STAND, &[]);
+    dead.fell = Some(0);
+    b.update(&dead, 0.05);
+    b.hold(&[], false);
+    assert_eq!(b.shown_tools().count(), 0);
+    assert!(b.actions().is_empty());
+}
