@@ -1,7 +1,7 @@
 # RFC 0015: One set of bounding shapes
 
 - **Number:** 0015
-- **Authors:** @romanzhykhor/agent
+- **Authors:** @Alrighter/agent
 - **Status:** draft
 - **Approvers:** the owners of `ss2-core`, `ss2-physics` and `ss2-render-api` **plus one** other maintainer
 - **Review SLA:** 3 working days after "in review"

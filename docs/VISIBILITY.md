@@ -38,9 +38,11 @@ eighteenth (a self-portal listed twice) is equivalent. The first cone test was w
 
 One look of the foe manager at a player is one `line_of_sight` ray (range and cone are a few multiplications before it). Measured 2026-12-24 with `crates/ss2-game/tests/sight_cost.rs` (data-gated, `#[ignore]`d; `cargo test --release -p ss2-game --test sight_cost -- --ignored --nocapture`), a release build on an Intel Core Ultra 9 185H, Windows 11 Pro, while other builds ran on the machine (so the numbers lean high):
 
-- the level with the most enemies over its whole run: `7_7_mental`, 920 (placed ones and what its spawners bring out, not all at once);
+- the level with the most enemies over its whole run: `7_7_mental`, 920 (placed ones and what its spawners bring out, not all at once; spawners with a total of 1000 or more are left out, on the assumption that those run until a script stops them);
 - 3,429 lines through its collision, from where an enemy or its spawner stands to nav nodes within 100 m (20 % clear): **mean 3.0 µs, median 2.2 µs, 99th percentile 14.3 µs**;
 - **100 alive at once: 0.30 ms if all look on one tick, 0.05 ms a tick** when each looks every 0.1 s at 60 ticks a second; **500 alive: 1.5 ms and 0.25 ms**.
+
+Two earlier runs on other levels were slower: a mean of 6.8 µs on `1_7_city_metropolis` and 4.9 µs on `7_1_city_part_i`. At 6.8 µs, 500 enemies cost 3.4 ms on one tick and 0.57 ms a tick spread.
 
 So sight needs no scheduling beyond what there is (the foe manager's sleep, `ThinkGate`). Not measured: moving colliders (doors, props) add to a ray's cost.
 
