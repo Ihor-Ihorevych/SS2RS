@@ -292,6 +292,9 @@ pub struct PlayerWeapons {
     clock: f64,
     #[serde(default)]
     ammo: Inventory,
+    /// The player sits in a ride ([`set_riding`](Self::set_riding)).
+    #[serde(default)]
+    riding: bool,
     /// When, on `clock`, the last change of weapon began: what the on-screen list counts from.
     #[serde(default)]
     list_shown_at: Option<f64>,
@@ -357,6 +360,7 @@ impl PlayerWeapons {
             desired: None,
             clock: 0.0,
             ammo: Inventory::new(),
+            riding: false,
             list_shown_at: None,
             pressed_slot: None,
             last_chosen: None,
@@ -683,6 +687,51 @@ impl PlayerWeapons {
     #[must_use]
     pub fn is_switching(&self) -> bool {
         self.pending_to.is_some() || self.desired.is_some()
+    }
+
+    /// Whether the scope of the weapon in hand may be up: it is the sniper rifle and it is not being put down
+    /// (`CSniperWeaponEntity::PutDown` ends the zoom as the put-down starts).
+    #[must_use]
+    pub fn may_zoom(&self) -> bool {
+        self.current == Some(crate::sniper_zoom::SNIPER) && self.pending_to.is_none()
+    }
+
+    /// Say every frame whether the player sits in a ride. Getting in puts both weapons down and getting out takes
+    /// the same ones up again (`PutDownWeapons`): each time they are new weapons that come up, so no charge, spin
+    /// or beam survives a ride.
+    pub fn set_riding(
+        &mut self,
+        riding: bool,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+    ) -> Vec<InventoryEvent> {
+        let mut out = Vec::new();
+        if riding == self.riding {
+            return out;
+        }
+        self.riding = riding;
+        let (Some(held), Some(to)) = (self.current, self.desired.or(self.pending_to).or(self.current))
+        else {
+            return out;
+        };
+        let Some(data) = cache.get(vfs, held) else {
+            return out;
+        };
+        let timing = data.timing;
+        if let Some(machine) = self.machine.as_mut() {
+            for event in machine.begin_put_down(&timing, true) {
+                out.push(InventoryEvent::Weapon {
+                    weapon: held,
+                    event,
+                });
+            }
+        }
+        if self.equip(to, cache, vfs, &mut out) {
+            (self.desired, self.pending_to) = (None, None);
+        }
+        self.left = None;
+        self.arrange_left(false, cache, vfs, &mut out);
+        out
     }
 
     /// The ammunition this inventory's weapons draw from and a pickup would refill.

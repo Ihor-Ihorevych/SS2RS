@@ -1,6 +1,6 @@
 use super::*;
 use crate::weapon_data::{AmmoKind, WeaponData, WeaponDataCache};
-use crate::weapon_state::{WeaponEvent, WeaponTimingParams};
+use crate::weapon_state::{WeaponEvent, WeaponState, WeaponTimingParams};
 use ss2_vfs::MemoryVfs;
 
 /// A minimal [`WeaponData`] with just the numbers a test needs; every other member is zero/`false`
@@ -928,4 +928,55 @@ fn neither_combo_key_moves_the_switch_while_it_is_barred() {
     pw.bar_dual_wielding(false);
     pw.hold_choose_left(true);
     assert!(pw.fires_separately());
+}
+
+#[test]
+fn the_scope_ends_as_the_sniper_is_put_down() {
+    let d = data(0.5, 1.0, None, 0, 0);
+    let mut cache = cache_with(&[(12, d), (13, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        OwnedWeapons::EMPTY,
+        AutoChangeWeapon::Off,
+        13,
+        &mut cache,
+        &vfs,
+    );
+    pw.give_weapon(12);
+    assert!(pw.may_zoom());
+    pw.request_switch(SwitchRequest::Index(12), &mut cache, &vfs)
+        .unwrap();
+    pw.step(0.1, false, &mut cache, &vfs);
+    assert_eq!(pw.current(), Some(13), "still in the hand, going down");
+    assert!(!pw.may_zoom());
+}
+
+#[test]
+fn a_ride_takes_the_charge_away_and_the_weapon_comes_up_again_after_it() {
+    let mut d = data(0.5, 0.2, None, 0, 0);
+    d.timing.charging_flag = true;
+    d.timing.charging_time = 1.0;
+    let mut cache = cache_with(&[(10, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        OwnedWeapons::EMPTY,
+        AutoChangeWeapon::Off,
+        10,
+        &mut cache,
+        &vfs,
+    );
+    pw.step(0.3, true, &mut cache, &vfs);
+    let state = |pw: &PlayerWeapons| pw.machine().unwrap().state();
+    assert_eq!(state(&pw), WeaponState::Charging);
+    pw.set_riding(true, &mut cache, &vfs);
+    let events = pw.step(1.0, false, &mut cache, &vfs);
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        InventoryEvent::Weapon {
+            event: WeaponEvent::Fired { .. },
+            ..
+        }
+    )));
+    pw.set_riding(false, &mut cache, &vfs);
+    assert_eq!(state(&pw), WeaponState::BringingUp);
 }
