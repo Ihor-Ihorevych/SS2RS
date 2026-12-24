@@ -2726,6 +2726,9 @@ impl App {
         #[cfg(not(test))]
         crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
         self.levels = Arc::new(levels);
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
+        }
         // The profile of the newly chosen install may have other keys.
         let imported = self
             .levels

@@ -1035,7 +1035,9 @@ impl GameplayWorld {
             };
             any = true;
             match name {
-                "macDisableAI" => {
+                // T09-855: an AI already off is left alone, so what a script started since (a swing,
+                // a look) goes on.
+                "macDisableAI" if !puppet.script.ai_disabled => {
                     puppet.script.ai_disabled = true;
                     puppet.actions.interrupt();
                     puppet.blackboard.forget();
