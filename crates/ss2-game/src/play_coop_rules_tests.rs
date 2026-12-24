@@ -738,3 +738,25 @@ fn a_hunt_ordered_while_nobody_is_seen_goes_for_that_seat() {
     s.update(&PlayInput::default(), DT);
     assert_eq!(foe_of(&mut s, id), Some(crate::foe::Foe::Player(0)));
 }
+
+/// T09-855: a burn goes on in the name of who lit it, not of whoever's turn steps the world.
+#[test]
+fn a_fire_of_the_second_player_turns_and_scores_for_him() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    let target = crate::projectile::DamageTarget::target_id(s.gameplay_mut().puppet(id).unwrap());
+    let before = crate::entities::GameplayWorld::blame_seat(1);
+    s.flames.ignite(target, Vec3::Y);
+    crate::entities::GameplayWorld::blame_seat(before);
+    for _ in 0..70 {
+        s.step_seats(&[], DT);
+    }
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    assert_eq!(puppet.damaged_by_seat, 1);
+    puppet.health = 1.0;
+    for _ in 0..70 {
+        s.step_seats(&[], DT);
+    }
+    assert_eq!(s.player_stats(PlayerSlot(1)).unwrap().kills, 1);
+    assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().kills, 0);
+}

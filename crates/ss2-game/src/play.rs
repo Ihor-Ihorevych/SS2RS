@@ -1153,7 +1153,9 @@ impl PlaySession {
                         if !burns {
                             continue;
                         }
+                        let before = GameplayWorld::blame_seat(u32::from(explosion.shooter));
                         self.flames.ignite(hit.target, explosion.position - feet);
+                        GameplayWorld::blame_seat(before);
                         if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
                             let point = explosion.position;
                             self.fx.push(CombatFx::Ignite { entity, point });
@@ -1168,6 +1170,12 @@ impl PlaySession {
                     .burning()
                     .map(|(id, _)| (id, self.gameplay.target_wading(id)))
                     .collect();
+                // Read before the step: a fire that kills is put out with its puppet.
+                let lit: std::collections::BTreeMap<TargetId, u32> = self
+                    .flames
+                    .burning()
+                    .filter_map(|(id, _)| Some((id, self.flames.lit_by(id)?)))
+                    .collect();
                 let mut targets = self.gameplay.damage_targets_mut();
                 let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets, &|id| {
                     wet.get(&id).copied().unwrap_or(0.0)
@@ -1177,7 +1185,8 @@ impl PlaySession {
                     let score = self.scored(self.gameplay.kill_score_of(*victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
-                    self.credit_seat(self.active.0, score);
+                    let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);
+                    self.credit_seat(seat, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
                     self.physics.set_dynamic(self.gameplay.colliders());

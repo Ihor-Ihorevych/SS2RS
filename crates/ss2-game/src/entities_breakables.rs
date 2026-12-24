@@ -160,6 +160,10 @@ pub(super) fn acting_seat() -> u32 {
 impl GameplayWorld {
     /// Name `seat` as whoever the next hits of the player's dealer come from; answers the one
     /// named before. The session's turn itself ([`Self::set_acting_slot`]) is not changed.
+    pub(crate) fn acting_seat_now() -> u32 {
+        acting_seat()
+    }
+
     pub(crate) fn blame_seat(seat: u32) -> u32 {
         ACTING_SLOT.with(|c| c.replace(seat))
     }
