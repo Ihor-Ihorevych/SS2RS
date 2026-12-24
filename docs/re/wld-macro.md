@@ -140,7 +140,7 @@ Read in the decompiled engine (confidence: **high** for what each kind of condit
 | `(a) or (b)` | either; `b` is asked only when `a` is false, and each is spent by itself, so a handler can run for both | |
 | a comparison, a value, `True`, `False` | as it is at the moment it is asked | |
 
-Since `b` of an `and then` is first asked when `a` has been, `(event(Area.Activated)) and then (220 sec)` counts from the event. The objects an event is heard on are looked up when it is armed (ours looks when the event arrives; four handlers listen on a variable their own program assigns, in `1_7`, `2_6`, `7_1` and `7_4`).
+Since `b` of an `and then` is first asked when `a` has been, `(event(…)) and then (N sec)` counts its seconds from the event. The objects an event is heard on are looked up when it is armed (ours looks when the event arrives; four handlers listen on a variable their own program assigns, in `1_7`, `2_6`, `7_1` and `7_4`).
 
 ## Reader invariants
 
