@@ -49,14 +49,14 @@ fn cache_with(entries: &[(u16, WeaponData)]) -> WeaponDataCache {
 }
 
 #[test]
-fn starting_weapons_are_the_saw_zap_gun_and_colt_without_the_saw_in_deathmatch() {
+fn starting_weapons_are_the_saw_zap_gun_and_colt_without_the_zap_gun_in_deathmatch() {
     let sp = starting_weapons(false);
     assert!(sp.contains(0) && sp.contains(1) && sp.contains(12));
     assert_eq!(sp.iter().count(), 3);
 
     let dm = starting_weapons(true);
-    assert!(!dm.contains(0), "no saw in deathmatch");
-    assert!(dm.contains(1) && dm.contains(12));
+    assert!(!dm.contains(1), "no zap gun in deathmatch");
+    assert!(dm.contains(0) && dm.contains(12));
     assert_eq!(dm.iter().count(), 2);
 }
 

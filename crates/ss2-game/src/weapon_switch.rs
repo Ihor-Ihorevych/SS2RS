@@ -114,15 +114,15 @@ pub fn strength_rank(index: u16) -> Option<u8> {
         .map(|p| p as u8)
 }
 
-/// The circular saw (0), the zap gun (1) and the Colt (12) — without the saw in `deathmatch`
+/// The circular saw (0), the zap gun (1) and the Colt (12) — without the zap gun in `deathmatch`
 /// (`docs/re/weapon-pickups.md` section 2, `samGetDefaultWeapons`).
 #[must_use]
 pub fn starting_weapons(deathmatch: bool) -> OwnedWeapons {
     let mut owned = OwnedWeapons::EMPTY;
     if !deathmatch {
-        owned.insert(0);
+        owned.insert(1);
     }
-    owned.insert(1);
+    owned.insert(0);
     owned.insert(12);
     owned
 }
