@@ -35,12 +35,29 @@ pub enum AttackTarget {
     Nobody,
 }
 
-/// The character `dealer` names.
-fn foe_of(dealer: TargetId) -> Foe {
+/// The character `dealer` names; `seat` is who it was, should it be a player.
+fn foe_of(dealer: TargetId, seat: u32, seats: &[u32]) -> Option<Foe> {
     match dealer.0.checked_sub(1) {
-        Some(bits) => Foe::Puppet(EntityId::from_u64(bits)),
-        None => Foe::Player(0),
+        Some(bits) => Some(Foe::Puppet(EntityId::from_u64(bits))),
+        None => index_of(seats, seat).map(Foe::Player),
     }
+}
+
+/// The seat of the player at `index` of the list the AI is given. `seats` is empty until a
+/// session says ([`GameplayWorld::set_ai_player_slots`]): the index is the seat then.
+pub(super) fn seat_of(seats: &[u32], index: usize) -> u32 {
+    seats
+        .get(index)
+        .copied()
+        .unwrap_or_else(|| u32::try_from(index).unwrap_or(0))
+}
+
+/// The place of seat `seat` in that list; `None` for a player who is not in it (dead, unseen).
+pub(super) fn index_of(seats: &[u32], seat: u32) -> Option<usize> {
+    if seats.is_empty() {
+        return usize::try_from(seat).ok();
+    }
+    seats.iter().position(|&s| s == seat)
 }
 
 /// What the puppet looks from.
@@ -156,6 +173,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
     eye: Vec3,
     now: f32,
     reaction_scale: f32,
+    seats: &[u32],
 ) -> Option<(Foe, Vec3, bool)> {
     let awake = puppet.blackboard.heard_foe.is_some()
         || puppet.damaged_by.is_some()
@@ -185,6 +203,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
         eye,
         now,
         reaction_scale,
+        seats,
     );
     puppet.foes.last_look = answer.map(|(_, _, line)| line);
     // A puppet with no behaviour file does not sleep (a stand-in: the original's brainless puppets
@@ -219,6 +238,7 @@ fn look<S: SpatialQuery>(
     eye: Vec3,
     now: f32,
     reaction_scale: f32,
+    seats: &[u32],
 ) -> Option<(Foe, Vec3, bool)> {
     let heard = puppet.blackboard.heard_foe.take();
     if std::mem::take(&mut puppet.just_spawned) {
@@ -259,13 +279,17 @@ fn look<S: SpatialQuery>(
     let delay = reaction_delay(puppet, reaction_scale);
     // `OnBrainDamaged`.
     if senses.sensitivity.raw() > 1
-        && let Some(by) = damaged_by.and_then(|d| roster.get(foe_of(d)))
+        && let Some(by) = damaged_by
+            .and_then(|d| foe_of(d, puppet.damaged_by_seat, seats))
+            .and_then(|f| roster.get(f))
         && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, by, true)
     {
         assign(puppet, by, Rank::Damaged, now, 0.0);
     }
     // `OnTouchedByBrain` (T09-750): only the alignment rule is asked.
-    if let Some(by) = touched_by.and_then(|t| roster.get(foe_of(t)))
+    if let Some(by) = touched_by
+        .and_then(|t| foe_of(t, 0, seats))
+        .and_then(|f| roster.get(f))
         && foe::may_be_enemies(me, puppet.alignment, &puppet.kind, by, false)
     {
         assign(puppet, by, Rank::Touched, now, 0.0);
@@ -622,25 +646,26 @@ impl GameplayWorld {
             "macDisablePlayerFoes" | "macDisableNonPlayerFoes" => None,
             "HuntFoe" | "ForceFoe" => {
                 let id = args.first().and_then(MacroValue::entity)?;
-                Some(match player_slot_of(id) {
-                    Some(slot) => Candidate {
-                        foe: Foe::Player(slot as usize),
+                match player_slot_of(id) {
+                    // Nobody to hunt when that player is dead or unseen.
+                    Some(slot) => index_of(&self.ai_player_slots, slot).map(|index| Candidate {
+                        foe: Foe::Player(index),
                         eye: self.entity_position(id).unwrap_or(Vec3::ZERO),
                         position: self.entity_position(id).unwrap_or(Vec3::ZERO),
                         alignment: Alignment::Good,
                         kind: foe::Kind::default(),
-                    },
+                    }),
                     None => {
                         let p = self.puppet(id)?;
-                        Candidate {
+                        Some(Candidate {
                             foe: Foe::Puppet(id),
                             eye: p.eye_point(crate::ai::AiProfile::default().eye_height),
                             position: p.position,
                             alignment: p.alignment,
                             kind: p.kind.clone(),
-                        }
+                        })
                     }
-                })
+                }
             }
             _ => return None,
         };
