@@ -108,8 +108,8 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
                 )
                 .enabled
                 .then(ss2_platform::touch_controls::TouchSettings::default),
-                // The button is shown as on a machine whose test says High.
-                Some(ss2_render_api::quality::QualityTier::High),
+                // The button is shown as on a machine that can be tested.
+                true,
                 &ss2_ui::l10n::StringTable::new(),
                 &crate::options::NetShown {
                     languages: &[],

@@ -1977,6 +1977,10 @@ impl App {
                     self.options_applied();
                     continue;
                 }
+                MenuCommand::AutoDetectQuality => {
+                    self.auto_detect_quality();
+                    continue;
+                }
                 // The built-in rows (no panel attached): T09-192's combo weapons row takes effect at once.
                 MenuCommand::SettingsChanged(_) => self.settings_in_force(),
                 _ => {}
@@ -2012,10 +2016,8 @@ impl App {
             self.touch_prefs
                 .enabled
                 .then_some(self.touch_prefs.settings),
-            // The original's "Auto-Detect Quality" runs a performance test; ours takes the tier the adapter suggests (as the first start does).
-            self.renderer
-                .as_ref()
-                .map(|r| r.report().default_quality_tier()),
+            // The "Auto detect quality" button needs a renderer to test.
+            self.renderer.is_some(),
             self.hud.strings(),
             &options::NetShown {
                 languages: &crate::strings::folders(self.levels.vfs()),
@@ -2051,6 +2053,34 @@ impl App {
     }
 
     /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
+    /// "Auto detect quality" (T10-143): test how fast the adapter fills the screen and choose the preset for that; a software adapter, or a test that
+    /// fails, takes the preset the adapter's report suggests.
+    fn auto_detect_quality(&mut self) {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        let suggested = renderer.report().default_quality_tier();
+        let tier = if renderer.report().is_software() {
+            suggested
+        } else {
+            match renderer.measure_fill_rate() {
+                Ok(rate) => {
+                    tracing::info!(gigapixels_per_second = rate, "performance test");
+                    ss2_render::tier_for_fill_rate(rate)
+                }
+                Err(e) => {
+                    tracing::warn!("the performance test failed: {e}");
+                    suggested
+                }
+            }
+        };
+        for command in self.menu.options_auto_detect(tier.name()) {
+            if command == MenuCommand::OptionsApplied {
+                self.options_applied();
+            }
+        }
+    }
+
     fn options_applied(&mut self) {
         let Some(screen) = self.menu.options_screen() else {
             return;

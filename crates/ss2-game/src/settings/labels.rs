@@ -70,11 +70,12 @@ pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
         "window_mode" => row_key(id).zip(at(&["exclusive", "windowed", "borderless"])),
         "max_fps" => row_key(id).zip(at(&["no limit"])),
         "msaa" => row_key(id).zip(at(&["off"])),
-        // The original's five levels and Custom; ours has no Minimum, and its Ultra is not the original's Maximum by name.
+        // The original's five levels and Custom. Ours are four, so its Minimum has no word here.
         "quality_preset" => row_key(id).zip(match word {
             "low" => Some(1),
             "medium" => Some(2),
             "high" => Some(3),
+            "ultra" => Some(4),
             "custom" => Some(5),
             _ => None,
         }),

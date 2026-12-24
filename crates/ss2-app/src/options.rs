@@ -17,7 +17,6 @@ use ss2_game::settings::{
 use ss2_game::settings::{LANGUAGE_ROW, language_words};
 use ss2_platform::touch_controls::TouchSettings;
 use ss2_platform_api::{MonitorInfo, resolution_list, select_monitor};
-use ss2_render_api::quality::QualityTier;
 use ss2_render_api::{Camera, Projection};
 use ss2_ui::l10n::StringTable;
 use ss2_ui::options_panel::OptionsPanel;
@@ -132,7 +131,7 @@ pub(crate) fn panel(
     keys: &KeyMap,
     key_defaults: &KeyMap,
     touch: Option<TouchSettings>,
-    detected: Option<QualityTier>,
+    can_test: bool,
     strings: &StringTable,
     net: &NetShown<'_>,
 ) -> Option<OptionsPanel> {
@@ -180,9 +179,10 @@ pub(crate) fn panel(
                 });
                 let panel = OptionsPanel::new(screen).with_hub(hub);
                 // The Video page's "Auto detect quality" button chooses the preset the machine's test gave (T10-142).
-                Some(match detected {
-                    Some(tier) => panel.with_auto_detect(QUALITY_PRESET_ROW, tier.name()),
-                    None => panel,
+                Some(if can_test {
+                    panel.with_auto_detect(QUALITY_PRESET_ROW)
+                } else {
+                    panel
                 })
             }
             Err(e) => {

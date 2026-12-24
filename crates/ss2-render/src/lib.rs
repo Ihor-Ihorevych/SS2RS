@@ -39,6 +39,7 @@ pub mod particles;
 #[cfg(test)]
 mod particles_gpu_tests;
 mod plan;
+mod quality_test;
 mod scissor;
 #[cfg(test)]
 mod shader_validation_tests;
@@ -64,6 +65,7 @@ pub use gamma::GammaRamp;
 pub use hud_frame::push_hud_frame;
 pub use image_diff::*;
 pub use nine_slice::*;
+pub use quality_test::tier_for_fill_rate;
 pub use scissor::*;
 pub use ui_frame::{Filter, ImageDraw, ImageHandle, NineSliceDraw, UiCommand, UiFrame};
 pub use viewmodel::{ViewModel, widen_fov_x};
