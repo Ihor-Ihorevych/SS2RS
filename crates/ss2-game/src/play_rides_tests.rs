@@ -2001,6 +2001,8 @@ fn restarting_the_chapter_does_not_move_a_teammates_ride_to_where_he_drove_it() 
         drive.body.position += Vec3::new(8.0, 0.0, 0.0);
     });
     assert!(s.restart_chapter());
+    let seated = s.gameplay.ride_of(crate::entities::player_entity_id(1));
+    assert!(seated.is_none(), "{seated:?}");
     let now = s.gameplay.puppet(ride).unwrap().model_transform;
     assert!(now.abs_diff_eq(placed_as, 1e-2), "{now} from {placed_as}");
 }
