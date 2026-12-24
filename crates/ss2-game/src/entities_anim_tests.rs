@@ -781,6 +781,7 @@ fn a_scripted_melee_swing_holds_the_script_for_the_swings_clip() {
             seconds: Some(1.2),
             // T09-020f: the clip's macro event is sent (the Transformer's `WallHit`).
             blasts: vec![crate::model_clips::BlastEvent {
+                first_pass_only: false,
                 kind: crate::model_clips::BlastKind::Macro,
                 id: "WallHit".into(),
                 seconds: 0.5,
@@ -854,6 +855,25 @@ fn a_looping_clip_owes_its_events_every_round() {
     assert!(super::repeat_moments(Vec::new(), 2.0).is_empty());
     // A very short clip is capped.
     assert_eq!(super::repeat_moments(one, 0.01).len(), 400);
+}
+
+/// T09-843: an event flagged for the first pass of a loop is owed once.
+#[test]
+fn a_first_pass_event_of_a_looping_clip_is_owed_once() {
+    let event = |id: &str, first_pass_only| crate::model_clips::BlastEvent {
+        first_pass_only,
+        kind: crate::model_clips::BlastKind::Macro,
+        id: id.into(),
+        seconds: 0.5,
+        period: 0.0,
+        places: Vec::new(),
+    };
+    let mut clips = crate::model_clips::ModelClips::with_clips([("Fire".to_string(), 2.0)]);
+    clips.clips[0].blasts = vec![event("Once", true), event("Every", false)];
+    let owed = super::looping_moments(&clips, "Fire", 1.0, 2.0);
+    let count = |name: &str| owed.iter().filter(|m| m.1 == name).count();
+    assert_eq!(count("Once"), 1);
+    assert!(count("Every") > 1);
 }
 
 /// T09-108: a static model stored in the world (a reference to an object, no file) has its clips

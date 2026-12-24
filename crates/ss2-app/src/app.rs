@@ -144,7 +144,7 @@ enum Phase {
 /// Whether the combo wielding switch is refused now: while riding, with the hands full or
 /// through the sniper's scope.
 fn dual_barred(session: &PlaySession, zoom: Option<&SniperZoom>) -> bool {
-    session.riding().is_some() || session.hands_busy() || zoom.is_some_and(SniperZoom::is_zoomed)
+    session.weapons_put_down() || session.hands_busy() || zoom.is_some_and(SniperZoom::is_zoomed)
 }
 
 struct Playing {
@@ -353,7 +353,7 @@ fn hud_state_of(
     let alive = playing.session.vitals().is_alive();
     // T09-162: a ride's guns have no ammunition and the weapon in hand is put away; so it is
     // while the hands carry a prop (T09-158).
-    let riding = playing.session.riding().is_some() || playing.session.hands_busy();
+    let riding = playing.session.weapons_put_down() || playing.session.hands_busy();
     let ammo = (|| {
         if riding {
             return None;
@@ -447,12 +447,12 @@ fn hud_state_of(
         grenades: playing
             .weapons
             .as_ref()
-            .filter(|_| playing.session.riding().is_none())
+            .filter(|_| !playing.session.weapons_put_down())
             .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
         // T09-802: a player who went on without lives sees neither element, as in the original.
         lives: if frozen { None } else { mode.lives_left() },
         score: (!frozen).then(|| mode.score()),
-        crosshair: (crosshair.show && alive && !zoomed && playing.session.riding().is_none())
+        crosshair: (crosshair.show && alive && !zoomed && !playing.session.weapons_put_down())
             .then_some(CrosshairShown {
                 index: crosshair.index,
                 size: crosshair.size_share(),
@@ -1268,6 +1268,11 @@ impl App {
         }
     }
 
+    /// Whether the open console holds the world: in a game of one's own, not in a network one.
+    fn console_holds_the_world(&self) -> bool {
+        self.dev.is_open() && self.coop.is_none()
+    }
+
     fn is_playing(&self) -> bool {
         self.state.scene == Scene::Playing
             && self.level_end.is_none()
@@ -1786,16 +1791,19 @@ impl App {
         // T10-044: with no lives left the way on is the game-over screen's, not the pause menu's.
         // T09-775: a co-op client's team is over when the host says so; what follows is the host's to choose.
         let client = self.coop.as_ref().is_some_and(|c| c.is_client());
-        if !client && matches!(&self.phase, Some(Phase::Playing(p)) if p.session.game_over()) {
-            self.menu.open_game_over();
-        } else {
-            // T08-073: the Quit question is worded for the co-op role.
-            self.menu.set_coop_role(match &self.coop {
-                Some(c) if c.is_client() => ss2_ui::CoopRole::Client,
-                Some(_) => ss2_ui::CoopRole::Host,
-                None => ss2_ui::CoopRole::None,
-            });
-            self.menu.open_pause();
+        // T08-073: the menu's questions go by the co-op role.
+        self.menu.set_coop_role(match &self.coop {
+            Some(c) if c.is_client() => ss2_ui::CoopRole::Client,
+            Some(_) => ss2_ui::CoopRole::Host,
+            None => ss2_ui::CoopRole::None,
+        });
+        match &self.phase {
+            Some(Phase::Playing(p)) if !client && p.session.game_over() => {
+                let frozen = p.session.game_mode().frozen_at().is_some();
+                self.menu.set_score_frozen(frozen);
+                self.menu.open_game_over();
+            }
+            _ => self.menu.open_pause(),
         }
         self.controls.release_all();
         self.release_play_touch();
@@ -1891,10 +1899,18 @@ impl App {
     /// An input, and the sound it made if a menu took it.
     fn dispatch(&mut self, input: UiInput) {
         let before = self.menu_place();
+        let on_button = matches!(
+            (&before, input),
+            (Some(Place::Menu(..)), UiInput::PointerReleased(p)) if self.menu.release_activates(p)
+        );
         self.take_input(input);
         if self.menu_view.ready()
-            && let Some(sound) =
-                menu_view::click(before.as_ref(), self.menu_place().as_ref(), input)
+            && let Some(sound) = menu_view::click(
+                before.as_ref(),
+                self.menu_place().as_ref(),
+                input,
+                on_button,
+            )
         {
             self.sound.menu_sound(sound);
         }
@@ -1951,6 +1967,8 @@ impl App {
                 _ => {}
             },
             Scene::Menu => {
+                // The difficulty screen opens on the difficulty in force.
+                self.menu.set_difficulty(&self.state.settings.difficulty);
                 let commands = self.menu.handle(input);
                 self.run_menu_commands(commands);
             }
@@ -2601,7 +2619,7 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.session.riding().is_some()
+        if playing.session.weapons_put_down()
             || !playing
                 .weapons
                 .as_ref()
@@ -2817,7 +2835,7 @@ impl App {
         }
         self.tell_save_problems();
         // T10-158: a single-player game also stands behind the console, as in the original.
-        let console = self.dev.is_open() && self.coop.is_none();
+        let console = self.console_holds_the_world();
         let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
         let mut follow_level: Option<String> = None;
         let mut client_end: Option<String> = None; // T09-269
@@ -3268,11 +3286,11 @@ impl App {
                 let fire_held = self.controls.fire_held()
                     && playing.cutscene_lock.fire_allowed()
                     && alive
-                    && playing.session.riding().is_none()
+                    && !playing.session.weapons_put_down()
                     && !playing.session.hands_busy();
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
-                let holds_sniper = playing.session.riding().is_none()
+                let holds_sniper = !playing.session.weapons_put_down()
                     && playing
                         .weapons
                         .as_ref()
@@ -3318,13 +3336,13 @@ impl App {
                         self.controls.alt_fire_held()
                             && playing.cutscene_lock.fire_allowed()
                             && alive
-                            && playing.session.riding().is_none()
+                            && !playing.session.weapons_put_down()
                             && !playing.session.hands_busy(),
                     );
                     // T09-774: enemy multiplier and infinite ammunition.
                     playing.session.sync_weapon_rules(weapons);
                     // T09-819: a ride puts the weapons down and they come up again after it.
-                    let riding = playing.session.riding().is_some();
+                    let riding = playing.session.weapons_put_down();
                     let mut events = weapons.set_riding(riding, &mut playing.weapon_cache, vfs);
                     events.extend(weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs));
                     let time = playing.animation_time as f32;
@@ -3422,7 +3440,7 @@ impl App {
                                 muzzle.fired(&posed, time);
                                 // T09-223: behind him, the weapon in his hand flashes too (none
                                 // in a ride: his hands are empty there, T09-169).
-                                if playing.session.riding().is_none() {
+                                if !playing.session.weapons_put_down() {
                                     playing.player_body.fired(
                                         hand == Hand::Left,
                                         posed.shots().flash_slots(),
@@ -4243,14 +4261,14 @@ impl App {
                     |id| gameplay.held_tools(id),
                 ));
                 // Nothing in his hands in a ride (T09-169).
-                let hands_busy = playing.session.hands_busy() || playing.session.riding().is_some();
+                let hands_busy = playing.session.hands_busy() || playing.session.weapons_put_down();
                 held.extend(
                     playing
                         .player_body
                         .tool_batches(&playing.puppet_cache, hands_busy),
                 );
                 for (slot, body) in &playing.seat_bodies {
-                    let riding = playing.session.seat_rides(*slot);
+                    let riding = playing.session.seat_weapons_put_down(*slot);
                     held.extend(body.tool_batches(&playing.puppet_cache, riding));
                 }
                 frame_stats::step(&mut self.stats, "held models", &mut step);
@@ -4481,7 +4499,7 @@ impl App {
                         .sniper_zoom
                         .as_ref()
                         .is_some_and(SniperZoom::is_zoomed)
-                        || playing.session.riding().is_some()
+                        || playing.session.weapons_put_down()
                         || playing.session.hands_busy()
                         // T10-020b: nor does a dead player.
                         || !playing.session.vitals().is_alive()
@@ -5327,6 +5345,13 @@ impl AppHandler for App {
                 };
                 self.pointer(make);
             }
+            // The original's menus take the right button as Back.
+            PlatformEvent::Input(InputEvent::MouseButton {
+                button: MouseButton::Right,
+                pressed: true,
+            }) if self.menu_place().is_some() && self.movie.is_none() => {
+                self.dispatch(UiInput::Nav(NavInput::Back));
+            }
             PlatformEvent::Input(InputEvent::GamepadButton {
                 button,
                 pressed: true,
@@ -5483,7 +5508,11 @@ impl AppHandler for App {
         }
         self.sound.sync(
             &self.state.settings,
-            netricsa::world_sound_heard(self.is_playing(), self.netricsa_open()),
+            netricsa::world_sound_heard(
+                self.is_playing(),
+                self.netricsa_open(),
+                self.console_holds_the_world(),
+            ),
             menu,
         );
         let ticking = Instant::now();

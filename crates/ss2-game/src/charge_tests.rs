@@ -80,6 +80,15 @@ fn a_leap_jumps_by_the_records_tempo_hits_once_and_runs_on_when_it_missed() {
 
 /// T09-822: the kleer's 0.5 s wait after its leap is waited twice.
 #[test]
+fn a_leap_is_refused_when_the_foe_cannot_be_seen() {
+    let hidden = ExecContext {
+        foe_visible: false,
+        ..ctx(6.0)
+    };
+    assert!(LeapRun::start(&leap(), &hidden).is_none());
+}
+
+#[test]
 fn a_leap_waits_the_records_wait_twice_after_it() {
     let record = LeapRecord {
         run_away: 0.0,

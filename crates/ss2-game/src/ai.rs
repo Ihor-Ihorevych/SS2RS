@@ -101,6 +101,28 @@ pub struct AiState {
     pub phase: AiPhase,
     /// Seconds until the next attack may fire.
     pub attack_cooldown: f32,
+    /// The whole delay the running countdown was set to ([`Self::start_think`]).
+    pub think_span: f32,
+    /// The state, medium and band a brain's countdown was timed for.
+    pub think_area: Option<(u16, u8, Option<u32>)>,
+}
+
+impl AiState {
+    /// Time the next think point `delay` seconds after the action-time reset.
+    pub fn start_think(&mut self, delay: f32) {
+        self.attack_cooldown = delay;
+        self.think_span = delay;
+    }
+
+    /// Time a pending think point again with another `period`, still counted from the same
+    /// action-time reset. A think point that is already due stays due.
+    pub fn retime_think(&mut self, period: f32) {
+        if self.attack_cooldown > 0.0 {
+            let elapsed = self.think_span - self.attack_cooldown;
+            self.attack_cooldown = (period - elapsed).max(0.0);
+            self.think_span = period;
+        }
+    }
 }
 
 /// The minimal state machine (module docs): no bands, no movers, no tactics.
@@ -1075,10 +1097,10 @@ pub fn step_moving(
         state.phase = AiPhase::Attack;
         state.attack_cooldown -= dt;
         if state.attack_cooldown <= 0.0 {
-            state.attack_cooldown = engagement.attack_cooldown;
+            state.start_think(engagement.attack_cooldown);
             let result = think();
             if let Some(next) = result.next_think {
-                state.attack_cooldown = next;
+                state.start_think(next);
             }
             fired = result.started;
         }

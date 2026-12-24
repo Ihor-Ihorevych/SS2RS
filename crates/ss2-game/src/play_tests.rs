@@ -2260,6 +2260,7 @@ fn the_miss_graph_walks_a_burst_of_bullets_off_the_player() {
                 spec,
                 ratio,
                 origin: None,
+                pitch: 0.0,
             },
         );
         s.health() < crate::player::NOMINAL_HEALTH
@@ -3143,6 +3144,7 @@ fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
             clip: "Smash".into(),
             seconds: Some(1.2),
             blasts: vec![BlastEvent {
+                first_pass_only: false,
                 kind: BlastKind::Melee,
                 id: "Blow".into(),
                 seconds: 0.5,
@@ -4392,4 +4394,65 @@ fn a_usual_blow_throws_the_player_a_few_metres() {
     let along = Vec3::new(way.x, 0.0, way.z).length();
     println!("thrown {along} m");
     assert!(along > 0.8 && along < 6.0, "{along}");
+}
+
+#[test]
+fn the_floor_material_slows_the_walk() {
+    // The same walk on a plain floor and on one of speed 0.5 (`docs/re/mat.md`).
+    let walked = |multiplier: f32| {
+        let mut room = LevelScene::test_room();
+        for model in &mut room.models {
+            if let Some(c) = &mut model.collision {
+                c.surfaces.materials = vec!["Content/Test/Mud.mat".into()];
+                c.surfaces.triangles = vec![1; c.indices.len() / 3];
+            }
+        }
+        let room = Arc::new(room);
+        let physics = build_static(&room).unwrap();
+        let mut s = PlaySession::new(room, physics);
+        s.gameplay.surfaces =
+            crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface::DEFAULT])
+                .with_speeds(vec![crate::free_body::MaterialSpeed {
+                    multiplier,
+                    players_only: true,
+                }]);
+        run(&mut s, &PlayInput::default(), 0.5);
+        let from = s.feet();
+        run(&mut s, &forward(), 0.5);
+        (s.feet() - from).length()
+    };
+    let (plain, slowed) = (walked(1.0), walked(0.5));
+    assert!(
+        slowed < plain * 0.6 && slowed > plain * 0.3,
+        "{slowed} of {plain}"
+    );
+}
+
+/// T09-823: the throw's pitch raises the window the barrel may turn in: a high lob leaves as aimed, not cut to the
+/// level window.
+#[test]
+fn a_lob_leaves_through_the_raised_barrel_window() {
+    let climb = |pitch: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let spec = crate::aim::AimSpec {
+            decline_pitch: 10.0,
+            ..crate::aim::AimSpec::STAND_IN
+        };
+        let lob = ProjectileClass {
+            falls_under_gravity: true,
+            ..flat_class(40.0)
+        };
+        let aim = ShotAim {
+            spec,
+            pitch,
+            ..ShotAim::STAND_IN
+        };
+        s.fire_enemy_shot(who, EnemyShot::Projectile(lob, 1), aim);
+        let velocity = s.projectiles().views().next().expect("lobbed").velocity;
+        (velocity.y / velocity.length()).asin().to_degrees()
+    };
+    assert!(climb(0.0) < 11.0, "{}", climb(0.0));
+    let raised = climb(std::f32::consts::FRAC_PI_4);
+    assert!(raised > 35.0, "{raised}");
 }

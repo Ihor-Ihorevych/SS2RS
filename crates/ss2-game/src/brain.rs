@@ -41,7 +41,7 @@ use ss2_format_cb::{ActionKind, Medium, VelocityAdjuster};
 
 use crate::action_run::{self, ActionRunner};
 use crate::action_select::{BandTiming, Handlers, Situation, UnitRng, think_period};
-use crate::ai::{BandId, BandMatch, Blackboard, Engagement, band_lookup};
+use crate::ai::{AiState, BandId, BandMatch, Blackboard, Engagement, band_lookup};
 use crate::behavior::{CompiledBand, CompiledBehavior};
 use crate::enemy_attacks::{AttackAction, AttackTables, MeleeAttack, ShootAttack};
 use crate::movers::MoverKind;
@@ -369,6 +369,25 @@ pub fn next_think(
         ),
         0.0,
     )
+}
+
+/// The think-point entity's answer to the foe (or the brain) changing band, medium or state
+/// (`behavior-entity-classes.md` section 6): the pending think point is timed again with the new
+/// band's period, so walking into a band that thinks at once makes it think at once.
+///
+/// `behaviour_running`: a generic behaviour has taken the oscillator's place; nothing is pending.
+pub fn retime_think(
+    ai: &mut AiState,
+    plan: &BrainPlan,
+    state: u16,
+    behaviour_running: bool,
+    period: impl FnOnce() -> f32,
+) {
+    let area = (state, plan.medium as u8, plan.matched.map(|m| m.id.raw()));
+    let changed = ai.think_area.replace(area).is_some_and(|old| old != area);
+    if changed && !behaviour_running {
+        ai.retime_think(period());
+    }
 }
 
 /// Attach `state` to a puppet's blackboard (`en_idDefaultState`, `now` the state's start).

@@ -138,6 +138,8 @@ pub enum HudImage {
     ArrowSide,
     /// `Hud/DamageDirection` turned a quarter: the arrow points up.
     ArrowFlat,
+    /// One sprite of the frost over a freezing player's screen (`Effects/Frost/Frost_003`, T10-161).
+    FrostSprite,
     /// The atlas of the counters' font (`SeriousZurich_HD`).
     NumberFont,
     /// The atlas of the message font (`SeriousVerdana_HD`).

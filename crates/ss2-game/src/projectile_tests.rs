@@ -695,6 +695,8 @@ fn seeker_class() -> ProjectileClass {
             ang_vs_dist_ratio: 0.0,
             max_distance: 60.0,
             more_times: false,
+            moved_period: 0.2,
+            moved_ratio: 0.2,
         },
         ..rocket_class(25.0)
     }
@@ -2105,4 +2107,101 @@ fn only_a_projectile_with_piercing_power_pierces_at_all() {
     let ball = world.spawn(basic_spawn(class, at, Vec3::NEG_Z));
     assert!(!world.pierces_at_all(plain));
     assert!(world.pierces_at_all(ball));
+}
+
+/// What a shot, a blow through and a push read: the members a snapshot leaves out.
+fn solid_class() -> ProjectileClass {
+    let mut class = rocket_class(30.0);
+    class.shot_down.health = 40.0;
+    class.shot_down.radius = 0.4;
+    class.piercing = Pair::flat(50.0);
+    class.push = Some(Push {
+        impact: 10.0,
+        ..Push::default()
+    });
+    class
+}
+
+#[test]
+fn a_saved_missile_can_still_be_shot_down_and_keeps_its_class() {
+    let mut world = ProjectileWorld::new();
+    world.spawn(basic_spawn(solid_class(), Vec3::ZERO, Vec3::Z));
+    // A save writes the members by name, as `PlaySession::save_state` does.
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let loaded: ProjectileWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    assert_eq!(loaded.live[0].class, solid_class());
+    assert_eq!(loaded.shootable(TargetId(99)).len(), 1);
+}
+
+#[test]
+fn a_snapshot_leaves_out_what_only_a_save_keeps() {
+    let spawned = |class| {
+        let mut world = ProjectileWorld::new();
+        world.spawn(basic_spawn(class, Vec3::ZERO, Vec3::Z));
+        world
+    };
+    let (full, plain) = (spawned(solid_class()), spawned(rocket_class(30.0)));
+    assert_eq!(full.replicate(), plain.replicate());
+    let mut client = ProjectileWorld::new();
+    assert!(client.apply_replicated_for(&full.replicate(), None, 0));
+    assert_eq!(client.live.len(), 1);
+}
+
+/// A puppet's attack holds the class too: an enemy's shots after a load are of the saved one.
+#[test]
+fn a_saved_enemy_blast_keeps_its_projectile_class() {
+    let blast = crate::enemy_attacks::ShootBlast::new("01", Some(solid_class()), None);
+    let bytes = rmp_serde::to_vec_named(&blast).expect("encodes");
+    let loaded: crate::enemy_attacks::ShootBlast = rmp_serde::from_slice(&bytes).expect("decodes");
+    assert_eq!(loaded.projectile, Some(solid_class()));
+}
+
+/// Flies one shot of `class` from the origin at a wall 2 m ahead for `seconds`; whether it has burst.
+fn bursts_against_a_wall(class: ProjectileClass, launch: Option<f32>, seconds: f32) -> bool {
+    let world = wall_at_z(-2.0);
+    let mut projectiles = ProjectileWorld::default();
+    let mut spawn = basic_spawn(class, Vec3::ZERO, Vec3::NEG_Z);
+    spawn.launch_velocity = launch;
+    spawn.max_bounces = u32::MAX;
+    projectiles.spawn(spawn);
+    (0..(seconds * 60.0) as u32).any(|_| {
+        !projectiles
+            .step(1.0 / 60.0, &world, Vec3::ZERO, &[])
+            .is_empty()
+    })
+}
+
+/// A shot that lies against what it flew into: it neither bursts on the touch nor bounces off.
+fn lying_class(homing: bool) -> ProjectileClass {
+    ProjectileClass {
+        homing,
+        explodes_on_first_touch: false,
+        life_time: 6.0,
+        body: crate::free_body::Surface::LEGGED_BODY,
+        ..seeker_class()
+    }
+}
+
+/// T09-846: the original bursts a homing shot that has stopped getting anywhere.
+#[test]
+fn a_stuck_homing_shot_bursts_long_before_its_life_time() {
+    assert!(bursts_against_a_wall(lying_class(true), Some(25.0), 1.0));
+    assert!(!bursts_against_a_wall(lying_class(false), Some(25.0), 1.0));
+}
+
+/// The distance it must cover goes by the speed it was launched with.
+#[test]
+fn a_homing_shot_that_keeps_moving_flies_on() {
+    let world = QueryWorld::default();
+    let mut projectiles = ProjectileWorld::default();
+    let mut spawn = basic_spawn(lying_class(true), Vec3::ZERO, Vec3::NEG_Z);
+    spawn.launch_velocity = Some(2.0);
+    projectiles.spawn(spawn);
+    for _ in 0..120 {
+        assert!(
+            projectiles
+                .step(1.0 / 60.0, &world, Vec3::ZERO, &[])
+                .is_empty()
+        );
+    }
 }

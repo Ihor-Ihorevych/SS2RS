@@ -222,6 +222,8 @@ pub struct ProfileScreen {
     for_settings: bool,
     /// The page of the player's settings, with the focused link, while it is up over the list.
     hub: Option<usize>,
+    /// The page of settings was opened by itself (from the in-game menu): Back leaves the screen.
+    hub_only: bool,
 }
 
 /// Everything a skin needs to draw the screen.
@@ -257,6 +259,7 @@ impl ProfileScreen {
             wheel_rest: 0.0,
             for_settings: false,
             hub: None,
+            hub_only: false,
         };
         screen.set_focus(active);
         screen
@@ -279,6 +282,22 @@ impl ProfileScreen {
     pub fn open_settings(&mut self) {
         self.pressed = None;
         self.hub = Some(0);
+    }
+
+    /// The page of the player's settings by itself, as the in-game menu opens it: there is no list behind it, so Back leaves
+    /// the screen (the profile in play is not changed in the middle of a level).
+    pub fn open_settings_only(&mut self) {
+        self.hub_only = true;
+        self.open_settings();
+    }
+
+    /// Back on the page of settings: to the list, or out when the page was opened by itself.
+    fn leave_settings(&mut self) -> Option<ProfileCommand> {
+        if self.hub_only {
+            return Some(ProfileCommand::Back);
+        }
+        self.hub = None;
+        None
     }
 
     /// Whether the page of the player's settings is up.
@@ -382,7 +401,7 @@ impl ProfileScreen {
 
     /// Ask for the name of a new profile (the "new profile" key and row).
     pub fn begin_new(&mut self) {
-        if self.popup.is_some() {
+        if self.popup.is_some() || self.hub.is_some() {
             return;
         }
         if self.names.len() >= MAX_PROFILES {
@@ -410,7 +429,7 @@ impl ProfileScreen {
 
     /// Ask whether to delete the focused profile.
     pub fn begin_delete(&mut self) {
-        if self.popup.is_some() || self.focus >= self.names.len() {
+        if self.popup.is_some() || self.hub.is_some() || self.focus >= self.names.len() {
             return;
         }
         if Some(self.focus) == self.kept {
@@ -496,7 +515,7 @@ impl ProfileScreen {
             None => None,
         };
         match input {
-            UiInput::Nav(NavInput::Back) => self.hub = None,
+            UiInput::Nav(NavInput::Back) => return self.leave_settings(),
             UiInput::Nav(NavInput::Activate) => return open(self, focus),
             UiInput::Nav(NavInput::Down) => self.hub = Some((focus + 1) % links),
             UiInput::Nav(NavInput::Up) => self.hub = Some((focus + links - 1) % links),
@@ -520,7 +539,7 @@ impl ProfileScreen {
                 Some(Pressed::Row(i)) if profile_hub::link_at(p) == Some(i) => {
                     return open(self, i);
                 }
-                Some(Pressed::Back) if back_rect().contains(p) => self.hub = None,
+                Some(Pressed::Back) if back_rect().contains(p) => return self.leave_settings(),
                 _ => {}
             },
         }

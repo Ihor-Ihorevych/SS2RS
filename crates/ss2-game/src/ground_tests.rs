@@ -2331,3 +2331,28 @@ fn a_puppet_jumps_onto_a_mover_s_part_and_a_door_and_not_onto_a_prop() {
         assert_eq!(at.x > 6.0, jumps == 1, "collider {id}: {at:?}");
     }
 }
+
+#[test]
+fn a_puppet_on_a_slowing_floor_chases_slower() {
+    let walked = |multiplier: f32| {
+        let mut level = Level::default();
+        level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+        let physics = level.world();
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(1, Vec3::new(-40.0, 0.0, 0.0))]);
+        let id = report.entities[0].1.unwrap();
+        world.surfaces =
+            crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface::DEFAULT])
+                .with_speeds(vec![crate::free_body::MaterialSpeed {
+                    multiplier,
+                    players_only: false,
+                }]);
+        for _ in 0..180 {
+            world.step_material_damage(&[], DT, &|_| Some(PhysMaterialId(1)));
+            think(&mut world, &physics, Vec3::new(40.0, 1.7, 0.0), DT);
+        }
+        world.puppet(id).unwrap().position.x + 40.0
+    };
+    let (plain, slowed) = (walked(1.0), walked(0.5));
+    assert!(plain > 1.0 && slowed < plain * 0.65, "{slowed} of {plain}");
+}
