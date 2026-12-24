@@ -258,7 +258,7 @@ With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. T
 
 The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-restore.md` section 3 step 2) clears the flag. Kill and secret counting was not found to test it.
 
-**The per-level records.** The profile holds one **running record** and a list with one record per level path, both with the fields of section 5 (level path, score, kills, kill total, secrets, secret total, playing time, medal, difficulty, lives, total, cheating). How a "final" record enters the list, and the medal, are T01-342.
+**The per-level records.** The profile holds one **running record** and a list with one record per level path, both with the fields of section 5 (level path, score, kills, kill total, secrets, secret total, playing time, medal, difficulty, lives, total, cheating). How a "final" record enters the list, and the medal, are in section 5.
 
 **`TOTAL_PLAYTIME` and `HIGHSCORE`** are not running counters. They are worked out **each time a save's `.nfo` is written** (`save-game.md` section 2):
 
@@ -267,6 +267,18 @@ The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-resto
 - `TOTAL_PLAYTIME` = the larger of the play time sum and the current playing time, as time text; `HIGHSCORE` = the larger of the score sum and the current score.
 
 So a replayed level does not count twice, and the two values only move when the list or the running game moves.
+
+### 5b. Which next level paths become known (T01-342, medium)
+
+The `MarkStarted` of a last chapter adds the chapter's next level path to the profile's list of known levels (most probably `pp_apliLevelsPlayed`). The path is added only when **all** of these hold:
+
+- there is an active profile and the path is not empty;
+- the level table (`menu-classes-play.md` section 2.1) has an entry with **exactly that world path**, and the entry was made from a level `.nfo`. An entry made for a `.wld` that has no `.nfo` (the `Custom` episode) carries a "no info file" mark and is refused, and so is a path that is not in the table at all;
+- the list does not hold the path yet.
+
+`LOCKED=no` plays no part in this test. The chapter's own creation requires the stored next level path to name an existing file, so it is the `.wld` path itself (inferred, no stored value was compared). The list therefore means "levels reached": the **next** level is added when a level ends, before it was played.
+
+The same function has two other callers. Building the single-player level list and the movie list first adds one fixed path (its value was not read). The cheat button that unlocks levels adds every table entry whose `MAP_TYPE` has `COOP`, through the same test.
 
 ### 6. `TheEndSequence(movie name)` and its script wrapper (medium)
 
@@ -320,7 +332,7 @@ Nothing here changes the game; a port without achievements can leave both hooks 
 
 ## Open questions
 
-1. (Answered: there is no medal rule, section 5.) **The unlocking test for levels** and what the "always open" test (a level list function) is. **T01-342.**
+1. **Resolved (T01-342):** there is no medal rule (section 5); which paths become known is section 5b; "always open" is `LOCKED=no` (`menu-classes-play.md` section 2.1).
 2. **Resolved (T01-343):** the player hooks are achievement and online-statistics bookkeeping (section 8). Left open there: what enables the tracker, and the time limits of the "run" flags.
 3. **The movie sequencer's** queue, skip and lists are section 6a. Still open: what the start and end markers of the end sequence do, and what reads the number stored with a movie (volume or fade time). **T01-344.**
 4. **Whether the game info entity's boot order lets its restore stick** (section 3.3) and the exact `OnBoot` of secrets, objectives and beacons. **T01-170** (the secrets and objectives page) and **T01-209**.
