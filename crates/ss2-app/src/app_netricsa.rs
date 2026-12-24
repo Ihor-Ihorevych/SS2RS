@@ -9,14 +9,17 @@
 //! screen (or the weapon menu) is active. The Use key (and Enter) switches the left box between the statistics and
 //! the description (`HC_NETRICSA_USE`); the arrows and the wheel scroll the objectives, the page keys the
 //! description.
+//!
+//! While a pad is in use the button bar shows its buttons (T10-054): the ones bound to the display and Use
+//! actions, and for closing otherwise B, the picture the original's pad page has there, so B closes it too.
 
 use ss2_game::entities::{GameplayWorld, ObjectiveState};
 use ss2_platform_api::{Binding, GamepadButton, InputEvent, KeyCode};
-use ss2_ui::hud::{NetricsaLevel, ObjectiveLine};
+use ss2_ui::hud::{NetricsaLevel, ObjectiveLine, PadPicture, PadPrompts};
 use ss2_ui::l10n::StringTable;
 
 use super::{App, Phase};
-use crate::controls::{DISPLAY_NETRICSA, USE};
+use crate::controls::{DISPLAY_NETRICSA, KeyMap, USE};
 use crate::level_end::difficulty_string;
 
 /// The objectives the page lists: every one that was started, newest slot first (`listed_objectives`), with its
@@ -95,6 +98,38 @@ pub(crate) fn sample_level(name: &str, description: String) -> NetricsaLevel {
     }
 }
 
+/// The original's picture of a pad button, if it has one.
+fn picture_of(binding: Binding) -> Option<PadPicture> {
+    let Binding::GamepadButton(button) = binding else {
+        return None;
+    };
+    Some(match button {
+        GamepadButton::South => PadPicture::A,
+        GamepadButton::East => PadPicture::B,
+        GamepadButton::West => PadPicture::X,
+        GamepadButton::North => PadPicture::Y,
+        GamepadButton::DPadUp => PadPicture::Up,
+        GamepadButton::DPadDown => PadPicture::Down,
+        GamepadButton::DPadLeft => PadPicture::Left,
+        GamepadButton::DPadRight => PadPicture::Right,
+        _ => return None,
+    })
+}
+
+/// Whether B closes the page: it does unless the player uses it to switch the left box.
+fn east_closes(keys: &KeyMap) -> bool {
+    !keys.has(USE, Binding::GamepadButton(GamepadButton::East))
+}
+
+/// The buttons the page's bar shows for a pad with these bindings.
+pub(crate) fn pad_prompts(keys: &KeyMap) -> PadPrompts {
+    let pictured = |action| keys.bindings(action).iter().find_map(|b| picture_of(*b));
+    PadPrompts {
+        exit: pictured(DISPLAY_NETRICSA).or_else(|| east_closes(keys).then_some(PadPicture::B)),
+        toggle: pictured(USE),
+    }
+}
+
 /// Whether the level's own sound (music, ambience, voices, weapon loops) is heard: in the original the local pause that
 /// Netricsa's page brings suspends the sound list as the pause menu does, so it falls silent while the page is open.
 pub(super) fn world_sound_heard(playing: bool, netricsa_open: bool) -> bool {
@@ -125,8 +160,18 @@ impl App {
             self.hud.strings(),
         );
         self.hud.open_netricsa(lines, level);
+        self.show_netricsa_buttons();
         // What was held (a walking key) must not stay held while the world stands.
         self.controls.release_all();
+    }
+
+    /// Give the open page the buttons of the device in use.
+    pub(super) fn show_netricsa_buttons(&mut self) {
+        if !self.netricsa_open() {
+            return;
+        }
+        let pad = self.pad_in_use.then(|| pad_prompts(self.controls.keys()));
+        self.hud.set_netricsa_pad(pad);
     }
 
     /// An input while the page is open: the display key, Escape and Start close it, the arrows, the page keys, the
@@ -168,6 +213,7 @@ impl App {
                 if self
                     .controls
                     .is_bound(DISPLAY_NETRICSA, Binding::GamepadButton(button))
+                    || (button == GamepadButton::East && east_closes(self.controls.keys()))
                 {
                     self.hud.close_netricsa();
                 } else if self.controls.is_bound(USE, Binding::GamepadButton(button)) {
@@ -226,6 +272,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::controls::pad_row_id;
 
     #[test]
     fn the_scroll_keys_go_up_and_down_and_nothing_else_does() {
@@ -236,5 +283,34 @@ mod tests {
         assert!(description_scroll_of_key(KeyCode::PageDown) > Some(1));
         assert!(description_scroll_of_key(KeyCode::PageUp) < Some(-1));
         assert_eq!(description_scroll_of_key(KeyCode::ArrowUp), None);
+    }
+
+    #[test]
+    fn the_prompts_follow_the_bindings_and_close_is_b_otherwise() {
+        let keys = KeyMap::standard();
+        assert_eq!(
+            pad_prompts(&keys),
+            PadPrompts {
+                exit: Some(PadPicture::B),
+                toggle: Some(PadPicture::X),
+            }
+        );
+        let bound = keys.with_rows(|id| {
+            if id == pad_row_id(DISPLAY_NETRICSA) {
+                Some("Pad Y".to_owned())
+            } else if id == pad_row_id(USE) {
+                Some("Pad B".to_owned())
+            } else {
+                None
+            }
+        });
+        assert!(!east_closes(&bound), "B switches the box");
+        assert_eq!(
+            pad_prompts(&bound),
+            PadPrompts {
+                exit: Some(PadPicture::Y),
+                toggle: Some(PadPicture::B),
+            }
+        );
     }
 }

@@ -697,6 +697,10 @@ impl MaterialFile {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong (see [`Material::from_preset`]).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         if container.header.format_version != 8 {
             return Err(bad(format!(
@@ -710,6 +714,10 @@ impl MaterialFile {
             if decoded.types.type_name(o.type_id) == Some("CShaderPreset") {
                 presets.push(Material::from_preset(&container, &decoded, o.id)?);
             }
+        }
+        // Every `.mtr` has one; without this a file of another layout would read as empty.
+        if presets.is_empty() {
+            return Err(bad("no CShaderPreset in the file"));
         }
         Ok(Self { presets })
     }

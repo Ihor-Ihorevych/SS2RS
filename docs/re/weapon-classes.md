@@ -283,7 +283,7 @@ Ranked by what blocks an implementer. Task IDs are **new** (appended to `docs/ro
 6. **Pickups and combo:** the table that maps a `WeaponIndex` to its two parameter files, `GetPickupAmount` of ammunition items, the co-op stay rules together with the player side, the combo-weapons mode (`CWU_*`), the remaining `C<Weapon>ItemEntity` classes (T01-108 owns their inventory). **Answered in `weapon-pickups.md` (T01-122).**
 7. **Throw descriptions and mounted tools** (enemies' throws; graph units; the obsolete identifier): **answered in `mounted-tools.md` (T01-123) and `puppet-attacks.md`.**
 8. **Run-time checks on the original** of the numbers of this page (recoil periods, the Colt's 6-shot magazine, launch velocities, ampule fill, the Uzi mode): **T01-124.**
-9. Smaller: the cheat set 49,151 of `player-rules.md` leaves out the combo-weapons bit (14) and the flamer bit (16) of `WeaponFlags`: whether "give all weapons" really omits the flamer is to be settled with T01-114; the fire power of a shot that is not charged is **answered in `weapon-timing.md` (T01-117): the literal constant 0.0**, read in `CallFireStart`, confirming test vector 3's assumption.
+9. Smaller: the cheat set 49,151 of `player-rules.md` leaves out the combo-weapons bit (14) and the flamer bit (16) of `WeaponFlags`: **answered (T01-114)**: it does, the mask the cheat uses is the data's 49,151 (`players-session-classes.md` section 7.5); the fire power of a shot that is not charged is **answered in `weapon-timing.md` (T01-117): the literal constant 0.0**, read in `CallFireStart`, confirming test vector 3's assumption.
 
 ## Test vectors
 

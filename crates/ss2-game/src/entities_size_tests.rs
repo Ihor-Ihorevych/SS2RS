@@ -39,6 +39,8 @@ fn body() -> PuppetBody {
     PuppetBody {
         stretch: FILE_STRETCH,
         view_origin: Vec3::new(0.0, 1.5, 0.0),
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::new(0.0, 1.2, 0.0),
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,

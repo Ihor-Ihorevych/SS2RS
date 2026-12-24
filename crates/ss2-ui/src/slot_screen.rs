@@ -167,6 +167,8 @@ struct Naming {
 /// The state of the save or load screen.
 #[derive(Clone, Debug)]
 pub struct SlotScreen {
+    /// The list this one was opened from: "back" returns to it (T10-157).
+    parent: Option<Box<SlotScreen>>,
     mode: SlotMode,
     entries: Vec<SlotEntry>,
     /// The focused row (in save mode row 0 is the new slot).
@@ -233,6 +235,7 @@ impl SlotScreen {
     /// slot, the load screen on the first save.
     pub fn new(mode: SlotMode, entries: Vec<SlotEntry>) -> Self {
         Self {
+            parent: None,
             mode,
             entries,
             focus: 0,
@@ -400,6 +403,25 @@ impl SlotScreen {
 
     /// React to one input.
     pub fn handle(&mut self, input: UiInput) -> Option<SlotCommand> {
+        let command = self.handle_list(input);
+        if command == Some(SlotCommand::Back)
+            && let Some(parent) = self.parent.take()
+        {
+            *self = *parent;
+            return None;
+        }
+        command
+    }
+
+    /// Show `entries` as a page below the present list, which "back" returns to.
+    pub fn open_sub(&mut self, entries: Vec<SlotEntry>) {
+        let sub = Self::new(self.mode, entries);
+        let mut parent = std::mem::replace(self, sub);
+        parent.pressed = None;
+        self.parent = Some(Box::new(parent));
+    }
+
+    fn handle_list(&mut self, input: UiInput) -> Option<SlotCommand> {
         if matches!(input, UiInput::Nav(_) | UiInput::PointerPressed(_)) {
             self.message = None;
         }
@@ -536,6 +558,8 @@ impl SlotScreen {
                 size,
                 color: theme::TEXT,
                 align,
+                wrap: None,
+                spans: Vec::new(),
             });
         };
         let top = Vec2 {

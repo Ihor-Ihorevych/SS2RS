@@ -7,6 +7,7 @@
 //! asset-export sheet <FILES...> -o sheet.png                   contact sheet (+ sheet.json)
 //! asset-export mesh <FILE> -o out.glb | out.gltf               one model
 //! asset-export mesh --all <FOLDER> -o OUTDIR [--install DIR]   a whole folder + manifest
+//! asset-export coverage --install DIR [--json]                 does every file load?
 //! ```
 //!
 //! Exit codes: 0 success · 1 a batch or sheet finished but some files failed · 2 error (usage,
@@ -18,6 +19,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, anyhow, bail};
 use asset_export::batch::{BatchSettings, Kind, Options, Status, convert, export_all, write_file};
+use asset_export::coverage::check_install;
 use asset_export::error::ExportError;
 use asset_export::mesh::{GltfFormat, LodSel, MeshOptions};
 use asset_export::sheet::export_sheet;
@@ -48,6 +50,26 @@ enum Command {
     Sheet(SheetArgs),
     /// Export a `.bmf` model to glTF 2.0.
     Mesh(MeshArgs),
+    /// Open every file of the install (--install) with the reader of its type and print what
+    /// loads. Writes nothing.
+    Coverage(CoverageArgs),
+}
+
+#[derive(Args)]
+struct CoverageArgs {
+    /// Print JSON instead of a table.
+    #[arg(long)]
+    json: bool,
+    /// Check every copy in every archive, also those that a patch replaces.
+    #[arg(long)]
+    each_archive: bool,
+    /// Errors to keep for each file type.
+    #[arg(long, default_value_t = 3, value_name = "N")]
+    errors: usize,
+    /// With the table: also the CTSEMETA format and `$Version` strings per type (JSON always
+    /// has them).
+    #[arg(long)]
+    versions: bool,
 }
 
 #[derive(Args)]
@@ -368,6 +390,24 @@ fn run_mesh(cli: &Cli, args: &MeshArgs) -> anyhow::Result<ExitCode> {
     }
 }
 
+fn run_coverage(cli: &Cli, args: &CoverageArgs) -> anyhow::Result<ExitCode> {
+    let dir = cli
+        .install
+        .as_deref()
+        .context("coverage needs --install DIR")?;
+    let table = check_install(dir, args.each_archive, args.errors)?;
+    if args.json {
+        println!("{:#}", table.to_json());
+    } else {
+        print!("{}", table.to_text(args.versions));
+    }
+    Ok(if table.failed() == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
 fn run_sheet(cli: &Cli, args: &SheetArgs) -> anyhow::Result<ExitCode> {
     let src = source(cli)?;
     let mut files = Vec::new();
@@ -424,6 +464,7 @@ fn main() -> ExitCode {
         Command::Tex(a) => run_tex(&cli, a),
         Command::Sheet(a) => run_sheet(&cli, a),
         Command::Mesh(a) => run_mesh(&cli, a),
+        Command::Coverage(a) => run_coverage(&cli, a),
     };
     match result {
         Ok(code) => code,

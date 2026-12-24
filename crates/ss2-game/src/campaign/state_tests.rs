@@ -964,7 +964,7 @@ fn every_prefix_and_every_flipped_byte_of_a_note_is_refused() {
 
 fn reseal(bytes: &mut [u8]) {
     let n = bytes.len() - 4;
-    let crc = crate::level_progress::crc32(&bytes[..n]);
+    let crc = crate::checksum::crc32(&bytes[..n]);
     bytes[n..].copy_from_slice(&crc.to_le_bytes());
 }
 

@@ -79,7 +79,7 @@
 - [Reconnecting and dropping in and out](RECONNECT.md)
 - [Joining a game in progress](JOIN.md)
 - [AI performance budget](AI_BUDGET.md)
-- [Level progress and the end-of-level summary](LEVEL_PROGRESS.md)
+- [Level progress (retired model)](LEVEL_PROGRESS.md)
 - [Difficulty levels and modifiers](DIFFICULTY.md)
 - [Campaign flow: levels, transitions, carry-over, unlocks](CAMPAIGN.md)
 - [Player weapons: parity with the original](WEAPONS.md)

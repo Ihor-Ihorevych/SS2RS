@@ -330,6 +330,9 @@ pub struct PlaySession {
     /// How many times the player has died and respawned (T09-006) — distinct from
     /// [`PlaySession::respawns`], which counts falling out of the level, not a kill.
     deaths: u32,
+    /// Serious Bombs this player has set off (T09-326): the original counts them for an
+    /// achievement, so nothing takes one back.
+    serious_bombs_used: u32,
     /// Seconds left to report [`PlaySession::just_died`] (T09-006): set to
     /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
     /// Cosmetic only (module docs); does not delay the respawn itself.
@@ -543,6 +546,7 @@ impl PlaySession {
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
+            serious_bombs_used: 0,
             death_message: 0.0,
             fell: 0,
             respawn_on_fire: false,
@@ -708,11 +712,11 @@ impl PlaySession {
     }
 
     /// Set how many players this session's spawners scale their count for. `count` of `0` or
-    /// above [`crate::level_progress::MAX_PLAYERS`] is ignored (module docs: never produced by
+    /// above [`crate::campaign::MAX_PLAYERS`] is ignored (module docs: never produced by
     /// anything in this crate yet, so refusing it keeps [`Self::effective_difficulty`] always
     /// valid rather than silently clamping a caller's mistake).
     pub fn set_player_count(&mut self, count: u8) {
-        if (1..=crate::level_progress::MAX_PLAYERS).contains(&count) {
+        if (1..=crate::campaign::MAX_PLAYERS).contains(&count) {
             self.player_count = count;
         }
     }
@@ -2449,7 +2453,14 @@ impl PlaySession {
     /// died. The white-out glare (`ggp_fSeriousBombGlarePeriod`, 1 s) is the app's ([`crate::bomb_glare`]) and is not
     /// modelled here.
     pub fn explode_serious_bomb(&mut self) -> usize {
+        self.serious_bombs_used = self.serious_bombs_used.saturating_add(1);
         self.kill_every_enemy(projectile::DamageType::SeriousBomb)
+    }
+
+    /// How many Serious Bombs the player at play has set off.
+    #[must_use]
+    pub fn serious_bombs_used(&self) -> u32 {
+        self.serious_bombs_used
     }
 
     /// Hit every enemy with the kill sentinel of `damage_type`. Returns how many died.
@@ -2665,8 +2676,11 @@ impl PlaySession {
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
         // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
-        let blocked = self.cheat_god
-            || self.is_power_up_active(PowerUpIndex::Invulnerability)
+        // T09-807: the god cheat stops every hit, the lethal ones too (`trigger-area-rules.md` 6).
+        if self.cheat_god {
+            return;
+        }
+        let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
             || self.spawn_protection > 0.0
             || self.gameplay.current_camera().is_some()
             // T09-773: a script's `BeInvulnerable`.
@@ -3084,7 +3098,11 @@ impl PlaySession {
             let model = scene.skinned_models.get(animated.model as usize)?;
             Some(model.bounds()?.transformed(animated.transform.matrix()))
         });
-        placed.unwrap_or_else(|| {
+        let prop = || {
+            let (min, max) = self.gameplay.prop_box(target.entity)?;
+            Some(Aabb { min, max })
+        };
+        placed.or_else(prop).unwrap_or_else(|| {
             let half = Vec3::new(0.75, 0.0, 0.75);
             Aabb {
                 min: target.position - half,
@@ -3415,6 +3433,14 @@ impl PlaySession {
         picked
     }
 
+    /// How many times the enemies the session's rules ask for, for this many players.
+    #[must_use]
+    pub fn enemy_multiplier(&self) -> i32 {
+        self.game_mode
+            .rules()
+            .enemy_multiplier(self.player_count.max(1))
+    }
+
     /// Tell `weapons` what the session's rules say about ammunition (T09-774,
     /// [`crate::weapon_data::Inventory::set_session_rules`]). A co-op client takes the host's counts.
     pub fn sync_weapon_rules(&self, weapons: &mut PlayerWeapons) {
@@ -3422,10 +3448,9 @@ impl PlaySession {
             return;
         }
         let rules = self.game_mode.rules();
-        weapons.ammo_mut().set_session_rules(
-            rules.enemy_multiplier(self.player_count.max(1)),
-            rules.infinite_ammo(),
-        );
+        weapons
+            .ammo_mut()
+            .set_session_rules(self.enemy_multiplier(), rules.infinite_ammo());
         // T10-151: whatever gave it (a chapter's start too), nobody keeps a disabled bomb.
         if self.player_count > 1 && rules.coop().disable_serious_bombs {
             weapons.lose_weapon(crate::weapon_data::SERIOUS_BOMB_INDEX);
@@ -3597,6 +3622,7 @@ impl PlaySession {
         if boot == PlayerBoot::Restart && saved.is_some() {
             return saved.cloned();
         }
+        let chapter = chapter.clone().for_enemies(self.enemy_multiplier());
         Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 

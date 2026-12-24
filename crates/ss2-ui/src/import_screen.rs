@@ -409,6 +409,8 @@ impl ImportScreen {
             size,
             color,
             align,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 

@@ -37,6 +37,8 @@ pub enum ScreenId {
     Difficulty,
     /// The pause menu with the original's labels.
     PauseOriginal,
+    /// The cheat panel over the pause menu (T10-157).
+    Cheats,
 }
 
 /// Input events the menu understands.
@@ -101,6 +103,23 @@ pub enum MenuCommand {
     /// The applied values of the attached options screen ([`Menu::options_screen`]) changed (an edit, Apply, Defaults, a countdown kept or put back): read them
     /// and put them to work.
     OptionsApplied,
+    /// A button of the cheat panel (T10-157): the host runs the console's command for it.
+    Cheat(CheatButton),
+}
+
+/// The buttons of the cheat panel: those of the original's that the console has a command for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheatButton {
+    /// Health back to the most there is.
+    Health,
+    /// Every weapon with full ammunition.
+    GiveAll,
+    /// God mode on or off.
+    God,
+    /// Every enemy of the level dies.
+    KillAll,
+    /// Flying through walls on or off.
+    Ghost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +152,7 @@ pub(crate) enum Action {
     NewCampaign(u8),
     /// The in-game menu's "Restart Chapter": asks first, and does nothing on a co-op client (T09-241).
     AskRestartChapter,
+    Cheat(CheatButton),
     Open(ScreenId),
     /// The profile list before the single player screen (T10-094).
     Profiles,
@@ -179,6 +199,7 @@ pub(crate) fn title(screen: ScreenId) -> &'static str {
         ScreenId::Pause | ScreenId::PauseOriginal => "Paused",
         ScreenId::About => "About",
         ScreenId::GameOver => "Game Over",
+        ScreenId::Cheats => "Cheats",
     }
 }
 
@@ -316,6 +337,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Open(ScreenId::Options),
             },
             Item::Button {
+                label: "Restart Chapter",
+                action: AskRestartChapter,
+            },
+            Item::Button {
                 label: "Quit to Menu",
                 action: QuitToMenu,
             },
@@ -426,12 +451,30 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Open(ScreenId::Options),
             },
             Item::Button {
-                label: "RESTART CHAPTER",
-                action: AskRestartChapter,
-            },
-            Item::Button {
                 label: "QUIT",
                 action: Ask(Question::LeaveGame),
+            },
+        ],
+        ScreenId::Cheats => &[
+            Item::Button {
+                label: "GIVE ALL ITEMS",
+                action: Cheat(CheatButton::GiveAll),
+            },
+            Item::Button {
+                label: "GOD MODE",
+                action: Cheat(CheatButton::God),
+            },
+            Item::Button {
+                label: "KILL ALL ENEMIES",
+                action: Cheat(CheatButton::KillAll),
+            },
+            Item::Button {
+                label: "REFRESH HEALTH",
+                action: Cheat(CheatButton::Health),
+            },
+            Item::Button {
+                label: "TOGGLE GHOST",
+                action: Cheat(CheatButton::Ghost),
             },
         ],
         ScreenId::GameOver => &[
@@ -557,6 +600,19 @@ impl Menu {
             ScreenId::Pause
         }];
         self.reset_focus();
+    }
+
+    /// Open the cheat panel over the pause menu (the original's F1); `false` on any other screen
+    /// and under a question. The host asks only when cheats are allowed.
+    pub fn open_cheats(&mut self) -> bool {
+        let paused = matches!(self.screen(), ScreenId::Pause | ScreenId::PauseOriginal);
+        if !paused || self.question.is_some() {
+            return false;
+        }
+        self.pressed = None;
+        self.stack.push(ScreenId::Cheats);
+        self.reset_focus();
+        true
     }
 
     /// Show the game-over screen (T09-054, used once the session's own `game_over()` is true).
@@ -703,6 +759,14 @@ impl Menu {
                 .options
                 .as_ref()
                 .is_some_and(|p| p.capturing().is_some() || p.editing().is_some())
+    }
+
+    /// The id of the key row of the options screen that waits for something to bind.
+    pub fn options_capturing_row(&self) -> Option<&str> {
+        self.options
+            .as_ref()
+            .filter(|_| self.shows_options_panel())
+            .and_then(|p| p.capturing())
     }
 
     /// Whether the options screen waits for typed text (a text row, `OptionsPanel::editing`) rather than a key to bind.
@@ -962,6 +1026,11 @@ impl Menu {
                 self.question = Some(Asked::new(question));
                 Vec::new()
             }
+            // The panel closes on every button, as the original's does.
+            Action::Cheat(button) => {
+                let _ = self.go_back();
+                vec![MenuCommand::Cheat(button)]
+            }
             Action::Back => self.go_back(),
         }
     }
@@ -1192,7 +1261,7 @@ mod tests {
     fn quit_to_menu_from_pause_emits_quit_to_menu_and_shows_main() {
         let mut m = Menu::new(Settings::default());
         m.open_pause();
-        nav_n(&mut m, NavInput::Down, 4); // Resume, Save, Load, Options, then Quit to Menu
+        nav_n(&mut m, NavInput::Down, 5); // Resume, Save, Load, Options, Restart, then Quit to Menu
         assert_eq!(
             nav(&mut m, NavInput::Activate),
             vec![MenuCommand::QuitToMenu]
@@ -1286,21 +1355,34 @@ mod tests {
         );
     }
 
-    /// The in-game menu with the original's labels, the cursor on "RESTART CHAPTER".
+    /// The plain pause menu with the cursor on "Restart Chapter".
     fn restart_chapter_focused(role: CoopRole) -> Menu {
         let mut m = Menu::new(Settings::default());
-        m.set_original(true);
         m.open_pause();
         m.set_coop_role(role);
         nav_n(&mut m, NavInput::Down, 4);
         assert_eq!(
             items(m.screen())[m.focused().unwrap()],
             Item::Button {
-                label: "RESTART CHAPTER",
+                label: "Restart Chapter",
                 action: Action::AskRestartChapter
             }
         );
         m
+    }
+
+    #[test]
+    fn the_cheat_panel_opens_over_the_pause_menu_and_closes_on_a_button() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        assert!(!m.open_cheats(), "not on the main menu");
+        m.open_pause();
+        assert!(m.open_cheats());
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::Cheat(CheatButton::GiveAll)]
+        );
+        assert_eq!(m.screen(), ScreenId::PauseOriginal);
     }
 
     #[test]

@@ -31,6 +31,7 @@ fn run(fall: &mut CorpseFall, mut at: Vec3, seconds: f32) -> (Vec3, bool) {
         nav: None,
         gravity: 30.0,
         platforms: false,
+        doors: &[],
     };
     let mut rests = false;
     for _ in 0..(seconds / DT) as u32 {
@@ -219,6 +220,7 @@ fn go_limp(body: &LimpBody, velocity: Vec3) -> (Vec3, Quat, f32, f32) {
         nav: None,
         gravity: 30.0,
         platforms: false,
+        doors: &[],
     };
     let way = body.fall("Fall").unwrap();
     let mut fall = CorpseFall::new(velocity, Hull::STAND_IN);
@@ -297,4 +299,23 @@ fn a_model_stands_where_its_limp_body_puts_it() {
     let back = Placed::holding(way, moved, middle, turn, 1.5);
     assert!(back.position.abs_diff_eq(placed.position, 1e-4));
     assert!(back.rotation.dot(placed.rotation).abs() > 0.9999);
+}
+
+// T07-095: a body in a fluid loses the fluid's share of its speed and its spin.
+#[test]
+fn a_fluid_takes_speed_from_a_falling_body_stiff_or_limp() {
+    let mut stiff = CorpseFall::new(Vec3::new(8.0, 0.0, 0.0), Hull::STAND_IN);
+    stiff.soak(0.5);
+    assert_eq!(stiff.velocity, Vec3::new(4.0, 0.0, 0.0));
+
+    let mut limp = CorpseFall::new(Vec3::ZERO, Hull::STAND_IN);
+    limp.limp = Some(Tumbler {
+        velocity: Vec3::new(0.0, -8.0, 0.0),
+        spin: Vec3::X,
+        ..Tumbler::default()
+    });
+    limp.soak(0.5);
+    let body = limp.limp.as_ref().unwrap();
+    assert_eq!(body.velocity, Vec3::new(0.0, -4.0, 0.0));
+    assert_eq!(body.spin, Vec3::X * 0.5);
 }

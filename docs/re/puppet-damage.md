@@ -86,10 +86,7 @@ section 7 (the melee kick, open question "twice"), [`player-movement-constants.m
   `pdp_bDisableBulletDamageAccumulation`) was compared against `puppet-record-members.md` section
   5.1: **exact match**. The health/armour getters used by the armour-absorption formula were
   cross-checked against `GetPiercingProjectileResilience`'s already-published formula: **consistent**.
-- **Not checked / not resolved.** Which of `ggp_fEnemyVSEnemyDamageMultiplier` or
-  `gpp_dmDamageMultipliers`'s "puppet vs puppet"/"non-player vs model" entry the enemy-vs-enemy branch
-  actually reads (both are documented as the value 6, so the *number* is not in doubt, only the
-  *name*); the exact virtual method names behind two call points described here by behaviour only
+- **Not checked / not resolved.** The exact virtual method names behind two call points described here by behaviour only
   (the deathmatch-gated notification hook in step 4, and the kick-applying hook in step 6 of section
   1 — candidates `OnDamageTaken` and `ApplyDamageImpact` respectively, by elimination and signature
   match, not by a confirmed slot-to-name table); the damage *type* field of the material-damage
@@ -111,10 +108,9 @@ before any of the below ever runs):
    "kill" sentinel (2,147,483,647): the puppet's `ReceivesDamageFrom`-style gate runs (already
    documented); if it refuses, the hit is dropped entirely. Otherwise, **if both the dealer and this
    puppet are alignment `BA_EVIL` (1)**, the amount is scaled by the **enemy-vs-enemy damage
-   multiplier** — data value **6** (`player-rules.md`'s `ggp_fEnemyVSEnemyDamageMultiplier`, gated by
-   `gpp_bEnemiesCanFightEachother`; the structurally identical `gpp_dmDamageMultipliers` "puppet vs
-   puppet"/"non-player vs model" entries carry the same value 6, so which exact member is read here
-   is not disambiguated — the number is not in doubt). Then, unless the amount is the kill sentinel,
+   multiplier** — the member read is **`ggp_fEnemyVSEnemyDamageMultiplier`** of the global game parameters, default and data value **6**
+   (T01-436, **high**: the machine code gives the member's place, which the DLL's own member table names; the
+   `gpp_dmDamageMultipliers` entries are not read here). The product is cut to a whole number. Then, unless the amount is the kill sentinel,
    the amount is run through the puppet's own virtual **`GetReceiveDamageMultiplier`** — for a
    generic evil puppet in co-op, the already-published formula of `puppet-entity-classes.md` section
    7; for a **player** puppet, the overridden version is the **difficulty's `dif_fPlayerDamageMultiplier`**
@@ -365,11 +361,7 @@ Ranked by what blocks an implementer.
    below); and the sniper multiplier's existence and value for a chosen character. A second capture
    that lets an accumulating-damage puppet survive many small hits and then one big one, reading its
    health each time, would confirm the explosion-threshold accounting of invariant 2.
-5. **Which exact member (`ggp_fEnemyVSEnemyDamageMultiplier` vs. a `gpp_dmDamageMultipliers` entry)**
-   the enemy-vs-enemy branch of section 1 step 1 reads. Read again for T01-436: the branch runs when the dealer
-   and the victim are both alignment 1, fetches the global game parameters object (which holds both members) and
-   converts a float product to an integer; the member itself does not show in the decompiled text. Both are 6 in
-   the data, so no test vector can distinguish them. **T01-436**.
+5. ~~Which member the enemy-vs-enemy branch reads~~ Answered (T01-436, section 1 step 1): `ggp_fEnemyVSEnemyDamageMultiplier`.
 
 ## Test vectors
 

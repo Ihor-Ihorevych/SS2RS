@@ -111,7 +111,32 @@ The member name strings in `Sam2Game.dll` stand in one block, each with the edit
 
 The eight members of `CMenuLayoutDatabase` all have names: `mld_cmslScreens`, `mld_cfiFontTemplates` ("Font templates"), `mld_idDefaultFontTemplate`, `mld_auwGridSizes` ("Grid sizes"), `mld_iGridSizeIndex`, `mld_ptxMousePointer` ("Mouse pointer texture"), `mld_pbsMenuMusic` ("Menu music") and `mld_mpaMenuParameters`.
 
-The slider box captions are "Num of markers" (`mg_ctMarkers`), "Value Multiplier" and "Value Add". No code of the gadget was located, so how they combine, and what the -1 stored in every slider of the data means, stays open.
+The slider box captions are "Num of markers" (`mg_ctMarkers`), "Value Multiplier" and "Value Add"; how they combine is in section 7.
+
+### 6. Which of the section 5 names are saved (T01-204)
+
+The data's own type tables (`rsc-ctl-schema.md`) give the stored members, in file order. Names are matched to them by type and prefix (**medium**).
+
+| Class (data) | Stored members (value seen) = name |
+|---|---|
+| `CMGArrangerLayout` | `.1` list of identifiers = `mgl_aidGadgets`; `.2` float (0 to 10) = `mgl_fYPadding`; `.3` whole number (-1, 10, 11) = `mgl_ctVisibleGadgets`; `.4` list of identifiers = `mgl_aidTempGadgets`; `.5` boolean, in 3 files only, unnamed. Older files stop after `.3` |
+| `CMGImageRotatingLayout` | `.1` float (0.5) = `mgl_fRevsPerSec` |
+| `CMGScrollTextLayout` | `.1` float (180) = `mgl_fSpeed`; `.2` float (10 or 30) = `mgl_fStep` |
+| `CMGOnlineStatusBarLayout` | `.1` colour = `mgl_colBarColor` |
+| `CMGOnlineNotificationLayout` | `.2` 16-bit number (32) = `mgl_uwIconSize` |
+| `CMGOptiMatchDetailsLayout` | `.1` identifier (a font) = `mtxt_idValueFont` |
+| `CMGImageButtonLayout` | `.1` texture, `.2` and `.3` booleans, none with a name in the strings |
+
+The background gadgets, the custom-keys and name-entry layouts and `CMGStatusBarLayout` store no member of their own, so `mg_ptexBackgroundImage`, `mg_colMultiply`, the `mgck_` names and `en_abiButtons` are run-time state.
+
+### 7. What the value boxes do with their members (T01-204)
+
+Read in the unexported gadget functions of `Sam2Game.dll`, matched to the classes by the members they use (**medium**).
+
+- **Slider box.** The value is a whole number **0 to 100**, starting at `mg_ulDefaultValue`. `LEFT` and `RIGHT` take off or add `mg_ulStep` and stop at the ends (no wrap); a click on the bar sets the value from the pointer's position. A change raises `OnChange`.
+- **The number shown.** With `mg_fValueMultiplier` at or below 0 (every slider box of the data has -1) it is the value itself and `mg_fValueAdd` is not used. Otherwise it is *value / 100 x multiplier + add*, a negative add counting as 0 (the factor 1/100 is inferred from the bar's fraction using the same constant; the number format was not read).
+- **Integer box.** `LEFT` and `RIGHT` move by `mgl_slUpDnIncrement` (at least 1) and **wrap** between `mgl_slMinValue` and `mgl_slMaxValue`, with a period of *max - min + increment*.
+- **Option box.** `LEFT` and `RIGHT` move to the previous or next option and **wrap**; an option whose string is `custom` is stepped over.
 
 ## Invariants
 
@@ -122,8 +147,8 @@ The slider box captions are "Num of markers" (`mg_ctMarkers`), "Value Multiplier
 ## Open questions
 
 1. The runtime classes' functions (not exported): focus, repeat, drawing: T01-197 (with T01-078).
-2. Which of the members in section 5 are saved in the layouts, their types and order: comparing with the data type tables needs the data.
-3. What the slider `-1` multiplier and add do: the gadget run time was not located.
+2. (Answered: which members of section 5 are saved, section 6.)
+3. (Answered: section 7.)
 
 ## Test vectors
 

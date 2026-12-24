@@ -254,3 +254,70 @@ fn a_file_without_aircraft_numbers_is_no_flight() {
     };
     assert_eq!(Flight::read(&empty), None);
 }
+
+/// T09-814: a turned hull is swept as itself, so what only the box round it would touch is passed.
+#[test]
+fn a_turned_hull_passes_what_is_only_in_the_box_round_it() {
+    let mut world = room();
+    world.set_dynamic(vec![ss2_physics::query::DynamicCollider {
+        id: ss2_physics::query::ColliderId(1),
+        shape: Shape::Sphere { radius: 0.2 },
+        // 1.2 beside the way of a bar flown along itself.
+        position: Vec3::new(-6.22, 5.0, 7.92),
+        material: PhysMaterialId::default(),
+        layers: ss2_physics::spatial::Layers::ALL,
+    }]);
+    let bar = Shape::TurnedBox {
+        half_extents: Vec3::new(0.2, 0.2, 2.0),
+        rotation: Quat::from_rotation_y(-std::f32::consts::FRAC_PI_4),
+    };
+    let parts = [(Vec3::ZERO, bar)];
+    let mut at = Vec3::new(0.0, 5.0, 0.0);
+    let way = Vec3::new(-1.0, 0.0, 1.0).normalize();
+    let mut velocity = way * 30.0;
+    for _ in 0..30 {
+        at = fly_through(
+            &world,
+            at,
+            &parts,
+            &mut velocity,
+            DT,
+            &QueryFilter::default(),
+        );
+    }
+    assert!(at.distance(Vec3::Y * 5.0 + way * 15.0) < 0.01, "{at}");
+}
+
+/// T09-814: a turned hull dipped into the floor is neither held nor let through the wall, and a
+/// cylinder is swept turned.
+#[test]
+fn a_turned_hull_inside_the_floor_still_stops_at_the_wall() {
+    let world = room();
+    for part in [
+        Shape::TurnedBox {
+            half_extents: Vec3::new(1.0, 0.3, 1.0),
+            rotation: Quat::from_rotation_z(0.4),
+        },
+        Shape::Cylinder {
+            half_height: 0.3,
+            radius: 1.0,
+            rotation: Quat::from_rotation_z(0.4),
+        },
+    ] {
+        let parts = [(Vec3::ZERO, part)];
+        let mut at = Vec3::new(0.0, 0.5, 0.0);
+        let mut velocity = Vec3::new(5.0, 0.0, -30.0);
+        for _ in 0..60 {
+            at = fly_through(
+                &world,
+                at,
+                &parts,
+                &mut velocity,
+                DT,
+                &QueryFilter::default(),
+            );
+        }
+        assert!(at.z > -9.9 && at.z < -8.5, "{part:?}: {at}");
+        assert!(at.x > 3.0, "it slides on: {at}");
+    }
+}

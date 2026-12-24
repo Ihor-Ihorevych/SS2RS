@@ -42,6 +42,11 @@ mod author.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
+- With more enemies a level starts you with more ammunition, ammunition carried over the single player cap is no longer lost at a level change, and a level change no longer hands you Serious Bombs (T09-809).
+- The character choice page shows each character's picture (T09-783).
+- Menus: F1 in the pause menu opens the cheat panel when `sv_cheats` is on; Extras lists the movies by episode; up to 64 profiles. "Restart Chapter" left the pause menu, as the PC original has none (T10-157).
+- **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
+- Mod makers: `ss2-app --hot-reload` serves the loose files of the install's `Content` folder and reads sounds and weapon timings (not damage or ammunition) again when you save them.
 - Options, Game: "Puppet radar offset Y" moves the radar up or down. The words in the options boxes and the buttons under them follow the game's language tables, and a quality preset you pick now sets the anti-aliasing too. Sliders and key bindings are drawn with the game's own box and marker pictures. "Choose left weapon" is shown while you pick the left hand's weapon.
 - Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).
 - Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
@@ -152,6 +157,19 @@ mod author.
 - A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
 - Swimming monsters go after you under water: one that is under swims down or up to where you are, and one at the surface dives when you are steeply below it (T09-411).
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
+- Cannon balls, rockets, grenades and other shots are now as big as in the original: a cannon ball no longer flies and rolls sunk into the floor, and a shot that passes close by an enemy or a wall now meets it.
+- In the third-person view, and on other players, Sam puts a weapon away before he draws the next one instead of swapping them in an instant (T09-218).
+- The cutscene cameras that follow a target (in Deserted Base, Land of Giants and Military Base) aim as the original works it out: the turn to the target comes on top of the camera path's own rotation.
+- Enemies hop onto a lift or another moving part of a level that they walk into, as onto a rock (T09-148).
+- Water drags on bodies as the original's does: enemies that swim bob longer at the surface, thrown crates lose their spin in it, and falling bodies their speed and spin (T07-095).
+- Enemies stand on the top of a door and ride with it instead of falling through (T09-132).
+- Rockets and other solid projectiles that fly into each other now burst, as in the original (T09-786).
+- Pieces of broken things: at most 20 lie about, as in the original, and the oldest bursts when one more flies; Options, Video has "Debris pieces" (off, 15 to 40). Enemies thrown from spawners at markers now get the launch strength the level sets (T09-811).
+- Carriers that let other enemies out now usually keep moving while they do, and those that stop turn to where they throw.
+- God mode now also saves you from deadly pits and killer zones, and things that can be used (not picked up) are used by the use key.
+- Enemies of the formations that turn them round now face the way they do in the original.
+- Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
+- Many sounds close to you (hits, steps, enemies) no longer swing from ear to ear, and a sound whose range is shorter than its full-volume radius is heard out to that radius (T06-066).
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - Ambient sounds behave as in the original: near ones no longer swing from ear to ear, the ones without a place are heard everywhere, music-like ones follow the music volume, the few with a direction are quieter off it, and the fire or smoke (and its sound) on something you destroy stops.
 - The game stands still while the developer console is open in single player, as in the original.

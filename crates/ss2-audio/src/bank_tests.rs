@@ -346,3 +346,56 @@ fn another_vfs_replaces_the_files_and_drops_the_old_sounds() {
         "read from the new file system"
     );
 }
+
+/// A file system whose one file can be replaced.
+struct Editable(Mutex<Vec<u8>>);
+
+impl Vfs for Editable {
+    fn stat(&self, _: &VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+        Ok(ss2_vfs::Stat {
+            kind: ss2_vfs::EntryKind::File,
+            size: self.0.lock().unwrap().len() as u64,
+        })
+    }
+
+    fn open(&self, _: &VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+        Ok(Box::new(std::io::Cursor::new(
+            self.0.lock().unwrap().clone(),
+        )))
+    }
+
+    fn list(&self, _: &VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_reload_keeps_the_id_and_a_bad_file_keeps_the_old_sound() {
+    let file = Arc::new(Editable(Mutex::new(tone(22_050, 1, 100))));
+    let sink = Arc::new(Recorder::default());
+    let mut bank = SoundBank::new(file.clone(), sink.clone(), BankConfig::default());
+    let path = VfsPath::new("a.wav").unwrap();
+    assert!(!bank.reload(&path), "nothing has asked for it yet");
+    let a = bank.sound("a.wav");
+    assert!(bank.wait_idle(WAIT));
+    let frames = |bank: &SoundBank| match bank.status(a) {
+        Some(SoundStatus::Ready { frames, .. }) => frames,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(frames(&bank), 100);
+
+    *file.0.lock().unwrap() = tone(22_050, 1, 250);
+    assert!(bank.reload(&path));
+    assert!(bank.wait_idle(WAIT));
+    assert_eq!(frames(&bank), 250);
+    assert_eq!(bank.sound("a.wav"), a);
+
+    *file.0.lock().unwrap() = b"half a fi".to_vec();
+    assert!(bank.reload(&path));
+    assert!(bank.wait_idle(WAIT));
+    assert_eq!(frames(&bank), 250);
+
+    let added = sink.added.lock().unwrap();
+    assert_eq!(added.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [a, a]);
+    assert!(sink.removed.lock().unwrap().is_empty());
+}

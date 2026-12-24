@@ -96,6 +96,8 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
     puppet.body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -209,6 +211,8 @@ fn rhino_at_the_player(alignment: Alignment) -> (GameplayWorld, EntityId) {
     puppet.body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -436,6 +440,8 @@ fn aircraft_at_the_player(kick: Kick) -> (GameplayWorld, EntityId) {
     puppet.body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -588,6 +594,8 @@ fn a_fighter_dies_on_what_never_breaks_and_on_nothing_else() {
             }),
             stretch: 1.0,
             view_origin: Vec3::ZERO,
+            view_sitting: None,
+            pose_heights: None,
             shoot_target: Vec3::ZERO,
             forces_piercing_to_explode: false,
             piercing_resilience: 1.0,

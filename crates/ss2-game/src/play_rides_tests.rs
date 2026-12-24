@@ -1531,6 +1531,8 @@ fn flies_into_an_enemy(nose: Option<Vec3>) {
     s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
         stretch: 1.0,
         view_origin: Vec3::ZERO,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,

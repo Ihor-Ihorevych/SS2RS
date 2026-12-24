@@ -1,0 +1,4 @@
+//! The parts of `ss2-server` that other crates may call: today the configuration reader, for its fuzz target (T02-030b).
+//! The program itself is `src/main.rs`.
+
+pub mod config;

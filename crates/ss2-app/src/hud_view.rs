@@ -290,6 +290,13 @@ impl HudView {
         }
     }
 
+    /// Show the pad's buttons on the open page, or the keyboard's.
+    pub(crate) fn set_netricsa_pad(&mut self, pad: Option<ss2_ui::hud::PadPrompts>) {
+        if let Some(page) = &mut self.page {
+            page.set_pad(pad);
+        }
+    }
+
     /// Switch the open page's left box between the statistics and the description.
     pub(crate) fn toggle_netricsa_left(&mut self) {
         if let Some(page) = &mut self.page {
@@ -875,7 +882,11 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
             i64::from(*score),
         ),
         // T10-099: a life has its own message ([`HudView::extra_life`]), not a pickup line.
-        ItemEffect::Life | ItemEffect::PowerUp(_) | ItemEffect::Key | ItemEffect::Repair { .. } => {
+        ItemEffect::Life
+        | ItemEffect::PowerUp(_)
+        | ItemEffect::Key
+        | ItemEffect::Repair { .. }
+        | ItemEffect::ComboWeapons { .. } => {
             return None;
         }
         ItemEffect::Ammo { kind, amount } => (

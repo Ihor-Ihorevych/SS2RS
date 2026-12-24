@@ -1,0 +1,12 @@
+name = "a"
+bind = "[::1]:1"
+max_players = 64
+tick_hz = 1000
+password = "secret"
+level = "L"
+data_dir = "d"
+log_dir = "l"
+metrics_bind = "127.0.0.1:9100"
+log_level = "OFF"
+console = false
+motd = "hi"

@@ -140,7 +140,7 @@ fn kind(effect: ItemEffect) -> &'static str {
         ItemEffect::Health { .. } => "health",
         ItemEffect::Armor { .. } => "armour",
         ItemEffect::Ammo { .. } | ItemEffect::AmmoPack { .. } => "ammunition",
-        ItemEffect::Weapon { .. } => "weapon",
+        ItemEffect::Weapon { .. } | ItemEffect::ComboWeapons { .. } => "weapon",
         ItemEffect::Treasure { .. } => "treasure",
         ItemEffect::Life => "extra life",
         ItemEffect::PowerUp(_) => "power-up",

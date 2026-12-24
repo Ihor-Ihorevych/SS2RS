@@ -156,6 +156,10 @@ pub(crate) fn panel(
     match built.and_then(|mut screen| {
         for info in &crate::controls::ACTIONS {
             screen.load(&crate::controls::row_id(info.id), &keys.row_text(info.id))?;
+            screen.load(
+                &crate::controls::pad_row_id(info.id),
+                &keys.pad_row_text(info.id),
+            )?;
         }
         if let Some(touch) = touch {
             crate::touch_options::load(&mut screen, touch);

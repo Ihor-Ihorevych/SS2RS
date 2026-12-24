@@ -129,6 +129,11 @@ fn a_body_in_the_middle_ray_only_takes_one_ray_s_damage_with_the_push_along_it()
     assert_eq!(hit.impulse, Vec3::NEG_Z, "cswp_fCuttingForceImpulse 1");
     assert_eq!(bodies[0].health, 90.0);
     assert_eq!(bodies[0].hits[0].damage_type, DamageType::Cutting);
+    assert_eq!(
+        bodies[0].hits[0].impulse,
+        Some(Vec3::NEG_Z),
+        "the body takes it"
+    );
     assert_eq!(bodies[0].hits[0].dealer, OWNER);
 }
 

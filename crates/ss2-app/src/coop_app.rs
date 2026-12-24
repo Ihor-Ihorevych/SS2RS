@@ -668,6 +668,8 @@ pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) 
             size: if i == 0 { 48.0 } else { 34.0 },
             color: Color([1.0, 0.9, 0.5, 1.0]),
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 }

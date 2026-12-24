@@ -126,6 +126,7 @@ fn walk(
         nav,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = start;
@@ -517,6 +518,7 @@ fn a_puppet_slides_along_a_wall_it_walks_into_at_an_angle() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, 0.0, 0.0);
@@ -660,6 +662,7 @@ fn a_puppet_that_leaps_up_a_slope_lands_on_it_and_does_not_sink_through_it() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     for speed in [2.0_f32, 4.0, 8.0] {
         let mut ground = Ground::default();
@@ -704,6 +707,7 @@ fn a_puppet_that_starts_inside_a_wall_is_pushed_out_of_it_and_walks_on() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let clear = |at: Vec3| {
@@ -752,6 +756,7 @@ fn a_puppet_walking_at_a_low_block_never_has_its_hull_in_it() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let mut ground = Ground::default();
@@ -824,6 +829,7 @@ fn a_puppet_moved_by_somebody_else_looks_for_its_floor_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let at = ground.resolve(
@@ -1083,6 +1089,7 @@ fn a_standing_puppet_costs_no_floor_query() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::ZERO;
@@ -1331,6 +1338,7 @@ fn fall_in_parts(world: &QueryWorld, feet: f32, seconds: f32) -> (Ground, Vec3) 
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: true,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, feet, 0.0);
@@ -1390,6 +1398,7 @@ fn a_puppet_lands_on_a_box_of_breakable_scenery_and_on_its_floor_slab() {
             nav: None,
             gravity: DEFAULT_GRAVITY,
             platforms: true,
+            doors: &[],
         };
         let mut ground = Ground::default();
         let mut at = Vec3::new(x, -16.0, 0.0);
@@ -1426,6 +1435,7 @@ fn drop_on_ramp(world: &QueryWorld, degrees: f32, x: f32, seconds: f32) -> (Grou
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(x, x * degrees.to_radians().tan() + 1.0, 0.0);
@@ -1464,6 +1474,7 @@ fn a_puppet_that_lands_on_a_face_steeper_than_its_jump_slope_slides_down_it_to_t
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     for (brake, stays) in [(100.0_f32, true), (f32::INFINITY, true), (40.0, false)] {
         let limits = Limits { brake, ..LIMITS };
@@ -1523,6 +1534,7 @@ fn a_door_that_closes_on_a_standing_puppet_pushes_it_out() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let mut ground = Ground::default();
@@ -1546,6 +1558,7 @@ fn a_door_that_closes_on_a_standing_puppet_pushes_it_out() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let free = ground
         .unwedge(&env, &LIMITS, &hull, at)
@@ -1570,6 +1583,7 @@ fn a_puppet_that_cannot_be_freed_waits_before_it_is_looked_at_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let mut ground = Ground::default();
@@ -1590,6 +1604,7 @@ fn a_puppet_that_cannot_be_freed_waits_before_it_is_looked_at_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     assert_eq!(ground.unwedge(&env, &LIMITS, &hull, at), None);
     physics.set_dynamic(vec![block(0.2)]);
@@ -1598,6 +1613,7 @@ fn a_puppet_that_cannot_be_freed_waits_before_it_is_looked_at_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     assert_eq!(ground.unwedge(&env, &LIMITS, &hull, at), None, "waiting");
     let freed = (0..40).any(|_| ground.unwedge(&env, &LIMITS, &hull, at).is_some());
@@ -1614,6 +1630,7 @@ fn a_puppet_in_the_air_or_somewhere_else_is_not_unwedged() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     // Never resolved: nothing is known of where it stands.
@@ -1640,6 +1657,7 @@ fn steered(air_ticks: usize, leap: bool, limits: &Limits) -> (f32, bool) {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, 0.0, 0.0);
@@ -1822,6 +1840,7 @@ fn swim(
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut trace = Vec::new();
     for _ in 0..(seconds / DT).round() as usize {
@@ -1838,6 +1857,7 @@ fn swim(
         ground.set_water(contact.pose().map(|pose| Immersion {
             ratio,
             density: 1000.0,
+            damping: 0.85,
             diving: pose == crate::motion::WaterPose::Dive,
             rise: 3.0,
             acceleration: 10.0,
@@ -1948,6 +1968,7 @@ fn a_puppet_whose_hull_reaches_below_its_origin_jumps_a_thin_fence() {
             nav: None,
             gravity: 30.0,
             platforms: false,
+            doors: &[],
         };
         let hull = Hull {
             bottom,
@@ -1995,6 +2016,7 @@ fn a_diver_goes_down_to_a_goal_below_and_stops_at_the_bed() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, 0.3, 0.0);
@@ -2004,6 +2026,7 @@ fn a_diver_goes_down_to_a_goal_below_and_stops_at_the_bed() {
             ground.set_water(Some(Immersion {
                 ratio: 1.0,
                 density: 1000.0,
+                damping: 0.85,
                 diving,
                 rise: 3.0,
                 acceleration: 20.0,
@@ -2022,6 +2045,7 @@ fn a_diver_goes_down_to_a_goal_below_and_stops_at_the_bed() {
         ground.set_water(Some(Immersion {
             ratio: 1.0,
             density: 1000.0,
+            damping: 0.85,
             diving: true,
             rise: 3.0,
             acceleration: 20.0,
@@ -2158,4 +2182,114 @@ fn a_swimmer_at_the_surface_dives_for_a_foe_steeply_below() {
         p.blackboard.foe,
         p.water_pose()
     );
+}
+
+/// What an undriven diver keeps of 8 metres per second down after one second in ticks of `dt`.
+fn diver_speed_after_a_second(damping: f32, ratio: f32, dt: f32) -> f32 {
+    let physics = flat_level();
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+        doors: &[],
+    };
+    let mut ground = Ground {
+        footing: Footing::Floating { speed: -8.0 },
+        at: Some(Vec3::new(0.0, 100.0, 0.0)),
+        ..Ground::default()
+    };
+    let mut at = Vec3::new(0.0, 100.0, 0.0);
+    for _ in 0..(1.0 / dt).round() as usize {
+        ground.set_water(Some(Immersion {
+            ratio,
+            density: 1000.0,
+            damping,
+            diving: true,
+            rise: 0.0,
+            acceleration: 0.0,
+            drive: None,
+            bed: None,
+        }));
+        at = ground.resolve(&env, &LIMITS, at, at, dt);
+    }
+    match ground.footing() {
+        Footing::Floating { speed } => speed,
+        other => panic!("{other:?}"),
+    }
+}
+
+// T07-095: the fluid's factor on a floating body.
+#[test]
+fn a_fluid_takes_its_own_share_of_a_diver_s_speed_at_any_tick_rate() {
+    for dt in [1.0 / 30.0, 1.0 / 120.0] {
+        let water = diver_speed_after_a_second(0.85, 1.0, dt);
+        assert!((water + 8.0 * (-0.85_f32).exp()).abs() < 1e-3, "{water}");
+        let thick = diver_speed_after_a_second(1.25, 1.0, dt);
+        assert!((thick + 8.0 * (-1.25_f32).exp()).abs() < 1e-3, "{thick}");
+    }
+}
+
+#[test]
+fn a_corpse_thrown_under_water_is_slowed_by_it() {
+    let physics = flat_level();
+    let thrown = |water: (f32, f32)| {
+        let mut world = GameplayWorld::new();
+        let report = world.spawn_records(&[puppet_record(1, Vec3::new(3.0, 0.0, 3.0))]);
+        let id = report.entities[0].1.unwrap();
+        pool(&mut world, water);
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.motion = Some(crate::motion::tests::walker());
+        crate::projectile::DamageTarget::receive_damage(
+            puppet,
+            crate::projectile::DamageHit {
+                impulse: Some(Vec3::new(2_000.0, 500.0, 0.0)),
+                amount: 1_000.0,
+                damage_type: crate::projectile::DamageType::Explosion,
+                dealer: crate::play::PLAYER_TARGET,
+                direction: Vec3::X,
+                point: Vec3::ZERO,
+            },
+        );
+        world.sync_deaths();
+        for _ in 0..240 {
+            world.step_corpses(&physics, DT);
+        }
+        world.corpses().next().expect("a body").position.x
+    };
+    let (dry, wet) = (thrown((500.0, 600.0)), thrown((-100.0, 100.0)));
+    assert!(wet < dry - 0.1, "wet {wet}, dry {dry}");
+}
+
+// T09-148: a mover's part is jumped onto as the static level is, another moving box is not.
+#[test]
+fn a_puppet_jumps_onto_a_mover_s_part_and_not_onto_a_prop() {
+    for (id, jumps) in [(1u64 << 62, 1), (900, 0)] {
+        let mut level = Level::default();
+        level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+        let mut world = level.world();
+        world.set_dynamic(vec![ss2_physics::query::DynamicCollider {
+            id: ss2_physics::query::ColliderId(id),
+            layers: Layers::PLATFORM,
+            shape: ss2_physics::query::Shape::Box {
+                half_extents: Vec3::new(5.0, 0.5, 40.0),
+            },
+            position: Vec3::new(10.0, 0.5, 0.0),
+            material: PhysMaterialId(0),
+        }]);
+        let env = GroundEnv {
+            physics: &world,
+            nav: None,
+            gravity: DEFAULT_GRAVITY,
+            platforms: true,
+            doors: &[],
+        };
+        let mut ground = Ground::default();
+        let mut at = Vec3::ZERO;
+        for _ in 0..90 {
+            at = ground.resolve(&env, &LIMITS, at, at + Vec3::X * 8.0 * DT, DT);
+        }
+        assert_eq!(ground.jumps(), jumps, "collider {id}: {at:?}");
+        assert_eq!(at.x > 6.0, jumps == 1, "collider {id}: {at:?}");
+    }
 }

@@ -571,6 +571,7 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
         vfs,
     );
     weapons.set_combo_weapons(combo_weapons);
+    playing.session.sync_weapon_rules(&mut weapons);
     tracing::info!(?boot, ammo = ?start.ammo, "the chapter's inventory after a death");
     playing.weapons = Some(weapons);
 }
@@ -730,10 +731,14 @@ struct App {
     /// T08-061: the lines of a dead co-op player watching a teammate (else `None`).
     spectating: Option<[String; 2]>,
     levels: Arc<Levels>,
+    /// The developer mode's watch over loose files (T02-011b).
+    hot_reload: crate::app_hot_reload::Watch,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
     phase: Option<Phase>,
     controls: PlayControls,
+    /// Whether the last key or button pressed was a pad's: the on-screen button pictures follow it (T10-054).
+    pad_in_use: bool,
     /// What the Controls tab's **Defaults** return to: the standard keys with the player's profile over them.
     key_defaults: KeyMap,
     /// Where the player's rebound keys are saved (`bindings.toml`).
@@ -1114,9 +1119,11 @@ impl App {
             spectating: None,
             scoreboard: Vec::new(),
             levels: Arc::new(levels),
+            hot_reload: Default::default(),
             sound: AppAudio::none(),
             phase: None,
             controls: PlayControls::with_keys(keys),
+            pad_in_use: false,
             key_defaults,
             bindings_path,
             crosshair: profile_crosshair.chosen(&loaded.game.crosshair),
@@ -1424,10 +1431,14 @@ impl App {
         // (the test room) has the default weapons and the Colt up.
         let carried = self.pending_carry.take();
         let mut team = std::mem::take(&mut self.pending_team);
+        // T09-809: the ammunition a chapter gives follows the enemy multiplier, so the rules first.
+        self.set_session_rules(&mut session);
+        let multiplier = session.enemy_multiplier();
         let chapter = session.gameplay().chapter_start();
         let mut start = chapter
             .cloned()
             .unwrap_or_default()
+            .for_enemies(multiplier)
             .level_start(carried.as_ref());
         if chapter.is_none() && start.preferred_weapon.is_none() {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());
@@ -1447,6 +1458,10 @@ impl App {
             weapons.set_combo_weapons(combo_weapons);
             weapons
         });
+        // Before any switch sets a cap: more enemies mean larger ones (T09-809).
+        if let Some(weapons) = &mut weapons {
+            session.sync_weapon_rules(weapons);
+        }
         if weapons.is_some() {
             tracing::info!(
                 health = start.health,
@@ -1951,6 +1966,7 @@ impl App {
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
                 MenuCommand::RestartChapter => self.restart_chapter(),
+                MenuCommand::Cheat(button) => self.cheat_button(button),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
@@ -2309,35 +2325,18 @@ impl App {
             self.run_menu_commands(commands);
             return true;
         }
-        let (name, clear) = match *input {
-            InputEvent::Key {
-                key: KeyCode::Escape,
-                pressed: true,
-                ..
-            } => (None, false),
-            InputEvent::Key {
-                key: KeyCode::Delete,
-                pressed: true,
-                ..
-            } => (None, true),
-            InputEvent::Key {
-                key,
-                pressed: true,
-                repeat: false,
-            } => match controls::name_of(Binding::Key(key)) {
-                Some(name) => (Some(name), false),
-                // A key the game has no name for: keep waiting.
-                None => return true,
-            },
-            InputEvent::MouseButton {
-                button,
-                pressed: true,
-            } => match controls::name_of(Binding::Mouse(button)) {
-                Some(name) => (Some(name), false),
-                None => return true,
-            },
-            _ => return false,
+        let pad = self
+            .menu
+            .options_capturing_row()
+            .is_some_and(|row| row.starts_with(ss2_ui::options_panel::PAD_ROW_PREFIX));
+        let (name, clear) = match controls::capture_of(input, pad) {
+            controls::Capture::Pass => return false,
+            controls::Capture::Wait => return true,
+            controls::Capture::Take(name) => (name, false),
+            controls::Capture::Clear => (None, true),
         };
+        // A direction of the D-pad that was bound must not then move the focus while it is held.
+        self.dpad_xy = (0.0, 0.0);
         let commands = self.menu.options_capture(name.as_deref(), clear);
         self.run_menu_commands(commands);
         true
@@ -2361,6 +2360,11 @@ impl App {
                 self.state.scene = Scene::Playing;
                 self.quick_load();
             }
+        } else if key == KeyCode::F1
+            && self.state.scene == Scene::Menu
+            && self.slots.is_none()
+            && self.open_cheats_page()
+        {
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
         } else if let Some(nav) = nav_for_key(key) {
@@ -3659,7 +3663,12 @@ impl App {
                 let prompt = if camera.is_some() {
                     hint.map(|pad| {
                         let key = if pad {
-                            "RT".to_owned()
+                            self.controls
+                                .keys()
+                                .pad_names(controls::FIRE)
+                                .into_iter()
+                                .next()
+                                .unwrap_or_else(|| "RT".to_owned())
                         } else {
                             self.controls
                                 .keys()
@@ -4152,7 +4161,7 @@ impl App {
                     // T07-064: the pieces float or sink in the level's water.
                     let gameplay = playing.session.gameplay();
                     let water = |feet, height| gameplay.soak_at(feet, height);
-                    playing.debris.set_density(self.quality.particle_density);
+                    playing.debris.set_limit(self.game.video.max_debris);
                     // T09-415: a force field in the level pushes the pieces.
                     playing.debris.push(gameplay, dt.min(0.1));
                     playing.debris.draw(
@@ -4978,6 +4987,12 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        if let PlatformEvent::Input(input) = &event
+            && let Some(pad) = crate::play_input::device_of(input)
+        {
+            self.pad_in_use = pad;
+            self.show_netricsa_buttons();
+        }
         // T10-007b: the developer console opens on the back quote and then takes the keyboard.
         if let PlatformEvent::Input(input) = &event {
             let text_field = self.wizard.is_some()
@@ -5240,6 +5255,17 @@ impl AppHandler for App {
         self.run_console_requests();
         self.cheats_tick();
         self.console_audio_tick();
+        if let Some(loose) = self.levels.loose() {
+            // Weapon numbers are not read again in a co-op game, where each side would get its own.
+            let weapons = match (&mut self.phase, self.levels.vfs()) {
+                (Some(Phase::Playing(playing)), Some(vfs)) if self.coop.is_none() => {
+                    Some((&mut playing.weapon_cache, vfs))
+                }
+                _ => None,
+            };
+            let dt = frame.delta.as_secs_f32();
+            self.hot_reload.tick(dt, loose, &self.sound, weapons);
+        }
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.

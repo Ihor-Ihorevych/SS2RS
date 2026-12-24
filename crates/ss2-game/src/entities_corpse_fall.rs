@@ -96,6 +96,11 @@ pub(super) struct DeathMotion {
 }
 
 impl DeathMotion {
+    /// How fast it moved over the last tick, metres per second.
+    pub(super) fn velocity(&self) -> Vec3 {
+        self.velocity
+    }
+
     /// One tick of the living puppet, now at `at`.
     pub(super) fn tick(&mut self, at: Vec3, dt: f32) {
         if dt > 0.0 {
@@ -239,6 +244,21 @@ impl CorpseFall {
             started: false,
             age: 0.0,
             limp: None,
+        }
+    }
+
+    /// The fluid it lies in leaves it the share `kept` of its speed and of its spin (T07-095,
+    /// [`crate::fluids::damping_over`]).
+    pub(super) fn soak(&mut self, kept: f32) {
+        match &mut self.limp {
+            Some(body) => {
+                body.velocity *= kept;
+                body.spin *= kept;
+            }
+            None => {
+                self.velocity *= kept;
+                self.ground.soak(kept);
+            }
         }
     }
 
@@ -476,6 +496,10 @@ impl GameplayWorld {
         if !(dt.is_finite() && dt > 0.0) || self.corpses.iter().all(|c| c.fall.is_none()) {
             return;
         }
+        let water: Vec<_> = self
+            .fluids()
+            .map(|(_, fluid, at)| (fluid.clone(), at))
+            .collect();
         let platforms = self.has_mover_parts();
         let fields = self.barrier_set();
         let env = GroundEnv {
@@ -483,11 +507,17 @@ impl GameplayWorld {
             nav: None,
             gravity: self.gravity,
             platforms,
+            doors: &[],
         };
         for corpse in &mut self.corpses {
             let Some(mut fall) = corpse.fall.take() else {
                 continue;
             };
+            let height = (fall.hull.top - fall.hull.bottom).max(0.0);
+            let boxes = water.iter().map(|(fluid, at)| (fluid, *at));
+            if let Some(soak) = crate::fluids::box_in(boxes, corpse.position, height) {
+                fall.soak(crate::fluids::damping_over(soak.damping, dt));
+            }
             let limp = corpse
                 .params_path
                 .as_deref()

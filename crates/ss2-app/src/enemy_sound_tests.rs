@@ -10,6 +10,7 @@ fn alt() -> Alternative {
         pitch: 1.0,
         variation: 0.0,
         looped: false,
+        front_blend: false,
     }
 }
 

@@ -286,6 +286,11 @@ impl Levels {
         self.game.as_ref().map(GameData::vfs)
     }
 
+    /// The loose files watched in the developer mode (T02-011b).
+    pub(crate) fn loose(&self) -> Option<&ss2_vfs::LooseContent> {
+        self.game.as_ref().and_then(GameData::loose)
+    }
+
     /// The language folder the install's long texts are read from ([`GameData::set_locale`]).
     pub(crate) fn set_locale(&self, locale: &str) {
         if let Some(game) = &self.game {
@@ -312,6 +317,22 @@ impl Levels {
             ss2_game::level_statistics::seconds_of_hms(nfo.get("ETA")?)
         };
         read().unwrap_or(0)
+    }
+
+    /// The episode level `id` belongs to (T10-157): the folder above the level's own, when a
+    /// file beside it, `<folder>.nfo`, describes it; with the episode's name.
+    pub(crate) fn episode_of(&self, id: &str) -> Option<(String, String)> {
+        let game = self.game.as_ref()?;
+        let level = game.levels().iter().find(|l| l.id == id)?;
+        let (own, _) = level.nfo.as_str().rsplit_once('/')?;
+        let (folder, _) = own.rsplit_once('/')?;
+        let path = ss2_vfs::VfsPath::new(&format!("{folder}.nfo")).ok()?;
+        let nfo = ss2_vfs::Nfo::parse(&game.vfs().read(&path).ok()?).ok()?;
+        if nfo.kind.as_deref() != Some("EPISODE") {
+            return None;
+        }
+        let name = display_name(nfo.get("NAME")?.trim());
+        Some((folder.to_string(), name.to_string()))
     }
 
     /// The movies the `.nfo` of level `id` names (`EPISODE_MOVIE`, `INTRO_MOVIE`, `OUTRO_MOVIE`); none for a level that is not
@@ -535,6 +556,8 @@ pub(crate) fn draw_hud(out: &mut DrawList, level: &str, flying: bool) {
         size: 26.0,
         color: HINT,
         align: TextAlign::Left,
+        wrap: None,
+        spans: Vec::new(),
     });
 }
 

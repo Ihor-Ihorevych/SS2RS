@@ -25,6 +25,7 @@
 //! module's own docs originally left to T09-035, since it is a property of the **weapon**'s file,
 //! not the projectile's.
 
+use ss2_core::math::Vec3;
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
@@ -32,7 +33,7 @@ use crate::combat_fx::ProjectileSource;
 use crate::free_body::Surface;
 use crate::projectile::{DamageType, Pair, ProjectileClass, Push, SeekParams};
 use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism};
-use crate::shot_down::ShotDown;
+use crate::shot_down::{FlightHull, ShotDown};
 use crate::weapon_data::{nth_member, weapon_params_path};
 
 const PARAMS_OWNER: &str = "SBaseProjectileParams";
@@ -51,6 +52,62 @@ fn hull_of(vfs: &dyn Vfs, params: &EntityParams) -> Option<crate::hull::Hull> {
     let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
     let model = nth_member(&params.root, PARAMS_OWNER, 0)?.as_file()?;
     crate::hull::Hull::from_model(&read(model)?, &read)
+}
+
+/// The hull the flight of the parameters' projectile is swept as (T09-814), with its model's
+/// stretch (positions 7 and 8).
+fn flight_hull_of(vfs: &dyn Vfs, params: &EntityParams) -> FlightHull {
+    let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
+    let shapes = nth_member(&params.root, PARAMS_OWNER, 0)
+        .and_then(ParamValue::as_file)
+        .and_then(read)
+        .map(|bytes| crate::hull::primitives_from_model(&bytes, &read))
+        .unwrap_or_default();
+    let stretch = |pos| {
+        nth_member(&params.root, PARAMS_OWNER, pos)
+            .and_then(ParamValue::as_f64)
+            .unwrap_or(1.0) as f32
+    };
+    FlightHull {
+        stretch: (stretch(7), stretch(8)),
+        ..flight_hull(&shapes)
+    }
+}
+
+/// The hull of `shapes` that stands for the body in flight: of the one nearest the origin, a
+/// sphere as it is; a capsule that lies along the flight as a ball of its radius (swept, it
+/// covers the same way); one that lies across it as itself; a cylinder or a box as the ball that
+/// fits in it (**stand-in**: a cylinder cannot be swept, and a disc's ball is its thickness).
+fn flight_hull(shapes: &[crate::hull::Primitive]) -> FlightHull {
+    let Some(shape) = shapes
+        .iter()
+        .min_by(|a, b| a.centre.length().total_cmp(&b.centre.length()))
+    else {
+        return FlightHull::default();
+    };
+    let [a, b, c] = shape.size;
+    let (radius, half_height) = match shape.kind {
+        0 => (a * 0.5, 0.0),
+        2 => {
+            let across = shape.axes[1].z.abs() < 0.9;
+            let straight = ((b - a) * 0.5).max(0.0);
+            (a * 0.5, if across { straight } else { 0.0 })
+        }
+        3 => (a.min(b) * 0.5, 0.0),
+        _ => (a.min(b).min(c) * 0.5, 0.0),
+    };
+    FlightHull {
+        // No smaller than the ball of a projectile without a hull: it would slip past more.
+        radius: radius.max(crate::projectile::PROBE_RADIUS),
+        half_height,
+        axis: shape.axes[1],
+        centre: if half_height > 0.0 {
+            shape.centre
+        } else {
+            Vec3::ZERO
+        },
+        stretch: (1.0, 1.0),
+    }
 }
 
 /// The mass of the default mechanism of the parameters' model (`bp_pmcModel`, position 0).
@@ -115,14 +172,16 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         .and_then(ParamValue::as_i64)
         .unwrap_or(-1);
     // T09-240: a solid one without hit points keeps its body, for the player's auto-aim.
-    let shot_down = if solid {
+    let mut shot_down = if solid {
         ShotDown {
             health: health.max(0) as f32,
             radius: hull_of(vfs, &params).map_or(crate::projectile::PROBE_RADIUS, |h| h.radius),
+            ..ShotDown::default()
         }
     } else {
         ShotDown::default()
     };
+    shot_down.hull = flight_hull_of(vfs, &params);
     Ok(ProjectileClass {
         push: Some({
             let of =

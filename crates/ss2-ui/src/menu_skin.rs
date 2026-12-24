@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 
-use crate::draw::{Color, DrawList, TextAlign};
+use crate::draw::{Color, DrawList, TextAlign, TextRun};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::hud::{BitmapFont, HAlign, HudFrame, HudImage};
 use crate::l10n::StringTable;
@@ -126,6 +126,7 @@ fn page_of(screen: ScreenId) -> &'static str {
         ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
         ScreenId::Difficulty => "SelectDifficulty",
         ScreenId::PauseOriginal | ScreenId::Pause => "InGameMenu",
+        ScreenId::Cheats => "Cheats",
         _ => "Options",
     }
 }
@@ -147,7 +148,9 @@ fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
         ScreenId::SingleContinue => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::SingleNew => (320.0, 240.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::Difficulty => (180.0, 200.0 + 25.0 * i, 256.0, HAlign::Right),
-        ScreenId::PauseOriginal => (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center),
+        ScreenId::PauseOriginal | ScreenId::Cheats => {
+            (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center)
+        }
         // The original has no layout of its own for the game-over menu (T10-053): three rows in the in-game menu's box, centred on the box.
         ScreenId::GameOver => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         _ => return None,
@@ -510,7 +513,7 @@ impl MenuSkin {
                 let sam = shaped(50.0, 70.0, 250.0, 332.0);
                 image(out, MenuImage::Sam, sam, WHITE);
             }
-            ScreenId::PauseOriginal | ScreenId::GameOver => {
+            ScreenId::PauseOriginal | ScreenId::GameOver | ScreenId::Cheats => {
                 background(out, self.area.get(), UNDERLAY_TINT);
                 menu_box(out, 338.0);
             }
@@ -571,7 +574,10 @@ impl MenuSkin {
         // The button bar: what Enter and Escape do.
         let (bar_y, key) = (414.0, 20.0);
         let small = DESCRIPTION_SCALE * 0.8;
-        let boxed = matches!(screen, ScreenId::PauseOriginal | ScreenId::GameOver);
+        let boxed = matches!(
+            screen,
+            ScreenId::PauseOriginal | ScreenId::GameOver | ScreenId::Cheats
+        );
         let right = if boxed { 465.0 } else { 591.5 };
         let enter = shaped(right - key, bar_y, key, key);
         image(out, MenuImage::Enter, enter, WHITE);
@@ -917,8 +923,77 @@ impl MenuSkin {
                 ),
                 TextAlign::Right => (HAlign::Right, run.pos.x - MARGIN),
             };
-            let (at, color) = (run.pos, run.color);
-            Self::line(out, font, &run.text, at, height, align, color, room);
+            Self::run_text(out, font, run, height, align, room);
+        }
+    }
+
+    /// One [`TextRun`] in a bitmap font, `height` canvas units a line and no wider than `room`: broken into
+    /// lines when it asks to be, its spans in their colours. A letter the font does not have is drawn as the
+    /// font's glyph 0, which is blank in the game's fonts.
+    fn run_text(
+        out: &mut HudFrame,
+        font: &BitmapFont,
+        run: &TextRun,
+        height: f32,
+        align: HAlign,
+        room: f32,
+    ) {
+        let text = run.text.as_ref();
+        let k = height / font.line_height().max(1) as f32;
+        let mut lines = Vec::new();
+        match run.wrap {
+            Some(wrap) if k > 0.0 => {
+                let texels = (wrap.min(room) / k) as i32;
+                font.wrap(text, texels, |line| lines.push(line));
+            }
+            _ => lines.push(text),
+        }
+        for (i, line) in lines.into_iter().enumerate() {
+            let at = Vec2 {
+                x: run.pos.x,
+                y: run.pos.y + i as f32 * height,
+            };
+            if run.spans.is_empty() {
+                Self::line(out, font, line, at, height, align, run.color, room);
+                continue;
+            }
+            let width = font.width(line) as f32 * k;
+            let k = if width > room && room > 0.0 {
+                k * room / width
+            } else {
+                k
+            };
+            let width = font.width(line) as f32 * k;
+            let left = match align {
+                HAlign::Left => at.x,
+                HAlign::Center => at.x - width / 2.0,
+                HAlign::Right => at.x - width,
+            };
+            let shadow = Vec2 {
+                x: at.x + height * 0.06,
+                y: at.y + height * 0.06,
+            };
+            let black = Color([0.0, 0.0, 0.0, run.color.0[3]]);
+            font.draw_line(out, line, shadow, k, align, black);
+            // Where the line, a slice of the text, begins in it.
+            let start = (line.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+            let mut piece_start = 0usize;
+            let mut pen = 0i32;
+            for (piece, color) in run.pieces() {
+                let from = start.max(piece_start);
+                let to = (start + line.len()).min(piece_start + piece.len());
+                piece_start += piece.len();
+                if from >= to {
+                    continue;
+                }
+                let part = &text[from..to];
+                let place = Vec2 {
+                    x: left + pen as f32 * k,
+                    y: at.y,
+                };
+                font.draw_line(out, part, place, k, HAlign::Left, color);
+                pen += font.width(part);
+            }
         }
     }
 

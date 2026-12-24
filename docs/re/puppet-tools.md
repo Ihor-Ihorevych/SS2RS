@@ -135,7 +135,9 @@ From `python -I tools/re/tools_state_verify.py` (68 `.ctl` files, 126 puppet fil
 
 - The script macro's order is `macPickTool(entity, immediately, tool)`; 2.2 gives the function's order. Retail scripts never pass a tool.
 - Built: drawing, throwing, shields, death throws; picking an item or a prop (pick clip, flight to `Hands`, throw clip); debris that breaks when its time is up.
-- Open (T09-218): the store animation of the player's tools on a weapon change as others see it. Not built because no retail data reaches it (census of the `.wld` macro text and `.ctl` files): an NPC's store animation, the debris trail.
+- Built (T09-218): the player's tools put away on a weapon change in the third-person view and on other players (`ss2_game::third_person::BodyAnimation`). The store term, else the draw clip backwards: in `SeriousSam.mdl` every right-hand draw clip of the player's weapons carries a store event flagged for backwards play (so do the Colt's, the Uzi's and the Zap gun's left-hand ones; the other left-hand clip names are not in the model), and no player tool has a store term but the left double shotgun, whose clips the model does not have. The new tool waits for the limb.
+- **Riding and the AI's tools.** `StoreToolsBeforeRide` runs only for a puppet that boards a ride it cannot shoot from. No AI brain boards by itself (`brain-rides.md`: nothing but a script macro starts it, and no retail script uses one for a puppet), and the riders seated by default mount no tool, so no retail NPC ever stores its tools for a ride.
+- Not built because no retail data reaches it (census of the `.wld` macro text and `.ctl` files): an NPC's store animation, the debris trail.
 
 ## Open questions
 

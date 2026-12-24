@@ -343,6 +343,13 @@ impl GameplayWorld {
             })
             .collect();
         for (id, contact) in contacts {
+            let damping = self
+                .puppet(id)
+                .filter(|_| contact.ratio > 0.0)
+                .and_then(|p| {
+                    let feet = p.position + Vec3::Y * p.hull.bottom;
+                    self.soak_at(feet, (p.hull.top - p.hull.bottom).max(0.0))
+                });
             if let Some(puppet) = self.puppets.get_mut(&id) {
                 puppet.fluid = contact;
                 let pose = puppet
@@ -357,6 +364,7 @@ impl GameplayWorld {
                     crate::ground::Immersion {
                         ratio: contact.ratio,
                         density: contact.density,
+                        damping: damping.map_or(0.0, |s| s.damping),
                         diving: pose == crate::motion::WaterPose::Dive,
                         rise: env.map_or(DIVE_RISE, |e| e.speed.blend(rnd)),
                         acceleration: env.map_or(DIVE_ACCELERATION, |e| e.acceleration),

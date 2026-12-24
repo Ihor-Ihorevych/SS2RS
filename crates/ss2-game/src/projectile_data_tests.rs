@@ -272,3 +272,30 @@ fn a_falling_projectile_knows_its_material_s_density() {
         assert_eq!(class.body.density, density, "weapon {index}");
     }
 }
+
+/// T09-814: the flight hulls of the install's own projectiles.
+#[test]
+fn the_projectiles_fly_as_the_hulls_of_their_models() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let hull = |weapon, power| {
+        let class = load_projectile_for_weapon(&vfs, weapon, false).unwrap();
+        eprintln!("weapon {weapon}: {:?}", class.shot_down.hull);
+        class.shot_down.hull.at(power)
+    };
+    // Rocket launcher, grenade launcher (a capsule along the flight), plasma, cannon.
+    // (The rocket is made 0.75 times as big at fire power 0.)
+    assert!((hull(6, 0.0).radius - 0.34).abs() < 0.01);
+    let grenade = hull(7, 0.0);
+    assert!((grenade.radius - 0.167).abs() < 0.01 && grenade.half_height == 0.0);
+    let _ = hull(8, 0.0);
+    assert!((hull(10, 0.0).radius - 0.94).abs() < 0.01);
+    for stem in ["SpawnCapsule", "SpawnEgg", "SpawnComet"] {
+        let path = format!(
+            "Content/SeriousSam2/Databases/GenericProjectiles/Spawning_Projectiles/{stem}.ep"
+        );
+        let class = load_projectile_class(&vfs, &VfsPath::new(&path).unwrap()).unwrap();
+        eprintln!("{stem}: {:?}", class.shot_down.hull);
+        assert_eq!(class.shot_down.hull.half_height > 0.0, stem != "SpawnComet");
+    }
+}

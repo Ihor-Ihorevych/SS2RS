@@ -13,16 +13,16 @@
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_world::scene::SkeletalAnimation;
 
-/// The clips, in the order the ampules are counted.
+/// The clips, in the order the ampules are counted (`docs/re/weapon-classes.md` section 10).
 const CLIPS: [&str; COUNT] = [
-    "R_Ampule01",
-    "L_Ampule01",
-    "R_Ampule02",
-    "L_Ampule02",
-    "R_Ampule03",
-    "L_Ampule03",
-    "R_Ampule04",
     "L_Ampule04",
+    "R_Ampule04",
+    "L_Ampule03",
+    "R_Ampule03",
+    "L_Ampule02",
+    "R_Ampule02",
+    "L_Ampule01",
+    "R_Ampule01",
 ];
 const COUNT: usize = 8;
 /// `prwp_iAmpuleSegments`: the shots an ampule holds.

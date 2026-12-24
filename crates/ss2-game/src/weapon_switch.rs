@@ -42,7 +42,7 @@
 //!
 //! ## What this does **not** model yet
 //!
-//! The combo weapons pickup (no world places it), the radial weapon menu (the retail game never opens it: holding
+//! The radial weapon menu (the retail game never opens it: holding
 //! next or previous for a quarter of a second calls an empty function, so there is nothing to port) and the chapter-restore
 //! "which weapon does a returning player hold" rule (`docs/re/chapter-restore-players.md`, also
 //! T01-114).
@@ -689,6 +689,11 @@ impl PlayerWeapons {
     /// The ammunition, mutably (a future pickup entity grants it through here).
     pub fn ammo_mut(&mut self) -> &mut Inventory {
         &mut self.ammo
+    }
+
+    /// Mark `index` owned without switching to it (the combo weapons item, T09-217).
+    pub fn give_weapon(&mut self, index: u16) {
+        self.owned.insert(index);
     }
 
     /// `CPlayerInventory::ReceiveWeapon` plus `AutoChangeWeapon` (`docs/re/weapon-pickups.md`

@@ -294,6 +294,13 @@ impl Inventory {
         }
     }
 
+    /// The inventory a level starts with: this kind's cap and its count, which may be over it
+    /// (T09-809); the next [`set_cap`](Self::set_cap) holds it.
+    pub fn load(&mut self, kind: AmmoKind, cap: u32, count: u32) {
+        self.caps[kind.index()] = cap;
+        self.counts[kind.index()] = count;
+    }
+
     /// Set this kind's count to `count` exactly, raising the cap to fit it (T08-045: a co-op client
     /// takes the host seat's count as it is).
     pub fn set_count(&mut self, kind: AmmoKind, count: u32) {
@@ -779,6 +786,21 @@ impl WeaponDataCache {
             }
         }
         self.loaded[slot].as_ref()
+    }
+
+    /// Read every cached weapon from `vfs` again, its files having changed (T02-011b, developer mode). A weapon that
+    /// cannot be read now keeps what it had.
+    pub fn reload(&mut self, vfs: &dyn Vfs) {
+        for (index, slot) in (0u16..).zip(&mut self.loaded) {
+            if slot.is_some() {
+                match load_weapon(vfs, index, self.deathmatch) {
+                    Ok(data) => *slot = Some(data),
+                    Err(e) => {
+                        tracing::warn!(weapon = index, error = %e, "weapon data not reloaded")
+                    }
+                }
+            }
+        }
     }
 
     /// Seed `index`'s data directly, bypassing `vfs` entirely — for a test's own fixed

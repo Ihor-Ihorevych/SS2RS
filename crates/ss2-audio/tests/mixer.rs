@@ -1525,6 +1525,20 @@ fn a_voice_with_the_blend_on_is_centred_in_the_hot_spot_and_one_without_is_not()
     assert!(near(l, 0.0, 1e-4) && near(r, 1.0, 1e-4), "{l} {r}");
 }
 
+/// T06-066: flag 4 of a sound chosen before it was placed counts once it is placed.
+#[test]
+fn a_sounds_own_blend_flag_counts_once_it_is_placed() {
+    let mut params = PlayParams::sfx();
+    params.front_blend = true;
+    params.spatial = at(Vec3::new(1.5, 0.0, 0.0)).spatial;
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(1.0, 48_000));
+    m.play(id(1), &params).unwrap();
+    render(&mut m, 480);
+    let out = render(&mut m, 480);
+    assert!(near(out[0], CENTRE, 1e-4) && near(out[1], CENTRE, 1e-4));
+}
+
 /// The rate the engine mixes at.
 const MIX: u32 = 44_100;
 

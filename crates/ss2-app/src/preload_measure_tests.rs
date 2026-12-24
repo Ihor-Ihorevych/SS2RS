@@ -217,3 +217,61 @@ fn preload_measure() {
         measure(&dir, level, true);
     }
 }
+
+/// The memory high-water marks of one level's load (T02-044), from the start of the load to the level being entered:
+/// `SS2_DATA_DIR=... SS2_MEASURE_LEVEL=1_1_jungle cargo test --release -p ss2-app --lib load_memory_measure --
+/// --ignored --nocapture`. One level a process, for the marks never fall. Windows only.
+#[test]
+#[ignore = "a measurement, run by name"]
+fn load_memory_measure() {
+    let dir = ss2_testkit::require_game_data!();
+    let _gpu = crate::test_frames::gpu_guard();
+    let level = std::env::var("SS2_MEASURE_LEVEL").unwrap_or_else(|_| "1_1_jungle".to_owned());
+    let game = GameData::from_vfs(Arc::new(
+        ss2_vfs::mount_install(&dir).expect("the install mounts"),
+    ))
+    .unwrap();
+    let mut app = App::new(
+        Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+        None,
+        None,
+        None,
+        Levels::new(Some(game)),
+    );
+    let Ok(renderer) = ss2_render::Renderer::new_offscreen((64, 64)) else {
+        eprintln!("SKIPPED (no GPU adapter)");
+        return;
+    };
+    app.renderer = Some(renderer);
+    app.start_level = Some(level.clone());
+    let peaks = || {
+        let ask = format!(
+            "$p = Get-Process -Id {}; '{{0:F0}} {{1:F0}}' -f ($p.PeakWorkingSet64 / 1MB), \
+             ($p.PeakPagedMemorySize64 / 1MB)",
+            std::process::id()
+        );
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ask])
+            .output()
+            .map_or_else(
+                |e| e.to_string(),
+                |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+            )
+    };
+    let before = peaks();
+    let loading = Instant::now();
+    let mut longest = Duration::ZERO;
+    while !app.is_playing() || app.entering() {
+        assert!(loading.elapsed() < Duration::from_secs(120), "never loaded");
+        let frame = Instant::now();
+        run_script(&mut app, [ScriptStep::Frame]);
+        longest = longest.max(frame.elapsed());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    println!(
+        "== {level}: longest frame {} ms, load {} ms, peak working set and private MiB: before {before}, after {}",
+        longest.as_millis(),
+        loading.elapsed().as_millis(),
+        peaks()
+    );
+}

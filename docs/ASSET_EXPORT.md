@@ -19,6 +19,21 @@ asset-export mesh  --all FOLDER -o OUTDIR [--install DIR]     every .bmf below F
 With `--install`, `--all` takes a VFS folder (`/` or `""` for the whole install, or for example `content/serioussam2/models`); without it, a directory on disk. Output files mirror the **lower-case
 install path** with the extension replaced (`.png`, `.glb`/`.gltf`), which is also what the texture URIs inside the glTF files assume (see [Textures of a model](#textures-of-a-model)).
 
+## Does every file load? `coverage`
+
+```
+asset-export coverage --install DIR [--json] [--each-archive] [--errors N] [--versions]
+```
+
+Opens every file of the install (the archives as the game sees them, then the loose files beside them; `Bin` is left out) with the reader of its type and prints, per type, the files, how many loaded, how many
+failed and the first errors. `--each-archive` reads every copy in every archive instead, also those a patch replaces. `--json` prints `{"types": [{"type", "loader", "files", "loaded", "failed", "errors"}],
+"versions": [{"type", "format", "version", "files"}], "totals": {..}}`; `loader` is `null` for a type no reader of ours opens. Exit code 1 when a file failed. It writes nothing, and takes about a minute (release build).
+
+"Loaded" means the reader accepted the whole file. `.ogg` is only probed (no samples decoded), `.ogv` has its headers and pages read (no frame decoded), and the `.preload` and `.srt` readers never refuse a file. `VibroFXDescriptor.nfo` is a folder map in another syntax, not a `KEY = "value"` file: it is listed as `vibro.nfo`, without a reader.
+
+On the owner's install (2026-12-24): 10,681 of 10,681 files of a type with a reader load. With `--each-archive` one does not: the `.tfx` in `All_PC_01.gro` that both patches replace (`ChangeLeftWeapon.tfx`, a letter
+effect class our reader lacks).
+
 ## Textures: `tex`
 
 ```

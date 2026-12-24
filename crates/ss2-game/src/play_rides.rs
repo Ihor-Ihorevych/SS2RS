@@ -823,7 +823,7 @@ impl PlaySession {
     fn fly(&mut self, drive: &mut RideDrive, flight: &Flight, input: Option<&PlayInput>, dt: f32) {
         let Some((at, parts)) = self.gameplay.puppet(drive.ride).map(|p| {
             let parts: Vec<_> = p
-                .upright_volumes()
+                .hit_volumes()
                 .into_iter()
                 .map(|(centre, shape)| (centre - p.position, shape))
                 .collect();

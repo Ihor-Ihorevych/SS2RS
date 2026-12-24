@@ -628,3 +628,33 @@ fn a_heavy_prop_thrown_from_where_it_was_held_spins_a_light_one_does_not() {
         assert_eq!(spin.length() > 0.5, spins, "{mass} kg: {spin}");
     }
 }
+
+/// T09-807: a prop flagged for use and for taking is used, and taken only once a script switched
+/// its usage off.
+#[test]
+fn a_prop_that_can_be_used_is_not_taken() {
+    let mut record = prop(1, [0.0, 0.0, -1.0], STONE);
+    for member in &mut record.members {
+        if member.name == "en_ulCurrentObjectManipulationFlags" {
+            member.value = RecordValue::Int(3);
+        }
+    }
+    let mut spawned = GameplayWorld::new();
+    let id = spawned.spawn_records(&[record]).entities[0].1.unwrap();
+    assert!(spawned.usage_enabled(id));
+
+    let (mut world, ids) = world();
+    let stone = ids[2];
+    let eye = world.prop(stone).unwrap().position + Vec3::Y;
+    world.flow.usage.insert(stone);
+    assert!(world.takeable_prop(eye, Vec3::NEG_Y, 4.0).is_none());
+    world.flow.usage.remove(&stone);
+    assert_eq!(world.takeable_prop(eye, Vec3::NEG_Y, 4.0).unwrap().1, stone);
+
+    // A broken one is no use target.
+    world.flow.usage.insert(stone);
+    let used = |w: &GameplayWorld| w.usage_targets().iter().any(|t| t.entity == stone);
+    assert!(used(&world));
+    world.props.get_mut(&stone).unwrap().destroyed = true;
+    assert!(!used(&world));
+}

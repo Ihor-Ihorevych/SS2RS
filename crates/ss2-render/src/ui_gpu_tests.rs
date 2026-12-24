@@ -332,6 +332,8 @@ fn flat_quads_are_unchanged_by_the_white_texel_they_sample() {
         size: 40.0,
         color: WHITE,
         align: TextAlign::Left,
+        wrap: None,
+        spans: Vec::new(),
     });
     let a = r.render_to_image(&list, BLACK).unwrap();
     let b = r

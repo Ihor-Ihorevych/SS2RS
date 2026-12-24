@@ -723,8 +723,7 @@ impl NavNode {
 /// The quadtree node-lookup grid (`CNavigationGrid`, `.30`) is not read: [`NavMesh::node_at`]
 /// scans every node instead (`wld-navigation.md` reader invariant 2 already forbids assuming a
 /// faster index lines up one to one with the nodes, so a linear scan is always correct, just not
-/// the fast path the real engine takes â€” a documented follow-up, T07-052/T07-054's own
-/// performance budget, not this task's).
+/// the fast path the real engine takes. No level needed it so far.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NavMesh {
     /// Every node, in file order; a link's `target` indexes this list.
@@ -1763,6 +1762,10 @@ impl World {
     /// `.mdl`, or the navigation mesh's own link data is corrupt (invariant 1/3 of
     /// `wld-navigation.md`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         let decoded = container.decode_objects()?;
         Self::from_decoded(&container, &decoded)

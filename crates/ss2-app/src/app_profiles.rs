@@ -19,6 +19,7 @@ use super::{App, MenuCommand, controls, options};
 
 /// The caption of the options page of the keyboard and mouse controls (and the controller's one row), and of the page of the profile's game options.
 const CONTROLS_PAGE: &str = "CONTROLS";
+const CONTROLLER_PAGE: &str = "CONTROLLER";
 const GAME_PAGE: &str = "GAME OPTIONS";
 
 /// T10-095: where the page of the player's settings went while a page of another screen is up, and what comes back.
@@ -89,10 +90,8 @@ impl App {
         match link {
             HubLink::ChangeName => {}
             HubLink::Controls => self.profile_options_page(CONTROLS_PAGE, None),
-            // Stand-in: the original's page is the pad's axes and buttons; ours has the dead zone, on the controls page.
-            HubLink::Controller => {
-                self.profile_options_page(CONTROLS_PAGE, Some("controller_dead_zone"));
-            }
+            // Stand-in: the original's page has presets of the axes and buttons; ours has the dead zone and every button.
+            HubLink::Controller => self.profile_options_page(CONTROLLER_PAGE, None),
             // Stand-in: the original's page of the profile's input and view options is the game options page here.
             HubLink::Advanced => self.profile_options_page(GAME_PAGE, None),
             HubLink::Characters => self.profile_characters(),

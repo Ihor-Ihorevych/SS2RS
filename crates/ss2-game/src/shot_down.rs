@@ -12,7 +12,7 @@
 //!
 //! **What reaches one here:** the player's bullets, beam and saw, the ray bullets of what the
 //! player drives, and the blasts of the player's side. **Not here:** the enemies' own shots and
-//! blasts, and a projectile that flies into another. The player's auto-aim may also choose an
+//! blasts. A projectile that flies into another is the projectiles' own rule (T09-786, [`crate::projectile`]). The player's auto-aim may also choose an
 //! enemy's solid projectile under the view ray ([`crate::auto_aim`], T09-240). Its body is a ball as wide as the model's collision body.
 
 use ss2_core::math::Vec3;
@@ -33,6 +33,46 @@ pub struct ShotDown {
     /// The radius of a solid projectile's body, metres; 0 for one that is not solid (magic, or
     /// made without a parameter file).
     pub radius: f32,
+    /// The hull its flight is swept as (T09-814), of a solid or a magic projectile alike.
+    pub hull: FlightHull,
+}
+
+/// The hull of a projectile's mechanism, at stretch 1 (T09-814). The default is unknown: the
+/// flight is then the ball of [`crate::projectile::PROBE_RADIUS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FlightHull {
+    /// The radius of the ball or of the capsule, metres; 0 when unknown.
+    pub radius: f32,
+    /// Half the straight part of a capsule that lies across the flight, metres; 0 for a ball.
+    pub half_height: f32,
+    /// The length axis of that capsule, in model space (-Z is ahead).
+    pub axis: Vec3,
+    /// Its centre from the projectile's origin, in model space.
+    pub centre: Vec3,
+    /// The model's stretch at fire power 0 and 1 (`bp_fStretch`, `bp_fStretchMax`): the original
+    /// makes the mechanism at it. 0 or less counts as 1.
+    pub stretch: (f32, f32),
+}
+
+impl FlightHull {
+    /// The hull of a projectile fired with `power` (0 to 1): its stretch applied.
+    #[must_use]
+    pub fn at(&self, power: f32) -> Self {
+        let (zero, one) = self.stretch;
+        let stretch = zero + (one - zero) * power;
+        let stretch = if stretch.is_finite() && stretch > 0.0 {
+            stretch
+        } else {
+            1.0
+        };
+        Self {
+            radius: self.radius * stretch,
+            half_height: self.half_height * stretch,
+            centre: self.centre * stretch,
+            stretch: (1.0, 1.0),
+            ..*self
+        }
+    }
 }
 
 /// Keeps the ids of projectiles apart from those of entities.

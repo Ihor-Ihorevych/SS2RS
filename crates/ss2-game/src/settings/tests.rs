@@ -868,8 +868,8 @@ fn the_window_request_carries_the_mode_and_the_resolution() {
 fn the_screen_can_be_driven_with_navigation_inputs_alone() {
     use ss2_core::input::NavInput;
     let mut screen = default_screen();
-    // Video tab: focus the vsync row (seventh) and flip it, then change the tab and lower the music volume
-    for _ in 0..6 {
+    // Video tab: focus the vsync row (eighth) and flip it, then change the tab and lower the music volume
+    for _ in 0..7 {
         screen.press(NavInput::Down).unwrap();
     }
     assert_eq!(screen.focused(), "vsync");
@@ -2229,4 +2229,55 @@ fn a_hidden_anti_aliasing_row_keeps_the_level_nobody_chose() {
     let screen = build_screen_without(&base, &SIZES, 15.0, &["msaa"]).unwrap();
     let back = applied_settings_over(&screen, &base).unwrap();
     assert_eq!(back.video.anti_aliasing, None);
+}
+
+#[test]
+fn the_debris_row_keeps_the_number_of_pieces() {
+    let mut screen = default_screen();
+    assert_eq!(screen.row("debris").unwrap().default, "20");
+    for (word, want) in [("off", 0), ("40", 40)] {
+        screen.set_text("debris", word).unwrap();
+        assert_eq!(pending_settings(&screen).unwrap().video.max_debris, want);
+    }
+    assert!(screen.set_text("debris", "256").is_err());
+    let mut s = GameSettings::default();
+    s.video.max_debris = 0;
+    let text = s.options_text();
+    assert!(options_text_has_row(&text, "debris"));
+    assert_eq!(
+        GameSettings::default()
+            .with_options_text(&text)
+            .video
+            .max_debris,
+        0
+    );
+}
+
+#[test]
+fn the_pads_rows_stand_on_a_controller_page_behind_the_controls() {
+    let row = |id: &str| RowSpec::new(id, "Jump", RowKind::Key, "");
+    let screen = build_screen_with_keys(
+        &GameSettings::default(),
+        &[],
+        15.0,
+        &[],
+        vec![row("key_jump"), row("key_pad_jump")],
+    )
+    .expect("a screen");
+    let tabs = screen.tab_names();
+    assert_eq!(tabs.last(), Some(&CONTROLLER_TAB));
+    let ids =
+        |tab: usize| -> Vec<&str> { screen.rows_in(tab).iter().map(|r| r.id.as_str()).collect() };
+    assert_eq!(
+        ids(tabs.len() - 1),
+        ["controller_dead_zone", "key_pad_jump"]
+    );
+    assert!(ids(4).contains(&"key_jump"));
+    assert!(!ids(4).contains(&"controller_dead_zone"));
+    assert_eq!(section_of("key_pad_jump"), Some(Section::Controls));
+
+    let hub = options_hub(&screen).expect("a hub");
+    let page = |title: &str| hub.pages.iter().position(|p| p.title == title).unwrap();
+    assert_eq!(hub.pages[page("CONTROLS")].links, [page("CONTROLLER")]);
+    assert_eq!(hub.pages[page("CONTROLLER")].tab, tabs.len() - 1);
 }

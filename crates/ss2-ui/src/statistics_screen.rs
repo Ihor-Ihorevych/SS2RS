@@ -554,6 +554,8 @@ impl StatisticsScreen {
                 size: line.size,
                 color: line.color,
                 align: line.align,
+                wrap: None,
+                spans: Vec::new(),
             };
             if matches!(
                 line.font,
@@ -573,6 +575,8 @@ impl StatisticsScreen {
             size: TEXT_SIZE,
             color: VALUE,
             align: TextAlign::Right,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 }

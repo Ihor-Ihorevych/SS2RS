@@ -148,6 +148,10 @@ impl Font {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         let version = container.header.format_version;
         if version != 8 {
@@ -651,6 +655,36 @@ mod tests {
     /// invariants of `fnt.md` (21 fonts; table lengths 127 x 5, 8,231 x 3, 8,483 x 13; the table
     /// values are distinct and cover glyphs 1..n; the atlas formats; the test vector). Skips
     /// without `SS2_DATA_DIR`.
+    /// The letters the fonts the game draws with lack (T10-002). A missing one is glyph 0, which is blank.
+    #[test]
+    fn which_letters_the_games_fonts_have() {
+        use ss2_vfs::{Vfs, VfsPath};
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let cyrillic: String = ('А'..='я').chain("Ёё".chars()).collect();
+        let western = "ÀÂÄÇÉÈÊËÎÏÔÖÙÛÜàâäçéèêëîïôöùûüßÁÍÑÓÚáíñóúÌÒìò¿¡";
+        let missing = |font: &Font, letters: &str| -> String {
+            let gaps = letters.chars().filter(|&c| !font.has_glyph(u32::from(c)));
+            gaps.collect()
+        };
+        for (name, cyrillic_gaps, western_gaps, central_gaps) in [
+            ("seriouszurich_hd", "Ёё", "", "ĄĘŃŚŹŻąęńśźżĎĚŇŘŤŮďěňřťů"),
+            ("seriousverdana_hd", "ЪЁ", "ÂÇÊËÎÏÔÙÛÒ", "ĎŤď"),
+            ("seriousverdana_menu", "ЪЁ", "ÂÇÊËÎÏÔÙÛÒ", "ĎŤď"),
+        ] {
+            let path = VfsPath::new(&format!("content/serioussam2/fonts/{name}.fnt")).unwrap();
+            let font = Font::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+            assert_eq!(missing(&font, &cyrillic), cyrillic_gaps, "{name}");
+            assert_eq!(missing(&font, western), western_gaps, "{name}");
+            let central = "ĄĆĘŁŃŚŹŻąćęłńśźżČĎĚŇŘŠŤŮŽčďěňřšťůž";
+            assert_eq!(missing(&font, central), central_gaps, "{name}");
+            // German, the one localization there is: its files and ours use only Ü, ß, ä and ü beyond ASCII.
+            assert_eq!(missing(&font, "ÄÖÜäöüß"), "", "{name}");
+            let blank = font.glyph(u32::from('\u{10FFFF}'));
+            assert!(blank.advance > 0, "a missing letter leaves a gap: {name}");
+        }
+    }
+
     #[test]
     fn every_font_of_the_real_install_loads() {
         use ss2_vfs::{EntryKind, Vfs, VfsPath};

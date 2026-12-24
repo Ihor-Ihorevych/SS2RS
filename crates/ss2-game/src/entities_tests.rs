@@ -115,10 +115,10 @@ fn zero_health_is_death_and_a_non_positive_amount_does_nothing() {
 }
 
 #[test]
-fn the_kill_sentinel_zeroes_both_directly() {
+fn the_kill_sentinel_takes_the_health_and_leaves_the_armour() {
     let (mut health, mut armor) = (200.0_f32, 200.0_f32);
     assert!(apply_armor_split(2_147_483_647.0, &mut health, &mut armor));
-    assert_eq!((health, armor), (0.0, 0.0));
+    assert_eq!((health, armor), (0.0, 200.0));
 }
 
 // ---- the player's own damage, scaled by difficulty (`docs/re/puppet-damage.md`) -------------
@@ -1578,7 +1578,8 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
             crate::items::ItemEffect::Ammo { .. } | crate::items::ItemEffect::AmmoPack { .. } => {
                 ammo += 1
             }
-            crate::items::ItemEffect::Weapon { .. } => weapon += 1,
+            crate::items::ItemEffect::Weapon { .. }
+            | crate::items::ItemEffect::ComboWeapons { .. } => weapon += 1,
         }
     }
     eprintln!(
@@ -6856,6 +6857,8 @@ fn a_bigger_puppet_plays_its_run_slower() {
     puppet.body = Some(crate::puppet_body::PuppetBody {
         stretch: 2.0,
         view_origin: Vec3::Y,
+        view_sitting: None,
+        pose_heights: None,
         shoot_target: Vec3::Y,
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
@@ -7257,4 +7260,117 @@ fn the_marker_the_original_mends_at_boot_is_moved() {
     assert!((stands(3325, [5.0, 9.0, 2.0]) - elsewhere).length() < 1e-4);
     let another = Vec3::new(59.1, 9.25, -20.1);
     assert!((stands(3326, [59.1, 9.0, -20.1]) - another).length() < 1e-4);
+}
+
+/// A door with a given detector side, turned `yaw` round the y axis, its model 4 m wide.
+fn boxed_door(yaw: f32, front: bool, back: bool) -> (GameplayWorld, EntityId) {
+    let mut door = door_record(1, [0.0, 0.0, 0.0], false, 1.0, false, "Open")
+        .member("SDoorProperties", "2", RecordValue::Int(i64::from(front)))
+        .member("SDoorProperties", "3", RecordValue::Int(i64::from(back)))
+        .member("SDoorProperties", "18", RecordValue::Float(0.5));
+    let turn = Quat::from_rotation_y(yaw);
+    door.placement = Some(Transform {
+        rotation: turn.to_array(),
+        ..Transform::from_translation([0.0, 0.0, 0.0])
+    });
+    let mut world = GameplayWorld::new();
+    let id = world.spawn_records(&[door]).entities[0].1.unwrap();
+    world.set_door_model_bounds(id, Vec3::new(-2.0, 0.0, -0.2), Vec3::new(2.0, 3.0, 0.2));
+    (world, id)
+}
+
+/// Whether a player standing at `at` in the door's own axes starts it opening.
+fn opens_from(yaw: f32, front: bool, back: bool, at: Vec3) -> bool {
+    let (mut world, id) = boxed_door(yaw, front, back);
+    world.think_triggers(0.0, Quat::from_rotation_y(yaw) * at);
+    world.door(id).unwrap().state == DoorState::Opening
+}
+
+/// T09-806: the detection box reaches the door's width out on each side that detects, and starts
+/// the safety offset past the middle on a side that does not.
+#[test]
+fn a_door_s_detection_box_comes_from_its_model_and_its_sides() {
+    for yaw in [0.0, std::f32::consts::FRAC_PI_2] {
+        let at = |z: f32| Vec3::new(0.0, 0.0, z);
+        assert!(opens_from(yaw, true, false, at(3.5)), "front reaches 4 m");
+        assert!(!opens_from(yaw, true, false, at(-1.0)), "back is off");
+        assert!(opens_from(yaw, false, true, at(-3.5)));
+        assert!(!opens_from(yaw, false, true, at(1.5)));
+        assert!(opens_from(yaw, true, true, at(3.5)) && opens_from(yaw, true, true, at(-3.5)));
+        assert!(
+            !opens_from(yaw, true, true, Vec3::new(3.0, 0.0, 0.0)),
+            "not wider than the door"
+        );
+    }
+}
+
+/// T09-806: a door put back at its chapter keeps the box of its model.
+#[test]
+fn a_door_put_back_keeps_its_detection_box() {
+    let (old, id) = boxed_door(0.0, true, false);
+    let (mut fresh, fresh_id) = boxed_door(0.0, true, false);
+    assert_eq!(id, fresh_id);
+    fresh.triggers.remove_area(id);
+    old.carry_door_boxes(&mut fresh);
+    assert_eq!(fresh.triggers.area(id), old.triggers.area(id));
+}
+
+/// T09-805: a patrol's `Die` kills its puppet, but not the level's registered boss.
+#[test]
+fn a_patrol_that_ends_in_die_does_not_kill_the_boss() {
+    for boss in [false, true] {
+        let (mut world, puppet, tactics) =
+            patrol_world(1, &[patrol_tactic(crate::tactics::OnLastMarker::Die)]);
+        let p = world.puppet_mut(puppet).unwrap();
+        p.patrol.default_tactic = Some(tactics[0]);
+        p.patrol.desired_tactic = Some(tactics[0]);
+        p.script.boss = boss;
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        for _ in 0..600 {
+            world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        }
+        assert_eq!(
+            world.puppet(puppet).is_some_and(|p| p.alive),
+            boss,
+            "boss: {boss}"
+        );
+    }
+}
+
+/// T09-807: a sitting, crouching, swimming or diving puppet has its eyes where that pose puts them.
+#[test]
+fn a_puppet_s_eyes_move_with_its_pose() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
+    let puppet = world.puppet_mut(report.entities[0].1.unwrap()).unwrap();
+    puppet.position = Vec3::ZERO;
+    puppet.model_transform = Mat4::IDENTITY;
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        stretch: 2.0,
+        view_origin: Vec3::Y * 1.5,
+        view_sitting: Some(Vec3::Y * 0.8),
+        pose_heights: Some(crate::puppet_body::PoseHeights {
+            crouch: 0.7,
+            swim: 0.4,
+            dive: 0.0,
+        }),
+        shoot_target: Vec3::Y,
+        max_health: None,
+        healing: None,
+        kick: None,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+    });
+    assert_eq!(puppet.eye_point(1.0).y, 3.0);
+    for (forced, height) in [(1, 1.4), (3, 0.8), (2, 0.0)] {
+        puppet.actions.status.forced_pose = Some(forced);
+        assert!(
+            (puppet.eye_point(1.0).y - height).abs() < 1e-5,
+            "pose {forced}"
+        );
+    }
+    puppet.moments.note_riding(true);
+    assert!((puppet.eye_point(1.0).y - 1.6).abs() < 1e-5, "sitting wins");
 }

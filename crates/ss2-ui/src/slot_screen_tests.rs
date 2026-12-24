@@ -184,3 +184,18 @@ fn a_finger_dragging_the_list_moves_the_rows_with_it() {
     screen.pan(-1.0e6);
     assert!(!screen.view().more_below, "stops at the end");
 }
+
+#[test]
+fn back_from_a_page_below_returns_to_the_list() {
+    // T10-157: the movies' episode page.
+    let top = vec![SlotEntry::new("episode:a", "A", "", "")];
+    let mut screen = SlotScreen::new(SlotMode::Movies, top);
+    screen.open_sub(vec![SlotEntry::new("m.ogv", "M", "", "")]);
+    assert_eq!(screen.focused().map(|e| e.name.as_str()), Some("M"));
+    assert_eq!(screen.handle(UiInput::Nav(NavInput::Back)), None);
+    assert_eq!(screen.focused().map(|e| e.name.as_str()), Some("A"));
+    assert_eq!(
+        screen.handle(UiInput::Nav(NavInput::Back)),
+        Some(SlotCommand::Back)
+    );
+}

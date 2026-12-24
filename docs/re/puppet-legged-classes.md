@@ -82,7 +82,7 @@ The 121 methods are in the table at the end of this page (`Basis`: `R` read, `P`
 
 ## Open questions
 
-1. **The movement step** `LerpToDesiredVelocityAndLook`: pose, jump, forces and turning are specified in [`puppet-legged-movement.md`](puppet-legged-movement.md); how a goal point becomes a desired tempo is left (T01-141).
+1. **The movement step** `LerpToDesiredVelocityAndLook`: pose, jump, forces and turning are specified in [`puppet-legged-movement.md`](puppet-legged-movement.md); and so is how a goal point becomes a desired tempo (section 7).
 2. **The moving-animation chooser** (`PlayMoveAnim`, `PlayPoseChangedAnim`, `PrepareMovingAnimData`, how `CMovingAnimData` selects a `CAllMovingAnimation` of the model's scheme): **specified in [`puppet-moving-anim.md`](puppet-moving-anim.md)** (T01-148; follow-ups T01-265, T01-266).
 3. **Knock-out, leap and ride sequences**: **specified in [`puppet-legged-sequences.md`](puppet-legged-sequences.md)** (T01-147); the numbers of the unnamed `SPuppetEnvironmentParams` members: T01-214 (the slow limit and the move-speed pair are in `puppet-moving-anim.md`).
 4. **Diving and drowning**: **specified in [`puppet-legged-diving.md`](puppet-legged-diving.md)** (T01-149; follow-ups T01-269, T01-270).

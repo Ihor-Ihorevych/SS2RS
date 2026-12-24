@@ -157,6 +157,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             }
         }
         ScreenId::Pause | ScreenId::PauseOriginal => menu.open_pause(),
+        ScreenId::Cheats => {
+            menu.open_pause();
+            menu.open_cheats();
+        }
         ScreenId::About => {
             // About is the fourth row of the placeholder's main menu, the seventh of the original's (after Profile Settings, Extras and the game folder).
             for _ in 0..if menu.is_original() { 6 } else { 3 } {

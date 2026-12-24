@@ -115,7 +115,8 @@
 //!   look-ahead do not cross it, and it takes the route that goes up the ramp, if the mesh has
 //!   one. A kerb or ledge cannot trigger it: a wall in the way stops the puppet short of the
 //!   waypoint, so it is reached only when the puppet stands on the far side.
-//! * Off-mesh links and dynamic obstacles are T07-052 and T07-053: not here.
+//! * No dynamic obstacles, closed doors or jump links: the original's navigation has none either
+//!   (T07-052, T07-053; `behavior-navigation-mover.md` section 3.7).
 
 use ss2_core::math::Vec3;
 use ss2_world::nav::NavGraph;

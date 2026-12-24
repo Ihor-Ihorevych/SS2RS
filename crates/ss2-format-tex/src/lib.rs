@@ -192,6 +192,10 @@ impl Texture {
     /// frame set or one complete zlib stream (layout 6: with a matching byte count in front) of
     /// the predicted size.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         let version = container.header.format_version;
         if version != 8 {

@@ -1779,3 +1779,286 @@ fn a_push_stays_on_a_homing_projectile_that_missed_its_target() {
     world.push_free(|_, v, _| Some(v + Vec3::new(7.0, 0.0, 0.0)));
     assert!((world.velocity(missed).unwrap().x - 7.0).abs() < 1e-4);
 }
+
+/// Two projectiles 10 m apart that fly at each other, after half a second.
+fn head_on(a: ProjectileClass, b: ProjectileClass) -> (usize, usize) {
+    let mut world = ProjectileWorld::new();
+    let open = QueryWorld::new();
+    world.spawn(basic_spawn(a, Vec3::ZERO, Vec3::X));
+    world.spawn(basic_spawn(b, Vec3::X * 10.0, Vec3::NEG_X));
+    let mut burst = 0;
+    for _ in 0..30 {
+        burst += world.step(DT, &open, GRAVITY, &[]).len();
+    }
+    (burst, world.live.len())
+}
+
+#[test]
+fn solid_projectiles_meet_and_magic_ones_pass() {
+    let solid = || ProjectileClass {
+        shot_down: crate::shot_down::ShotDown {
+            health: 0.0,
+            radius: 0.3,
+            ..Default::default()
+        },
+        ..rocket_class(20.0)
+    };
+    assert_eq!(head_on(solid(), solid()), (2, 0));
+    // Without a solid body (magic) it is met by nothing.
+    assert_eq!(head_on(solid(), rocket_class(20.0)), (0, 2));
+    // A piercing one destroys the other and flies on.
+    let ball = ProjectileClass {
+        piercing: Pair::flat(300.0),
+        ..solid()
+    };
+    assert_eq!(head_on(ball, solid()), (1, 1));
+    assert_eq!(head_on(ball, ball), (2, 0));
+}
+
+// ---------------------------------------------------------------------------------------------
+// T09-814: the projectile's own hull in flight.
+// ---------------------------------------------------------------------------------------------
+
+fn with_hull(mut class: ProjectileClass, hull: crate::shot_down::FlightHull) -> ProjectileClass {
+    class.shot_down.hull = hull;
+    class
+}
+
+fn ball_hull(radius: f32) -> crate::shot_down::FlightHull {
+    crate::shot_down::FlightHull {
+        radius,
+        ..Default::default()
+    }
+}
+
+fn across(axis: Vec3, centre: Vec3) -> crate::shot_down::FlightHull {
+    crate::shot_down::FlightHull {
+        radius: 0.25,
+        half_height: 0.5,
+        axis,
+        centre,
+        stretch: (1.0, 1.0),
+    }
+}
+
+/// Quads as a level: each four corners.
+fn level(quads: &[[Vec3; 4]]) -> QueryWorld {
+    let v: Vec<Vec3> = quads.iter().flatten().copied().collect();
+    let indices: Vec<u32> = (0..quads.len() as u32)
+        .flat_map(|q| [0, 2, 1, 0, 3, 2].map(|i| q * 4 + i))
+        .collect();
+    let mesh = TriMesh::new(&v, &indices).unwrap();
+    let count = mesh.triangle_count();
+    let mut w = QueryWorld::new();
+    w.set_static(mesh, vec![PhysMaterialId(0); count]).unwrap();
+    w
+}
+
+fn quad(centre: Vec3, u: Vec3, v: Vec3) -> [Vec3; 4] {
+    [
+        centre - u - v,
+        centre + u - v,
+        centre + u + v,
+        centre - u + v,
+    ]
+}
+
+/// A passage along -Z, 1 m wide, with a wall at its end 10 m away, over a floor at y = -1.
+fn passage() -> QueryWorld {
+    let (x, y, z) = (Vec3::X * 5.0, Vec3::Y * 5.0, Vec3::Z * 20.0);
+    level(&[
+        quad(Vec3::new(-0.5, 0.0, 0.0), y, z),
+        quad(Vec3::new(0.5, 0.0, 0.0), z, y),
+        quad(Vec3::new(0.0, -1.0, 0.0), z, x),
+        quad(Vec3::new(0.0, 0.0, -10.0), x, y),
+    ])
+}
+
+/// Fly one projectile until it bursts: where, and after how many seconds.
+fn burst_of(class: ProjectileClass, from: Vec3, to: Vec3, qw: &QueryWorld) -> (Vec3, f32) {
+    let mut world = ProjectileWorld::new();
+    world.spawn(basic_spawn(class, from, to));
+    for step in 1..600 {
+        if let Some(e) = world.step(DT, qw, GRAVITY, &[]).first() {
+            return (e.position, step as f32 * DT);
+        }
+    }
+    panic!("no burst");
+}
+
+#[test]
+fn a_projectile_meets_a_wall_with_its_own_ball() {
+    let qw = wall_at_z(-10.0);
+    for radius in [0.45, 0.9] {
+        let (at, _) = burst_of(
+            with_hull(rocket_class(60.0), ball_hull(radius)),
+            Vec3::ZERO,
+            Vec3::NEG_Z,
+            &qw,
+        );
+        assert!((at.z - (-10.0 + radius)).abs() < 1e-3, "{radius}: {at}");
+    }
+}
+
+#[test]
+fn the_hull_grows_with_the_model_s_stretch_and_the_fire_power() {
+    let hull = crate::shot_down::FlightHull {
+        radius: 0.5,
+        stretch: (1.0, 2.0),
+        ..Default::default()
+    };
+    assert!((hull.at(0.0).radius - 0.5).abs() < 1e-6);
+    assert!((hull.at(0.5).radius - 0.75).abs() < 1e-6);
+    let none = crate::shot_down::FlightHull {
+        stretch: (0.0, 0.0),
+        ..hull
+    };
+    assert!((none.at(1.0).radius - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_capsule_across_the_flight_meets_by_its_length() {
+    // Lying across: it stops its radius short of a wall ahead, its offset counted.
+    let (at, _) = burst_of(
+        with_hull(rocket_class(20.0), across(Vec3::X, Vec3::ZERO)),
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+        &wall_at_z(-10.0),
+    );
+    assert!((at.z + 9.75).abs() < 1e-3, "{at}");
+    // Upright with its middle 1.1 m over its origin, as the egg: flown down a slope, its lower
+    // end meets the floor, not a ball at its origin.
+    let egg = with_hull(rocket_class(20.0), across(Vec3::Y, Vec3::Y * 1.1));
+    let (at, _) = burst_of(
+        egg,
+        Vec3::Y * 3.0,
+        Vec3::new(0.0, -0.1, -1.0),
+        &floor_world(),
+    );
+    // Turned with the launch's pitch of about 0.1: its lower end is 0.75 along its axis.
+    let pitch = (-0.1f32 / 1.01f32.sqrt()).asin();
+    let lowest = (1.1 - 0.5) * pitch.cos() - 0.25;
+    assert!((at.y + lowest).abs() < 0.02, "{at} against {lowest}");
+}
+
+#[test]
+fn a_body_bigger_than_a_gap_goes_where_the_old_ball_went() {
+    for hull in [ball_hull(0.9), across(Vec3::X, Vec3::ZERO)] {
+        let (at, _) = burst_of(
+            with_hull(rocket_class(30.0), hull),
+            Vec3::ZERO,
+            Vec3::NEG_Z,
+            &passage(),
+        );
+        assert!((at.z + 9.9).abs() < 0.02, "{hull:?}: {at}");
+    }
+    // Fired just over a floor, well inside its own radius: it is not burst at the muzzle.
+    let (at, _) = burst_of(
+        with_hull(rocket_class(30.0), ball_hull(0.9)),
+        Vec3::Y * 0.2,
+        Vec3::NEG_Z,
+        &level(&[
+            quad(Vec3::ZERO, Vec3::Z * 20.0, Vec3::X * 20.0),
+            quad(Vec3::new(0.0, 0.0, -10.0), Vec3::X * 5.0, Vec3::Y * 5.0),
+        ]),
+    );
+    assert!((at.z + 9.9).abs() < 0.02, "{at}");
+}
+
+#[test]
+fn a_big_ball_rests_at_its_radius_and_in_a_corner_stays_out_of_both_walls() {
+    let corner = level(&[
+        quad(Vec3::ZERO, Vec3::Z * 20.0, Vec3::X * 20.0),
+        quad(Vec3::new(0.0, 0.0, -5.0), Vec3::X * 20.0, Vec3::Y * 20.0),
+        quad(Vec3::new(-5.0, 0.0, 0.0), Vec3::Y * 20.0, Vec3::Z * 20.0),
+    ]);
+    let mut world = ProjectileWorld::new();
+    let mut spawn = basic_spawn(
+        with_hull(grenade_class(8.0), ball_hull(0.9)),
+        Vec3::new(-2.0, 2.0, -2.0),
+        Vec3::new(-1.0, 0.0, -1.0),
+    );
+    spawn.launch_velocity = Some(15.0);
+    spawn.max_bounces = 10_000;
+    let id = world.spawn(spawn);
+    let mut at = Vec3::ZERO;
+    for _ in 0..420 {
+        let _ = world.step(DT, &corner, GRAVITY, &[]);
+        at = world.position(id).unwrap_or(at);
+        assert!(
+            at.x > -4.15 - 0.05 && at.z > -4.15 - 0.05 && at.y > 0.85,
+            "{at}"
+        );
+    }
+    assert!((at.y - 0.9).abs() < 0.05, "rests on its radius: {at}");
+}
+
+#[test]
+fn the_whole_body_still_meets_what_moves_when_the_level_holds_only_its_core() {
+    let mut qw = passage();
+    qw.set_dynamic(vec![ss2_physics::query::DynamicCollider {
+        id: ColliderId(7),
+        shape: ss2_physics::query::Shape::Sphere { radius: 0.1 },
+        position: Vec3::new(0.7, 0.0, -4.0),
+        material: PhysMaterialId(0),
+        layers: ss2_physics::spatial::Layers::ALL,
+    }]);
+    let (at, _) = burst_of(
+        with_hull(rocket_class(30.0), ball_hull(0.9)),
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+        &qw,
+    );
+    assert!(at.z > -4.0, "met it 0.7 m off the line: {at}");
+}
+
+#[test]
+fn a_predicted_missile_bigger_than_its_room_over_the_floor_flies_on() {
+    let mut world = ProjectileWorld::new();
+    world.set_launch_predicted(Some((1, 1)));
+    let id = world.spawn(basic_spawn(
+        with_hull(rocket_class(30.0), ball_hull(0.9)),
+        Vec3::Y * 0.2,
+        Vec3::NEG_Z,
+    ));
+    world.step_predicted(DT, &floor_world(), GRAVITY);
+    let at = world.position(id).expect("it is not dropped");
+    assert!((at.z + 30.0 * DT).abs() < 1e-3, "{at}");
+}
+
+fn mover(id: u64, at: Vec3) -> ss2_physics::query::DynamicCollider {
+    ss2_physics::query::DynamicCollider {
+        id: ColliderId(id),
+        shape: ss2_physics::query::Shape::Sphere { radius: 0.3 },
+        position: at,
+        material: PhysMaterialId(0),
+        layers: ss2_physics::spatial::Layers::ALL,
+    }
+}
+
+#[test]
+fn a_body_inside_two_it_passes_still_meets_the_wall_and_never_its_launcher() {
+    let mut qw = wall_at_z(-1.0);
+    qw.set_dynamic(vec![mover(1, Vec3::X * 0.3), mover(2, Vec3::X * -0.3)]);
+    let a = TestTarget::new(1, Vec3::X * 0.3).puppet();
+    let b = TestTarget::new(2, Vec3::X * -0.3).puppet();
+    let targets: [&dyn DamageTarget; 2] = [&a, &b];
+    let mut world = ProjectileWorld::new();
+    world.spawn(basic_spawn(
+        with_hull(rocket_class(60.0), ball_hull(0.5)),
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+    ));
+    let p = &mut world.live[0];
+    let way = Vec3::NEG_Z * 2.0;
+    for (pierced, launcher) in [
+        (vec![TargetId(1), TargetId(2)], None),
+        (vec![TargetId(2)], Some(ColliderId(1))),
+    ] {
+        p.pierced = pierced;
+        let hit =
+            ProjectileWorld::sweep_past_pierced(p, &qw, way, launcher, &targets).expect("the wall");
+        assert_eq!(hit.collider, None, "{launcher:?}");
+        assert!((hit.distance - 0.5).abs() < 1e-3, "{}", hit.distance);
+    }
+}

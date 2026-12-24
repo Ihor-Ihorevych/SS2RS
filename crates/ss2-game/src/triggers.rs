@@ -604,6 +604,11 @@ impl TriggerRouter {
         self.areas.insert(id, area);
     }
 
+    /// Take away the area spawned as `id`.
+    pub(crate) fn remove_area(&mut self, id: EntityId) {
+        self.areas.remove(&id);
+    }
+
     /// The area spawned as `id`.
     #[must_use]
     pub fn area(&self, id: EntityId) -> Option<&TriggerArea> {

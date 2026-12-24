@@ -46,7 +46,7 @@ What is **not** localized in the install: the subtitles (`.srt`: English only, a
 
 1. The **format and location of the translation tables**, and the list of languages the game supports.
 2. The **language selection** (profile setting or command line) and the fallback chain.
-3. **Fonts** per language: `Content/SeriousSam2/Fonts` has the default fonts (`SeriousZurich`, `SeriousVerdana`, HD variants: `fnt.md`); how Asian or Cyrillic text is rendered is not visible.
+3. **Fonts** per language: `Content/SeriousSam2/Fonts` has the default fonts (`SeriousZurich`, `SeriousVerdana`, HD variants: `fnt.md`); they have most Latin and Cyrillic letters, with gaps (`fnt.md`, "Letters of other languages"); no Asian ones were looked for.
 4. Text expansion and layout rules for longer translations.
 
 For a reimplementation: keep the **key → default text** mapping, load translation tables from a **new, documented format** (the original one is unavailable), and apply the locale-folder overlay rule to the long texts.

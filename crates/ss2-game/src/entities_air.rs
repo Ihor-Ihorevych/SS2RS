@@ -378,6 +378,9 @@ pub(super) struct Wall {
 /// Move a flier's body (a ball about the middle of `hull`) from `from` to `to` through the static
 /// world: where it gets to, sliding along what it meets, and the first thing that stopped it. A
 /// body that is in something already is held by its middle only (it could never leave otherwise).
+///
+/// (**Stand-in**, T09-814: the ball, not the craft's hull. Only a sphere sweep passes a back face,
+/// and a longer body would be held where the ball passes.)
 pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
     physics: &S,
     from: Vec3,
