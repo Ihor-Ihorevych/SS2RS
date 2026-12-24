@@ -375,3 +375,26 @@ fn a_real_movie_of_the_install_plays_its_first_second() {
     }
     assert_eq!(m.damaged_frames(), 0);
 }
+
+/// T07-096: a Theora decoder that panics on a picture ends the movie there. It does not panic the caller (the game's main thread), and the
+/// playback says it is finished at once, so the game goes on where it would have after the movie.
+#[test]
+fn a_decoder_that_panics_ends_the_movie_and_the_game_goes_on() {
+    let mut m = movie();
+    m.panic_at = Some(5);
+    let mut p = Playback::new(m);
+    // Three pictures are decoded ahead.
+    p.update(0.0);
+    assert!(!p.movie().failed() && !p.is_finished(0.0));
+    // The clock goes on, and the decoder reaches the picture it panics on.
+    p.update(0.25);
+    assert!(p.movie().failed());
+    assert!(
+        p.is_finished(0.0),
+        "a failed movie is over whatever the clock says"
+    );
+    let mut again = movie();
+    again.panic_at = Some(0);
+    assert!(again.next_frame().is_none() && again.failed());
+    assert!(again.next_frame().is_none());
+}
