@@ -2074,5 +2074,10 @@ fn a_projectile_told_what_it_hit_at_once_gives_it_the_direct_hit() {
     ));
     world.hit_at_once_on(id, TargetId(7));
     let e = world.step(DT, &floor_world(), GRAVITY, &[]);
-    assert_eq!(e[0].direct_hit, Some(DirectHit { target: TargetId(7) }));
+    assert_eq!(
+        e[0].direct_hit,
+        Some(DirectHit {
+            target: TargetId(7)
+        })
+    );
 }

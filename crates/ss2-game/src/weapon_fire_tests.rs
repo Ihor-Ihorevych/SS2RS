@@ -546,7 +546,11 @@ fn a_moving_body_between_the_eye_and_the_barrel_is_in_the_way() {
     let barrel = Vec3::new(0.0, 0.0, -1.5);
     let (from, met) = muzzle_placement_walled(eye(), barrel, &world, None);
     assert_eq!(met.and_then(|h| h.collider), Some(ColliderId(5)));
-    assert!(from.position.z > eye().position.z - 0.5, "{:?}", from.position);
+    assert!(
+        from.position.z > eye().position.z - 0.5,
+        "{:?}",
+        from.position
+    );
     let (_, own) = muzzle_placement_walled(eye(), barrel, &world, Some(ColliderId(5)));
     assert!(own.is_none());
 }

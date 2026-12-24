@@ -75,6 +75,9 @@ mod author.
 
 ### Fixed
 
+- Weapons: standing against a closed door, a crate or an enemy, your shot no longer starts behind it (T09-819).
+- Weapons: the sniper scope goes away as soon as you change weapons and is not taken into vehicles; getting into a ride puts your weapons away (a charged shot no longer goes off), and they come up again when you get out (T09-819).
+- Weapons: the idle "bored" animation plays again after every five quiet seconds, also before your first shot (T09-819).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).

@@ -2595,7 +2595,10 @@ impl App {
             return;
         };
         if playing.session.riding().is_some()
-            || !playing.weapons.as_ref().is_some_and(PlayerWeapons::may_zoom)
+            || !playing
+                .weapons
+                .as_ref()
+                .is_some_and(PlayerWeapons::may_zoom)
         {
             return;
         }
@@ -3254,7 +3257,10 @@ impl App {
                 // T09-015: the sniper zoom ramps while zoomed and ends with the weapon (a switch away
                 // puts it down: `weapon-view.md` section 6), and the session applies what it says.
                 let holds_sniper = playing.session.riding().is_none()
-                    && playing.weapons.as_ref().is_some_and(PlayerWeapons::may_zoom);
+                    && playing
+                        .weapons
+                        .as_ref()
+                        .is_some_and(PlayerWeapons::may_zoom);
                 if let Some(zoom) = playing.sniper_zoom.as_mut() {
                     // T10-020b: and with its holder.
                     if !holds_sniper || !playing.session.vitals().is_alive() {

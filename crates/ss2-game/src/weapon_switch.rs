@@ -710,8 +710,10 @@ impl PlayerWeapons {
             return out;
         }
         self.riding = riding;
-        let (Some(held), Some(to)) = (self.current, self.desired.or(self.pending_to).or(self.current))
-        else {
+        let (Some(held), Some(to)) = (
+            self.current,
+            self.desired.or(self.pending_to).or(self.current),
+        ) else {
             return out;
         };
         let Some(data) = cache.get(vfs, held) else {
