@@ -69,6 +69,7 @@ mod author.
 
 ### Fixed
 
+- The hints and questions of the options screens are written in German when the game is in German (T10-053).
 - Level and character names, and the multiplayer, About, profile and end screens, are written in the chosen language (T10-085).
 - "Continue playing" after the last life no longer hands out new lives: as in the original you go on without any, still come back from every death, and score and playing time stop counting (single player; T09-802).
 - A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).

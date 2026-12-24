@@ -486,6 +486,21 @@ impl MenuSkin {
         self.strings = strings;
     }
 
+    /// The question that counts down while a new display mode waits to be kept, in the language in force: its seconds are put back into the
+    /// translated sentence.
+    fn kept_prompt(&self, prompt: &str) -> String {
+        const BEFORE: &str = "Keep these settings? Reverting in ";
+        match prompt
+            .strip_prefix(BEFORE)
+            .and_then(|p| p.strip_suffix(" s"))
+        {
+            Some(seconds) => self
+                .say("Panel", "Keep these settings? Reverting in {n} s")
+                .replace("{n}", seconds),
+            None => self.say("Panel", prompt).into_owned(),
+        }
+    }
+
     /// A text of the screen `page` in the language in force.
     fn say<'a>(&self, page: &str, text: &'a str) -> Cow<'a, str> {
         menu_text(&self.strings, page, text)
@@ -739,9 +754,15 @@ impl MenuSkin {
                 PALE_BLUE
             };
             let centre = r.x + r.w * 0.80;
+            // What a row says while it waits for a key is ours to translate; a value is the settings' own word.
+            let value = if row.waiting {
+                self.say("Panel", &row.value)
+            } else {
+                row.value.as_str().into()
+            };
             put(
                 out,
-                &row.value,
+                &value,
                 r,
                 centre,
                 HAlign::Center,
@@ -807,7 +828,7 @@ impl MenuSkin {
             let color = if button.focused { pulse } else { IDLE_TEXT };
             put(
                 out,
-                &button.label,
+                &self.say("Panel", &button.label),
                 r,
                 r.x + r.w / 2.0,
                 HAlign::Center,
@@ -824,7 +845,7 @@ impl MenuSkin {
         Self::line(
             out,
             verdana,
-            view.hint,
+            &self.say("Panel", view.hint),
             at,
             height,
             center,
@@ -876,14 +897,14 @@ impl MenuSkin {
                 out,
                 zurich,
                 ZURICH_SCALE * 0.8,
-                prompt,
+                &self.kept_prompt(prompt),
                 320.0,
                 200.0,
                 middle,
                 WHITE,
             );
-            let help = "Enter keeps them, Esc goes back to the old ones.";
-            Self::text(out, verdana, small, help, 320.0, 260.0, middle, PALE_BLUE);
+            let help = self.say("Panel", "Enter keeps them, Esc goes back to the old ones.");
+            Self::text(out, verdana, small, &help, 320.0, 260.0, middle, PALE_BLUE);
         }
         if let Some(question) = &view.question {
             self.draw_question(question, time, out);

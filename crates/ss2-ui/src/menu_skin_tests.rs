@@ -725,3 +725,18 @@ fn a_wrapped_run_of_two_colours_is_drawn_line_by_line_in_both() {
         ]
     );
 }
+
+#[test]
+fn the_panel_s_own_sentences_are_said_in_the_language_in_force() {
+    let mut skin = skin();
+    let mut table = crate::l10n::StringTable::new();
+    table.add_table(
+        "SS2RSPanel.Keep=Behalten? Zurueck in {n} s\nSS2RSPanel.PressKey=Taste druecken...\n",
+    );
+    skin.set_strings(table);
+    assert_eq!(
+        skin.kept_prompt("Keep these settings? Reverting in 7 s"),
+        "Behalten? Zurueck in 7 s"
+    );
+    assert_eq!(skin.say("Panel", "Press a key..."), "Taste druecken...");
+}

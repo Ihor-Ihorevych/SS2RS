@@ -385,6 +385,108 @@ const KEYS: &[(&str, &str, &str)] = &[
         "waiting for the host...",
         "SS2RSMenu.WaitingForHost",
     ),
+    ("Panel", "Press a button...", "SS2RSPanel.Press"),
+    ("Panel", "Press a key...", "SS2RSPanel.PressKey"),
+    (
+        "Panel",
+        "Type the text. Enter keeps it, Esc leaves it as it was.",
+        "SS2RSPanel.Typing",
+    ),
+    (
+        "Panel",
+        "Press the pad button to use. Start or Esc keeps the old one, Delete takes it away.",
+        "SS2RSPanel.PadCapture",
+    ),
+    (
+        "Panel",
+        "Press the key or mouse button to use. Delete takes the keys away, Esc keeps them.",
+        "SS2RSPanel.KeyCapture",
+    ),
+    (
+        "Panel",
+        "Enter then type; Enter keeps the text.",
+        "SS2RSPanel.TextRow",
+    ),
+    (
+        "Panel",
+        "Enter, then a pad button rebinds it: the new one goes first, the one before stays second, and no other action keeps it.",
+        "SS2RSPanel.PadRow",
+    ),
+    (
+        "Panel",
+        "Enter then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it.",
+        "SS2RSPanel.KeyRow",
+    ),
+    (
+        "Panel",
+        "* Marked values wait for Apply; the display mode and the resolution ask before they stay.",
+        "SS2RSPanel.Pending",
+    ),
+    (
+        "Panel",
+        "Left and right change a value. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load.",
+        "SS2RSPanel.Video",
+    ),
+    (
+        "Panel",
+        "Left and right move the slider; a press or a drag along its bar sets it. It takes effect at once.",
+        "SS2RSPanel.Slider",
+    ),
+    (
+        "Panel",
+        "Left and right change a value; it takes effect at once.",
+        "SS2RSPanel.Choice",
+    ),
+    (
+        "Panel",
+        "Multisampling (2x to 16x) or FXAA; takes effect when the next level loads.",
+        "SS2RSPanel.RowAa",
+    ),
+    (
+        "Panel",
+        "Grass and pebbles. From the next level.",
+        "SS2RSPanel.RowGrass",
+    ),
+    (
+        "Panel",
+        "How many pieces of broken things lie about.",
+        "SS2RSPanel.RowDebris",
+    ),
+    (
+        "Panel",
+        "Where the HUD sits on a screen wider than 16:9: near the middle, or out to 21:9.",
+        "SS2RSPanel.RowHudWide",
+    ),
+    (
+        "Panel",
+        "The size of the menus, the chat and the scoreboard. The HUD keeps its size.",
+        "SS2RSPanel.RowUiSize",
+    ),
+    (
+        "Panel",
+        "Of the game's texts. Auto takes the language of the install or of the system.",
+        "SS2RSPanel.RowLanguage",
+    ),
+    (
+        "Panel",
+        "Keep these settings? Reverting in {n} s",
+        "SS2RSPanel.Keep",
+    ),
+    ("Panel", "Keep these settings?", "SS2RSPanel.KeepShort"),
+    (
+        "Panel",
+        "Enter keeps them, Esc goes back to the old ones.",
+        "SS2RSPanel.KeepHelp",
+    ),
+    ("Panel", "Apply", "SS2RSPanel.Apply"),
+    ("Panel", "Defaults", "SS2RSPanel.Defaults"),
+    ("Panel", "Back", "SS2RSPanel.Back"),
+    ("Popup", "Leave the game?", "SS2RSMenu.LeaveCoop"),
+    (
+        "Popup",
+        "Leave? This ends the game for everybody.",
+        "SS2RSMenu.LeaveHosted",
+    ),
     ("Coop", "MULTIPLAYER", "Multiplayer.lblCaption.Name"),
     ("Coop", "GAME HOSTS", "ServerList.lblCaption.Name"),
     (
