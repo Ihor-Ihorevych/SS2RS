@@ -77,10 +77,15 @@ pub enum SlotMode {
     Load,
     /// The Extras page (T10-091): the entries are the game's movies; choosing one gives [`SlotCommand::Load`] with it.
     Movies,
+    /// The demos (T10-165): choosing one gives [`SlotCommand::Load`] with its file, and the host plays it.
+    Demos,
     /// The mod page (T13-007): the entries are the install's mods, the row's right text says on or off, the details
     /// describe the mod; choosing one gives [`SlotCommand::Load`] with its id and the host turns it on or off. Left
     /// and right give [`SlotCommand::Move`]: the host changes the load order (T13-007b).
     Mods,
+    /// The players of a co-op game (T10-018b): the entries are the others in it, the row's right text the ping;
+    /// choosing one asks, and yes gives [`SlotCommand::Load`] with him: the host throws him out.
+    Players,
 }
 
 impl SlotMode {
@@ -88,7 +93,9 @@ impl SlotMode {
     pub(crate) fn nothing(self) -> &'static str {
         match self {
             Self::Movies => "No movies.",
+            Self::Demos => "No demos.",
             Self::Mods => "No mods are installed.",
+            Self::Players => "Nobody else is in the game.",
             _ => "No saved games.",
         }
     }
@@ -280,9 +287,26 @@ impl SlotScreen {
     }
 
     /// New entries after the host changed something (the mod page turns a mod on or off); the focus stays on its row.
+    /// An open question goes with the entry it is about.
     pub fn set_entries(&mut self, entries: Vec<SlotEntry>) {
+        self.confirm = self.confirm.and_then(|asked| {
+            let file = &self.entries[asked.entry].file;
+            let entry = entries.iter().position(|e| e.file == *file)?;
+            Some(Confirm { entry, ..asked })
+        });
         self.entries = entries;
         self.set_focus(self.focus);
+    }
+
+    /// The same list anew, as the game goes on under it: the focus stays on its entry and the list where it was scrolled.
+    pub fn refresh_entries(&mut self, entries: Vec<SlotEntry>) {
+        let kept = self.focused().map(|e| e.file.clone());
+        let scroll = self.scroll;
+        self.set_entries(entries);
+        if let Some(kept) = kept {
+            self.focus_file(&kept);
+        }
+        self.scroll = scroll.min(self.max_scroll());
     }
 
     /// Which screen it is.
@@ -361,9 +385,10 @@ impl SlotScreen {
                 });
                 None
             }
-            (SlotMode::Save, Some(entry)) if entry < self.entries.len() => {
-                // The original's "Overwrite?" opens on "yes".
-                self.confirm = Some(Confirm { entry, yes: true });
+            (SlotMode::Save | SlotMode::Players, Some(entry)) if entry < self.entries.len() => {
+                // The original's "Overwrite?" opens on "yes"; our own "Throw out?" on "no".
+                let yes = self.mode == SlotMode::Save;
+                self.confirm = Some(Confirm { entry, yes });
                 None
             }
             (SlotMode::Load | SlotMode::Movies | SlotMode::Mods, Some(entry)) => self
@@ -376,6 +401,10 @@ impl SlotScreen {
 
     fn answer(&mut self, yes: bool) -> Option<SlotCommand> {
         let confirm = self.confirm.take()?;
+        if yes && self.mode == SlotMode::Players {
+            let file = self.entries[confirm.entry].file.clone();
+            return Some(SlotCommand::Load(file));
+        }
         if yes {
             // The original asks for the name next, with the old one in the field.
             let old = &self.entries[confirm.entry].name;
@@ -550,7 +579,8 @@ impl SlotScreen {
             more_below: self.scroll + VISIBLE_ROWS < self.rows(),
             detail: self
                 .focused()
-                .filter(|_| self.rows() > usize::from(new_slot)),
+                .filter(|_| self.rows() > usize::from(new_slot))
+                .filter(|_| self.mode != SlotMode::Players),
             message: self.message.as_deref(),
             naming: self.naming.as_ref().map(|n| n.entry.view()),
             confirm: self.confirm.map(|c| ConfirmView {
@@ -569,7 +599,9 @@ impl SlotScreen {
             SlotMode::Save => "Save game",
             SlotMode::Load => "Load game",
             SlotMode::Movies => "Movies",
+            SlotMode::Demos => "Play demos",
             SlotMode::Mods => "Mods",
+            SlotMode::Players => "Players",
         };
         let text = |out: &mut DrawList, pos: Vec2, text: String, size: f32, align| {
             out.texts.push(TextRun {
@@ -642,7 +674,10 @@ impl SlotScreen {
             text(
                 out,
                 at,
-                format!("Overwrite {}?", ask.name),
+                match self.mode {
+                    SlotMode::Players => format!("Throw {} out?", ask.name),
+                    _ => format!("Overwrite {}?", ask.name),
+                },
                 40.0,
                 TextAlign::Center,
             );

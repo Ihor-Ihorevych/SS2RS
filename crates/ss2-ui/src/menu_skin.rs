@@ -126,7 +126,7 @@ fn page_of(screen: ScreenId) -> &'static str {
         ScreenId::Title | ScreenId::Main | ScreenId::MainContinue => "MainMenu",
         ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
         ScreenId::Difficulty => "SelectDifficulty",
-        ScreenId::PauseOriginal | ScreenId::Pause => "InGameMenu",
+        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Pause => "InGameMenu",
         ScreenId::GameOver => "GameOver",
         ScreenId::Cheats => "Cheats",
         _ => "Options",
@@ -145,7 +145,7 @@ struct Spot {
 fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
     let i = index as f32;
     let (x, y, w, align) = match screen {
-        ScreenId::Title => (425.0, 185.0 + 25.0 * i, 320.0, HAlign::Right),
+        ScreenId::Title => (425.0, 170.0 + 25.0 * i, 320.0, HAlign::Right),
         // The first row, "Continue Playing", is there only with a saved game.
         ScreenId::SingleContinue => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::SingleNew => (320.0, 240.0 + 30.0 * i, 256.0, HAlign::Center),
@@ -153,6 +153,8 @@ fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
         ScreenId::PauseOriginal | ScreenId::Cheats => {
             (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center)
         }
+        // The in-game menu with one row more, in the same box.
+        ScreenId::PauseHost => (320.0, 165.0 + 30.0 * i, 256.0, HAlign::Center),
         // The original has no layout of its own for the game-over menu (T10-053): three rows in the in-game menu's box, centred on the box.
         ScreenId::GameOver => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         _ => return None,
@@ -424,6 +426,11 @@ impl MenuSkin {
         color: Color,
         room: f32,
     ) {
+        let (height, up) = out.menu_line(height);
+        let at = Vec2 {
+            x: at.x,
+            y: at.y - up,
+        };
         let mut k = height / font.line_height().max(1) as f32;
         let width = font.width(text) as f32 * k;
         if width > room && room > 0.0 {
@@ -538,7 +545,10 @@ impl MenuSkin {
                 let sam = shaped(50.0, 70.0, 250.0, 332.0);
                 image(out, MenuImage::Sam, sam, WHITE);
             }
-            ScreenId::PauseOriginal | ScreenId::GameOver | ScreenId::Cheats => {
+            ScreenId::PauseOriginal
+            | ScreenId::PauseHost
+            | ScreenId::GameOver
+            | ScreenId::Cheats => {
                 background(out, self.area.get(), UNDERLAY_TINT);
                 menu_box(out, 338.0);
             }
@@ -601,7 +611,7 @@ impl MenuSkin {
         let small = DESCRIPTION_SCALE * 0.8;
         let boxed = matches!(
             screen,
-            ScreenId::PauseOriginal | ScreenId::GameOver | ScreenId::Cheats
+            ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::GameOver | ScreenId::Cheats
         );
         let right = if boxed { 465.0 } else { 591.5 };
         let enter = shaped(right - key, bar_y, key, key);
@@ -970,6 +980,9 @@ impl MenuSkin {
         room: f32,
     ) {
         let text = run.text.as_ref();
+        // `line` scales a line without spans itself; this is the size of the others and of the line spacing.
+        let authored = height;
+        let (height, up) = out.menu_line(height);
         let k = height / font.line_height().max(1) as f32;
         let mut lines = Vec::new();
         match run.wrap {
@@ -985,7 +998,12 @@ impl MenuSkin {
                 y: run.pos.y + i as f32 * height,
             };
             if run.spans.is_empty() {
-                Self::line(out, font, line, at, height, align, run.color, room);
+                // Placed so that `line` puts it where this loop's spacing wants it.
+                let at = Vec2 {
+                    x: at.x,
+                    y: at.y + (height - authored) / 2.0 - up,
+                };
+                Self::line(out, font, line, at, authored, align, run.color, room);
                 continue;
             }
             let width = font.width(line) as f32 * k;
@@ -999,6 +1017,10 @@ impl MenuSkin {
                 HAlign::Left => at.x,
                 HAlign::Center => at.x - width / 2.0,
                 HAlign::Right => at.x - width,
+            };
+            let at = Vec2 {
+                x: at.x,
+                y: at.y - up,
             };
             let shadow = Vec2 {
                 x: at.x + height * 0.06,

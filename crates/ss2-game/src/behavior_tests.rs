@@ -310,7 +310,7 @@ fn movers_map_onto_the_movement_catalogue() {
         h_angle_min: Some(Graph::Other {
             class: "CSineGraph".into(),
             scale: -80.0,
-            points: vec![],
+            points: vec![(0.0, 0.0), (1.0, 1.0)],
         }),
         h_angle_max: None,
         multiplier: None,
@@ -320,7 +320,15 @@ fn movers_map_onto_the_movement_catalogue() {
         MoverKind::PatternMoving {
             period_min: 3.0,
             period_max: 6.0,
-            scale_degrees: -80.0
+            angle_min: crate::movers::WeaveGraph::new(
+                "CSineGraph",
+                &[(0.0, 0.0), (1.0, 1.0)],
+                1.0,
+                -80.0
+            ),
+            angle_max: None,
+            multiplier: None,
+            from: None,
         }
     );
     // The mover's own speed multiplier times the band's velocity adjuster.

@@ -6757,6 +6757,17 @@ fn an_exploded_puppet_leaves_no_body_and_a_whole_one_sinks_before_it_is_gone() {
     assert!(world.take_corpse_sinks().is_empty());
 }
 
+/// T09-829: what flies from a puppet that explodes on the move takes its velocity.
+#[test]
+fn an_exploding_death_remembers_how_fast_the_puppet_moved() {
+    let (mut world, id) = puppet_with_death(0, false);
+    let velocity = Vec3::new(4.0, 0.0, 1.0);
+    world.puppet_mut(id).unwrap().velocity = velocity;
+    hit_of(&mut world, id, 5000.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    assert_eq!(world.death_velocity(id), velocity);
+}
+
 /// T09-303: a body that did not burst as it died bursts when a hit takes the damage it has taken
 /// to the threshold; a hit short of it, or a bullet where bullets do not count, leaves it.
 #[test]

@@ -11,6 +11,7 @@ use super::App;
 use crate::coop_lan::CoopPrefs;
 use crate::coop_runtime::{CoopArgs, CoopRole};
 use crate::scoreboard::Row;
+use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
 
 /// The level the screen offers first.
 const DEFAULT_LEVEL: &str = "1_1_jungle";
@@ -100,6 +101,19 @@ pub(super) fn rows_of(
                 loss_permille,
                 local: slot == local,
             })
+        })
+        .collect()
+}
+
+/// The list of the host's "PLAYERS" page: everybody but himself, the seat and the name together as the entry's key, so
+/// that another player who takes the seat is not taken for the one before.
+fn player_entries(rows: &[Row]) -> Vec<SlotEntry> {
+    let others = rows.iter().filter(|r| !r.local);
+    others
+        .map(|r| {
+            let mut entry = SlotEntry::new(&format!("{}:{}", r.slot, r.name), &r.name, "", "");
+            entry.age = crate::scoreboard::cells(r)[3].clone();
+            entry
         })
         .collect()
 }
@@ -199,6 +213,49 @@ impl App {
         };
         for line in lines {
             self.dev.print(line, LineKind::Output);
+        }
+    }
+
+    /// T10-018b: "PLAYERS" of the host's pause menu: who else is in the game.
+    pub(super) fn open_players(&mut self) {
+        self.slots = Some(SlotScreen::new(SlotMode::Players, self.other_players()));
+    }
+
+    /// The others in the game this machine hosts, by seat; none when it hosts none.
+    fn other_players(&self) -> Vec<SlotEntry> {
+        match (&self.coop, &self.phase) {
+            (Some(coop), Some(super::Phase::Playing(p))) if !coop.is_client() => {
+                player_entries(&rows_of(coop, &p.session))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Keep the list of players on the screen as it is in the game, which goes on under the menu.
+    pub(super) fn refresh_players(&mut self) {
+        if self.slots.as_ref().map(SlotScreen::mode) != Some(SlotMode::Players) {
+            return;
+        }
+        let entries = self.other_players();
+        if let Some(screen) = &mut self.slots {
+            screen.refresh_entries(entries);
+        }
+    }
+
+    /// Throw out the player of the list's entry `chosen`, if he still sits where he sat.
+    pub(super) fn throw_out(&mut self, chosen: &str) {
+        let seat = self
+            .other_players()
+            .iter()
+            .any(|e| e.file == chosen)
+            .then(|| chosen.split_once(':')?.0.parse().ok())
+            .flatten();
+        let name = seat.and_then(|slot| self.coop.as_mut()?.kick(slot));
+        if let Some(screen) = &mut self.slots {
+            match name {
+                Some(name) => screen.set_message(&format!("{name} was thrown out.")),
+                None => screen.set_message("That player has left."),
+            }
         }
     }
 
@@ -355,6 +412,33 @@ mod tests {
             CoopRole::Client {
                 addr: "host.example:3000".into()
             }
+        );
+    }
+
+    #[test]
+    fn the_players_page_lists_everybody_but_the_host_with_seat_name_and_ping() {
+        let row = |slot, name: &str, ping_us, local| Row {
+            slot,
+            name: name.into(),
+            alive: true,
+            loss_permille: None,
+            kills: Some(3),
+            deaths: 0,
+            ping_us,
+            local,
+        };
+        let entries = player_entries(&[
+            row(0, "Sam", None, true),
+            row(1, "Ann", Some(34_500), false),
+            row(3, "Bo: 2", None, false),
+        ]);
+        let shown: Vec<[&str; 3]> = entries
+            .iter()
+            .map(|e| [e.file.as_str(), &e.name, &e.age])
+            .collect();
+        assert_eq!(
+            shown,
+            [["1:Ann", "Ann", "34 ms"], ["3:Bo: 2", "Bo: 2", "-"]]
         );
     }
 

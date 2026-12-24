@@ -569,25 +569,43 @@ impl PlaySession {
             s.respawn();
             // T08-037: no damage for a player who just came in.
             s.protect_boot();
-            // T08-076: not on top of each other: the original's table of whole metres around the
-            // chapter's start (`docs/re/door-mover-rules.md` section 10), in the chapter's frame.
-            if slot.0 > 0 {
-                let (a, b) = chapter_spot(slot.0);
-                let (sin, cos) = s.camera.yaw().sin_cos();
-                let right = Vec3::new(cos, 0.0, -sin);
-                let back = Vec3::new(sin, 0.0, cos);
-                let offset = right * a + back * b;
-                // A spot inside a wall: half the way, else where the chapter puts the body.
-                for scale in [1.0, 0.5] {
-                    let to = s.walker.position + offset * scale;
-                    if s.physics_free_at(to) {
-                        s.teleport(to);
-                        break;
-                    }
-                }
-            }
+            s.stand_beside_the_start(slot);
         });
         true
+    }
+
+    /// T08-076: not on top of each other: the original's table of whole metres around the
+    /// chapter's start (`docs/re/door-mover-rules.md` section 10), in the chapter's frame.
+    fn stand_beside_the_start(&mut self, slot: PlayerSlot) {
+        if slot.0 == 0 {
+            return;
+        }
+        let (a, b) = chapter_spot(slot.0);
+        let (sin, cos) = self.camera.yaw().sin_cos();
+        let right = Vec3::new(cos, 0.0, -sin);
+        let back = Vec3::new(sin, 0.0, cos);
+        let offset = right * a + back * b;
+        // A spot inside a wall: half the way, else where the chapter puts the body.
+        for scale in [1.0, 0.5] {
+            let to = self.walker.position + offset * scale;
+            if self.physics_free_at(to) {
+                self.teleport(to);
+                break;
+            }
+        }
+    }
+
+    /// A teammate of the player who put the level back to the chapter: he starts it again where
+    /// it starts, not where he stood (an ordinary team respawn is in place).
+    pub(super) fn boot_at_the_start(&mut self, slot: PlayerSlot) {
+        // The world is a new one: what he drove is not to be moved to where he drove it.
+        self.drive = None;
+        self.forget_the_old_world();
+        self.respawn_in_team();
+        let (feet, _) = self.start_place();
+        self.teleport(feet);
+        self.stand_beside_the_start(slot);
+        self.sync_player_record();
     }
 
     /// Whether a body at `feet` can be put there from where this one stands: nothing of the

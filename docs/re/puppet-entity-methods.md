@@ -131,7 +131,7 @@ The tables below; section titles are ours.
 | `AddForceImpulseManual` | Adds a force impulse (debug-drawn when requested; strings `Manual vForceImpulse`). | P |
 | `ReceiveForceImpulse` | Receives an impulse from an explosion or hit (base: ignored; rolling balls and vehicles override). | R |
 | `ApplyDamageImpact` | Turns a damage hit into a velocity change (debug view `Damage impact`). | P |
-| `DoFlocking` | Keeps a distance from neighbouring puppets (`fDesiredDistance`, `fAttractionFactor`). | P |
+| `DoFlocking` | Keeps a distance from neighbouring puppets (`fDesiredDistance`, `fAttractionFactor`). Off by default: the switch `nav_bUseFlocking` (`puppet-entity-classes.md` 5.2). | P |
 | `GetAttractionFactor` | The flocking attraction value. | N |
 | `ProcessFeelers` | Casts the feeler rays and steers around obstacles (profile scope `local_nav_feelers`). | P |
 | `CheckEngageFeelers` | Decides whether the feelers must be switched on. | N |

@@ -109,6 +109,9 @@ pub struct DestructionDebris {
     pub bone: String,
     /// How it is spread.
     pub spread: Spread,
+    /// Whether the pieces keep the velocity of the thing that broke (`CBaseDFX.bde_bTransferVelocity`; on when the
+    /// file has no such member, as the class makes it).
+    pub transfer_velocity: bool,
 }
 
 /// One `CDFXParticles` of a destruction configuration: one of the alternatives, played at the distribution's
@@ -469,6 +472,9 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
                     rotation,
                     bone,
                     spread,
+                    transfer_velocity: member(&d, &o.value, "CBaseDFX", "bde_bTransferVelocity")
+                        .and_then(Value::as_i64)
+                        .is_none_or(|v| v != 0),
                 });
             }
             if let Some(o) = d.object(effect)

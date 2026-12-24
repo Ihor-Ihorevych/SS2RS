@@ -22,14 +22,18 @@ impl MenuSkin {
             SlotMode::Save => "SAVE GAME",
             SlotMode::Load => "LOAD GAME",
             SlotMode::Movies => "MOVIES",
+            SlotMode::Demos => "PLAY DEMOS",
             SlotMode::Mods => "SELECT MOD",
+            SlotMode::Players => "PLAYERS",
         };
         let left = HAlign::Left;
         let page = match view.mode {
             SlotMode::Save => "SaveGame",
             SlotMode::Load => "LoadGame",
             SlotMode::Movies => "Movies",
+            SlotMode::Demos => "PlayDemo",
             SlotMode::Mods => "Mods",
+            SlotMode::Players => "Players",
         };
         let caption = self.say(page, caption);
         Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
@@ -70,7 +74,7 @@ impl MenuSkin {
                 out,
                 verdana,
                 DESCRIPTION_SCALE,
-                view.mode.nothing(),
+                &self.say(page, view.mode.nothing()),
                 62.0,
                 y,
                 middle,
@@ -164,8 +168,9 @@ impl MenuSkin {
         let select = match view.mode {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
-            SlotMode::Movies => "play",
+            SlotMode::Movies | SlotMode::Demos => "play",
             SlotMode::Mods => "on / off, left / right: order",
+            SlotMode::Players => "throw out",
         };
         let at = right - key - 4.0;
         Self::text(
@@ -202,11 +207,15 @@ impl MenuSkin {
             );
             let middle = HAlign::Center;
             let scale = ZURICH_SCALE * 0.8;
+            let asked = match view.mode {
+                SlotMode::Players => "THROW OUT?",
+                _ => "OVERWRITE?",
+            };
             Self::text(
                 out,
                 zurich,
                 scale,
-                &self.say("Popup", "OVERWRITE?"),
+                &self.say("Popup", asked),
                 320.0,
                 202.0,
                 middle,

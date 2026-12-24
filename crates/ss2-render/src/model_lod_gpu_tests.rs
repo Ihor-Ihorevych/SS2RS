@@ -137,9 +137,9 @@ fn the_quality_bias_moves_the_switch_and_zero_is_the_originals() {
     assert!(close(shown(&mut r), RED_PX));
     // Out of range and non-finite values are held to the setting's range.
     r.set_lod_bias(40.0);
-    assert_eq!(r.lod_bias(), 3.0);
+    assert_eq!(r.lod_bias(), 4.0);
     r.set_lod_bias(f32::NAN);
-    assert_eq!(r.lod_bias(), 3.0);
+    assert_eq!(r.lod_bias(), 4.0);
 }
 
 #[test]

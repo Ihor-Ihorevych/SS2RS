@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use ss2_core::math::Mat4;
 use ss2_format_fx::lfx::FlareConfiguration;
 use ss2_game::entities::DiamondFlare;
 use ss2_render::{Renderer, TextureHandle};
@@ -84,7 +85,57 @@ fn parts(renderer: &mut Renderer, vfs: &dyn Vfs, file: &str) -> Vec<FlarePart<Te
     out
 }
 
+/// T06-068: the level's flares as they stand now: `parents` names those that hang on a model, by their index in
+/// `level`, and `hung_on` says what became of it (`GameplayWorld::hung_on_static`). One of a model that is gone is
+/// left out; the sky's own stay where they are.
+pub(crate) fn standing<T: Clone>(
+    level: &[Flare<T>],
+    parents: &[(usize, u32)],
+    hung_on: impl Fn(u32) -> Option<Mat4>,
+) -> Vec<Flare<T>> {
+    let mut parents = parents.iter().peekable();
+    let mut out = Vec::with_capacity(level.len());
+    for (index, flare) in level.iter().enumerate() {
+        let Some(&(_, parent)) = parents.next_if(|(i, _)| *i == index) else {
+            out.push(flare.clone());
+            continue;
+        };
+        let Some(motion) = hung_on(parent) else {
+            continue;
+        };
+        let mut flare = flare.clone();
+        if !flare.background && motion != Mat4::IDENTITY {
+            flare.position = motion.transform_point3(flare.position);
+        }
+        out.push(flare);
+    }
+    out
+}
+
+/// Whether two lists of the level's flares would be drawn in the same places (their parts never change).
+fn same_places<T>(a: &[Flare<T>], b: &[Flare<T>]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.position == b.position)
+}
+
 impl DiamondGlow {
+    /// Keep `shown`, the level's flares as the renderer has them, to what [`standing`] gives now.
+    pub(crate) fn follow(
+        &mut self,
+        renderer: &mut Renderer,
+        shown: &mut Vec<Flare<TextureHandle>>,
+        now: Vec<Flare<TextureHandle>>,
+    ) {
+        if same_places(shown, &now) {
+            return;
+        }
+        *shown = now;
+        if let Err(error) = renderer.set_flares(shown) {
+            tracing::warn!(%error, "the level's flares not set");
+        }
+        // The crystals' are sent with these, so again.
+        self.sent.clear();
+    }
+
     /// Show `flares` at `time`, with the `level`'s own. Nothing is done in a level without them.
     pub(crate) fn update(
         &mut self,
@@ -142,6 +193,29 @@ impl DiamondGlow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ss2_core::math::Vec3;
+
+    #[test]
+    fn a_level_s_flare_goes_with_what_it_hangs_on() {
+        let at = |x: f32| Flare::<u32> {
+            position: Vec3::X * x,
+            background: false,
+            color: u32::MAX,
+            near: 1.0,
+            far: 2.0,
+            radius: 1.0,
+            glare: 0.0,
+            parts: Vec::new(),
+        };
+        let level = [at(1.0), at(2.0), at(3.0)];
+        // The second hangs on a model that moved, the third on one that is gone.
+        let now = standing(&level, &[(1, 7), (2, 8)], |serial| {
+            (serial == 7).then(|| Mat4::from_translation(Vec3::Y))
+        });
+        let places: Vec<Vec3> = now.iter().map(|f| f.position).collect();
+        assert_eq!(places, [Vec3::X, Vec3::new(2.0, 1.0, 0.0)]);
+        assert!(!same_places(&level, &now) && same_places(&now, &now));
+    }
 
     #[test]
     fn a_colour_fades_to_the_next() {

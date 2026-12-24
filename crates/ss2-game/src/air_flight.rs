@@ -38,8 +38,9 @@
 //! 7.1): an aircraft that cannot strafe and whose file says so ([`in_steering_circle`]) stops
 //! asking anything of its level motors for [`SLOW_FOR`] seconds, so it loses speed while it turns
 //! instead of circling the point. In the data these are the dropship and the bomber; no walker
-//! uses a steering radius. **Stand-ins:** the radius stays the file's first one (the original
-//! measures it anew while the puppet turns at its limit), and the original's other two answers
+//! uses a steering radius. While it turns at its limit it measures the radius anew
+//! ([`SteerRadius`], `ma_bAdjustSteeringRadius`). **Stand-ins:** its turn rate is our heading's,
+//! which has no angular acceleration, and the original's other two answers
 //! (drive away, back up), which no shipped non-strafer asks for, are not done.
 //!
 //! **Stand-ins, labelled:** the motors are arithmetic on the velocity, not the original's joint,
@@ -247,6 +248,8 @@ pub struct Motors {
     front: Axis,
     up: Axis,
     right: Axis,
+    #[serde(default = "crate::ride_flight::turns_in_place")]
+    turns_in_place: bool,
 }
 
 impl From<RideFlight> for Motors {
@@ -255,6 +258,7 @@ impl From<RideFlight> for Motors {
             front: flight.front,
             up: flight.up,
             right: flight.right,
+            turns_in_place: flight.turns_in_place,
         }
     }
 }
@@ -272,6 +276,45 @@ pub fn in_steering_circle(from: Vec3, yaw: f32, goal: Vec3, radius: f32, forward
     let side = right_of(yaw) * (1.0 + r);
     let way = Vec3::new(goal.x - from.x, 0.0, goal.z - from.z);
     radius > 0.0 && (way.distance(side) < r || way.distance(-side) < r)
+}
+
+/// An aircraft's own measure of its steering radius (`ma_bAdjustSteeringRadius`;
+/// `docs/re/puppet-legged-movement.md` 7.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SteerRadius {
+    /// What it has measured, metres; 0: nothing yet, the file's radius counts.
+    measured: f32,
+    /// Seconds it has turned at its limit without a break.
+    at_limit: f32,
+    /// Seconds since it last took a measure.
+    since: f32,
+}
+
+impl SteerRadius {
+    /// One step of `dt` seconds, and the radius to steer by, the file's first one being `first`.
+    /// `turning` is what it flies (metres a second) and turns (radians a second) while the turn it
+    /// wants is at its limit, `None` otherwise. After more than 0.2 s of that, at most every 0.1 s,
+    /// the radius moves a hundredth of the way to speed over turn rate.
+    pub fn step(&mut self, first: f32, turning: Option<(f32, f32)>, dt: f32) -> f32 {
+        let radius = if self.measured > 0.0 {
+            self.measured
+        } else {
+            first
+        };
+        let Some((speed, rate)) = turning else {
+            self.at_limit = 0.0;
+            return radius;
+        };
+        self.at_limit += dt;
+        self.since += dt;
+        if self.at_limit <= 0.2 || self.since <= 0.1 || rate.abs() < 1e-3 {
+            return radius;
+        }
+        self.since = 0.0;
+        self.measured = radius + (speed / rate.abs() - radius) * 0.01;
+        self.measured
+    }
 }
 
 /// What an aircraft wants of its motors in one step.
@@ -292,7 +335,12 @@ pub struct Drive {
 impl Motors {
     #[cfg(test)]
     pub(crate) fn of_axes(front: Axis, up: Axis, right: Axis) -> Self {
-        Self { front, up, right }
+        Self {
+            front,
+            up,
+            right,
+            turns_in_place: true,
+        }
     }
 
     /// Whether the goal of `drive` is one an aircraft of steering radius `radius`, at `from` and
@@ -329,6 +377,13 @@ impl Motors {
         } else {
             part
         };
+        // One that cannot strafe never flies backwards after a goal behind it, and one that may
+        // not turn on the spot either puts everything into its front motor.
+        let part = match (strafes, self.turns_in_place) {
+            (true, _) => part,
+            (false, true) => Vec3::new(part.x, part.y, part.z.abs()),
+            (false, false) => Vec3::new(0.0, part.y, 1.0),
+        };
         right * (part.x * self.right.top)
             + Vec3::Y * (part.y * self.up.top)
             + front * (part.z * self.front.top)
@@ -342,7 +397,12 @@ impl Motors {
         let goal = drive.to.filter(|aim| aim.speed > 0.0);
         let way = goal.and_then(|aim| (aim.point - from).try_normalize().map(|way| (aim, way)));
         let mut wanted = way.map_or(Vec3::ZERO, |(aim, way)| {
-            let share = aim.speed / self.front.top.abs().max(1e-3);
+            // Full speed, whatever its mover asks, for one that cannot turn on the spot.
+            let share = if drive.strafes || self.turns_in_place {
+                aim.speed / self.front.top.abs().max(1e-3)
+            } else {
+                1.0
+            };
             let wanted = self.top_on(way, *velocity, drive.yaw, drive.strafes) * share;
             let braking = 2.0 * self.front.decel.abs() * brake * aim.point.distance(from);
             if aim.pass || braking <= 0.0 {

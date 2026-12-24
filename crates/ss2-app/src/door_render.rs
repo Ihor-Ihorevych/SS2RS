@@ -590,6 +590,20 @@ pub(crate) fn pose(
     cache: &DoorModelCache,
     world: &GameplayWorld,
 ) -> Result<(), String> {
+    pose_with(renderer, draws, cache, |id, _| opened(world, id))
+}
+
+/// [`pose`] with the openness of each door given by `openness(door, its clip's seconds)`; a door it
+/// says `None` of keeps its pose (the demo viewer poses doors as the original had them, T11-020).
+///
+/// # Errors
+/// When the renderer refuses a palette.
+pub(crate) fn pose_with(
+    renderer: &mut Renderer,
+    draws: &DoorDraws,
+    cache: &DoorModelCache,
+    openness: impl Fn(EntityId, f32) -> Option<f32>,
+) -> Result<(), String> {
     for (id, slot) in &draws.skinned {
         let Some(Some(model)) = cache.models.get(&slot.model_path) else {
             continue;
@@ -597,13 +611,13 @@ pub(crate) fn pose(
         let DoorBody::Skinned { skinned, .. } = &model.body else {
             continue;
         };
-        let Some(open) = opened(world, *id) else {
-            continue;
-        };
         let duration = skinned
             .animations
             .get(slot.open_clip as usize)
             .map_or(0.0, |a| a.duration);
+        let Some(open) = openness(*id, duration) else {
+            continue;
+        };
         let player = AnimationPlayer::once(slot.open_clip, 0.0);
         let palette = skinned.palette_of(&player, pose_elapsed(open, duration));
         for i in 0..slot.parts {

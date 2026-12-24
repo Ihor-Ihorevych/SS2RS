@@ -71,8 +71,9 @@
 //! once with its model and drawn as plain world batches on their bone, the way a level's own
 //! animated placements draw theirs (T04-046, `crate::level_session::pose_attachments`):
 //! [`attachment_batches`] poses them every frame from each puppet's current animation, and the
-//! caller sends them with the world. A hidden slot (most of them: muzzle flashes and the like,
-//! shown later by game code) or an empty one is not drawn.
+//! caller sends them with the world. An empty slot is not drawn, nor a hidden one (most of them:
+//! muzzle flashes and the like) until the parameter file or a clip's event shows it (T09-849,
+//! T09-850).
 //!
 //! **Character tools in hand** (T09-214, T09-215, `docs/re/puppet-tools.md` section 4 and
 //! `mounted-tools.md`): what each character holds is the game's
@@ -113,7 +114,9 @@ use ss2_render_api::skinning::{BoneTransform, attachment_transform};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
-use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
+use ss2_world::scene::{
+    AnimationPlayer, Attachment, PlayMode, SkeletalAnimation, SkinnedModelData,
+};
 
 use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
@@ -144,6 +147,41 @@ pub(crate) fn resolve_model_path(vfs: &dyn Vfs, path: &VfsPath) -> Option<String
     nth_member(body, "SPuppetBodyParams", MODEL_POS)
         .and_then(ParamValue::as_file)
         .map(str::to_string)
+}
+
+/// The attachment slots the parameter file at `path` shows (`pp_aiShownAttachments`: the
+/// footballer's `Ball`), by name; empty when it cannot be read or names none.
+fn shown_attachments(vfs: &dyn Vfs, path: &VfsPath) -> Vec<String> {
+    let Some(params) = vfs
+        .read(path)
+        .ok()
+        .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    let Some(ParamValue::List(names)) = params.root.find("pp_aiShownAttachments") else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .filter_map(|n| match n {
+            ParamValue::Ident(name) if !name.is_empty() => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Unhide the slots of `attachments` that `shown` names (`ShowDefaultAttachments`, T09-849). The
+/// clips' events that hide and show a slot again are not read (T09-850).
+fn show_attachments(attachments: &mut [Attachment], shown: &[String]) {
+    for attachment in attachments {
+        if shown
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&attachment.name))
+        {
+            attachment.hidden = false;
+        }
+    }
 }
 
 /// Candidate clip names for one [`AnimIntent`] (module docs' own "Clip names are read from the
@@ -302,6 +340,10 @@ struct HeldPart {
 /// A visible, filled attachment slot of a puppet's model: the bone it follows (an index into the
 /// model's skeleton), its bone-space offset and its held model's parts.
 struct HeldModel {
+    /// The slot's name, and whether it is drawn while no clip event of the puppet has said
+    /// otherwise (T09-850).
+    name: String,
+    shown: bool,
     bone: usize,
     offset: Mat4,
     parts: Vec<HeldPart>,
@@ -315,6 +357,7 @@ fn load_and_upload(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     model_path: &str,
+    shown: &[String],
 ) -> Option<PuppetModel> {
     let path = match VfsPath::new(model_path) {
         Ok(p) => p,
@@ -333,7 +376,7 @@ fn load_and_upload(
     for line in &built.skipped {
         tracing::debug!(model = model_path, "skipped: {line}");
     }
-    let Some(skinned) = built.skinned else {
+    let Some(mut skinned) = built.skinned else {
         tracing::debug!(
             model = model_path,
             "the model has no animated build: drawn as it stands"
@@ -417,6 +460,7 @@ fn load_and_upload(
             }
         }
     }
+    show_attachments(&mut skinned.attachments, shown);
     let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
     let bounds = idle_bounds(&skinned);
     Some(PuppetModel {
@@ -443,7 +487,16 @@ fn idle_bounds(skinned: &SkinnedModelData) -> Option<Aabb> {
     Aabb::from_points(points).filter(|b| b.min.is_finite() && b.max.is_finite())
 }
 
-/// Upload the held models of `skinned`'s visible, filled attachment slots (module docs, "Held
+/// Whether a slot is drawn: what the puppet's clips' events last said of it, else its own.
+fn slot_shown(name: &str, shown: bool, events: &BTreeMap<String, bool>) -> bool {
+    events
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map_or(shown, |(_, s)| *s)
+}
+
+/// Upload the held models of `skinned`'s filled attachment slots, hidden ones too (a clip may
+/// show one) (module docs, "Held
 /// models"). A part that cannot be uploaded is left out with a warning; it never stops the puppet.
 fn upload_held(
     renderer: &mut Renderer,
@@ -454,7 +507,7 @@ fn upload_held(
 ) -> Vec<HeldModel> {
     let mut held = Vec::new();
     for attachment in &skinned.attachments {
-        let Some(model) = attachment.model.as_ref().filter(|_| !attachment.hidden) else {
+        let Some(model) = attachment.model.as_ref() else {
             continue;
         };
         let mut parts = Vec::with_capacity(model.parts.len());
@@ -483,6 +536,8 @@ fn upload_held(
         }
         if !parts.is_empty() {
             held.push(HeldModel {
+                name: attachment.name.clone(),
+                shown: !attachment.hidden,
                 bone: attachment.bone,
                 offset: attachment.local_matrix(),
                 parts,
@@ -581,7 +636,10 @@ impl PuppetModelCache {
         if !self.models.contains_key(ep_path) {
             let model = match VfsPath::new(ep_path) {
                 Ok(path) => resolve_model_path(vfs, &path)
-                    .and_then(|model_path| load_and_upload(renderer, vfs, &model_path))
+                    .and_then(|model_path| {
+                        let shown = shown_attachments(vfs, &path);
+                        load_and_upload(renderer, vfs, &model_path, &shown)
+                    })
                     .map(|model| PuppetModel {
                         look: LookParams::read(vfs, ep_path),
                         ..model
@@ -701,6 +759,9 @@ struct Slot {
     /// (module docs on [`rebuild`]'s own corpse pass): its player is fixed once at creation and
     /// never revisited, since a corpse has only ever the one, permanent, death intent.
     living_intent: Option<AnimIntent>,
+    /// The slots its clips' events have hidden or shown, kept for its body (T09-850). A co-op
+    /// client has none: it draws every slot as the model and the parameter file have it.
+    shown: BTreeMap<String, bool>,
     /// The `.cb` animation id `action` plays while the intent is [`AnimIntent::Scripted`], and
     /// which start of it.
     scripted: Option<(String, u64)>,
@@ -735,6 +796,7 @@ impl Slot {
     /// corpse that was alive in `old`.
     fn go_on_from(&mut self, old: &Slot, died: f32) {
         self.fades = old.fades.clone();
+        self.shown.clone_from(&old.shown);
         match (self.living_intent, old.living_intent) {
             (Some(_), Some(intent)) => {
                 self.player = old.player;
@@ -947,6 +1009,7 @@ pub(crate) fn rebuild(
                 player,
                 action: None,
                 living_intent: Some(AnimIntent::Idle),
+                shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
                 body: None,
@@ -983,6 +1046,7 @@ pub(crate) fn rebuild(
                 player,
                 action: None,
                 living_intent: None,
+                shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
                 body: None,
@@ -1119,6 +1183,11 @@ pub(crate) fn pose(
             }
             slot.transform = moved;
         }
+        if let Some(puppet) = world.puppet(id)
+            && slot.shown != puppet.slot_shows.shown
+        {
+            slot.shown.clone_from(&puppet.slot_shows.shown);
+        }
         let fade_seconds = world.macro_blend_seconds(id);
         if let Some(clip) = seat_clip {
             if !slot.seated || slot.player.animation != clip {
@@ -1173,10 +1242,14 @@ pub(crate) fn pose(
                 (Some(old), Some(new)) => !old.same(new),
                 (old, new) => old.is_some() != new.is_some(),
             };
+            // T09-849: an aim or shot clip whose file asks for no blend starts at once.
+            let snap = acted && scripted.as_ref().is_some_and(|(_, play)| play.snap);
             if let Some((animation, at)) = movement {
                 let changed = slot.player.animation != animation
                     || slot.body.map(|b| b.animation) != body.map(|b| b.animation);
-                if acted || (slot.moving && changed) {
+                if snap {
+                    slot.fades.clear();
+                } else if acted || (slot.moving && changed) {
                     slot.fades.replace(before, time);
                 }
                 slot.player = if puppet.is_some_and(|p| lies_down(intent, p)) {
@@ -1197,9 +1270,9 @@ pub(crate) fn pose(
                 }
                 // T09-226: a clip that replaces another (a wound over a walk, a stand after a blow) is
                 // cross-faded from it over the puppet's lerp time; a seat's clip is not.
-                if acted || (restart && !slot.seated) {
+                if !snap && (acted || (restart && !slot.seated)) {
                     slot.fades.replace(before, time);
-                } else if restart {
+                } else if restart || snap {
                     slot.fades.clear();
                 }
             }
@@ -1290,6 +1363,8 @@ pub(crate) struct Playing<'a> {
     /// Seconds into this pass of the animation.
     pub phase: f32,
     pub looped: bool,
+    /// How many passes of a looping animation came before this one (0 for one played once).
+    pub pass: u32,
     pub position: Vec3,
     /// Whether it is an enemy: how far it is heard.
     pub evil: bool,
@@ -1297,6 +1372,16 @@ pub(crate) struct Playing<'a> {
     pub alive: bool,
     /// The water it stands in, if any (T07-065: its steps splash).
     pub wading: Option<ss2_game::fluids::Wading>,
+}
+
+/// How many passes of an animation `length` seconds long came before the one `since` seconds after its start.
+pub(crate) fn pass_of(since: f32, length: f32, looped: bool) -> u32 {
+    if looped && length > 0.0 {
+        // A negative or NaN count is 0.
+        (since / length).floor() as u32
+    } else {
+        0
+    }
 }
 
 /// What everything drawn with a model plays at `time` seconds. A clip a level script started
@@ -1341,6 +1426,7 @@ pub(crate) fn playing<'a>(
             clip: &animation.name,
             phase,
             looped,
+            pass: pass_of(since, animation.duration, looped),
             position: slot.transform.w_axis.truncate(),
             // A body is no longer on the roster: only an enemy's is noisy.
             evil: world
@@ -1616,7 +1702,11 @@ pub(crate) fn attachment_batches(
         let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
             continue;
         };
-        if model.held.is_empty() {
+        if !model
+            .held
+            .iter()
+            .any(|held| slot_shown(&held.name, held.shown, &slot.shown))
+        {
             continue;
         }
         let own;
@@ -1628,6 +1718,9 @@ pub(crate) fn attachment_batches(
             }
         };
         for held in &model.held {
+            if !slot_shown(&held.name, held.shown, &slot.shown) {
+                continue;
+            }
             let Some(world) = attachment_transform(slot.transform, palette, held.bone, held.offset)
             else {
                 continue;
@@ -1743,6 +1836,57 @@ mod rider;
 
 #[cfg(test)]
 mod tests {
+    /// Data-gated: the footballer's file shows the `Ball` slot his model hides and fills.
+    #[test]
+    fn the_footballers_file_shows_his_ball() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let ep = "Content/SeriousSam2/Databases/Puppets/Enemies/Footballer.ep";
+        let path = ss2_vfs::VfsPath::new(ep).unwrap();
+        let shown = super::shown_attachments(&vfs, &path);
+        assert_eq!(shown, ["Ball"]);
+        let model = super::resolve_model_path(&vfs, &path).unwrap();
+        let model = ss2_vfs::VfsPath::new(&model).unwrap();
+        let options = ss2_world::load::LoadOptions::default();
+        let built = ss2_world::load::load_standalone_model(&vfs, &model, &options).unwrap();
+        let mut skinned = built.skinned.unwrap();
+        super::show_attachments(&mut skinned.attachments, &shown);
+        let ball = skinned
+            .attachments
+            .iter()
+            .find(|a| a.name == "Ball")
+            .unwrap();
+        assert!(!ball.hidden && ball.model.is_some());
+    }
+
+    /// T09-850: a clip event hides a slot that is drawn and shows one that is not.
+    #[test]
+    fn a_clip_event_overrides_the_slot_s_own_visibility() {
+        let events = std::collections::BTreeMap::from([("Ball".to_string(), false)]);
+        assert!(!super::slot_shown("ball", true, &events));
+        assert!(super::slot_shown("Bat", true, &events));
+        assert!(!super::slot_shown("Bat", false, &events));
+    }
+
+    /// T09-849: the parameter file's default attachments are drawn though the model hides them.
+    #[test]
+    fn a_slot_the_parameter_file_shows_is_not_hidden() {
+        let slot = |name: &str| super::Attachment {
+            name: name.to_string(),
+            bone: 0,
+            offset: ss2_render_api::skinning::BoneTransform::new(
+                ss2_core::math::Quat::IDENTITY,
+                ss2_core::math::Vec3::ZERO,
+            ),
+            stretch: ss2_core::math::Vec3::ONE,
+            model: None,
+            hidden: true,
+        };
+        let mut slots = [slot("Ball"), slot("Barrel01")];
+        super::show_attachments(&mut slots, &["ball".to_string()]);
+        assert!(!slots[0].hidden && slots[1].hidden);
+    }
+
     use super::*;
 
     use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
@@ -1938,6 +2082,7 @@ mod tests {
             player: model.default_player(),
             action: None,
             living_intent: living.then_some(AnimIntent::Idle),
+            shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
             body: None,
@@ -2002,6 +2147,7 @@ mod tests {
             player: model.default_player(),
             action: None,
             living_intent: living.then_some(AnimIntent::Idle),
+            shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
             body: None,
@@ -2210,6 +2356,7 @@ mod tests {
                 player,
                 action: None,
                 living_intent: None,
+                shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
                 body: None,
@@ -2312,6 +2459,7 @@ mod tests {
             player,
             action: None,
             living_intent: living,
+            shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
             body: None,

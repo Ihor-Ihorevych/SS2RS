@@ -876,6 +876,21 @@ fn report_damage_arms_a_one_shot_damaged_event() {
     assert!(damaged_events(&mut world).is_empty(), "one-shot");
 }
 
+/// T09-855: the original tells the script before it takes the health off, so the blow that kills
+/// is reported and remembered like any other.
+#[test]
+fn a_killing_blow_is_reported_as_damage_too() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    world.action_for_test(e(p), "ReportDamage", &[]);
+    damage(&mut world, 500.0);
+    assert_eq!(
+        damaged_events(&mut world),
+        vec![("Damaged".to_string(), Some(p))]
+    );
+    assert_eq!(world.puppets[&p].script.last_damage, 500);
+}
+
 #[test]
 fn report_damage_ignores_a_heal_a_graze_of_nothing_and_an_ignored_hit() {
     let mut world = GameplayWorld::new();

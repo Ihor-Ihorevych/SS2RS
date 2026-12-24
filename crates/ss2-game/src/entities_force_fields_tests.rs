@@ -516,6 +516,7 @@ fn piece_at(at: Vec3, collision: u32) -> crate::debris::Debris {
         rotation: Quat::IDENTITY,
         bone: String::new(),
         spread: Spread::Point,
+        transfer_velocity: true,
     };
     let mut debris = crate::debris::Debris::default();
     let broke = crate::debris::ModelBreak::new("rock.mdl".into(), at, Quat::IDENTITY, 1.0);

@@ -118,6 +118,11 @@ pub enum BlastKind {
     /// T09-114: a spawn source lets a spawnee go at this moment of its spawn animation
     /// (`CPuppetReleaseSpawneeAnimEvent`); the event's `id` names the attachment it leaves.
     ReleaseSpawnee,
+    /// T09-850: the clip hides an attachment slot of the model (`CHideAttachmentAnimEvent`, the
+    /// thrown ball); the event's `id` names the slot.
+    HideAttachment,
+    /// T09-850: the clip shows a slot again (`CShowAttachmentAnimEvent`).
+    ShowAttachment,
     /// The same in a draw clip, for when it is played backwards to put the tool away (T09-218): its
     /// [`BlastEvent::seconds`] are still counted from the clip's start.
     StoreToolBackwards,
@@ -386,6 +391,8 @@ fn blast_events(
                     (BlastKind::Shoot, "pfae_idBlast")
                 }
                 "CSamMacroEvent" => (BlastKind::Macro, "sme_idEvent"),
+                "CHideAttachmentAnimEvent" => (BlastKind::HideAttachment, "haae_idAttachment"),
+                "CShowAttachmentAnimEvent" => (BlastKind::ShowAttachment, "saae_idAttachment"),
                 "CDrawToolAnimEvent" => (BlastKind::DrawTool, "dtae_fDrawingPeriod"),
                 "CStoreToolAnimEvent" => (BlastKind::StoreTool, "stae_fStoringPeriod"),
                 "CAttachToolAnimEvent" => (BlastKind::AttachTool, "atae_fLerpPeriod"),
@@ -410,7 +417,12 @@ fn blast_events(
             }
             let tool = !matches!(
                 kind,
-                BlastKind::Melee | BlastKind::Shoot | BlastKind::Macro | BlastKind::ReleaseSpawnee
+                BlastKind::Melee
+                    | BlastKind::Shoot
+                    | BlastKind::Macro
+                    | BlastKind::ReleaseSpawnee
+                    | BlastKind::HideAttachment
+                    | BlastKind::ShowAttachment
             );
             let kind = match (tool && e.flags & 4 != 0, kind) {
                 (false, kind) => kind,
@@ -922,6 +934,21 @@ impl ClipTable {
         })
     }
 
+    /// The events of the clip a puppet plays by the id `name`: a clip added by its own name,
+    /// else the term's first clip, else the clip of that name among the terms'.
+    pub(crate) fn events_of(&self, name: &str) -> &[BlastEvent] {
+        self.plain
+            .get(name)
+            .or_else(|| self.entries.get(name).and_then(|a| a.first()))
+            .or_else(|| {
+                self.entries
+                    .values()
+                    .flatten()
+                    .find(|a| a.clip.eq_ignore_ascii_case(name))
+            })
+            .map_or(&[], |a| &a.blasts)
+    }
+
     /// A table from already resolved ids (for tests and for callers that resolve themselves).
     pub fn from_resolved(
         entries: impl IntoIterator<Item = (String, Vec<ClipAlternative>)>,
@@ -1178,5 +1205,29 @@ mod tests {
         assert!((closing[0].moved.w_axis.x - 1.0).abs() < 1e-5);
         assert_eq!(blend_moved(&[], &open, 1.0), open);
         assert!(blend_moved(&open, &[], 1.0).is_empty());
+    }
+
+    /// Data-gated (T09-850): the footballer's throw hides the ball and his reload shows it.
+    #[test]
+    fn the_footballers_clips_hide_and_show_his_ball() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let ep = "Content/SeriousSam2/Databases/Puppets/Enemies/Footballer.ep";
+        let path = puppet_model_path(&vfs, ep).unwrap();
+        let model = ModelClips::load(&vfs, &path).unwrap();
+        for (clip, kind) in [
+            ("FootballPlayer_Fire", BlastKind::HideAttachment),
+            ("FootballPlayer_Reload", BlastKind::ShowAttachment),
+        ] {
+            let found = model.resolve_plain(clip);
+            assert!(
+                found
+                    .blasts
+                    .iter()
+                    .any(|e| e.kind == kind && e.id == "Ball"),
+                "{clip}: {:?}",
+                found.blasts
+            );
+        }
     }
 }

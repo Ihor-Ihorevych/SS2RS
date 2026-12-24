@@ -6,9 +6,9 @@
 //! on its mesh or places, so a later list takes them from the batches held and batches that look alike share them.
 //! Only a look that no held batch has is built. The places and their light are made anew with every list.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::bits::BitsMap;
 use super::passes::{GpuPass, PassLook};
 use super::{AnimatedMaterial, ShadeLook, TextureHandle, WorldBatch};
 
@@ -94,7 +94,7 @@ fn key(
 
 /// The looks a new world list can take from.
 #[derive(Default)]
-pub(super) struct KeptLooks(HashMap<Key, Vec<Arc<GpuBatchLook>>>);
+pub(super) struct KeptLooks(BitsMap<Key, Vec<Arc<GpuBatchLook>>>);
 
 impl KeptLooks {
     /// The look of `b`, when it is held.

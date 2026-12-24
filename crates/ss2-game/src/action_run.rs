@@ -295,6 +295,9 @@ pub enum Movement {
     Free,
     /// The puppet stands still.
     Halt,
+    /// The puppet stands still and turns all the way to its foe, past the angle it may look
+    /// round without turning its body.
+    FaceFoe,
     /// The mover the running series forces on the puppet (`sp_pmcCharacterMover`) steers in the
     /// band's place.
     Forced(crate::movers::MoverKind),
@@ -389,6 +392,8 @@ pub struct ClipPlay {
     /// Times its own speed; below 0 it plays backwards.
     pub speed: f32,
     pub looping: bool,
+    /// It starts at once, with no cross-fade from what was shown before (T09-849).
+    pub snap: bool,
 }
 
 impl Default for ClipPlay {
@@ -397,6 +402,7 @@ impl Default for ClipPlay {
             serial: 0,
             speed: 1.0,
             looping: false,
+            snap: false,
         }
     }
 }
@@ -509,6 +515,14 @@ impl ActionRunner {
             }
         }
         self.latent.as_ref().and_then(find)
+    }
+
+    /// The events of the clip [`Self::animation`] names; empty without one.
+    pub(crate) fn animation_events(&self) -> &[crate::model_clips::BlastEvent] {
+        match (self.animation(), self.clips.as_ref()) {
+            (Some(name), Some(table)) => table.events_of(name),
+            _ => &[],
+        }
     }
 
     /// The clip called `clip` among those resolved for the puppet's model, and the blend time.

@@ -407,6 +407,28 @@ impl GameplayWorld {
         }
     }
 
+    /// What became of the static model of `serial` for what hangs on it (a flare, T06-068): the motion its mover
+    /// has given it since it was placed, or `None` while it is broken or made to disappear, when what hangs on it
+    /// is not there either. One the level does not know has not moved.
+    #[must_use]
+    pub fn hung_on_static(&self, serial: u32) -> Option<Mat4> {
+        let Some(&entity) = self.flow.static_serial.get(&serial) else {
+            return Some(Mat4::IDENTITY);
+        };
+        // The original hides it as the model breaks (any phase: the model's children go) or is shut down.
+        if self.flow.hidden.contains(&entity) || self.static_phase(entity) != 0 {
+            return None;
+        }
+        let carried = self
+            .mover_parts
+            .parts
+            .iter()
+            .position(|p| p.entity == Some(entity) && p.carried.is_some());
+        Some(carried.map_or(Mat4::IDENTITY, |i| {
+            self.mover_part_matrix(i) * self.mover_parts.parts[i].baked.inverse()
+        }))
+    }
+
     /// Where a body that stood at `p` on a part ([`Riding`]) is now that the part has moved, and the
     /// riding to keep for the next tick (T07-061). `None` when the part is gone (it no longer carries
     /// anything).
@@ -478,7 +500,9 @@ impl GameplayWorld {
                 continue;
             };
             let Some((to, riding)) = carried else {
+                // T09-855: what it stood on is gone, so it looks for its floor, walking or not.
                 puppet.riding = None;
+                puppet.ground.unsettle();
                 continue;
             };
             puppet.riding = Some(riding);

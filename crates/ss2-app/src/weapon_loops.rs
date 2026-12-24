@@ -169,6 +169,14 @@ impl SawAudio {
         self.sounds = Some(ids);
     }
 
+    /// Stop the cutting a held trigger keeps; the engine of the saw in hand idles on.
+    pub(crate) fn hush(&mut self, audio: &mut dyn Audio) {
+        if self.state.cutting != SawSound::Silent {
+            self.state.cutting = SawSound::Silent;
+            self.play(audio, 1, SawSound::Silent);
+        }
+    }
+
     /// Something happened to the player's weapons: change what the sources play when the rules
     /// say so.
     pub(crate) fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
@@ -315,7 +323,7 @@ impl BeamAudio {
         }
     }
 
-    fn silence_loop(&mut self, audio: &mut dyn Audio) {
+    pub(crate) fn silence_loop(&mut self, audio: &mut dyn Audio) {
         if let Some(old) = self.looped.take() {
             audio.stop(old, CUT);
         }
@@ -416,7 +424,7 @@ impl ChargeAudio {
         }
     }
 
-    fn silence(&mut self, audio: &mut dyn Audio) {
+    pub(crate) fn silence(&mut self, audio: &mut dyn Audio) {
         if let Some(old) = self.voice.take() {
             audio.stop(old, CUT);
         }

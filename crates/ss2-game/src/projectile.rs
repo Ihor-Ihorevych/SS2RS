@@ -469,7 +469,7 @@ pub struct ProjectileClass {
     /// How a homing projectile finds its target (`bp_fSeek*`, [`SeekParams`]).
     pub seek: SeekParams,
     /// What it takes to shoot it out of the air (T09-785). Only the machine that decides about
-    /// damage needs it: it is saved, not sent ([`Projectile::for_replica`]). This and the two
+    /// damage needs it: it is saved, not sent (`Projectile::for_replica`). This and the two
     /// below stay the last members: a snapshot's positions rest on it.
     #[serde(default, skip_serializing_if = "is_default")]
     pub shot_down: ShotDown,

@@ -114,3 +114,29 @@ fn a_wall_along_the_light_takes_none_and_winding_does_not_matter() {
         laid(&view, &[turned], (0, 1)).is_empty()
     );
 }
+
+/// The triangles `surfaces` leaves out would have taken none of the shadow, so the picture is the same to the bit.
+#[test]
+fn a_triangle_out_of_reach_would_have_taken_no_shadow() {
+    let view = View::new(&person(), Vec3::new(0.5, 1.0, 0.2), &medium()).unwrap();
+    let mut state = 7u32;
+    let mut roll = |span: f32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((state >> 8) as f32 / (1 << 24) as f32 - 0.5) * span
+    };
+    let all: Vec<[Vec3; 3]> = (0..2000)
+        .map(|_| {
+            let at = Vec3::new(roll(12.0), roll(12.0), roll(12.0));
+            [(); 3].map(|()| at + Vec3::new(roll(3.0), roll(3.0), roll(3.0)))
+        })
+        .collect();
+    let near: Vec<_> = all.iter().copied().filter(|t| view.can_reach(t)).collect();
+    assert!(
+        !near.is_empty() && near.len() < all.len() / 2,
+        "{}",
+        near.len()
+    );
+    let whole = laid(&view, &all, (0, 1));
+    assert!(!whole.is_empty());
+    assert_eq!(laid(&view, &near, (0, 1)), whole);
+}

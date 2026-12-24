@@ -44,7 +44,7 @@ A forced moving-animation pose (`en_mapDesiredPose`) overrides the result while 
 
 - **Re-arm:** a step in which the desired y is below 0.01 arms the next jump.
 - **Trigger:** touching the floor, not crouching, desired y at least 0.01, armed, and the floor body does not belong to the carried object.
-- **Effect:** vertical velocity := `max(current vertical velocity, jump multiplier x lpbp_fJumpUpVelocity x desired y)`; the horizontal velocity is unchanged. The pose becomes `PP_FALL` at once, the jump is disarmed, the jump time and the "air control desired" time are set, and the air-control period and factor are taken from the two getters (`bouncer-motor-joint-rules.md` section 2). A jump sound plays when y is at least **0.75**.
+- **Effect:** vertical velocity := `max(current vertical velocity, jump multiplier x lpbp_fJumpUpVelocity x desired y)`; the horizontal velocity is unchanged. The pose becomes `PP_FALL` at once, the jump is disarmed, the jump time and the "air control desired" time are set, and the air-control period and factor are taken from the two getters (`bouncer-motor-joint-rules.md` section 2). A jump sound plays when y is at least **0.75**. (T09-833, data: of the enemies only the Kleer's and the KungFu zombie's sound schemes hold a `Jump` entry and none holds `Land`; a goal-point walker never gets here, section 2; a leap and the obstacle auto-jump set the velocity themselves and say nothing.)
 - **From the water:** in the swim pose, y at least 0.01 and more than **1.0 s** since the last jump gives the same vertical velocity; the pose stays swim and the desired y is set to 0. No re-arm is needed.
 
 ### 4. Speed and forces
@@ -89,6 +89,8 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 - else (it may back up): for **1.0 s** it wants to go backwards, and once it no longer moves forward the tempo is the reverse of the direction to the goal.
 
 `en_fMinSteerR` starts at 10 m, then `ma_fInitialSteerRadius` of the parameters. With `ma_bAdjustSteeringRadius`, a puppet that cannot strafe and whose wanted heading turn is at the limit (`ma_fHeadingAngleForMaxSteering`) measures it (`AdjustMinSteeringRadius`): after more than **0.2 s** of that without a break, at most every **0.1 s**, `R = |linear velocity| / |angular velocity|`; the first value over a zero radius is taken whole, later ones move `en_fMinSteerR` by **0.01** of the difference.
+
+**Ours (T09-849):** the radius is measured the same way, from our heading's turn rate, for the two shipped aircraft that ask for it.
 
 **In the data (T09-815):** no walking enemy sets `ma_bUseSteeringRadius`. The non-strafers that do are aircraft, `dropship_mental.ep` and `simba_bomber.ep`, both with `ma_bSlowDownWhenGPIsInSteerR`.
 

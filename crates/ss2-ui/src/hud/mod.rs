@@ -44,7 +44,7 @@ pub use weapons::{ListedWeapon, VERTICAL_ROWS, WEAPON_COLUMNS, WeaponListShown};
 
 use std::borrow::Cow;
 
-use crate::accessibility::{AccessibilitySettings, SubtitleStyle};
+use crate::accessibility::{AccessibilitySettings, StatusPalette, SubtitleStyle};
 use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
 
@@ -523,6 +523,8 @@ pub struct Hud {
     since: [f32; SHAKING],
     /// How the player wants subtitles drawn (T06-012b): the conversation lines follow its size and box.
     subtitle: SubtitleStyle,
+    /// The status colours of the accessibility options, `None` for the original's (T10-010b).
+    status_palette: Option<StatusPalette>,
 }
 
 impl Default for Hud {
@@ -547,7 +549,14 @@ impl Hud {
             last: [None; SHAKING],
             since: [SHAKE_END; SHAKING],
             subtitle: AccessibilitySettings::default().subtitle_style([1.0; 3]),
+            status_palette: None,
         }
+    }
+
+    /// The colours that say how much health or air is left, for a player who sees some colours alike (T10-010b);
+    /// `None` keeps the original's.
+    pub fn set_status_palette(&mut self, palette: Option<StatusPalette>) {
+        self.status_palette = palette;
     }
 
     /// The player's subtitle size and box (`AccessibilitySettings::subtitle_style`): the conversation lines, which are the
@@ -931,7 +940,11 @@ impl Hud {
             let whole = vital_text_value(value, max) as f32;
             let first = (whole / half).clamp(0.0, 1.0);
             let second = ((whole - half) / half).clamp(0.0, 1.0);
-            draw_bar(m, res, out, cfg.pos, bar, first, second);
+            let status = self
+                .status_palette
+                .filter(|_| matches!(shake_slot, S_HEALTH | S_VEHICLE) && max > 0.0);
+            let bar = status.map_or(*bar, |p| status_bar(bar, p, value / max));
+            draw_bar(m, res, out, cfg.pos, &bar, first, second);
         }
         if let Some(n) = number {
             let (sx, sy) = self.shake(shake_slot, cfg.text.2);
@@ -1067,7 +1080,7 @@ impl Hud {
         let mut cfg = AIR;
         cfg.pos.1 += dy;
         if let Some(bar) = &mut cfg.bar {
-            bar.phase1 = gradient(&AIR_GRADIENT, left);
+            bar.phase1 = air_color(self.status_palette, left);
         }
         self.bar_element(
             m,
@@ -1245,7 +1258,8 @@ impl Hud {
                 // T06-012b: the player's subtitle size and box.
                 look.scale *= self.subtitle.size_factor;
                 look.background = conversation_box(look.background, &self.subtitle);
-                paragraph(m, out, &shown.text, &look);
+                // The style's factor has the text size in it already.
+                paragraph(&m.with_text_scale(1.0), out, &shown.text, &look);
             }
         }
     }
@@ -1311,6 +1325,39 @@ impl<'a> Look<'a> {
             letters: (!fx.letters.is_empty()).then_some((fx, age, repeat)),
         }
     }
+}
+
+/// `bar` in the status colour of a `share` (0 to 1) of health: its holder and first fill, their opacity kept.
+fn status_bar(bar: &BarCfg, palette: StatusPalette, share: f32) -> BarCfg {
+    let [r, g, b] = if share > 0.5 {
+        palette.good
+    } else if share > 0.25 {
+        palette.caution
+    } else {
+        palette.danger
+    };
+    BarCfg {
+        holder: [r, g, b, bar.holder[3]],
+        phase1: [r, g, b, bar.phase1[3]],
+        ..*bar
+    }
+}
+
+/// [`AIR_GRADIENT`] at `left`, in the palette's colours when there is one.
+fn air_color(palette: Option<StatusPalette>, left: f32) -> [f32; 4] {
+    let original = gradient(&AIR_GRADIENT, left);
+    let Some(p) = palette else {
+        return original;
+    };
+    let [low, middle, full] = AIR_GRADIENT.map(|(at, _)| at);
+    let (from, to, t) = if left <= middle {
+        (p.danger, p.caution, (left - low) / (middle - low))
+    } else {
+        (p.caution, p.good, (left - middle) / (full - middle))
+    };
+    let t = t.clamp(0.0, 1.0);
+    let mix = |i: usize| from[i] + (to[i] - from[i]) * t;
+    [mix(0), mix(1), mix(2), original[3]]
 }
 
 /// A bar of `cfg` at `pos`, its two fills `first` and `second` (0 to 1), as `CSimpleHudElement::RenderBar` draws it:
@@ -1433,20 +1480,23 @@ fn number_text(
 ) {
     let mut buf = [0u8; COUNT_BUF];
     let text = format_count(n, &mut buf);
+    let grow = m.text.min(MAX_COUNTER_TEXT);
     if let Some(font) = res.numbers {
-        let px = m.len(scale);
+        let px = m.font_px(scale, font.line_height(), grow);
         font.draw_line(out, text, at, px, align, color);
     } else {
         out.cmds.push(HudCmd::Text {
             pos: at,
             text: Cow::Owned(text.to_owned()),
-            px: m.len(NUMBER_FALLBACK_PX),
+            px: m.font_px(NUMBER_FALLBACK_PX, 1, grow),
             color,
             align,
         });
     }
 }
 
+/// The most the text size makes a counter bigger: it stands at a fixed place between its icon and its bar.
+const MAX_COUNTER_TEXT: f32 = 1.25;
 /// The size of a counter in the fallback font, in canvas units (**chosen**).
 const NUMBER_FALLBACK_PX: f32 = 20.0;
 /// The size of a message in the fallback font, in canvas units (**chosen**).
@@ -1470,7 +1520,7 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
         a * 0.75,
     ]);
     let Some(font) = look.font else {
-        let px = m.len(MESSAGE_FALLBACK_PX);
+        let px = m.font_px(MESSAGE_FALLBACK_PX, 1, m.text);
         out.cmds.push(HudCmd::Text {
             pos: Vec2 {
                 x: mid.x,
@@ -1483,7 +1533,7 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
         });
         return;
     };
-    let px = m.len(look.scale);
+    let px = m.font_px(look.scale, font.line_height(), m.text);
     let max_texels = (m.len(look.width) / px).max(1.0) as i32;
     // The lines are broken at the configuration's own scale; the effects then stretch the block about its place.
     let glyph = Vec2 {

@@ -106,6 +106,7 @@ fn picking_the_test_room_loads_it_and_walking_moves_through_it() {
     let mut a = app();
     run_script(&mut a, tap(KeyCode::Enter)); // New Game
     run_script(&mut a, tap(KeyCode::Enter)); // the only entry: the test room
+    run_script(&mut a, tap(KeyCode::Enter)); // T10-164: the set-up screen's "start game"
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     until_playing(&mut a);
     let start = session(&a).feet();
@@ -696,6 +697,7 @@ fn l_switches_to_flying_and_the_gamepad_start_button_pauses() {
 #[test]
 fn escape_while_loading_goes_back_to_the_picker() {
     let mut a = app();
+    run_script(&mut a, tap(KeyCode::Enter));
     run_script(&mut a, tap(KeyCode::Enter));
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
@@ -2192,6 +2194,69 @@ fn choosing_a_profile_puts_its_saves_and_settings_in_force() {
     assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
 }
 
+/// T09-855: a profile with another language is read in it at once; the sound device is the window's and stays.
+#[test]
+fn another_profile_brings_its_language_and_keeps_the_sound_device() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, saves) = (tmp.path().join("config"), tmp.path().join("saves"));
+    let mut a = app();
+    a.menu.set_original(true);
+    a.settings_path = Some(config.join("settings.toml"));
+    a.options_path = Some(config.join("options.toml"));
+    a.save_dir = Some(saves.clone());
+    a.profiles = Some(crate::profiles::ProfileStore::open(&config, &saves));
+    a.game.output_device = Some("Headphones".to_owned());
+    assert!(a.hud.strings().is_empty(), "English");
+    let activate = UiInput::Nav(NavInput::Activate);
+
+    a.dispatch(activate);
+    a.dispatch(UiInput::Nav(NavInput::Down));
+    a.dispatch(activate);
+    a.dispatch(activate);
+    let second = a.profiles.as_ref().unwrap().paths(1);
+    let german = ss2_game::settings::GameSettings {
+        language: "deu".to_owned(),
+        ..Default::default()
+    };
+    crate::options::save(&crate::options::options_file(&second.settings), &german).unwrap();
+    a.dispatch(activate);
+    assert_eq!(a.profiles.as_ref().unwrap().active(), 1);
+    assert!(!a.hud.strings().is_empty(), "German");
+    assert_eq!(a.game.output_device.as_deref(), Some("Headphones"));
+}
+
+/// T09-855: a held scope goes when the game is held, for the button's release is not heard there.
+#[test]
+fn a_held_scope_goes_with_the_pause_menu_and_a_toggled_one_stays() {
+    use ss2_game::sniper_zoom::ZoomParams;
+    use ss2_ui::accessibility::HoldMode;
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    for (mode, stays) in [(HoldMode::Toggle, true), (HoldMode::Hold, false)] {
+        a.game.accessibility.scope = mode;
+        let mut zoom = SniperZoom::new(ZoomParams {
+            min_factor: 2.0,
+            max_factor: 4.0,
+            full_zooming_time: 0.8,
+            damage: 1.0,
+            zoom_damage: 1.0,
+        });
+        zoom.toggle();
+        a.state.scene = Scene::Playing;
+        let Some(Phase::Playing(p)) = &mut a.phase else {
+            panic!("not playing")
+        };
+        p.sniper_zoom = Some(zoom);
+        a.pause();
+        let Some(Phase::Playing(p)) = &a.phase else {
+            panic!("not playing")
+        };
+        let zoomed = p.sniper_zoom.as_ref().is_some_and(SniperZoom::is_zoomed);
+        assert_eq!(zoomed, stays, "{mode:?}");
+    }
+}
+
 /// T10-095: "Profile Settings" asks for the profile, then shows the page of links; the name changes there, the controls page opens
 /// straight and Back from it shows the page of links again, and a game with no characters to choose says so.
 #[test]
@@ -2208,8 +2273,8 @@ fn the_profile_settings_page_renames_and_opens_the_pages_it_links_to() {
     let activate = UiInput::Nav(NavInput::Activate);
     let down = UiInput::Nav(NavInput::Down);
 
-    // The fourth row of the main menu.
-    for _ in 0..3 {
+    // The fifth row of the main menu.
+    for _ in 0..4 {
         a.dispatch(down);
     }
     a.dispatch(activate);
@@ -2303,6 +2368,57 @@ fn drop_saves(dir: &std::path::Path) {
     crate::save_writer::flush();
     let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
     let _ = std::fs::remove_dir(dir);
+}
+
+/// T09-853: what the host tells a client while his pause menu is up is taken in that frame, not kept for later.
+#[test]
+fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
+    use ss2_game::coop::{CoopReplica, PlayerSlot};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot, queue_event, take_events,
+    };
+    let (mut a, dir) = playing_with_saves("client-events");
+    let (mut host, host_dir) = playing_with_saves("client-events-host");
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.seat_player(PlayerSlot(1), "Ann");
+    queue_event(&mut theirs.session, &NetEvent::TeamOutOfLives);
+    // T09-269: the campaign's end too may come while the menu is up.
+    queue_event(&mut theirs.session, &NetEvent::CampaignEnd(String::new()));
+    let events = take_events(&mut theirs.session);
+    assert!(!events.is_empty());
+    let snapshot = encode_snapshot(&theirs.session, PlayerSlot(1));
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays");
+    };
+    mine.session.become_replica(PlayerSlot(1));
+    apply_snapshot(&mut mine.session, 1, 0, &snapshot);
+    for event in &events {
+        apply_event(&mut mine.session, event);
+    }
+    a.pause();
+    a.advance(1.0 / 60.0);
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays on");
+    };
+    assert!(
+        mine.session.take_replica_events().is_empty(),
+        "nothing waits"
+    );
+    assert!(mine.team_out, "and it was acted on");
+    assert!(a.state.scene == Scene::Playing, "the end takes the screen");
+    drop_saves(&dir);
+    drop_saves(&host_dir);
 }
 
 /// T09-577: a chapter that has begun is saved, so "Continue" comes back to it.
@@ -2406,6 +2522,7 @@ fn a_new_game_or_a_picked_level_drops_the_carry_of_an_earlier_one() {
     a.state.scene = Scene::Playing;
     a.phase = Some(Phase::Picking(a.new_picker()));
     a.pending_carry = carry();
+    a.take_input(UiInput::Nav(NavInput::Activate));
     a.take_input(UiInput::Nav(NavInput::Activate));
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     assert!(a.pending_carry.is_none());
@@ -2576,4 +2693,132 @@ fn the_pause_menus_profile_settings_opens_without_the_list_and_returns_to_the_pa
     );
     assert_eq!(a.menu.screen(), ScreenId::PauseOriginal);
     assert!(matches!(a.phase, Some(Phase::Playing(_))));
+}
+
+/// T09-855: the install's model detail counts, but does not undo a quality that saves on the models.
+#[test]
+fn the_installs_model_detail_does_not_undo_a_saving_quality() {
+    assert_eq!(with_install_bias(0.0, -2.0), -2.0);
+    assert_eq!(with_install_bias(-0.5, -2.0), -2.5);
+    assert_eq!(with_install_bias(2.0, -2.0), 2.0);
+    assert_eq!(with_install_bias(1.0, 0.5), 1.5);
+}
+
+/// T10-012b: a name edited with the pad gets the keyboard on the screen, which takes the pad until the name is done.
+#[test]
+fn a_name_edited_with_the_pad_is_typed_on_the_screens_keyboard() {
+    use ss2_platform_api::{AppHandler, GamepadButton, PlatformEvent};
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, saves) = (tmp.path().join("config"), tmp.path().join("saves"));
+    let mut a = app();
+    a.menu.set_original(true);
+    a.settings_path = Some(config.join("settings.toml"));
+    a.options_path = Some(config.join("options.toml"));
+    a.save_dir = Some(saves.clone());
+    a.profiles = Some(crate::profiles::ProfileStore::open(&config, &saves));
+    let pad = |a: &mut App, button| {
+        for pressed in [true, false] {
+            a.event(PlatformEvent::Input(InputEvent::GamepadButton {
+                pad: ss2_platform_api::GamepadId(0),
+                button,
+                pressed,
+            }));
+        }
+    };
+    // Single player, down to NEW PROFILE, and A opens its name.
+    pad(&mut a, GamepadButton::South);
+    a.dispatch(UiInput::Nav(NavInput::Down));
+    pad(&mut a, GamepadButton::South);
+    assert!(a.profile_naming() && a.pad_in_use);
+    let name = |a: &App| a.profile_screen.as_ref().and_then(|s| s.view().naming);
+    let preset = name(&a).expect("the popup").text;
+    // X deletes a letter, A types the focused one ("q"), then the one to its right.
+    pad(&mut a, GamepadButton::West);
+    pad(&mut a, GamepadButton::South);
+    a.dispatch(UiInput::Nav(NavInput::Right));
+    pad(&mut a, GamepadButton::South);
+    let typed = name(&a).expect("still up").text;
+    assert_eq!(typed, format!("{}qw", &preset[..preset.len() - 1]));
+    assert!(
+        a.pad_in_use,
+        "the keyboard's own keys do not put the pad away"
+    );
+    // Start finishes the name.
+    pad(&mut a, GamepadButton::Start);
+    assert!(!a.profile_naming());
+    assert_eq!(
+        a.profile_screen.as_ref().unwrap().names().last(),
+        Some(&typed)
+    );
+}
+
+/// T09-855: a level change or a lost host closes the page of the player's settings and forgets where it was going.
+#[test]
+fn a_left_level_takes_the_profile_pages_with_it() {
+    for leave in [false, true] {
+        let mut a = app();
+        a.start_level = Some(TEST_ROOM_ID.to_string());
+        until_playing(&mut a);
+        a.pause();
+        a.open_profile_settings();
+        a.dispatch(UiInput::Nav(NavInput::Down));
+        a.dispatch(UiInput::Nav(NavInput::Activate));
+        assert!(a.profile_screen.is_none(), "the controls page is up");
+        if leave {
+            a.leave_game();
+            a.menu.open_main();
+        } else {
+            a.start_loading(TEST_ROOM_ID);
+            a.menu.open_pause();
+        }
+        a.profile_trip_return();
+        assert!(a.profile_screen.is_none(), "leave: {leave}");
+
+        // And the page itself, open when the host goes on.
+        a.open_profile_settings();
+        if leave {
+            a.leave_game();
+        } else {
+            a.start_loading(TEST_ROOM_ID);
+        }
+        assert!(a.profile_screen.is_none(), "leave: {leave}");
+    }
+}
+
+/// T10-155: a co-op client keeps no record of the host's level among its own.
+#[test]
+fn a_co_op_client_keeps_no_record_of_the_hosts_level() {
+    let (mut a, dir) = playing_with_saves("client-records");
+    let records = dir.join("level_records.toml");
+    let _ = std::fs::remove_file(&records);
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.leave_level(Some(TEST_ROOM_ID));
+    a.leave_level(None);
+    assert!(!records.exists());
+    drop_saves(&dir);
+}
+
+/// T09-855: F1 does not put the cheat panel under a page that is open over the pause menu.
+#[test]
+fn the_cheat_panel_does_not_open_under_a_page() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.dev.run("sv_cheats 1");
+    a.pause();
+    a.open_profile_settings();
+    assert!(!a.open_cheats_page());
+    a.profile_screen = None;
+    a.open_coop_menu();
+    assert!(!a.open_cheats_page());
+    a.coop_screen = None;
+    assert!(a.open_cheats_page());
 }

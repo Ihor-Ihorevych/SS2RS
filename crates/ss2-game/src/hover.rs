@@ -45,6 +45,19 @@ use ss2_core::math::{Quat, Vec3};
 
 use crate::hover_joint::Joint;
 
+/// The seconds between two jumps of a rolling ball.
+const BALL_JUMP_PERIOD: f32 = 0.5;
+
+/// How a rolling ball jumps (`rbpp_fMinJumpVelocity`, `rbpp_fMaxJumpVelocity`,
+/// `rbpp_fMaxValidSlopeForJump`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BallJump {
+    /// The upward speed a standing ball adds, and the one at its top rolling speed, m/s.
+    pub jump: (f32, f32),
+    /// The cosine of the steepest floor it jumps off.
+    pub slope_cos: f32,
+}
+
 /// What a hovercraft's parameter file says about its suspension and its jets.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -393,6 +406,32 @@ impl Suspension {
         let share = speed_share.clamp(0.0, 1.0);
         let speed = hover.jump.0 + (hover.jump.1 - hover.jump.0) * share;
         Some(normal * speed)
+    }
+
+    /// The jump of a rolling ball (T09-849): the upward speed to add, between the least and the
+    /// most by `speed_share` (its speed over its top speed, not capped: downhill it may be more
+    /// than 1). `None` when it is in the air, jumped too lately, or the floor is too steep.
+    pub fn ball_jump(
+        &mut self,
+        ball: &BallJump,
+        held: bool,
+        grounded: bool,
+        normal: Vec3,
+        speed_share: f32,
+        dt: f32,
+    ) -> Option<Vec3> {
+        self.since_jump += dt.max(0.0);
+        let normal = normal.try_normalize().unwrap_or(Vec3::Y);
+        if !held
+            || !grounded
+            || ball.jump.1 <= 0.0
+            || self.since_jump <= BALL_JUMP_PERIOD
+            || normal.y < ball.slope_cos
+        {
+            return None;
+        }
+        self.since_jump = 0.0;
+        Some(Vec3::Y * (ball.jump.0 + (ball.jump.1 - ball.jump.0) * speed_share.max(0.0)))
     }
 
     /// Follow the ground's normal `self.ground` (the level when the craft is in the air).

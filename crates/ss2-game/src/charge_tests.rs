@@ -37,6 +37,9 @@ fn leap() -> LeapRecord {
         launch_pitch: 20.0,
         run_away: 0.5,
         wait_after: 0.0,
+        rotate: false,
+        after_animation: String::new(),
+        after_probability: 0.0,
     }
 }
 
@@ -106,6 +109,54 @@ fn a_leap_waits_the_records_wait_twice_after_it() {
         }
     }
     assert!((0.95..1.25).contains(&halted), "{halted}");
+}
+
+/// T09-849: a kung-fu zombie's leap turns to its foe before the second wait.
+#[test]
+fn a_turning_leap_stands_and_looks_at_its_foe_until_it_faces_it() {
+    let record = LeapRecord {
+        run_away: 0.0,
+        wait_after: 0.2,
+        rotate: true,
+        ..leap()
+    };
+    let turning = Movement::FaceFoe;
+    let mut at = ctx(6.0);
+    let mut run = LeapRun::start(&record, &at).unwrap();
+    at.foe_angle_deg = Some(0.0);
+    let mut turned = 0;
+    // Land with the foe behind it.
+    for tick in 0..20 {
+        if tick == 1 {
+            at.foe_angle_deg = Some(150.0);
+        }
+        let step = run.advance(DT, &at, None, &mut Half);
+        assert!(!step.done);
+        turned += usize::from(step.movement == turning);
+    }
+    assert!(turned > 3, "{turned}");
+    at.foe_angle_deg = Some(10.0);
+    let mut left = 0;
+    while !run.advance(DT, &at, None, &mut Half).done {
+        left += 1;
+        assert!(left < 10);
+    }
+    assert!(left >= 2, "the second wait: {left}");
+
+    // The body turns although the foe is inside the angle it may look round (70 degrees).
+    use crate::facing::{Look, TurnInput, Turning, body_cone};
+    let step = Turning::default().step(&TurnInput {
+        yaw: 0.0,
+        dt: DT,
+        want: None,
+        look: Look::At(0.7),
+        moving_rate: 3.0,
+        standing_rate: 3.0,
+        allowed_angle: 0.8,
+        abilities: 0,
+        cone: body_cone(turning, false, 70f32.to_radians()),
+    });
+    assert!(step.turned > 0.2, "{}", step.turned);
 }
 
 #[test]

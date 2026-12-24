@@ -166,8 +166,9 @@ fn client_app(port: u16) -> CoopApp {
 #[test]
 fn a_client_joins_through_a_tcp_tunnel_address() {
     // The host takes the TCP port of its UDP port's number, which another program may hold: then it plays without.
-    // The system says which TCP port is free: UDP ports it picks itself can all lie in a range closed to TCP.
-    let mut app = (0..20)
+    // The system says which TCP port is free: UDP ports it picks itself can all lie in a range closed to TCP. It hands
+    // them out one after another and Windows closes UDP ranges of 100 to 200 ports, so the tries pass over two such.
+    let mut app = (0..500)
         .filter_map(|_| {
             std::net::TcpListener::bind("127.0.0.1:0")
                 .ok()?

@@ -196,6 +196,22 @@ fn a_crate_takes_a_blast_of_pellets_breaks_and_leaves_collision_and_draw() {
 }
 
 #[test]
+fn a_moving_prop_s_break_carries_its_velocity() {
+    let (mut world, ids) = world_with(
+        &[prop(1, [5.0, 0.0, 0.0])],
+        &[(CRATE, data(100, 0, Substitute::None))],
+    );
+    let velocity = Vec3::new(7.0, 0.0, -2.0);
+    let mut body = FreeBody::new(Vec3::new(5.0, 0.0, 0.0), false);
+    body.set_velocity(velocity);
+    world.props.get_mut(&ids[0]).unwrap().loose = Some(body);
+    world.think_mechanisms(0.3);
+    pellets(&mut world, ids[0], 10, 15.0);
+    assert_eq!(world.sync_deaths(), 1);
+    assert_eq!(world.take_model_breaks()[0].velocity, velocity);
+}
+
+#[test]
 fn a_prop_whose_model_has_no_destruction_data_is_unhurtable() {
     let (mut world, ids) = world_with(&[prop(1, [0.0; 3])], &[]);
     pellets(&mut world, ids[0], 50, 100.0);
@@ -981,6 +997,12 @@ fn a_prop_of_a_model_stored_in_the_world_has_its_hulls_and_is_free() {
         world.in_world_prop_models().into_iter().collect::<Vec<_>>(),
         [(9, "\nworld#9".to_string())]
     );
+    // Broken into a file model when the level is uploaded: a restart shows the whole one again.
+    world.props.get_mut(&id).unwrap().model_path = Some("content/broken.mdl".to_string());
+    assert_eq!(
+        world.in_world_prop_models().into_iter().collect::<Vec<_>>(),
+        [(9, "\nworld#9".to_string())]
+    );
 }
 
 #[test]
@@ -1111,4 +1133,21 @@ fn a_platform_falls_when_a_script_unlinks_its_last_tie_to_the_world() {
     );
     world.external_joint_action(&joints[1..], "Unlink", &[]);
     assert!(released(&world, platform));
+}
+
+#[test]
+fn a_model_stored_in_the_world_gets_the_hulls_of_what_it_breaks_into() {
+    let record =
+        Record::new(1, "SPropEntity").member("SPropEntity", "200", RecordValue::Ref(Some(9)));
+    let next = Substitute::Model(BROKEN.to_string());
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(std::slice::from_ref(&record));
+    let id = report.entities[0].1.unwrap();
+    world
+        .prop_models
+        .insert("\nworld#9".to_string(), Some(data(100, 0, next)));
+    assert_eq!(world.props[&id].model_key().as_deref(), Some("\nworld#9"));
+    world.resolve_props(&ss2_vfs::MemoryVfs::new());
+    // Read (and here found missing): it is known when the first phase breaks.
+    assert!(world.prop_models.contains_key(BROKEN));
 }

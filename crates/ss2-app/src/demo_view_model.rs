@@ -7,10 +7,13 @@
 //! over the demo's timeline (seconds from the recording's first step), so one lookup ([`Ghost::at`]) and one
 //! renderer serve both.
 
-use ss2_core::math::Vec3;
+use std::collections::BTreeMap;
+
+use ss2_core::math::{Mat4, Vec3};
 use ss2_format_dem::classes::class_name;
 use ss2_format_dem::members::Thing;
-use ss2_format_dem::timeline::{EntityRecord, Role, Timeline};
+use ss2_format_dem::timeline::{DoorSample, EntityRecord, Role, Timeline};
+use ss2_game::weapon_data::weapon_named;
 use ss2_platform_api::KeyCode;
 use ss2_ui::{CANVAS_H, CANVAS_W};
 
@@ -189,9 +192,14 @@ impl Ghost {
 
 /// The original's projectiles and run-time pickups, as ghosts that only move and vanish (the level's own
 /// pickups arrive without a class in the stream and are not among them). The flag is true for a projectile.
-pub(crate) fn things(tl: &Timeline) -> Vec<(bool, Ghost)> {
+pub(crate) fn things(tl: &Timeline, level_items: &[LevelItem]) -> Vec<(bool, Ghost)> {
     tl.entities
         .iter()
+        // the level's own pickups are drawn where the level has them
+        .filter(|e| {
+            e.level_id
+                .is_none_or(|id| level_items.iter().all(|i| i.level_id != id))
+        })
         .filter_map(|e| {
             let projectile = match e.thing()? {
                 Thing::Projectile => true,
@@ -203,9 +211,107 @@ pub(crate) fn things(tl: &Timeline) -> Vec<(bool, Ghost)> {
                 let class = e.class_code.and_then(class_name).unwrap_or("?");
                 ghost.name = class.trim_end_matches("Entity").to_string();
             }
+            if !projectile {
+                // A dropped pickup's model is its body, not a parameter file; a picked one is gone.
+                ghost.params = e.model.clone();
+                ghost.gone = picked_at(tl, e).map(|t| tl.seconds(t)).or(ghost.gone);
+            }
             Some((projectile, ghost))
         })
         .collect()
+}
+
+/// When the original said the pickup `e` was picked up.
+pub(crate) fn picked_at(tl: &Timeline, e: &EntityRecord) -> Option<i64> {
+    tl.calls
+        .iter()
+        .find(|c| c.name == Some("OnItemPicked") && c.handle == e.handle && e.exists_at(c.time))
+        .map(|c| c.time)
+}
+
+/// A pickup the level itself holds, where our loading of the level has it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LevelItem {
+    /// The entity's id in the level file.
+    pub level_id: u32,
+    /// The model (or wrapper) file it shows.
+    pub model: String,
+    /// Where and how it is drawn.
+    pub transform: Mat4,
+    /// When the original's player (or anyone) took it.
+    pub gone: Option<f64>,
+}
+
+/// When each level pickup among `items` was taken or deleted in the recording.
+pub(crate) fn mark_taken(tl: &Timeline, items: &mut [LevelItem]) {
+    for item in items {
+        item.gone = tl
+            .entities
+            .iter()
+            .filter(|e| e.level_id == Some(item.level_id))
+            .find_map(|e| picked_at(tl, e).or(e.deleted_at))
+            .map(|t| tl.seconds(t));
+    }
+}
+
+/// How open (0 closed to 1 open) a door with an opening clip of `duration` seconds is when the
+/// original last said `sample`. A door it never spoke of stands as the level has it: closed.
+pub(crate) fn door_openness(sample: Option<DoorSample>, duration: f32) -> f32 {
+    let Some(sample) = sample else {
+        return 0.0;
+    };
+    let along = if duration > 0.0 {
+        (sample.offset / duration).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    match sample.state {
+        Some(2) => 1.0 - along,
+        Some(3) => along,
+        Some(4) => 1.0,
+        _ => 0.0,
+    }
+}
+
+/// Links each original enemy alive at `t` to our nearest living enemy of the same kind (several may
+/// share one of ours): `(index of the original, index of ours)` into `ghosts`.
+pub(crate) fn links(ghosts: &[Ghost], t: f64) -> Vec<(usize, usize)> {
+    let alive = |side: Side| {
+        ghosts.iter().enumerate().filter_map(move |(i, g)| {
+            let s = g.at(t)?;
+            (g.side == side && g.role == Role::Enemy && s.alive).then_some((i, g, s.pos))
+        })
+    };
+    alive(Side::Original)
+        .filter_map(|(i, g, at)| {
+            alive(Side::Ours)
+                .filter(|(_, o, _)| o.name.eq_ignore_ascii_case(&g.name))
+                .min_by(|a, b| {
+                    (a.2 - at)
+                        .length_squared()
+                        .total_cmp(&(b.2 - at).length_squared())
+                })
+                .map(|(j, _, _)| (i, j))
+        })
+        .collect()
+}
+
+/// The direction a shot with `track` flies at `t` (a unit vector): from the sample before `t` to the
+/// one after it, the first or last step at the ends; `-Z` for a shot that never moved.
+pub(crate) fn flight_direction(track: &[Sample], t: f64) -> Vec3 {
+    let i = track
+        .partition_point(|s| s.t <= t)
+        .clamp(1, track.len().saturating_sub(1).max(1));
+    match (track.get(i - 1), track.get(i)) {
+        (Some(a), Some(b)) => (b.pos - a.pos).try_normalize().unwrap_or(Vec3::NEG_Z),
+        _ => Vec3::NEG_Z,
+    }
+}
+
+/// Whether the tool file is the left hand's (`..._L.ctl`).
+fn is_left(file: &str) -> bool {
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    stem.ends_with("_L") || stem.ends_with("_l")
 }
 
 /// The short name of a weapon's tool file (`.../PlayerWeapon_DoubleShotgun_L.ctl`: `DoubleShotgun`).
@@ -323,6 +429,8 @@ pub(crate) struct Controls {
     pub show_original: bool,
     /// Draw our entities.
     pub show_ours: bool,
+    /// Join each original enemy to our nearest of the same kind.
+    pub links: bool,
     /// Draw the labels (type, health).
     pub labels: bool,
     /// Draw a box and heading line for every entity, models or not.
@@ -344,6 +452,7 @@ impl Controls {
             camera: CameraMode::Follow,
             show_original: true,
             show_ours: true,
+            links: true,
             labels: true,
             boxes: false,
             rise: false,
@@ -426,6 +535,7 @@ impl Controls {
             }
             KeyCode::O => self.show_original = !self.show_original,
             KeyCode::U => self.show_ours = !self.show_ours,
+            KeyCode::K => self.links = !self.links,
             KeyCode::L => self.labels = !self.labels,
             KeyCode::B => self.boxes = !self.boxes,
             _ => return false,
@@ -456,6 +566,10 @@ pub(crate) struct DemoModel {
     pub player_tools: Vec<(f64, u8, Option<String>)>,
     /// The original's projectiles (flag true) and run-time pickups.
     pub things: Vec<(bool, Ghost)>,
+    /// The level's own pickups.
+    pub level_items: Vec<LevelItem>,
+    /// What the original said of the level's doors, by level id: `(time, door)`.
+    pub doors: BTreeMap<u32, Vec<(f64, DoorSample)>>,
     /// The recording's length in seconds.
     pub duration: f64,
 }
@@ -466,6 +580,36 @@ impl DemoModel {
         self.ghosts
             .iter()
             .find(|g| g.side == Side::Original && g.role == Role::Player)
+    }
+
+    /// The weapons the original player held at `t`, right and left, as weapon numbers.
+    pub(crate) fn held_weapons(&self, t: f64) -> [Option<u16>; 2] {
+        self.held_files(t)
+            .map(|f| f.and_then(|f| weapon_named(weapon_name(f))))
+    }
+
+    /// The tool files in the right and in the left hand at `t`. The file says which hand it is
+    /// (`_R`, `_L`): the recording's two members are not in the same order in every demo.
+    fn held_files(&self, t: f64) -> [Option<&str>; 2] {
+        let mut held = [None; 2];
+        for hand in [0, 1] {
+            let file = self
+                .player_tools
+                .iter()
+                .rev()
+                .find(|(s, h, _)| *h == hand && *s <= t)
+                .and_then(|(_, _, f)| f.as_deref());
+            if let Some(file) = file {
+                held[usize::from(is_left(file))] = Some(file);
+            }
+        }
+        held
+    }
+
+    /// How open the door with level id `id` is at `t`, its clip `duration` seconds long.
+    pub(crate) fn door_at(&self, id: u32, t: f64, duration: f32) -> f32 {
+        let sample = self.doors.get(&id).and_then(|s| step_value(s, t));
+        door_openness(sample, duration)
     }
 
     /// The level's name: the world file's name without folders or extension.
@@ -482,6 +626,14 @@ impl DemoModel {
         } else {
             "playing"
         };
+        let linked = links(&self.ghosts, t);
+        let apart: f32 = linked
+            .iter()
+            .filter_map(|&(i, j)| {
+                Some((self.ghosts[i].at(t)?.pos - self.ghosts[j].at(t)?.pos).length())
+            })
+            // (an empty `sum` is -0.0, which prints its sign)
+            .fold(0.0, |a, d| a + d);
         let mut lines = vec![
             format!(
                 "{} ({})  t {:.2} / {:.2} s  x{}  {}",
@@ -493,11 +645,13 @@ impl DemoModel {
                 state
             ),
             format!(
-                "enemies alive: ORIGINAL {}  OURS {}   NPCs: {} / {}",
+                "enemies alive: ORIGINAL {}  OURS {}   NPCs: {} / {}   linked {} ({:.1} apart)",
                 alive_count(&self.ghosts, Side::Original, Role::Enemy, t),
                 alive_count(&self.ghosts, Side::Ours, Role::Enemy, t),
                 alive_count(&self.ghosts, Side::Original, Role::Npc, t),
                 alive_count(&self.ghosts, Side::Ours, Role::Npc, t),
+                linked.len(),
+                apart / linked.len().max(1) as f32,
             ),
         ];
         let health = step_value(&self.player_health, t).map_or("?".to_string(), |h| h.to_string());
@@ -507,25 +661,14 @@ impl DemoModel {
         lines.push(format!(
             "player health/armour: original {health}/{armor}  ours {ours}"
         ));
-        let held = |hand: u8| {
-            self.player_tools
-                .iter()
-                .rev()
-                .find(|(s, h, _)| *h == hand && *s <= t)
-                .and_then(|(_, _, f)| f.as_deref())
-                .map_or("-", weapon_name)
-        };
-        lines.push(format!(
-            "original holds: right {}  left {}",
-            held(0),
-            held(1)
-        ));
+        let [right, left] = self.held_files(t).map(|f| f.map_or("-", weapon_name));
+        lines.push(format!("original holds: right {right}  left {left}"));
         lines
     }
 }
 
 /// The key help shown at the bottom of the window.
-pub(crate) const HELP: &str = "Space pause  1/2/3 speed  arrows scrub (Shift: 5 s)  , .  Home/End  F camera  O/U/L/B show  drag bar  F12 shot";
+pub(crate) const HELP: &str = "Space pause  1/2/3 speed  arrows scrub (Shift: 5 s)  , .  Home/End  F camera  O/U/L/B/K show  drag bar  F12 shot";
 
 #[cfg(test)]
 mod tests {
@@ -685,28 +828,58 @@ mod tests {
             class_code,
             body: Vec::new(),
         };
+        // member 20 (the body model) as string 7
+        let dropped = Message::CreateEntity {
+            handle: 6,
+            level_id: u32::MAX,
+            module: 0,
+            class_code: 86_274,
+            body: vec![0xA5, 0xE0, 0x00],
+        };
+        let held_by_the_level = Message::CreateEntity {
+            handle: 7,
+            level_id: 900,
+            module: 0,
+            class_code: 86_274,
+            body: Vec::new(),
+        };
         let demo = Demo {
             recorder_slot: 16,
             start_time: 0,
             blocks: vec![Block {
                 time: 0,
-                // a projectile, a health pickup, debris, a prop, a weapon
+                // a projectile, a health pickup, debris, a prop, a weapon, a dropped pickup and one
+                // of the level's own
                 messages: vec![
+                    Message::StringIndex {
+                        string: b"a.mdl".to_vec(),
+                        index: 7,
+                    },
                     create(1, 0x16017),
                     create(2, 86_274),
                     create(3, 0x16013),
                     create(4, 0x19001),
                     create(5, 0x17016),
+                    dropped,
+                    held_by_the_level,
                 ],
             }],
         };
-        let listed: Vec<(bool, String)> = things(&Timeline::build(&demo))
-            .into_iter()
-            .map(|(projectile, g)| (projectile, g.name))
+        let level = [LevelItem {
+            level_id: 900,
+            model: "a.mdl".into(),
+            transform: Mat4::IDENTITY,
+            gone: None,
+        }];
+        let all = things(&Timeline::build(&demo), &level);
+        let listed: Vec<(bool, &str, Option<&str>)> = all
+            .iter()
+            .map(|(projectile, g)| (*projectile, g.name.as_str(), g.params.as_deref()))
             .collect();
-        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert_eq!(listed.len(), 3, "{listed:?}");
         assert!(listed[0].0);
-        assert_eq!(listed[1], (false, "SHealthItemM".to_string()));
+        assert_eq!(listed[1], (false, "SHealthItemM", None));
+        assert_eq!(listed[2], (false, "SHealthItemM", Some("a.mdl")));
     }
 
     #[test]
@@ -725,6 +898,102 @@ mod tests {
         c.pointer_button(true);
         assert!(!c.dragging, "a click elsewhere does nothing");
         assert_eq!(c.playback.time, 100.0);
+    }
+
+    #[test]
+    fn each_original_enemy_is_linked_to_our_nearest_of_its_kind() {
+        let made = |side: Side, name: &str, x: f32| {
+            let mut g = ghost(&[(0.0, x, 0.0), (9.0, x, 0.0)]);
+            g.side = side;
+            g.name = name.to_string();
+            g
+        };
+        let mut dead = made(Side::Ours, "Kleer", 0.0);
+        dead.died = Some(0.0);
+        let ghosts = vec![
+            made(Side::Original, "Kleer", 0.0),
+            made(Side::Original, "Kleer", 10.0),
+            made(Side::Original, "Kamikaze", 20.0),
+            dead,
+            made(Side::Ours, "Kleer", 9.0),
+            made(Side::Ours, "Kleer", 30.0),
+            made(Side::Ours, "Orc", 20.0),
+        ];
+        // both are nearest to ours at 9; no kind of ours, no link; the dead one is passed over
+        assert_eq!(links(&ghosts, 1.0), vec![(0, 4), (1, 4)]);
+    }
+
+    #[test]
+    fn a_door_is_as_open_as_the_original_last_said() {
+        let said = |state: u32, offset: f32| {
+            Some(DoorSample {
+                state: Some(state),
+                offset,
+                locked: None,
+            })
+        };
+        assert_eq!(door_openness(None, 0.5), 0.0);
+        assert_eq!(door_openness(said(1, 0.3), 0.5), 0.0);
+        assert_eq!(door_openness(said(3, 0.125), 0.5), 0.25);
+        assert_eq!(door_openness(said(4, 0.0), 0.5), 1.0);
+        assert_eq!(door_openness(said(2, 0.125), 0.5), 0.75);
+        assert_eq!(door_openness(said(3, 0.9), 0.5), 1.0);
+    }
+
+    #[test]
+    fn a_shot_looks_the_way_it_flies() {
+        let g = ghost(&[(0.0, 0.0, 0.0), (0.1, 2.0, 0.0), (0.2, 4.0, 0.0)]);
+        for t in [0.0, 0.05, 0.2, 9.0] {
+            assert_eq!(flight_direction(&g.track, t), Vec3::X, "{t}");
+        }
+        assert_eq!(flight_direction(&g.track[..1], 0.0), Vec3::NEG_Z);
+    }
+
+    #[test]
+    fn a_pickup_is_gone_once_the_original_took_it() {
+        use ss2_format_dem::{Block, Demo, Message};
+        let demo = Demo {
+            recorder_slot: 16,
+            start_time: 0,
+            blocks: vec![
+                Block {
+                    time: 0,
+                    messages: vec![Message::CreateEntity {
+                        handle: 7,
+                        level_id: 900,
+                        module: 0,
+                        class_code: 86_274,
+                        body: Vec::new(),
+                    }],
+                },
+                Block {
+                    time: 2 << 32,
+                    messages: vec![Message::Rpc {
+                        reliable: false,
+                        flags: 0,
+                        handle: 7,
+                        function: 93,
+                        args: vec![0; 8],
+                    }],
+                },
+            ],
+        };
+        let mut items = vec![
+            LevelItem {
+                level_id: 900,
+                model: "a.mdl".into(),
+                transform: Mat4::IDENTITY,
+                gone: None,
+            },
+            LevelItem {
+                level_id: 901,
+                model: "a.mdl".into(),
+                transform: Mat4::IDENTITY,
+                gone: None,
+            },
+        ];
+        mark_taken(&Timeline::build(&demo), &mut items);
+        assert_eq!((items[0].gone, items[1].gone), (Some(2.0), None));
     }
 
     #[test]
@@ -753,6 +1022,8 @@ mod tests {
                 (4.0, 0, None),
             ],
             things: vec![],
+            level_items: vec![],
+            doors: BTreeMap::new(),
             duration: 10.0,
         };
         let mut c = Controls::new(10.0);
@@ -771,6 +1042,7 @@ mod tests {
             lines[2]
         );
         assert_eq!(lines[3], "original holds: right Uzi  left -");
+        assert_eq!(model.held_weapons(3.5), [Some(4), Some(4)]);
         c.playback.seek(6.0);
         c.playback.paused = true;
         let lines = model.overlay_lines(&c);
@@ -778,5 +1050,11 @@ mod tests {
         assert!(lines[0].contains("PAUSED"));
         assert!(lines[1].contains("ORIGINAL 2"), "{}", lines[1]);
         assert!(lines[2].contains("original 80/25"), "{}", lines[2]);
+        // the left hand's file in the first member is still the left hand's
+        let swapped = DemoModel {
+            player_tools: vec![(0.0, 0, Some("a/PlayerWeapon_Uzi_L.ctl".into()))],
+            ..model
+        };
+        assert_eq!(swapped.held_weapons(1.0), [None, Some(4)]);
     }
 }

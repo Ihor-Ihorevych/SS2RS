@@ -218,3 +218,55 @@ fn left_and_right_move_the_focused_mod_and_still_page_the_other_lists() {
     load.focus_file("b");
     assert_eq!(load.handle(UiInput::Nav(NavInput::Left)), None);
 }
+
+#[test]
+fn a_player_is_thrown_out_only_after_a_yes() {
+    let player = |file: &str, name: &str| SlotEntry::new(file, name, "", "");
+    let mut screen = SlotScreen::new(
+        SlotMode::Players,
+        vec![player("1:Ann", "Ann"), player("2:Bo", "Bo")],
+    );
+    nav(&mut screen, NavInput::Down);
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert_eq!(screen.view().confirm.unwrap().name, "Bo");
+    assert_eq!(nav(&mut screen, NavInput::Activate), None, "no comes first");
+    nav(&mut screen, NavInput::Activate);
+    nav(&mut screen, NavInput::Left);
+    // Ann leaves while it is asked: the question stays with Bo.
+    screen.set_entries(vec![player("2:Bo", "Bo")]);
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(SlotCommand::Load("2:Bo".to_string()))
+    );
+}
+
+#[test]
+fn the_question_goes_when_the_player_it_is_about_leaves() {
+    let player = |file: &str, name: &str| SlotEntry::new(file, name, "", "");
+    let mut screen = SlotScreen::new(SlotMode::Players, vec![player("1:Ann", "Ann")]);
+    nav(&mut screen, NavInput::Activate);
+    nav(&mut screen, NavInput::Left);
+    // Another player takes the seat.
+    screen.set_entries(vec![player("1:Cy", "Cy")]);
+    assert!(!screen.asking());
+    screen.set_entries(Vec::new());
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+}
+
+/// T09-855: a list redone every frame (the players of a co-op game) stays where the wheel left it.
+#[test]
+fn a_redone_list_keeps_its_scroll_and_its_focus() {
+    let mut screen = SlotScreen::new(SlotMode::Players, entries(VISIBLE_ROWS + 5));
+    screen.wheel(-2.0);
+    let scrolled = screen.scroll;
+    assert!(scrolled > 0);
+    screen.refresh_entries(entries(VISIBLE_ROWS + 5));
+    assert_eq!((screen.scroll, screen.focus()), (scrolled, 0));
+    // The focus follows its player when one above him leaves, and a shorter list is not scrolled past its end.
+    nav(&mut screen, NavInput::Down);
+    nav(&mut screen, NavInput::Down);
+    screen.wheel(-10.0);
+    screen.refresh_entries(entries(VISIBLE_ROWS + 5).split_off(1));
+    assert_eq!(screen.focused().unwrap().file, "save_0002.ss2save");
+    assert_eq!(screen.scroll, screen.max_scroll());
+}

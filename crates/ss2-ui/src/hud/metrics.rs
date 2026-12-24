@@ -11,6 +11,7 @@
 //! The HUD is drawn in **window pixels**; the app turns them into canvas units with the renderer's own canvas
 //! (`ss2_ui::Canvas::to_canvas`), the way the cutscene bars are.
 
+use crate::accessibility::TEXT_SCALE_RANGE;
 use crate::geometry::{Rect, Vec2};
 
 /// The width of the original's HUD canvas.
@@ -48,6 +49,10 @@ pub struct HudMetrics {
     pub scale: f32,
     /// The player's UI size (T10-080), 1.0 unless set: each element of the HUD takes it through [`HudMetrics::anchored`].
     pub user: f32,
+    /// The player's text size (the accessibility option, T10-010b), 1.0 unless set: only letters take it.
+    pub text: f32,
+    /// The lowest line of text, window pixels, on a display whose system scale factor is above 100 % (T10-057b); 0 is none.
+    pub min_text_px: f32,
 }
 
 impl HudMetrics {
@@ -94,6 +99,8 @@ impl HudMetrics {
             area,
             scale: (area.w / HUD_W).min(area.h / HUD_H),
             user: 1.0,
+            text: 1.0,
+            min_text_px: 0.0,
         })
     }
 
@@ -107,6 +114,35 @@ impl HudMetrics {
             1.0
         };
         self
+    }
+
+    /// These metrics with letters `text` times as big.
+    #[must_use]
+    pub fn with_text_scale(mut self, text: f32) -> Self {
+        self.text = if text.is_finite() && text > 0.0 {
+            text.clamp(TEXT_SCALE_RANGE.0, TEXT_SCALE_RANGE.1)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// These metrics with no line of text below `px` window pixels.
+    #[must_use]
+    pub fn with_min_text(mut self, px: f32) -> Self {
+        self.min_text_px = if px.is_finite() { px.max(0.0) } else { 0.0 };
+        self
+    }
+
+    /// Window pixels per texel of a bitmap font whose lines are `line_height` texels high, drawn at `scale` canvas units
+    /// per texel and `grow` times as big; raised so that a line is never below [`HudMetrics::min_text_px`].
+    pub fn font_px(&self, scale: f32, line_height: i32, grow: f32) -> f32 {
+        let px = self.len(scale) * grow;
+        if self.min_text_px > 0.0 && line_height > 0 && px > 0.0 {
+            px.max(self.min_text_px / line_height as f32)
+        } else {
+            px
+        }
     }
 
     /// The metrics of the element that stands at HUD canvas point `at`: its sizes, and its distances from the corner, edge or middle of the HUD area
@@ -139,6 +175,8 @@ impl HudMetrics {
             scale: self.scale * u,
             // Taken once: the result must not shrink again.
             user: 1.0,
+            text: self.text,
+            min_text_px: self.min_text_px,
             ..*self
         }
     }

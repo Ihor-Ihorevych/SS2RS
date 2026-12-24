@@ -2183,3 +2183,82 @@ fn the_stacked_elements_share_one_running_height() {
     assert_eq!(top(&wet, first), top(&dry, first));
     assert!(top(&wet, second) > top(&dry, second));
 }
+
+#[test]
+fn the_text_size_grows_letters_only_and_a_high_dpi_floor_lifts_small_ones() {
+    let plain = HudMetrics::new(640, 480).expect("a window");
+    let big = plain.with_text_scale(2.0);
+    assert_eq!(big.len(10.0), plain.len(10.0), "places and sizes stay");
+    assert_eq!(
+        big.font_px(0.2, 40, big.text),
+        2.0 * plain.font_px(0.2, 40, 1.0)
+    );
+    let floored = plain.with_min_text(24.0);
+    assert_eq!(floored.font_px(0.2, 40, 1.0) * 40.0, 24.0);
+    assert_eq!(floored.font_px(2.0, 40, 1.0), plain.font_px(2.0, 40, 1.0));
+    assert_eq!(plain.with_text_scale(f32::NAN), plain);
+    // A smaller HUD moves its elements in and keeps both.
+    let small = plain.with_user_scale(0.5);
+    let small = small.with_text_scale(2.0).with_min_text(24.0);
+    let element = small.anchored((0.0, HUD_H));
+    assert_eq!((element.text, element.min_text_px), (2.0, 24.0));
+
+    let height = |m: &HudMetrics| {
+        let mut out = HudFrame::default();
+        let res = HudResources {
+            image_size: &size_of,
+            numbers: None,
+            messages: None,
+        };
+        overlays::action_prompt(m, &res, &mut out, "Open");
+        match out.cmds.first() {
+            Some(HudCmd::Text { px, .. }) => *px,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(height(&big), 2.0 * height(&plain));
+}
+
+#[test]
+fn a_menu_line_grows_by_no_more_than_its_row_has_room_for() {
+    let mut out = HudFrame::default();
+    assert_eq!(out.menu_line(40.0), (40.0, 0.0), "as authored by default");
+    out.text_scale = 1.2;
+    let (height, up) = out.menu_line(40.0);
+    assert!((height - 48.0).abs() < 1e-3 && (up - 4.0).abs() < 1e-3);
+    out.text_scale = 2.0;
+    assert_eq!(out.menu_line(40.0).0, 50.0);
+    out.min_text = 60.0;
+    assert_eq!(out.menu_line(40.0).0, 60.0);
+}
+
+#[test]
+fn the_health_bar_and_the_air_take_the_status_colours_and_the_default_keeps_its_own() {
+    let palette = StatusPalette::safe();
+    let [low, middle, full] = AIR_GRADIENT.map(|(at, _)| at);
+    for (at, color) in [
+        (low, palette.danger),
+        (middle, palette.caution),
+        (full, palette.good),
+    ] {
+        let shown = air_color(Some(palette), at);
+        assert!(
+            shown.iter().zip(color).all(|(a, b)| (a - b).abs() < 1e-5),
+            "{shown:?} {color:?}"
+        );
+        assert_eq!(shown[3], gradient(&AIR_GRADIENT, at)[3]);
+        assert_eq!(air_color(None, at), gradient(&AIR_GRADIENT, at));
+    }
+    let bar = HEALTH.bar.expect("a bar");
+    for (share, color) in [
+        (1.0, palette.good),
+        (0.4, palette.caution),
+        (0.1, palette.danger),
+    ] {
+        let shown = status_bar(&bar, palette, share);
+        assert_eq!(shown.phase1[..3], color);
+        assert_eq!(shown.holder[..3], color);
+        assert_eq!(shown.phase1[3], bar.phase1[3]);
+        assert_eq!(shown.phase2, bar.phase2);
+    }
+}

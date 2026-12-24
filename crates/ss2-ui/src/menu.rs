@@ -37,6 +37,8 @@ pub enum ScreenId {
     Difficulty,
     /// The pause menu with the original's labels.
     PauseOriginal,
+    /// The pause menu of a co-op host: with the list of the players (T10-018b).
+    PauseHost,
     /// The cheat panel over the pause menu (T10-157).
     Cheats,
 }
@@ -91,10 +93,14 @@ pub enum MenuCommand {
     OpenProfileSettings,
     /// "Co-op" of the main menu (T08-044): the host shows the host and join screen.
     OpenCoop,
+    /// "Play Demos" of the main menu (T10-165, the original's `lnkPlayDemos`): the host shows the list of the demos.
+    OpenDemos,
     /// "Extras" of the main menu (T10-091): the host shows the list of the game's movies.
     OpenExtras,
     /// "Select Mod" of the main menu (T13-007, the original's `lnkSelectMod`): the host shows the list of the install's mods.
     OpenMods,
+    /// "Players" of a co-op host's pause menu (T10-018b): the host shows who is in the game, to throw one out.
+    OpenPlayers,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
     /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
@@ -162,10 +168,14 @@ pub(crate) enum Action {
     ProfileSettings,
     /// The co-op screen (T08-044).
     Coop,
+    /// The demos (T10-165).
+    Demos,
     /// The movies (T10-091).
     Extras,
     /// The mods of the install (T13-007).
     Mods,
+    /// The players of the game this machine hosts (T10-018b).
+    Players,
     /// Ask the question first (the original's screens): "yes" does what the plain quit would.
     Ask(Question),
     Back,
@@ -198,7 +208,7 @@ pub(crate) fn title(screen: ScreenId) -> &'static str {
         ScreenId::SingleNew | ScreenId::SingleContinue => "Single Player",
         ScreenId::Difficulty => "Select Difficulty",
         ScreenId::Options => "Options",
-        ScreenId::Pause | ScreenId::PauseOriginal => "Paused",
+        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost => "Paused",
         ScreenId::About => "About",
         ScreenId::GameOver => "Game Over",
         ScreenId::Cheats => "Cheats",
@@ -357,6 +367,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Coop,
             },
             Item::Button {
+                label: "PLAY DEMOS",
+                action: Demos,
+            },
+            Item::Button {
                 label: "OPTIONS",
                 action: Open(ScreenId::Options),
             },
@@ -466,6 +480,32 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Ask(Question::LeaveGame),
             },
         ],
+        ScreenId::PauseHost => &[
+            Item::Button {
+                label: "CONTINUE PLAYING",
+                action: Resume,
+            },
+            Item::Button {
+                label: "SAVE GAME",
+                action: SaveGame,
+            },
+            Item::Button {
+                label: "LOAD GAME",
+                action: LoadGame,
+            },
+            Item::Button {
+                label: "PLAYERS",
+                action: Players,
+            },
+            Item::Button {
+                label: "OPTIONS",
+                action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "QUIT",
+                action: Ask(Question::LeaveGame),
+            },
+        ],
         ScreenId::Cheats => &[
             Item::Button {
                 label: "GIVE ALL ITEMS",
@@ -503,6 +543,13 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             },
         ],
     }
+}
+
+fn is_pause(screen: ScreenId) -> bool {
+    matches!(
+        screen,
+        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost
+    )
 }
 
 fn is_single(screen: ScreenId) -> bool {
@@ -621,7 +668,9 @@ impl Menu {
 
     /// Show the pause screen (used when the player presses Escape in game).
     pub fn open_pause(&mut self) {
-        self.stack = vec![if self.original {
+        self.stack = vec![if self.coop_role == CoopRole::Host {
+            ScreenId::PauseHost
+        } else if self.original {
             ScreenId::PauseOriginal
         } else {
             ScreenId::Pause
@@ -632,8 +681,7 @@ impl Menu {
     /// Open the cheat panel over the pause menu (the original's F1); `false` on any other screen
     /// and under a question. The host asks only when cheats are allowed.
     pub fn open_cheats(&mut self) -> bool {
-        let paused = matches!(self.screen(), ScreenId::Pause | ScreenId::PauseOriginal);
-        if !paused || self.question.is_some() {
+        if !is_pause(self.screen()) || self.question.is_some() {
             return false;
         }
         self.pressed = None;
@@ -696,7 +744,7 @@ impl Menu {
 
     /// Show the original's screens and flow (main menu, single player, difficulty), for a host that draws them
     /// with [`crate::menu_skin::MenuSkin`]; off, the placeholder's. A change while the main or pause menu is up
-    /// shows that menu again.
+    /// shows that menu again; a screen opened over the main menu stays.
     pub fn set_original(&mut self, original: bool) {
         if self.original == original {
             return;
@@ -706,8 +754,11 @@ impl Menu {
             panel.set_original(original);
         }
         match self.stack.first() {
-            Some(ScreenId::Pause | ScreenId::PauseOriginal) => self.open_pause(),
-            Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => self.open_main(),
+            Some(&screen) if is_pause(screen) => self.open_pause(),
+            Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => {
+                self.stack[0] = self.main_screen();
+                self.reset_focus();
+            }
             _ => {}
         }
     }
@@ -1074,8 +1125,10 @@ impl Menu {
             Action::Profiles => vec![MenuCommand::OpenProfiles],
             Action::ProfileSettings => vec![MenuCommand::OpenProfileSettings],
             Action::Coop => vec![MenuCommand::OpenCoop],
+            Action::Demos => vec![MenuCommand::OpenDemos],
             Action::Extras => vec![MenuCommand::OpenExtras],
             Action::Mods => vec![MenuCommand::OpenMods],
+            Action::Players => vec![MenuCommand::OpenPlayers],
             Action::Ask(question) => {
                 self.pressed = None;
                 let question = if question == Question::LeaveGame {
@@ -1109,7 +1162,7 @@ impl Menu {
                 self.focus = self.main_focus;
             }
             Vec::new()
-        } else if matches!(self.screen(), ScreenId::Pause | ScreenId::PauseOriginal) {
+        } else if is_pause(self.screen()) {
             vec![MenuCommand::Resume]
         } else {
             Vec::new()
@@ -1137,6 +1190,17 @@ mod tests {
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Title);
         assert_eq!(m.focused(), Some(2));
+    }
+
+    #[test]
+    fn a_screen_over_the_main_menu_stays_when_the_original_screens_come_back() {
+        let mut m = Menu::new(Settings::default());
+        m.open_main();
+        m.open_single();
+        m.set_original(true);
+        assert_eq!(m.screen(), ScreenId::SingleNew);
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.screen(), ScreenId::Title);
     }
 
     #[test]
@@ -1475,6 +1539,27 @@ mod tests {
         assert_eq!(leave_question(CoopRole::None), Question::LeaveGame);
         assert_eq!(leave_question(CoopRole::Client), Question::LeaveCoopClient);
         assert_eq!(leave_question(CoopRole::Host), Question::LeaveCoopHost);
+    }
+
+    #[test]
+    fn only_a_host_s_pause_menu_has_the_players() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        for (role, screen) in [
+            (CoopRole::None, ScreenId::PauseOriginal),
+            (CoopRole::Client, ScreenId::PauseOriginal),
+            (CoopRole::Host, ScreenId::PauseHost),
+        ] {
+            m.set_coop_role(role);
+            m.open_pause();
+            assert_eq!(m.screen(), screen);
+        }
+        nav_n(&mut m, NavInput::Down, 3);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::OpenPlayers]
+        );
+        assert_eq!(nav(&mut m, NavInput::Back), vec![MenuCommand::Resume]);
     }
 
     #[test]

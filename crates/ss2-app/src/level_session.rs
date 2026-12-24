@@ -70,6 +70,8 @@ pub(crate) struct GameData {
     /// The install, its long texts read in the chosen language ([`GameData::set_locale`]).
     vfs: Arc<ss2_vfs::LocalizedVfs>,
     levels: Vec<LevelInfo>,
+    /// The install's folder (T10-165, the demos are read from it); `None` for a file system given ready.
+    root: Option<PathBuf>,
     /// The options screen's crumbs level for the levels loaded from now on ([`GameData::set_crumbs_level`]).
     crumbs_level: AtomicU8,
     /// The mods this run plays with and what was said about the choice (T13-001b).
@@ -131,7 +133,13 @@ impl GameData {
         let mut game = Self::from_vfs(Arc::new(vfs))?;
         game.mods = mods;
         game.loose = loose;
+        game.root = Some(dir.to_path_buf());
         Ok(game)
+    }
+
+    /// The install's folder, when the game was opened from one.
+    pub(crate) fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     /// The loose files watched in the developer mode; `None` without it.
@@ -151,6 +159,7 @@ impl GameData {
         Ok(Self {
             vfs: Arc::new(ss2_vfs::LocalizedVfs::new(vfs)),
             levels,
+            root: None,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
             mods: crate::mod_choice::ModsInUse::default(),
             loose: None,
@@ -446,6 +455,8 @@ pub(crate) struct WorldUpload {
     pub(crate) scenery: crate::scenery_render::SceneryDraws,
     /// The level's own flares, as they were sent (T09-264: the crystals' are sent with them).
     pub(crate) flares: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
+    /// Those that stand now (T06-068: a flare goes with the model it hangs on).
+    pub(crate) flares_shown: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
 }
 
 /// The lightmap a part of a lit placement is drawn with: the placement's `lightmap`, unless the part has no
@@ -939,6 +950,22 @@ pub(crate) fn particle_bias(vfs: &dyn Vfs) -> f32 {
         .unwrap_or(1.0)
 }
 
+/// The model detail the original runs with, as a `lod_bias` to add to the quality's: `ren_fLODBias` in the install's options
+/// file multiplies every switch distance's judged number (its video options write 1.5, 1, 0.75, 0.5 or 0.25 there; the
+/// engine keeps it within 0 to 4), so it is the base-2 logarithm of that; 0 when the file or the line is missing. A
+/// phone does not follow it: the install's value is a PC's choice.
+pub(crate) fn install_lod_bias(vfs: &dyn Vfs) -> f32 {
+    if cfg!(target_os = "android") {
+        return 0.0;
+    }
+    ss2_vfs::VfsPath::new(OPTIONS_FILE)
+        .ok()
+        .and_then(|path| vfs.read(&path).ok())
+        .and_then(|bytes| ini_number(&String::from_utf8_lossy(&bytes), "ren_fLODBias"))
+        .filter(|v| v.is_finite())
+        .map_or(0.0, |v| v.clamp(1.0 / 16.0, 4.0).log2())
+}
+
 /// The anti-aliasing level the original runs with: `gfx_iAntiAliasing` in the install's options file, clamped to 0 to
 /// 4 as the original clamps it, or its shipped 2 when the file or the line is missing. `SS2_ANTI_ALIASING` overrides it
 /// (a diagnostic, to compare pictures).
@@ -1138,6 +1165,27 @@ pub(crate) fn upload_world(
         .filter(|(_, c)| c.is_set())
         .collect();
     renderer.set_placement_culls(&own_culls);
+    // T04-145: the vis groups, which are gone past their box's cull distance.
+    let group = |entity: Option<u32>| entity.and_then(|e| scene.vis_members.get(&e).copied());
+    let placed: Vec<(Mat4, Option<usize>)> = scene
+        .instances
+        .iter()
+        .chain(&scene.movable.instances)
+        .map(|i| (i.transform.matrix(), group(i.entity)))
+        .chain(
+            scene
+                .skinned_instances
+                .iter()
+                .chain(&scene.movable.skinned_instances)
+                .map(|i| (i.transform.matrix(), group(i.entity))),
+        )
+        .collect();
+    let flares: Vec<_> = scene
+        .vis_flares
+        .iter()
+        .map(|&(p, g)| (p, Some(g)))
+        .collect();
+    renderer.set_vis_boxes(&scene.vis_boxes, &placed, &flares);
     for (b, breakable) in scene.breakables.iter().enumerate() {
         let Some((transform, _, _)) = scene.placement(breakable.placement) else {
             continue;
@@ -1476,6 +1524,7 @@ pub(crate) fn upload_world(
         renderer.texture_memory().summary()
     );
     Ok(WorldUpload {
+        flares_shown: flares.clone(),
         flares,
         report,
         static_batches: batches,
@@ -2605,6 +2654,20 @@ mod tests {
     use super::*;
     use ss2_render::RenderError;
     use ss2_vfs::MemoryVfs;
+
+    #[test]
+    fn the_model_detail_is_the_install_s_ren_f_lod_bias_as_a_logarithm() {
+        let mut vfs = MemoryVfs::new();
+        assert_eq!(install_lod_bias(&vfs), 0.0);
+        for (text, bias) in [("0.25", -2.0), ("1", 0.0), ("0", -4.0), ("100", 2.0)] {
+            vfs.insert(
+                OPTIONS_FILE,
+                format!("ren_fLODBias = {text};\r\n").into_bytes(),
+            )
+            .unwrap();
+            assert_eq!(install_lod_bias(&vfs), bias, "{text}");
+        }
+    }
 
     /// The bloom bias comes from the original's own options file, else the engine's default.
     #[test]

@@ -262,6 +262,22 @@ impl App {
             {
                 self.begin_movies(vec![movie], MovieAfter::Nothing);
             }
+            SlotCommand::Load(file)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Demos) =>
+            {
+                self.play_demo(&file);
+            }
+            SlotCommand::Load(player)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Players) =>
+            {
+                self.throw_out(&player);
+            }
             SlotCommand::Load(file) => {
                 let path = self.save_dir.as_ref().map(|dir| dir.join(&file));
                 if let Err(e) = self.load_save(path) {
@@ -327,10 +343,14 @@ impl App {
 
     /// The list on screen: the picture of the focused save's level is made ready first.
     pub(super) fn draw_slots(&mut self, list: &mut DrawList, time: f32) -> bool {
+        self.refresh_players();
         let Some(screen) = &self.slots else {
             return false;
         };
-        let wanted = screen.focused().map(|e| e.level_id.clone());
+        let wanted = screen
+            .focused()
+            .filter(|_| screen.mode() != SlotMode::Players)
+            .map(|e| e.level_id.clone());
         if wanted != self.slots_picture
             && let Some(renderer) = self.renderer.as_mut()
         {

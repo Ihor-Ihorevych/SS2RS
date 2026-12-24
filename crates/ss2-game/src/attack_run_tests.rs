@@ -344,6 +344,7 @@ fn anim(id: &str) -> ShootAnim {
         looping: false,
         period: -1.0,
         scale_speed: false,
+        snap: false,
     }
 }
 
@@ -473,6 +474,33 @@ fn each_shot_starts_the_clip_again() {
     assert_eq!(played.len(), 5);
 }
 
+/// T09-849: a shot's clip starts at once unless the process says to blend into it, and so does
+/// the aim clip.
+#[test]
+fn a_shot_and_its_aim_start_at_once_unless_the_file_blends_them() {
+    for snap in [true, false] {
+        let mut s = series();
+        s.aim_animation = "Aim".into();
+        s.aim_time = 0.2;
+        s.aim_snap = snap;
+        s.animations[0].snap = snap;
+        let mut run = start_series(s, 1, true);
+        let mut seen = Vec::new();
+        for _ in 0..(2.0 / DT) as usize {
+            let step = run.advance(DT, &ctx());
+            if let Some(clip) = run.clip()
+                && seen.last().is_none_or(|(c, _)| c != clip)
+            {
+                seen.push((clip.to_owned(), run.clip_play().snap));
+            }
+            if step.done {
+                break;
+            }
+        }
+        assert_eq!(seen, [("Aim".to_owned(), snap), ("Fire".to_owned(), snap)]);
+    }
+}
+
 #[test]
 fn the_pauses_and_animations_before_the_first_shot_take_their_own_time() {
     let mut s = series();
@@ -554,6 +582,7 @@ fn a_shoot_period_and_the_scaled_animation_speed_set_the_pace_of_the_shots() {
         looping: false,
         period: 0.2,
         scale_speed: true,
+        snap: false,
     }];
     // The 0.4 s clip plays twice as fast: its event at 0.05 s, a shot every 0.2 s.
     let mut run = start_series(s.clone(), 3, true);
@@ -686,6 +715,7 @@ fn a_looping_clip_starts_once_and_its_events_recur_each_pass() {
         looping: true,
         period: -1.0,
         scale_speed: false,
+        snap: false,
     }];
     let mut run =
         ShootRun::start(&process(), Some(&s), Some(&table), draw(3, true), &ctx()).unwrap();

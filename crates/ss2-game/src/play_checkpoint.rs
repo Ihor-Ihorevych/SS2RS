@@ -33,6 +33,7 @@ use ss2_sim::EntityId;
 use super::PlaySession;
 use crate::campaign::PlayerCarry;
 use crate::chapter_start::PlayerBoot;
+use crate::coop::PlayerSlot;
 use crate::entities::{ChapterPlacement, ChapterSave, ResetKind};
 use crate::flames::Flames;
 use crate::items::PlayerPickups;
@@ -56,6 +57,13 @@ pub(super) struct Checkpoint {
     kills: u32,
     /// What the player held, once the owner of the inventory has said.
     pub(super) carry: Option<PlayerCarry>,
+    /// What the other players of a co-op game held when the chapter began, by name (T09-835): the original
+    /// saves and restores each player's own. Those of players who have left since are kept.
+    #[serde(default)]
+    pub(super) seat_carry: Vec<(String, PlayerCarry)>,
+    /// The chapter has begun and the owner of the inventories has not said what they held.
+    #[serde(default)]
+    team_pending: bool,
     /// The lives left, whether they are out, and the score when the chapter began (T09-241).
     #[serde(default)]
     lives: Option<(u32, bool)>,
@@ -95,9 +103,57 @@ impl PlaySession {
         }
     }
 
+    /// Whether a chapter has begun for which the other players' inventories are not known yet
+    /// ([`Self::set_checkpoint_team`]).
+    #[must_use]
+    pub fn checkpoint_wants_team(&self) -> bool {
+        self.checkpoint.as_ref().is_some_and(|c| c.team_pending)
+    }
+
+    /// What the other players hold as the current chapter begins, by name: what a restart gives each of them
+    /// back. One not named keeps what was kept of him before.
+    pub fn set_checkpoint_team(&mut self, team: Vec<(String, PlayerCarry)>) {
+        if let Some(checkpoint) = &mut self.checkpoint
+            && std::mem::take(&mut checkpoint.team_pending)
+        {
+            checkpoint
+                .seat_carry
+                .retain(|(name, _)| team.iter().all(|(n, _)| n != name));
+            checkpoint.seat_carry.extend(team);
+        }
+    }
+
+    /// A player whose inventory was first made after the chapter began (the first frames of a level, a late
+    /// joiner): kept as what he began it with, unless something of his name is kept already.
+    pub fn add_checkpoint_seat(&mut self, name: &str, carry: PlayerCarry) {
+        if let Some(checkpoint) = &mut self.checkpoint
+            && checkpoint.seat_carry.iter().all(|(n, _)| n != name)
+        {
+            checkpoint.seat_carry.push((name.to_owned(), carry));
+        }
+    }
+
+    /// What the player in `slot` held as the chapter began: the local player's own, another's by his name.
+    /// `None` for one who was not there.
+    pub(super) fn saved_carry(&self, slot: PlayerSlot) -> Option<&PlayerCarry> {
+        let checkpoint = self.checkpoint.as_ref()?;
+        if slot == self.local_player() {
+            return checkpoint.carry.as_ref();
+        }
+        let name = self.player_name(slot)?;
+        checkpoint
+            .seat_carry
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, carry)| carry)
+    }
+
     /// Whether the level was put back since the last call: whatever is drawn or heard of it is
-    /// to be made anew.
+    /// to be made anew. The app's scope is dropped with it, so the view is unzoomed here.
     pub fn take_restored(&mut self) -> bool {
+        if self.restored {
+            self.set_sniper_zoom(1.0, 1.0);
+        }
         std::mem::take(&mut self.restored)
     }
 
@@ -128,11 +184,18 @@ impl PlaySession {
         let Some(save) = self.gameplay.chapter_save() else {
             return;
         };
+        let seat_carry = self
+            .checkpoint
+            .take()
+            .map(|c| c.seat_carry)
+            .unwrap_or_default();
         self.checkpoint = Some(Checkpoint {
             save,
             pickups: self.pickups.clone(),
             kills: self.kills,
             carry: None,
+            seat_carry,
+            team_pending: true,
             lives: Some(self.game_mode.lives_state()),
             score: Some(self.game_mode.score()),
             seconds: Some(self.game_mode.frozen_at().unwrap_or(self.play_time)),
@@ -150,6 +213,8 @@ impl PlaySession {
         if self.drive.is_some() {
             self.dismount();
         }
+        // A level with no chapter to go back to still loses these, in every seat alike.
+        self.forget_the_old_world();
         let (Some(level), Some(checkpoint)) =
             (self.level_boot.as_deref(), self.checkpoint.as_mut())
         else {
@@ -158,7 +223,6 @@ impl PlaySession {
         };
         self.gameplay
             .reset_to_chapter_as(level, &mut checkpoint.save, kind);
-        self.pickups = checkpoint.pickups.clone();
         self.kills = checkpoint.kills;
         // Nothing the player rode or held is left of the world before.
         let _ = self.gameplay.leave_ride(self.me());
@@ -172,10 +236,6 @@ impl PlaySession {
         self.impact_marks = Default::default();
         self.last_explosions.clear();
         self.last_kills.clear();
-        self.weapon_contacts.clear();
-        self.player_hits.clear();
-        self.saw_shake = Default::default();
-        self.grip = Default::default();
         self.power_ups = crate::power_ups::PowerUpTimers::new();
         self.throw_wound = None;
         self.fire_taken = self.fire_before;
@@ -188,6 +248,20 @@ impl PlaySession {
             chapter: chapter.to_u64(),
         });
         self.respawn();
+    }
+
+    /// What the seat at play had of the world before a reset: every seat of a team loses it
+    /// alike.
+    pub(super) fn forget_the_old_world(&mut self) {
+        if let Some(checkpoint) = &self.checkpoint {
+            self.pickups = checkpoint.pickups.clone();
+        }
+        self.grip = Default::default();
+        self.saw_shake = Default::default();
+        self.grenade.forget_the_wait();
+        self.weapon_contacts.clear();
+        self.body_terms.clear();
+        self.player_hits.clear();
     }
 
     /// "Restart Chapter" of the in-game menu (T09-241, boot type 3, `chapter-restore-players.md` row 3):
@@ -215,7 +289,7 @@ impl PlaySession {
             for slot in self.seated() {
                 if slot != self.active {
                     self.as_player(slot, |s| {
-                        s.respawn_in_team();
+                        s.boot_at_the_start(slot);
                         s.rebuild_player();
                     });
                 }
@@ -240,8 +314,6 @@ impl PlaySession {
                 if slot != self.active {
                     self.as_player(slot, |s| {
                         s.revive_if_out();
-                        let (feet, _) = s.start_place();
-                        s.teleport(feet);
                         s.sync_player_record();
                     });
                 }
@@ -256,8 +328,18 @@ impl PlaySession {
             return;
         };
         let (lives, score) = (checkpoint.lives, checkpoint.score);
-        if let Some(carry) = &checkpoint.carry {
-            self.vitals = PlayerVitals::spawn(carry.health as f32, carry.armor as f32);
+        let checkpoint_seconds = checkpoint.seconds;
+        // T09-835: each player as he began the chapter; one who was not there as one who joins it.
+        let slot = self.active;
+        let saved = self.saved_carry(slot).map(|c| (c.health, c.armor));
+        let joined = || {
+            (slot != self.local_player())
+                .then(|| self.join_inventory())
+                .flatten()
+                .map(|c| (c.health, c.armor))
+        };
+        if let Some((health, armor)) = saved.or_else(joined) {
+            self.vitals = PlayerVitals::spawn(health as f32, armor as f32);
         }
         if let Some((left, over)) = lives {
             self.game_mode.set_lives_state(left, over);
@@ -265,8 +347,11 @@ impl PlaySession {
         if let Some(score) = score {
             self.game_mode.set_score(score);
         }
-        // T09-802: the chapter's statistics are those of a player who still had lives to lose.
-        self.game_mode.unfreeze();
+        // T09-802: only a level's start counts the statistics again; frozen ones stand at the
+        // chapter's time now.
+        if let Some(seconds) = checkpoint_seconds {
+            self.game_mode.move_frozen(seconds);
+        }
         self.boot = Some(PlayerBoot::Restart);
     }
 

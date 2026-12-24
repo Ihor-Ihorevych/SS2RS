@@ -352,6 +352,9 @@ fn a_leap_with_its_record_takes_off_towards_the_foe() {
             launch_pitch: 0.0,
             run_away: 1.0,
             wait_after: 0.0,
+            rotate: false,
+            after_animation: String::new(),
+            after_probability: 0.0,
         },
     ));
     let c = ExecContext {
@@ -1161,6 +1164,7 @@ fn one_shot_series_take_the_shoot_animations_in_turn() {
         looping: false,
         period: 0.0,
         scale_speed: false,
+        snap: false,
     };
     let (mut brain, _) = brain_with(animation("Dance"));
     brain.attacks.shoot = vec![(

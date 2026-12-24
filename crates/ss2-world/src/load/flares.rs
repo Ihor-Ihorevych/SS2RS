@@ -20,13 +20,14 @@ pub(super) fn flares(
     loader: &mut Loader<'_>,
     flares: &[ss2_format_wld::Flare],
     sky: Option<&Sky>,
-) -> Vec<Flare<u32>> {
+) -> (Vec<Flare<u32>>, Vec<(usize, u32)>) {
     let viewer = sky.map(|s| {
         let reach = s.viewer_value.unwrap_or(s.size * REACH_PER_SIZE);
         (s.translation + Vec3::Y * s.viewer_y, reach)
     });
     let mut files: BTreeMap<String, Option<Vec<FlarePart>>> = BTreeMap::new();
     let mut out = Vec::with_capacity(flares.len());
+    let mut parents = Vec::new();
     for flare in flares {
         let parts = match &flare.configuration {
             FlareSource::Embedded(parts) => parts.clone(),
@@ -84,6 +85,7 @@ pub(super) fn flares(
         // The entity keeps its far distance beyond its near one and its source at least a centimetre.
         let near = flare.near.max(0.0);
         let background = viewer.filter(|(v, reach)| v.distance(flare.translation) <= *reach);
+        parents.extend(flare.parent.map(|parent| (out.len(), parent)));
         out.push(Flare {
             position: background.map_or(flare.translation, |(v, _)| flare.translation - v),
             background: background.is_some(),
@@ -95,5 +97,5 @@ pub(super) fn flares(
             parts,
         });
     }
-    out
+    (out, parents)
 }

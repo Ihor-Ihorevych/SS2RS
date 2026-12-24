@@ -1002,3 +1002,15 @@ fn a_ride_change_undone_before_it_is_heard_raises_nothing() {
     moments.note_riding(true);
     assert_eq!(moments.ride_change, Some(true));
 }
+
+#[test]
+fn an_order_for_a_named_moment_leaves_a_puppet_without_a_handler_its_brain() {
+    let (mut world, id) = world_running(&behavior_with(Vec::new()));
+    let exec = ExecContext::default();
+    let puppet = world.puppet_mut(id).unwrap();
+    assert!(puppet.brain.is_some() && puppet.script.instance.is_none());
+    puppet.script.forced_moment = Some("Missing".to_string());
+    assert_eq!(raise_forced(puppet, &env_for(&exec, &[])), None);
+    assert!(puppet.brain.is_some(), "the brain stays");
+    assert!(puppet.script.forced_moment.is_none(), "the order is spent");
+}

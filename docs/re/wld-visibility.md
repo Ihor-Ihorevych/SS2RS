@@ -11,7 +11,7 @@ Prerequisites: `wld-root.md` (entities, aspects, domains and the grid pool layou
 - **There are no portals, sectors, zones or occlusion data in the worlds.** A scan of all 484 classes in the type tables of the 59 worlds finds exactly three visibility classes: `SVisBoxEntity`, `CVisBoxRenderable` and `CVisGroupRenderable`. (`CPortalEntity`, 54 instances in 22 worlds, is a model entity with a mechanism and animation members: a teleporter-like object, not visibility; `CChapterInfoProperties.ep_bCoopPortalMarker` is a cooperative-play marker.)
 - **A vis box is a hand-placed box that names a group of renderables.** 362 vis boxes in 44 worlds (15 worlds have none). Membership is **explicit**: a renderable's `CRenderable.2` points to its group's box and the box lists its members in `CVisGroupRenderable.1`; the two relations are exact inverses in every world. 71,086 of the 99,187 renderables belong to a group.
 - **Spatial culling uses 2D quadtree grids** (`CRenderableGrid`, `CLightGrid`): every renderable has a rectangle in the X-Z plane stored as grid cells. The vis boxes live in their own grid (`CRenderingDomain.6`); all other renderables are in the second grid (`.7`). This spec gives the exact cell layout (the pool layout is in `wld-root.md`).
-- What the engine does with the groups at run time (show or hide by distance, camera position or script) is not stored and is not specified here.
+- At run time a group is not drawn beyond its box's cull distance, or while the box is occluded ("Run-time behaviour").
 
 ## Evidence
 
@@ -58,6 +58,8 @@ A group is shown or hidden by **GPU hardware occlusion culling of its box**, not
 5. **`CVisBoxRenderable::RenderTest`** (the function that actually performs the query, called back by the renderer) gates its entire body on `SVisBoxProperties.3`/`CVisBoxRenderable.3` being non-zero: **this is the box's own "run occlusion testing" enable bit.** 15 of 362 boxes have it 0: for those, `RenderTest` does nothing at all, so their group's visibility is decided purely by the ordinary frustum test of step 2, never by occlusion.
 6. **`SVisBoxProperties.2`/`CVisBoxRenderable.2`** is confirmed to be the box's **cull distance**: `CVisBoxRenderable::SetCullDistance(float)` stores it in the very member that `AddToRendering` reads and passes into the renderable pipeline's own standard cull-distance test (step 2) — the same mechanism every renderable uses, not something specific to vis groups. 3.0e38 (153 boxes) is "no limit"; the round 70 to 400 values are real world-unit distances beyond which the whole group stops being tested and drawn.
 
+The distance of step 2 is from the eye to the **box** (its nearest point, 0 inside, turned with its placement), not to a member; it is compared, times the view's zoom, with `.2` (the quality bias does not shorten it for a box as large as these, `ren_fCullBiasSizeTreshold`). The cut is hard, without a fade, and a nested box's group needs the outer box too.
+
 So: a group's members are drawn when (a) visibility groups are off entirely, or (b) the box passes its own cull-distance/frustum test **and** either occlusion testing is disabled for that box (`.3` = 0), occlusion culling is unavailable or off globally, or the box's occlusion query came back "visible enough". `AspectFlags` (`CAspect.6`, 0x80005 for every vis box) was searched for in `Engine.dll` for named bit tests and none were found as separate symbols; its bits stay open, shared with `wld-root.md`.
 
 ## The active list `CRenderingDomain.8`
@@ -92,7 +94,7 @@ for each cell (cx, cz) of an entry: start at node 0; for s = 1..L:
 3. A box can be a member of one other box (depth 1 in the data); expect no cycles and fail on one.
 4. Treat `CRenderingDomain.8` as "ungrouped renderables"; when `.8` and the group relation disagree the file is not a retail world.
 5. A grid reader walks the quadtree as above; a missing link for a cell, or a level above the grid depth, is an error.
-6. Do not interpret `SVisBoxProperties.2` and `.3` or the render-time use of groups before the renderer spec says what they do.
+6. `SVisBoxProperties.2` at or above 1.0e30 is "no limit"; `.3` concerns only occlusion testing ("Run-time behaviour").
 
 ## Test vector
 

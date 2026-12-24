@@ -769,14 +769,15 @@ impl GameplayWorld {
         }
     }
 
-    /// The object ids of the models stored in the world that its props show (T09-154), for the
-    /// presentation to load ([`PropRuntime::model_key`] names them).
+    /// The object ids of the models stored in the world that its props started with (T09-154), for
+    /// the presentation to load ([`PropRuntime::model_key`] names them). A prop broken into a file
+    /// model by now is listed too: a restart or an earlier save shows it whole with no new load.
     #[must_use]
     pub fn in_world_prop_models(&self) -> BTreeMap<u32, String> {
         self.props
             .values()
-            .filter(|p| p.model_path.is_none())
-            .filter_map(|p| Some((p.in_world?, p.model_key()?.into_owned())))
+            .filter_map(|p| p.in_world)
+            .map(|object| (object, in_world_name(object)))
             .collect()
     }
 
@@ -1146,6 +1147,29 @@ impl GameplayWorld {
                 Some((model, mechanism, pose_of(&s.template)))
             }))
             .collect();
+        // A model stored in the world has no file to read, but what it breaks into may have one.
+        let stored = self
+            .props
+            .values()
+            .filter(|p| p.model_path.is_none())
+            .filter_map(|p| Some((p.in_world?, p.mechanism.clone(), p.pose.clone())))
+            .chain(self.spawner_setups.values().filter_map(|s| {
+                let mechanism = text(&s.template, "SPropEntity", "7")
+                    .or_else(|| text(&s.template, "SPropProperties", "10"))
+                    .unwrap_or_else(|| DEFAULT_MECHANISM.to_string());
+                Some((in_world(&s.template)?, mechanism, pose_of(&s.template)))
+            }));
+        wanted.extend(stored.filter_map(|(object, mechanism, pose)| {
+            match &self
+                .prop_models
+                .get(&in_world_name(object))?
+                .as_ref()?
+                .substitute
+            {
+                Substitute::Model(next) => Some((next.clone(), mechanism, pose)),
+                _ => None,
+            }
+        }));
         let mut read = 0;
         while let Some((path, mechanism, pose)) = wanted.pop() {
             let key = mechanism_key(&path, &mechanism, &pose);
@@ -1436,12 +1460,17 @@ impl GameplayWorld {
                         .and_then(Option::as_ref)
                         .and_then(|d| d.custom.as_ref())
                         .and_then(|c| c.range);
-                    let broke = crate::debris::ModelBreak::new(
+                    let mut broke = crate::debris::ModelBreak::new(
                         model.clone(),
                         prop.position,
                         prop.rotation,
                         prop.stretch,
                     );
+                    // T09-829: what flies from a moving prop moves on with it.
+                    broke.velocity = prop.loose.as_ref().map_or(Vec3::ZERO, FreeBody::velocity);
+                    if prop.carried {
+                        broke.velocity = prop.hand_velocity;
+                    }
                     self.note_model_break(id, prop.collider_id, broke, range.filter(|_| blasts));
                     blasts = false;
                 }

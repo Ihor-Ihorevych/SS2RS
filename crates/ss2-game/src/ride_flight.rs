@@ -173,6 +173,10 @@ pub struct Flight {
     pub pitch: Spin,
     /// The bank (the lean).
     pub bank: Spin,
+    /// `app_bSlowDownWhenTurning`: it may turn on the spot. One that may not, and cannot strafe,
+    /// flies on at full speed wherever its goal is (the five mental fighter files).
+    #[serde(default = "turns_in_place")]
+    pub turns_in_place: bool,
     /// The pitch lean, when the file asks for one.
     pub lean_pitch: Option<LeanRule>,
     /// The bank lean, when the file asks for one.
@@ -221,6 +225,10 @@ pub fn right_of(yaw: f32) -> Vec3 {
     Vec3::new(yaw.cos(), 0.0, -yaw.sin())
 }
 
+pub(crate) fn turns_in_place() -> bool {
+    true
+}
+
 fn number(of: &ParamObject, name: &str) -> Option<f32> {
     of.find(name)
         .and_then(ParamValue::as_f64)
@@ -267,6 +275,7 @@ impl Flight {
             })
         };
         Some(Self {
+            turns_in_place: flag("app_bSlowDownWhenTurning"),
             controls,
             front: Axis {
                 top: top_front,
