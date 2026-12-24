@@ -82,7 +82,7 @@ mod author.
 
 - In co-op a dead player's body now goes limp as enemies' do.
 - Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
-- The floor's friction now acts on the player: ice and snow are slippery, and stone or grass start and stop quicker than wood.
+- Ice and snow are now slippery under the player.
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
 - The game no longer uses up more and more memory while its window is minimised or hidden and the game goes on, as in co-op (T03-046).
 - Co-op: ammunition you pick up while holding fire reaches your gun at once; before, a joined player's gun could run dry and change over bullets just picked up (T09-038).

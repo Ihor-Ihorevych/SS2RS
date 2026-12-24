@@ -40,11 +40,12 @@ impl GameplayWorld {
     /// What the player's walk on the ground is multiplied by on the floor of material `material`
     /// (`None`: not on the ground, or nothing found under the feet), T04-146: the floor's friction
     /// over [`MEASURED_FLOOR_FRICTION`], which is the original's `floor_grip` of this floor over
-    /// that of the measured one. 1 with no floor or in a level whose surfaces were not read.
+    /// that of the measured one, and never more than 1: a rougher floor moves as the measured one
+    /// does. 1 with no floor or in a level whose surfaces were not read.
     pub(crate) fn player_floor_grip(&self, material: Option<PhysMaterialId>) -> f32 {
         match material {
             Some(m) if !self.surfaces.is_empty() => {
-                self.surfaces.get(m).friction / MEASURED_FLOOR_FRICTION
+                (self.surfaces.get(m).friction / MEASURED_FLOOR_FRICTION).min(1.0)
             }
             _ => 1.0,
         }

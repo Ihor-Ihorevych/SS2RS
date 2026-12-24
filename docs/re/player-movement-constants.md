@@ -409,8 +409,9 @@ stretches are on level 2_3 Branchester at a height of -2.09 m, and the level's t
 brake works and 55.3 (the two at right angles) in a turn. 47.4 = 75 x 0.632 and 28.5 = 45 x 0.632, and
 0.632 = 2 x (0.447 x 0.707): the stored constants are literal `dv/dt` times the floor's grip
 (`puppet-legged-movement.md` section 4), for the player as for every legged puppet. Ported: the walker's rates are
-multiplied by the floor's friction over hardwood's (`WalkInput::floor_grip`), so hardwood keeps 47 and 57, stone
-(0.775) gives 81 and 99, ice (0.173) 18 and 22. **Doubt:** the walker's stop of 57 on hardwood is the turn's
+multiplied by the floor's friction over hardwood's (`WalkInput::floor_grip`), capped at 1: hardwood keeps 47 and
+57, ice (0.173) gives 18 and 22. By the original's rule stone (0.775) would be 81 and 99 and grass more; that is not
+ported, so that the walk on ordinary floors stays as it was. **Doubt:** the walker's stop of 57 on hardwood is the turn's
 number; a stop with no key held should be 28.5 there. It is left as it was, and the slope's share of the grip is
 not applied to the player.
 

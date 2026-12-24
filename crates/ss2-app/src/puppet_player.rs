@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use ss2_core::math::Quat;
 use ss2_format_mdl::{AttachedModel, Model, SlotParent};
 use ss2_game::entities::PlayerCorpse;
+use ss2_game::moving_anim::pose;
 use ss2_game::play::PlaySession;
 use ss2_game::player_look::{self, PlayerLook};
 use ss2_game::third_person::{self, BodyAnimation, DrawnTool, PLAYER_MODEL, PLAYER_PARAMS};
@@ -555,7 +556,12 @@ impl PlayerBody {
             Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet)
         };
         let at = match &self.animation {
-            Some(body) if self.other_player && falls => {
+            Some(body)
+                if self.other_player
+                    && falls
+                    && motion.pose != pose::SWIM
+                    && motion.pose != pose::DIVE =>
+            {
                 let corpse = self
                     .corpse
                     .get_or_insert_with(|| PlayerCorpse::new(at, motion.velocity));

@@ -4491,5 +4491,5 @@ fn the_floor_s_friction_reaches_the_player_s_walk() {
     assert_eq!(unread, hardwood);
     let ice = started(Some(0.173));
     assert!(ice < hardwood * 0.6, "{ice} of {hardwood}");
-    assert!(started(Some(0.775)) > hardwood * 1.2, "stone");
+    assert_eq!(started(Some(0.775)), hardwood, "stone stays as it was");
 }

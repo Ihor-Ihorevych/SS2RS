@@ -456,6 +456,8 @@ impl CorpseFall {
 /// he falls with says so.
 ///
 /// **Stand-in:** it starts with the speed his feet had; the blow that killed him gives it none.
+/// Its capsule is [`Hull::STAND_IN`]. One who died in water has no such body, as a swimmer
+/// leaves none that moves.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerCorpse {
     fall: CorpseFall,
@@ -484,10 +486,14 @@ impl PlayerCorpse {
         stretch: f32,
         dt: f32,
     ) -> Mat4 {
-        if !self.rests && dt > 0.0 {
+        // A long frame is taken in parts: the clip it follows runs the whole of it.
+        let mut left = dt.clamp(0.0, 0.5);
+        while !self.rests && left > 0.0 {
+            let part = left.min(0.05);
             self.rests = !self
                 .fall
-                .carry(env, way, &mut self.model, &mut self.foot, stretch, dt);
+                .carry(env, way, &mut self.model, &mut self.foot, stretch, part);
+            left -= part;
         }
         self.model
     }
