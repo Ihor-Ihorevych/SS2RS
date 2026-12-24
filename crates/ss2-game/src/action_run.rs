@@ -259,6 +259,8 @@ pub enum WorldEffect {
     ForceFoe {
         /// The closest player.
         player: usize,
+        /// `bafpf_fhHostility`: how strongly (`crate::foe::Rank::from_hostility`).
+        hostility: u32,
         /// `bafpf_fAutoOffTime`: seconds until the foe is lost again, `<= 0` for never.
         auto_off: f32,
     },
@@ -946,10 +948,14 @@ impl ActionRunner {
                 self.effects.push(WorldEffect::LoseFoe);
                 Started::Instant
             }
-            ActionKind::ForcePlayerFoe { auto_off_time, .. } => match ctx.closest_player {
+            ActionKind::ForcePlayerFoe {
+                hostility,
+                auto_off_time,
+            } => match ctx.closest_player {
                 Some(player) => {
                     self.effects.push(WorldEffect::ForceFoe {
                         player,
+                        hostility: *hostility,
                         auto_off: *auto_off_time,
                     });
                     Started::Instant
@@ -1275,22 +1281,44 @@ pub fn apply_effects(
                 puppet.actions.foe.forced_until = None;
                 puppet.actions.foe.search_blocked_until = now + FOE_SEARCH_DELAY_SECONDS;
             }
-            WorldEffect::ForceFoe { player, auto_off } => {
-                if !puppet.actions.foe.allow_player {
+            WorldEffect::ForceFoe {
+                player,
+                hostility,
+                auto_off,
+            } => {
+                // `AssignFoe` like any other: a low hostility does not displace a foe, and with
+                // none it waits the reaction delay. **Stand-in**: the delay is not scaled by the
+                // difficulty, and a foe that waited is given no auto-off time.
+                let rank = Rank::from_hostility(hostility);
+                let foe = Foe::Player(player);
+                let held = puppet.blackboard.foe;
+                let raised = held == Some(foe) && rank > puppet.foes.rank;
+                let request = crate::foe::Request {
+                    foe,
+                    rank,
+                    evil: puppet.alignment == crate::entities::Alignment::Evil,
+                    allow_player: puppet.actions.foe.allow_player,
+                    allow_non_player: puppet.actions.foe.allow_non_player,
+                    now,
+                    delay: crate::foe::reaction_delay(
+                        puppet.brain.as_ref().map(|b| b.def.initial_reaction_period),
+                        1.0,
+                    ),
+                };
+                let taken = puppet.foes.assign(held, request);
+                if !taken && !raised {
                     continue;
                 }
-                puppet.foes.rank = Rank::Forced;
-                puppet.foes.last_was_player = Some(true);
-                let board = &mut puppet.blackboard;
-                if board.foe != Some(Foe::Player(player)) {
+                if taken {
+                    let board = &mut puppet.blackboard;
                     board.mover_started = now;
+                    board.foe = Some(foe);
+                    if let Some(at) = player_positions.get(player) {
+                        board.foe_last_seen = *at;
+                    }
+                    board.foe_seen_on_last_test = true;
+                    board.last_seen_at = now;
                 }
-                board.foe = Some(Foe::Player(player));
-                if let Some(at) = player_positions.get(player) {
-                    board.foe_last_seen = *at;
-                }
-                board.foe_seen_on_last_test = true;
-                board.last_seen_at = now;
                 puppet.actions.foe.forced_until = (auto_off > 0.0).then_some(now + auto_off);
             }
             WorldEffect::MacroEvent(name) => events.push(name),

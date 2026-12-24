@@ -291,6 +291,7 @@ fn foe_control_actions_raise_their_effects() {
         r.take_effects(),
         [WorldEffect::ForceFoe {
             player: 0,
+            hostility: 6,
             auto_off: -1.0
         }]
     );
@@ -845,6 +846,24 @@ fn lose_foe_makes_the_puppet_forget_and_wait_before_looking_again() {
 }
 
 #[test]
+fn a_forced_foe_displaces_another_only_with_a_higher_hostility() {
+    let (mut world, id) = world_doing(CbAction::NoAction, 0.0);
+    let players = [Vec3::new(500.0, 0.0, 0.0), Vec3::new(600.0, 0.0, 0.0)];
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.foes.rank = crate::foe::Rank::Damaged;
+    for (hostility, held) in [(0, 0), (9, 1)] {
+        puppet.actions.effects.push(WorldEffect::ForceFoe {
+            player: 1,
+            hostility,
+            auto_off: -1.0,
+        });
+        let _ = apply_effects(puppet, &players, 5.0);
+        assert_eq!(puppet.blackboard.foe, Some(crate::foe::Foe::Player(held)));
+    }
+}
+
+#[test]
 fn a_brain_thinks_about_a_foe_it_does_not_see_from_where_the_foe_is() {
     let mut cb = sample_behavior();
     let die = handler(CbMoment::Action, vec![action(CbAction::Die, 1.0)]);
@@ -869,6 +888,7 @@ fn a_forced_foe_is_set_without_sight_and_given_up_at_its_auto_off_time() {
     let puppet = world.puppet_mut(id).unwrap();
     puppet.actions.effects.push(WorldEffect::ForceFoe {
         player: 1,
+        hostility: 6,
         auto_off: 2.0,
     });
     let events = apply_effects(puppet, &players, 5.0);

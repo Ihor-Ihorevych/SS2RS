@@ -96,6 +96,26 @@ pub enum Rank {
     Always,
 }
 
+impl Rank {
+    /// The rank of a `FoeHostility` number as an action stores it (0 lowest, 9 `Always`).
+    #[must_use]
+    pub fn from_hostility(hostility: u32) -> Self {
+        const ALL: [Rank; 10] = [
+            Rank::Light,
+            Rank::Heard,
+            Rank::Seen,
+            Rank::Sensed,
+            Rank::Damaged,
+            Rank::Near,
+            Rank::Forced,
+            Rank::Touched,
+            Rank::Hunting,
+            Rank::Always,
+        ];
+        ALL[hostility.min(9) as usize]
+    }
+}
+
 /// What a puppet's record says about whom it may fight besides its alignment.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
