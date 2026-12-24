@@ -786,7 +786,7 @@ fn reboot_player(
     playing.muzzle.clear();
     playing.left_muzzle.clear();
     playing.player_body.beam_switched(false, 0.0);
-    sound.hush_weapons(&mut playing.sounds);
+    sound.drop_weapon_loops(&mut playing.sounds);
     let before = carry_from_playing(playing);
     let (Some(vfs), Some(start)) = (vfs, playing.session.boot_inventory(boot, &before)) else {
         return;

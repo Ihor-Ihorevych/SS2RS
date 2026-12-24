@@ -177,6 +177,15 @@ impl SawAudio {
         }
     }
 
+    /// The weapons are replaced with no events (a new boot): the engine stops too.
+    pub(crate) fn forget(&mut self, audio: &mut dyn Audio) {
+        self.hush(audio);
+        if self.state.engine != SawSound::Silent {
+            self.state.engine = SawSound::Silent;
+            self.play(audio, 0, SawSound::Silent);
+        }
+    }
+
     /// Something happened to the player's weapons: change what the sources play when the rules
     /// say so.
     pub(crate) fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
