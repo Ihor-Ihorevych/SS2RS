@@ -643,6 +643,8 @@ pub(super) enum Role {
     Transformer,
     /// Flies the fighter, shoots at the crystal and keeps ahead of the walk.
     Pyramid,
+    /// Kwongo's arena (`SS2_BOSSES_GUNS`): sits in the machine guns of the arena, one after the other.
+    Guns,
 }
 
 impl Role {
@@ -652,6 +654,7 @@ impl Role {
             "5_7_bossarena" => Self::Dragon,
             "6_5_bossarena" => Self::Transformer,
             "7_7_mental" => Self::Pyramid,
+            "1_8_bossarena" if env("SS2_BOSSES_GUNS").is_some() => Self::Guns,
             _ => Self::Generic,
         }
     }
@@ -710,6 +713,7 @@ impl Bot {
             Role::Dragon => self.step_dragon(d),
             Role::Transformer => self.step_transformer(d),
             Role::Pyramid => self.step_pyramid(d),
+            Role::Guns => self.step_guns(d),
             _ => self.step_generic(d),
         }
         let before = d.refill;
@@ -764,6 +768,67 @@ impl Bot {
             d.set_firing(true);
         } else {
             d.set_firing(false);
+        }
+    }
+
+    /// Kwongo's machine guns: the nearest one still standing is boarded and fired until it is spent, shot to
+    /// pieces or the boss is dead; then the next.
+    fn step_guns(&mut self, d: &mut Driver) {
+        let now = d.time();
+        let g = d.session().gameplay();
+        let Some((_, at, _, _, alive, ..)) = boss_view(d) else {
+            d.set_firing(false);
+            return;
+        };
+        if !alive {
+            d.set_firing(false);
+            return;
+        }
+        let aim = g
+            .boss()
+            .and_then(|(id, _)| g.puppet(id))
+            .map(|p| p.aim_point())
+            .unwrap_or(at);
+        if let Some(ride) = d.session().riding() {
+            let left = d.session().gameplay().ride_ammo(ride, 0);
+            d.playing_mut().session.look_at(aim);
+            if left == Some(0) && now - self.since_use > 3.0 {
+                d.set_firing(false);
+                let key = d.use_key();
+                d.key(key, true);
+                d.frame();
+                d.key(key, false);
+                self.since_use = now;
+                return;
+            }
+            d.set_firing(true);
+            return;
+        }
+        d.set_firing(false);
+        if now - self.since_use < 1.0 {
+            return;
+        }
+        let feet = d.session().feet();
+        let gun = g
+            .alive_puppets()
+            .filter(|p| {
+                p.alive
+                    && p.params_path
+                        .as_deref()
+                        .is_some_and(|s| s.ends_with("Kwongo_MachineGun.ep"))
+            })
+            .min_by(|a, b| {
+                a.position
+                    .distance(feet)
+                    .total_cmp(&b.position.distance(feet))
+            })
+            .map(|p| (p.entity, p.position));
+        if let Some((gun, gun_at)) = gun {
+            d.teleport(gun_at + Vec3::new(0.0, 0.5, -2.5));
+            d.playing_mut().session.enter_ride(gun, 0);
+            self.since_use = now;
+        } else if self.refill {
+            d.arm();
         }
     }
 
