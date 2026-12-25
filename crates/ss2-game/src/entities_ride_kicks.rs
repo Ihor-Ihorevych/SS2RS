@@ -90,6 +90,53 @@ fn gap_to_parts(
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// The gap between the parts of a kicker and the parts of a victim that is not a walker (T09-877), and the centre
+/// of the kicker's part nearest to it. A part of the victim is measured on the points along its axis, less its
+/// radius; a box by the sphere inside it (**stand-in**).
+fn gap_between_parts(kicker: &[(Vec3, Shape)], victim: &[(Vec3, Shape)]) -> Option<(f32, Vec3)> {
+    kicker
+        .iter()
+        .flat_map(|(centre, shape)| {
+            victim.iter().flat_map(move |(at, body)| {
+                let (probes, radius) = probes_of(*at, body);
+                probes
+                    .into_iter()
+                    .map(move |p| (distance_outside(*centre, shape, p) - radius, *centre))
+            })
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The points along the axis of `shape` at `at`, and the radius round them.
+fn probes_of(at: Vec3, shape: &Shape) -> (Vec<Vec3>, f32) {
+    match *shape {
+        Shape::Sphere { radius } => (vec![at], radius),
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => (
+            vec![at - Vec3::Y * half_height, at, at + Vec3::Y * half_height],
+            radius,
+        ),
+        Shape::TurnedCapsule {
+            half_height,
+            radius,
+            rotation,
+        }
+        | Shape::Cylinder {
+            half_height,
+            radius,
+            rotation,
+        } => {
+            let axis = rotation * Vec3::Y * half_height;
+            (vec![at - axis, at, at + axis], radius)
+        }
+        Shape::Box { half_extents } | Shape::TurnedBox { half_extents, .. } => {
+            (vec![at], half_extents.min_element())
+        }
+    }
+}
+
 /// The point of a target nearest to the hulls `parts` within [`REACH`] of one of them, and the
 /// centre of that hull; `None` when the target is further off.
 fn touch_of_parts(
@@ -280,7 +327,15 @@ impl GameplayWorld {
             };
             let mut origin = centre;
             if let Some(parts) = &parts {
-                match gap_to_parts(parts, body.feet, body.height, body.radius) {
+                // T09-877: an aircraft is touched where its own parts are, not by the capsule of
+                // its model hull (the player's helicopter: 8.5 m in radius round a boom and a
+                // rotor mast of a metre or two), which the Transformer's flyover kicked from 8 m off.
+                let gap = if puppet.flies() {
+                    gap_between_parts(parts, &puppet.upright_volumes())
+                } else {
+                    gap_to_parts(parts, body.feet, body.height, body.radius)
+                };
+                match gap {
                     Some((gap, part)) if gap <= REACH => origin = part,
                     _ => continue,
                 }

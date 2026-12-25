@@ -373,6 +373,8 @@ pub struct Blackboard {
     pub circle: CircleClock,
     /// When the distance band was looked up last (T09-868).
     pub band_clock: BandClock,
+    /// The goal its mover gave it last, of one whose mover is seldom asked (T09-877).
+    pub held_goal: Option<crate::goal_point::HeldGoal>,
 }
 
 /// When a brain looks up which distance band its foe is in (`CacheAreaData`, T09-868): when it calls its mover, once in

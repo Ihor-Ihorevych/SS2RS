@@ -294,6 +294,7 @@ mod author.
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
+- The Transformer, in the air, goes for the place where the player was a few seconds ago and flies on past it, as in the original, instead of following a helicopter that keeps moving, and his touch counts only where his body touches the helicopter: before, it killed the helicopter at full health from about 8 m away (T09-877).
 - Options: "Maximum decals" and the three connection rows of the Network page (connection type, Max BPS) are gone from the screens, because nothing in the game reads them; F12 (the screenshot key) can no longer be given to an action, where it would never have worked; a window size saved on a bigger screen no longer opens a window larger than yours; and one value in `settings.toml` or one action in `bindings.toml` that cannot be read now costs that setting only, not all your options (T10-168).
 - Models change to their coarser shapes at the distances your original game uses: the `ren_fLODBias` of its `Sam2.ini` (a quarter at the highest quality, so detail stays four times as far) is now followed.
 - Co-op: a player who joins is no longer put in the air beside the chapter's start when the start is at the edge of a ledge or a platform (he used to fall off at once); he stands on the start's floor (T07-097).
@@ -398,11 +399,6 @@ mod author.
 - In co-op a dead player's body now goes limp as enemies' do.
 - Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
 - Ice and snow are now slippery under the player.
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
 - A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
 - The footballer now carries his ball (T09-849).

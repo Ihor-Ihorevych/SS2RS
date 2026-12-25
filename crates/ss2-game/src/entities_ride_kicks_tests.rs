@@ -882,6 +882,70 @@ fn a_wide_boss_kicks_a_character_only_where_a_part_reaches() {
     assert_eq!(world.puppet(victim).unwrap().health, 450.0);
 }
 
+/// T09-877: an aircraft the wide boss flies past is touched where its own parts are. The player's helicopter has
+/// a model hull 8.5 m in radius round a boom of a few metres; the Transformer's flyover kicked it dead (300 points
+/// of the kind that kills it) from 8 m off, with nothing of either touching.
+#[test]
+fn a_wide_boss_kicks_an_aircraft_only_where_its_parts_touch() {
+    use crate::hull::Primitive;
+    use crate::motion::tests::walker;
+    use crate::motion::{MA_FLY, Motion};
+    let (mut world, boss, victim) = walker_and_victim(walker_kick(), 500);
+    let part = |at: Vec3| {
+        vec![Primitive {
+            kind: 1,
+            centre: at,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [2.0, 2.0, 2.0],
+            part: 1,
+        }]
+        .into()
+    };
+    {
+        let puppet = world.puppets.get_mut(&boss).unwrap();
+        puppet.script.boss = true;
+        puppet.hull = Hull {
+            radius: 10.0,
+            bottom: 0.0,
+            top: 10.0,
+            reach: 10.0,
+        };
+        puppet.solids = part(Vec3::new(0.0, 1.0, 5.0));
+    }
+    {
+        let craft = world.puppets.get_mut(&victim).unwrap();
+        craft.motion = Some(Motion {
+            abilities: MA_FLY,
+            ..walker()
+        });
+        assert!(craft.flies());
+        craft.hull = Hull {
+            radius: 8.5,
+            bottom: -3.7,
+            top: 1.3,
+            reach: 12.0,
+        };
+        craft.solids = vec![Primitive {
+            kind: 0,
+            centre: Vec3::new(0.0, -1.0, 0.0),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [1.0, 1.0, 1.0],
+            part: 1,
+        }]
+        .into();
+    }
+    walk(&mut world, boss, 6.0);
+    assert_eq!(
+        world.puppet(victim).unwrap().health,
+        500.0,
+        "its model hull reaches the boss's part, its body does not"
+    );
+    // A part that reaches its body.
+    world.puppets.get_mut(&boss).unwrap().solids = part(Vec3::new(0.0, -1.0, -0.8));
+    walk(&mut world, boss, 6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 450.0);
+}
+
 /// Two rolling balls, each with a foe in front of it (the first tough, the second weak), a third foe nobody touches,
 /// and a prop-free field: what a pass of kicks over both balls does.
 fn two_balls(weak: i64) -> (GameplayWorld, [EntityId; 2], [EntityId; 3]) {
