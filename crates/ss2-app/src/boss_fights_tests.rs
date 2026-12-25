@@ -1105,6 +1105,9 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                         }
                     }
                     w.say(&d, &format!("the player died: deaths {} -> {}", deaths, d.session().deaths()));
+                    // The held fire key does not outlive a death: it is let go, so that the bot presses it again.
+                    d.set_firing(false);
+                    d.frame();
                     d.refill_to_the_most();
                 }
                 Action::KillBoss => {
