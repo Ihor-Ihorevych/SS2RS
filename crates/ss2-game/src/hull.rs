@@ -1144,19 +1144,8 @@ impl Crowd {
         let reach = (me.radius + self.widest) * CROWD_SPACING + 0.5;
         let lo = cell_of(from.x.min(to.x) - reach, from.z.min(to.z) - reach);
         let hi = cell_of(from.x.max(to.x) + reach, from.z.max(to.z) + reach);
-        let mut near: Vec<u32> = Vec::new();
-        for cx in lo.0..=hi.0 {
-            for cz in lo.1..=hi.1 {
-                if let Some(members) = self.cells.get(&(cx, cz)) {
-                    near.extend(
-                        members
-                            .iter()
-                            .copied()
-                            .filter(|&s| self.ids[s as usize] != id),
-                    );
-                }
-            }
-        }
+        let mut near = self.puppets_in(lo, hi);
+        near.retain(|&s| self.ids[s as usize] != id);
         near.extend(self.players_from as u32..self.bodies.len() as u32);
         let mut target = to;
         // Sliding along one body may push into the next: a few passes settle a small crowd.
@@ -1188,6 +1177,17 @@ impl Crowd {
             target = self.settle(&near, id, me, from, to);
         }
         target
+    }
+
+    /// The puppets whose cells lie from `lo` to `hi`, cell by cell. Only the cells with somebody in them are gone through
+    /// (T03-104): the widest body of a level decides how far everybody looks, and around one as big as a building that is
+    /// tens of thousands of empty cells for every puppet and tick.
+    fn puppets_in(&self, lo: (i32, i32), hi: (i32, i32)) -> Vec<u32> {
+        self.cells
+            .range((lo.0, i32::MIN)..=(hi.0, i32::MAX))
+            .filter(|((_, z), _)| (lo.1..=hi.1).contains(z))
+            .flat_map(|(_, members)| members.iter().copied())
+            .collect()
     }
 
     /// [`Self::constrain`] for a body whose slides do not agree (a pocket between bodies).

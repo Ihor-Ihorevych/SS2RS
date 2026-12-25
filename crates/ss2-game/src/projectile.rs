@@ -974,6 +974,10 @@ struct Projectile {
     /// What a flame or a piercing projectile has flown through, none of it hit twice (T09-328).
     #[serde(default)]
     pierced: Vec<TargetId>,
+    /// What its owner rides, for a rider's shot: ignored with the owner for
+    /// [`ProjectileClass::ignore_launcher_period`], all of its volumes (T09-871).
+    #[serde(default)]
+    launcher_mount: Option<TargetId>,
     /// T08-067: the owner's fire sequence of the shot that made it (`0`: none), as the owner's input
     /// stated it; a co-op client matches its own predicted missile with it.
     #[serde(default)]
@@ -1662,6 +1666,7 @@ impl ProjectileWorld {
             hit_at_once_on: None,
             delivery: None,
             pierced: Vec::new(),
+            launcher_mount: None,
             shot: self.launch_predicted.map_or(self.launch_shot, |(s, _)| s),
             predicted: self
                 .launch_predicted
@@ -1716,6 +1721,14 @@ impl ProjectileWorld {
                 p.health -= m.dealt;
                 p.hit_at_once |= p.health <= 0.0;
             }
+        }
+    }
+
+    /// Say that the owner of projectile `id` sits on `mount`: for the launcher-ignore period the shot passes it as it
+    /// passes the owner (T09-871; the blast it makes afterwards does not spare it).
+    pub fn set_launcher_mount(&mut self, id: ProjectileId, mount: TargetId) {
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+            p.launcher_mount = Some(mount);
         }
     }
 
@@ -1921,8 +1934,18 @@ impl ProjectileWorld {
             .filter(|t| p.pierced.contains(&t.target_id()))
             .map(|t| t.collider_id())
             .collect();
-        // What was left out to begin with (the launcher) stays left out.
+        // What was left out to begin with (the launcher) stays left out, and what it rides, in the same period.
         skipped.extend(exclude);
+        if p.age <= p.class.ignore_launcher_period
+            && let Some(mount) = p.launcher_mount
+        {
+            skipped.extend(
+                targets
+                    .iter()
+                    .filter(|t| t.target_id() == mount)
+                    .map(|t| t.collider_id()),
+            );
+        }
         let mut passed: Vec<ColliderId> = Vec::new();
         for _ in 0..=skipped.len() {
             let filter = ignore_collider(exclude);

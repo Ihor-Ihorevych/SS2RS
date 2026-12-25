@@ -1,8 +1,8 @@
 //! Outline shadows (roadmap T04-011): the outlines of skinned draws, each seen from the light, as small white pictures
 //! on black in one shared texture. The producer lays them on the ground as blended triangles of the particle pass.
 //!
-//! [`WorldGpu::draw_outlines`] draws them at once, in a submission of its own before the frame's, posed as the draws
-//! are posed now. A tile's rim is left black, so a triangle that ends at the rim shows no edge. Blended and refracting
+//! [`WorldGpu::draw_outlines`] writes their pass down, and the next picture's commands start with it (T03-104: a
+//! submission of its own cost as much as the pass did); they are posed as that picture shows them. A tile's rim is left black, so a triangle that ends at the rim shows no edge. Blended and refracting
 //! parts (glows, glass) are left out.
 
 use std::ops::Range;
@@ -44,6 +44,8 @@ pub(super) struct OutlinesGpu {
     matrices_group: wgpu::BindGroup,
     /// The picture, its place in the world's textures, the generation it lives in and its side in pixels.
     atlas: Option<(wgpu::TextureView, TextureHandle, u32)>,
+    /// The commands that draw the outlines last asked for, until a picture takes them.
+    waiting: Option<wgpu::CommandEncoder>,
     /// The pipeline was made (T04-153): otherwise there are no outlines, as for a texture that cannot be made.
     ok: bool,
 }
@@ -134,6 +136,7 @@ impl OutlinesGpu {
             matrices,
             matrices_group,
             atlas: None,
+            waiting: None,
             ok,
         }
     }
@@ -141,10 +144,16 @@ impl OutlinesGpu {
     /// The world's textures are gone.
     pub(super) fn clear(&mut self) {
         self.atlas = None;
+        self.waiting = None;
     }
 }
 
 impl WorldGpu {
+    /// The commands of the outlines nothing has drawn yet: what comes after them goes into the same encoder.
+    pub(crate) fn take_outlines(&mut self) -> Option<wgpu::CommandEncoder> {
+        self.outlines.waiting.take()
+    }
+
     /// Draw `outlines`, each into a tile of `side` pixels (as many as fit; the rest are left out), and say where they
     /// are. `None` when there are none or the texture cannot be made.
     pub(crate) fn draw_outlines(
@@ -202,29 +211,17 @@ impl WorldGpu {
             };
             self.outlines.atlas = Some((view, handle, wanted));
         }
+        // Asked for twice with no picture in between: the earlier ones are drawn before their matrices are written over.
+        if let Some(earlier) = self.outlines.waiting.take() {
+            queue.submit([earlier.finish()]);
+        }
         let outlines = &outlines[..outlines.len().min((tiles * tiles) as usize)];
         // A pose and a place kept back until their draw is seen are needed now.
+        let pool = self.pool.get_mut();
         for i in outlines.iter().flat_map(|o| o.instances.clone()) {
-            let draw = &mut self.skinned[i];
-            if draw.instance_stale {
-                queue.write_buffer(
-                    &draw.instance,
-                    0,
-                    bytemuck::cast_slice(&draw.transform.to_cols_array()),
-                );
-                draw.instance_stale = false;
-            }
-            let Some(palette) = self.skinned[i].pending.take() else {
-                continue;
-            };
-            let draw = &self.skinned[i];
-            let mesh = &self.skinned_meshes[draw.mesh as usize];
-            queue.write_buffer(
-                &draw.palette,
-                0,
-                bytemuck::cast_slice(&Self::skin_bytes(mesh, &palette)?),
-            );
+            Self::write_pending(pool, &self.skinned_meshes, &mut self.skinned[i]);
         }
+        pool.flush(queue);
         let mut matrices = vec![0f32; outlines.len() * (STRIDE / 4) as usize];
         for (slot, o) in matrices
             .as_chunks_mut::<{ (STRIDE / 4) as usize }>()
@@ -269,16 +266,14 @@ impl WorldGpu {
                     let mesh = &self.skinned_meshes[d.mesh as usize];
                     pass.set_bind_group(1, &d.palette_group, &[]);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_vertex_buffer(1, d.instance.slice(..));
+                    pass.set_vertex_buffer(1, d.region.slice(super::MATRIX_AT, 64));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
         }
-        queue.submit([encoder.finish()]);
-        Ok(Some(OutlineAtlas {
-            texture: *texture,
-            tiles,
-        }))
+        let texture = *texture;
+        self.outlines.waiting = Some(encoder);
+        Ok(Some(OutlineAtlas { texture, tiles }))
     }
 }

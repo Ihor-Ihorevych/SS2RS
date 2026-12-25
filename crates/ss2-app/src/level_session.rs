@@ -475,11 +475,15 @@ struct AttachmentDraw {
 }
 
 /// What [`upload`] keeps on hand so attachments can be re-posed every frame ([`pose_attachments`]) without
-/// recreating any mesh: [`Renderer::set_world`] replaces the whole draw list, so the static batches (model meshes
-/// never move) are re-sent unchanged alongside the attachments' freshly computed instance matrices.
+/// recreating any mesh: the static batches and the items' stay as they were sent ([`Renderer::set_world_after`]), and
+/// only the attachments' freshly computed instance matrices follow them.
 pub(crate) struct WorldUpload {
     pub(crate) report: UploadReport,
+    /// [`pose_attachments`] sends them when somebody else sent a list, or when `sent` is `None`: whoever changes them
+    /// does either.
     pub(crate) static_batches: Vec<WorldBatch>,
+    /// What the list the renderer draws begins with, if [`pose_attachments`] was the last to send one (T03-104).
+    sent: Option<SentWorld>,
     attachments: Vec<AttachmentDraw>,
     /// The level's own animated placements, posed at time 0 (T04-048, same draws [`upload_skinned`]
     /// built): [`Renderer::set_skinned`] replaces the whole skinned pool too, so T09-040's puppet
@@ -495,6 +499,14 @@ pub(crate) struct WorldUpload {
     pub(crate) flares: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
     /// Those that stand now (T06-068: a flare goes with the model it hangs on).
     pub(crate) flares_shown: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
+}
+
+/// The list that begins with [`WorldUpload::static_batches`] and the items' batches.
+struct SentWorld {
+    /// [`Renderer::world_serial`] after it was sent.
+    serial: u64,
+    /// Held, so that another list of items is never at the same place in memory.
+    items: Arc<[WorldBatch]>,
 }
 
 /// The lightmap a part of a lit placement is drawn with: the placement's `lightmap`, unless the part has no
@@ -1292,15 +1304,8 @@ impl WorldUpload {
         renderer.set_moving_refraction(&[]).map_err(said)?;
         set_vis_groups(renderer, scene);
         crate::scenery_render::mend(renderer, self)?;
-        set_world_with_attachments(
-            renderer,
-            scene,
-            &self.static_batches,
-            &self.attachments,
-            &BTreeSet::new(),
-            &[],
-            0.0,
-        )?;
+        self.sent = None;
+        pose_attachments(renderer, scene, self, &Arc::default(), Vec::new(), 0.0)?;
         renderer
             .set_skinned(self.base_skinned.clone())
             .map_err(said)?;
@@ -1654,15 +1659,9 @@ pub(crate) fn upload_world(
         (&mut refraction, &refraction_tags),
     );
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
-    set_world_with_attachments(
-        renderer,
-        scene,
-        &batches,
-        &attachments,
-        &BTreeSet::new(),
-        &[],
-        0.0,
-    )?;
+    let mut all = batches.clone();
+    push_attachments(scene, &attachments, &BTreeSet::new(), 0.0, &mut all);
+    renderer.set_world(all).map_err(|e| e.to_string())?;
     let mut base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
     // T07-059: the placements a mover carries ride in the same pool, right after the level's own animated ones.
     let movers = crate::mover_render::build(
@@ -1711,6 +1710,7 @@ pub(crate) fn upload_world(
         flares,
         report,
         static_batches: batches,
+        sent: None,
         attachments,
         base_skinned,
         movers,
@@ -1857,43 +1857,34 @@ fn prepare_attachments(
     Ok(draws)
 }
 
-/// Rebuild every attachment's current instance matrix at `time` and send the whole world: the static batches
-/// unchanged, `extra` (T09-061: a still-in-the-world item's own static batches, `crate::item_render::rebuild`)
-/// unchanged too, plus one extra batch per attached model part at its freshly posed place
-/// ([`ss2_render_api::skinning::attachment_transform`] on the placement's own palette). [`Renderer::set_world`]
-/// replaces the whole draw list, so the static batches are re-sent even though they do not move; there are no
-/// attachments to re-send in most levels, and model meshes are not recreated, only the matrices. Returns how many
-/// attachment parts were posed.
-///
-/// # Errors
-/// When the renderer refuses the batches (the scene was validated, so this means a GPU-side problem).
-fn set_world_with_attachments(
-    renderer: &mut Renderer,
+/// Add one batch per attached model part to `batches`, each at its place at `time` seconds
+/// ([`ss2_render_api::skinning::attachment_transform`] on the placement's own palette). Model meshes are not recreated,
+/// only the matrices. Returns how many attachment parts were posed.
+fn push_attachments(
     scene: &LevelScene,
-    static_batches: &[WorldBatch],
     attachments: &[AttachmentDraw],
     hidden: &BTreeSet<usize>,
-    extra: &[WorldBatch],
     time: f32,
-) -> Result<usize, String> {
-    if attachments.is_empty() {
-        let mut batches = static_batches.to_vec();
-        batches.extend_from_slice(extra);
-        renderer.set_world(batches).map_err(|e| e.to_string())?;
-        return Ok(0);
-    }
-    let mut batches = static_batches.to_vec();
-    batches.extend_from_slice(extra);
+    batches: &mut Vec<WorldBatch>,
+) -> usize {
     let mut posed = 0;
+    // The attachments of one placement follow each other, and hang on one pose.
+    let mut last: Option<(usize, Vec<Mat4>)> = None;
     // What hangs on a placement that is broken (T09-163) goes with it.
     for a in attachments
         .iter()
         .filter(|a| !hidden.contains(&a.skinned_instance))
     {
         let inst = &scene.skinned_instances[a.skinned_instance];
-        let model = &scene.skinned_models[inst.model as usize];
-        let palette = model.palette_of(&inst.animation, time);
-        let Some(world) = attachment_transform(inst.transform.matrix(), &palette, a.bone, a.offset)
+        let palette = match &last {
+            Some((instance, palette)) if *instance == a.skinned_instance => palette,
+            _ => {
+                let model = &scene.skinned_models[inst.model as usize];
+                let palette = model.palette_of(&inst.animation, time);
+                &last.insert((a.skinned_instance, palette)).1
+            }
+        };
+        let Some(world) = attachment_transform(inst.transform.matrix(), palette, a.bone, a.offset)
         else {
             continue;
         };
@@ -1911,52 +1902,49 @@ fn set_world_with_attachments(
             posed += 1;
         }
     }
-    renderer.set_world(batches).map_err(|e| e.to_string())?;
-    Ok(posed)
+    posed
 }
 
-/// Re-pose every attachment of `scene`'s animated placements at `time` seconds and resend the world
-/// ([`set_world_with_attachments`]), including `extra`'s own batches (T09-061: a still-in-the-world item's own
-/// static batches, unchanged since the last `crate::item_render::rebuild` — items never move, so they need no
-/// re-posing of their own, only to stay included in every resend an attachment forces); called every frame
-/// alongside [`pose_skinned`]. Returns how many attachment parts were drawn (0 when `upload`'s batches are not
-/// the renderer's current ones, or there are none and `extra` is empty too — nothing to resend).
+/// Make the renderer's world draw list the level's static batches, those of the `items` that lie still (T09-061,
+/// `crate::item_render::rebuild`), what `moves` this frame, and every attachment of `scene`'s animated placements at
+/// its place at `time` seconds; called every frame alongside [`pose_skinned`]. The static batches and the items stay in
+/// the renderer as they are while they are the same ones (T03-104). Returns how many attachment parts were drawn.
 ///
 /// # Errors
-/// As [`set_world_with_attachments`].
+/// When the renderer refuses the batches (the scene was validated, so this means a GPU-side problem).
 pub(crate) fn pose_attachments(
     renderer: &mut Renderer,
     scene: &LevelScene,
-    upload: &WorldUpload,
-    extra: &[WorldBatch],
+    upload: &mut WorldUpload,
+    items: &Arc<[WorldBatch]>,
+    mut moves: Vec<WorldBatch>,
     time: f32,
 ) -> Result<usize, String> {
-    if upload.attachments.is_empty() && extra.is_empty() {
-        return Ok(0);
-    }
-    set_world_with_attachments(
-        renderer,
+    let posed = push_attachments(
         scene,
-        &upload.static_batches,
         &upload.attachments,
         &upload.scenery.hidden,
-        extra,
         time,
-    )
-}
-
-/// Make the level's own static batches the renderer's whole world draw list: what [`pose_attachments`] does when it
-/// has something to add, for the frame after the last added batch is gone.
-///
-/// # Errors
-/// The renderer refused the batches.
-pub(crate) fn send_static_world(
-    renderer: &mut Renderer,
-    upload: &WorldUpload,
-) -> Result<(), String> {
-    renderer
-        .set_world(upload.static_batches.clone())
-        .map_err(|e| e.to_string())
+        &mut moves,
+    );
+    let level = upload.static_batches.len();
+    let sent = upload.sent.take();
+    let result = match sent.filter(|s| s.serial == renderer.world_serial()) {
+        Some(s) if Arc::ptr_eq(&s.items, items) => {
+            renderer.set_world_after(level + items.len(), moves)
+        }
+        Some(_) => renderer.set_world_after(level, items.iter().cloned().chain(moves).collect()),
+        None => {
+            let own = upload.static_batches.iter().chain(items.iter()).cloned();
+            renderer.set_world(own.chain(moves).collect())
+        }
+    };
+    result.map_err(|e| e.to_string())?;
+    upload.sent = Some(SentWorld {
+        serial: renderer.world_serial(),
+        items: Arc::clone(items),
+    });
+    Ok(posed)
 }
 
 /// The box [`SkinnedDraw::bounds`] culls a model's draws with, in its own space (T04-048):
@@ -2004,7 +1992,7 @@ fn upload_skinned(
     for inst in &scene.skinned_instances {
         let m = inst.model as usize;
         let model = &scene.skinned_models[m];
-        let palette = model.palette_of(&inst.animation, 0.0);
+        let palette: Arc<[Mat4]> = model.palette_of(&inst.animation, 0.0).into();
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         for (p, (part, mesh)) in model.parts.iter().zip(&meshes[m]).enumerate() {
             // T04-077: with the materials this placement's own values make.
@@ -2055,6 +2043,15 @@ fn sample_time(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) ->
 /// What a placement's palette was made from: its model, its animation and the time into it ([`sample_time`]).
 /// The palette is a function of nothing else.
 type PoseKey = (u32, u32, u32);
+
+/// A moment of one of a model's animations: the animation and the time into it ([`sample_time`], as bits).
+/// [`SkinnedModelData::palette_of`] gives one palette for all that is the same moment.
+pub(crate) type Moment = (u32, u32);
+
+/// The moment `player` shows of `model` at `time` seconds.
+pub(crate) fn moment_of(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) -> Moment {
+    (player.animation, sample_time(model, player, time).to_bits())
+}
 
 /// What [`pose_skinned_memo`] has put into the renderer's palettes, so that a placement whose pose has not changed
 /// since (one held at its first frame, one whose animation has ended) is not computed and sent again (T09-281).
@@ -2141,11 +2138,8 @@ pub(crate) fn pose_skinned_memo(
         if parts == 0 {
             continue;
         }
-        let key = (
-            inst.model,
-            inst.animation.animation,
-            sample_time(model, &inst.animation, time).to_bits(),
-        );
+        let (animation, at) = moment_of(model, &inst.animation, time);
+        let key = (inst.model, animation, at);
         if memo.written[draw] != Some(key) {
             let palette = memo
                 .frame
@@ -2489,31 +2483,30 @@ pub(crate) fn take_level_screenshot(
                     particles_ran = view.script;
                 }
                 let mut puppet_cache = crate::puppet_render::PuppetModelCache::new();
-                let (after_puppets, mut puppet_draws, puppet_report) =
-                    crate::puppet_render::rebuild(
-                        &mut renderer,
-                        game.vfs(),
-                        &gameplay,
-                        &mut puppet_cache,
-                        &uploaded.base_skinned,
-                        0.0,
-                    );
+                let (mut draws, mut puppet_draws, puppet_report) = crate::puppet_render::rebuild(
+                    &mut renderer,
+                    game.vfs(),
+                    &gameplay,
+                    &mut puppet_cache,
+                    uploaded.base_skinned.len(),
+                    0.0,
+                );
                 // T07-055: the same per-door model resolution the interactive app runs, appended
                 // right after the puppets into the one skinned pool (`door_render` module docs),
                 // so a screenshot actually shows the level's doors too, not only its enemies and
                 // items — and turns their collision on, matching `App::redraw`'s own order.
                 // T04-145: and what stands in a vis group is judged as the app judges it.
                 let mut vis_things = crate::vis_things::VisThings::new(scene.vis_things.clone());
-                let (draws, door_batches, _door_draws, door_report) = crate::door_render::rebuild(
+                let (door_batches, _door_draws, door_report) = crate::door_render::rebuild(
                     &mut renderer,
                     game.vfs(),
                     &mut gameplay,
                     &mut crate::door_render::DoorModelCache::new(),
-                    &after_puppets,
+                    &mut draws,
                     &mut vis_things,
                 );
                 gameplay.set_door_collision(true);
-                renderer.set_skinned(draws).map_err(|e| e.to_string())?;
+                draws.send(&mut renderer).map_err(|e| e.to_string())?;
                 // The animation clock of a shot is the script time (0 without `--script`), the materials' too.
                 let mut memo = PoseMemo::default();
                 pose_skinned_memo(&mut renderer, &scene, view.script, &mut memo)?;
@@ -2734,7 +2727,7 @@ pub(crate) fn take_level_screenshot(
             let runs = crate::blob_shadow::BlobShadows::default().runs(
                 &mut renderer,
                 &shadow_casters,
-                &ground,
+                (&ground, 0),
                 &camera,
                 aspect,
                 outlines.as_ref(),
@@ -3422,6 +3415,60 @@ mod tests {
         assert_eq!(key(&looping, 0.5), key(&looping, 0.5 + duration));
     }
 
+    /// T03-104: the level's batches and the items that lie still are sent once; a frame sends what moves alone, and
+    /// draws what a list sent whole draws. An item picked up, or broken scenery, sends the rest again.
+    #[test]
+    fn a_frame_sends_what_moves_and_the_level_stays() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let room = LevelScene::test_room();
+        let camera = start_camera(&room);
+        let mut worlds = Vec::new();
+        for _ in 0..2 {
+            let mut renderer = match Renderer::new_offscreen((160, 90)) {
+                Ok(r) => r,
+                Err(RenderError::NoAdapter(reason)) => {
+                    eprintln!("SKIPPED (no GPU adapter): {reason}");
+                    return;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            let uploaded = upload(&mut renderer, &room).unwrap();
+            worlds.push((renderer, uploaded));
+        }
+        let ahead = camera.position + camera.rotation * Vec3::new(0.0, 0.0, -4.0);
+        let one = |upload: &WorldUpload, x: f32| WorldBatch {
+            instances: vec![Mat4::from_scale_rotation_translation(
+                Vec3::splat(0.3),
+                Quat::from_rotation_y(x),
+                ahead + camera.rotation * Vec3::new(x, 0.0, 0.0),
+            )],
+            ..upload.static_batches[0].clone()
+        };
+        let lying: Arc<[WorldBatch]> = [one(&worlds[0].1, -1.0), one(&worlds[0].1, 1.0)].into();
+        let fewer: Arc<[WorldBatch]> = lying[..1].into();
+        let (mut sent_whole, mut serial) = (0, None);
+        let mut last = Vec::new();
+        for (items, x) in [(&lying, 0.0), (&lying, 0.4), (&fewer, 0.4), (&fewer, 0.8)] {
+            let mut pictures = Vec::new();
+            for (n, (renderer, uploaded)) in worlds.iter_mut().enumerate() {
+                if n == 1 {
+                    uploaded.sent = None;
+                }
+                let moves = vec![one(uploaded, x)];
+                pose_attachments(renderer, &room, uploaded, items, moves, 0.0).unwrap();
+                if n == 0 && serial.replace(renderer.world_serial()) != serial {
+                    sent_whole += 1;
+                }
+                let image = renderer.render_world_to_image(&camera, None, SKY).unwrap();
+                pictures.push(image.pixels);
+            }
+            assert!(pictures[0] == pictures[1], "with the thing at {x}");
+            assert!(pictures[0] != last, "it moved, or an item went");
+            last = pictures.swap_remove(0);
+        }
+        assert_eq!(sent_whole, 1, "the level is sent once");
+    }
+
     /// T09-281: posing through a memo shows what posing without one shows, whatever the order of the moments, after
     /// the memo was cleared (the pool replaced) or told of a palette something else wrote.
     #[test]
@@ -3521,7 +3568,7 @@ mod tests {
             game.vfs(),
             &world,
             &mut cache,
-            &uploaded.base_skinned,
+            uploaded.base_skinned.len(),
             0.0,
         );
         assert!(
@@ -3529,11 +3576,11 @@ mod tests {
             "at least one of Branchester's enemies should draw with a real model"
         );
         assert!(
-            draws.len() > uploaded.base_skinned.len(),
+            draws.next() > uploaded.base_skinned.len(),
             "the puppets' own draws are appended after the level's own"
         );
-        renderer.set_skinned(draws.clone()).unwrap();
-        assert_eq!(renderer.skinned_count(), draws.len());
+        draws.send(&mut renderer).unwrap();
+        assert_eq!(renderer.skinned_count(), draws.next());
 
         // Kill one puppet whose model was resolved.
         let drawn = world
@@ -3566,7 +3613,7 @@ mod tests {
             game.vfs(),
             &world,
             &mut cache,
-            &uploaded.base_skinned,
+            uploaded.base_skinned.len(),
             0.0,
         );
         assert!(
@@ -3575,11 +3622,11 @@ mod tests {
         );
         assert_eq!(report2.total, report.total - 1);
         assert_eq!(
-            draws2.len(),
-            draws.len(),
+            draws2.next(),
+            draws.next(),
             "the corpse's own draws replace the living puppet's, part for part"
         );
-        renderer.set_skinned(draws2.clone()).unwrap();
+        draws2.send(&mut renderer).unwrap();
 
         // Past the corpse's own cleanup budget: the next rebuild finally drops its draw too.
         let cleaned = world.tick_corpses(ss2_game::entities::CORPSE_CLEANUP_SECONDS + 0.1);
@@ -3590,14 +3637,14 @@ mod tests {
             game.vfs(),
             &world,
             &mut cache,
-            &uploaded.base_skinned,
+            uploaded.base_skinned.len(),
             ss2_game::entities::CORPSE_CLEANUP_SECONDS + 0.1,
         );
         assert!(
-            draws3.len() < draws2.len(),
+            draws3.next() < draws2.next(),
             "fewer draws once the corpse's own cleanup budget is spent"
         );
-        renderer.set_skinned(draws3).unwrap();
+        draws3.send(&mut renderer).unwrap();
     }
 
     /// Data-gated, headless (an offscreen renderer, no window): the real `2_3_branchester`'s own
