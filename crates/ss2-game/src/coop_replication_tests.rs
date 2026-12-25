@@ -1590,6 +1590,23 @@ fn the_hosts_camera_is_shown_to_the_client_and_ended_once() {
     assert_eq!(deliver(&mut host, &mut replica), 0);
 }
 
+/// T08-114: the first guest of a host who watches a camera sees it too, though he missed the word of its beginning.
+#[test]
+fn who_joins_during_a_camera_is_shown_it_soon() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    run(&mut host, 2);
+    assert!(host.gameplay_mut().play_camera(cam, "Default"));
+    host.step_seats(&[], DT);
+    joined(&mut host, &mut replica);
+    assert!(replica.gameplay().current_camera().is_none());
+    for _ in 0..=ROSTER_EVERY {
+        host.step_seats(&[], DT);
+        deliver(&mut host, &mut replica);
+    }
+    let shown = replica.gameplay().current_camera().expect("shown");
+    assert_eq!(shown.entity, cam);
+}
+
 /// A client's skip reaches the host and breaks the camera for the script, once per press.
 #[test]
 fn a_clients_skip_breaks_the_hosts_camera() {

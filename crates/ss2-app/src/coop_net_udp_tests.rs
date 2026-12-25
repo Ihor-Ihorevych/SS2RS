@@ -741,18 +741,16 @@ fn a_host_that_vanishes_is_given_up_after_the_idle_time_and_the_tries() {
     // Within the idle time the client is still waiting; the banner says it is reconnecting.
     rig.jump(5_000_000);
     assert_eq!(rig.connected(a), Some(1));
-    let end = gone_at + 50_000_000;
+    let end = gone_at + 90_000_000;
     while rig.now < end && rig.connected(a).is_some() {
         rig.step(0.0, 250_000);
     }
     let ConnState::Lost(why) = rig.clients[a].rt.state() else {
         panic!("{:?}", rig.clients[a].rt.state())
     };
-    assert!(
-        rig.now - gone_at < 45_000_000,
-        "it must not wait for minutes: {} s",
-        (rig.now - gone_at) / 1_000_000
-    );
+    // T08-114: as long as a host that is only cut off keeps the seat.
+    let waited = (rig.now - gone_at) / 1_000_000;
+    assert!((65..75).contains(&waited), "{waited} s");
     assert!(ss2_ui::coop_addr::lost_text(why).starts_with("Lost the host"));
 }
 
