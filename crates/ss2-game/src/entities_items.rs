@@ -1,6 +1,7 @@
 //! The items' pickup hulls (`crate::items` module docs) and their bodies (`crate::free_body`): a
 //! child of `entities`.
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
@@ -328,12 +329,13 @@ impl GameplayWorld {
         wanted.extend(parts.iter().cloned());
         wanted.retain(|path| !self.model_surfaces.contains_key(path));
         let mut found = 0;
-        for path in wanted {
-            let surface = crate::prop_hulls::body_surface(vfs, &path);
+        let wanted: Vec<String> = wanted.into_iter().collect();
+        let read = |path: &String| crate::prop_hulls::body_surface(vfs, path);
+        in_order(&wanted, KEPT, read, |path, surface| {
             found += usize::from(surface.is_some());
             self.model_surfaces
-                .insert(path, surface.unwrap_or_default());
-        }
+                .insert(path.clone(), surface.unwrap_or_default());
+        });
         let parts = parts
             .iter()
             .map(|p| self.model_surfaces.get(p).copied().unwrap_or_default())

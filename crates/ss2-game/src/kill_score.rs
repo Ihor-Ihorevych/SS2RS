@@ -29,12 +29,13 @@
 //!
 //! **A read failure folds into the documented "0 without one" answer** rather than being
 //! treated as a different, unspecified case: a missing `params_path`, a path that does not
-//! parse, a file [`Vfs::read`] cannot read, or bytes [`EntityParams::from_bytes`] cannot decode
+//! parse, a file [`Vfs::read`] cannot read, or bytes [`ss2_format_ep::EntityParams`] cannot decode
 //! are all `0`, matching the one fallback the spec actually names.
 
-use ss2_vfs::{Vfs, VfsPath};
+use ss2_vfs::Vfs;
 
-use ss2_format_ep::{EntityParams, ParamValue};
+use crate::level_files;
+use ss2_format_ep::ParamValue;
 
 /// `CMiscPupeptParams`'s own class default for `mpp_slScore` when a file exists but does not
 /// store it explicitly (module docs; `docs/re/puppet-record-members.md`).
@@ -48,13 +49,7 @@ pub fn resolve_one(vfs: &dyn Vfs, params_path: Option<&str>) -> i64 {
     let Some(params_path) = params_path else {
         return 0;
     };
-    let Ok(path) = VfsPath::new(params_path) else {
-        return 0;
-    };
-    let Ok(bytes) = vfs.read(&path) else {
-        return 0;
-    };
-    let Ok(ep) = EntityParams::from_bytes(&bytes) else {
+    let Ok(ep) = level_files::params(vfs, params_path) else {
         return 0;
     };
     let misc = ep
@@ -75,8 +70,7 @@ pub fn resolve_one(vfs: &dyn Vfs, params_path: Option<&str>) -> i64 {
 #[must_use]
 pub fn resolve_sniper_multiplier(vfs: &dyn Vfs, params_path: Option<&str>) -> f32 {
     params_path
-        .and_then(|path| vfs.read(&VfsPath::new(path).ok()?).ok())
-        .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
+        .and_then(|path| level_files::params(vfs, path).ok())
         .and_then(|ep| {
             ep.root
                 .find("pp_mppMiscPuppetParams")

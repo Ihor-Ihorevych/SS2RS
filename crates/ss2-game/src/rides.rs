@@ -48,6 +48,7 @@ use ss2_format_mdl::Model;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::enemy_attacks::{self, ShootBlast};
+use crate::level_files;
 use crate::model_attach::AttachmentRig;
 use crate::model_clips::{BlastKind, ModelClips};
 use crate::motion::Motion;
@@ -908,8 +909,7 @@ fn gun(
 /// The ride the parameter file at `path` describes; `None` when it has no seat.
 #[must_use]
 pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let params = level_files::params(vfs, path).ok()?;
     let root = &params.root;
     let seat_data: Vec<&ParamObject> = contained(
         root.get("SPuppetParams", "4")
@@ -1039,8 +1039,7 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
 /// (`CBossSimpleHudElement`); `None` for a character that has none (seven files have one).
 #[must_use]
 pub fn boss_icon(vfs: &dyn Vfs, path: &str) -> Option<String> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let params = level_files::params(vfs, path).ok()?;
     object(&params.root, "pp_mppMiscPuppetParams")?
         .find("mpp_ptxBossIcon")
         .and_then(ParamValue::as_file)
@@ -1051,8 +1050,7 @@ pub fn boss_icon(vfs: &dyn Vfs, path: &str) -> Option<String> {
 /// the tagged text `ETRS<key>=<English text>` that the string table translates; `None` when the file has none.
 #[must_use]
 pub fn boss_name(vfs: &dyn Vfs, path: &str) -> Option<String> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let params = level_files::params(vfs, path).ok()?;
     let name = object(&params.root, "pp_mppMiscPuppetParams")?
         .find("mpp_strBossName")?
         .as_object()?;
@@ -1068,8 +1066,7 @@ pub fn boss_name(vfs: &dyn Vfs, path: &str) -> Option<String> {
 /// starts with.
 #[must_use]
 pub fn nominal_health(vfs: &dyn Vfs, path: &str) -> Option<i64> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    EntityParams::from_bytes(&bytes)
+    level_files::params(vfs, path)
         .ok()?
         .root
         .get("SPuppetParams", "1")?

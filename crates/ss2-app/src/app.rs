@@ -1762,7 +1762,8 @@ impl App {
         let mut debug_draw = DebugDraw::new(16_384, 128);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         // T07-091: the loading thread has usually made the session and its effects already.
-        let (mut session, mut ready_particles) = match prepared {
+        let mut state_changed = false;
+        let (mut session, ready_particles) = match prepared {
             Some(prepared) => (prepared.session, prepared.particles),
             None => (
                 crate::play::build_session(
@@ -1784,7 +1785,7 @@ impl App {
             // T09-020g: `--chapter NAME` starts the first level at that chapter.
             if let Some(chapter) = self.start_chapter.take() {
                 // The effects are those of the chapter's level state.
-                ready_particles = None;
+                state_changed = true;
                 start_at_chapter(&mut session, &chapter);
             }
             // T09-025b: `PlaySession::new` already called `respawn()` once, before any
@@ -1848,8 +1849,8 @@ impl App {
             .filter(|save| save.info.level_id == level_id);
         let resumed = saved.is_some();
         if resumed {
-            // As with a chapter: read them from the state the save leaves.
-            ready_particles = None;
+            // As with a chapter: they are those of the state the save leaves.
+            state_changed = true;
         }
         let mut debris = crate::debris_view::DebrisView::default();
         if let Some(mut save) = saved {
@@ -1895,12 +1896,17 @@ impl App {
         // T04-013: the level's effect entities and their `.pfx` files, read once here, with those of its fights
         // (T04-054).
         lap("sounds");
-        let particles = ready_particles.or_else(|| {
-            let vfs = self.levels.vfs()?;
-            let mut particles = LevelParticles::load(session.gameplay(), vfs);
-            particles.load_fight(session.scene(), session.gameplay(), vfs);
-            Some(particles)
-        });
+        let particles = match (ready_particles, self.levels.vfs()) {
+            (Some(ready), Some(vfs)) if state_changed => {
+                Some(ready.begun_anew(session.scene(), session.gameplay(), vfs))
+            }
+            (None, Some(vfs)) => {
+                let mut particles = LevelParticles::load(session.gameplay(), vfs);
+                particles.load_fight(session.scene(), session.gameplay(), vfs);
+                Some(particles)
+            }
+            (ready, _) => ready,
+        };
         lap("particles");
         // T04-091: the muzzle effects have their own particle systems, which take the install's particle amount too.
         let particle_bias = self

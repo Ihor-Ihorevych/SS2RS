@@ -111,13 +111,14 @@
 
 use ss2_vfs::{Vfs, VfsPath};
 
-use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
+use ss2_format_ep::{ParamObject, ParamValue};
 use ss2_sim::EntityId;
 
 use crate::ai::AiProfile;
 use crate::aim::AimSpec;
 use crate::charge::{LeapRecord, RunOverRecord};
 use crate::enemy_bullets::BulletShot;
+use crate::level_files;
 use crate::model_attach::Placement;
 use crate::projectile::{DamageType, ProjectileClass};
 use crate::projectile_data::load_projectile_class;
@@ -1032,8 +1033,7 @@ impl DeathExplosion {
 pub fn resolve_death(vfs: &dyn Vfs, params_path: &str) -> Option<DeathExplosion> {
     /// Position of `SPuppetDeathParams` among `SPuppetParams`'s own members (`ep-schema.md`).
     const DEATH_POS: usize = 9;
-    let bytes = vfs.read(&VfsPath::new(params_path).ok()?).ok()?;
-    let ep = EntityParams::from_bytes(&bytes).ok()?;
+    let ep = level_files::params(vfs, params_path).ok()?;
     let death = nth_member(&ep.root, "SPuppetParams", DEATH_POS)?.as_object()?;
     let member = |pos: usize| nth_member(death, "SPuppetDeathParams", pos);
     let float = |pos: usize, default: f32| {
@@ -1083,8 +1083,7 @@ pub fn resolve_corpse_config(vfs: &dyn Vfs, params_path: &str) -> CorpseConfig {
     /// Position of `SPuppetDeathParams` among `SPuppetParams`'s own members (`ep-schema.md`).
     const DEATH_POS: usize = 9;
     let read = || -> Option<CorpseConfig> {
-        let bytes = vfs.read(&VfsPath::new(params_path).ok()?).ok()?;
-        let ep = EntityParams::from_bytes(&bytes).ok()?;
+        let ep = level_files::params(vfs, params_path).ok()?;
         let death = nth_member(&ep.root, "SPuppetParams", DEATH_POS)?.as_object()?;
         Some(corpse_config_of(death))
     };
@@ -1161,10 +1160,8 @@ pub fn resolve_with_range(
     id: EntityId,
 ) -> Result<(EnemyAttackProfile, (f32, f32)), String> {
     let path = VfsPath::new(params_path).map_err(|e| format!("{params_path}: {e}"))?;
-    let bytes = vfs
-        .read(&path)
-        .map_err(|e| format!("{}: {e}", path.as_str()))?;
-    let ep = EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.as_str()))?;
+    let ep =
+        level_files::params(vfs, path.as_str()).map_err(|e| format!("{}: {e}", path.as_str()))?;
     let root = &ep.root;
     let (speed_min, speed_max) = land_speed_range(root)
         .or_else(|| crate::turret::turn_rate_of(root).map(|_| (0.0, 0.0)))
@@ -1204,10 +1201,8 @@ pub fn resolve_with_range(
 /// The path does not parse or the file cannot be read or decoded.
 pub fn resolve_tables(vfs: &dyn Vfs, params_path: &str) -> Result<AttackTables, String> {
     let path = VfsPath::new(params_path).map_err(|e| format!("{params_path}: {e}"))?;
-    let bytes = vfs
-        .read(&path)
-        .map_err(|e| format!("{}: {e}", path.as_str()))?;
-    let ep = EntityParams::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.as_str()))?;
+    let ep =
+        level_files::params(vfs, path.as_str()).map_err(|e| format!("{}: {e}", path.as_str()))?;
     Ok(ep
         .root
         .find("pp_paPuppetAttack")

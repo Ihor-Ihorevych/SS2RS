@@ -4,10 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ss2_core::crew::{KEPT, in_order, once};
 use ss2_core::math::Vec3;
 use ss2_render_api::{Aabb, Transform};
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::LoadOptions;
+use ss2_world::load::{LoadOptions, SubstituteModels};
 use ss2_world::scene::{Breakable, CollisionData, LevelScene, ModelData, PlacementRef};
 
 use super::PlaySession;
@@ -22,8 +23,23 @@ impl Chains {
     fn of(&mut self, vfs: &dyn Vfs, model: &str) -> Vec<PhaseData> {
         self.0
             .entry(model.to_string())
-            .or_insert_with(|| destruction_chain(vfs, model))
+            .or_insert_with(|| Self::read(vfs, model))
             .clone()
+    }
+
+    /// The chain of `model`, read once for a load: what the scene adds and what the game's roster keeps both ask.
+    fn read(vfs: &dyn Vfs, model: &str) -> Vec<PhaseData> {
+        let chain = once("destruction chain", model, || destruction_chain(vfs, model));
+        chain.to_vec()
+    }
+
+    /// Read the chains of `models` for [`Self::of`] to find (T02-048).
+    fn read_ahead(&mut self, vfs: &dyn Vfs, models: BTreeSet<&str>) {
+        let models: Vec<&str> = models.into_iter().collect();
+        let read = |model: &&str| Self::read(vfs, model);
+        in_order(&models, KEPT, read, |model, chain| {
+            self.0.insert((*model).to_string(), chain);
+        });
     }
 }
 
@@ -159,6 +175,14 @@ fn bounds_of(
 pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usize {
     let mut chains = Chains::default();
     let options = LoadOptions::default();
+    let fixed = (0..scene.instances.len()).map(PlacementRef::Static);
+    let animated = (0..scene.skinned_instances.len()).map(PlacementRef::Animated);
+    let named = fixed
+        .chain(animated)
+        .filter(|&at| scene.placement(at).is_some_and(|p| p.2.is_some()))
+        .filter_map(|at| Some(placed_model(scene, at)?.0));
+    let apart = movable_models(scene).into_iter().map(|(_, model, _)| model);
+    chains.read_ahead(vfs, named.chain(apart).collect());
 
     // The placements set apart.
     let mut apart: BTreeMap<u32, (Vec<PhaseData>, Transform)> = BTreeMap::new();
@@ -169,10 +193,13 @@ pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usi
         }
     }
     let mut count = apart.len();
+    let later = apart.values().flat_map(|(chain, _)| chain.iter().skip(1));
+    let later: Vec<VfsPath> = later.filter_map(|p| VfsPath::new(&p.model).ok()).collect();
+    let later = SubstituteModels::read(vfs, &later, &options);
     for (serial, (chain, at)) in &apart {
         for phase in chain.iter().skip(1) {
             let added = VfsPath::new(&phase.model)
-                .and_then(|p| scene.add_movable_model(vfs, &p, &options, *at, *serial));
+                .and_then(|p| scene.add_movable_copy(&later, &p, *at, *serial));
             if let Err(e) = added {
                 tracing::warn!(error = %e, path = %phase.model, "T09-027c: a substitute model could not be read");
                 break;

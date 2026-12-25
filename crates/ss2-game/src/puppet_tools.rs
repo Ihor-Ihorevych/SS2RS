@@ -40,6 +40,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::debris::Rolls;
 use crate::entities::ThrowDescription;
+use crate::level_files;
 use crate::model_attach::Placement;
 use crate::weapon_data::nth_member;
 
@@ -228,8 +229,7 @@ impl Loadout {
         params: &str,
         tool: &mut dyn FnMut(&str) -> Option<Arc<ToolSpec>>,
     ) -> Option<Self> {
-        let bytes = vfs.read(&VfsPath::new(params).ok()?).ok()?;
-        let params = EntityParams::from_bytes(&bytes).ok()?;
+        let params = level_files::params(vfs, params).ok()?;
         let mounted = mounted_tool_paths(&params)
             .iter()
             .filter_map(|p| tool(p))

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use ss2_core::crew::{both, stop_if_given_up};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_wld::World;
 use ss2_game::entities::GameplayError;
@@ -284,17 +285,14 @@ impl GameData {
                         .ok()
                 })
                 .flatten();
-            let mut world =
-                World::from_decoded(&parsed.container, &parsed.decoded).map_err(|e| failed(&e))?;
-            let nav_mesh = world.nav_mesh.take();
             // T07-059: what a mover carries is drawn and collided at its live placement, so it leaves the baked
             // batches and the static collision. A world that cannot be read for its records keeps everything baked.
             // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
             // drawn and collided only while they are there.
             // T09-277: so are the doors a script opens by a clip, whose hulls then move with it.
-            let (carried, animated) = world_records_in(&parsed)
-                .ok()
-                .map(|records| {
+            let carried = || {
+                let records = world_records_in(&parsed).ok();
+                records.map(|records| {
                     let macros = macro_world_in(&parsed);
                     let vfs = Some(self.vfs.as_ref() as &dyn Vfs);
                     let mut carried = ss2_game::entities::mover_child_serials(&records);
@@ -307,9 +305,16 @@ impl GameData {
                     animated.extend(ss2_game::entities::posed_hull_candidates(&records));
                     (carried, animated)
                 })
-                .unwrap_or_default();
+            };
+            let (carried, world) = both(carried, || {
+                World::from_decoded(&parsed.container, &parsed.decoded)
+            });
+            let mut world = world.map_err(|e| failed(&e))?;
+            let nav_mesh = world.nav_mesh.take();
+            let (carried, animated) = carried.unwrap_or_default();
             // The spawner holds the other reference: the decoded file goes when both are done with it.
             drop(parsed);
+            stop_if_given_up();
             progress(world_stage(1));
             let scene =
                 load_level_from_world(self.vfs.as_ref(), &level.wld, &world, &options, progress);
@@ -322,6 +327,7 @@ impl GameData {
             });
             Ok::<_, String>((scene, carried, animated, spawned))
         })?;
+        stop_if_given_up();
         let mut carried = carried;
         carried.extend(ss2_game::entities::animated_hull_serials(
             self.vfs.as_ref(),
