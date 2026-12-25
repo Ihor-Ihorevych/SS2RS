@@ -271,6 +271,7 @@ fn shine() -> crate::PassLook {
             height: None,
             full_bright: true,
             blend: ParticleBlend::Additive,
+            animation: None,
         }),
         replaces_base: false,
         one_sided: false,

@@ -1340,6 +1340,27 @@ New:
   third layer are turned, in degrees. Their coordinates turn about (0.5, 0.5) before the tiling, as in the original; the
   other layers cannot be turned there either.
 
+### Amendment 62: every map of a pass on its own coordinates, and its modifiers (T04-154)
+
+- `ss2_render_api::scene_data::TiledTexture::second_uv`: the map is laid on the mesh part's second coordinates, as
+  `ShadeMaterial::second_uv` says for a shade texture. It is asked of a specular pass's detail and shade map, a
+  reflection's bump and shade map and a normal map; a pass's first map stays on the part's own coordinates. The frame a
+  bump or normal map turns in then runs along the second coordinates, by the screen's derivatives (no tangents).
+- `PassProgram::{reads_second_uvs, reads_third_uvs}` and `ss2_render::PassLookProgram::reads_second_uvs`: whether a
+  part's mesh has to be made with them (`create_shade_mesh`, `create_skinned_mesh_with_second_uvs`). A draw whose mesh
+  has no second coordinates is refused, and so is a lightmapped such pass on a static mesh with third coordinates: the
+  lightmap's are in their place.
+- `SpecularMaterial::animation`, `ReflectionMaterial::animation`: what the modifiers change over time, as
+  `NormalMappedMaterial::animation`; the detail (bump) map counts as the first shade texture, the shade map as the
+  second.
+- No new pipeline: a static pass that reads the second coordinates gets them in the slot of the tangents.
+- `Renderer::set_layered_transform(batch, instance, transform)`, as `set_water_transform`: a layered ground a mover
+  carries is a batch of one instance that follows it.
+- A model may hold a part that lies on another: the same triangles on other coordinates, in a material with
+  `base_color` `[1, 1, 1, 0]`, `AlphaMode::Blend`, no texture and no look of its own, whose first pass has
+  `replaces_base`. It is drawn by its passes alone, after the part it lies on, which comes before it in the model. No new
+  field: a consumer that draws no passes draws nothing of it.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
