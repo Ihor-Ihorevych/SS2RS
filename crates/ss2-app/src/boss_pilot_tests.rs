@@ -82,6 +82,7 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
+    dodge_down: bool,
     craft_dumped: bool,
     near_lines: u32,
     last_parts: Option<(Vec3, Vec<(Vec3, ss2_physics::query::Shape)>)>,
@@ -155,6 +156,7 @@ impl Pilot {
             last_use: -10.0,
             next_say: 0.0,
             dumped: false,
+            dodge_down: false,
             craft_dumped: false,
             near_lines: 0,
             last_parts: None,
@@ -694,7 +696,7 @@ impl Pilot {
             boss.map(|b| (b.1, b.7.clone().unwrap_or_default(), b.1.distance(position)));
         if let Some(b) = boss
             && b.1.distance(position) < 45.0
-            && self.near_lines < 200
+            && self.near_lines < 40
         {
             self.near_lines += 1;
             let hull = d.session().gameplay().players().next().map(|(id, rec)| {
@@ -780,13 +782,14 @@ impl Pilot {
                     off.signum()
                 };
                 self.dodge = Some((side * sign, now + 0.8));
+                self.dodge_down = false;
             }
         }
         // Dodging the boss himself: he flies at the craft, fast; a pilot sees him come and gets out of his line.
         if self.dodge.is_none() && boss_alive && self.dodges_boss {
             let rel = position - boss_at;
             let closing = boss_velocity.dot(rel.normalize_or_zero());
-            if closing > 35.0 && rel.length() < 170.0 {
+            if closing > 20.0 && rel.length() < 230.0 {
                 let side = Vec3::new(-rel.z, 0.0, rel.x).normalize_or_zero();
                 let along = self.velocity.dot(side);
                 let sign = if along.abs() > 3.0 {
@@ -796,8 +799,10 @@ impl Pilot {
                 } else {
                     -1.0
                 };
-                self.dodge = Some((side * sign, now + 1.0));
+                self.dodge = Some((side * sign, now + 1.3));
                 self.boss_dodges += 1;
+                // His body reaches from 4 m above his position to 25 m above it: a craft that drops under it is out of it.
+                self.dodge_down = position.y > 28.0;
             }
         }
         // Strafe and lift dice.
@@ -878,7 +883,13 @@ impl Pilot {
         }
         if let Some((side, _)) = self.dodge {
             goto = side * 2.0;
-            up = if self.lift == 0.0 { 1.0 } else { self.lift };
+            up = if self.dodge_down {
+                -1.0
+            } else if self.lift == 0.0 {
+                1.0
+            } else {
+                self.lift
+            };
         }
         // Not above the height the script allows.
         if let Some(top) = d.session().gameplay().max_altitude(ride)
