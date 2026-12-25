@@ -327,10 +327,15 @@ fn guns(kind: &Kind, world: &GameplayWorld, flies: bool, metres: &[f32], seconds
             }
             let (_, heading, _) = pose(&s, ride);
             let ahead = Vec3::new(-heading.sin(), 0.0, -heading.cos());
-            // The view is level, along the ride's heading; the crosshair rests where it meets the wall.
+            // The view is level, along the ride's heading. The crosshair is the middle of the view
+            // the game draws and aims from (the camera behind the craft), not of the rider's eye.
             let eye = s.camera().position;
-            s.look_at(eye + ahead * 80.0);
-            let camera = s.camera();
+            let look = eye + ahead * 80.0;
+            for _ in 0..30 {
+                s.look_at(look);
+                s.update(&input(Vec3::ZERO), DT);
+            }
+            let camera = s.rendered_camera(16.0 / 9.0);
             let f = camera.forward();
             let wall = -far + 0.5;
             let reach = (wall - camera.position.z) / f.z.min(-1e-3);
@@ -343,7 +348,7 @@ fn guns(kind: &Kind, world: &GameplayWorld, flies: bool, metres: &[f32], seconds
             let ticks = (seconds / DT) as usize;
             for tick in 0..ticks {
                 s.set_vitals(100.0, 0.0);
-                s.look_at(looked);
+                s.look_at(look);
                 let mut i = input(Vec3::ZERO);
                 if slot == 0 {
                     i.fire = true;
