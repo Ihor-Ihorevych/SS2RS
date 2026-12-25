@@ -258,6 +258,12 @@ impl StaticBreakable {
             .is_some_and(|p| p.custom.is_some())
     }
 
+    /// Who dealt the last hit (`GetLastDamager`).
+    #[must_use]
+    pub fn last_damager(&self) -> Option<TargetId> {
+        self.last_damager
+    }
+
     /// The box around what is there (the last one once nothing is).
     #[must_use]
     pub fn bounds(&self) -> Aabb {

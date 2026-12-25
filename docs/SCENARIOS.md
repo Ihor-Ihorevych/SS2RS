@@ -88,8 +88,9 @@ what they wait for that a player brings about, and does it, one thing at a time 
 a detector from where he can stand, carries or pushes a registered prop into it, looks at a switch and presses Use, takes
 a prop, walks over an item, shoots a target, gets on a mounted gun or a vehicle, skips a camera. What the scripts wait
 for after that is tried next, then what they wait for once the enemies are dead, chapter by chapter. A guest of a team
-does the same from the same place. After the scripts' own things the detectors, items, pads and rides that no script
-asked for are tried by themselves. It judges nothing and fails only on a panic. What it prints is game content: keep it
+does the same from the same place. Where something waits for more than one thing, or a secret is not found yet, the
+chapter is gone through once more with everything done one after another and the enemies killed as they come. After the
+scripts' own things the detectors, items, pads and rides that no script asked for are tried by themselves. It judges nothing and fails only on a panic. What it prints is game content: keep it
 out of the repository.
 
 ```sh
@@ -101,8 +102,9 @@ Read the `ANSWERS` lines beside the level's scripts:
 
 | Line | Meaning |
 |---|---|
-| `ok` | the event came; after it what the scripts sent and changed. Words in capitals (`PUT IN`, `JUMPED`, `DIED`, `ENDS`) say that the tool had to help or what else came of it |
-| `SILENT` | it did not come, and what was tried |
+| `ok` | the event came; after it what the scripts sent and changed. Words in capitals (`PUT IN`, `IN THE AIR`, `JUMPED`, `DIED`, `ENDS`) say that the tool had to help or what else came of it |
+| `ok ... after N things` | it came only in the pass that does everything one after another |
+| `SILENT` | it did not come, what was tried, and what stood in the way |
 | `guest` | the same by a guest, and whom the detector names as its activator |
 | `left` | silent in every chapter it was waited for |
 | `came without him` | silent when he did it, but it came another time (an aircraft in the air, an enemy) |
@@ -115,7 +117,7 @@ to the scripts and the level, not yet a fault.
 | Variable | Meaning | Default |
 |---|---|---|
 | `SS2_ANSWERS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
-| `SS2_ANSWERS_ONLY` | only the things with this in their name | everything |
+| `SS2_ANSWERS_ONLY` | only the things with this in their name, or `#` and the number of one | everything |
 | `SS2_ANSWERS_SECONDS` | the most seconds of play in one chapter | 240 |
 | `SS2_ANSWERS_WATCH` | how long the scripts are watched after an answer | 3 |
 | `SS2_ANSWERS_KILLS` | how often a chapter goes on by the enemies' death | 2 |

@@ -9,6 +9,7 @@
 
 use super::*;
 use ss2_game::coop::{CoopHost, NetInput, PlayerSlot, held, pressed};
+use ss2_game::entities::GameplayWorld;
 use ss2_game::player_hull::{PLAYER_HULL_HEIGHT, PLAYER_HULL_RADIUS, PlayerHull};
 use ss2_game::triggers::{AreaShape, Toucher, TriggerArea};
 use ss2_physics::query::{QueryWorld, Shape};
@@ -192,6 +193,74 @@ fn places_round(world: &QueryWorld, at: Vec3, far: &[f32]) -> Vec<Vec3> {
     out
 }
 
+/// Up to four places with a free view of `aim`, the middle of something `size` from there to its
+/// corners, where he can stand or, if there is none, in the air (`false`).
+fn places_to_shoot(world: &QueryWorld, aim: Vec3, size: f32) -> Vec<(Vec3, bool)> {
+    let eye = Vec3::Y * 1.7;
+    let mut out: Vec<(Vec3, bool)> = Vec::new();
+    for stands in [true, false] {
+        for r in [15.0_f32, 9.0, 21.0, 5.0, 30.0, 45.0] {
+            for k in 0..12 {
+                // Far apart one after another.
+                let angle = (k * 5 % 12) as f32 * std::f32::consts::TAU / 12.0;
+                let (x, z) = (aim.x + r * angle.cos(), aim.z + r * angle.sin());
+                let feet = if stands {
+                    stand_at(world, x, z, aim.y + 6.0, 50.0)
+                } else {
+                    Some(Vec3::new(x, aim.y, z))
+                };
+                if let Some(feet) = feet
+                    && out.len() < 4
+                    && sees(world, feet + eye, aim, size.max(1.5))
+                {
+                    out.push((feet, stands));
+                }
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// What of `id` to look at: where it is solid, its middle, and up along it.
+fn aims_of(g: &GameplayWorld, id: EntityId) -> Vec<Vec3> {
+    let mut out = Vec::new();
+    // What of it is solid now, where an animation has it.
+    let solid = g.colliders().into_iter().filter(|c| c.id.0 == id.to_u64());
+    let solid: Vec<Vec3> = solid.map(|c| c.position).collect();
+    out.extend(solid.iter().step_by(solid.len() / 4 + 1));
+    if let Some(bounds) = g.static_breakable(id).map(|b| b.bounds()) {
+        out.push((bounds.min + bounds.max) * 0.5);
+    }
+    if let Some(at) = g.entity_position(id) {
+        out.extend([0.0, 0.5, 1.0, 1.5, 2.0, -0.5].map(|up| at + Vec3::Y * up));
+    }
+    out
+}
+
+/// What the view from `feet` meets on the way to each part of `id` it can be aimed at.
+fn views_of(g: &GameplayWorld, world: &QueryWorld, feet: Vec3, id: EntityId) -> BTreeSet<String> {
+    let eye = feet + Vec3::Y * 1.6;
+    let look = |aim: Vec3| {
+        let all = ss2_physics::ballistics::ignore_collider(None);
+        let way = (aim - eye).normalize_or_zero();
+        let hit = ss2_physics::ballistics::ray_hit(world, eye, way, 80.0, &all);
+        hit.map_or("nothing".to_string(), |h| {
+            let by = h.collider.map(|c| EntityId::from_u64(c.0));
+            let by = by.map(|id| (g.entity_name(id), id.index()));
+            format!("{by:?} at {:.1} of {:.1} m", h.distance, aim.distance(eye))
+        })
+    };
+    aims_of(g, id).into_iter().map(look).collect()
+}
+
+fn aim_of(g: &GameplayWorld, id: EntityId, turn: usize) -> Option<Vec3> {
+    let aims = aims_of(g, id);
+    aims.get(turn % aims.len().max(1)).copied()
+}
+
 /// A level at a chapter, and what was found out in it.
 struct Try<'a> {
     d: Driver,
@@ -205,6 +274,7 @@ struct Try<'a> {
     /// What is being tried, and where he stood as it came.
     asking: Asked,
     stood: Option<(Vec3, Vec3)>,
+    pressed_at: Option<Stand>,
 }
 
 /// A state of play to try things from.
@@ -218,7 +288,7 @@ impl Try<'_> {
         self.d.session().collision_world()
     }
 
-    fn gameplay(&self) -> &ss2_game::entities::GameplayWorld {
+    fn gameplay(&self) -> &GameplayWorld {
         self.d.session().gameplay()
     }
 
@@ -383,6 +453,9 @@ impl Try<'_> {
                     return Err(Some(format!("waits for {who:?}")));
                 }
             }
+            ("Used", _) if !g.usage_enabled(*id) => {
+                return Err(Some("no script has let it be used yet".into()));
+            }
             ("Used", _) => How::Use,
             ("BeenTaken" | "BeenThrown", _) => How::Take,
             ("Picked" | "OnePicked" | "GroupPicked" | "AllPicked", _) => {
@@ -410,6 +483,15 @@ impl Try<'_> {
     fn bring(&mut self, how: How, asked: &Asked) -> Result<String, String> {
         if matches!(how, How::Use | How::Shoot) && self.gameplay().is_hidden(asked.0) {
             return Err("it is hidden".into());
+        }
+        // While a camera plays he can do nothing but skip it.
+        let end = self.d.time() + 60.0;
+        while how != How::SkipCamera
+            && self.d.time() < end
+            && self.d.on_level()
+            && self.gameplay().current_camera().is_some()
+        {
+            self.wait(0.2);
         }
         match how {
             How::WalkIn => self.walk_in(asked),
@@ -455,6 +537,9 @@ impl Try<'_> {
             } else {
                 "NOT EVEN IN THE AIR"
             };
+            if area.players_only && word == "IN THE AIR" {
+                return Ok(format!("no floor in it, {word}: he flies there, or rides"));
+            }
             // That was the tool, not something that flies there.
             self.d.events.clear();
             self.d.objects.clear();
@@ -499,15 +584,7 @@ impl Try<'_> {
 
     /// Points of a thing worth looking at.
     fn aims(&self, id: EntityId) -> Vec<Vec3> {
-        let g = self.gameplay();
-        let mut out = Vec::new();
-        if let Some(bounds) = g.static_breakable(id).map(|b| b.bounds()) {
-            out.push((bounds.min + bounds.max) * 0.5);
-        }
-        if let Some(at) = g.entity_position(id) {
-            out.extend([0.0, 0.5, 1.0, 1.5, 2.0, -0.5].map(|up| at + Vec3::Y * up));
-        }
-        out
+        aims_of(self.gameplay(), id)
     }
 
     /// Stand round it, look at it and press the use key.
@@ -519,6 +596,8 @@ impl Try<'_> {
         let mut pressed = 0;
         for &feet in &places {
             self.d.teleport(feet);
+            // Nothing is taken from under one's own feet; from other places he may see it better.
+            let most = pressed + 3;
             for &aim in &aims {
                 self.d.playing_mut().session.look_at(aim);
                 let session = self.d.session();
@@ -531,7 +610,7 @@ impl Try<'_> {
                 } else {
                     session.usable_in_view()
                 };
-                if !there || pressed > 8 {
+                if !there || pressed >= most.min(24) {
                     continue;
                 }
                 pressed += 1;
@@ -558,11 +637,25 @@ impl Try<'_> {
             }
         }
         let g = self.gameplay();
+        let mut stops = BTreeSet::new();
+        for &feet in places.iter().take(12) {
+            let eye = feet + Vec3::Y * 1.6;
+            let way = at - Vec3::Y * 0.5 - eye;
+            let all = ss2_physics::ballistics::ignore_collider(None);
+            let far = way.length();
+            let hit = ss2_physics::ballistics::ray_hit(self.world(), eye, way / far, far, &all);
+            stops.insert(hit.map_or("nothing".to_string(), |h| {
+                let near = far - h.distance;
+                let by = h.collider.map(|c| self.what(EntityId::from_u64(c.0)));
+                format!("{by:?} {near:.1} m before it")
+            }));
+        }
         Err(format!(
-            "{} places, pressed at {pressed}; usage on {}, hidden {}",
+            "{} places, pressed at {pressed}; usage on {}, hidden {}; view stopped by {stops:?}; {}",
             places.len(),
             g.usage_enabled(asked.0),
             g.is_hidden(asked.0),
+            self.shape_of(asked.0),
         ))
     }
 
@@ -578,47 +671,89 @@ impl Try<'_> {
         }
     }
 
+    /// What there is to hit of a static model or a prop.
+    fn shape_of(&self, id: EntityId) -> String {
+        let g = self.gameplay();
+        if let Some(prop) = g.prop(id) {
+            return format!("a prop, there {}", prop.present());
+        }
+        let breaks = g.static_breakable(id).map(|b| (b.damageable(), b.bounds()));
+        let scene = self.d.session().scene();
+        let is = |serial: Option<u32>| serial.and_then(|s| g.static_model_by_serial(s)) == Some(id);
+        let mut out = format!("breaks {breaks:?}");
+        for (list, apart) in [(&scene.instances, ""), (&scene.movable.instances, " apart")] {
+            for i in list.iter().filter(|i| is(i.entity)) {
+                let model = &scene.models[i.model as usize];
+                let hull = model.collision.as_ref().map(|c| c.positions.len());
+                let (name, solid) = (&model.name, i.collidable);
+                out += &format!("; {name}{apart}, solid {solid}, hull points {hull:?}");
+            }
+        }
+        let animated = &scene.movable.skinned_instances;
+        for (list, apart) in [(&scene.skinned_instances, ""), (animated, " apart")] {
+            for i in list.iter().filter(|i| is(i.entity)) {
+                let model = &scene.skinned_models[i.model as usize];
+                let hull = model.collision.as_ref().map(|c| c.positions.len());
+                let (name, solid) = (&model.name, i.collidable);
+                out += &format!("; {name}{apart} animated, solid {solid}, hull points {hull:?}");
+            }
+        }
+        out
+    }
+
     fn shoot(&mut self, asked: &Asked) -> Result<String, String> {
         let aims = self.aims(asked.0);
         let &aim = aims.first().ok_or("it is nowhere")?;
         let mut shot = 0;
+        let bounds = self
+            .gameplay()
+            .static_breakable(asked.0)
+            .map(|b| b.bounds());
+        let size = bounds.map_or(0.0, |b| b.half_extents().length());
+        let places = places_to_shoot(self.world(), aim, size);
         // The minigun, then rockets.
         for weapon in [MINIGUN, 6] {
             self.hold_weapon(weapon);
-            let places = places_round(self.world(), aim, &[15.0, 9.0, 21.0, 6.0, 4.0]);
-            for feet in places {
-                let eye = feet + Vec3::Y * 1.7;
-                if shot % 5 == 4 || !sees(self.world(), eye, aim, 1.5) {
-                    continue;
-                }
+            for &(feet, stands) in &places {
                 if self.gameplay().is_hidden(asked.0) {
                     return Err(format!("it went away as he came near, {shot} places"));
                 }
                 shot += 1;
                 self.d.teleport(feet);
                 // A house takes a lot of rockets.
-                let end = self.d.time() + if weapon == MINIGUN { 2.0 } else { 10.0 };
+                let end = self.d.time() + if weapon == MINIGUN { 2.0 } else { 8.0 };
                 while self.d.time() < end && self.d.on_level() && self.came(asked) == 0 {
+                    if !stands {
+                        self.d.teleport(feet);
+                    }
                     // Its foot, its middle, its head: what of it is solid is not known here.
-                    let aims = self.aims(asked.0);
                     let turn = (self.d.time() * 3.0) as usize;
-                    let at = aims.get(turn % aims.len().max(1)).copied().unwrap_or(aim);
+                    let at = aim_of(self.gameplay(), asked.0, turn).unwrap_or(aim);
                     self.d.playing_mut().session.look_at(at);
                     self.d.set_firing(true);
                     self.frame();
                 }
                 self.d.set_firing(false);
                 if self.came(asked) > 0 {
-                    return Ok(format!("weapon {weapon} from {:.1} m", feet.distance(aim)));
+                    let far = feet.distance(aim);
+                    let from = if stands { "from" } else { "FROM THE AIR," };
+                    if weapon == MINIGUN {
+                        // An enemy's shot may have been quicker.
+                        let breakable = self.gameplay().static_breakable(asked.0);
+                        let by = match breakable.and_then(|b| b.last_damager()) {
+                            Some(by) if by != ss2_game::projectile::TargetId(0) => ", NOT BY HIM",
+                            _ => "",
+                        };
+                        return Ok(format!("minigun {from} {far:.1} m{by}"));
+                    }
+                    let shape = self.shape_of(asked.0);
+                    return Ok(format!("ONLY ROCKETS, {from} {far:.1} m: {shape}"));
                 }
             }
-            shot += 1;
         }
-        let g = self.gameplay();
         Err(format!(
-            "shot from {shot} places at {aim:.1}; breaks {:?}, prop {:?}",
-            g.static_breakable(asked.0).map(|b| b.damageable()),
-            g.prop(asked.0).map(|p| p.present()),
+            "shot from {shot} places at {aim:.1}; {}",
+            self.shape_of(asked.0)
         ))
     }
 
@@ -663,9 +798,60 @@ impl Try<'_> {
                 return Some("JUMPED AT");
             }
         }
+        // No floor to stand on there: he slides or falls past it.
+        self.d.teleport(at + Vec3::Y);
+        self.wait(0.5);
+        if gone(self) {
+            return Some("FELL PAST");
+        }
         self.d.teleport(at - Vec3::Y * 0.8);
         self.wait(0.1);
         gone(self).then_some("PUT AT")
+    }
+
+    /// Why the item `id` stays though he was just put into it.
+    fn why_it_stays(&self, id: EntityId) -> String {
+        let Some(playing) = self.d.playing() else {
+            return "the level is over".into();
+        };
+        let feet = playing.session.feet();
+        let hull = PlayerHull::standing(feet);
+        let g = self.gameplay();
+        let Some(item) = g.alive_items().find(|i| i.entity == id) else {
+            return "it is gone now".into();
+        };
+        if ss2_game::items::touches_item(item.model_transform, &item.hull, &hull) {
+            return "he touches it and does not need it".into();
+        }
+        let middle = item.position + Vec3::Y;
+        let round = [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Z,
+            Vec3::NEG_Z,
+            Vec3::NEG_Y,
+            Vec3::Y,
+        ];
+        let round: Vec<String> = round
+            .iter()
+            .map(|&way| {
+                let all = ss2_physics::ballistics::ignore_collider(None);
+                let hit = ss2_physics::ballistics::ray_hit(self.world(), middle, way, 9.0, &all);
+                hit.map_or("free".to_string(), |h| {
+                    let by = h.collider.map(|c| self.what(EntityId::from_u64(c.0)));
+                    format!("{:.1} m {}", h.distance, by.unwrap_or_default())
+                })
+            })
+            .collect();
+        format!("he came to {feet:.1}; round it, +x -x +z -z down up: {round:?}")
+    }
+
+    /// Whether the tool was asked for `id`: by a part of its name, or by `#` and its number.
+    fn wanted(&self, id: EntityId) -> bool {
+        self.asks.only.as_ref().is_none_or(|only| {
+            let name = self.gameplay().entity_name(id);
+            format!("#{}", id.index()) == *only || name.is_some_and(|n| n.contains(only))
+        })
     }
 
     /// How far the nearest place to stand is from `at`: aside and below, metres.
@@ -695,7 +881,10 @@ impl Try<'_> {
                 Some(how) => picked.push(how),
                 // Not needed (he has as much as he can carry): it stays, and says so all the same.
                 None if self.came(asked) > 0 => picked.push("touched, not needed"),
-                None => return Err(format!("the item at {at:.1} stays where it is")),
+                None => {
+                    let why = self.why_it_stays(id);
+                    return Err(format!("the item at {at:.1} stays where it is: {why}"));
+                }
             }
         }
         self.d.refill_to_the_most();
@@ -720,6 +909,8 @@ impl Try<'_> {
             }
             self.frame();
             self.d.playing_mut().session.look_at(at);
+            // In the seat he will be elsewhere and look elsewhere.
+            self.pressed_at = Some(self.stand());
             self.press_use();
             self.wait(2.0);
             if self.d.session().riding() == Some(ride) {
@@ -749,7 +940,11 @@ impl Try<'_> {
             .copied()
             .filter(|&r| self.gameplay().prop(r).is_some_and(|p| p.present()))
             .collect();
-        let mut why = Vec::new();
+        let half = half_size(&area);
+        let mut why = vec![format!(
+            "half size {half:.2}, {:.3?} at {:.3}",
+            area.shape, area.position
+        )];
         for &prop in props.iter().take(4) {
             let what = self.what(prop);
             let taken = self.look_and_use(&(prop, "BeenTaken".into()), true);
@@ -770,6 +965,23 @@ impl Try<'_> {
                 if self.came(asked) > 0 {
                     return Ok(format!("stood on {what}"));
                 }
+                self.d.key(KeyCode::Space, true);
+                self.wait(0.2);
+                self.d.key(KeyCode::Space, false);
+                self.wait(1.5);
+                if self.came(asked) > 0 {
+                    return Ok(format!("jumped on {what}"));
+                }
+                let hulls = self.gameplay().prop(prop).map(|p| {
+                    let hulls = p.hulls().iter();
+                    hulls
+                        .map(|h| format!("{:.3} {:.3?}", h.position, h.shape()))
+                        .collect::<Vec<_>>()
+                });
+                why.push(format!(
+                    "{what} stood on, its hulls {hulls:?}, he at {:.2}",
+                    self.d.session().feet()
+                ));
             }
             self.push(asked, prop, area.position);
             if self.came(asked) > 0 {
@@ -865,10 +1077,7 @@ impl Try<'_> {
     /// The events a player could bring about that the scripts wait for now.
     fn asked_now(&self) -> Vec<Asked> {
         let mut all = self.gameplay().macros().awaited_events();
-        if let Some(only) = &self.asks.only {
-            let g = self.gameplay();
-            all.retain(|(id, _)| g.entity_name(*id).is_some_and(|n| n.contains(only)));
-        }
+        all.retain(|(id, _)| self.wanted(*id));
         all
     }
 
@@ -917,6 +1126,8 @@ struct Found {
     tries: BTreeMap<Asked, u32>,
     seen: BTreeSet<Asked>,
     secrets: BTreeSet<EntityId>,
+    /// What leaves the chapter or kills him.
+    ends: BTreeSet<Asked>,
 }
 
 /// Where the player was and where he looked as the event came.
@@ -933,6 +1144,7 @@ const GUEST: PlayerSlot = PlayerSlot(1);
 
 impl Try<'_> {
     fn stand(&mut self) -> Stand {
+        // Where he is now if nothing came of it yet.
         let session = &mut self.d.playing_mut().session;
         let (yaw, pitch) = session.turn_view(ss2_core::math::Vec2::ZERO);
         Stand {
@@ -964,28 +1176,57 @@ impl Try<'_> {
             ..
         } = &mut **playing;
         // He holds what the lone player held.
-        let carry = ss2_game::chapter_start::carry_of(weapons.as_ref(), 300.0, 300.0);
+        let mut carry = ss2_game::chapter_start::carry_of(weapons.as_ref(), 300.0, 300.0);
+        if let Some(weapon) = weapons.as_ref().and_then(PlayerWeapons::current) {
+            // The tool may have put it in his hands; it is not his.
+            carry.weapons.entry(weapon.to_string()).or_insert(1);
+            carry.preferred_weapon = Some(weapon.to_string());
+        }
         let mut hands = crate::seat_weapons::SeatWeapons::with_team(vec![("guest".into(), carry)]);
         let weapon = weapons.as_ref().and_then(PlayerWeapons::current);
         if !session.seat_player(GUEST, "guest") {
             return "SILENT: no seat".into();
         }
+        let dt = DT.as_secs_f32();
+        for _ in 0..3600 {
+            if how == How::SkipCamera || session.gameplay().current_camera().is_none() {
+                break;
+            }
+            CoopHost::step(session, &[], dt);
+        }
         let _ = session.as_seat(GUEST, |s| s.teleport(at.feet));
         let _ = session.gameplay_mut().take_event_log();
         let mut came = Vec::new();
         // A second press would put him out of his seat.
-        let presses = |step: i32| step == 20 || (step % 40 == 20 && how != How::Board);
-        let dt = DT.as_secs_f32();
+        let presses = |step: i32| match how {
+            How::Board => step == 20,
+            // It may be about to end.
+            How::SkipCamera => step % 40 == 1,
+            _ => step % 40 == 20,
+        };
         let mut moved = 0.0_f32;
+        // By weapon.
+        let mut shots = std::collections::BTreeMap::new();
         for step in 0..if how == How::Shoot { 900 } else { 240 } {
             // An item can hang where only a jump reaches it.
             if step < 10 && how == How::Pick {
                 let feet = if step < 5 { at.feet } else { at.then };
                 let _ = session.as_seat(GUEST, |s| s.teleport(feet));
             }
+            let (mut yaw, mut pitch) = (at.yaw, at.pitch);
+            // It may walk.
+            if how == How::Shoot
+                && let Some(aim) = aim_of(session.gameplay(), asked.0, step as usize / 20)
+                && let Some(view) = session.as_seat(GUEST, |s| {
+                    s.look_at(aim);
+                    s.turn_view(ss2_core::math::Vec2::ZERO)
+                })
+            {
+                (yaw, pitch) = view;
+            }
             let input = NetInput {
-                yaw: at.yaw,
-                pitch: at.pitch,
+                yaw,
+                pitch,
                 pressed: if presses(step) { press } else { 0 },
                 buttons: if how == How::Shoot { held::FIRE } else { 0 },
                 weapon: weapon.map_or(0, |w| w as u8 + 1),
@@ -994,6 +1235,9 @@ impl Try<'_> {
             let inputs = [(PlayerSlot::HOST, NetInput::default()), (GUEST, input)];
             CoopHost::step(session, &inputs, dt);
             hands.step(session, weapon_cache, vfs, dt);
+            for (_, weapon, count) in hands.take_fired() {
+                *shots.entry(weapon).or_insert(0) += count;
+            }
             for (name, object) in session.gameplay_mut().take_event_log() {
                 if name == asked.1 && object == Some(asked.0) {
                     came.push(step);
@@ -1007,6 +1251,7 @@ impl Try<'_> {
             }
         }
         let g = session.gameplay();
+        let stops = views_of(g, session.collision_world(), at.feet, asked.0);
         let by = g
             .trigger_areas()
             .find(|(id, _)| *id == asked.0)
@@ -1018,12 +1263,16 @@ impl Try<'_> {
         session.unseat_player(GUEST);
         match (came.first(), by, how) {
             (None, ..) => {
-                format!("SILENT for a guest, who got {moved:.1} m away")
+                let mut out = format!("SILENT for a guest, who got {moved:.1} m away");
+                if how == How::Shoot {
+                    out += &format!(" and fired {shots:?}; his view: {stops:?}");
+                }
+                out
             }
             (Some(_), Some(who), How::WalkIn) if who != Some(1) => {
                 format!("a guest set it off, but the area names {who:?}")
             }
-            (Some(_), _, How::Take) if carrier != Some(1) => {
+            (Some(_), _, How::Take) if carrier != Some(1) && asked.1 == "BeenTaken" => {
                 format!("a guest took it, but {carrier:?} holds it")
             }
             (Some(step), ..) => format!("ok for a guest at step {step}"),
@@ -1054,6 +1303,7 @@ fn chapter(t: &mut Try, all: &mut Found) {
         t.put(&node.state);
         let asked = t.asked_now();
         all.listened.extend(asked.iter().cloned());
+        let could: BTreeSet<Asked> = asked.iter().filter(|a| t.how(a).is_ok()).cloned().collect();
         for asked in &asked {
             if tried.contains(asked)
                 || all.answered.contains(asked)
@@ -1080,6 +1330,7 @@ fn chapter(t: &mut Try, all: &mut Found) {
             let start = t.d.time();
             t.asking = asked.clone();
             t.stood = None;
+            t.pressed_at = None;
             let result = t.bring(how, asked);
             let after = t.d.time() - start;
             let label = format!("{here}{} {how:?} {}@{what}", node.path, asked.1);
@@ -1091,7 +1342,9 @@ fn chapter(t: &mut Try, all: &mut Found) {
             }
             all.answered.insert(asked.clone());
             all.silent.remove(asked);
-            let stand = t.d.on_level().then(|| t.stand());
+            let stand =
+                t.d.on_level()
+                    .then(|| t.pressed_at.unwrap_or_else(|| t.stand()));
             let told = t.d.events.len().saturating_sub(1);
             let end = t.d.time() + t.asks.watch;
             while t.d.time() < end && t.frame() {}
@@ -1115,6 +1368,7 @@ fn chapter(t: &mut Try, all: &mut Found) {
             );
             if t.d.playing().is_none() || t.d.a.level_end.is_some() {
                 eprintln!("ANSWERS    and the level ENDS");
+                all.ends.insert(asked.clone());
                 t.left = true;
                 continue;
             }
@@ -1126,12 +1380,23 @@ fn chapter(t: &mut Try, all: &mut Found) {
             all.secrets.extend(now);
             if t.chapter_now() != chapter {
                 eprintln!("ANSWERS    and the chapter is {}", t.chapter_now());
+                all.ends.insert(asked.clone());
             }
             if t.d.session().deaths() != deaths {
                 eprintln!("ANSWERS    and he DIED");
+                all.ends.insert(asked.clone());
             }
             let next = t.asked_now();
-            if next.iter().any(|a| !all.listened.contains(a)) {
+            // New to wait for, or something that can be done only now.
+            let new = |a: &Asked| {
+                !all.listened.contains(a)
+                    || !could.contains(a)
+                        && !all.answered.contains(a)
+                        && !tried.contains(a)
+                        && !given_up(all, a)
+                        && t.how(a).is_ok()
+            };
+            if next.iter().any(new) {
                 queue.push_back(Node {
                     state: t.state(),
                     path: format!("{} > {}@{}", node.path, asked.1, asked.0.index()),
@@ -1150,12 +1415,25 @@ fn chapter(t: &mut Try, all: &mut Found) {
             kills += 1;
             t.put(&node.state);
             let start = t.d.time();
-            while t.d.time() < start + 25.0 && t.d.on_level() {
+            let mut quiet = 0;
+            while t.d.time() < start + 25.0 && quiet < 8 && t.d.on_level() {
+                quiet = if t.d.enemies().is_empty() {
+                    quiet + 1
+                } else {
+                    0
+                };
                 t.d.playing_mut().session.cheat_kill_all();
                 t.wait(0.5);
                 if t.d.on_level() {
                     let next = t.asked_now();
-                    let new = |a: &Asked| !all.listened.contains(a) && t.how(a).is_ok();
+                    let new = |a: &Asked| {
+                        t.how(a).is_ok()
+                            && (!all.listened.contains(a)
+                                || !could.contains(a)
+                                    && !all.answered.contains(a)
+                                    && !tried.contains(a)
+                                    && !given_up(all, a))
+                    };
                     if next.iter().any(new) {
                         break;
                     }
@@ -1186,18 +1464,70 @@ fn chapter(t: &mut Try, all: &mut Found) {
     );
 }
 
+/// Whether something is left that may only answer once other things were done, or a secret is not
+/// found yet.
+fn waits_for_more(all: &Found, secrets: &[EntityId]) -> bool {
+    let later = |why: &String| why.contains(" yet") || why.contains("switched it off");
+    let open = |(asked, why): (&Asked, &String)| !all.answered.contains(asked) && later(why);
+    all.silent.iter().any(open) || secrets.iter().any(|s| !all.secrets.contains(s))
+}
+
+/// Do all that can be done in this chapter one thing after another, from one state, and kill who
+/// comes: a secret can ask for several things, and an item can lie there only after a fight.
+fn one_after_another(t: &mut Try, all: &mut Found) {
+    t.wait(2.0);
+    let here = format!("{}/{}", t.level, t.chapter.as_deref().unwrap_or("-"));
+    let mut done: BTreeSet<Asked> = BTreeSet::new();
+    let end = t.d.time() + t.asks.seconds.min(120.0);
+    let mut quiet = 0;
+    while t.d.on_level() && t.d.time() < end && quiet < 12 {
+        let next = t.asked_now().into_iter().find_map(|a| {
+            let how = t.how(&a).ok()?;
+            let again = !all.ends.contains(&a) && !done.contains(&a);
+            let hopeless = !all.answered.contains(&a) && all.tries.get(&a).is_some_and(|n| *n > 1);
+            (again && !hopeless).then_some((a, how))
+        });
+        if let Some((asked, how)) = next {
+            quiet = 0;
+            done.insert(asked.clone());
+            let result = t.bring(how, &asked);
+            if result.is_ok() && all.answered.insert(asked.clone()) {
+                all.silent.remove(&asked);
+                let what = t.what(asked.0);
+                let after = done.len();
+                eprintln!(
+                    "ANSWERS ok {here} after {after} things {how:?} {}@{what}",
+                    asked.1
+                );
+            }
+            t.wait(1.0);
+        } else {
+            quiet = if t.d.enemies().is_empty() {
+                quiet + 1
+            } else {
+                0
+            };
+            t.d.playing_mut().session.cheat_kill_all();
+            t.wait(0.5);
+        }
+        if !t.d.on_level() {
+            break;
+        }
+        let found = t.found();
+        for new in found.difference(&all.secrets) {
+            let what = t.what(*new);
+            let after = done.len();
+            eprintln!("ANSWERS {here}: the secret {what} is FOUND after {after} things");
+        }
+        all.secrets.extend(found);
+    }
+}
+
 /// Everything of the level's start that no script asked for: each by itself.
 fn things(t: &mut Try, all: &Found) {
     t.wait(1.0);
     let start = t.state();
     let here = t.level.clone();
-    let wanted = |t: &Try, id: EntityId| {
-        let g = t.gameplay();
-        t.asks
-            .only
-            .as_ref()
-            .is_none_or(|only| g.entity_name(id).is_some_and(|n| n.contains(only)))
-    };
     let areas: Vec<(EntityId, TriggerArea)> = t
         .gameplay()
         .trigger_areas()
@@ -1207,7 +1537,7 @@ fn things(t: &mut Try, all: &Found) {
         .map(|(id, a)| (id, a.clone()))
         .collect();
     for (id, area) in areas {
-        if !wanted(t, id) {
+        if !t.wanted(id) {
             continue;
         }
         t.put(&start);
@@ -1230,7 +1560,7 @@ fn things(t: &mut Try, all: &Found) {
         .collect();
     let mut left = 0;
     for (n, &(id, _)) in items.iter().enumerate() {
-        if !wanted(t, id) {
+        if !t.wanted(id) {
             continue;
         }
         if n % 8 == 0 {
@@ -1255,7 +1585,8 @@ fn things(t: &mut Try, all: &Found) {
             }
             None => {
                 left += 1;
-                eprintln!("ANSWERS thing SILENT {here} {what}: stays");
+                let why = t.why_it_stays(id);
+                eprintln!("ANSWERS thing SILENT {here} {what}: stays: {why}");
             }
         }
         if t.d.playing().is_some() {
@@ -1269,35 +1600,46 @@ fn things(t: &mut Try, all: &Found) {
     eprintln!("ANSWERS {here}: {} items, {left} stay", items.len());
     let pads: Vec<EntityId> = t.gameplay().bouncers().map(|(id, _)| id).collect();
     for id in pads {
-        if !wanted(t, id) {
+        if !t.wanted(id) {
             continue;
         }
         t.put(&start);
         let at = t.gameplay().entity_position(id).unwrap_or_default();
         let nobody = (EntityId::NULL, String::new());
-        let mut best = 0.0_f32;
-        for from in places_round(t.world(), at, &[3.0, 4.5]).into_iter().take(6) {
+        // How far it takes him, and how high.
+        let (mut best, mut high) = (0.0_f32, 0.0_f32);
+        for from in places_round(t.world(), at, &[3.0, 4.5, 1.2, 0.0])
+            .into_iter()
+            .take(6)
+            .chain([at + Vec3::Y])
+        {
             t.walk(Some(from), at, &nobody, 0);
             for _ in 0..40 {
                 t.frame();
                 if t.d.on_level() {
-                    best = best.max(t.d.session().feet().distance(from));
+                    let feet = t.d.session().feet();
+                    best = best.max(feet.distance(from));
+                    high = high.max(feet.y - from.y.min(at.y));
                 }
             }
-            if best > 8.0 {
+            if best > 8.0 || high > 2.0 {
                 break;
             }
         }
-        let word = if best > 8.0 { "ok" } else { "SILENT" };
+        let word = if best > 8.0 || high > 2.0 {
+            "ok"
+        } else {
+            "SILENT"
+        };
         eprintln!(
-            "ANSWERS thing {word} {here} pad {}: carried {best:.1} m",
+            "ANSWERS thing {word} {here} pad {}: carried {best:.1} m, {high:.1} m up",
             t.what(id)
         );
     }
     t.put(&start);
     let rides: Vec<EntityId> = t.gameplay().rides().collect();
     for ride in rides {
-        if !wanted(t, ride) || t.gameplay().open_seat(ride).is_none() {
+        if !t.wanted(ride) || t.gameplay().open_seat(ride).is_none() {
             continue;
         }
         match t.board(&(ride, String::new())) {
@@ -1322,6 +1664,7 @@ fn level(name: &str, asks: &Asks) {
             seen: BTreeSet::new(),
             asking: (EntityId::NULL, String::new()),
             stood: None,
+            pressed_at: None,
         }
     };
     let mut t = start(None);
@@ -1335,9 +1678,15 @@ fn level(name: &str, asks: &Asks) {
     let named = g.macros().events_named();
     let secrets: Vec<EntityId> = g.secrets().map(|s| s.0).collect();
     chapter(&mut t, &mut all);
-    for next in chapters {
-        t = start(Some(next));
+    for next in &chapters {
+        t = start(Some(next.clone()));
         chapter(&mut t, &mut all);
+    }
+    for next in std::iter::once(None).chain(chapters.into_iter().map(Some)) {
+        if asks.only.is_none() && waits_for_more(&all, &secrets) {
+            t = start(next);
+            one_after_another(&mut t, &mut all);
+        }
     }
     t = start(None);
     things(&mut t, &all);
@@ -1376,7 +1725,7 @@ fn level(name: &str, asks: &Asks) {
 }
 
 /// `SS2_ANSWERS_LEVEL` names levels (commas) or `all`; `SS2_ANSWERS_PART=i/n` takes every n-th of
-/// them; `SS2_ANSWERS_ONLY` a part of the names of the things to try; `SS2_ANSWERS_SECONDS` (of
+/// them; `SS2_ANSWERS_ONLY` a part of the names of the things to try, or `#` and a number; `SS2_ANSWERS_SECONDS` (of
 /// play for a chapter), `SS2_ANSWERS_WATCH` and `SS2_ANSWERS_KILLS` say how far to go.
 #[test]
 fn what_a_player_does_is_answered() {

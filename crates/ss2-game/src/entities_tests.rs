@@ -5800,6 +5800,116 @@ fn a_reset_leaves_an_earlier_chapters_door_as_it_was() {
     assert_eq!(door.state, DoorState::Open);
 }
 
+/// T09-867: a prop in a joint of the level stays where it is, unless a script waits for it to be
+/// taken: that script unties it (the arm in the bridge switch of `5_1`).
+#[test]
+fn a_tied_prop_is_taken_when_a_script_waits_for_it() {
+    use ss2_sim::wld_macro::{MacroStatement, ObjExpr};
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        item_record(1, "SPropEntity", [0.0; 3])
+            .member("SPropEntity", "200", RecordValue::File("arm.mdl".into()))
+            .member(
+                "SPropEntity",
+                "en_ulCurrentObjectManipulationFlags",
+                RecordValue::Int(2),
+            ),
+        item_record(2, "CTestJointEntity", [0.0; 3]).member(
+            "CTestJointEntity",
+            "3",
+            RecordValue::Ref(Some(1)),
+        ),
+        Record::new(3, "CMacroEntity"),
+    ]);
+    let id = |k: usize| report.entities[k].1.unwrap();
+    let mechanism = crate::prop_hulls::PropMechanism {
+        hulls: vec![crate::prop_hulls::TemplateHull {
+            kind: crate::prop_hulls::HullKind::Box {
+                half: Vec3::splat(0.3),
+            },
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            part: String::new(),
+            body: true,
+            hinged: false,
+        }],
+        mass: 10.0,
+        ..Default::default()
+    };
+    let name = crate::prop_hulls::DEFAULT_MECHANISM;
+    world
+        .prop_mechanisms
+        .insert(("arm.mdl".into(), name.into()), Ok(mechanism));
+    let mut arm = world.props.remove(&id(0)).unwrap();
+    world.fit_prop(&mut arm);
+    world.props.insert(id(0), arm);
+    let seen = |w: &GameplayWorld| w.takeable_prop(Vec3::Y * 2.0, Vec3::NEG_Y, 4.0);
+    assert!(seen(&world).is_none(), "the joint holds it");
+
+    world.add_macro_instance(
+        id(2),
+        macro_main(vec![
+            wait_event("Arm", "BeenTaken"),
+            MacroStatement::Action {
+                object: ObjExpr::Var("Joint".into()),
+                name: "Unlink".into(),
+                args: vec![],
+                is_async: false,
+            },
+        ]),
+        "Main",
+        [
+            ("Arm".to_string(), MacroValue::Entity(id(0))),
+            ("Joint".to_string(), MacroValue::Entity(id(1))),
+        ]
+        .into(),
+    );
+    let away = Vec3::splat(1.0e6);
+    world.think_triggers(0.05, away);
+    assert_eq!(seen(&world).map(|s| s.1), Some(id(0)));
+    assert!(world.take_prop(id(0)));
+    world.think_triggers(0.05, away);
+    assert!(world.prop_joints.is_empty(), "the script untied it");
+    assert_eq!(world.carried_prop(), Some(id(0)));
+}
+
+/// T09-867: what is taken is only hidden, so the secret and the objective placed as parts of it
+/// can still be marked by a script afterwards (the trumpets of `2_1` and `2_2`, the shotgun of
+/// `3_1`).
+#[test]
+fn what_hangs_on_a_taken_item_outlives_it() {
+    let under = |r: Record| Record {
+        parent: Some(1),
+        ..r
+    };
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        item_record(1, "CGenericItemEntity", [0.0; 3]),
+        under(item_record(2, "CSecretEntity", [0.0; 3])),
+        under(item_record(3, "SMissionObjectiveEntity", [0.0; 3])),
+        item_record(4, "CGenericItemEntity", [0.0; 3]),
+    ]);
+    let id = |k: usize| report.entities[k].1.unwrap();
+    let mut vitals = PlayerVitals::spawn(50.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let taken = world.collect_pickups(&standing(0.0, 0.0), &mut vitals, &mut pickups, None);
+    assert_eq!(taken.len(), 2);
+    assert!(world.items.is_empty(), "both are out of the level");
+    assert!(world.is_gone(id(3)), "nothing hung on the second");
+
+    let undone = world.objective(id(2)).unwrap();
+    let mark = |w: &mut GameplayWorld, k: usize, name: &str| {
+        let _ = w.action_for_test(crate::macros::MacroValue::Entity(id(k)), name, &[]);
+    };
+    mark(&mut world, 1, "MarkFulfilled");
+    mark(&mut world, 2, "MarkDone");
+    assert_eq!(world.secrets_found(), 1);
+    assert_ne!(world.objective(id(2)).unwrap(), undone);
+}
+
 /// T09-241: a restart of the chapter gives the secrets back as the chapter began and the treasure with them;
 /// a death leaves the secrets found.
 #[test]
