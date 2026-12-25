@@ -76,7 +76,7 @@
 //!   comes down from any height. Where the collision has no floor at all under the edge it falls
 //!   out of the level and dies there (T09-876; [`crate::entities::GameplayWorld::remove_lost_enemies`],
 //!   [`crate::entities::GameplayWorld::kill_fallen_puppets`]): one blown onto a roof outside the level
-//!   must not live on it for ever while a script waits for its death. A gap no wider than [`CRACK`] is
+//!   must not live on it for ever while a script waits for its death. A gap of half a metre is
 //!   crossed at the height the puppet has (a **stand-in** for the round bottom that rides over it), and
 //!   one that waded in under the open edge of a floor as high as it climbs (the giants of `1_8`, under
 //!   the arena's) is put on that floor (a **stand-in** for the solver, which pushes it up on its way in).
