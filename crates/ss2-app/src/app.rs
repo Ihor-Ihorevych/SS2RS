@@ -3503,6 +3503,7 @@ impl App {
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 // T09-817: the world's clock runs by the time commands' factor, the screen's own by the real
                 // one; a step stays at most 0.1 s, as in the original.
+                let mut step = Instant::now();
                 let real_dt = dt;
                 let dt = if time_factor == 1.0 {
                     dt
@@ -3642,6 +3643,7 @@ impl App {
                 } else {
                     playing.session.update(&input, dt);
                 }
+                frame_stats::step(&mut self.stats, "simulation", &mut step);
                 level_sounds(
                     &mut self.sound,
                     &mut self.hud,
@@ -3650,6 +3652,7 @@ impl App {
                     playing,
                     dt,
                 );
+                frame_stats::step(&mut self.stats, "the level's sounds", &mut step);
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 if drop_what_was_restored(playing) {
                     // T09-492: the player was booted again, and the view comes out of black.
@@ -4010,6 +4013,7 @@ impl App {
                     let by_score = mode.last_life_by_score();
                     self.hud.extra_life(by_score);
                 }
+                frame_stats::step(&mut self.stats, "weapons and pickups", &mut step);
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.
                 let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {
@@ -4266,6 +4270,7 @@ impl App {
                 };
                 self.hud.set_prompt(prompt);
                 playing.hud_state = state;
+                frame_stats::step(&mut self.stats, "aim and HUD state", &mut step);
             }
             _ => {}
         }
@@ -5527,6 +5532,7 @@ impl App {
             right: insets.right,
             bottom: insets.bottom,
         });
+        let mut step = Instant::now();
         if let (Scene::Playing, Some(Phase::Playing(playing))) = (self.state.scene, &self.phase)
             && world.is_some()
         {
@@ -5536,6 +5542,7 @@ impl App {
         } else {
             self.hud.build(None, None, window_px, &HudState::default());
         }
+        frame_stats::step(&mut self.stats, "HUD", &mut step);
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
         // T07-096: a file of the player's that could not be written, said once, over whatever is on the screen.
@@ -6315,6 +6322,10 @@ mod sound_tests;
 #[cfg(test)]
 #[path = "preload_measure_tests.rs"]
 mod preload_measure_tests;
+
+#[cfg(test)]
+#[path = "busy_moment_tests.rs"]
+mod busy_moment_tests;
 
 #[cfg(test)]
 #[path = "app_music_tests.rs"]
