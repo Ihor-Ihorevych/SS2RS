@@ -776,6 +776,10 @@ impl GameplayWorld {
         }
     }
 
+    pub(super) fn static_tells_next_hit(&self, id: EntityId) -> bool {
+        self.scenery.roster.get(&id).is_some_and(|s| s.report)
+    }
+
     /// The static models whose reported damage has happened since the last call.
     pub(super) fn take_damaged_scenery(&mut self) -> Vec<EntityId> {
         self.scenery

@@ -465,10 +465,9 @@ impl GameplayWorld {
                             // A prop in the player's hands is seen like any other: the big
                             // banana of `1_2` is carried into its secret's detector.
                             p.present()
-                                && p.hulls().iter().any(|h| {
-                                    let b = h.bounds();
-                                    area.touches_box(b.min, b.max)
-                                })
+                                && p.hulls()
+                                    .iter()
+                                    .any(|h| area.touches_shape(&h.shape(), h.position))
                         })
                     })
                     .map(move |&e| (id, e))

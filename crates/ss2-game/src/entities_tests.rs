@@ -7621,3 +7621,14 @@ fn a_server_without_a_host_player_puts_nobody_in_an_area() {
     world.sync_player(1, Vec3::ZERO, true, 100.0);
     assert_eq!(world.think_triggers(0.016, Vec3::new(10.0, 0.0, 0.0)), 0);
 }
+
+/// T09-867: a lone player's body does not stand in an area either; he does once he is alive again.
+#[test]
+fn a_dead_lone_player_sets_no_area_off() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(1, [0.0, 0.0, 0.0], None, false, false, 2.0)]);
+    world.sync_player(0, Vec3::ZERO, false, 0.0);
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 0);
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 1);
+}

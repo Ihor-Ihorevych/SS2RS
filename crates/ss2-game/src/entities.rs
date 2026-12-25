@@ -4650,10 +4650,9 @@ impl GameplayWorld {
         self.step_diamonds(dt);
         let player = player_entity_id(0);
         let crouched = self.player_crouched(player);
-        // T08-055: in a team a dead host does not stand in an area (a lone player's body does,
-        // as it always did).
-        let host_dead =
-            self.players.len() > 1 && self.players.get(&player).is_some_and(|p| !p.alive);
+        // The dead do not stand in an area: a body is of the category `corpse`, which no detector
+        // meets (T08-055 in a team, T09-867 a lone player's).
+        let host_dead = self.players.get(&player).is_some_and(|p| !p.alive);
         let mut touchers = Vec::new();
         // T09-855: with no record of slot 0 among others (a dedicated server) there is nobody
         // there to stand in an area.

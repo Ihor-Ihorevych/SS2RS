@@ -15,9 +15,9 @@ const EVERY: u64 = 6;
 
 /// The state of everything that a script can change, by entity: only what is not as nothing had
 /// happened to it is in it.
-type States = BTreeMap<EntityId, String>;
+pub(super) type States = BTreeMap<EntityId, String>;
 
-fn states(d: &Driver) -> States {
+pub(super) fn states(d: &Driver) -> States {
     let g = d.session().gameplay();
     let mut out = States::new();
     let mut add = |id: EntityId, text: String| {

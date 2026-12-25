@@ -77,7 +77,7 @@ fn hold(d: &mut Driver, action: &str, pressed: bool) {
 }
 
 /// Every weapon, and ammunition of every kind to its cap.
-fn give_everything(d: &mut Driver) {
+pub(super) fn give_everything(d: &mut Driver) {
     let Some(weapons) = d.playing_mut().weapons.as_mut() else {
         return;
     };
