@@ -49,6 +49,7 @@ mod scenes;
 
 #[path = "campaign_sweep_tests.rs"]
 mod sweep;
+pub(super) use sweep::asked_levels;
 
 #[path = "save_audit_tests.rs"]
 mod audit;

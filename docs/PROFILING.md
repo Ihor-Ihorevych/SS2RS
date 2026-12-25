@@ -210,6 +210,112 @@ What follows for the AI budget (the constants stay):
 
 Not measured: a phone, the draw and upload of these hordes, and a horde that the player shoots.
 
+## The busiest moment of every chapter (T03-104)
+
+`busy_moment_tests::the_busiest_moments` in `ss2-app` measures, without a window, what the processor pays for the
+heaviest fight each chapter's data allows. It is run by name, on an optimised build, and needs the game's data:
+
+```powershell
+$env:SS2_DATA_DIR = "C:\path\to\Serious Sam 2"
+$env:SS2_BUSY_LEVEL = "2_3_branchester"      # or several with commas, or: all
+$env:SS2_BUSY_OUT = "C:\some\folder"         # one table per chapter
+cargo test --release -p ss2-app --lib the_busiest_moments -- --ignored --nocapture --test-threads=1
+```
+
+| Variable | Meaning |
+|---|---|
+| `SS2_BUSY_LEVEL` | level ids with commas between them, or `all` for the campaign; without it nothing runs |
+| `SS2_BUSY_CHAPTER` | only this chapter, by its number from 0 |
+| `SS2_BUSY_PART` | `1/4`: every fourth level from the second on (they count from 0), to split a run |
+| `SS2_BUSY_ENEMIES` | how many enemies the started spawners may keep alive between them (60) |
+| `SS2_BUSY_SECONDS` | how long the fight is measured (5) |
+| `SS2_BUSY_OUT` | a folder for a table per chapter: a line per frame with what was there (enemies, corpses, pieces, particles, voices, files read) and the microseconds of every stage and named step |
+| `SS2_BUSY_PICTURES` | with `SS2_BUSY_OUT`: the last picture of each chapter too |
+
+Of a chapter's own spawners those that stand closest together are started at once and keep their groups alive; the
+player stands in their midst, cannot be hurt, and fires the minigun and then the rocket launcher. The renderer draws
+into a texture of 1280x720 and the sound goes to a device that plays nothing; the time of the graphics card is waited
+for outside of the measured frame. Every frame lets a sixtieth of a second pass, so a build plays the same fight every
+time, and each line begins with two digests: of where every living character is and of the sounds asked for. The run ends
+with digests of the whole saved state and of the last picture. **Two builds that should do the same must agree in all
+four**; that is how the changes below were checked. Start both the same way for that, one process for each level: a level
+played after others in the same process does not go quite as it does when it is played first (why was not looked into).
+The line `READ` names what a frame of play still reads from the archives (0.5 ms or more).
+
+The times are only as quiet as the machine. Play the old and the new build one after the other, and compare the median, or
+the smallest time each frame had over several runs; the worst frame of one run is mostly somebody else's.
+
+### Measured 2026-12-25
+
+A laptop (22 logical processors, 24 GB, Windows) on which up to seven other builds ran at the same time: the old and the new
+build played each level in turns, and only the comparison counts. Milliseconds of processor time for a frame. Ten of the
+dearest chapters were each played twice by both builds (old, new, new, old), and each frame has the smaller of its two
+times; the last three rows are single runs of whole levels. `3_3` is not in them: something else took the machine while the
+old build played it.
+
+| Chapter | Enemies | Median, before | after | 99th percentile, before | after | Median |
+|---|---|---|---|---|---|---|
+| `7_7_mental`, 8 | 51 | 39.4 | 8.7 | 53.9 | 12.7 | -78 % |
+| `7_7_mental`, 6 | 25 | 24.5 | 8.0 | 31.2 | 9.7 | -67 % |
+| `7_7_mental`, 10 | 34 | 20.5 | 8.4 | 29.7 | 12.0 | -59 % |
+| `7_7_mental`, 13 | 35 | 17.1 | 7.7 | 35.2 | 14.5 | -55 % |
+| `7_7_mental`, 7 | 12 | 13.9 | 6.4 | 24.6 | 11.4 | -54 % |
+| `7_7_mental`, 12 | 21 | 13.6 | 5.8 | 19.2 | 8.8 | -57 % |
+| `7_7_mental`, 11 | 13 | 13.5 | 6.4 | 19.5 | 10.3 | -53 % |
+| `3_2_chifang_city`, 6 | 33 | 11.2 | 7.7 | 19.6 | 11.7 | -31 % |
+| `1_6_inside_temple`, 4 | 21 | 9.9 | 8.4 | 12.3 | 11.3 | -15 % |
+| `3_3_chaolin_chambers`, 6 | 5 | 8.2 | 5.8 | 13.5 | 9.2 | -29 % |
+| 22 other levels (148 chapters) | | 8.3 | 6.1 | 16.9 | 13.0 | -26 % |
+| the last level (18 chapters) | | 16.8 | 8.2 | 29.2 | 14.8 | -51 % |
+| these 23 levels together (166 chapters) | | 9.3 | 6.4 | 18.2 | 13.2 | -31 % |
+
+| Step, mean of a frame | Before | After | |
+|---|---|---|---|
+| render | 4.34 | 3.35 | -23 % |
+| simulation | 2.14 | 1.44 | -33 % |
+| upload | 1.37 | 0.77 | -44 % |
+| particles and shadows | 1.37 | 0.64 | -53 % |
+| moving models sent | 0.56 | 0.25 | -56 % |
+| scenery poses | 0.24 | 0.15 | -36 % |
+| weapons and pickups | 0.13 | 0.09 | -26 % |
+| weapon in view | 0.09 | 0.05 | -50 % |
+| puppets and doors | 0.08 | 0.02 | -82 % |
+| door poses | 0.07 | 0.00 | -95 % |
+
+All 287 chapters of the 42 levels were played by the old and the new build, both on the `main` of that morning (62 of them
+with the last change, the crowd, in too). Where every character is in each of 300 frames, the sounds asked for, the saved
+state and the last picture are the same. One chapter (`7_3_arenas_desertstadium`, 5) ends the level after 25 frames, and
+its saved state is not the same in every run of the old build either; the new build ended in one that the old one had too.
+
+What was done for nothing, dearest first:
+
+- **In the last level every enemy looked through 46,000 places for its neighbours, in every tick.**
+  `hull::Crowd` keeps the characters in cells of 2 m, and each looks as far as the widest body of the level reaches. In
+  `7_7_mental` that is the pyramid, whose hull has a radius of 252 m: 0.7 to 1 ms for each enemy, 68 % of the whole frame.
+  Only cells with somebody in them are gone through now; the same bodies come out in the same order.
+- **Every spawn and every death made all animated models of the level anew.** The level's own few hundred animated plants,
+  flags and machines were copied, compared, lit and sent again because one enemy came or went: 3 to 14 ms in one frame. Only
+  what comes behind them is made now (`Renderer::set_skinned_after`).
+- **After a death of the player the pieces of everything that bursts or breaks were read again** in the frame in which they
+  first flew: 10 to 23 ms each time. What was read stays now, only the pieces in flight go.
+- **The level's static batches were copied and compared every frame** because items and weapons move behind them
+  (`Renderer::set_world_after`).
+- **Every draw had a small buffer of its own**, written one by one: 90 to 260 writes a frame are 8 to 28 now (one pool,
+  written in runs).
+- **The same mesh, material and light were bound again for each draw**: of 5600 calls 2100 are left in `2_3`, of 6200 4800 in
+  `1_5`; neighbours that go on where the last draw ended are drawn as one.
+- **The outlines of the enemies' shadows were a submission of their own**; they are the start of the frame's now.
+- **Still things were posed or cast again**: a body at the end of its clip, a closed door, the ground under a blob shadow, a
+  bone palette once for each part of a model.
+- **A weapon's file was opened, unpacked and parsed at every shot** (twice for a rocket), and the list of everything that
+  can be hit grew step by step, two or three times a tick.
+
+What is still the dearest: `render`, about half of a frame. Of it the larger part is not ours but the checking of
+the recorded passes in `wgpu` and the driver's own work, and it grows with the number of passes, meshes and materials in
+view. After it come the simulation (the hulls of everything that moves are gathered and sorted twice a tick, in
+`7_7_mental` a quarter of a frame; the enemies' thinking), the particles, and in the levels with many sounding things
+the sounds' distances.
+
 ## Settings
 
 | `SS2_PROFILE` | Effect |

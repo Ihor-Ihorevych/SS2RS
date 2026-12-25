@@ -195,6 +195,51 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
 
+## What the weapons do
+
+`crates/ss2-game/src/what_weapons_do_tests.rs` (T09-874) puts every weapon of the player against every character the
+campaign has and against every kind of breakable prop, without a window, and tells what happened. Two tests:
+
+- `what_weapons_do_to_characters`: each weapon (each of its uses: a tap and a charged shot, the sniper rifle zoomed, the
+  hand grenade, the Serious Bomb) is fired by a player who aims at the character, from 3, 15 and 60 metres, once at a
+  character who does not see the player (`still`) and once at one who fights back (`live`). A line tells the volleys
+  fired and the pellets that hit, when the first shot left and the first hit landed, when it died, what it lost against
+  what the files give a volley, how often it was hurt, knocked out or had an attack cut off, how far it was shoved, the
+  pain clips it played, the body it left (the clip, how high and how far it lies, when it is gone), whether it burst and
+  against what the files need for that, the score and the effects that played. Before them the tool prints the files'
+  numbers for each weapon, and for each character its health, armour, mass, hulls and the point a shot steers at.
+- `what_weapons_do_to_props`: each weapon against one placed prop of each model, at 5 and 30 metres: how many volleys and
+  how long each phase of the model's destruction takes, and when nothing of it is left. The statics the level places that
+  have destruction data are tried as props too (`SS2_KILL_STATICS`), though the player's own fire spares architecture
+  (T09-611).
+
+It judges nothing and fails only on a panic: read the lines beside what the files say. What it prints is game content:
+keep it out of the repository. The player is not moved and does not die; the aim is at the character's hull, the shot
+leaves the eye (no muzzle offset), and the bosses are not registered by their scripts (the Serious Bomb kills them).
+
+```sh
+SS2_KILL=BullSoldier,Kleer SS2_KILL_WEAPONS=uzi,shotgun SS2_KILL_METRES=3,15 \
+  cargo test --release -p ss2-game --lib what_weapons_do_to_characters -- --nocapture
+SS2_KILL_PROPS=top:20 cargo test --release -p ss2-game --lib what_weapons_do_to_props -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_KILL` | parts of the characters' names, comma separated, `top:N` (the N most placed) or `all` | none: the test does nothing |
+| `SS2_KILL_PROPS` | the same for props, by parts of the model path | none: the test does nothing |
+| `SS2_KILL_WEAPONS` | parts of the weapons' names, `grenade` for the hand grenade, or `all` | all |
+| `SS2_KILL_METRES` | the distances, comma separated | 3,15,60 (props 5,30) |
+| `SS2_KILL_SECONDS` | how long each fight is followed | 30 (props 20) |
+| `SS2_KILL_DIFFICULTY` | `tourist`, `easy`, `normal`, `hard` or `serious` | normal |
+| `SS2_KILL_MODE` | `still`, `live` or `both` | both |
+| `SS2_KILL_PAIRS` | also two characters in a row and side by side, to see what one shot does to both | not |
+| `SS2_KILL_PIECES` | also throw the pieces of a character that burst, with the blast the death gives, and tell how far they go and when they are gone | not |
+| `SS2_KILL_STATICS` | also try the destructible statics as props | not |
+| `SS2_KILL_TRACE` | every hurt, one by one | 0: not |
+
+A release build is needed (a debug one takes hours): the top fourteen characters take half a minute, all of them a
+quarter of an hour (the bosses are slow), the props two minutes.
+
 ## The scenes
 
 `crates/ss2-app/src/campaign_scenes_tests.rs` (T09-869) finds every camera a level's scripts play, reads from the scripts

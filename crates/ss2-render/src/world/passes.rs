@@ -21,6 +21,7 @@ use ss2_render_api::scene_data::{
 use ss2_render_api::skinning::SkinnedVertex;
 use wgpu::util::DeviceExt;
 
+use super::pool::Uniform;
 use super::{
     AnimatedMaterial, AnimatedUniform, DEPTH_FORMAT, GpuTexture, INSTANCE_FLOATS, ShadeLook,
     TextureHandle, WorldGpu, fog_neutral,
@@ -771,11 +772,8 @@ impl WorldGpu {
                         height.is_some(),
                     ],
                 );
-                let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("material pass"),
-                    contents: bytemuck::cast_slice(&uniform),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                });
+                let animation = program_animation(program);
+                let params = Uniform::new(&self.pool, device, &uniform, animation.is_some());
                 let (base_view, base_sampler) = self.sampled(base);
                 let view = |t: Option<&'a GpuTexture>| t.map_or(&self.white, |t| &t.view);
                 let material = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -784,7 +782,7 @@ impl WorldGpu {
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
-                            resource: params.as_entire_binding(),
+                            resource: params.binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
@@ -831,12 +829,14 @@ impl WorldGpu {
                     ],
                 });
                 let animated =
-                    program_animation(program).map(|(animation, frame)| AnimatedMaterial {
-                        buffer: params,
-                        uniform: AnimatedUniform::Program(uniform),
-                        frame,
-                        animation,
-                    });
+                    animation
+                        .zip(params.pooled())
+                        .map(|((animation, frame), region)| AnimatedMaterial {
+                            region,
+                            uniform: AnimatedUniform::Program(uniform),
+                            frame,
+                            animation,
+                        });
                 // The lightmap's coordinates come with the second ones.
                 let shader = match lightmap {
                     Some(_) if !program.reads_second_uvs() => PassShader::LitProgram,

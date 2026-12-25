@@ -230,6 +230,7 @@ session_state! {
         difficulty_table: "the game's own data, read when the level is made",
         auto_aim_angle: "the game's own data",
         fx: "the pictures of this frame's fight, shown or dropped within the frame",
+        shot_files: "read from the weapons' files, again at the next shot of each",
         weapon_contacts: "what this frame's shots touched, taken within the frame",
         body_terms: "the animation terms of this frame, taken within the frame",
         last_explosions: "what this tick's step made, read within the frame",

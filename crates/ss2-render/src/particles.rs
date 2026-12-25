@@ -14,6 +14,7 @@ use std::ops::Range;
 use ss2_core::math::Mat4;
 use ss2_render_api::particles::{ParticleBlend, ParticleFactor, ParticleVertex};
 
+use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
 use crate::world::{DEPTH_FORMAT, fog_neutral, multisample};
 
@@ -331,7 +332,7 @@ impl ParticlesGpu {
     }
 
     /// Draw the quads set by [`ParticlesGpu::set`] into `pass`, in order.
-    pub(crate) fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(crate) fn encode(&self, pass: &mut Drawing<'_>) {
         let Some(buffer) = &self.vertices else {
             return;
         };

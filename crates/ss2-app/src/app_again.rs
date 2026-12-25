@@ -152,7 +152,6 @@ impl Playing {
             pose_memo: _,
             player_body: _,
             seat_bodies: _,
-            bodies_sent: _,
             // What flies, glows and smokes. The few pictures of these are found on the GPU by what they hold
             // (`Renderer::create_texture`), so none is there twice.
             muzzle: _,
