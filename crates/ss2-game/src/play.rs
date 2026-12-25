@@ -1169,6 +1169,10 @@ impl PlaySession {
                 // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
                 // here to look up. T09-049: `Self::scored` applies "serious score" on top.
                 for (kill, &shooter) in self.last_kills.clone().iter().zip(&shooters) {
+                    // T09-868: an enemy blown up by its own or another enemy's shot is nobody's kill.
+                    if kill.dealer != Dealer::Puppet(PLAYER_TARGET) {
+                        continue;
+                    }
                     let score = self.scored_by(shooter, self.gameplay.kill_score_of(kill.victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
@@ -1976,8 +1980,14 @@ impl PlaySession {
         let owner = puppet.target_id();
         let owner_collider = puppet.collider_id();
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-        // T09-823: a lob's added pitch raises what the barrel's window is measured from.
-        let forward = rotation * Quat::from_rotation_x(aim.pitch) * Vec3::NEG_Z;
+        // T09-868: the window the shot may turn in is measured from where the barrel points on the model as it is
+        // posed and turned to its foe; without a barrel from where the puppet looks, which a lob's added pitch
+        // raises (T09-823).
+        let forward = match (aim.origin, puppet.look) {
+            (Some(barrel), _) => rotation * barrel.rotation * Vec3::NEG_Z,
+            (None, Some(look)) => look.direction(),
+            (None, None) => rotation * Quat::from_rotation_x(aim.pitch) * Vec3::NEG_Z,
+        };
         // The blast's attachment on the model at the puppet's stretch, else its eye (T09-147).
         let eye = puppet.eye_point(self.ai_profile.eye_height);
         let origin = aim.origin.map_or_else(
@@ -2013,8 +2023,27 @@ impl PlaySession {
                 speed: class.flying_speed,
             },
         };
-        let Solution::Fire { direction, speed } = aim::solve(&aim.spec, aim.ratio, payload, &input)
-        else {
+        let solution = aim::solve(&aim.spec, aim.ratio, payload, &input);
+        #[cfg(test)]
+        {
+            let angles = |v: Vec3| {
+                let v = rotation.inverse() * v.normalize_or_zero();
+                let heading = crate::facing::heading_of(v).to_degrees();
+                (heading, v.y.clamp(-1.0, 1.0).asin().to_degrees())
+            };
+            crate::action_run::watch::shot(crate::action_run::watch::Shot {
+                foe: angles(foe_point - origin),
+                barrel: aim.origin.map(|_| angles(forward)),
+                window: (aim.spec.decline_heading, aim.spec.decline_pitch),
+                off: match solution {
+                    Solution::Fire { direction, .. } => {
+                        Some(direction.angle_between(foe_point - origin).to_degrees())
+                    }
+                    Solution::NoSolution => None,
+                },
+            });
+        }
+        let Solution::Fire { direction, speed } = solution else {
             tracing::debug!(attacker = ?attacker, "T09-113: the shot has no solution, nothing fires");
             return;
         };

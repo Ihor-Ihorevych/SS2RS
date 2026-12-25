@@ -104,6 +104,7 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: Some(Healing {
             start: 60.0,
@@ -169,6 +170,7 @@ fn healing_thresholds_follow_the_difficulty_and_forbidding_it_ends_it() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: Some(100.0),
         healing: Some(Healing {
             start: 99.0,
@@ -278,6 +280,7 @@ fn rhino_at_the_player(alignment: Alignment) -> (GameplayWorld, EntityId) {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(rhino_kick()),
@@ -508,6 +511,7 @@ fn aircraft_at_the_player(kick: Kick) -> (GameplayWorld, EntityId) {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(kick),
@@ -663,6 +667,7 @@ fn a_fighter_dies_on_what_never_breaks_and_on_nothing_else() {
             forces_piercing_to_explode: false,
             piercing_resilience: 1.0,
             bones_move_hulls: false,
+            look: None,
             max_health: None,
             healing: None,
         });
