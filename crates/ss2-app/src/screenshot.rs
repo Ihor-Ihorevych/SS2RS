@@ -60,10 +60,16 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         view.load(&mut renderer, game.vfs());
     }
     // A diagnostic: `SS2_SHOT_LANGUAGE=deu` writes the menus in that language (T10-085).
-    let strings = std::env::var("SS2_SHOT_LANGUAGE").map_or_else(
+    let mut strings = std::env::var("SS2_SHOT_LANGUAGE").map_or_else(
         |_| ss2_ui::l10n::StringTable::new(),
         |locale| crate::strings::load(game.as_ref().map(GameData::vfs), &locale),
     );
+    // A diagnostic: `SS2_SHOT_TABLE=file` reads one more translation table over them, as a pack's would be read (T10-169).
+    if let Some(bytes) =
+        std::env::var_os("SS2_SHOT_TABLE").and_then(|file| std::fs::read(file).ok())
+    {
+        strings.add_table(&ss2_core::text::decode_text(&bytes));
+    }
     view.set_strings(strings.clone());
     view.set_window(size);
     // A diagnostic: `SS2_SHOT_PAD=1` shows the screen as a player with a pad sees it (T10-166).

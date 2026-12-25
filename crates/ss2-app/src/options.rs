@@ -60,8 +60,8 @@ pub(crate) struct Loaded {
 /// The settings file's values with the options file's over them. A missing or unreadable options file is the same as an empty one: this never fails.
 pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
     let text = options_path
-        .and_then(|path| match std::fs::read_to_string(path) {
-            Ok(text) => Some(text),
+        .and_then(|path| match std::fs::read(path) {
+            Ok(bytes) => Some(ss2_core::text::decode_text(&bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 tracing::warn!("cannot read {}: {e}; using defaults", path.display());
