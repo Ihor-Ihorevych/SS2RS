@@ -23,6 +23,9 @@
 //! Everything else (the boss, its scripts, the hits, the hands, the shields) is the game.
 
 use super::*;
+
+#[path = "boss_pilot_tests.rs"]
+pub(super) mod pilot;
 use ss2_game::projectile::DamageTarget as _;
 use ss2_game::weapon_data::{self, AmmoKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -645,6 +648,8 @@ pub(super) enum Role {
     Pyramid,
     /// Kwongo's arena (`SS2_BOSSES_GUNS`): sits in the machine guns of the arena, one after the other.
     Guns,
+    /// The Transformer's arena (`SS2_BOSSES_PILOT`, T09-877): a pilot that uses the app's input only.
+    Pilot,
 }
 
 impl Role {
@@ -652,6 +657,7 @@ impl Role {
         match level {
             "4_4_bossarena" => Self::Kleerofski,
             "5_7_bossarena" => Self::Dragon,
+            "6_5_bossarena" if env("SS2_BOSSES_PILOT").is_some() => Self::Pilot,
             "6_5_bossarena" => Self::Transformer,
             "7_7_mental" => Self::Pyramid,
             "1_8_bossarena" if env("SS2_BOSSES_GUNS").is_some() => Self::Guns,
@@ -682,6 +688,8 @@ pub(super) struct Bot {
     back: bool,
     /// Pyramid: how often the fighter was mended (a stand-in for a player who looks after it).
     pub(super) mended: u32,
+    /// The pilot of T09-877.
+    pub(super) pilot: Option<pilot::Pilot>,
 }
 
 impl Bot {
@@ -693,8 +701,10 @@ impl Bot {
             best_at: 0.0,
             // The Pyramid is fought from a fighter, which has guns of its own.
             refill: level != "7_7_mental"
+                && env("SS2_BOSSES_PILOT").is_none()
                 && env("SS2_BOSSES_LOADOUT").is_none_or(|l| l == "minigun"),
             picks: level != "7_7_mental"
+                && env("SS2_BOSSES_PILOT").is_none()
                 && env("SS2_BOSSES_LOADOUT").is_some_and(|l| l != "minigun"),
             next_pick: 0.0,
             role: Role::of(level),
@@ -703,6 +713,11 @@ impl Bot {
             since_use: 0.0,
             back: false,
             mended: 0,
+            pilot: (level == "6_5_bossarena")
+                .then(|| env("SS2_BOSSES_PILOT"))
+                .flatten()
+                .and_then(|n| pilot::Style::named(&n))
+                .map(pilot::Pilot::new),
         }
     }
 
@@ -714,9 +729,20 @@ impl Bot {
             Role::Transformer => self.step_transformer(d),
             Role::Pyramid => self.step_pyramid(d),
             Role::Guns => self.step_guns(d),
+            Role::Pilot => {
+                if let Some(mut pilot) = self.pilot.take() {
+                    pilot.step(d, w);
+                    self.pilot = Some(pilot);
+                }
+            }
             _ => self.step_generic(d),
         }
-        let before = d.refill;
+        // A pilot is not topped up: what it loses is the difference to what it had.
+        let before = if self.pilot.is_some() && d.playing().is_some() {
+            (d.session().health(), d.session().armor())
+        } else {
+            d.refill
+        };
         let ok = d.frame();
         if d.playing().is_some() {
             w.observe(d, before);
@@ -829,8 +855,12 @@ impl Bot {
             d.teleport(gun_at + Vec3::new(0.0, 0.5, -2.5));
             d.playing_mut().session.enter_ride(gun, 0);
             self.since_use = now;
-        } else if self.refill {
-            d.arm();
+        } else {
+            // The guns are gone (his hands crush them when he comes up close): the player's own weapons.
+            if self.picks {
+                pick_weapon(d);
+            }
+            self.step_generic(d);
         }
     }
 
@@ -1162,6 +1192,8 @@ fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
     d.refill_to_the_most();
     let mut w = Watch::new(level);
     let bot = Bot::new(level);
+    // A pilot is hurt as a player is.
+    d.top_up = bot.pilot.is_none();
     // What the arena puts into the player's hands.
     if let Some(p) = d.playing()
         && let Some(weapons) = p.weapons.as_ref()
@@ -1495,6 +1527,9 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
         );
     }
     w.sum_up(&d);
+    if let Some(mut pilot) = bot.pilot.take() {
+        pilot.sum_up(&d, &mut w);
+    }
     w.say(
         &d,
         &format!(
@@ -1527,6 +1562,23 @@ fn fight(level: &str) {
             "RESULT {level}: boss died at {:?} s, level left at {:?} s, next {:?}, {} changes",
             e.died, e.left, e.next, e.marks
         );
+    }
+}
+
+/// Stage `pilot` (T09-877): the Transformer fought by a pilot, `SS2_BOSSES_TRIES` times with other seeds.
+fn flights(level: &str) {
+    let tries: u32 = env("SS2_BOSSES_TRIES")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    for n in 0..tries {
+        pilot::TRY.store(n, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("======== pilot try {n}");
+        if let Some(e) = play(level, Action::Nothing, 0) {
+            eprintln!(
+                "RESULT {level} pilot try {n}: boss died at {:?} s, level left at {:?} s, next {:?}",
+                e.died, e.left, e.next
+            );
+        }
     }
 }
 
@@ -1571,6 +1623,7 @@ fn every_boss_fight() {
             "save" => at_every_change(level, Action::SaveLoad),
             "join" => at_every_change(level, Action::Join),
             "probe" => probe(level),
+            "pilot" => flights(level),
             other => eprintln!("no stage {other}"),
         }
     }
