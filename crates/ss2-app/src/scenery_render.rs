@@ -269,7 +269,7 @@ pub(crate) fn show(
             a.transform
         };
         for draw in a.first..a.first + a.count {
-            // The pool is sent again from `base_skinned` when the roster changes.
+            // The pool is sent again from `base_skinned` when the level is begun again.
             if let Some(d) = upload.base_skinned.get_mut(draw) {
                 d.transform = matrix;
             }

@@ -508,7 +508,7 @@ impl PlayerBody {
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         cache: &mut PuppetModelCache,
-        draws: &mut Vec<SkinnedDraw>,
+        draws: &mut PoolDraws,
     ) {
         self.shown = false;
         self.slot = None;
@@ -533,9 +533,7 @@ impl PlayerBody {
         let Some(Some(model)) = cache.models.get(self.model()) else {
             return;
         };
-        let first = draws.len();
-        let parts = push_draws(draws, model, hidden());
-        self.slot = Some((first, parts));
+        self.slot = Some(draws.push_model(model, hidden()));
     }
 
     /// Follow the weapons in his hands (right, left) every frame, so that a weapon taken while the view is behind
@@ -732,12 +730,13 @@ impl PlayerBody {
             }
         };
         self.transform = self.sized(at);
+        let palette: Arc<[Mat4]> = self.palette.as_slice().into();
         for i in 0..parts {
             renderer
                 .set_skinned_transform(first + i, self.transform)
                 .map_err(|e| e.to_string())?;
             renderer
-                .set_bone_palette(first + i, &self.palette)
+                .set_bone_palette_shared(first + i, &palette)
                 .map_err(|e| e.to_string())?;
         }
         self.shown = true;
@@ -1114,11 +1113,14 @@ mod held_tests {
         cache.read_in_background(vfs.clone());
         let mut body = PlayerBody::for_other_player();
         body.wear(vfs.as_ref(), &look.id);
-        let mut draws = Vec::new();
+        let mut draws = PoolDraws::after(0);
         let started = std::time::Instant::now();
         body.add(&mut renderer, vfs.as_ref(), &mut cache, &mut draws);
         let asked = started.elapsed();
-        assert!(draws.is_empty() && body.slot.is_none(), "not there yet");
+        assert!(
+            draws.added().is_empty() && body.slot.is_none(),
+            "not there yet"
+        );
         assert!(
             asked < std::time::Duration::from_millis(30),
             "the frame did not wait: {asked:?}"
@@ -1135,7 +1137,7 @@ mod held_tests {
             look.id,
             shown.elapsed()
         );
-        assert!(!draws.is_empty() && body.slot.is_some());
+        assert!(!draws.added().is_empty() && body.slot.is_some());
         assert!(!body.arrived(&cache), "nothing is waited for any more");
         // The animation came with it: showing him reads nothing more.
         assert!(cache.players.animations.contains_key(&look.model));

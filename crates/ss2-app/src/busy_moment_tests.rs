@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use ss2_audio::{AudioEngine, EngineConfig, NullDevice};
 use ss2_core::math::Vec3;
 use ss2_game::entities::Alignment;
 use ss2_platform_api::{FrameInfo, ScriptStep, run_script};
@@ -24,6 +25,7 @@ use crate::level_session::GameData;
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The picture: what is drawn does not depend on it, how detailed a model is does.
 const SIZE: (u32, u32) = (1280, 720);
+const SOUND_RATE: u32 = 48_000;
 const MINIGUN: u16 = 5;
 const ROCKETS: u16 = 6;
 /// The evil limit type of a spawner.
@@ -64,6 +66,8 @@ impl Digest {
 #[derive(Clone, Copy, Default)]
 struct Work {
     digest: u64,
+    /// Of the sounds asked for.
+    heard: u64,
     enemies: usize,
     with_foe: usize,
     corpses: usize,
@@ -113,6 +117,8 @@ fn measured_frame(app: &mut App, index: u64) -> Duration {
 
 struct Bench {
     app: App,
+    /// Plays a sixtieth of a second of sound each frame, however long the frame takes.
+    ears: NullDevice,
     index: u64,
     enemies: usize,
     seconds: usize,
@@ -130,17 +136,23 @@ impl Bench {
             None,
             Levels::new(Some(game)),
         );
-        app.sound = AppAudio::new(crate::audio_out::start_headless(Some(vfs)));
-        let Ok(renderer) = ss2_render::Renderer::new_offscreen(SIZE) else {
+        let ears = NullDevice::manual(SOUND_RATE);
+        let engine = AudioEngine::start_null(EngineConfig::default(), &ears).expect("a mixer");
+        let mut audio = crate::audio_out::game_audio(engine, Some(vfs));
+        audio.set_journal(true);
+        app.sound = AppAudio::new(Some(audio));
+        let Ok(mut renderer) = ss2_render::Renderer::new_offscreen(SIZE) else {
             eprintln!("SKIPPED (no GPU adapter)");
             return None;
         };
+        renderer.set_offscreen_frames(true);
         app.renderer = Some(renderer);
         app.stats = Some(FrameStats::new());
         // It follows the graphics card's times, which differ from run to run.
         app.quality.dynamic_resolution = false;
         Some(Self {
             app,
+            ears,
             index: 0,
             enemies: number("SS2_BUSY_ENEMIES", 60),
             seconds: number("SS2_BUSY_SECONDS", 5),
@@ -203,13 +215,17 @@ impl Bench {
             self.app.skip_cutscene();
         }
         self.index += 1;
+        self.ears.consume(SOUND_RATE as usize / 60);
         let whole = measured_frame(&mut self.app, self.index);
         let laps = std::mem::take(&mut self.app.stats.as_mut()?.laps);
-        let voices = self
-            .app
-            .sound
-            .game_audio()
-            .map_or(0, |a| a.sounding().len());
+        // The graphics card is not measured, and is not left behind either.
+        self.app.renderer.as_ref()?.finish_gpu_work();
+        let audio = self.app.sound.game_audio()?;
+        let voices = audio.sounding().len();
+        let mut heard = Digest::new();
+        for asked in audio.take_journal() {
+            heard.bytes(format!("{} {:?}", asked.path, asked.params).as_bytes());
+        }
         if self.app.level_end.is_some() {
             return None;
         }
@@ -221,6 +237,7 @@ impl Bench {
             pieces: playing.debris.pieces().len(),
             particles: playing.particles.as_ref().map_or(0, |p| p.live_particles()),
             voices,
+            heard: heard.0,
             ..Work::default()
         };
         for p in session.gameplay().alive_puppets() {
@@ -340,9 +357,12 @@ impl Bench {
         self.app
             .request_weapon_switch(SwitchRequest::Index(MINIGUN));
         let (mut most, mut since) = (0, 0);
+        let mut there = None;
         for _ in 0..FILL {
             let work = self.frame()?.work;
-            since += 1;
+            // Nobody may come for a while: the first ones do not appear at once.
+            let came = started == 0 || work.enemies > *there.get_or_insert(work.enemies);
+            since = if came || since > 0 { since + 1 } else { 0 };
             if work.enemies > most {
                 (most, since) = (work.enemies, 0);
             }
@@ -469,12 +489,12 @@ impl Bench {
                 }
             }
             let mut text = format!(
-                "digest,{},whole,{}\n",
+                "digest,heard,{},whole,{}\n",
                 WORK.join(","),
                 columns.join(",").replace('\n', " ")
             );
             for f in &frames {
-                let _ = write!(text, "{:016x}", f.work.digest);
+                let _ = write!(text, "{:016x},{:016x}", f.work.digest, f.work.heard);
                 for count in f.work.counts() {
                     let _ = write!(text, ",{count}");
                 }
@@ -485,7 +505,7 @@ impl Bench {
                 }
                 text.push('\n');
             }
-            let _ = write!(text, "#{state:016x},{picture:016x}\n");
+            let _ = writeln!(text, "#{state:016x},{picture:016x}");
             std::fs::create_dir_all(out).expect("the folder");
             std::fs::write(out.join(format!("{level}__{number}.csv")), text).expect("written");
         }
