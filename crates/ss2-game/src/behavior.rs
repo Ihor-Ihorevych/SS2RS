@@ -162,6 +162,33 @@ impl CompiledState {
     pub fn band(&self, medium: Medium, id: BandId) -> Option<&CompiledBand> {
         self.bands(medium).iter().find(|b| b.id == id)
     }
+
+    /// Whether a mover that runs at the foe in `medium` has a move period of its own: its goals are
+    /// held for that long ([`crate::goal_point::HeldGoal`], T09-877).
+    #[must_use]
+    pub fn holds_goals(&self, medium: Medium) -> bool {
+        self.bands(medium).iter().any(|b| {
+            b.mover.as_ref().is_some_and(|m| {
+                m.kind == CbMover::TowardsFoe && m.moving_period_override.is_some()
+            })
+        })
+    }
+
+    /// The seconds the mover of the band `id` holds a goal at `distance` metres from the foe: its own
+    /// `mc_pgrMovingPeriodOverride`, else `period`.
+    #[must_use]
+    pub fn goal_period(
+        &self,
+        medium: Medium,
+        id: Option<BandId>,
+        distance: f32,
+        period: f32,
+    ) -> f32 {
+        id.and_then(|id| self.band(medium, id))
+            .and_then(|b| b.mover.as_ref()?.moving_period_override.as_ref())
+            .and_then(|g| g.value(distance))
+            .unwrap_or(period)
+    }
 }
 
 /// A compiled behaviour (module docs).
