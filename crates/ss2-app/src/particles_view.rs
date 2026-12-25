@@ -383,14 +383,9 @@ impl LevelParticles {
     /// level has some 70, up to 2 ms each on a PC, which the frame an effect first shows would wait for (T03-046).
     pub(crate) fn missing_pictures(&mut self, renderer: &Renderer) -> BTreeSet<String> {
         self.keep_up(renderer);
-        self.files
-            .values()
-            .flatten()
-            .flat_map(|effect| &effect.particle_effects)
-            .filter_map(|p| p.texture.texture.as_deref())
-            .map(str::to_ascii_lowercase)
-            .filter(|path| !self.pictures.contains_key(path))
-            .collect()
+        let mut paths = picture_paths(&self.files, &self.items);
+        paths.retain(|path| !self.pictures.contains_key(path));
+        paths
     }
 
     /// Read what a hit on the model at `model`, which is of `material`, looks like (T03-109).
@@ -663,6 +658,19 @@ impl LevelParticles {
         self.puppets.fingerprint(out)?;
         self.items.fingerprint(out)
     }
+}
+
+/// The pictures of the effects in `files` and of those that an item's model keeps in itself (T03-109: the glow of the
+/// helicopter's rockets is in no file of its own, and its picture was read in the frame it first showed).
+pub(crate) fn picture_paths(files: &EffectFiles, items: &ItemParticles) -> BTreeSet<String> {
+    files
+        .values()
+        .flatten()
+        .chain(items.effects())
+        .flat_map(|effect| &effect.particle_effects)
+        .filter_map(|p| p.texture.texture.as_deref())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 #[cfg(test)]

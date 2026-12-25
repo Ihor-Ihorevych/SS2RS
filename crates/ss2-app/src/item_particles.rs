@@ -93,6 +93,11 @@ impl ItemParticles {
         }
     }
 
+    /// The effects read.
+    pub(crate) fn effects(&self) -> impl Iterator<Item = &Arc<Effect>> {
+        self.effects.values()
+    }
+
     /// Start an effect for every item that is new, move the others' with their items and take away those of the
     /// items gone.
     pub(crate) fn sync(&mut self, gameplay: &GameplayWorld, system: &mut ParticleSystem) {
@@ -160,6 +165,19 @@ mod tests {
         )
         .expect("an Alive effect");
         assert_eq!(effect.particle_effects.len(), 5);
+    }
+
+    /// T03-109: nothing but the model knows of such an effect, and its picture has to be read before play too.
+    #[test]
+    fn the_picture_of_a_glow_in_an_item_s_own_model_is_looked_for() {
+        let mut glow = effect(1, 0.0, 10.0, 1.0);
+        glow.particle_effects[0].texture.texture = Some("Flares/Star_02.tex".into());
+        let particles = ItemParticles {
+            effects: BTreeMap::from([("rockets.mdl".to_string(), Arc::new(glow))]),
+            live: BTreeMap::new(),
+        };
+        let paths = crate::particles_view::picture_paths(&EffectFiles::new(), &particles);
+        assert_eq!(paths, BTreeSet::from(["flares/star_02.tex".to_string()]));
     }
 
     #[test]
