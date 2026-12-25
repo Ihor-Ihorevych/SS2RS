@@ -37,7 +37,9 @@ impl MenuSkin {
         // The page of the player's settings: its links, the main menu's way (centred text, the focused one pulsing).
         for link in view.hub.iter().flatten() {
             let color = if link.focused { pulse } else { IDLE_TEXT };
-            let (centre, top) = (HAlign::Center, link.rect.y / SY);
+            // A link taller than the original's (a finger) keeps its words in the middle.
+            let top = (link.rect.y + (link.rect.h - 25.0 * SY) / 2.0) / SY;
+            let centre = HAlign::Center;
             let text = &self.say("ProfileOptions", link.label);
             Self::text(out, zurich, ZURICH_SCALE, text, 320.0, top, centre, color);
         }
@@ -65,11 +67,11 @@ impl MenuSkin {
         // The arrows at the ends of the list (the original's two arrow buttons, centred over and under it).
         if view.more_above {
             let up = HAlign::Center;
-            Self::text(out, verdana, small, "^", 320.0, 97.0, up, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", 320.0, 97.0, up);
         }
         if view.more_below {
             let down = HAlign::Center;
-            Self::text(out, verdana, small, "v", 320.0, 384.0, down, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", 320.0, 384.0, down);
         }
 
         // The button bar: back at the left, the choice at the right, what else the keys do between them.

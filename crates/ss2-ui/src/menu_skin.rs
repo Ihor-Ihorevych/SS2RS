@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 
 use crate::draw::{Color, DrawList, TextAlign, TextRun};
+use crate::finger::{self, Stack};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::hud::{BitmapFont, HAlign, HudFrame, HudImage, PadPicture};
 use crate::l10n::StringTable;
@@ -173,18 +174,144 @@ fn row_height(screen: ScreenId) -> f32 {
     }
 }
 
+/// Where a finger's stack of a screen's items may stand (T03-106): the highest and the lowest place, in canvas units,
+/// and in how many columns it may be broken (one: it scrolls).
+struct Room {
+    highest: f32,
+    bottom: f32,
+    columns: usize,
+}
+
+/// The width of a column of the in-game menu's box when it is broken into two, canvas units: room for the longest line.
+const COLUMN_W: f32 = 640.0;
+
+fn room(screen: ScreenId) -> Option<Room> {
+    let (highest, bottom, columns) = match screen {
+        // Under the logo and over the button bar, the way the original's list runs.
+        ScreenId::Title => (285.0, 905.0, 1),
+        ScreenId::SingleNew | ScreenId::SingleContinue => (262.0, 895.0, 1),
+        // Under the caption and over the line that describes the choice.
+        ScreenId::Difficulty => (222.0, 822.0, 1),
+        // Inside the box, which widens for a second column.
+        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Cheats | ScreenId::GameOver => {
+            (262.0, 818.0, 2)
+        }
+        _ => return None,
+    };
+    Some(Room {
+        highest,
+        bottom,
+        columns,
+    })
+}
+
+/// How the items of `screen` stand for a finger: as tall as it needs, broken into columns or scrolled where they do not
+/// fit. `None` without a finger, or for a screen the original lays out with no gadgets of its own.
+pub(crate) fn finger_stack(screen: ScreenId) -> Option<Stack> {
+    let room = room(screen)?;
+    let first = spot(screen, 0)?;
+    let count = items(screen).len();
+    let top = (first.y - 16.0) * SY;
+    Stack::for_finger(
+        count,
+        top,
+        row_height(screen) * SY,
+        room.highest,
+        room.bottom,
+        room.columns,
+    )
+}
+
+/// Whether some items of `screen` are out of view for a finger, and how many rows are in view.
+pub(crate) fn finger_window(screen: ScreenId) -> Option<(usize, usize)> {
+    finger_stack(screen)
+        .filter(Stack::scrolls)
+        .map(|s| (s.rows, s.count))
+}
+
+/// The width of the in-game menu's box in the original's units: 338, wider with a finger that breaks the items into
+/// columns.
+fn box_width(screen: ScreenId) -> f32 {
+    match finger_stack(screen) {
+        Some(stack) if stack.columns > 1 => (stack.columns as f32 * COLUMN_W + 120.0) / SX,
+        _ => 338.0,
+    }
+}
+
+/// One item of an original screen as it stands: the anchor of its text, its pointer area, and whether it is in view.
+struct Placed {
+    spot: Spot,
+    rect: Rect,
+    shown: bool,
+}
+
+/// Item `index` of `screen` with `scroll` items scrolled off the top, `None` for a screen without the original's layout.
+fn placed(screen: ScreenId, index: usize, scroll: usize) -> Option<Placed> {
+    let mut spot = spot(screen, index)?;
+    let base = Rect {
+        x: (spot.x - spot.w / 2.0) * SX,
+        y: (spot.y - 16.0) * SY,
+        w: spot.w * SX,
+        h: row_height(screen) * SY,
+    };
+    let Some(stack) = finger_stack(screen) else {
+        return Some(Placed {
+            spot,
+            rect: base,
+            shown: true,
+        });
+    };
+    let first = stack.first(scroll);
+    let Some((column, row)) = stack.cell(index, first) else {
+        // Out of view: a line at the edge it went off, which nothing can press.
+        let below = index > first;
+        let edge = stack.top
+            + if below {
+                stack.rows as f32 * stack.pitch
+            } else {
+                0.0
+            };
+        return Some(Placed {
+            spot,
+            rect: Rect {
+                y: edge,
+                h: 0.0,
+                ..base
+            },
+            shown: false,
+        });
+    };
+    let mut rect = Rect {
+        y: stack.top + row as f32 * stack.pitch,
+        h: stack.pitch,
+        ..base
+    };
+    if stack.columns > 1 {
+        // Columns share the box, side by side around its middle.
+        let middle =
+            CANVAS_W / 2.0 + (column as f32 - (stack.columns as f32 - 1.0) / 2.0) * COLUMN_W;
+        rect.x = middle - COLUMN_W / 2.0;
+        rect.w = COLUMN_W;
+        spot.x = middle / SX;
+        spot.w = COLUMN_W / SX;
+        spot.align = HAlign::Center;
+    }
+    // The text keeps its size and stands in the middle of the taller row.
+    spot.y = (rect.y + (stack.pitch - base.h) / 2.0) / SY + 16.0;
+    Some(Placed {
+        spot,
+        rect,
+        shown: true,
+    })
+}
+
 /// The pointer areas of an original screen's items, in canvas units.
-pub(crate) fn item_rects(screen: ScreenId) -> Option<Vec<Rect>> {
+pub(crate) fn item_rects(screen: ScreenId, scroll: usize) -> Option<Vec<Rect>> {
     spot(screen, 0)?;
     Some(
         (0..items(screen).len())
-            .filter_map(|i| spot(screen, i))
-            .map(|s| Rect {
-                x: (s.x - s.w / 2.0) * SX,
-                y: (s.y - 16.0) * SY,
-                w: s.w * SX,
-                h: row_height(screen) * SY,
-            })
+            .filter_map(|i| placed(screen, i, scroll))
+            .map(|p| p.rect)
             .collect(),
     )
 }
@@ -199,7 +326,7 @@ pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
         ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Cheats => 169.0,
         _ => return None,
     };
-    Some(stretched(x, 408.5, 90.0, 32.0))
+    Some(finger::taller(stretched(x, 408.5, 90.0, 32.0)))
 }
 
 /// A rectangle of the original screen, stretched to the canvas.
@@ -481,6 +608,22 @@ impl MenuSkin {
         Self::line(out, font, text, at, height, align, color, CANVAS_W);
     }
 
+    /// The mark that says a list goes on above ("^") or below ("v") what is in view, at the place of a small text whose top
+    /// is `y`. For a finger it is large (`finger::mark`), around the same middle.
+    pub(crate) fn more_mark(
+        out: &mut HudFrame,
+        verdana: &BitmapFont,
+        mark: &str,
+        x: f32,
+        y: f32,
+        align: HAlign,
+    ) {
+        let small = DESCRIPTION_SCALE * 0.8;
+        let scale = finger::mark(small);
+        let y = y - verdana.line_height() as f32 * (scale - small) / 2.0;
+        Self::text(out, verdana, scale, mark, x, y, align, PALE_BLUE);
+    }
+
     /// The focused row's strip: white at half strength, fading out over the quarter at each end.
     fn highlight(out: &mut HudFrame, rect: Rect) {
         const STEPS: u8 = 32;
@@ -571,7 +714,7 @@ impl MenuSkin {
             | ScreenId::GameOver
             | ScreenId::Cheats => {
                 background(out, self.area.get(), UNDERLAY_TINT);
-                menu_box(out, 338.0);
+                menu_box(out, box_width(screen));
             }
             _ => {
                 background(out, self.area.get(), UNDERLAY_TINT);
@@ -599,9 +742,15 @@ impl MenuSkin {
             ZURICH_SCALE
         };
         for (i, item) in items(screen).iter().enumerate() {
-            let (Item::Button { label, .. }, Some(s)) = (item, spot(screen, i)) else {
+            let (Item::Button { label, .. }, Some(placed)) =
+                (item, placed(screen, i, menu.scroll()))
+            else {
                 continue;
             };
+            if !placed.shown {
+                continue;
+            }
+            let s = placed.spot;
             let x = match s.align {
                 HAlign::Left => s.x - s.w / 2.0,
                 HAlign::Center => s.x,
@@ -614,6 +763,24 @@ impl MenuSkin {
             };
             let label = self.say(page_of(screen), label);
             Self::text(out, zurich, scale, &label, x, s.y - 16.0, s.align, color);
+        }
+
+        // A list that does not fit a finger's rows says so: more of it is above or below.
+        if let Some((rows, count)) = finger_window(screen)
+            && let Some(stack) = finger_stack(screen)
+        {
+            let first = stack.first(menu.scroll());
+            // Right of the first and the last line in view, where nothing else is.
+            let mark = |text: &str, row: usize, out: &mut HudFrame| {
+                let middle = stack.top + (row as f32 + 0.5) * stack.pitch;
+                Self::more_mark(out, verdana, text, 603.0, middle / SY - 10.0, HAlign::Left);
+            };
+            if first > 0 {
+                mark("^", 0, out);
+            }
+            if first + rows < count {
+                mark("v", rows - 1, out);
+            }
         }
 
         if screen == ScreenId::Difficulty
@@ -696,7 +863,8 @@ impl MenuSkin {
         for entry in &view.entries {
             let color = if entry.focused { pulse } else { IDLE_TEXT };
             let centre = HAlign::Center;
-            let top = entry.rect.y / SY;
+            // A link taller than the original's (a finger) keeps its words in the middle.
+            let top = (entry.rect.y + (entry.rect.h - 25.0 * SY) / 2.0) / SY;
             Self::text(
                 out,
                 zurich,
@@ -840,30 +1008,22 @@ impl MenuSkin {
         }
         // Rows above or below the ones shown.
         let (arrow_x, small) = (587.0, DESCRIPTION_SCALE * 0.8);
+        // (At the first and the last row shown: the original's rows are 22 units apart from 124.)
         if view.more_above {
-            Self::text(
-                out,
-                verdana,
-                small,
-                "^",
-                arrow_x,
-                124.0,
-                HAlign::Left,
-                PALE_BLUE,
-            );
+            let y = view
+                .rows
+                .first()
+                .map_or(124.0 * SY, |r| finger::mark_top(r.rect, 10.0 * SY))
+                / SY;
+            Self::more_mark(out, verdana, "^", arrow_x, y, HAlign::Left);
         }
         if view.more_below {
-            let y = 124.0 + 22.0 * (view.rows.len().max(1) - 1) as f32;
-            Self::text(
-                out,
-                verdana,
-                small,
-                "v",
-                arrow_x,
-                y,
-                HAlign::Left,
-                PALE_BLUE,
-            );
+            let y = view
+                .rows
+                .last()
+                .map_or(124.0 * SY, |r| finger::mark_top(r.rect, 10.0 * SY))
+                / SY;
+            Self::more_mark(out, verdana, "v", arrow_x, y, HAlign::Left);
         }
 
         for button in &view.buttons {

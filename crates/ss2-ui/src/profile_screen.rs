@@ -26,6 +26,7 @@ use ss2_core::input::NavInput;
 
 use crate::data_wizard::WizardInput;
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::name_entry::{NameAnswer, NameEntry, NameView};
@@ -199,12 +200,23 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 /// Where visible row `slot` is (the list gadget of `cmsprofileselection` starts at 47, 113 and is 546 wide).
 fn row_rect(slot: usize) -> Rect {
-    stretched(47.0, 113.0 + 24.0 * slot as f32, 546.0, 23.0)
+    let first = stretched(47.0, 113.0, 546.0, 23.0);
+    // With a finger the rows are as tall as it needs (T03-106).
+    Rect {
+        y: first.y + slot as f32 * finger::pitch(24.0 * SY),
+        h: finger::row_height(24.0 * SY, 23.0 * SY),
+        ..first
+    }
+}
+
+/// How many rows are in view: fewer for a finger, whose rows are taller.
+fn visible() -> usize {
+    finger::rows(VISIBLE_ROWS, 24.0 * SY, 3)
 }
 
 /// The "back" entry of the button bar, for the pointer.
 pub fn back_rect() -> Rect {
-    stretched(48.5, 408.5, 90.0, 32.0)
+    crate::finger::taller(stretched(48.5, 408.5, 90.0, 32.0))
 }
 
 /// The state of the profile list.
@@ -360,15 +372,15 @@ impl ProfileScreen {
     }
 
     fn max_scroll(&self) -> usize {
-        self.rows().saturating_sub(VISIBLE_ROWS)
+        self.rows().saturating_sub(visible())
     }
 
     fn set_focus(&mut self, row: usize) {
         self.focus = row.min(self.rows() - 1);
         if self.focus < self.scroll {
             self.scroll = self.focus;
-        } else if self.focus >= self.scroll + VISIBLE_ROWS {
-            self.scroll = self.focus + 1 - VISIBLE_ROWS;
+        } else if self.focus >= self.scroll + visible() {
+            self.scroll = self.focus + 1 - visible();
         }
     }
 
@@ -401,13 +413,13 @@ impl ProfileScreen {
         if self.popup.is_some() || self.hub.is_some() {
             return p;
         }
-        let shown = self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS);
+        let shown = self.scroll..self.rows().min(self.scroll + visible());
         let rows = shown.map(|r| row_rect(r - self.scroll));
         crate::tap_snap::snap(p, reach, rows, &[back_rect()])
     }
 
     fn row_at(&self, p: Vec2) -> Option<usize> {
-        (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+        (self.scroll..self.rows().min(self.scroll + visible()))
             .find(|&r| row_rect(r - self.scroll).contains(p))
     }
 
@@ -627,8 +639,8 @@ impl ProfileScreen {
             UiInput::Nav(NavInput::Activate) => return self.activate(self.focus),
             UiInput::Nav(NavInput::Down) => self.step(1),
             UiInput::Nav(NavInput::Up) => self.step(-1),
-            UiInput::Nav(NavInput::Right) => self.step(VISIBLE_ROWS as isize - 1),
-            UiInput::Nav(NavInput::Left) => self.step(1 - VISIBLE_ROWS as isize),
+            UiInput::Nav(NavInput::Right) => self.step(visible() as isize - 1),
+            UiInput::Nav(NavInput::Left) => self.step(1 - visible() as isize),
             UiInput::PointerMoved(p) => {
                 if let Some(row) = self.row_at(p) {
                     self.focus = row;
@@ -660,7 +672,7 @@ impl ProfileScreen {
 
     /// What to draw.
     pub fn view(&self) -> ProfileView {
-        let rows = (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+        let rows = (self.scroll..self.rows().min(self.scroll + visible()))
             .map(|row| {
                 let (label, right) = match self.names.get(row) {
                     Some(name) if row == self.active => (name.clone(), "IN USE".to_string()),
@@ -685,7 +697,7 @@ impl ProfileScreen {
         ProfileView {
             rows: if self.hub.is_some() { Vec::new() } else { rows },
             more_above: self.hub.is_none() && self.scroll > 0,
-            more_below: self.hub.is_none() && self.scroll + VISIBLE_ROWS < self.rows(),
+            more_below: self.hub.is_none() && self.scroll + visible() < self.rows(),
             naming,
             question,
             notice,

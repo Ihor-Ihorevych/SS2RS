@@ -1476,3 +1476,55 @@ fn the_screens_say_the_folder_can_be_dropped() {
             .any(|t| t.contains("drag the folder"))
     );
 }
+
+/// What a thumb needs, in canvas units, on the phone of T03-106 (7.5 mm at 395 pixels to the inch).
+const THUMB: f32 = 116.6;
+
+#[test]
+fn with_a_finger_the_first_start_has_rows_and_buttons_a_thumb_presses() {
+    crate::finger::with_press(Some(THUMB), || {
+        let mut w = found(7);
+        let rows = w.row_rects();
+        // Fewer folders show, the page scrolls to the rest, and the three actions stay under them.
+        assert!(w.scrollable());
+        assert!(rows.len() < 5 + 3, "{}", rows.len());
+        for (_, r) in &rows {
+            assert!(r.h >= THUMB * 0.96, "{r:?}");
+            assert!(r.y + r.h <= CANVAS_H, "{r:?} leaves the screen");
+        }
+        for pair in rows.windows(2) {
+            assert!(
+                pair[0].1.y + pair[0].1.h <= pair[1].1.y + 0.01,
+                "rows overlap"
+            );
+        }
+        // A drag moves the folders, and the last one comes into view.
+        for _ in 0..20 {
+            w.pan(-60.0);
+        }
+        let shown: Vec<usize> = w.row_rects().into_iter().map(|(i, _)| i).collect();
+        assert!(shown.contains(&6), "{shown:?}");
+        // The page for a typed path, with the buttons under the field.
+        let m = manual();
+        let rects = m.row_rects();
+        for (_, r) in &rects {
+            assert!(r.h >= THUMB * 0.96, "{r:?}");
+        }
+        assert!(
+            rects[0].1.y + rects[0].1.h < rects[1].1.y,
+            "the field ends above the buttons"
+        );
+        let mut list = DrawList::default();
+        m.draw_into(&mut list);
+        assert!(!list.texts.is_empty());
+    });
+}
+
+#[test]
+fn without_a_finger_the_first_start_is_as_it_was() {
+    let w = found(7);
+    let rows = w.row_rects();
+    assert_eq!(rows.len(), 5 + 3);
+    assert_eq!(rows[0].1.h, 76.0);
+    assert_eq!(rows[1].1.y - rows[0].1.y, 86.0);
+}
