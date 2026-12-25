@@ -128,3 +128,6 @@ pub mod weapon_state;
 pub mod weapon_switch;
 pub mod weights;
 pub mod world_sounds;
+
+#[cfg(test)]
+mod every_enemy_tests;
