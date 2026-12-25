@@ -198,8 +198,8 @@ enum Due {
     /// A clip's macro event, with where the model's attachments are (world space) then.
     ClipEvent(EntityId, String, Vec<(String, Vec3)>),
     Throw(Box<ToolThrow>),
-    /// A blow of a swing a script ordered (T09-198).
-    Swing(ScriptBlow),
+    /// A blow of a swing a script ordered (T09-198), with the spine bones its arm hangs on (T09-871).
+    Swing(ScriptBlow, Vec<crate::spine_look::Joint>),
 }
 
 /// A blow of a scripted swing whose time has come (`crate::play`, T09-198).
@@ -358,28 +358,39 @@ impl GameplayWorld {
         with_added_pitch(look, puppet.actions.added_pitch(), ahead)
     }
 
-    /// Every character that looks about turns its look on to `now` (T09-868, [`crate::spine_look`]).
+    /// Every character that looks about turns its look on to `now` (T09-868, [`crate::spine_look`]): the one place
+    /// that says how its upper body is turned, which the picture, the barrels, the blows and the hit volumes read
+    /// (T09-871). A rider's model sits on its seat and does not lag behind its body, but its upper body turns.
     pub(crate) fn turn_looks(&mut self, now: f32) {
         let all: Vec<_> = self
             .puppets
             .values()
             .filter(|p| p.alive && p.body.is_some_and(|b| b.look.is_some()))
             .map(|p| {
-                let on_foot = !p.fixed_mount && self.ride_of(p.entity).is_none();
-                (p.entity, on_foot, self.look_direction(p.entity))
+                let seated = self.ride_of(p.entity).is_some();
+                // A seated puppet is a fixed mount too, so the seat is told apart from a turret.
+                (
+                    p.entity,
+                    !p.fixed_mount || seated,
+                    seated,
+                    self.look_direction(p.entity),
+                )
             })
             .collect();
-        for (id, on_foot, wanted) in all {
+        for (id, can_turn, seated, wanted) in all {
             let Some(puppet) = self.puppet_mut(id) else {
                 continue;
             };
             let limits = puppet.body.and_then(|b| b.look);
-            puppet.look = limits.filter(|_| on_foot).map(|limits| {
+            puppet.look = limits.filter(|_| can_turn).map(|limits| {
                 let body = crate::facing::heading_of(super::puppet_forward(puppet));
                 let mut look = puppet
                     .look
                     .unwrap_or_else(|| crate::spine_look::Look::ahead(body, now));
                 look.step(&limits, body, wanted, now);
+                if seated {
+                    look.seat(body);
+                }
                 look
             });
         }
@@ -781,7 +792,7 @@ impl GameplayWorld {
     pub(super) fn owe_clip_events(&mut self, id: EntityId, events: Vec<ClipMoment>) {
         self.boss.due.retain(|(_, d)| {
             !matches!(d, Due::ClipEvent(e, ..) if *e == id)
-                && !matches!(d, Due::Swing(b) if b.attacker == id)
+                && !matches!(d, Due::Swing(b, _) if b.attacker == id)
         });
         let Some(world_from_model) = self.puppets.get(&id).map(|p| p.world_from_model()) else {
             return;
@@ -805,8 +816,13 @@ impl GameplayWorld {
 
     /// A script's swing owes the blow `blow` of `damage` in `seconds`; what the puppet plays
     /// next ([`Self::owe_clip_events`]) takes it back.
-    pub(super) fn owe_blow(&mut self, seconds: f32, blow: ScriptBlow) {
-        self.owe(seconds, Due::Swing(blow));
+    pub(super) fn owe_blow(
+        &mut self,
+        seconds: f32,
+        blow: ScriptBlow,
+        joints: Vec<crate::spine_look::Joint>,
+    ) {
+        self.owe(seconds, Due::Swing(blow, joints));
     }
 
     /// T09-020c: the clip a script's `ExecuteAIMoment` started as a plain animation (Prince
@@ -831,7 +847,8 @@ impl GameplayWorld {
             return;
         };
         let length = (picked.seconds - lerp).max(0.0);
-        for planned in crate::attack_run::planned_blows(&picked, &swing, length, None) {
+        let table = puppet.actions.table().cloned();
+        for planned in crate::attack_run::planned_blows(&picked, &swing, length, table.as_deref()) {
             self.owe_blow(
                 planned.at,
                 ScriptBlow {
@@ -839,6 +856,7 @@ impl GameplayWorld {
                     damage: planned.damage,
                     blow: planned.blow,
                 },
+                planned.joints,
             );
         }
     }
@@ -874,12 +892,17 @@ impl GameplayWorld {
                 // look target, which is the foe or what a script named (T09-267: with his AI
                 // off and no foe, the Transformer smashes the house he is told to look at); a
                 // character that looks at nothing swings at nothing.
-                Due::Swing(blow) => {
-                    if self
+                // T09-871: the arm is where the upper body has it when the blow lands, as for the swings the brain
+                // chooses.
+                Due::Swing(mut blow, joints) => {
+                    if let Some(puppet) = self
                         .puppets
                         .get(&blow.attacker)
-                        .is_some_and(|p| p.alive && p.look_target().is_some())
+                        .filter(|p| p.alive && p.look_target().is_some())
                     {
+                        let aiming = puppet.aiming();
+                        blow.blow.origin =
+                            blow.blow.origin.map(|place| aiming.turned(&place, &joints));
                         self.boss.blows.push(blow);
                     }
                 }

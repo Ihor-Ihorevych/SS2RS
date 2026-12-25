@@ -15,9 +15,18 @@
 //! and may bend only so far from where that barrel points ([`Aiming`]): a tank that drives round the player shoots
 //! at him from its turned turret. It also waits for the look, not for its body, before it shoots.
 //!
+//! T09-871: that look is the one place that says how the upper body is turned. The picture reads it
+//! ([`crate::entities::PuppetRuntime::aiming`]); so do the barrels, the places a scripted swing's blows are measured
+//! from (at the moment the blow lands) and, for the characters whose hit volumes follow their bones, the volumes
+//! that hang on a bone of the spine ([`crate::bone_pose`]). It is stepped once a tick for each character, before the
+//! bones, on the host and on a co-op client alike. A character that sits on a ride turns its upper body but not
+//! its model ([`Look::seat`]).
+//!
 //! **Stand-ins:** a character looks at its look target whenever it has one (the few movers that look where they walk
-//! do not say so here) and straight ahead without one; a rider does not twist on its seat; the volumes a shot meets
-//! do not twist, nor the places a scripted swing's blows are measured from.
+//! do not say so here) and straight ahead without one; a rider looks at its foe like any walker (the original turns
+//! it by a placement it takes from its seat, whose input is not known here); a character whose hit volumes do not
+//! follow its bones (`pbp_bBonesMoveHulls`, 106 of the 126 files) keeps them where the model rests, as the original
+//! does.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamTree, ParamValue};
@@ -205,6 +214,12 @@ impl Look {
         self.pitch = towards(self.pitch, pitch, limits.speed);
     }
 
+    /// A character that sits on a ride has its model carried by the seat, not following its body: it is turned as the
+    /// body is (T09-871).
+    pub fn seat(&mut self, body: f32) {
+        self.model = body;
+    }
+
     /// How far the model is turned from the body, whose heading is `body`.
     #[must_use]
     pub fn model_offset(&self, body: f32) -> f32 {
@@ -257,6 +272,21 @@ pub struct Aiming {
     pub model: f32,
     /// The angle its spine takes ([`Look::bend`]).
     pub bend: (f32, f32),
+}
+
+impl crate::entities::PuppetRuntime {
+    /// How this character's upper body is turned now, the one answer the picture, its barrels, its blows and what a
+    /// shot meets are given (T09-871); nothing turned for one that does not look about.
+    #[must_use]
+    pub fn aiming(&self) -> Aiming {
+        self.look.zip(self.body.and_then(|b| b.look)).map_or_else(
+            Aiming::default,
+            |(look, limits)| {
+                let body = crate::facing::heading_of(crate::entities::puppet_forward(self));
+                look.aiming(&limits, body)
+            },
+        )
+    }
 }
 
 /// A spine bone a barrel hangs on, as a clip poses it at the shot.

@@ -151,7 +151,7 @@ On a client nothing. On the host: the shooter's placement is turned into a matri
 
 Both the aim orientation and the owner's orientation are turned into Euler angles; the **heading difference and the pitch difference are wrapped into [-pi, pi) and clamped to +-`sb_fBarrelShootoutDeclineH` and +-`sb_fBarrelShootoutDeclineP` degrees**; the result is the owner's heading and pitch plus the clamped differences (roll from the aim). **"The owner placement" is the very placement the shot starts from** (read again, T09-868, **high**): with a barrel attachment, that attachment's place and orientation on the model as it is drawn, so with its clip, and with the upper body twisted to what the puppet looks at (the spine file, `misc-types.md`); without one, the puppet's current look direction. It is **not** the front of the body. So a shot can turn at most 45 degrees (the value of 145 blasts) from where the barrel points, and a tank that drives past hits what its turret looks at.
 
-**Ours (T09-868):** the same, with the spine posed as at the clip's event (`ss2_game::spine_look`, `Aiming`). Stand-ins: a rider's upper body does not twist, and a swing that a level script orders is measured from the untwisted arm.
+**Ours (T09-868):** the same, with the spine posed as at the clip's event (`ss2_game::spine_look`, `Aiming`). T09-871 added the rider (it turns its upper body to its foe like a walker, its model stays on its seat), the swing a script orders (measured from the arm as turned at the moment the blow lands) and the hit volumes that hang on a spine bone (for the puppets whose bones move their hulls, as in the original). Stand-in: the rider's look comes from its foe, not from a placement taken from its seat.
 
 ## 6. Projectile spawning
 
