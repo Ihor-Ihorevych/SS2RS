@@ -132,9 +132,10 @@ impl GameplayWorld {
 
 impl GameplayWorld {
     /// Add `dt` to the AI clock ([`Self::ai_time`] in seconds), summed in `f64` so that a level left running for hours keeps
-    /// the time of its steps. A clock that was set by hand or loaded from a save (the `f64` is not saved) is taken as it is.
+    /// the time of its steps. A clock that is not the one this sum was last rounded to was set by hand or loaded from a save (the
+    /// `f64` is not saved): the sum goes on from it, however little it differs.
     pub(super) fn advance_ai_clock(&mut self, dt: f32) {
-        if (self.ai_clock - f64::from(self.ai_time)).abs() > 0.5 {
+        if (self.ai_clock as f32).to_bits() != self.ai_time.to_bits() {
             self.ai_clock = f64::from(self.ai_time);
         }
         self.ai_clock += f64::from(dt);
@@ -188,6 +189,15 @@ mod tests {
             (world.ai_seconds() - 61.1).abs() < 0.001,
             "{}",
             world.ai_seconds()
+        );
+        // However little it was moved: a save made in a level's first moments, loaded into a new world.
+        let mut loaded = GameplayWorld::new();
+        loaded.ai_time = 0.3;
+        loaded.advance_ai_clock(0.1);
+        assert!(
+            (loaded.ai_seconds() - 0.4).abs() < 1e-6,
+            "{}",
+            loaded.ai_seconds()
         );
     }
 }

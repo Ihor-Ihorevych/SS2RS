@@ -29,9 +29,10 @@ impl PlaySession {
 impl PlaySession {
     /// Add `dt` to the seconds played ([`Self::play_time`]), summed in `f64` so that a level left running for hours keeps the
     /// time of its steps: an `f32` sum of sixtieths of a second is over ten minutes off at eight hours, and so would be the statistics
-    /// and the power-ups' timers. A value that was set by hand or by a snapshot (the `f64` is not saved) is taken as it is.
+    /// and the power-ups' timers. A value that is not the one this sum was last rounded to was set from outside (a save, which does not
+    /// hold the `f64`, or the host's snapshot): the sum goes on from it, however little it differs.
     pub(super) fn advance_play_clock(&mut self, dt: f32) {
-        if (self.play_clock - f64::from(self.play_time)).abs() > 0.5 {
+        if (self.play_clock as f32).to_bits() != self.play_time.to_bits() {
             self.play_clock = f64::from(self.play_time);
         }
         self.play_clock += f64::from(dt);
@@ -87,5 +88,9 @@ mod tests {
         s.play_time = 500.0;
         s.advance_play_clock(0.5);
         assert!((s.play_time - 500.5).abs() < 1e-3, "{}", s.play_time);
+        // The host corrects a guest's time by little: that is not thrown away.
+        s.play_time += 0.2;
+        s.advance_play_clock(0.1);
+        assert!((s.play_time - 500.8).abs() < 1e-3, "{}", s.play_time);
     }
 }

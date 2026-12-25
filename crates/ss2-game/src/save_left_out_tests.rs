@@ -24,6 +24,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities.rs",
+        "ai_clock",
+        "what `ai_time` is rounded from; it goes on from the saved `ai_time` (`advance_ai_clock`)",
+    ),
+    (
+        "ss2-game/src/entities.rs",
         "damaged_by_seat",
         "the seat of the turn a damage was taken in; set with every damage",
     ),
