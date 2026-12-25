@@ -82,6 +82,9 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
+    fly_stuck: Option<f32>,
+    unstick_until: f32,
+    unstick_way: Vec3,
     dodge_down: bool,
     craft_dumped: bool,
     near_lines: u32,
@@ -156,6 +159,9 @@ impl Pilot {
             last_use: -10.0,
             next_say: 0.0,
             dumped: false,
+            fly_stuck: None,
+            unstick_until: 0.0,
+            unstick_way: Vec3::ZERO,
             dodge_down: false,
             craft_dumped: false,
             near_lines: 0,
@@ -890,6 +896,23 @@ impl Pilot {
             } else {
                 self.lift
             };
+        }
+        // Held against a wall or a roof by what it flies into: up and over, as a person would.
+        if self.velocity.length() < 4.0 && (goto.length() > 0.1 || up != 0.0) && goal != Goal::Board
+        {
+            let since = *self.fly_stuck.get_or_insert(now);
+            if now - since > 1.5 {
+                self.fly_stuck = None;
+                self.unstick_until = now + 2.5;
+                self.unstick_way = Vec3::new(self.between(-1.0, 1.0), 0.0, self.between(-1.0, 1.0))
+                    .normalize_or_zero();
+            }
+        } else {
+            self.fly_stuck = None;
+        }
+        if now < self.unstick_until {
+            goto = self.unstick_way * 2.0;
+            up = 1.0;
         }
         // Not above the height the script allows.
         if let Some(top) = d.session().gameplay().max_altitude(ride)
