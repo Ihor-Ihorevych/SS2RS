@@ -433,7 +433,9 @@ fn a_replica_makes_the_rider_the_host_reports() {
     let mut host = GameplayWorld::new();
     let ride = setup(&mut host);
     host.think_rides(&QueryWorld::new(), DT);
-    let rider = host.rider_on_seat(ride, "Seat").expect("the host mounts it");
+    let rider = host
+        .rider_on_seat(ride, "Seat")
+        .expect("the host mounts it");
     let told = host.replica_capture();
     let sent = told.puppets.iter().find(|p| p.id == rider).expect("sent");
     assert_eq!(sent.spawner, ride, "a rider says which ride it sits in");
@@ -446,7 +448,11 @@ fn a_replica_makes_the_rider_the_host_reports() {
     let local = client.replica_local_id(rider.to_u64());
     assert!(client.puppet(local).is_some(), "the rider is there");
     assert_ne!(local, ride);
-    assert_eq!(client.ride_of(local), Some((ride, 0)), "and sits in the ride");
+    assert_eq!(
+        client.ride_of(local),
+        Some((ride, 0)),
+        "and sits in the ride"
+    );
     let count = client.puppet_count();
     assert_eq!(client.replica_apply(&told), 0);
     assert_eq!(client.puppet_count(), count, "told again, made once");

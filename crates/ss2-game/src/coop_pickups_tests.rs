@@ -359,10 +359,7 @@ fn a_gone_id_the_client_never_had_takes_nothing_else_with_it() {
         "the two worlds number the pack alike, which is what this is about"
     );
     assert!(
-        client
-            .gameplay()
-            .replica_local_id(first.to_u64())
-            .is_null(),
+        client.gameplay().replica_local_id(first.to_u64()).is_null(),
         "the first pack has no counterpart here"
     );
     let gone = WorldNet {

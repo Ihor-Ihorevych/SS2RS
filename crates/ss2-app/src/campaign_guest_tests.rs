@@ -114,10 +114,8 @@ impl Ledger {
                     let b = self.brief.entry(kind_of(&key)).or_default();
                     b.0 += 1;
                     if open.last - open.first >= b.1 {
-                        self.example.insert(
-                            kind_of(&key),
-                            (key.clone(), open.first, open.text.clone()),
-                        );
+                        self.example
+                            .insert(kind_of(&key), (key.clone(), open.first, open.text.clone()));
                     }
                     b.1 = b.1.max(open.last - open.first);
                 }
@@ -233,7 +231,13 @@ struct Guest {
 }
 
 impl Guest {
-    fn frame(&mut self, now: u64, host: &PlaySession, host_moved: &BTreeMap<EntityId, f32>, time: f32) {
+    fn frame(
+        &mut self,
+        now: u64,
+        host: &PlaySession,
+        host_moved: &BTreeMap<EntityId, f32>,
+        time: f32,
+    ) {
         let input = NetInput::default();
         self.rt.frame(&mut self.s, &input, STEP, now);
         if let ConnState::Connected(slot) = self.rt.state() {
@@ -603,7 +607,10 @@ fn differences(
             );
         }
     }
-    for (name, hs, gs) in [("item", &hc.items, &gc.items), ("prop", &hc.props, &gc.props)] {
+    for (name, hs, gs) in [
+        ("item", &hc.items, &gc.items),
+        ("prop", &hc.props, &gc.props),
+    ] {
         let guests: BTreeMap<EntityId, &_> = gs.iter().map(|b| (b.id, b)).collect();
         let mut matched = BTreeSet::new();
         for hb in hs {
@@ -643,7 +650,10 @@ fn differences(
             if far > 1.0 + 3.0 * slow && !hb.destroyed {
                 out.insert(
                     format!("{name} {label} place"),
-                    format!("host {:.1} guest {:.1} ({far:.1} m)", hb.position, gb.position),
+                    format!(
+                        "host {:.1} guest {:.1} ({far:.1} m)",
+                        hb.position, gb.position
+                    ),
                 );
             }
         }
@@ -679,7 +689,10 @@ fn differences(
                 );
             }
             None => {
-                out.insert(format!("door {}", name_of(hg, *id)), "none on the guest".into());
+                out.insert(
+                    format!("door {}", name_of(hg, *id)),
+                    "none on the guest".into(),
+                );
             }
         }
     }
@@ -696,7 +709,10 @@ fn differences(
                 );
             }
             None => {
-                out.insert(format!("mover {}", name_of(hg, *id)), "none on the guest".into());
+                out.insert(
+                    format!("mover {}", name_of(hg, *id)),
+                    "none on the guest".into(),
+                );
             }
         }
     }
@@ -709,8 +725,14 @@ fn differences(
                 "portal".into(),
                 format!(
                     "host {:?} guest {:?}",
-                    hc.portals.iter().map(|p| (p.0.index(), p.1)).collect::<Vec<_>>(),
-                    gc.portals.iter().map(|p| (p.0.index(), p.1)).collect::<Vec<_>>()
+                    hc.portals
+                        .iter()
+                        .map(|p| (p.0.index(), p.1))
+                        .collect::<Vec<_>>(),
+                    gc.portals
+                        .iter()
+                        .map(|p| (p.0.index(), p.1))
+                        .collect::<Vec<_>>()
                 ),
             );
         }
@@ -721,12 +743,20 @@ fn differences(
             .collect();
         out.insert(
             "effect".into(),
-            format!("{} of {} effect entities differ: {:?}", at.len(), hc.effects.len(), &at[..at.len().min(6)]),
+            format!(
+                "{} of {} effect entities differ: {:?}",
+                at.len(),
+                hc.effects.len(),
+                &at[..at.len().min(6)]
+            ),
         );
     }
     let (hs, gs) = (&hc.switches, &gc.switches);
     if hs.on != gs.on {
-        out.insert("switch fields".into(), format!("host {:?} guest {:?}", hs.on, gs.on));
+        out.insert(
+            "switch fields".into(),
+            format!("host {:?} guest {:?}", hs.on, gs.on),
+        );
     }
     // A shake dies away on both machines on its own: a few units apart is the same shake.
     let shakes_apart = hs.shakes.len() != gs.shakes.len()
@@ -736,7 +766,10 @@ fn differences(
             .zip(&gs.shakes)
             .any(|(h, g)| h.abs_diff(*g) > 24 || (*h == 0) != (*g == 0));
     if shakes_apart {
-        out.insert("switch shakes".into(), format!("host {:?} guest {:?}", hs.shakes, gs.shakes));
+        out.insert(
+            "switch shakes".into(),
+            format!("host {:?} guest {:?}", hs.shakes, gs.shakes),
+        );
     }
     for (what, h, g) in [
         ("hidden", &hs.hidden, &gs.hidden),
@@ -744,7 +777,10 @@ fn differences(
         ("mini_bosses", &hs.mini_bosses, &gs.mini_bosses),
         ("invulnerable", &hs.invulnerable, &gs.invulnerable),
     ] {
-        let h: BTreeSet<EntityId> = h.iter().map(|id| gg.replica_local_id(id.to_u64())).collect();
+        let h: BTreeSet<EntityId> = h
+            .iter()
+            .map(|id| gg.replica_local_id(id.to_u64()))
+            .collect();
         let g: BTreeSet<EntityId> = g.iter().copied().collect();
         if h != g {
             let only = |a: &BTreeSet<EntityId>, b: &BTreeSet<EntityId>| {
@@ -755,7 +791,11 @@ fn differences(
             };
             out.insert(
                 format!("switch {what}"),
-                format!("only host {:?}, only guest {:?}", only(&h, &g), only(&g, &h)),
+                format!(
+                    "only host {:?}, only guest {:?}",
+                    only(&h, &g),
+                    only(&g, &h)
+                ),
             );
         }
     }
@@ -764,7 +804,10 @@ fn differences(
             .map(|(id, t)| (gg.replica_local_id(id.to_u64()), t.clone()))
     };
     if boss(&hs.boss) != gs.boss {
-        out.insert("switch boss".into(), format!("host {:?} guest {:?}", hs.boss, gs.boss));
+        out.insert(
+            "switch boss".into(),
+            format!("host {:?} guest {:?}", hs.boss, gs.boss),
+        );
     }
     if hc.body_tools != gc.body_tools {
         out.insert("body tools".into(), "the tools the dead hold differ".into());
@@ -807,7 +850,11 @@ fn differences(
     }
     // ---- what scripts did that is neither a body nor a switch
     for (what, h, g) in [
-        ("music", format!("{:?}", hg.music_sync()), format!("{:?}", gg.music_sync())),
+        (
+            "music",
+            format!("{:?}", hg.music_sync()),
+            format!("{:?}", gg.music_sync()),
+        ),
         (
             "mission",
             format!("{:?}", hg.mission_sync()),
@@ -841,7 +888,10 @@ fn differences(
     ] {
         if h != g {
             let cut = |s: String| s.chars().take(700).collect::<String>();
-            out.insert(format!("script {what}"), format!("host {} guest {}", cut(h), cut(g)));
+            out.insert(
+                format!("script {what}"),
+                format!("host {} guest {}", cut(h), cut(g)),
+            );
         }
     }
     let clips = |g: &GameplayWorld| -> BTreeMap<EntityId, String> {
@@ -1170,7 +1220,11 @@ impl Run {
     /// Look at the two worlds.
     fn look(&mut self) {
         let time = self.time();
-        let slow = if self.asks.link.latency_us > 0 { 0.4 } else { 0.0 };
+        let slow = if self.asks.link.latency_us > 0 {
+            0.4
+        } else {
+            0.0
+        };
         let session = &self.d.playing().expect("playing").session;
         self.peak = self.peak.max(session.gameplay().alive_puppets().count());
         for g in &mut self.guests {
@@ -1273,7 +1327,10 @@ impl Run {
         if self.late_pending && time - self.chapter_at > self.asks.late {
             self.late_pending = false;
             if self.guests.len() < 3 {
-                eprintln!("GUEST a second guest joins at {time:.0} s in {}", self.chapter());
+                eprintln!(
+                    "GUEST a second guest joins at {time:.0} s in {}",
+                    self.chapter()
+                );
                 self.join("Late");
             }
         }
@@ -1282,7 +1339,9 @@ impl Run {
             .guests
             .iter()
             .enumerate()
-            .filter(|(_, g)| g.name == "Late" && self.clock.load(Ordering::Relaxed) - g.born > 14_000_000)
+            .filter(|(_, g)| {
+                g.name == "Late" && self.clock.load(Ordering::Relaxed) - g.born > 14_000_000
+            })
             .map(|(i, _)| i)
             .collect();
         for i in done.into_iter().rev() {
@@ -1290,7 +1349,12 @@ impl Run {
             self.report(&g, "late");
             g.rt.disconnect();
             for _ in 0..3 {
-                g.rt.frame(&mut g.s, &NetInput::default(), STEP, self.clock.load(Ordering::Relaxed));
+                g.rt.frame(
+                    &mut g.s,
+                    &NetInput::default(),
+                    STEP,
+                    self.clock.load(Ordering::Relaxed),
+                );
             }
         }
         if self.asks.dies > 0.0 && !self.died && time > self.asks.dies {
@@ -1298,7 +1362,10 @@ impl Run {
             let alive = self.d.session().player_info(GUEST).is_some_and(|p| p.alive);
             if alive {
                 eprintln!("GUEST the guest dies at {time:.0} s");
-                self.d.playing_mut().session.as_seat(GUEST, |s| s.hurt_by_world(1.0e6));
+                self.d
+                    .playing_mut()
+                    .session
+                    .as_seat(GUEST, |s| s.hurt_by_world(1.0e6));
             }
         }
     }
@@ -1550,7 +1617,11 @@ impl Run {
             self.level,
             g.name,
             what,
-            if self.asks.guest_does { "guest acts" } else { "host acts" },
+            if self.asks.guest_does {
+                "guest acts"
+            } else {
+                "host acts"
+            },
             g.seat,
             open.len(),
             g.ledger.brief.values().map(|b| b.0).sum::<u32>(),
@@ -1578,7 +1649,10 @@ impl Run {
         let prediction = g.s.prediction_stats();
         eprintln!(
             "GUEST MOVES {} {} {what}: his own body moved at most {:.2} m in a frame; prediction {prediction:?}; slid {slid:?}; built in {:.1} s",
-            self.level, g.name, g.moves.own, g.built.as_secs_f32()
+            self.level,
+            g.name,
+            g.moves.own,
+            g.built.as_secs_f32()
         );
         let st = g.rt.link().endpoint().stats();
         eprintln!(
@@ -1594,7 +1668,11 @@ impl Run {
         );
         let mut late: Vec<f32> = g.arrived.iter().map(|(s, _)| *s).collect();
         late.sort_by(f32::total_cmp);
-        let at = |q: f32| late.get(((late.len() as f32 * q) as usize).min(late.len().saturating_sub(1))).copied().unwrap_or(0.0);
+        let at = |q: f32| {
+            late.get(((late.len() as f32 * q) as usize).min(late.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0)
+        };
         let worst = g.arrived.iter().max_by(|a, b| a.0.total_cmp(&b.0));
         let lost = g.never_came.iter().max_by(|a, b| a.0.total_cmp(&b.0));
         eprintln!(
@@ -1612,7 +1690,10 @@ impl Run {
         eprintln!("GUEST BRIEF {} {} {what}: {brief:?}", self.level, g.name);
         for (kind, (key, at, text)) in &g.ledger.example {
             let text: String = text.chars().take(200).collect();
-            eprintln!("GUEST BRIEF EXAMPLE {} {} {what} t={at:.0} {key}: {text}", self.level, g.name);
+            eprintln!(
+                "GUEST BRIEF EXAMPLE {} {} {what} t={at:.0} {key}: {text}",
+                self.level, g.name
+            );
             let _ = kind;
         }
         let mut per: BTreeMap<String, u32> = BTreeMap::new();
@@ -1627,7 +1708,11 @@ impl Run {
                     what,
                     o.first,
                     o.last,
-                    if g.ledger.open.contains_key(*key) { " (to the end)" } else { "" },
+                    if g.ledger.open.contains_key(*key) {
+                        " (to the end)"
+                    } else {
+                        ""
+                    },
                     o.text
                 );
             }
