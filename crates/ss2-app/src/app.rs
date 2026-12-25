@@ -794,8 +794,10 @@ fn drop_what_was_restored(playing: &mut Playing) -> bool {
         playing.script_draw = Default::default();
         playing.pose_memo.clear();
         playing.sniper_zoom = None;
-        playing.debris = Default::default();
-        playing.tracers = Default::default();
+        // T03-104: the pieces and trails in flight go, what was read for them stays: the first enemies that burst after
+        // each death of the player held the frame until their pieces were read again.
+        playing.debris = std::mem::take(&mut playing.debris).begun_anew();
+        playing.tracers.forget();
     }
     restored
 }

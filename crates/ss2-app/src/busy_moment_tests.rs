@@ -30,6 +30,8 @@ const MINIGUN: u16 = 5;
 const ROCKETS: u16 = 6;
 /// The evil limit type of a spawner.
 const EVIL: i32 = 3;
+/// Files read in a frame of play that take this long are told by name: a hitch the loading screen could have had.
+const TOLD_READ: Duration = Duration::from_micros(500);
 /// Frames until the level's scripts have begun.
 const BOOT: usize = 60;
 /// The most frames the enemies are waited for, and the frames after which nobody new means that all are there.
@@ -75,9 +77,11 @@ struct Work {
     pieces: usize,
     particles: usize,
     voices: usize,
+    /// Files opened or read from the archives.
+    reads: usize,
 }
 
-const WORK: [&str; 7] = [
+const WORK: [&str; 8] = [
     "enemies",
     "with a foe",
     "corpses",
@@ -85,10 +89,11 @@ const WORK: [&str; 7] = [
     "pieces",
     "particles",
     "voices",
+    "reads",
 ];
 
 impl Work {
-    fn counts(&self) -> [usize; 7] {
+    fn counts(&self) -> [usize; 8] {
         [
             self.enemies,
             self.with_foe,
@@ -97,6 +102,7 @@ impl Work {
             self.pieces,
             self.particles,
             self.voices,
+            self.reads,
         ]
     }
 }
@@ -217,7 +223,18 @@ impl Bench {
         self.index += 1;
         self.ears.consume(SOUND_RATE as usize / 60);
         let whole = measured_frame(&mut self.app, self.index);
-        let laps = std::mem::take(&mut self.app.stats.as_mut()?.laps);
+        let stats = self.app.stats.as_mut()?;
+        let laps = std::mem::take(&mut stats.laps);
+        let reads = std::mem::take(&mut stats.last_reads);
+        if self.app.is_playing() && reads.total >= TOLD_READ {
+            let (longest, file) = &reads.longest;
+            println!(
+                "READ {} files in play, {:.1} ms, the longest {:.1} ms: {file}",
+                reads.count,
+                reads.total.as_secs_f64() * 1e3,
+                longest.as_secs_f64() * 1e3
+            );
+        }
         // The graphics card is not measured, and is not left behind either.
         self.app.renderer.as_ref()?.finish_gpu_work();
         let audio = self.app.sound.game_audio()?;
@@ -238,6 +255,7 @@ impl Bench {
             particles: playing.particles.as_ref().map_or(0, |p| p.live_particles()),
             voices,
             heard: heard.0,
+            reads: reads.count as usize,
             ..Work::default()
         };
         for p in session.gameplay().alive_puppets() {

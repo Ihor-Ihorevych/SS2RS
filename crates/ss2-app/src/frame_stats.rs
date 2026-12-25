@@ -95,6 +95,9 @@ pub(crate) struct FrameStats {
     /// Every named step and stage of the frame in progress, for the measurement of the busiest moments (T03-104).
     #[cfg(test)]
     pub(crate) laps: Vec<(&'static str, Duration)>,
+    /// What the last frame of play read, for the same.
+    #[cfg(test)]
+    pub(crate) last_reads: FrameReads,
 }
 
 impl FrameStats {
@@ -174,6 +177,10 @@ impl FrameStats {
 
     /// What the frame in progress read from the archives.
     pub(crate) fn record_reads(&mut self, reads: FrameReads) {
+        #[cfg(test)]
+        {
+            self.last_reads = reads.clone();
+        }
         self.reads = reads;
     }
 
