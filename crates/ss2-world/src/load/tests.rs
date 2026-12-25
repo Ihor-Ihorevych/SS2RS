@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use ss2_core::crew::Crew;
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP, WRAP_REPEAT};
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TexelFormat, TextureData};
@@ -3831,4 +3832,132 @@ fn a_scene_made_from_a_read_world_is_the_loaded_one_and_reads_no_world() {
     assert!(!scene.instances.is_empty());
     assert_eq!(scene, loaded);
     assert!(events.iter().all(|p| p.stage != LoadStage::World));
+}
+
+/// The scene of `files` read by a crew of `helpers`, and what its load reported.
+fn load_with(files: &[(&str, Vec<u8>)], helpers: usize) -> (LevelScene, Vec<LoadProgress>) {
+    let vfs = CountingVfs::new(files);
+    let loaded = Crew::new(helpers).scope(|| load(&vfs));
+    // Whoever reads a file, it is read once.
+    for (path, _) in files {
+        assert!(vfs.reads(path) <= 1, "{path}");
+    }
+    loaded
+}
+
+/// T02-048: the crew changes who reads a file and when, never what comes of it: the order of the tables, the lines on
+/// what is missing or broken, and the progress.
+#[test]
+fn a_scene_is_the_same_however_many_threads_read_it() {
+    let mut broken_model = without(BOX_MDL);
+    broken_model.push((BOX_MDL, b"not a model".to_vec()));
+    let mut broken_texture = without(BODY_TEX);
+    broken_texture.push((BODY_TEX, vec![7; 100]));
+    let sets = [
+        all_files(),
+        sky_files(),
+        lit_files(&zlib(&lightmap_pixels())),
+        without(BOX_MDL),
+        without(BOX_MTR),
+        without(BODY_TEX),
+        broken_model,
+        broken_texture,
+    ];
+    for (n, files) in sets.iter().enumerate() {
+        let alone = load_with(files, 0);
+        for helpers in [1, 4] {
+            assert_eq!(load_with(files, helpers), alone, "{n}, {helpers} helpers");
+        }
+    }
+}
+
+/// A [`MemoryVfs`] whose load is given up when it has read `left` files.
+struct GivingUp {
+    inner: MemoryVfs,
+    crew: Crew,
+    left: Mutex<usize>,
+}
+
+impl Vfs for GivingUp {
+    fn stat(&self, path: &VfsPath) -> Result<Stat> {
+        self.inner.stat(path)
+    }
+
+    fn open(&self, path: &VfsPath) -> Result<Box<dyn ReadSeek>> {
+        let mut left = self.left.lock().unwrap();
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            self.crew.give_up();
+        }
+        self.inner.open(path)
+    }
+
+    fn list(&self, dir: &VfsPath) -> Result<Vec<DirEntry>> {
+        self.inner.list(dir)
+    }
+}
+
+/// A load that is given up ends at whatever file it is, without a panic over what it has not read.
+#[test]
+fn a_load_given_up_at_any_file_ends_there() {
+    let files = sky_files();
+    let files = MemoryVfs::from_files(files.iter().map(|(p, b)| (*p, b.as_slice()))).unwrap();
+    for left in 1..8 {
+        for helpers in [0, 3] {
+            let crew = Crew::new(helpers);
+            let vfs = GivingUp {
+                inner: files.clone(),
+                crew: crew.clone(),
+                left: Mutex::new(left),
+            };
+            let path = VfsPath::new(WLD).unwrap();
+            let load = || load_level(&vfs, &path, &OPTIONS, &mut |_| {}).unwrap();
+            let ended = crew.run(load).is_err();
+            // The world, its model and the model's material: a list follows each of them.
+            assert!(ended || left > 3, "{left}, {helpers} helpers");
+        }
+    }
+}
+
+/// A placement added from a model read once is the one added from a model read for it.
+#[test]
+fn a_copy_of_a_substitute_read_once_is_the_one_read_for_it() {
+    let vfs = CountingVfs::new(&all_files());
+    let (path, missing) = (
+        VfsPath::new(BOX_MDL).unwrap(),
+        VfsPath::new(MISSING_MDL).unwrap(),
+    );
+    let (mut each, _) = load(&vfs);
+    let mut copied = each.clone();
+    let before = vfs.reads(BOX_MDL);
+    let at = |x| Transform {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    let read = SubstituteModels::read(
+        &vfs,
+        &[path.clone(), missing.clone(), path.clone()],
+        &OPTIONS,
+    );
+    for n in 0..3 {
+        copied
+            .add_movable_copy(&read, &path, at(n as f32), n)
+            .unwrap();
+    }
+    assert_eq!(vfs.reads(BOX_MDL), before + 1);
+    for n in 0..3 {
+        each.add_movable_model(&vfs, &path, &OPTIONS, at(n as f32), n)
+            .unwrap();
+    }
+    assert_eq!(copied, each);
+    assert_eq!(copied.movable.instances.len(), 3);
+
+    let why = |result: Result<()>| result.unwrap_err().to_string();
+    assert_eq!(
+        why(copied.add_movable_copy(&read, &missing, at(0.0), 9)),
+        why(each.add_movable_model(&vfs, &missing, &OPTIONS, at(0.0), 9))
+    );
+    assert_eq!(copied, each);
 }

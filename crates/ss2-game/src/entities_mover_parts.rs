@@ -39,6 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
 use ss2_physics::spatial::Layers;
@@ -237,6 +238,65 @@ pub(super) fn matrix_of(t: &Transform) -> Mat4 {
     Mat4::from_rotation_translation(rotation, Vec3::from_array(t.translation))
 }
 
+/// What the boxes of a placement are known by: whether it is animated, its model and, for one with hulls of its own,
+/// which shares its boxes with no other of its model, its entity.
+type PartKey = (bool, u32, u32);
+
+fn part_key(scene: &LevelScene, animated: bool, model: u32, entity: Option<u32>) -> PartKey {
+    let own = entity.filter(|_| scene.own_hull(entity, animated, model).is_some());
+    (animated, model, own.unwrap_or(u32::MAX))
+}
+
+/// The boxes the placements a scene set apart collide with.
+struct PartBoxes {
+    /// Which of `made` a placement has; none when it does not collide.
+    of: BTreeMap<PartKey, Option<usize>>,
+    made: Vec<Arc<[Aabb]>>,
+}
+
+impl PartBoxes {
+    /// One decomposition per shape, however many placements and models have it (T02-048: every tree of a level that can
+    /// break brings a copy of the model it turns into), on the threads of the load if it is one.
+    fn of(scene: &LevelScene) -> Self {
+        let fixed = scene.movable.instances.iter().map(|inst| {
+            let model = scene.models.get(inst.model as usize);
+            let collision = scene.static_collision(inst).filter(|_| inst.collidable);
+            let key = part_key(scene, false, inst.model, inst.entity);
+            (key, model.map(|m| m.name.as_str()), collision)
+        });
+        let animated = scene.movable.skinned_instances.iter().map(|inst| {
+            let model = scene.skinned_models.get(inst.model as usize);
+            let collision = scene.animated_collision(inst).filter(|_| inst.collidable);
+            let key = part_key(scene, true, inst.model, inst.entity);
+            (key, model.map(|m| m.name.as_str()), collision)
+        });
+        let mut shapes: Vec<(&str, &CollisionData)> = Vec::new();
+        let mut of = BTreeMap::new();
+        for (key, name, collision) in fixed.chain(animated) {
+            of.entry(key).or_insert_with(|| {
+                let shape = (name.unwrap_or_default(), collision?);
+                let known = shapes.iter().position(|known| *known == shape);
+                Some(known.unwrap_or_else(|| {
+                    shapes.push(shape);
+                    shapes.len() - 1
+                }))
+            });
+        }
+        let mut made = Vec::with_capacity(shapes.len());
+        let decompose = |(_, collision): &(&str, &CollisionData)| {
+            solid_boxes(collision, BOX_GRID_CELLS, BOXES_PER_PART as usize).into()
+        };
+        in_order(&shapes, KEPT, decompose, |_, boxes| made.push(boxes));
+        Self { of, made }
+    }
+
+    fn get(&self, key: PartKey) -> Arc<[Aabb]> {
+        let made = self.of.get(&key).copied().flatten();
+        made.and_then(|n| self.made.get(n).cloned())
+            .unwrap_or_default()
+    }
+}
+
 impl GameplayWorld {
     /// T09-641: a detector area the data parents to a mover goes where the mover carries it, as
     /// the static models do (the bird platform of the last arena of `5_6_skyislands` flies up out
@@ -282,19 +342,7 @@ impl GameplayWorld {
     /// ([`Self::colliders`]). Call it after [`Self::spawn_level`]; a second call replaces the first.
     pub fn register_mover_parts(&mut self, scene: &LevelScene) {
         let mut parts = Vec::with_capacity(scene.movable.len());
-        // One decomposition per model, however many placements use it.
-        let mut cache: BTreeMap<(bool, u32, u32), Arc<[Aabb]>> = BTreeMap::new();
-        // A placement with hulls of its own shares its boxes with no other of its model.
-        let mut boxes_of = |key: (bool, u32, u32), collision: Option<&CollisionData>| {
-            cache
-                .entry(key)
-                .or_insert_with(|| {
-                    collision
-                        .map(|c| solid_boxes(c, BOX_GRID_CELLS, BOXES_PER_PART as usize).into())
-                        .unwrap_or_default()
-                })
-                .clone()
-        };
+        let boxes = PartBoxes::of(scene);
         let mut rigs: BTreeMap<u32, Arc<super::anim_hulls::Rig>> = BTreeMap::new();
         let mut part =
             |entity: Option<u32>, baked: Mat4, boxes: Arc<[Aabb]>, model: String, rig| {
@@ -315,21 +363,13 @@ impl GameplayWorld {
                 });
             };
         for inst in &scene.movable.instances {
-            let collision = scene.static_collision(inst).filter(|_| inst.collidable);
-            let own = inst
-                .entity
-                .filter(|_| scene.own_hull(inst.entity, false, inst.model).is_some());
-            let boxes = boxes_of((false, inst.model, own.unwrap_or(u32::MAX)), collision);
+            let boxes = boxes.get(part_key(scene, false, inst.model, inst.entity));
             let model = scene.models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
             part(inst.entity, inst.transform.matrix(), boxes, name, None);
         }
         for inst in &scene.movable.skinned_instances {
-            let collision = scene.animated_collision(inst).filter(|_| inst.collidable);
-            let own = inst
-                .entity
-                .filter(|_| scene.own_hull(inst.entity, true, inst.model).is_some());
-            let boxes = boxes_of((true, inst.model, own.unwrap_or(u32::MAX)), collision);
+            let boxes = boxes.get(part_key(scene, true, inst.model, inst.entity));
             let model = scene.skinned_models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
             let rig = model.map(|m| {

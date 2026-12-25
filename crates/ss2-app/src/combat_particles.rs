@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
 use ss2_format_mdl::{DestructionConfig, DestructionParticles};
@@ -42,7 +43,7 @@ use ss2_world::scene::LevelScene;
 
 use ss2_game::debris::Piece;
 
-use crate::particles_view::{EffectFiles, load_file};
+use crate::particles_view::{EffectFiles, load_file, load_files};
 use crate::player_sound::PLAYER_MODEL;
 
 /// The most one-shot effects of a fight at once.
@@ -162,32 +163,38 @@ impl CombatParticles {
         let vfs = play.vfs;
         let mut files = BTreeSet::new();
         let mut unresolved = 0usize;
-        for path in combat_fx_data::projectile_files(vfs) {
-            match combat_fx_data::projectile_visual(vfs, &path) {
-                Ok(visual) => {
-                    files.extend(
-                        visual
-                            .trail
-                            .iter()
-                            .chain(&visual.explosion)
-                            .map(|w| w.effect.clone()),
-                    );
-                    self.projectiles.insert(ProjectileSource::of(&path), visual);
-                }
-                Err(e) => {
-                    unresolved += 1;
-                    tracing::debug!(error = %e, "projectile effects not read");
-                }
+        let paths = combat_fx_data::projectile_files(vfs);
+        let paths: Vec<_> = paths
+            .into_iter()
+            .filter(|path| !self.projectiles.contains_key(&ProjectileSource::of(path)))
+            .collect();
+        let read = |path: &String| combat_fx_data::projectile_visual(vfs, path);
+        in_order(&paths, KEPT, read, |path, visual| match visual {
+            Ok(visual) => {
+                files.extend(
+                    visual
+                        .trail
+                        .iter()
+                        .chain(&visual.explosion)
+                        .map(|w| w.effect.clone()),
+                );
+                self.projectiles.insert(ProjectileSource::of(path), visual);
             }
-        }
+            Err(e) => {
+                unresolved += 1;
+                tracing::debug!(error = %e, "projectile effects not read");
+            }
+        });
         self.materials = ss2_world::collision::physical_materials(scene);
         for path in self.materials.clone() {
             if let Some(surface) = self.surface(vfs, &path) {
                 files.extend(surface.files().map(str::to_string));
             }
         }
-        for params in puppets {
-            let Some(effects) = self.puppet(&params, vfs) else {
+        let puppets: Vec<String> = puppets.into_iter().collect();
+        self.read_puppets(&puppets, vfs);
+        for params in &puppets {
+            let Some(effects) = self.puppet(params, vfs) else {
                 continue;
             };
             let surface = effects.surface.clone();
@@ -230,9 +237,7 @@ impl CombatParticles {
             }
             Err(e) => tracing::warn!(error = %e, "bubbles not drawn"),
         }
-        for path in &files {
-            load_file(play.files, vfs, path);
-        }
+        load_files(play.files, vfs, &files);
         tracing::info!(
             projectiles = self.projectiles.len(),
             unresolved,
@@ -674,14 +679,39 @@ impl CombatParticles {
     fn puppet(&mut self, params_path: &str, vfs: &dyn Vfs) -> Option<&PuppetEffects> {
         self.puppets
             .entry(params_path.to_string())
-            .or_insert_with(|| match combat_fx_data::puppet_effects(vfs, params_path) {
-                Ok(p) => Some(p),
-                Err(e) => {
-                    tracing::warn!(error = %e, "puppet effects not read");
-                    None
-                }
+            .or_insert_with(|| {
+                combat_fx_data::puppet_effects(vfs, params_path)
+                    .map_err(|e| tracing::warn!(error = %e, "puppet effects not read"))
+                    .ok()
             })
             .as_ref()
+    }
+
+    /// Read those of `kinds` for [`Self::puppet`] to find, on the threads of the load if it is one (T02-048).
+    fn read_puppets(&mut self, kinds: &[String], vfs: &dyn Vfs) {
+        let unread: BTreeSet<&String> = kinds
+            .iter()
+            .filter(|params| !self.puppets.contains_key(*params))
+            .collect();
+        let unread: Vec<&String> = unread.into_iter().collect();
+        let read = |params: &&String| {
+            let mut one = Self::default();
+            one.puppet(params, vfs);
+            one.puppets
+        };
+        in_order(&unread, KEPT, read, |_, one| self.puppets.extend(one));
+    }
+
+    /// Fights for the same level begun anew: what was read is kept, nothing plays (T02-048).
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            projectiles: self.projectiles,
+            surfaces: self.surfaces,
+            puppets: self.puppets,
+            model_materials: self.model_materials,
+            broken: self.broken,
+            ..Self::default()
+        }
     }
 
     /// What the model at `model` plays as it breaks, read once.
@@ -869,6 +899,16 @@ pub(crate) fn bone_points(transform: Mat4, bones: &[Mat4]) -> Vec<Vec3> {
         .map(|b| transform.transform_point3(b.transform_point3(Vec3::ZERO)))
         .filter(|p| p.is_finite())
         .collect()
+}
+
+#[cfg(test)]
+impl CombatParticles {
+    /// Everything that was read for the fights, written out (T02-048).
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", (&self.projectiles, &self.materials))?;
+        write!(out, "{:?}", (&self.surfaces, &self.puppets))?;
+        write!(out, "{:?}", (&self.flame, &self.bubbles))
+    }
 }
 
 #[cfg(test)]

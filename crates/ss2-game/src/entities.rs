@@ -59,6 +59,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, has_helpers, in_order, once};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, SpatialQuery};
 use ss2_sim::wld_records::WldRecordError;
@@ -1354,6 +1355,14 @@ fn puppet_file(record: &Record, name: &str) -> Option<String> {
 /// A parameter file's attack profile and the land speed range its nominal speed comes from.
 type RangedProfile = (EnemyAttackProfile, (f32, f32));
 
+/// What the game's files say of a level's enemies, read before they are told ([`GameplayWorld::enemy_files`], T02-048).
+#[derive(Default)]
+pub(crate) struct EnemyFiles {
+    files: ResolveFiles,
+    /// What the parameter files say of the enemies as rides, by path.
+    rides: BTreeMap<String, Option<crate::rides::RideProfile>>,
+}
+
 /// The files one [`GameplayWorld::resolve_enemy_attacks`] call has read so far, by path.
 #[derive(Default)]
 struct ResolveFiles {
@@ -1393,6 +1402,66 @@ struct ResolveFiles {
 }
 
 impl ResolveFiles {
+    /// Read what [`Self::resolve`] will ask for `kinds`, a kind at a time on the threads of the load (T02-048). Every
+    /// answer depends on its files alone, so it is the same whoever reads it.
+    fn read_ahead(&mut self, vfs: &dyn Vfs, kinds: &[(String, Option<String>)]) {
+        // It is part of what is made from the files, not of what is kept of them.
+        let fallback = AiProfile::default();
+        let read = |(params, behavior): &(String, Option<String>)| {
+            let mut files = Self::default();
+            files.resolve(vfs, Some(params), behavior.as_deref(), &fallback);
+            files
+        };
+        in_order(kinds, KEPT, read, |_, files| self.take_over(files));
+    }
+
+    /// Add what `other` has read, which for the same file is the same.
+    fn take_over(&mut self, other: Self) {
+        fn add<K: Ord, V>(to: &mut BTreeMap<K, V>, from: BTreeMap<K, V>) {
+            for (key, value) in from {
+                to.entry(key).or_insert(value);
+            }
+        }
+        let Self {
+            attacks,
+            motions,
+            tables,
+            behaviors,
+            models,
+            puppet_models,
+            mut no_auto_aim,
+            sets,
+            clip_tables,
+            misc,
+            turrets,
+            deaths,
+            corpses,
+            hulls,
+            bodies,
+            breaths,
+            loadouts,
+            tool_specs,
+        } = other;
+        add(&mut self.attacks, attacks);
+        add(&mut self.motions, motions);
+        add(&mut self.tables, tables);
+        add(&mut self.behaviors, behaviors);
+        add(&mut self.models, models);
+        add(&mut self.puppet_models, puppet_models);
+        self.no_auto_aim.append(&mut no_auto_aim);
+        self.sets.take_over(sets);
+        add(&mut self.clip_tables, clip_tables);
+        add(&mut self.misc, misc);
+        add(&mut self.turrets, turrets);
+        add(&mut self.deaths, deaths);
+        add(&mut self.corpses, corpses);
+        add(&mut self.hulls, hulls);
+        add(&mut self.bodies, bodies);
+        add(&mut self.breaths, breaths);
+        add(&mut self.loadouts, loadouts);
+        add(&mut self.tool_specs, tool_specs);
+    }
+
     /// Resolve one parameter/behaviour file pair. The nominal speed in the returned profile is a
     /// placeholder: [`ResolvedPuppet::apply`] draws it for each puppet from the range.
     fn resolve(
@@ -1430,7 +1499,12 @@ impl ResolveFiles {
             let def = self
                 .behaviors
                 .entry(path.to_string())
-                .or_insert_with(|| behavior::load(vfs, path).ok().map(std::sync::Arc::new))
+                .or_insert_with(|| {
+                    let def = once("behaviour", path, || {
+                        behavior::load(vfs, path).ok().map(std::sync::Arc::new)
+                    });
+                    (*def).clone()
+                })
                 .clone();
             match def {
                 Some(def) => {
@@ -1481,7 +1555,10 @@ impl ResolveFiles {
                     specs
                         .entry(tool.to_ascii_lowercase())
                         .or_insert_with(|| {
-                            crate::puppet_tools::ToolSpec::read(vfs, tool).map(Arc::new)
+                            let spec = once("tool", &tool.to_ascii_lowercase(), || {
+                                crate::puppet_tools::ToolSpec::read(vfs, tool).map(Arc::new)
+                            });
+                            (*spec).clone()
                         })
                         .clone()
                 });
@@ -1596,13 +1673,7 @@ impl ResolveFiles {
                 }
                 let clips = models
                     .entry(found.path.clone())
-                    .or_insert_with(|| match ModelClips::load_cached(vfs, &found.path, sets) {
-                        Ok(m) => Some(std::sync::Arc::new(m)),
-                        Err(why) => {
-                            tracing::warn!("animation lengths: {why}");
-                            None
-                        }
-                    })
+                    .or_insert_with(|| ModelClips::shared(vfs, &found.path, sets))
                     .clone()?;
                 Some((clips, found.lerp))
             })
@@ -5786,7 +5857,38 @@ impl GameplayWorld {
         vfs: &dyn Vfs,
         fallback: &AiProfile,
     ) -> EnemyAttackCounts {
+        self.resolve_enemies_with(vfs, fallback, EnemyFiles::default())
+    }
+
+    /// Read what [`Self::resolve_enemy_attacks`] will want to know of the enemies from the game's files, on the threads
+    /// of the load ([`ss2_core::crew`]); nothing without helpers, for it reads what it misses itself. Every answer
+    /// depends on the files alone.
+    pub(crate) fn enemy_files(&self, vfs: &dyn Vfs) -> EnemyFiles {
+        let mut read = EnemyFiles::default();
+        if has_helpers() {
+            let mut templates = self.spawner_template_kinds();
+            templates.extend(self.mount_kinds());
+            self.read_rides(vfs, &templates, &mut read.rides);
+            let mut kinds: std::collections::BTreeSet<_> = templates.into_iter().collect();
+            kinds.extend(self.puppets.values().filter_map(|p| {
+                let params = p.params_path.clone()?;
+                Some((params, p.behavior_path.clone()))
+            }));
+            let kinds: Vec<_> = kinds.into_iter().collect();
+            read.files.read_ahead(vfs, &kinds);
+        }
+        read
+    }
+
+    /// [`Self::resolve_enemy_attacks`], with what [`Self::enemy_files`] has read.
+    pub(crate) fn resolve_enemies_with(
+        &mut self,
+        vfs: &dyn Vfs,
+        fallback: &AiProfile,
+        read: EnemyFiles,
+    ) -> EnemyAttackCounts {
         let mut counts = EnemyAttackCounts::default();
+        let EnemyFiles { mut files, rides } = read;
         // T09-084: what the models of the props (and of their substitutes) say about breaking.
         self.resolve_props(vfs);
         self.resolve_doors(vfs);
@@ -5799,10 +5901,9 @@ impl GameplayWorld {
         // T09-063: each file is read once however many puppets share it, and the spawners'
         // templates are resolved too (they are data, not puppets, but every copy a spawner
         // makes later is equipped from the same cache, `Self::equip_from_cache`).
-        let mut files = ResolveFiles::default();
         let mut templates = self.spawner_template_kinds();
         templates.extend(self.mount_kinds());
-        self.resolve_rides(vfs, &templates);
+        self.resolve_rides(vfs, &templates, rides);
         for (params, behavior) in templates {
             let resolved = files.resolve(vfs, Some(&params), behavior.as_deref(), fallback);
             self.resolved_cache

@@ -211,6 +211,7 @@ session_state! {
         coop_views,
         spectate,
         scene,
+        enemy_files,
         physics,
         zoom_fov_multiplier,
         zoom_damage_scale,

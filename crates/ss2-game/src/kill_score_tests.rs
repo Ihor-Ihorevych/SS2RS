@@ -1,3 +1,5 @@
+use ss2_vfs::VfsPath;
+
 use super::*;
 
 #[test]
