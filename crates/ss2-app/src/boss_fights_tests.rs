@@ -990,6 +990,8 @@ enum Action {
     KillBoss,
     /// The player is put far out of the arena and left there.
     Leave,
+    /// The boss is left with a sliver of health and the fight goes on: the bot's next shot kills it.
+    Wound,
     /// A quick save, a load into a fresh app, and the fight goes on from there.
     SaveLoad,
     /// A second player joins.
@@ -1068,9 +1070,14 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
             w.say(&d, &format!("ACTION {action:?} at change {nth} ({}); before: {}", w.marks[nth].1, snapshot(&d)));
             match action {
                 Action::Die => {
+                    // A fall from high up kills (there is no way in to hurt the player from outside).
                     deaths = d.session().deaths();
-                    d.refill = (0.0, 0.0);
-                    d.frame();
+                    d.refill = (1.0, 0.0);
+                    let feet = d.session().feet();
+                    d.teleport(feet + Vec3::new(0.0, 900.0, 0.0));
+                    let until = d.time() + 15.0;
+                    while d.time() < until && d.session().deaths() == deaths && d.frame() {}
+                    w.say(&d, &format!("the player died: deaths {} -> {}", deaths, d.session().deaths()));
                     d.refill_to_the_most();
                 }
                 Action::KillBoss => {
@@ -1078,6 +1085,19 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                         let at = d.session().gameplay().puppet(id).map(|p| p.aim_point()).unwrap_or(Vec3::ZERO);
                         let after = hit_boss(&mut d, id, at, 1.0e9);
                         w.say(&d, &format!("the boss was hit for 1e9: health now {after}"));
+                        for n in 0..4 {
+                            let seen = d.session().gameplay().puppet(id).map(|p| (p.alive, p.health));
+                            let events = d.events.len();
+                            w.say(&d, &format!("diagnostic frame {n}: puppet (alive, health) {seen:?}, {events} events"));
+                            d.frame();
+                        }
+                    }
+                }
+                Action::Wound => {
+                    if let Some((id, ..)) = boss_view(&d)
+                        && let Some(p) = d.playing_mut().session.gameplay_mut().puppet_mut(id)
+                    {
+                        p.health = (p.max_health * 0.001).max(1.0);
                     }
                 }
                 Action::Leave => {
@@ -1215,6 +1235,7 @@ fn every_boss_fight() {
             "death" => at_every_change(level, Action::Die),
             "scene" => at_every_change(level, Action::KillBoss),
             "leave" => at_every_change(level, Action::Leave),
+            "wound" => at_every_change(level, Action::Wound),
             "save" => at_every_change(level, Action::SaveLoad),
             "join" => at_every_change(level, Action::Join),
             other => eprintln!("no stage {other}"),
