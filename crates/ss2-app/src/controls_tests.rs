@@ -363,3 +363,60 @@ fn the_standard_bindings_leave_neither_the_keyboard_nor_the_pad_without_a_way() 
         }
     }
 }
+
+/// T10-168: F12 takes a screenshot wherever the player is and never reaches an action, so no row takes it, and no file gives it to one.
+#[test]
+fn the_screenshot_key_cannot_be_bound_to_an_action() {
+    let f12 = InputEvent::Key {
+        key: KeyCode::F12,
+        pressed: true,
+        repeat: false,
+    };
+    assert_eq!(capture_of(&f12, false), Capture::Pass, "a row of keys");
+    assert_eq!(capture_of(&f12, true), Capture::Pass, "a row of buttons");
+    assert!(is_reserved(key(KeyCode::F12)) && !is_reserved(key(KeyCode::F11)));
+    // a row that names it
+    let rows = KeyMap::standard().with_rows(|id| (id == "key_jump").then(|| "F12 / R".to_owned()));
+    assert_eq!(rows.names(JUMP), ["R"]);
+    // a file that has it
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    KeyMap::standard().save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let edited = text.replace(
+        "[[actions.jump]]\nKey = \"Space\"\n",
+        "[[actions.jump]]\nKey = \"F12\"\n\n[[actions.jump]]\nKey = \"R\"\n",
+    );
+    assert_ne!(edited, text, "{text}");
+    std::fs::write(&path, edited).unwrap();
+    let loaded = KeyMap::standard().load_over(Some(&path));
+    assert_eq!(loaded.names(JUMP), ["R"]);
+    assert!(!loaded.in_use(key(KeyCode::F12)));
+    // a profile that has it
+    let mut profile = BTreeMap::new();
+    profile.insert(FLY.to_owned(), vec![key(KeyCode::F12), key(KeyCode::P)]);
+    assert_eq!(KeyMap::standard().with_profile(&profile).names(FLY), ["P"]);
+}
+
+/// T10-168: one action the file cannot read keeps its standard keys and costs the other actions nothing.
+#[test]
+fn a_line_of_the_bindings_file_that_is_not_understood_costs_that_action_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    std::fs::write(
+        &path,
+        "revision = 1\n[actions]\njump = [{ Key = \"R\" }]\nuse = [{ Key = \"NoSuchKey\" }]\nfly = []\ncrouch = \"C\"\n",
+    )
+    .unwrap();
+    let loaded = KeyMap::standard().load_over(Some(&path));
+    assert_eq!(loaded.names(JUMP), ["R"], "what is understood is read");
+    assert!(loaded.names(FLY).is_empty(), "an unbound action stays so");
+    assert_eq!(loaded.names(USE), KeyMap::standard().names(USE));
+    assert_eq!(loaded.names(CROUCH), KeyMap::standard().names(CROUCH));
+    // text that is not TOML at all changes nothing
+    std::fs::write(&path, "[actions\njump = [").unwrap();
+    assert_eq!(
+        KeyMap::standard().load_over(Some(&path)),
+        KeyMap::standard()
+    );
+}

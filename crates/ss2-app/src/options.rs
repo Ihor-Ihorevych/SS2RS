@@ -11,8 +11,8 @@ use ss2_core::settings::Settings;
 use ss2_game::player_view::{MAIN_FOV_X_AT_4_3_DEG, main_view_fov_y, main_view_fov_y_for};
 use ss2_game::settings::labels;
 use ss2_game::settings::{
-    COOP_ONLY_ROWS, GameSettings, GameplaySettings, QUALITY_PRESET_ROW, build_screen_with_all_rows,
-    options_hub, options_text_has_quality, options_text_has_row,
+    COOP_ONLY_ROWS, GameSettings, GameplaySettings, QUALITY_PRESET_ROW, UNUSED_ROWS,
+    build_screen_with_all_rows, options_hub, options_text_has_quality, options_text_has_row,
 };
 use ss2_game::settings::{LANGUAGE_ROW, language_words};
 use ss2_platform::touch_controls::TouchSettings;
@@ -107,6 +107,19 @@ pub(crate) fn resolutions(monitors: &[MonitorInfo]) -> Vec<(u32, u32)> {
     }
 }
 
+/// The size of a window to ask for when the options file holds `saved`: the same, but no larger than the primary monitor, so that a size chosen on a bigger
+/// screen (a laptop taken off its dock) does not open a window whose edges are off this one (T10-168). The screen offers only what the monitor has, so
+/// only a file can hold more. Without a monitor `saved` stays.
+pub(crate) fn fit_saved_size(saved: (u32, u32), monitors: &[MonitorInfo]) -> (u32, u32) {
+    let Some(&(width, height)) = select_monitor(monitors, None)
+        .map(|i| &monitors[i].size)
+        .filter(|size| size.0 > 0 && size.1 > 0)
+    else {
+        return saved;
+    };
+    (saved.0.min(width), saved.1.min(height))
+}
+
 /// What the Network page and the co-op rules need to know besides the settings: the co-op preferences in force and whether a co-op game is being hosted.
 pub(crate) struct NetShown<'a> {
     pub(crate) prefs: &'a crate::coop_lan::CoopPrefs,
@@ -133,7 +146,8 @@ pub(crate) fn panel(
     net: &NetShown<'_>,
 ) -> Option<OptionsPanel> {
     // The co-op rules (friendly fire, per-player scaling) show only while hosting; the others always.
-    let mut hidden: Vec<&str> = Vec::new();
+    // Rows nothing reads are not offered (T10-168).
+    let mut hidden: Vec<&str> = UNUSED_ROWS.to_vec();
     if !net.hosting {
         hidden.extend(COOP_ONLY_ROWS);
     }

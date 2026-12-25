@@ -580,6 +580,18 @@ pub const COOP_ONLY_ROWS: [&str; 8] = [
     "health_armor_stay",
     "disable_serious_bombs",
 ];
+/// The rows that change nothing in the game today, which the app leaves off its screens (`hidden` of [`build_screen_without`]) so that no player moves a row that
+/// does nothing; the values stay in the settings and in `options.toml`, and the screen reads them back from the settings in force (T10-168).
+///
+/// * `max_decals`: the original leaves no bullet hole, scorch or stain on a surface (`QualitySettings::max_decals`), so there is nothing to cap.
+/// * `connection_type`, `max_bps_down`, `max_bps_up`: the original's limits of a connection; the co-op game's own netcode (`ss2_game::coop`) does not read them (a
+///   snapshot has its own byte budget, `coop_relevancy::Budget`), and the figures, 7,500 bytes a second up by default, would only starve it.
+pub const UNUSED_ROWS: [&str; 4] = [
+    "max_decals",
+    "connection_type",
+    "max_bps_down",
+    "max_bps_up",
+];
 /// The largest values of the rule rows (their ends).
 const MAX_LIVES_ROW: u32 = 99;
 const ENEMY_MULTIPLIER_ROW: u32 = 11;
@@ -2025,7 +2037,13 @@ pub fn build_screen_with_all_rows(
         )));
     }
     // The quality row stands for the graphics rows: without one of them (a host left it out) it would show a value it cannot set.
-    let link = quality_link();
+    // A row nothing reads ([`UNUSED_ROWS`]) may be left out all the same: the presets have nothing to set there.
+    let mut link = quality_link();
+    for (_, values) in &mut link.presets {
+        values.retain(|(id, _)| {
+            !(UNUSED_ROWS.contains(&id.as_str()) && hidden.contains(&id.as_str()))
+        });
+    }
     let quality_row_fits = link
         .presets
         .iter()
