@@ -81,6 +81,9 @@ pub(super) struct Pilot {
     dodge: Option<(Vec3, f32)>,
     last_use: f32,
     next_say: f32,
+    dumped: bool,
+    dodges_boss: bool,
+    pub(super) boss_dodges: u32,
     /// Where the craft and the boss last were, and the craft's health: for the line of its death.
     last_craft: Option<(Vec3, f32)>,
     last_boss: Option<(Vec3, String, f32)>,
@@ -148,6 +151,9 @@ impl Pilot {
             dodge: None,
             last_use: -10.0,
             next_say: 0.0,
+            dumped: false,
+            dodges_boss: env("SS2_BOSSES_NODODGE").is_none(),
+            boss_dodges: 0,
             last_craft: None,
             last_boss: None,
             last_off: 0.0,
@@ -342,10 +348,15 @@ impl Pilot {
                 d,
                 w,
                 &format!(
-                    "PILOT the player died (death {deaths}); the craft was last at {:?} with health {:?}; the boss {:?}; shots near: {shots:?}",
+                    "PILOT the player died (death {deaths}); the craft was last at {:?} with health {:?}; the boss {:?}; his hull {:?}; shots near: {shots:?}",
                     self.last_craft.map(|(c, _)| c),
                     self.last_craft.map(|(_, h)| h),
-                    self.last_boss
+                    self.last_boss,
+                    d.session()
+                        .gameplay()
+                        .alive_puppets()
+                        .find(|p| p.max_health >= 50_000.0)
+                        .map(|p| (p.hull.radius, p.hull.bottom, p.hull.top, p.position))
                 ),
             );
             if self.life.from > 0.0 || self.life.fired > 0 {
@@ -424,6 +435,37 @@ impl Pilot {
             return;
         }
         let boss_at = boss.map(|b| b.1);
+        if !self.dumped
+            && let Some(b) = boss
+            && let Some(p) = d.session().gameplay().puppet(b.0)
+            && let Some(brain) = p.brain.as_ref()
+        {
+            self.dumped = true;
+            for name in [
+                "FlyOver",
+                "Fly_FireCannon",
+                "FlyByLaser",
+                "Rockets",
+                "Laser",
+                "Cannon",
+            ] {
+                let text = format!("{:?}", brain.attacks.shoot_named(name));
+                Self::say(
+                    d,
+                    w,
+                    &format!("PILOT attack {name}: {}", &text[..text.len().min(1200)]),
+                );
+                let text = format!("{:?}", brain.attacks.series_named(name));
+                Self::say(
+                    d,
+                    w,
+                    &format!("PILOT series {name}: {}", &text[..text.len().min(1500)]),
+                );
+            }
+            let text = format!("{:?}", brain.attacks.run_over_named("RunOverFoe"));
+            Self::say(d, w, &format!("PILOT run over: {text}"));
+            Self::say(d, w, &format!("PILOT body {:?}, hull {:?}", p.body, p.hull));
+        }
         if now >= self.next_say {
             self.next_say = now + 3.0;
             Self::say(
@@ -653,6 +695,24 @@ impl Pilot {
                     off.signum()
                 };
                 self.dodge = Some((side * sign, now + 0.8));
+            }
+        }
+        // Dodging the boss himself: he flies at the craft, fast; a pilot sees him come and gets out of his line.
+        if self.dodge.is_none() && boss_alive && self.dodges_boss {
+            let rel = position - boss_at;
+            let closing = boss_velocity.dot(rel.normalize_or_zero());
+            if closing > 35.0 && rel.length() < 170.0 {
+                let side = Vec3::new(-rel.z, 0.0, rel.x).normalize_or_zero();
+                let along = self.velocity.dot(side);
+                let sign = if along.abs() > 3.0 {
+                    along.signum()
+                } else if self.dice() < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                self.dodge = Some((side * sign, now + 1.0));
+                self.boss_dodges += 1;
             }
         }
         // Strafe and lift dice.
@@ -896,12 +956,13 @@ impl Pilot {
             d,
             w,
             &format!(
-                "PILOT style {:?}: rockets fired {} hit {} (missed {}), pickups {}, craft hits {:?}",
+                "PILOT style {:?}: rockets fired {} hit {} (missed {}), pickups {}, dodges of the boss {}, craft hits {:?}",
                 self.style,
                 self.rockets_fired,
                 self.rockets_hit,
                 self.rockets_fired.saturating_sub(self.rockets_hit),
                 self.pickups,
+                self.boss_dodges,
                 self.hits_taken
             ),
         );
