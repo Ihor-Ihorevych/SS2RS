@@ -254,6 +254,7 @@ SS2_AUDIT_LEVEL=1_2_ApproachingVillage SS2_AUDIT_SECONDS=90 \
 | `SS2_AUDIT_CHAPTERS` | `1`: also start each later chapter and take its start and 20 s | off |
 | `SS2_AUDIT_PICTURES` | an existing folder: also draw what the three games show (no HUD) after the load and 5 s later, and keep the pictures that differ there; needs a graphics card | none |
 | `SS2_AUDIT_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_AUDIT_LINES` | how many differing members are told for a moment | 14 |
 | `SS2_AUDIT_SEED`, `SS2_AUDIT_INFO`, `SS2_AUDIT_BREAK` | another stream of keys; also print the numbers that only say how it goes (particles alive, the clock of animated models); the proof above | |
 
 A difference in the first frame after a load that is only the app's own line ("Game loaded") or the crosshair that the first frame makes is not told. What is

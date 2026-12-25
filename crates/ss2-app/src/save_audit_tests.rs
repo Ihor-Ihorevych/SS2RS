@@ -561,7 +561,11 @@ fn moment(
         if lines.iter().any(|l| !l.starts_with("info ")) {
             any.set(true);
             eprintln!("{tag}: DIFF {name} {when}:");
-            for line in lines.iter().take(14) {
+            let shown = std::env::var("SS2_AUDIT_LINES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(14);
+            for line in lines.iter().take(shown) {
                 eprintln!("    {line}");
             }
         }
