@@ -41,6 +41,8 @@ mod nine_slice;
 pub mod particles;
 #[cfg(test)]
 mod particles_gpu_tests;
+#[cfg(test)]
+mod plain_gpu_tests;
 mod plan;
 mod quality_test;
 mod scissor;

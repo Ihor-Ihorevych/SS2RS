@@ -103,14 +103,24 @@ struct GpuField {
     max_distance: f32,
     uniform: wgpu::BindGroup,
     instances: wgpu::Buffer,
-    /// Per model, per part: the mesh and its material.
-    models: Vec<Vec<(u32, wgpu::BindGroup)>>,
+    /// Per model, its parts.
+    models: Vec<Vec<GpuPart>>,
     tiles: Vec<CrumbTile>,
 }
 
-/// The crumb pipeline and the fields it draws.
+/// A [`CrumbPart`] on the GPU.
+struct GpuPart {
+    mesh: u32,
+    material: wgpu::BindGroup,
+    /// Whether the field's light falls on it.
+    lit: bool,
+}
+
+/// The crumb pipelines and the fields they draw.
 pub(super) struct CrumbsGpu {
     pipeline: wgpu::RenderPipeline,
+    /// For the parts that are not lit, whose pixels need not work out a light (T04-155).
+    unlit_pipeline: wgpu::RenderPipeline,
     field_layout: wgpu::BindGroupLayout,
     fields: Vec<GpuField>,
 }
@@ -172,40 +182,50 @@ impl CrumbsGpu {
                 attributes: &instance_attributes,
             }),
         ];
-        let pipeline = device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
-            label: Some("crumbs"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_crumb"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_crumb"),
-                compilation_options: coverage_options(samples),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: coverage_write_mask(samples),
-                })],
-            }),
-            // Two-sided like the world pass: a tuft's blades are single quads.
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: multisample(samples, true),
-            multiview_mask: None,
-            cache: None,
-        });
+        let mut constants = coverage_options(samples).constants.to_vec();
+        let make = |constants: &[(&str, f64)]| {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
+                label: Some("crumbs"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_crumb"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_crumb"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: coverage_write_mask(samples),
+                    })],
+                }),
+                // Two-sided like the world pass: a tuft's blades are single quads.
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: multisample(samples, true),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make(&constants);
+        constants.push(("UNLIT", 1.0));
+        let unlit_pipeline = make(&constants);
         Self {
             pipeline,
+            unlit_pipeline,
             field_layout,
             fields: Vec::new(),
         }
@@ -229,7 +249,7 @@ impl CrumbsGpu {
         if self.fields.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
+        let mut set = None;
         for field in self.fields.iter().filter(|f| drawn(f.vis_box)) {
             pass.set_bind_group(2, &field.uniform, &[]);
             pass.set_vertex_buffer(1, field.instances.slice(..));
@@ -238,9 +258,17 @@ impl CrumbsGpu {
                     continue;
                 }
                 for run in &tile.runs {
-                    for (mesh, material) in &field.models[run.model as usize] {
-                        let mesh = &meshes[*mesh as usize];
-                        pass.set_bind_group(1, material, &[]);
+                    for part in &field.models[run.model as usize] {
+                        if set != Some(part.lit) {
+                            set = Some(part.lit);
+                            pass.set_pipeline(if part.lit {
+                                &self.pipeline
+                            } else {
+                                &self.unlit_pipeline
+                            });
+                        }
+                        let mesh = &meshes[part.mesh as usize];
+                        pass.set_bind_group(1, &part.material, &[]);
                         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone());
@@ -341,7 +369,11 @@ impl WorldGpu {
                     };
                     let material =
                         self.material(device, view, sampler, p.tint, cutoff, p.full_bright, None);
-                    gpu_parts.push((mesh, material));
+                    gpu_parts.push(GpuPart {
+                        mesh,
+                        material,
+                        lit: field.light.is_some() && !p.full_bright,
+                    });
                 }
                 models.push(gpu_parts);
             }

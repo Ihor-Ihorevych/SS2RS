@@ -107,12 +107,12 @@ struct VertexOut {
     @location(2) world: vec3<f32>,
     // The level's light at the vertex, in stored values (unclamped).
     @location(3) level: vec3<f32>,
-    @location(4) towards: vec3<f32>,
-    @location(5) light: vec3<f32>,
+    @location(4) @interpolate(flat) towards: vec3<f32>,
+    @location(5) @interpolate(flat) light: vec3<f32>,
     // The rotation from the draw's space to the world, by rows.
-    @location(6) to_world_0: vec3<f32>,
-    @location(7) to_world_1: vec3<f32>,
-    @location(8) to_world_2: vec3<f32>,
+    @location(6) @interpolate(flat) to_world_0: vec3<f32>,
+    @location(7) @interpolate(flat) to_world_1: vec3<f32>,
+    @location(8) @interpolate(flat) to_world_2: vec3<f32>,
     // The mesh's tangent in the world and the bitangent's sign; w = 0: the mesh has none.
     @location(9) tangent: vec4<f32>,
     // Below 0 for a mirrored placement.
@@ -236,8 +236,11 @@ const GREY: vec4<f32> = vec4<f32>(0.502, 0.502, 0.502, 1.0);
 
 // A texel of `t` in stored values, or the grey stand-in when `present` is 0.
 fn texel(t: texture_2d<f32>, s: sampler, uv: vec2<f32>, present: f32) -> vec4<f32> {
-    let x = textureSample(t, s, uv);
-    return select(GREY, vec4<f32>(stored(x.rgb), x.a), present > 0.5);
+    if present > 0.5 {
+        let x = textureSample(t, s, uv);
+        return vec4<f32>(stored(x.rgb), x.a);
+    }
+    return GREY;
 }
 
 // The game's specular program (`docs/re/mtr.md`, "Specular"): the diffuse map lit by the light around the model (or a
@@ -307,20 +310,20 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     let tint = clamp(select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let facing = max(dot(n, towards_eye), 0.0);
     let opacity = clamp(params.colour.a * (facing * facing * params.a.x + params.a.y), 0.0, 1.0);
-    let frame = uv_frame(f.world, f.uv, n, f.tangent);
     let bump_uv = tile(f.uv, params.detail_uv);
     var offset = vec2<f32>(0.0);
-    if params.b.x > 0.5 && params.height.z > 0.5 {
-        let height = stored(textureSample(detail_texture, detail_sampler, bump_uv).rgb).xy;
-        let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
-        offset = (height * params.height.x + params.height.y) * along;
-    }
-    // The bump map's normal, its sideways part scaled by the power, in the frame the mesh's coordinates run along. A
-    // normal map holds directions: its stored values, not the sampler's decoded colours.
-    let bump = textureSample(base_texture, base_sampler, bump_uv + offset);
     var normal = n;
     var gloss = 1.0;
     if params.b.x > 0.5 {
+        let frame = uv_frame(f.world, f.uv, n, f.tangent);
+        if params.height.z > 0.5 {
+            let height = stored(textureSample(detail_texture, detail_sampler, bump_uv).rgb).xy;
+            let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
+            offset = (height * params.height.x + params.height.y) * along;
+        }
+        // The bump map's normal, its sideways part scaled by the power, in the frame the mesh's coordinates run along. A
+        // normal map holds directions: its stored values, not the sampler's decoded colours.
+        let bump = textureSample(base_texture, base_sampler, bump_uv + offset);
         var t = stored(bump.rgb) * 2.0 - 1.0;
         t = vec3<f32>(t.xy * params.a.z, t.z);
         normal = unit(frame[0] * t.x + frame[1] * t.y + n * t.z);
@@ -331,11 +334,13 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     // A draw not lit yet has no turn: it is in the world.
     let world = select(mirrored, turned, dot(f.to_world_0, f.to_world_0) > 0.5);
     // The game's space against the cube map's (Direct3D's) faces: Z turns round.
-    let sampled = textureSample(cube_texture, cube_sampler, vec3<f32>(world.x, world.y, -world.z));
-    let cube = select(vec3<f32>(1.0), stored(sampled.rgb), params.b.w > 0.5);
-    let shade = stored(textureSample(shade_texture, shade_sampler, shade_uv(f) + offset).rgb);
+    var cube = vec3<f32>(1.0);
+    if params.b.w > 0.5 {
+        cube = stored(textureSample(cube_texture, cube_sampler, vec3<f32>(world.x, world.y, -world.z)).rgb);
+    }
     var c = cube * tint * 4.0;
     if params.b.y > 0.5 {
+        let shade = stored(textureSample(shade_texture, shade_sampler, shade_uv(f) + offset).rgb);
         c = cube * tint * mix(vec3<f32>(0.5), shade, params.a.w) * 8.0;
     }
     return vec4<f32>(c, gloss * opacity);
@@ -384,18 +389,24 @@ fn normal_mapped(f: VertexOut) -> vec4<f32> {
     return vec4<f32>(max(c, vec3<f32>(0.0)), diffuse.a * params.colour.a);
 }
 
+// The threshold of the pixel at `p` in a 4x4 ordered dither, as `world.wgsl`'s.
+fn dither(p: vec2<f32>) -> f32 {
+    let at = vec2<u32>(p);
+    let x = at.x ^ at.y;
+    let rank = ((x & 1u) << 3u) | ((at.y & 1u) << 2u) | (x & 2u) | ((at.y >> 1u) & 1u);
+    return (f32(rank) + 0.5) / 16.0;
+}
+
 @fragment
 fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     if params.c.z > 0.5 && hidden(front, f.turned) {
         discard;
     }
     // A fading placement leaves out the same pixels as its first config (`world.wgsl`, the ordered dither).
-    var thresholds = array<f32, 16>(
-        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
-    );
-    let cell = vec2<u32>(f.clip.xy) % vec2<u32>(4u);
-    let dithered = (thresholds[cell.y * 4u + cell.x] + 0.5) / 16.0;
-    let gone = f.faded > 0.0 && 1.0 - f.faded < dithered;
+    var gone = false;
+    if f.faded > 0.0 {
+        gone = 1.0 - f.faded < dither(f.clip.xy);
+    }
     var out: vec4<f32>;
     if params.kind.x < 0.5 {
         out = specular(f);

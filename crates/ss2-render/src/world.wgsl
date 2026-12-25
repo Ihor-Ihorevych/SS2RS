@@ -282,13 +282,36 @@ fn blend_layers(f: VertexOut, base: vec4<f32>, flags: u32) -> vec4<f32> {
 // alpha-tested material then writes its edge as coverage instead of discarding texels below the cutoff.
 override A2C: bool = false;
 
+// Set by the pipelines made for the plain opaque materials, nearly all of what a level draws (`world/pipelines.rs`,
+// T04-155): a shade look without blend layers or screen-door, drawn whole (no placement of the draw fades out), whose
+// hidden side the pipeline itself leaves out. What a pipeline knows beforehand costs its pixels nothing, and one that
+// never discards lets the depth buffer reject a hidden pixel before it is shaded. The picture is the same.
+override PLAIN: bool = false;
+// With `PLAIN`: the material's texels are cut out at its cutoff.
+override CUT_OUT: bool = false;
+
+// The threshold of the pixel at `p` in a 4x4 ordered dither, for see-through surfaces without sorting:
+//    0  8  2 10
+//   12  4 14  6
+//    3 11  1  9
+//   15  7 13  5   (plus one half, of 16)
+// The bits of the pixel's place give it without a table, which some chips keep in slow memory.
+fn dither(p: vec2<f32>) -> f32 {
+    let at = vec2<u32>(p);
+    let x = at.x ^ at.y;
+    let rank = ((x & 1u) << 3u) | ((at.y & 1u) << 2u) | (x & 2u) | ((at.y >> 1u) & 1u);
+    return (f32(rank) + 0.5) / 16.0;
+}
+
 @fragment
 fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if ((u32(material.base_v.w + 0.5) >> 8u) & 1u) == 1u && hidden(front, f.turned) {
+    if !PLAIN && ((u32(material.base_v.w + 0.5) >> 8u) & 1u) == 1u && hidden(front, f.turned) {
         discard;
     }
-    let shaded = material.params.w > 0.5;
-    let layered = material.params.w > 1.5;
+    // The branches below ask the material's numbers, the same for the whole draw, so what a material does not use is
+    // neither sampled nor worked out.
+    let shaded = PLAIN || material.params.w > 0.5;
+    let layered = !PLAIN && material.params.w > 1.5;
     let flags = u32(max(material.params.w - 1.5, 0.0));
     var uv = f.uv;
     if layered && (flags & 64u) != 0u {
@@ -308,60 +331,52 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if shaded {
         texel.a = texel.a * material.colour.a;
     }
-    // The 4x4 ordered-dither thresholds, for see-through surfaces without sorting.
-    var thresholds = array<f32, 16>(
-        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
-    );
-    let cell = vec2<u32>(f.clip.xy) % vec2<u32>(4u);
-    let dithered = (thresholds[cell.y * 4u + cell.x] + 0.5) / 16.0;
     // Alpha-to-coverage: the coverage is the alpha sharpened to about one pixel around the cutoff, so a leaf's or a
     // blade's edge takes a share of the samples instead of all or none.
-    let edge = fwidth(texel.a);
     let coverage_test = A2C && material.params.x > 0.0;
-    let coverage = clamp((texel.a - material.params.x) / max(edge, 1e-4) + 0.5, 0.0, 1.0);
-    if !coverage_test && texel.a < select(material.params.x, dithered, material.params.x < 0.0) {
-        discard;
+    var coverage = 1.0;
+    if A2C {
+        let edge = fwidth(texel.a);
+        coverage = clamp((texel.a - material.params.x) / max(edge, 1e-4) + 0.5, 0.0, 1.0);
+    }
+    if !coverage_test && (CUT_OUT || !PLAIN) {
+        var cutoff = material.params.x;
+        if !PLAIN && cutoff < 0.0 {
+            cutoff = dither(f.clip.xy);
+        }
+        if texel.a < cutoff {
+            discard;
+        }
     }
     // A placement fading out at its cull distance is drawn as a share of its pixels equal to what is left of it.
-    if f.faded > 0.0 && 1.0 - f.faded < dithered {
+    if !PLAIN && f.faded > 0.0 && 1.0 - f.faded < dither(f.clip.xy) {
         discard;
     }
-    let n = normalize(f.normal);
-    let lit = 0.55 + 0.45 * abs(dot(n, -camera.light_dir.xyz));
-    let unlit = material.params.y > 0.5;
-    let shade = select(lit, 1.0, unlit);
-    // Sampled for every fragment (uniform control flow); used only when the material is lightmapped.
-    let baked = textureSample(lightmap_texture, lightmap_sampler, f.lightmap_uv).rgb;
+    let unlit = !PLAIN && material.params.y > 0.5;
     let lightmapped = material.params.z > 0.5;
     // Lit by the level's lights rather than the headlight (RFC 0013 amendment 19).
     let level = camera.fog_range.w > 0.5 && !unlit && !lightmapped;
     // The game draws a lightmap as one more shade texture, so it is doubled in stored values: its neutral grey
     // (127) is full light (RFC 0013 amendment 18).
-    let light = select(stored(vec3<f32>(shade)), 2.0 * stored(baked), lightmapped);
-    var colour = texel.rgb * shade;
-    if level {
-        // As a shade material of the neutral colour (one half) would be lit, below.
-        let c = min(stored(texel.rgb) * 4.0 * clamp(f.level * 0.5, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0));
-        colour = c;
-        if material.look.z > 0.5 {
-            colour = pow(c, vec3<f32>(2.2));
-        }
-    }
+    var baked = vec3<f32>(1.0);
     if lightmapped {
-        colour = min(stored(texel.rgb) * light, vec3<f32>(1.0));
-        if material.look.z > 0.5 {
-            colour = pow(colour, vec3<f32>(2.2));
-        }
+        baked = 2.0 * stored(textureSample(lightmap_texture, lightmap_sampler, f.lightmap_uv).rgb);
     }
+    var headlight = 1.0;
+    if !unlit && !level && !lightmapped {
+        headlight = 0.55 + 0.45 * abs(dot(normalize(f.normal), -camera.light_dir.xyz));
+    }
+    var colour = texel.rgb * headlight;
     if shaded {
         // The game's shade program in stored values: twice the colour, twice each shade, the add texture on top,
         // the light unless full bright, capped at 1 (RFC 0013 amendment 17). Lit by the level's lights, the
         // colour times the light is capped at 1 per vertex and then doubled once more (amendment 19).
         let full_bright = material.look.x > 0.5;
-        var c = stored(texel.rgb) * 2.0 * material.colour.rgb;
+        var c = stored(texel.rgb);
         if level && !full_bright {
-            c = stored(texel.rgb) * 4.0
-                * clamp(f.level * material.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            c = c * 4.0 * clamp(f.level * material.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        } else {
+            c = c * 2.0 * material.colour.rgb;
         }
         let count = select(material.look.y, 0.0, layered);
         if count > 0.5 {
@@ -374,17 +389,28 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
             c = c * 2.0 * stored(textureSample(shade_3, wrap_3, tile(layer_uv(f, 2u), material.shade_uv[2])).rgb);
         }
         // A lightmap is drawn even on a full-bright surface (the game bakes it into a shade slot).
-        if (!full_bright && !level) || lightmapped {
-            c = c * light;
+        if lightmapped {
+            c = c * baked;
+        } else if !full_bright && !level {
+            c = c * stored(vec3<f32>(headlight));
         }
         if material.add_colour.w > 0.5 {
             let added = stored(textureSample(add_texture, wrap_add, tile(layer_uv(f, 3u), material.add_uv)).rgb);
             c = c + material.add_colour.rgb * added;
         }
-        c = min(c, vec3<f32>(1.0));
-        colour = c;
+        colour = min(c, vec3<f32>(1.0));
         if material.look.z > 0.5 {
-            colour = pow(c, vec3<f32>(2.2));
+            colour = pow(colour, vec3<f32>(2.2));
+        }
+    } else if level || lightmapped {
+        var light = baked;
+        if level {
+            // As a shade material of the neutral colour (one half) would be lit, above.
+            light = 4.0 * clamp(f.level * 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        colour = min(stored(texel.rgb) * light, vec3<f32>(1.0));
+        if material.look.z > 0.5 {
+            colour = pow(colour, vec3<f32>(2.2));
         }
     }
     // Linear fog in view depth (along the camera's forward axis, which `light_dir` holds).
@@ -393,12 +419,12 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     let fog = camera.fog_colour.a * clamp((d - camera.fog_range.x) / span, 0.0, 1.0);
     // The sky (unlit) is not fogged by depth: with the option it takes the whole fog colour while a haze is active
     // (the original's simple shader writes a constant full fog, T01-429), otherwise none.
-    let amount = select(fog, camera.fog_colour.a * camera.fog_range.z, material.params.y > 0.5);
+    let amount = select(fog, camera.fog_colour.a * camera.fog_range.z, unlit);
     // A blended shade surface fades towards what leaves the frame unchanged and keeps its alpha.
-    if shaded && material.look.w >= 0.0 {
+    if !PLAIN && shaded && material.look.w >= 0.0 {
         return vec4<f32>(mix(colour, vec3<f32>(material.look.w), amount), texel.a);
     }
-    if shaded && material.base_u.w > 0.5 && !coverage_test {
+    if !PLAIN && shaded && material.base_u.w > 0.5 && !coverage_test {
         // A see-through surface fades out by the squared share the fog leaves of it, as in the game (T04-140).
         return vec4<f32>(colour, texel.a * (1.0 - amount) * (1.0 - amount));
     }

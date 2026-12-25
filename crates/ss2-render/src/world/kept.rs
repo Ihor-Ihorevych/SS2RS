@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use super::bits::BitsMap;
 use super::passes::{GpuPass, PassLook};
+use super::pipelines::Plain;
 use super::{AnimatedMaterial, ShadeLook, TextureHandle, WorldBatch};
 
 /// A [`WorldBatch`] without its mesh and places.
@@ -59,6 +60,8 @@ impl BatchLook {
 /// A [`BatchLook`] on the GPU.
 pub(super) struct GpuBatchLook {
     pub(super) source: BatchLook,
+    /// What a pipeline of its own needs to know of it, when it is a plain material (T04-155).
+    pub(super) plain: Option<Plain>,
     pub(super) material: wgpu::BindGroup,
     /// Its material's animation, when its look has one.
     pub(super) animated: Option<AnimatedMaterial>,
