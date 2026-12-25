@@ -129,8 +129,23 @@ impl Watch {
 
 /// The boss's animation, behaviour state and the rest, for a line.
 fn boss_view(d: &Driver) -> Option<BossView> {
+    thread_local! {
+        /// The parameter file of the boss last registered: after the world went back to a chapter, the boss is
+        /// another entity that nobody registered, and the fight is still the same.
+        static BOSS_PATH: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
     let g = d.session().gameplay();
-    let (id, _) = g.boss()?;
+    if let Some((id, _)) = g.boss() {
+        let path = g.puppet(id).and_then(|p| p.params_path.clone());
+        BOSS_PATH.with(|b| *b.borrow_mut() = path);
+        return view_of(d, id);
+    }
+    let path = BOSS_PATH.with(|b| b.borrow().clone())?;
+    let id = g
+        .alive_puppets()
+        .filter(|p| p.alive && p.max_health >= 1000.0 && p.params_path.as_deref() == Some(path.as_str()))
+        .map(|p| p.entity)
+        .next()?;
     view_of(d, id)
 }
 
@@ -208,10 +223,14 @@ impl Watch {
         let now = d.time();
         // What the player lost this frame (the vitals were put back before it).
         let lost = (before.0 - d.session().health()) + (before.1 - d.session().armor());
-        if let Some((id, _)) = d.session().gameplay().boss() {
-            self.boss_id = Some(id);
+        let boss = boss_view(d);
+        if let Some(b) = &boss {
+            if self.boss_id.is_some_and(|id| id != b.0) {
+                let registered = d.session().gameplay().boss().is_some();
+                self.say(d, &format!("THE BOSS IS ANOTHER ENTITY NOW (the world went back to a chapter); registered {registered}"));
+            }
+            self.boss_id = Some(b.0);
         }
-        let boss = self.boss_id.and_then(|id| view_of(d, id));
         if boss.is_none() && self.alive == Some(true) {
             self.say(d, "DIED (the boss is gone)");
             self.alive = Some(false);
@@ -1223,7 +1242,8 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
         d.run_until(30.0, |d| d.playing().is_none());
     }
     let mut next = None;
-    if d.playing().is_none() {
+    // The end of the campaign (the Pyramid) loads no level: the game goes to the end sequence and the menu.
+    if d.playing().is_none() && matches!(d.a.phase, Some(Phase::Loading(_))) {
         d.until_loaded();
         next = d.playing().map(|p| p.name.clone());
         w.say(&d, &format!("NEXT LEVEL {next:?}"));
