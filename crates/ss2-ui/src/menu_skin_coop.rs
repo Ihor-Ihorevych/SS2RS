@@ -21,7 +21,10 @@ impl MenuSkin {
         let small = DESCRIPTION_SCALE * 0.8;
         let color_of = |focused: bool| if focused { pulse } else { IDLE_TEXT };
         for link in &view.links {
-            let (x, y) = ((link.rect.x + link.rect.w / 2.0) / SX, link.rect.y / SY);
+            let (x, y) = (
+                (link.rect.x + link.rect.w / 2.0) / SX,
+                (link.rect.y + link.lift) / SY,
+            );
             let color = color_of(link.focused);
             let label = &self.say("Coop", link.label.as_str());
             Self::text(out, zurich, ZURICH_SCALE, label, x, y, middle, color);
@@ -83,10 +86,10 @@ impl MenuSkin {
             }
         }
         if view.more_above {
-            Self::text(out, verdana, small, "^", 320.0, 97.0, middle, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", 320.0, 97.0, middle);
         }
         if view.more_below {
-            Self::text(out, verdana, small, "v", 320.0, 384.0, middle, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", 320.0, 384.0, middle);
         }
         let height = verdana.line_height() as f32 * small * SY;
         for (i, line) in view.hints.iter().enumerate() {

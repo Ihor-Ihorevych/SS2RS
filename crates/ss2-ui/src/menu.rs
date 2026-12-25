@@ -640,6 +640,10 @@ pub struct Menu {
     coop_role: CoopRole,
     /// The level's score is frozen already: "Continue Playing" has nothing left to ask.
     score_frozen: bool,
+    /// With a finger, the first item in view of a list that does not fit ([`crate::finger`], T03-106).
+    scroll: usize,
+    /// What a finger's drag left of a row.
+    pan_rest: f32,
 }
 
 /// One step of typing into a text row of the options screen.
@@ -668,6 +672,8 @@ impl Menu {
             question: None,
             coop_role: CoopRole::None,
             score_frozen: false,
+            scroll: 0,
+            pan_rest: 0.0,
         };
         m.reset_focus();
         m
@@ -811,6 +817,56 @@ impl Menu {
     /// The screen currently shown.
     pub fn screen(&self) -> ScreenId {
         *self.stack.last().expect("menu stack is never empty")
+    }
+
+    /// The first item in view when a finger's rows do not all fit.
+    pub(crate) fn scroll(&self) -> usize {
+        self.scroll
+    }
+
+    /// Whether the items are a list that a finger can drag: they do not all fit at the size a finger needs.
+    pub fn scrollable(&self) -> bool {
+        if self.shows_options_panel() {
+            return self.options.as_ref().is_some_and(OptionsPanel::scrollable);
+        }
+        self.question.is_none()
+            && self.original
+            && crate::menu_skin::finger_window(self.screen()).is_some()
+    }
+
+    /// Scroll by a finger dragging the items: they follow it, `canvas_dy` canvas units down when positive.
+    pub fn pan(&mut self, canvas_dy: f32) {
+        if self.shows_options_panel() {
+            if let Some(panel) = self.options.as_mut() {
+                panel.pan(canvas_dy);
+            }
+            return;
+        }
+        let Some(stack) = crate::menu_skin::finger_stack(self.screen()) else {
+            return;
+        };
+        if !self.scrollable() || !canvas_dy.is_finite() {
+            return;
+        }
+        self.pan_rest -= canvas_dy / stack.pitch;
+        let rows = self.pan_rest.trunc();
+        self.pan_rest -= rows;
+        let most = stack.count.saturating_sub(stack.rows) as isize;
+        self.scroll = (self.scroll as isize + rows as isize).clamp(0, most) as usize;
+    }
+
+    /// Keep the focused item in view of a list that scrolls.
+    fn follow_focus(&mut self) {
+        let Some((rows, count)) = crate::menu_skin::finger_window(self.screen()) else {
+            self.scroll = 0;
+            return;
+        };
+        if self.focus < self.scroll {
+            self.scroll = self.focus;
+        } else if self.focus >= self.scroll + rows {
+            self.scroll = self.focus + 1 - rows;
+        }
+        self.scroll = self.scroll.min(count - rows);
     }
 
     /// Index (into the screen's items) of the focused item.
@@ -1051,6 +1107,9 @@ impl Menu {
         } else {
             items(self.screen()).iter().position(focusable).unwrap_or(0)
         };
+        self.scroll = 0;
+        self.pan_rest = 0.0;
+        self.follow_focus();
     }
 
     fn handle_nav(&mut self, n: NavInput) -> Vec<MenuCommand> {
@@ -1074,9 +1133,31 @@ impl Menu {
 
     fn move_focus(&mut self, dir: NavInput) {
         let list = items(self.screen());
+        // A list a finger scrolls has items out of sight, which the pointer areas cannot lead to: it goes by the order of
+        // its items (one column, top to bottom).
+        if crate::menu_skin::finger_window(self.screen()).is_some()
+            && matches!(dir, NavInput::Up | NavInput::Down)
+        {
+            let step = if dir == NavInput::Down {
+                1
+            } else {
+                list.len() - 1
+            };
+            let mut to = self.focus;
+            for _ in 0..list.len() {
+                to = (to + step) % list.len();
+                if focusable(&list[to]) {
+                    self.focus = to;
+                    self.follow_focus();
+                    break;
+                }
+            }
+            return;
+        }
         let rects = self.item_rects();
         if let Some(to) = crate::nav::neighbour(&rects, |i| focusable(&list[i]), self.focus, dir) {
             self.focus = to;
+            self.follow_focus();
         }
     }
 
@@ -1204,6 +1285,7 @@ impl Menu {
                     .is_some_and(focusable)
             {
                 self.focus = self.main_focus;
+                self.follow_focus();
             }
             Vec::new()
         } else if is_pause(self.screen()) {
@@ -1234,6 +1316,43 @@ mod tests {
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Title);
         assert_eq!(m.focused(), Some(2));
+    }
+
+    /// T03-106: with a finger the title shows five lines; a pad or keys (or a drag) still reach the others, and the focus
+    /// is never on a line out of sight.
+    #[test]
+    fn with_a_finger_the_title_scrolls_to_what_the_focus_or_a_drag_reaches() {
+        crate::finger::with_press(Some(116.6), || {
+            let mut m = Menu::new(Settings::default());
+            m.set_original(true);
+            let count = m.item_rects().len();
+            assert_eq!(count, 10);
+            let seen = |m: &Menu| m.item_rects().iter().filter(|r| r.h > 1.0).count();
+            assert_eq!(seen(&m), 5, "five lines in view");
+            assert!(m.scrollable());
+            // Up from the first line is the last, and it is in view.
+            nav(&mut m, NavInput::Up);
+            assert_eq!(m.focused(), Some(9), "QUIT");
+            assert!(m.item_rects()[9].h > 1.0);
+            // Down all the way round: every line is focused once, each one in view when it is.
+            for i in 0..count {
+                nav(&mut m, NavInput::Down);
+                let at = m.focused().unwrap();
+                assert_eq!(at, i, "in order");
+                assert!(m.item_rects()[at].h >= 116.0, "line {at} is in view");
+            }
+            // A drag moves the lines with the finger: the focus stays inside the view.
+            m.pan(-3.0 * 116.6);
+            assert!(m.scroll() >= 2, "{}", m.scroll());
+            m.pan(10.0 * 116.6);
+            assert_eq!(m.scroll(), 0);
+        });
+        // Without a finger nothing scrolls.
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        assert!(!m.scrollable());
+        m.pan(-300.0);
+        assert_eq!(m.scroll(), 0);
     }
 
     #[test]
