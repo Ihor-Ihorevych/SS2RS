@@ -5,11 +5,11 @@
 //! anyway, and never changes what the step does.
 
 use ss2_game::debris::{destruction_of, piece_body};
-use ss2_game::third_person::{BodyAnimation, PLAYER_MODEL, PLAYER_PARAMS, weapon_tools};
+use ss2_game::third_person::{BodyAnimation, PLAYER_MODEL, PLAYER_PARAMS};
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::level_preload::PlayStep;
-use crate::load_ahead::{Plan, Prepared, key_of, plan_standalone};
+use crate::load_ahead::{Plan, Prepared, key_of, memo, plan_standalone};
 
 /// The models the item or piece at `model` shows (`item_render::load_and_upload`), read and built.
 fn item(vfs: &dyn Vfs, model: &str, out: &mut Prepared) {
@@ -30,6 +30,15 @@ fn body(vfs: &dyn Vfs, model: &str, out: &mut Prepared) {
     );
 }
 
+/// The numbers of a weapon ([`crate::level_preload::NUMBERS`]).
+fn numbers(vfs: &dyn Vfs, index: u16, out: &mut Prepared) {
+    // One that cannot be read is not set aside: the step meets the same failure and says so.
+    if let Ok(data) = ss2_game::weapon_data::load_weapon(vfs, index, false) {
+        out.put(crate::level_preload::NUMBERS, &index.to_string(), data);
+    }
+    crate::puppet_render::plan_tools(vfs, index, out);
+}
+
 /// The model of the character tool at `ctl` (`puppet_render::load_tool`).
 fn tool(vfs: &dyn Vfs, ctl: &str, out: &mut Prepared) {
     let model = VfsPath::new(ctl)
@@ -42,11 +51,34 @@ fn tool(vfs: &dyn Vfs, ctl: &str, out: &mut Prepared) {
     }
 }
 
+/// The material of the model at `model`, or what [`surface_plan`] found it to be.
+pub(crate) fn surface_of(vfs: &dyn Vfs, model: &str) -> Option<String> {
+    memo("surface", &key_of(model), || {
+        ss2_game::combat_fx_data::model_surface(vfs, model)
+    })
+}
+
+/// `Step::Surface`: the material of the model at `model`.
+pub(crate) fn surface_plan(model: String) -> (String, Plan) {
+    (
+        format!("surface {}", key_of(&model)),
+        Box::new(move |vfs, out| out.put("surface", &key_of(&model), surface_of(vfs, &model))),
+    )
+}
+
 /// `Step::Item`: the models of an item, in `key`'s name.
 pub(crate) fn item_plan(model: String) -> (String, Plan) {
     (
         format!("item {}", key_of(&model)),
         Box::new(move |vfs, out| item(vfs, &model, out)),
+    )
+}
+
+/// `Step::Hinged`: the platform at `model` in the parts that the bone `bone` leaves and moves.
+pub(crate) fn hinged_plan(model: String, bone: String) -> (String, Plan) {
+    (
+        format!("hinged {} {bone}", key_of(&model)),
+        Box::new(move |vfs, out| crate::item_render::plan_parted(vfs, &model, &bone, out)),
     )
 }
 
@@ -100,7 +132,8 @@ pub(crate) fn play_plan(step: &PlayStep) -> Option<(String, Plan)> {
     let key = match &step {
         PlayStep::Kind(p) => format!("kind {}", key_of(p)),
         PlayStep::Tool(p) => format!("tool {}", key_of(p)),
-        PlayStep::Weapon(i, left) => format!("weapon {i} {left}"),
+        PlayStep::Weapon(i) => format!("weapon {i}"),
+        PlayStep::Numbers(i) => format!("numbers {i}"),
         PlayStep::Body => "body".to_owned(),
         PlayStep::Held(i) => format!("held {i}"),
         PlayStep::Look(m) => format!("look {}", key_of(m)),
@@ -115,18 +148,14 @@ pub(crate) fn play_plan(step: &PlayStep) -> Option<(String, Plan)> {
             }
         }
         PlayStep::Tool(ctl) => tool(vfs, ctl, out),
-        PlayStep::Weapon(index, _) => {
-            if let Some(model) = crate::viewmodel::weapon_model_path(vfs, *index) {
-                plan_standalone(vfs, &model, out);
-            }
+        PlayStep::Weapon(index) => {
+            numbers(vfs, *index, out);
+            let files = crate::viewmodel::read_weapon_files(vfs, *index);
+            out.put(crate::viewmodel::WEAPON_FILES, &index.to_string(), files);
         }
+        PlayStep::Numbers(index) => numbers(vfs, *index, out),
         PlayStep::Body => body(vfs, PLAYER_MODEL, out),
-        PlayStep::Held(weapon) => {
-            let (right, left) = weapon_tools(vfs, *weapon);
-            for ctl in right.into_iter().chain(left) {
-                tool(vfs, &ctl, out);
-            }
-        }
+        PlayStep::Held(weapon) => crate::puppet_render::plan_held(vfs, *weapon, out),
         PlayStep::Look(model) => body(vfs, model, out),
     });
     Some((key, plan))

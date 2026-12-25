@@ -1381,6 +1381,16 @@ New:
   refused. Off at first. For a tool that measures what a frame costs the processor without a window. Nothing waits for
   the GPU, so such a tool calls `finish_gpu_work` between its frames.
 
+### Amendment 64: what a frame makes on the graphics card (T03-109)
+
+- `ss2_render::made`: `take()` gives what the calling thread has made on the graphics card since it last asked (`Made`:
+  textures, meshes, buffers of 1 MiB or more, pipelines and shaders, and the bytes of all buffers and of the textures that
+  came with their picture), and `Made::and`, `Made::count` and its text add up and tell it. For the frame statistics and the
+  tool of `docs/PROFILING.md`: a level makes what it needs behind its loading screen, and a frame of play that makes
+  something is one that somebody can see.
+- No change of the contract. A picture is still sent to the graphics card once, however often `create_texture` is asked
+  for it; what it is known by is worked out faster.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

@@ -28,6 +28,7 @@ use super::{
 };
 use crate::context::RenderError;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 use crate::particles::blend_state;
 use ss2_render_api::scene_data::MeshVertex;
 
@@ -225,14 +226,14 @@ impl PassesGpu {
         world_material_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let world_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let world_shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("world passes"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world.wgsl",
                 include_str!("../world.wgsl"),
             )),
         });
-        let pass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let pass_shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("material passes"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/passes.wgsl",

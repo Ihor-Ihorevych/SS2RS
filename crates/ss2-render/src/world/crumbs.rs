@@ -12,7 +12,6 @@ use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::{Aabb, Frustum, Projection, Visibility};
-use wgpu::util::DeviceExt;
 
 use super::{
     DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, coverage_options,
@@ -21,6 +20,7 @@ use super::{
 use crate::context::RenderError;
 use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// One part of a crumb model: a mesh with its look (like a [`super::WorldBatch`] without instances).
 #[derive(Clone, Debug, PartialEq)]
@@ -137,7 +137,7 @@ impl CrumbsGpu {
         camera_layout: &wgpu::BindGroupLayout,
         material_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("crumbs"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/crumbs.wgsl",
@@ -393,7 +393,7 @@ impl WorldGpu {
                 data.extend_from_slice(&colour);
                 data.push(1.0);
             }
-            let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let instances = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("crumb instances"),
                 contents: bytemuck::cast_slice(&data),
                 usage: wgpu::BufferUsages::VERTEX,
@@ -408,7 +408,7 @@ impl WorldGpu {
             }
             uniform[12] = field.max_distance;
             uniform[13] = field.fade_length.min(field.max_distance);
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("crumb field"),
                 contents: bytemuck::cast_slice(&uniform),
                 usage: wgpu::BufferUsages::UNIFORM,

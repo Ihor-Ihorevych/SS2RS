@@ -7,7 +7,7 @@
 
 use ss2_game::entities::GameplayWorld;
 use ss2_game::weapon_data::{WEAPON_STEMS, WeaponDataCache};
-use ss2_game::weapon_switch::{PlayerWeapons, is_doubled};
+use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_render::Renderer;
 use ss2_vfs::Vfs;
 
@@ -21,8 +21,11 @@ pub(crate) enum PlayStep {
     Kind(String),
     /// A tool a character may hold.
     Tool(String),
-    /// A weapon in one hand, by its index and whether it is the left hand.
-    Weapon(u16, bool),
+    /// A weapon as it is held, in either hand, by its index.
+    Weapon(u16),
+    /// The numbers alone of a weapon the level does not have: whoever is given it changes to it before its model is
+    /// read ([`crate::late_steps`]).
+    Numbers(u16),
     /// The body of a player seen from outside.
     Body,
     /// A weapon in the hands of such a body.
@@ -49,13 +52,14 @@ pub(crate) fn look_models(vfs: &dyn Vfs, session: &ss2_game::play::PlaySession) 
     models
 }
 
-/// What to read for the level of `gameplay`. `combo` is the session's combo weapons option: with it any weapon may be
-/// in the left hand, without it only the doubled ones. `bodies`: players are seen from outside, the others of a co-op
-/// game or oneself.
+/// The name the numbers of a weapon are set aside under by a plan, with the weapon's number.
+pub(crate) const NUMBERS: &str = "weapon numbers";
+
+/// What to read for the level of `gameplay`. `bodies`: players are seen from outside, the others of a co-op game or
+/// oneself.
 pub(crate) fn steps(
     gameplay: &GameplayWorld,
     inventory: Option<&PlayerWeapons>,
-    combo: bool,
     bodies: bool,
     looks: &[String],
 ) -> Vec<PlayStep> {
@@ -72,20 +76,30 @@ pub(crate) fn steps(
     let found = gameplay.level_weapons();
     let owned = inventory.map(PlayerWeapons::owned);
     for &(index, _) in WEAPON_STEMS {
-        // Those he carries and those the level holds. Any other is read when it is first taken up.
+        // Those he carries and those the level holds. Any other is read by threads when he is given it.
         if !owned.is_some_and(|o| o.contains(index)) && !found.contains(&index) {
+            out.push(PlayStep::Numbers(index));
             continue;
         }
-        out.push(PlayStep::Weapon(index, false));
-        // The Uzi and the Colt are in both hands.
-        if combo || is_doubled(index) {
-            out.push(PlayStep::Weapon(index, true));
-        }
+        out.push(PlayStep::Weapon(index));
         if bodies {
             out.push(PlayStep::Held(index));
         }
     }
     out
+}
+
+/// Have the numbers of weapon `index`: a plan's, or read here.
+fn numbers(vfs: &dyn Vfs, weapons: &mut WeaponDataCache, index: u16) {
+    if weapons.is_loaded(index) {
+        return;
+    }
+    match crate::load_ahead::taken(NUMBERS, &index.to_string()) {
+        Some(data) => weapons.insert(index, data),
+        None => {
+            weapons.get(vfs, index);
+        }
+    }
 }
 
 impl PlayStep {
@@ -101,9 +115,14 @@ impl PlayStep {
         match self {
             Self::Kind(params) => puppets.preload(renderer, vfs, params),
             Self::Tool(path) => puppets.load_tools(renderer, vfs, std::slice::from_ref(path)),
-            Self::Weapon(index, left) => {
-                weapons.get(vfs, *index);
-                views.get(renderer, vfs, *index, *left);
+            Self::Weapon(index) => {
+                numbers(vfs, weapons, *index);
+                puppets.read_tools(vfs, *index);
+                views.get(renderer, vfs, *index, false);
+            }
+            Self::Numbers(index) => {
+                numbers(vfs, weapons, *index);
+                puppets.read_tools(vfs, *index);
             }
             Self::Body => crate::puppet_render::preload_body(renderer, vfs, puppets),
             Self::Held(weapon) => {
@@ -118,7 +137,7 @@ impl PlayStep {
         match self {
             Self::Kind(_) => "enemy",
             Self::Tool(_) => "tool",
-            Self::Weapon(..) => "weapon",
+            Self::Weapon(_) | Self::Numbers(_) => "weapon",
             Self::Body => "player",
             Self::Held(_) => "held weapon",
             Self::Look(_) => "character",
@@ -175,10 +194,13 @@ mod tests {
         // Asked for as steps of the entry, after the body of Sam, only where bodies are shown.
         let looks = look_models(&vfs, &session);
         let gameplay = GameplayWorld::new();
-        let with = steps(&gameplay, None, false, true, &looks);
+        let with = steps(&gameplay, None, true, &looks);
         let named = |s: &PlayStep| matches!(s, PlayStep::Look(_));
         assert_eq!(with.iter().filter(|s| named(s)).count(), 2);
-        assert_eq!(steps(&gameplay, None, false, false, &looks).len(), 0);
+        let without = steps(&gameplay, None, false, &looks);
+        // Of the weapons only their numbers: the level has none.
+        assert!(without.iter().all(|s| matches!(s, PlayStep::Numbers(_))));
+        assert_eq!(without.len(), WEAPON_STEMS.len());
     }
 
     #[test]
@@ -201,7 +223,7 @@ mod tests {
         let mut puppets = PuppetModelCache::new();
         let mut weapons = WeaponDataCache::new(false);
         let mut views = ViewModelCache::default();
-        for step in steps(&gameplay, None, false, true, &[]) {
+        for step in steps(&gameplay, None, true, &[]) {
             step.run(&mut renderer, &vfs, &mut puppets, &mut weapons, &mut views);
         }
         let kinds = gameplay.puppet_kinds();
@@ -211,17 +233,13 @@ mod tests {
         }
         // The shotgun is a spawner's: not among the items of the level as it starts.
         assert!(weapons.is_loaded(AUTO_SHOTGUN));
-        assert!(views.holds(AUTO_SHOTGUN, false));
-        assert!(!views.holds(AUTO_SHOTGUN, true));
+        assert!(views.holds(AUTO_SHOTGUN));
         // Read only if the level has it (lying, made by a spawner or given by a chapter, T08-112) or it is carried;
         // one that is none of these is read when it is first taken up.
-        assert_eq!(
-            views.holds(COLT, false),
-            gameplay.level_weapons().contains(&COLT)
-        );
+        assert_eq!(views.holds(COLT), gameplay.level_weapons().contains(&COLT));
         // The bodies of the players of a co-op game, only when there may be some.
         let count = |bodies| {
-            let all = steps(&gameplay, None, false, bodies, &[]);
+            let all = steps(&gameplay, None, bodies, &[]);
             let of = |s: &&PlayStep| matches!(s, PlayStep::Body | PlayStep::Held(_));
             all.iter().filter(of).count()
         };

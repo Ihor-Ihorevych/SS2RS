@@ -68,11 +68,12 @@ use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, StandaloneModel, load_model_parted_by_bone, load_world_models};
-use ss2_world::scene::ModelData;
+use ss2_world::scene::{ModelData, ModelPart};
 
 use crate::level_session::{
     GlassPart, alpha_cutoff, create_part_mesh, model_part_uvs, pass_looks, shade_look,
 };
+use crate::load_ahead::{Prepared, key_of, memo};
 use crate::vis_things::VisThings;
 
 /// One model of an item, uploaded once and shared by every item whose record names it (module
@@ -329,6 +330,27 @@ fn upload(
     })
 }
 
+/// The name the two parts of a swung platform are set aside under by a plan, with [`parted_key`].
+const PARTED: &str = "parted model";
+
+fn parted_key(model_path: &str, bone: &str) -> String {
+    format!("{} {bone}", key_of(model_path))
+}
+
+/// A model and the parts of it that a bone moves, or why there are none.
+type ReadParted = Result<(StandaloneModel, Vec<ModelPart>), String>;
+
+fn read_parted(vfs: &dyn Vfs, model_path: &str, bone: &str) -> ReadParted {
+    let path = VfsPath::new(model_path).map_err(|e| e.to_string())?;
+    load_model_parted_by_bone(vfs, &path, bone, &LoadOptions::default()).map_err(|e| e.to_string())
+}
+
+/// Read the platform at `model_path` for the step that loads its parts ([`ItemModelCache::load_parted`]).
+pub(crate) fn plan_parted(vfs: &dyn Vfs, model_path: &str, bone: &str, out: &mut Prepared) {
+    let read = read_parted(vfs, model_path, bone);
+    out.put(PARTED, &parted_key(model_path, bone), read);
+}
+
 /// The model of a swung platform, uploaded as the part that stays and the part the bone `bone`
 /// moves (module docs).
 fn load_parted(
@@ -337,8 +359,10 @@ fn load_parted(
     model_path: &str,
     bone: &str,
 ) -> Option<[ItemModel; 2]> {
-    let path = VfsPath::new(model_path).ok()?;
-    let (rest, moved) = match load_model_parted_by_bone(vfs, &path, bone, &LoadOptions::default()) {
+    let read = memo(PARTED, &parted_key(model_path, bone), || {
+        read_parted(vfs, model_path, bone)
+    });
+    let (rest, moved) = match read {
         Ok(parted) => parted,
         Err(e) => {
             tracing::warn!(model = model_path, bone, error = %e, "platform not drawn in parts");
@@ -562,6 +586,17 @@ impl ItemModelCache {
         self.models.get(model_path).map_or(&[], Vec::as_slice)
     }
 
+    /// Read and upload the two parts of the platform at `model_path` now, not in the frame its slab first swings (T03-109).
+    pub(crate) fn load_parted(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        model_path: &str,
+        bone: &str,
+    ) {
+        self.get_or_load_parted(renderer, vfs, model_path, bone);
+    }
+
     /// The model `model_path` in its two parts about the bone `bone`, loaded the first time.
     fn get_or_load_parted(
         &mut self,
@@ -656,6 +691,14 @@ pub(crate) fn warm_paths(
             .map(|(_, model, _)| (*model).to_string()),
     );
     paths
+}
+
+/// The platforms whose slab can swing, each model once: its path and the bone that moves the slab.
+pub(crate) fn hinged_models(world: &GameplayWorld) -> BTreeSet<(String, String)> {
+    let props = world.alive_props();
+    props
+        .filter_map(|p| Some((p.model_path.clone()?, p.hinged_bone()?.to_owned())))
+        .collect()
 }
 
 /// Resolve every still-in-the-world item's own model and build one static [`WorldBatch`] per

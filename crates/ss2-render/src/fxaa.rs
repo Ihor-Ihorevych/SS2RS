@@ -6,6 +6,7 @@
 //! The shader is `fxaa.wgsl`; its tuning is [`FxaaSettings`], the usual values of the algorithm.
 
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 use ss2_render_api::anti_aliasing::FxaaSettings;
 
@@ -31,7 +32,7 @@ pub(crate) struct FxaaGpu {
 
 impl FxaaGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("fxaa"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "fxaa.wgsl",
@@ -105,7 +106,7 @@ impl FxaaGpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("fxaa params"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,

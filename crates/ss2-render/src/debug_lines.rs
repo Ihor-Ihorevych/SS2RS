@@ -13,11 +13,11 @@
 
 use ss2_core::math::Mat4;
 use ss2_render_api::{DebugLine, ScreenLabel};
-use wgpu::util::DeviceExt;
 
 use crate::UiFrame;
 use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 use crate::world::{DEPTH_FORMAT, multisample};
 
 /// One debug-line vertex: a world-space position and a straight (non-premultiplied) linear colour.
@@ -43,14 +43,14 @@ pub(crate) struct DebugLinesGpu {
 
 impl DebugLinesGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("debug lines"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "debug_lines.wgsl",
                 include_str!("debug_lines.wgsl"),
             )),
         });
-        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let camera_buffer = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("debug lines camera"),
             size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -211,7 +211,7 @@ fn vertex_buffer(device: &wgpu::Device, vertices: &[DebugVertex]) -> Option<(wgp
     if vertices.is_empty() {
         return None;
     }
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("debug lines vertices"),
         contents: bytemuck::cast_slice(vertices),
         usage: wgpu::BufferUsages::VERTEX,
