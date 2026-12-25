@@ -233,6 +233,21 @@ impl Rig {
         }
     }
 
+    /// Where the player stands, whether he sits in the ride, a scene's camera, deaths: what moves a ride away.
+    fn what(&self) -> String {
+        let s = self.d.session();
+        format!(
+            "tool says riding {}, session says riding {}, scene camera {}, deaths {}, respawns {}, health {:.0}, feet {:.1}",
+            self.riding(),
+            s.riding().is_some(),
+            s.gameplay().current_camera().is_some(),
+            s.deaths(),
+            s.respawns(),
+            s.health(),
+            s.feet(),
+        )
+    }
+
     fn riding(&self) -> bool {
         self.d.playing().is_some() && self.d.session().riding() == Some(self.ride)
     }
@@ -244,6 +259,7 @@ impl Rig {
         }
         let end = self.d.time() + seconds;
         let mut out: Vec<Sample> = Vec::new();
+        let mut gone = false;
         let trace = std::env::var_os("SS2_RIDES_TRACE").is_some();
         while self.d.time() < end {
             if let Some(direction) = look
@@ -268,18 +284,25 @@ impl Rig {
                 break;
             }
             let now = self.sample();
+            if self.d.session().gameplay().puppet(self.ride).is_none() && !gone {
+                gone = true;
+                eprintln!(
+                    "RIDES note: the ride is gone from the world at t={:.2}: {}",
+                    now.t,
+                    self.what(),
+                );
+            }
             if let Some(before) = out.last()
                 && (now.at - before.at).length() > 20.0
             {
                 // A scene, a respawn or a script moved it: not the craft's own travel.
                 eprintln!(
-                    "RIDES note: the ride jumped {:.0} m in one frame at t={:.2}, from {:.1} to {:.1}, riding {}, health {:?}",
+                    "RIDES note: the ride jumped {:.0} m in one frame at t={:.2}, from {:.1} to {:.1}: {}",
                     (now.at - before.at).length(),
                     now.t,
                     before.at,
                     now.at,
-                    self.riding(),
-                    self.d.playing().map(|_| self.d.session().health()),
+                    self.what(),
                 );
                 break;
             }
@@ -376,7 +399,16 @@ fn motion(samples: &[Sample]) -> String {
 fn offer(level: &str, index: usize, d: &mut Driver, ride: EntityId) {
     let g = d.session().gameplay();
     let Some(seat) = g.open_seat(ride) else {
-        eprintln!("RIDES offer {level} #{index}: no seat a player may take");
+        let riders = g.riders_of(ride);
+        eprintln!(
+            "RIDES offer {level} #{index}: no seat a player may take; riders {riders:?} ({}), alive {:?}",
+            riders
+                .iter()
+                .map(|r| g.puppet(*r).map_or("?".into(), |p| format!("health {:.0}", p.health)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            g.puppet(ride).map(|p| p.alive),
+        );
         return;
     };
     let Some(at) = g.seat_point(ride, seat) else {

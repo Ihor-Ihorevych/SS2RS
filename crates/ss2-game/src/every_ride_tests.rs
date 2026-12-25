@@ -447,7 +447,7 @@ fn ends(kind: &Kind, world: &GameplayWorld, flies: bool) {
 /// What a ride shows of a rider and itself, to tell before from after.
 fn state(s: &PlaySession, ride: ss2_sim::EntityId) -> String {
     let puppet = s.gameplay().puppet(ride);
-    let speed = puppet.map_or(0.0, |p| flat(p.velocity).length());
+    let speed = puppet.map_or(0.0, |p| flat(p.velocity));
     format!(
         "riding {} at {:.1} speed {speed:.1} ammo {:?}/{:?} ride health {:?} camera {:.1} player {:.0} weapons down {}",
         s.riding().is_some(),
@@ -664,6 +664,24 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
         (there - here).length(),
         client.camera().position.distance(here)
     );
+    // The view turned a quarter turn to the right: the craft's heading (or a turret's gun) follows.
+    let heading = |s: &PlaySession, id| pose(s, id).1.to_degrees();
+    let (host_was, client_was) = (heading(&host, ride), heading(&client, own));
+    run(
+        &mut host,
+        &mut client,
+        NetInput {
+            yaw: -1.5,
+            ..NetInput::default()
+        },
+        90,
+    );
+    eprintln!(
+        "{tag}: view turned 86 deg right: host's ride turned {:+.0} deg, replica's {:+.0} deg",
+        heading(&host, ride) - host_was,
+        heading(&client, own) - client_was
+    );
+    let _ = host.take_combat_fx();
     run(
         &mut host,
         &mut client,
@@ -673,8 +691,9 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
         },
         60,
     );
+    let shots = host.take_combat_fx().len();
     eprintln!(
-        "{tag}: fired 1 s: host ammo {ammo0:?} -> {:?}/{:?}, replica's {:?}/{:?}",
+        "{tag}: fired 1 s: {shots} effects on the host, host ammo {ammo0:?} -> {:?}/{:?}, replica's {:?}/{:?}",
         host.gameplay().ride_ammo(ride, 0),
         host.gameplay().ride_ammo(ride, 1),
         client.gameplay().ride_ammo(own, 0),
