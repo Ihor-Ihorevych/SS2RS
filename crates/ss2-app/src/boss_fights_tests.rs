@@ -117,7 +117,9 @@ impl Watch {
             || what.starts_with("INVULNERABLE")
             || what.starts_with("VULNERABLE")
             || what.starts_with("SCENE begins")
-            || (what.starts_with("EVENT") && what.contains("Started@") && !what.contains("Next Level"));
+            || (what.starts_with("EVENT")
+                && what.contains("Started@")
+                && !what.contains("Next Level"));
         if is_mark {
             self.marks.push((d.time(), what.chars().take(60).collect()));
         }
@@ -143,7 +145,9 @@ fn boss_view(d: &Driver) -> Option<BossView> {
     let path = BOSS_PATH.with(|b| b.borrow().clone())?;
     let id = g
         .alive_puppets()
-        .filter(|p| p.alive && p.max_health >= 1000.0 && p.params_path.as_deref() == Some(path.as_str()))
+        .filter(|p| {
+            p.alive && p.max_health >= 1000.0 && p.params_path.as_deref() == Some(path.as_str())
+        })
         .map(|p| p.entity)
         .next()?;
     view_of(d, id)
@@ -264,13 +268,19 @@ impl Watch {
                 "Booted@",
             ];
             if NOISE.iter().any(|n| e.starts_with(n)) {
-                *self.quiet.entry(e.split('@').next().unwrap_or("").to_string()).or_insert(0) += 1;
+                *self
+                    .quiet
+                    .entry(e.split('@').next().unwrap_or("").to_string())
+                    .or_insert(0) += 1;
                 continue;
             }
             // A script that sends the same event every second says it once in twenty.
             let last = self.said.get(e).copied().unwrap_or(f32::MIN);
             if *t - last < 20.0 && last > f32::MIN && !e.contains("Died") {
-                *self.quiet.entry(e.split('@').next().unwrap_or("").to_string()).or_insert(0) += 1;
+                *self
+                    .quiet
+                    .entry(e.split('@').next().unwrap_or("").to_string())
+                    .or_insert(0) += 1;
                 continue;
             }
             self.said.insert(e.clone(), *t);
@@ -301,13 +311,23 @@ impl Watch {
                     d,
                     &format!(
                         "{} (health {health:.0}/{max:.0})",
-                        if invulnerable { "INVULNERABLE" } else { "VULNERABLE" }
+                        if invulnerable {
+                            "INVULNERABLE"
+                        } else {
+                            "VULNERABLE"
+                        }
                     ),
                 );
                 self.invulnerable = Some(invulnerable);
             }
             if self.alive != Some(alive) {
-                self.say(d, &format!("{} (health {health:.0})", if alive { "ALIVE" } else { "DIED" }));
+                self.say(
+                    d,
+                    &format!(
+                        "{} (health {health:.0})",
+                        if alive { "ALIVE" } else { "DIED" }
+                    ),
+                );
                 self.alive = Some(alive);
             }
             if self.anim != anim {
@@ -320,13 +340,16 @@ impl Watch {
         }
         // The bar.
         let bar = d.session().gameplay().boss_bar();
-        let key = bar.as_ref().map(|(n, f)| (n.clone(), (f * 100.0).round() as i32));
+        let key = bar
+            .as_ref()
+            .map(|(n, f)| (n.clone(), (f * 100.0).round() as i32));
         if key.as_ref().map(|k| &k.0) != self.bar.as_ref().map(|k| &k.0) {
             self.say(
                 d,
                 &format!(
                     "BAR {} (the script's name {:?}, the character's {:?})",
-                    key.as_ref().map_or("gone".to_string(), |k| format!("shown at {}%", k.1)),
+                    key.as_ref()
+                        .map_or("gone".to_string(), |k| format!("shown at {}%", k.1)),
                     bar.as_ref().map(|b| b.0.clone()),
                     self.bar_name(d)
                 ),
@@ -387,11 +410,18 @@ impl Watch {
                 }
             }
             if helpers != self.helpers {
-                let text: Vec<String> = helpers
-                    .iter()
-                    .map(|(k, n)| format!("{k} x{n}"))
-                    .collect();
-                self.say(d, &format!("HELPERS {}", if text.is_empty() { "none".into() } else { text.join(", ") }));
+                let text: Vec<String> = helpers.iter().map(|(k, n)| format!("{k} x{n}")).collect();
+                self.say(
+                    d,
+                    &format!(
+                        "HELPERS {}",
+                        if text.is_empty() {
+                            "none".into()
+                        } else {
+                            text.join(", ")
+                        }
+                    ),
+                );
                 self.helpers = helpers;
             }
         }
@@ -408,7 +438,10 @@ impl Watch {
                 if self.ride_key != Some((key, ammo)) {
                     let name = p.params_path.as_deref().map_or("?", short).to_string();
                     let (health, max) = (p.health, p.max_health);
-                    self.say(d, &format!("RIDE {name} health {health:.0}/{max:.0} ammunition {ammo:?}"));
+                    self.say(
+                        d,
+                        &format!("RIDE {name} health {health:.0}/{max:.0} ammunition {ammo:?}"),
+                    );
                     self.ride_key = Some((key, ammo));
                 }
             }
@@ -417,7 +450,10 @@ impl Watch {
         }
         // Ammunition spent.
         if let Some(counts) = d.playing().and_then(|p| p.weapons.as_ref()).map(|w| {
-            AmmoKind::ALL.iter().map(|k| w.ammo().count(*k)).collect::<Vec<u32>>()
+            AmmoKind::ALL
+                .iter()
+                .map(|k| w.ammo().count(*k))
+                .collect::<Vec<u32>>()
         }) {
             if let Some(last) = &self.last_ammo {
                 for (i, kind) in AmmoKind::ALL.iter().enumerate() {
@@ -544,7 +580,10 @@ impl Watch {
                 .collect::<Vec<_>>()
                 .join("; ")
         );
-        eprintln!("ammunition spent (drops of the count, refills not counted): {:?}", self.spent);
+        eprintln!(
+            "ammunition spent (drops of the count, refills not counted): {:?}",
+            self.spent
+        );
         eprintln!(
             "events not printed: {}",
             self.quiet
@@ -579,7 +618,8 @@ fn pick_weapon(d: &mut Driver) {
     };
     let usable = |i: u16| {
         weapons.owned().contains(i)
-            && weapon_data::weapon_ammo(i).is_none_or(|(kind, cost)| weapons.ammo().count(kind) >= cost)
+            && weapon_data::weapon_ammo(i)
+                .is_none_or(|(kind, cost)| weapons.ammo().count(kind) >= cost)
     };
     let want = ORDER.iter().copied().find(|&i| usable(i));
     let (current, switching) = (weapons.current(), weapons.is_switching());
@@ -649,8 +689,10 @@ impl Bot {
             best: f32::MAX,
             best_at: 0.0,
             // The Pyramid is fought from a fighter, which has guns of its own.
-            refill: level != "7_7_mental" && env("SS2_BOSSES_LOADOUT").is_none_or(|l| l == "minigun"),
-            picks: level != "7_7_mental" && env("SS2_BOSSES_LOADOUT").is_some_and(|l| l != "minigun"),
+            refill: level != "7_7_mental"
+                && env("SS2_BOSSES_LOADOUT").is_none_or(|l| l == "minigun"),
+            picks: level != "7_7_mental"
+                && env("SS2_BOSSES_LOADOUT").is_some_and(|l| l != "minigun"),
             next_pick: 0.0,
             role: Role::of(level),
             ground: 0.0,
@@ -727,7 +769,11 @@ impl Bot {
 
     /// Kleerofski: while the circle is not closed, the hands that are shut are shot open.
     fn hands_to_open(&self, d: &Driver) -> bool {
-        !d.seen("CircleClosed@LastDiamond") && d.session().gameplay().diamond_hands().any(|h| h.health() > 0)
+        !d.seen("CircleClosed@LastDiamond")
+            && d.session()
+                .gameplay()
+                .diamond_hands()
+                .any(|h| h.health() > 0)
     }
 
     fn step_hands(&mut self, d: &mut Driver) {
@@ -752,7 +798,11 @@ impl Bot {
             let spot = |n: u32| {
                 let angle = n as f32 * 0.9;
                 let distance = 20.0 + (n % 5) as f32 * 8.0;
-                Vec3::new(at.x + angle.cos() * distance, ground, at.z + angle.sin() * distance)
+                Vec3::new(
+                    at.x + angle.cos() * distance,
+                    ground,
+                    at.z + angle.sin() * distance,
+                )
             };
             if let Some(n) = (tries..tries + 120).find(|&n| d.can_shoot_from(spot(n), at)) {
                 d.teleport(spot(n));
@@ -776,13 +826,24 @@ impl Bot {
         let g = d.session().gameplay();
         let turret = g
             .alive_puppets()
-            .find(|p| p.params_path.as_deref().is_some_and(|s| s.ends_with("Turret_CrossBow.ep")))
+            .find(|p| {
+                p.params_path
+                    .as_deref()
+                    .is_some_and(|s| s.ends_with("Turret_CrossBow.ep"))
+            })
             .map(|p| (p.entity, p.position));
         let boss = boss_view(d).map(|b| (b.1, b.4));
-        let aim = g.boss().and_then(|(id, _)| g.puppet(id)).map(|p| p.aim_point());
+        let aim = g
+            .boss()
+            .and_then(|(id, _)| g.puppet(id))
+            .map(|p| p.aim_point());
         let arrows: Vec<Vec3> = g
             .alive_items()
-            .filter(|i| i.model_path.as_deref().is_some_and(|m| m.ends_with("CrossBow_Item.mdl")))
+            .filter(|i| {
+                i.model_path
+                    .as_deref()
+                    .is_some_and(|m| m.ends_with("CrossBow_Item.mdl"))
+            })
             .map(|i| i.position)
             .collect();
         let held = g.custom_data(me);
@@ -820,7 +881,10 @@ impl Bot {
         if held < 8 && !arrows.is_empty() {
             // The nearest arrow lying about.
             let feet = d.session().feet();
-            if let Some(a) = arrows.iter().min_by(|a, b| a.distance(feet).total_cmp(&b.distance(feet))) {
+            if let Some(a) = arrows
+                .iter()
+                .min_by(|a, b| a.distance(feet).total_cmp(&b.distance(feet)))
+            {
                 d.teleport(*a);
             }
         } else if held > 0 {
@@ -845,7 +909,11 @@ impl Bot {
             .session()
             .gameplay()
             .alive_puppets()
-            .filter(|p| p.params_path.as_deref().is_some_and(|p| p.contains("PlayerHelicopter")))
+            .filter(|p| {
+                p.params_path
+                    .as_deref()
+                    .is_some_and(|p| p.contains("PlayerHelicopter"))
+            })
             .map(|p| p.entity)
             .max_by_key(|e| e.to_u64());
         if d.session().riding().is_none() {
@@ -862,7 +930,9 @@ impl Bot {
                     let angle = n as f32 * 0.7;
                     at + Vec3::new(angle.cos() * 130.0, 1.0, angle.sin() * 130.0)
                 };
-                if let Some(n) = (self.attempt..self.attempt + 40).find(|&n| d.can_shoot_from(spot(n), aim)) {
+                if let Some(n) =
+                    (self.attempt..self.attempt + 40).find(|&n| d.can_shoot_from(spot(n), aim))
+                {
                     d.teleport(spot(n));
                     self.attempt = n + 1;
                 }
@@ -882,7 +952,12 @@ impl Bot {
             r.health = r.max_health;
             self.mended += 1;
         }
-        let aim = d.session().gameplay().puppet(id).map(|p| p.aim_point()).unwrap_or(at);
+        let aim = d
+            .session()
+            .gameplay()
+            .puppet(id)
+            .map(|p| p.aim_point())
+            .unwrap_or(at);
         d.playing_mut().session.look_at(aim);
         // One press a shot: the fire key starts the rockets' series.
         d.set_firing(!d.firing);
@@ -904,7 +979,9 @@ impl Bot {
             d.set_firing(false);
             return;
         };
-        let crystal = p.world_from_model().transform_point3(Vec3::new(0.0, 40.0, -28.0));
+        let crystal = p
+            .world_from_model()
+            .transform_point3(Vec3::new(0.0, 40.0, -28.0));
         let z = p.position.z;
         let gap = d.session().feet().z - (z + 205.0);
         if self.back != (gap < if self.back { 150.0 } else { 60.0 }) {
@@ -925,8 +1002,11 @@ impl Bot {
 
 /// The app on the level, with the players and the difficulty `SS2_BOSSES_PLAYERS` and `SS2_BOSSES_DIFFICULTY` ask for.
 fn start_driver(level: &str) -> Option<Driver> {
-    let chapter = env("SS2_BOSSES_CHAPTER").or_else(|| (level == "7_7_mental").then(|| "Boss_Fight_Chapter".to_string()));
-    let players: usize = env("SS2_BOSSES_PLAYERS").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let chapter = env("SS2_BOSSES_CHAPTER")
+        .or_else(|| (level == "7_7_mental").then(|| "Boss_Fight_Chapter".to_string()));
+    let players: usize = env("SS2_BOSSES_PLAYERS")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
     let difficulty = env("SS2_BOSSES_DIFFICULTY");
     Driver::start_with(level, chapter.as_deref(), |a, _| {
         if let Some(name) = &difficulty
@@ -966,7 +1046,13 @@ fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
             .collect();
         let ammo: Vec<String> = ss2_game::weapon_data::AmmoKind::ALL
             .iter()
-            .map(|k| format!("{k:?} {}/{}", weapons.ammo().count(*k), weapons.ammo().cap(*k)))
+            .map(|k| {
+                format!(
+                    "{k:?} {}/{}",
+                    weapons.ammo().count(*k),
+                    weapons.ammo().cap(*k)
+                )
+            })
             .collect();
         w.say(
             &d,
@@ -987,7 +1073,9 @@ fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
 }
 
 fn max_seconds() -> f32 {
-    env("SS2_BOSSES_MAX").and_then(|v| v.parse().ok()).unwrap_or(1500.0)
+    env("SS2_BOSSES_MAX")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500.0)
 }
 
 /// A bullet of `amount` from the player on the puppet `id`; its health after (0 once it is gone).
@@ -1042,7 +1130,11 @@ fn snapshot(d: &Driver) -> String {
         .take(6)
         .map(|(e, n)| format!("{n}@{}", g.entity_name(*e).unwrap_or("?")))
         .collect();
-    let chapter = g.current_chapter().and_then(|c| g.entity_name(c)).unwrap_or("-").to_string();
+    let chapter = g
+        .current_chapter()
+        .and_then(|c| g.entity_name(c))
+        .unwrap_or("-")
+        .to_string();
     match boss {
         Some((_, at, health, max, alive, invulnerable, state, anim)) => format!(
             "boss {health:.0}/{max:.0} {} {} {state} {} at {at:.0?}; bar {bar:?}; chapter {chapter}; players {}, player {:.0}+{:.0} at {:.0?} (deaths {}), riding {}; awaiting {awaiting:?}",
@@ -1095,21 +1187,33 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
         if dead_at.is_none() && w.alive == Some(false) {
             dead_at = Some(d.time());
         }
-        if action != Action::Nothing && done_at.is_none() && w.marks.len() > nth && w.marks[nth].0 < d.time() {
+        if action != Action::Nothing
+            && done_at.is_none()
+            && w.marks.len() > nth
+            && w.marks[nth].0 < d.time()
+        {
             // The change is on the screen; now it happens.
             done_at = Some(d.time());
-            w.say(&d, &format!("ACTION {action:?} at change {nth} ({}); before: {}", w.marks[nth].1, snapshot(&d)));
+            w.say(
+                &d,
+                &format!(
+                    "ACTION {action:?} at change {nth} ({}); before: {}",
+                    w.marks[nth].1,
+                    snapshot(&d)
+                ),
+            );
             match action {
                 Action::Die => {
                     // Nothing outside hurts the player, so he is left at one point of health beside the boss (or in
                     // a ride at one point) until something kills him.
                     deaths = d.session().deaths();
                     d.refill = (1.0, 0.0);
-                    let until = d.time() + 60.0;
+                    let until = d.time() + 150.0;
                     let mut next_move = 0.0;
                     while d.time() < until && d.session().deaths() == deaths {
                         if let Some(ride) = d.session().riding() {
-                            if let Some(r) = d.playing_mut().session.gameplay_mut().puppet_mut(ride) {
+                            if let Some(r) = d.playing_mut().session.gameplay_mut().puppet_mut(ride)
+                            {
                                 r.health = 1.0;
                             }
                         } else if d.time() >= next_move
@@ -1123,7 +1227,14 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                             break;
                         }
                     }
-                    w.say(&d, &format!("the player died: deaths {} -> {}", deaths, d.session().deaths()));
+                    w.say(
+                        &d,
+                        &format!(
+                            "the player died: deaths {} -> {}",
+                            deaths,
+                            d.session().deaths()
+                        ),
+                    );
                     // The held fire key does not outlive a death: it is let go, so that the bot presses it again.
                     d.set_firing(false);
                     d.frame();
@@ -1131,11 +1242,20 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                 }
                 Action::KillBoss => {
                     if let Some((id, ..)) = boss_view(&d) {
-                        let at = d.session().gameplay().puppet(id).map(|p| p.aim_point()).unwrap_or(Vec3::ZERO);
+                        let at = d
+                            .session()
+                            .gameplay()
+                            .puppet(id)
+                            .map(|p| p.aim_point())
+                            .unwrap_or(Vec3::ZERO);
                         let after = hit_boss(&mut d, id, at, 1.0e9);
                         w.say(&d, &format!("the boss was hit for 1e9: health now {after}"));
                         for n in 0..4 {
-                            let seen = d.session().gameplay().puppet(id).map(|p| (p.alive, p.health));
+                            let seen = d
+                                .session()
+                                .gameplay()
+                                .puppet(id)
+                                .map(|p| (p.alive, p.health));
                             let events = d.events.len();
                             w.say(&d, &format!("diagnostic frame {n}: puppet (alive, health) {seen:?}, {events} events"));
                             d.frame();
@@ -1164,7 +1284,10 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                             w.observe(&mut d, before);
                         }
                     }
-                    w.say(&d, &format!("the player has been away for 40 s: {}", snapshot(&d)));
+                    w.say(
+                        &d,
+                        &format!("the player has been away for 40 s: {}", snapshot(&d)),
+                    );
                 }
                 Action::SaveLoad => {
                     let folder = tempfile::tempdir().expect("a folder");
@@ -1202,8 +1325,14 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                     }
                 }
                 Action::Join => {
-                    let joined = d.playing_mut().session.seat_player(ss2_game::coop::PlayerSlot(1), "guest");
-                    w.say(&d, &format!("a second player joins: seated {joined}; {}", snapshot(&d)));
+                    let joined = d
+                        .playing_mut()
+                        .session
+                        .seat_player(ss2_game::coop::PlayerSlot(1), "guest");
+                    w.say(
+                        &d,
+                        &format!("a second player joins: seated {joined}; {}", snapshot(&d)),
+                    );
                 }
                 Action::Nothing => {}
             }
@@ -1234,10 +1363,19 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
         ),
     );
     if let Some(p) = d.playing() {
-        w.say(&d, &format!("statistics {:?}", p.session.level_statistics(0)));
+        w.say(
+            &d,
+            &format!("statistics {:?}", p.session.level_statistics(0)),
+        );
     }
     w.sum_up(&d);
-    w.say(&d, &format!("the player's ride was mended {} times (a stand-in for flying out of the way)", bot.mended));
+    w.say(
+        &d,
+        &format!(
+            "the player's ride was mended {} times (a stand-in for flying out of the way)",
+            bot.mended
+        ),
+    );
     if d.playing().is_some() && !d.on_level() {
         d.run_until(30.0, |d| d.playing().is_none());
     }
@@ -1272,7 +1410,10 @@ fn at_every_change(level: &str, action: Action) {
         return;
     };
     for nth in 0..first.marks {
-        eprintln!("======== {level}: {action:?} at change {nth} of {}", first.marks);
+        eprintln!(
+            "======== {level}: {action:?} at change {nth} of {}",
+            first.marks
+        );
         if let Some(e) = play(level, action, nth) {
             eprintln!(
                 "RESULT {level} {action:?}@{nth}: boss died at {:?} s, level left at {:?} s, next {:?}",
