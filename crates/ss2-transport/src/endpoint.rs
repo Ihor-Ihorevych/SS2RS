@@ -1493,7 +1493,8 @@ impl<T: Transport> ClientEndpoint<T> {
                 self.another_host();
             }
             self.unsure = None;
-            self.pending.push(ClientEvent::Connected { slot: unsure.slot });
+            self.pending
+                .push(ClientEvent::Connected { slot: unsure.slot });
         }
         match msg {
             Wire::InputAck { tick } => self.sender.ack(u64::from(tick)),

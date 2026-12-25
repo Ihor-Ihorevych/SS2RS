@@ -559,7 +559,11 @@ impl CoopApp {
             ConnState::Lost(r) => Some((ss2_ui::coop_addr::lost_text(r), true)),
             // T08-114: how long there is hope, so that nobody sits before a picture that never moves again.
             ConnState::Connected(_) if rt.link().reconnect_left_us().is_some() => {
-                let left = rt.link().reconnect_left_us().unwrap_or(0).div_ceil(1_000_000);
+                let left = rt
+                    .link()
+                    .reconnect_left_us()
+                    .unwrap_or(0)
+                    .div_ceil(1_000_000);
                 Some((format!("Reconnecting to the host... {left}"), false))
             }
             ConnState::Connected(_) => match rt.link().snapshot_age_us() {

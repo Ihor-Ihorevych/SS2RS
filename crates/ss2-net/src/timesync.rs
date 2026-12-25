@@ -399,7 +399,10 @@ mod tests {
         assert!(!later(server(70_020_000)));
         assert!(!later(server(70_020_000) - 900_000));
         assert!(later(server(70_020_000) - 1_100_000));
-        assert!(later(server(0) + 3_000_000), "a program that has just begun");
+        assert!(
+            later(server(0) + 3_000_000),
+            "a program that has just begun"
+        );
         assert!(!later(server(90_000_000)), "this machine slept");
     }
 

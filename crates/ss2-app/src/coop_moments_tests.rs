@@ -43,7 +43,10 @@ fn a_host_who_stood_still_does_not_make_the_others_late() {
             let mut worst = 0;
             r.run_with(180, |r, _| worst = worst.max(drawn_late_ms(r, 0)));
             println!("{secs} s, frozen {frozen}: {before} ms before, at most {worst} ms after");
-            assert!(worst <= before + 40, "{secs} s, frozen {frozen}: {before} -> {worst}");
+            assert!(
+                worst <= before + 40,
+                "{secs} s, frozen {frozen}: {before} -> {worst}"
+            );
         }
     }
 }
@@ -90,7 +93,12 @@ fn a_guest_tries_for_as_long_as_his_seat_is_held() {
         let mut r = two_guests();
         r.cut_off(0, secs, |_| {});
         r.seconds(7.0);
-        assert_eq!(r.peers[0].seat(), Some(1), "{secs} s: {:?}", r.peers[0].rt.state());
+        assert_eq!(
+            r.peers[0].seat(),
+            Some(1),
+            "{secs} s: {:?}",
+            r.peers[0].rt.state()
+        );
         settle(&mut r, 6.0);
     }
     // And no longer: the host is gone.

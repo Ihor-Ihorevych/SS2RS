@@ -351,6 +351,10 @@ fn a_client_that_only_could_not_hear_is_back_too() {
     run(&mut host, 13_500_000);
     loses.set(0);
     assert!(run(&mut host, 20_000_000) >= 1);
-    assert!(told.contains(&ClientEvent::Reconnecting), "{:?}", told.len());
+    assert!(
+        told.contains(&ClientEvent::Reconnecting),
+        "{:?}",
+        told.len()
+    );
     assert!(client.is_connected());
 }
