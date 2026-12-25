@@ -7,6 +7,7 @@
 
 use ss2_core::input::NavInput;
 
+use crate::finger;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 
@@ -106,8 +107,8 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
 fn places() -> (Rect, Rect, Rect) {
     (
         stretched(151.0, 112.0, 338.0, 256.0),
-        stretched(215.0, 317.0, 100.0, 32.0),
-        stretched(324.0, 317.0, 100.0, 32.0),
+        finger::taller(stretched(215.0, 317.0, 100.0, 32.0)),
+        finger::taller(stretched(324.0, 317.0, 100.0, 32.0)),
     )
 }
 

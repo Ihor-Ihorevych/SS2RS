@@ -80,14 +80,20 @@ impl MenuSkin {
                 PALE_BLUE,
             );
         }
-        let (arrow_x, last) = (370.0, 112.0 + 24.0 * (view.rows.len().max(1) - 1) as f32);
+        let (arrow_x, last) = (
+            370.0,
+            view.rows
+                .last()
+                .map_or(112.0 * SY, |r| finger::mark_top(r.rect, 10.0 * SY))
+                / SY,
+        );
         if view.more_above {
             let up = HAlign::Left;
-            Self::text(out, verdana, small, "^", arrow_x, 112.0, up, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", arrow_x, 112.0, up);
         }
         if view.more_below {
             let down = HAlign::Left;
-            Self::text(out, verdana, small, "v", arrow_x, last, down, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", arrow_x, last, down);
         }
 
         // The mod under the focus: its name and what its files say, in place of a picture (T13-007).
