@@ -1064,6 +1064,56 @@ fn a_blow_with_a_known_attachment_is_left_to_the_world_to_measure() {
     );
 }
 
+/// T09-868: the fist of a swing and the barrel of a shot are where the upper body is turned at that moment, not where the
+/// clip alone has them.
+#[test]
+fn a_fist_and_a_barrel_go_with_the_turned_body() {
+    let quarter = crate::spine_look::Aiming {
+        model: std::f32::consts::FRAC_PI_2,
+        bend: (0.0, 0.0),
+    };
+    let turned = ExecContext {
+        aiming: quarter,
+        ..ctx()
+    };
+    let at = Vec3::new(0.0, 1.5, -2.0);
+    let want = Vec3::new(-2.0, 1.5, 0.0);
+    let blast = |kind, clip_name| {
+        let places = vec![placed("Fist", at)];
+        clips(
+            vec![clip(
+                clip_name,
+                0.4,
+                vec![blast_at(kind, "Blast", 0.1, places)],
+            )],
+            &[clip_name],
+            &[clip_name],
+            0.0,
+        )
+    };
+    let mut sw = swing();
+    sw.blasts[0].attachment = "Fist".into();
+    let table = blast(BlastKind::Melee, "Swing");
+    let mut rng = Seq(vec![0.5], 0);
+    let mut run = MeleeRun::start(&attack(), Some(&sw), Some(&table), &mut rng, &ctx()).unwrap();
+    let (fires, _) = run_melee(&mut run, |_| turned);
+    let Fire::Melee { blow, .. } = fires[0].1 else {
+        panic!("a blow");
+    };
+    assert!(blow.origin.unwrap().position.distance(want) < 1e-5);
+
+    let mut s = series();
+    s.blasts[0].attachment = "Fist".into();
+    let table = blast(BlastKind::Shoot, "Fire");
+    let mut run =
+        ShootRun::start(&process(), Some(&s), Some(&table), draw(1, true), &ctx()).unwrap();
+    let out = run_series(&mut run, 5.0, |_| turned);
+    let Fire::Shoot { aim, .. } = out.fires[0].1 else {
+        panic!("a projectile");
+    };
+    assert!(aim.origin.unwrap().position.distance(want) < 1e-5);
+}
+
 #[test]
 fn a_blast_whose_attachment_the_model_lacks_lands_nothing_but_unposed_models_keep_the_stand_in() {
     let at = |places| {
@@ -1220,6 +1270,7 @@ fn a_lobbing_series_raises_the_aim_while_it_prepares() {
     };
     let mut s = series();
     s.adjust_pitch = true;
+    s.skip_look_pause = false;
     s.wait_before = 0.5;
     s.blasts = vec![ShootBlast::new("Blast", Some(lob), None)];
     let mut run = start_series(s.clone(), 1, true);
@@ -1234,6 +1285,27 @@ fn a_lobbing_series_raises_the_aim_while_it_prepares() {
     };
     assert!((aim.pitch - raised).abs() < 1e-6);
     assert_eq!(run.added_pitch(), 0.0);
+    // T09-868: a look that turns at a quarter turn a second takes half a second to go up, and as long to come down.
+    let looking = ExecContext {
+        look_speed: std::f32::consts::FRAC_PI_2,
+        ..ctx()
+    };
+    let first = out.fires[0].0;
+    let mut run = ShootRun::start(
+        &process(),
+        Some(&s),
+        Some(&shot_clips()),
+        draw(1, true),
+        &looking,
+    )
+    .unwrap();
+    let slow = run_series(&mut run, 5.0, |_| looking);
+    assert!(near(slow.fires[0].0, first + 0.5), "{:?}", slow.fires);
+    assert!(
+        near(slow.end.unwrap(), out.end.unwrap() + 1.0),
+        "{:?}",
+        slow.end
+    );
     // Without the process's flag, or with a blast that flies straight, the aim stays.
     s.adjust_pitch = false;
     assert_eq!(start_series(s.clone(), 1, true).added_pitch(), 0.0);

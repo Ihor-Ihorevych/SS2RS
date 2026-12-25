@@ -256,6 +256,21 @@ impl RideState {
             .unwrap_or(Surface::DEFAULT)
     }
 
+    /// Nobody waits for riders any more.
+    #[cfg(test)]
+    pub(super) fn forget_waiting(&mut self) {
+        self.waiting.clear();
+    }
+
+    /// The mount list `list`: parameter file, behaviour file and seat of each rider.
+    #[cfg(test)]
+    pub(super) fn placed_with(&self, list: u32) -> Vec<(String, Option<String>, String)> {
+        let mounts = self.mounts.get(&list).into_iter().flatten();
+        mounts
+            .map(|m| (m.params.clone(), m.behavior.clone(), m.seat.clone()))
+            .collect()
+    }
+
     /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
     /// the next think.
     pub(super) fn queue_mounts(&mut self, id: EntityId, record: &Record) {

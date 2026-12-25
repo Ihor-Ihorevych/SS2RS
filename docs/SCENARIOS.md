@@ -80,3 +80,39 @@ the scripts or to what they act on, and to compare the two.
 | `SS2_STARTS_SECONDS` | stand at the level's start | 60 |
 | `SS2_STARTS_CHAPTER_SECONDS` | stand at the start of each later chapter; 0 leaves them out | 0 |
 | `SS2_STARTS_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
+
+## How the enemies fight
+
+`crates/ss2-game/src/every_enemy_tests.rs` (T09-868) takes every character that the 42 campaign levels place or spawn,
+each different parameter file, behaviour and start state once, with the tools, the riders and the mount it comes with,
+and puts it alone on a flat, open place opposite a player. It follows each for half a minute, without a window, and tells
+what it did:
+
+- its **files**: the areas of its behaviour with their distances, moves and choices, each attack with its clip, its
+  events, its blows and shots, and how far its upper body turns;
+- its **fights**, on Normal, at each distance, against a player who stands still, one who walks round it, one behind a
+  wall and one on a tower: when it notices him, where it comes to rest, how often each attack starts, from how far, what
+  it hits and for how much, how near its shots pass, and what looks wrong (`SPOT`: it walks on the spot, `SLIDE`: it
+  slides, `TURNS` and `WAYS`: it trembles, `REFUSED`: an action that could not be done, `AIM POINT OFF BODY`);
+- its **ends**: the player dies or leaves; it is shot with a pistol and with rockets until it dies, set on fire, or its
+  mount or its riders are killed; with its health, the body it leaves, the score, the sounds and the effects.
+
+It judges nothing and fails only on a panic: read what an enemy did beside what its files say. What it prints is game
+content: keep it out of the repository.
+
+```sh
+SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
+  cargo test -p ss2-game --lib every_enemy_fights -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_FIGHTS` | parts of the characters' names, comma separated, or `all` | none: the test does nothing |
+| `SS2_FIGHTS_ONLY` | `list` (who there is, and in which levels), `files`, `fights` or `ends` | all of them |
+| `SS2_FIGHTS_SECONDS` | how long each fight lasts | 30 |
+| `SS2_FIGHTS_METRES` | the distances it starts at, comma separated | 6,20,45 |
+| `SS2_FIGHTS_TRACE` | every how many ticks it tells where each stands and what it does, with each shot on its way | 0: not |
+| `SS2_FIGHTS_PART` | `i/n`: every n-th character from number `i` on, counted from 0 | all of them |
+
+All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
+after a change to the AI, the attacks or the movement, and to compare the two.

@@ -78,8 +78,9 @@ use crate::enemy_attacks::{
 };
 use crate::enemy_bullets::BulletShot;
 use crate::model_attach::Placement;
-use crate::model_clips::{BlastKind, PickedClip, SharedClips};
+use crate::model_clips::{BlastKind, ClipTable, PickedClip, SharedClips};
 use crate::projectile::ProjectileClass;
+use crate::spine_look::{Aiming, Joint};
 
 /// The scheduler's smallest delay: what a "call at once" or a zero wait costs (`main-loop.md`).
 pub const MIN_DELAY: f32 = 1e-5;
@@ -148,11 +149,14 @@ pub struct MeleeRun {
 }
 
 /// One blow of a swing: when it lands, for how much, and its geometry.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PlannedBlow {
     pub(crate) at: f32,
     pub(crate) damage: f32,
     pub(crate) blow: Blow,
+    /// The spine bones its attachment goes with (T09-868).
+    #[serde(default)]
+    joints: Vec<Joint>,
 }
 
 /// The blows of the clip `picked` of the swing `sw`: one at each `Melee blast` event of the clip
@@ -160,7 +164,13 @@ pub(crate) struct PlannedBlow {
 /// attachment the model does not have lands nothing (`puppet-attacks.md` section 7 step 4: the
 /// original prints a complaint and does nothing); that is only said when the model's attachments
 /// are known (the event carries some), else the blow stays and is measured by the stand-in.
-pub(crate) fn planned_blows(picked: &PickedClip, sw: &MeleeSwing, length: f32) -> Vec<PlannedBlow> {
+/// `table` is the clip's, for a swing that goes with what the character looks at.
+pub(crate) fn planned_blows(
+    picked: &PickedClip,
+    sw: &MeleeSwing,
+    length: f32,
+    table: Option<&ClipTable>,
+) -> Vec<PlannedBlow> {
     picked
         .blasts
         .iter()
@@ -174,6 +184,7 @@ pub(crate) fn planned_blows(picked: &PickedClip, sw: &MeleeSwing, length: f32) -
                 at: e.seconds.min(length),
                 damage: blast.damage,
                 blow: blast.blow(e.place(&blast.attachment)),
+                joints: table.map_or_else(Vec::new, |t| t.joints(e, &blast.attachment)),
             })
         })
         .collect()
@@ -210,6 +221,7 @@ impl MeleeRun {
                         radius: attack.range,
                         ..Blow::STAND_IN
                     },
+                    joints: Vec::new(),
                 }],
                 next: 0,
             });
@@ -225,7 +237,7 @@ impl MeleeRun {
             });
         };
         let length = (picked.seconds - table.lerp()).max(MIN_DELAY);
-        let hits = planned_blows(&picked, sw, length);
+        let hits = planned_blows(&picked, sw, length, Some(table));
         Some(Self {
             clip: Some(picked.clip),
             elapsed: 0.0,
@@ -245,7 +257,7 @@ impl MeleeRun {
     pub fn advance(&mut self, dt: f32, ctx: &ExecContext) -> Step {
         self.elapsed += dt;
         let mut fires = Vec::new();
-        while let Some(&planned) = self.hits.get(self.next)
+        while let Some(planned) = self.hits.get(self.next)
             && planned.at <= self.elapsed
         {
             self.next += 1;
@@ -257,9 +269,14 @@ impl MeleeRun {
                 blow_reaches(&planned.blow, ctx)
             };
             if lands {
+                // T09-868: the arm is where the upper body turned and bent it.
+                let turned = |place| ctx.aiming.turned(&place, &planned.joints);
                 fires.push(Fire::Melee {
                     damage: planned.damage,
-                    blow: planned.blow,
+                    blow: Blow {
+                        origin: planned.blow.origin.map(turned),
+                        ..planned.blow
+                    },
                 });
             }
         }
@@ -395,6 +412,9 @@ struct Event {
     blast: String,
     /// The blast's attachment, model space, with the clip posed at this event.
     place: Option<Placement>,
+    /// The spine bones it goes with (T09-868).
+    #[serde(default)]
+    joints: Vec<Joint>,
 }
 
 /// A clip that loops through the series: its events recur every pass.
@@ -441,6 +461,9 @@ pub struct ShootRun {
     /// Blast events fired, which picks the next shoot animation.
     blasts_fired: usize,
     halt: bool,
+    /// How the upper body is turned this tick.
+    #[serde(default)]
+    aiming: Aiming,
     /// The added pitch of the look, radians up, from the pose on ([`Self::added_pitch`]).
     #[serde(default)]
     throw_pitch: f32,
@@ -496,6 +519,7 @@ impl ShootRun {
             blasts_fired: 0,
             halt: draw.stop,
             throw_pitch: 0.0,
+            aiming: Aiming::default(),
             forced: series_forced,
             phase: Phase::Done,
             since_order: 0.0,
@@ -536,6 +560,15 @@ impl ShootRun {
     /// The shots the series spent since the last call: the caller takes them off the puppet's counts.
     pub fn take_ammo_use(&mut self) -> AmmoUse {
         std::mem::take(&mut self.used)
+    }
+
+    /// How long the look takes to go up by the throw's pitch, or down again; 0 for a puppet with no look of its own.
+    fn time_to_raise(&self, ctx: &ExecContext) -> f32 {
+        if ctx.look_speed > 0.0 {
+            self.throw_pitch.abs() / ctx.look_speed
+        } else {
+            0.0
+        }
     }
 
     /// The number of shots this series makes.
@@ -586,6 +619,7 @@ impl ShootRun {
     pub fn advance(&mut self, dt: f32, ctx: &ExecContext) -> Step {
         let mut budget = dt.max(0.0);
         let mut fires = Vec::new();
+        self.aiming = ctx.aiming;
         for _ in 0..MAX_PHASES_PER_TICK {
             let (used, ended) = self.run_phase(budget, ctx, &mut fires);
             budget -= used;
@@ -677,7 +711,7 @@ impl ShootRun {
             for e in &events {
                 let at = k as f32 * pass + e.at;
                 if at >= from && at < to {
-                    self.fire_blast(&e.blast, e.place, fires);
+                    self.fire_blast(&e.blast, self.barrel(e), fires);
                 }
             }
         }
@@ -711,7 +745,7 @@ impl ShootRun {
         let pause = if self.series.skip_look_pause {
             MIN_DELAY
         } else {
-            ctx.turn_time.max(MIN_DELAY)
+            ctx.turn_time.max(self.time_to_raise(ctx)).max(MIN_DELAY)
         };
         Self::timer(pause, After::Pose)
     }
@@ -758,7 +792,7 @@ impl ShootRun {
                 self.clip = None;
                 self.enter_wait_after(ctx)
             }
-            After::LeaveWait => Self::enter_look_back(ctx),
+            After::LeaveWait => self.enter_look_back(ctx),
             After::LookBack => Phase::Done,
         }
     }
@@ -841,6 +875,7 @@ impl ShootRun {
                     at: 0.0,
                     blast: b.id.clone(),
                     place: None,
+                    joints: Vec::new(),
                 })
                 .collect()
         } else {
@@ -848,15 +883,19 @@ impl ShootRun {
                 .iter()
                 .flat_map(|p| p.blasts.iter())
                 .filter(|e| e.kind == BlastKind::Shoot)
-                .map(|e| Event {
-                    at: e.seconds / speed,
-                    blast: e.id.clone(),
-                    place: self
-                        .series
-                        .blasts
-                        .iter()
-                        .find(|b| b.id == e.id)
-                        .and_then(|b| e.place(&b.attachment)),
+                .map(|e| {
+                    let blast = self.series.blasts.iter().find(|b| b.id == e.id);
+                    let barrel = blast.map(|b| b.attachment.as_str());
+                    Event {
+                        at: e.seconds / speed,
+                        blast: e.id.clone(),
+                        place: barrel.and_then(|name| e.place(name)),
+                        joints: self
+                            .clips
+                            .as_ref()
+                            .zip(barrel)
+                            .map_or_else(Vec::new, |(table, name)| table.joints(e, name)),
+                    }
                 })
                 .collect()
         };
@@ -889,10 +928,17 @@ impl ShootRun {
         while let Some(e) = self.events.get(self.next_event)
             && e.at <= until
         {
-            let (blast, place) = (e.blast.clone(), e.place);
+            let (blast, place) = (e.blast.clone(), self.barrel(e));
             self.next_event += 1;
             self.fire_blast(&blast, place, fires);
         }
+    }
+
+    /// Where the barrel of the event `e` is now, with the upper body turned as it is (T09-868).
+    fn barrel(&self, e: &Event) -> Option<Placement> {
+        e.place
+            .as_ref()
+            .map(|place| self.aiming.turned(place, &e.joints))
     }
 
     /// `OnAnimEventShootingBlast`: fire the blast named `id` (an unknown id does nothing).
@@ -977,15 +1023,16 @@ impl ShootRun {
         if self.series.wait_after > 0.0 {
             Self::timer(self.series.wait_after, After::LeaveWait)
         } else {
-            Self::enter_look_back(ctx)
+            self.enter_look_back(ctx)
         }
     }
 
     /// `OnAfterShootingDelayFinished`: the time the look takes back to the default pose
     /// (`GetMatchDesiredLookTime`), then the behaviour is over.
-    fn enter_look_back(ctx: &ExecContext) -> Phase {
-        if ctx.turn_time > MIN_DELAY {
-            Self::timer(ctx.turn_time, After::LookBack)
+    fn enter_look_back(&self, ctx: &ExecContext) -> Phase {
+        let time = ctx.turn_time.max(self.time_to_raise(ctx));
+        if time > MIN_DELAY {
+            Self::timer(time, After::LookBack)
         } else {
             Phase::Done
         }

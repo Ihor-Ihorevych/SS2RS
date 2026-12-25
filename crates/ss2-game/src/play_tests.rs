@@ -2415,6 +2415,121 @@ fn an_enemys_blow_hits_every_player_in_its_reach() {
     assert_eq!(after, [before[0] - 10.0, before[1] - 10.0]);
 }
 
+/// T09-868: a character that shoots while its body is turned away (a tank driving round the player) hits him: the
+/// shot may bend from where the barrel points on the turned upper body, not from where the body faces.
+#[test]
+fn a_shot_bends_from_where_its_barrel_points() {
+    // How far from the player the shot of a shooter goes that stands `aside` degrees off him with its barrel turned
+    // `back` of them.
+    let off = |aside: f32, back: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let target = s.camera().position;
+        let puppet = s.gameplay.puppet_mut(who).unwrap();
+        puppet.model_transform *= ss2_core::math::Mat4::from_rotation_y(aside.to_radians());
+        let aim = ShotAim {
+            spec: crate::aim::AimSpec {
+                decline_heading: 45.0,
+                decline_pitch: 45.0,
+                ..crate::aim::AimSpec::STAND_IN
+            },
+            origin: Some(Placement::new(
+                Vec3::new(0.0, 1.6, 0.0),
+                Quat::from_rotation_y(-back.to_radians()),
+            )),
+            ..ShotAim::STAND_IN
+        };
+        s.fire_enemy_shot(who, EnemyShot::Projectile(flat_class(40.0), 1), aim);
+        let view = s.projectiles().views().next().expect("shot");
+        view.velocity
+            .angle_between(target - view.position)
+            .to_degrees()
+    };
+    assert!(off(90.0, 60.0) < 1.0, "{}", off(90.0, 60.0));
+    // A barrel that stays with the body does not get there.
+    assert!(off(90.0, 0.0) > 40.0);
+    assert!(off(170.0, 60.0) > 50.0);
+}
+
+/// T09-868: a character's look follows its foe as it turns, and with it the angle its upper body takes; a rider's and a
+/// dead one's do not.
+#[test]
+fn a_character_looks_at_its_foe_while_its_body_is_turned_away() {
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 100);
+    let hull = s.hit_hull();
+    s.gameplay.set_player_hull(0, hull);
+    let limits = crate::spine_look::LookLimits {
+        max_heading: 1.0,
+        max_pitch: 0.5,
+        speed: std::f32::consts::FRAC_PI_2,
+    };
+    let puppet = s.gameplay.puppet_mut(who).unwrap();
+    puppet.model_transform *= ss2_core::math::Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        health_bar: Default::default(),
+        stretch: 1.0,
+        view_origin: Vec3::Y * 1.6,
+        view_sitting: None,
+        pose_heights: None,
+        shoot_target: Vec3::Y,
+        max_health: None,
+        healing: None,
+        kick: None,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        look: Some(limits),
+    });
+    let mut bends = Vec::new();
+    for tick in 0..=60 {
+        s.gameplay.turn_looks(tick as f32 / 30.0);
+        let puppet = s.gameplay.puppet(who).unwrap();
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let body = crate::facing::heading_of(rotation * Vec3::NEG_Z);
+        bends.push(puppet.look.unwrap().aiming(&limits, body).bend.0);
+    }
+    assert_eq!(bends[0], 0.0, "ahead at first");
+    assert!((bends[6] - 0.2 * limits.speed).abs() < 0.02, "{}", bends[6]);
+    assert!((bends[60] - 1.0).abs() < 1e-5, "no farther than its limit");
+    s.gameplay.puppet_mut(who).unwrap().fixed_mount = true;
+    s.gameplay.turn_looks(2.1);
+    assert_eq!(s.gameplay.puppet(who).unwrap().look, None);
+}
+
+/// T09-868: an enemy that its own shot kills is nobody's kill: no score, and none for one another enemy's shot killed.
+#[test]
+fn an_enemy_killed_by_an_enemys_blast_gives_the_player_no_score() {
+    let score = |by_player: bool| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let puppet = s.gameplay.puppet_mut(who).unwrap();
+        puppet.kill_score = 50;
+        puppet.health = 10.0;
+        let (own, at) = (puppet.target_id(), puppet.position + Vec3::Y);
+        s.projectiles.spawn(ProjectileSpawn {
+            class: splash_class(400.0, 1.0, 0.03),
+            position: at,
+            direction: Vec3::Y,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: if by_player { PLAYER_TARGET } else { own },
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        for _ in 0..5 {
+            s.update(&PlayInput::default(), DT);
+        }
+        assert!(s.gameplay.puppet(who).is_none_or(|p| !p.alive), "killed");
+        s.game_mode().score()
+    };
+    assert!(score(true) > 0);
+    assert_eq!(score(false), 0);
+}
+
 // ---- T09-015: weapons ----------------------------------------------------------------------
 
 /// A player-owned shell that blows up where it is after `life` seconds: `area` splash at the blast
