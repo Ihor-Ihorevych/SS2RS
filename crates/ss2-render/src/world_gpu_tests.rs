@@ -758,6 +758,7 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
             height: None,
             full_bright: true,
             blend: ParticleBlend::Additive,
+            animation: None,
         }),
         replaces_base: false,
         one_sided: false,
@@ -858,6 +859,7 @@ fn a_static_meshs_tangents_turn_the_bump_map_of_a_reflection() {
                     bump: Some(TiledTexture {
                         texture: bump,
                         uv: [1.0, 1.0, 0.0, 0.0],
+                        second_uv: false,
                     }),
                     bump_power: 1.0,
                     shade: None,
@@ -865,6 +867,7 @@ fn a_static_meshs_tangents_turn_the_bump_map_of_a_reflection() {
                     height: None,
                     full_bright: true,
                     blend: ParticleBlend::Opaque,
+                    animation: None,
                 }),
                 replaces_base: true,
                 one_sided: false,
@@ -914,6 +917,7 @@ fn a_specular_pass_adds_the_highlight_of_the_average_light() {
                 base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
                 detail: None,
                 shade: None,
+                animation: None,
             }),
             replaces_base: false,
             one_sided: false,
@@ -1011,6 +1015,7 @@ fn a_normal_map_turns_the_average_lights_part_of_the_light() {
                     normal: map.map(|texture| TiledTexture {
                         texture,
                         uv: [1.0, 1.0, 0.0, 0.0],
+                        second_uv: false,
                     }),
                     bump_strength: 1.0,
                     specular_colour: [specular; 3],
@@ -1084,6 +1089,7 @@ fn a_first_config_drawn_by_its_own_program_replaces_the_draw() {
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             detail: None,
             shade: None,
+            animation: None,
         }),
         replaces_base: true,
         one_sided: false,
@@ -1159,6 +1165,7 @@ fn a_pass_reads_the_draws_lightmap() {
         base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
         detail: None,
         shade: None,
+        animation: None,
     });
     let mirror = crate::PassLookProgram::Reflection(ReflectionMaterial {
         colour: [0.25, 0.25, 0.25, 1.0],
@@ -1171,6 +1178,7 @@ fn a_pass_reads_the_draws_lightmap() {
         height: None,
         full_bright: true,
         blend: ParticleBlend::Opaque,
+        animation: None,
     });
     let plain = crate::PassLookProgram::Shade(shade_on(grey, false, ParticleBlend::Opaque));
     for (name, program) in [("shiny", shiny), ("mirror", mirror), ("plain", plain)] {
@@ -1196,6 +1204,323 @@ fn a_pass_reads_the_draws_lightmap() {
         let [lit, dark] = shot(true);
         assert!(lit.abs_diff(left) <= 12, "{name}: {lit} of {left}");
         assert!(dark < left / 2, "{name}: {dark} of {left}");
+    }
+}
+
+/// RFC 0013 amendment 62 (T04-154): a specular, a reflection and a normal-mapped pass read a map that says so on the
+/// mesh's second coordinates, on a static and an animated mesh, and a static one's lightmap beside it.
+#[test]
+fn a_pass_reads_a_map_on_the_second_coordinates() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{
+        NormalMappedMaterial, ReflectionMaterial, SceneLight, SceneLightKind, SpecularMaterial,
+        TiledTexture,
+    };
+    use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    // The mesh's own coordinates all fall on the maps' first texel, the second ones run across both.
+    let mut data = square();
+    let across: Vec<[f32; 2]> = data.vertices.iter().map(|v| v.uv).collect();
+    for v in &mut data.vertices {
+        v.uv = [0.25, 0.5];
+    }
+    // The lightmap's run from the top to the bottom.
+    data.lightmap_uvs = Some(across.iter().map(|uv| [uv[1], 0.5]).collect());
+    let still = r.create_shade_mesh(&data, &across, None).unwrap();
+    let plain = r.create_mesh(&data).unwrap();
+    let three = r.create_shade_mesh(&data, &across, Some(&across)).unwrap();
+    let skinned = SkinnedMeshData {
+        vertices: data
+            .vertices
+            .iter()
+            .map(|v| SkinnedVertex {
+                position: v.position,
+                normal: v.normal,
+                uv: v.uv,
+                joints: [0; 4],
+                weights: [1.0, 0.0, 0.0, 0.0],
+                tangent: [0.0; 4],
+            })
+            .collect(),
+        indices: data.indices.clone(),
+        inverse_bind: vec![Mat4::IDENTITY],
+        lightmap_uvs: None,
+    };
+    let moving = r
+        .create_skinned_mesh_with_second_uvs(&skinned, &across)
+        .unwrap();
+    let mut texture = |texels: [[u8; 4]; 2]| {
+        r.create_texture(&TextureData {
+            width: 2,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![texels.concat()],
+            repeat_u: false,
+            repeat_v: false,
+            ..TextureData::solid([255; 4])
+        })
+        .unwrap()
+    };
+    let grey = |v: u8| [v, v, v, 255];
+    // Dark, then light; the normal map: 60 degrees off the surface's normal, then along it.
+    let map = texture([grey(16), grey(128)]);
+    let bumps = texture([[238, 128, 191, 255], [128, 128, 255, 255]]);
+    let lightmap = texture([grey(128), grey(16)]);
+    let middle = texture([grey(128), grey(128)]);
+    let tiled = |texture, second_uv| {
+        Some(TiledTexture {
+            texture,
+            uv: [1.0, 1.0, 0.0, 0.0],
+            second_uv,
+        })
+    };
+    let shiny = |detail, shade| {
+        crate::PassLookProgram::Specular(SpecularMaterial {
+            colour: [0.5, 0.5, 0.5, 1.0],
+            specular_colour: [0.0; 3],
+            power: 1.0,
+            gloss: 0.0,
+            full_bright: true,
+            blend: ParticleBlend::Opaque,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            detail,
+            shade,
+            animation: None,
+        })
+    };
+    let mirror = |second| {
+        crate::PassLookProgram::Reflection(ReflectionMaterial {
+            colour: [0.25, 0.25, 0.25, 1.0],
+            cube: None,
+            fresnel: [0.0, 1.0],
+            bump: None,
+            bump_power: 1.0,
+            shade: tiled(map, second),
+            shade_strength: 1.0,
+            height: None,
+            full_bright: true,
+            blend: ParticleBlend::Opaque,
+            animation: None,
+        })
+    };
+    let bumpy = |second| {
+        crate::PassLookProgram::NormalMapped(NormalMappedMaterial {
+            colour: [1.0; 4],
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            normal: tiled(bumps, second),
+            bump_strength: 1.0,
+            specular_colour: [0.0; 3],
+            power: 1.0,
+            height: None,
+            blend: ParticleBlend::Opaque,
+            animation: None,
+        })
+    };
+    let pass = |program, lightmapped| crate::PassLook {
+        texture: Some(middle),
+        alpha_cutoff: None,
+        program,
+        replaces_base: true,
+        one_sided: false,
+        lightmapped,
+    };
+    // For the normal map: a grey sun behind the eye.
+    r.set_lights(Some(vec![SceneLight {
+        colour: 0x40_4040,
+        ambient: 0x10_1010,
+        dark: false,
+        intensity: 1.0,
+        rotation: Quat::IDENTITY,
+        position: Vec3::ZERO,
+        kind: SceneLightKind::Directional {
+            min: Vec3::splat(-100.0),
+            max: Vec3::splat(100.0),
+            shadow: None,
+        },
+    }]))
+    .unwrap();
+    let shot = |r: &mut Renderer, mesh, program, lit: bool, animated: bool| {
+        let pass = pass(program, lit);
+        r.set_skinned(Vec::new()).unwrap();
+        r.set_world(Vec::new()).unwrap();
+        if animated {
+            r.set_skinned(vec![crate::SkinnedDraw {
+                mesh: moving,
+                texture: None,
+                tint: RED,
+                alpha_cutoff: None,
+                transform: at(-3.0),
+                palette: vec![Mat4::IDENTITY],
+                bounds: ss2_render_api::Aabb::new(
+                    Vec3::new(-1.0, -1.0, 0.0),
+                    Vec3::new(1.0, 1.0, 0.0),
+                ),
+                lightmap: None,
+                shade: None,
+                passes: vec![pass],
+                refraction: None,
+            }])
+            .unwrap();
+        } else {
+            r.set_world(vec![WorldBatch {
+                lightmap: lit.then_some(lightmap),
+                passes: vec![pass],
+                ..batch(mesh, RED, -3.0)
+            }])
+            .unwrap();
+        }
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        // Left and right in the upper half, then right in the lower one.
+        [
+            px(&img, 24, 26)[1],
+            px(&img, 40, 26)[1],
+            px(&img, 40, 40)[1],
+        ]
+    };
+    for animated in [false, true] {
+        for (name, on, off) in [
+            (
+                "detail",
+                shiny(tiled(map, true), None),
+                shiny(tiled(map, false), None),
+            ),
+            (
+                "shade",
+                shiny(None, tiled(map, true)),
+                shiny(None, tiled(map, false)),
+            ),
+            ("mirror", mirror(true), mirror(false)),
+        ] {
+            let [dark, light, _] = shot(&mut r, still, on, false, animated);
+            assert!(
+                light > 90 && dark < light / 3,
+                "{name}: {dark} {light} (animated: {animated})"
+            );
+            let [left, right, _] = shot(&mut r, still, off, false, animated);
+            assert!(
+                left < 60 && left.abs_diff(right) <= 2,
+                "{name} on its own coordinates: {left} {right}"
+            );
+        }
+        let [away, facing, _] = shot(&mut r, still, bumpy(true), false, animated);
+        assert!(
+            facing > 140 && away < 110,
+            "bumps: {away} {facing} (animated: {animated})"
+        );
+        let [left, right, _] = shot(&mut r, still, bumpy(false), false, animated);
+        assert!(left.abs_diff(right) <= 2, "bumps: {left} {right}");
+    }
+    // The detail map on the second coordinates, under the lightmap on its own.
+    let detailed = || shiny(tiled(map, true), None);
+    let [dark, light, unlit] = shot(&mut r, still, detailed(), true, false);
+    assert!(dark < light / 3, "the detail map: {dark} {light}");
+    assert!(unlit < light / 3, "the lightmap: {unlit} {light}");
+    // A mesh that has no such coordinates, or no room for the lightmap's beside them, is refused.
+    for (mesh, lightmapped) in [(plain, false), (three, true)] {
+        let refused = r.set_world(vec![WorldBatch {
+            lightmap: Some(lightmap),
+            passes: vec![pass(detailed(), lightmapped)],
+            ..batch(mesh, RED, -3.0)
+        }]);
+        assert!(refused.is_err());
+    }
+}
+
+/// RFC 0013 amendment 62: what a specular and a reflection material's modifiers move is moved at the animation clock:
+/// the diffuse map scrolls by half its width, the reflection's colour goes from dark to light.
+#[test]
+fn a_passs_modifiers_run_at_the_animation_clock() {
+    use ss2_render_api::material_animation::{
+        GraphCurve, GraphKind, MaterialCurve, ShadeAnimation, ShadeLayer, ShadeTarget, ShadeTrack,
+    };
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{ReflectionMaterial, SpecularMaterial};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let grey = |v: u8| [v, v, v, 255];
+    let halves = r
+        .create_texture(&TextureData {
+            width: 2,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![[grey(16), grey(128)].concat()],
+            ..TextureData::solid([255; 4])
+        })
+        .unwrap();
+    let moved = |target, curve| {
+        Some(std::sync::Arc::new(ShadeAnimation {
+            tracks: vec![ShadeTrack {
+                target,
+                period: 2.0,
+                curve,
+            }],
+            base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+        }))
+    };
+    let belt = crate::PassLookProgram::Specular(SpecularMaterial {
+        colour: [0.5, 0.5, 0.5, 1.0],
+        specular_colour: [0.0; 3],
+        power: 1.0,
+        gloss: 0.0,
+        full_bright: true,
+        blend: ParticleBlend::Opaque,
+        base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+        detail: None,
+        shade: None,
+        animation: moved(
+            ShadeTarget::Offset {
+                layer: ShadeLayer::Base,
+                axis: 0,
+            },
+            MaterialCurve::Graph(GraphCurve {
+                kind: GraphKind::Ramp,
+                stretch: [1.0, 1.0],
+                points: vec![[0.0, 0.0], [1.0, 1.0]],
+            }),
+        ),
+    });
+    let blinking = crate::PassLookProgram::Reflection(ReflectionMaterial {
+        colour: [0.0, 0.0, 0.0, 1.0],
+        cube: None,
+        fresnel: [0.0, 1.0],
+        bump: None,
+        bump_power: 1.0,
+        shade: None,
+        shade_strength: 0.0,
+        height: None,
+        full_bright: true,
+        blend: ParticleBlend::Opaque,
+        animation: moved(
+            ShadeTarget::Colour,
+            MaterialCurve::Gradient(vec![(0.0, 0xFF08_0808), (0.5, 0xFF60_6060)]),
+        ),
+    });
+    for (name, program) in [("belt", belt), ("blinking", blinking)] {
+        r.set_world(vec![WorldBatch {
+            passes: vec![crate::PassLook {
+                texture: Some(halves),
+                alpha_cutoff: None,
+                program,
+                replaces_base: true,
+                one_sided: false,
+                lightmapped: false,
+            }],
+            ..batch(mesh, RED, -3.0)
+        }])
+        .unwrap();
+        let mut at = |t: f64| {
+            r.set_animation_time(t);
+            let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+            px(&img, 27, 32)[1]
+        };
+        let (start, half) = (at(0.0), at(1.0));
+        assert!(half > 90 && start < half / 2, "{name}: {start} {half}");
     }
 }
 
@@ -1253,6 +1578,7 @@ fn a_materials_maps_wrap_as_their_textures_say() {
     let past = |texture: TextureHandle| TiledTexture {
         texture,
         uv: [0.0, 0.0, 5.25, 0.5],
+        second_uv: false,
     };
     let mut shot = |bump: Option<TiledTexture<TextureHandle>>,
                     shade: Option<TiledTexture<TextureHandle>>| {
@@ -1271,6 +1597,7 @@ fn a_materials_maps_wrap_as_their_textures_say() {
                     height: None,
                     full_bright: true,
                     blend: ParticleBlend::AdditiveAlpha,
+                    animation: None,
                 }),
                 replaces_base: false,
                 one_sided: false,
@@ -1981,6 +2308,7 @@ fn a_one_sided_surface_shows_its_front_alone() {
                     detail: None,
                     shade: None,
                     blend: ss2_render_api::particles::ParticleBlend::Opaque,
+                    animation: None,
                 }),
                 replaces_base: true,
                 one_sided,
@@ -2894,6 +3222,7 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
             base_uv: ShadeMaterial::IDENTITY_UV,
             detail: None,
             shade: None,
+            animation: None,
         }),
         replaces_base: false,
         one_sided: false,
@@ -3323,6 +3652,7 @@ fn a_batch_with_later_configs_is_drawn_in_several_runs() {
                 base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
                 detail: None,
                 shade: None,
+                animation: None,
             }),
             replaces_base: false,
             one_sided: false,
