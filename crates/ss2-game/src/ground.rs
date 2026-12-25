@@ -65,7 +65,9 @@
 //!   is not taken (the puppet stays where it was, a refused move; a step in the air that ends in one is pushed
 //!   out of it the same way). One that stands where it was left is not looked at. One that walks out
 //!   of closed scenery touches the wall behind it as soon as its middle is through
-//!   ([`crate::hull`] docs, T09-870) and is pushed on out of it at 3 m/s, never back through.
+//!   ([`crate::hull`] docs, T09-870) and is pushed on out of it at 3 m/s, never back through. One that is held
+//!   by what it came down into walks out of it as a thin body ([`crate::hull`] docs, T09-878) and is neither pushed
+//!   nor held by this rule until it is twice its radius away or leaves the ground.
 //! - **A ledge.** A drop deeper than the stairs' allowance is a fall: the puppet goes on with its
 //!   move, gravity ([`crate::entities::GameplayWorld::set_gravity`], the level's own) pulls it and it
 //!   lands on the floor it reaches ([`Ground::last_fall`] keeps the height it fell). A puppet
@@ -147,6 +149,8 @@ pub const SEARCH_DEPTH: f32 = 1_000.0;
 const FALL_LIFT: f32 = 0.05;
 /// A gap in the floor with floor again within this far ahead is no edge, metres (T09-876).
 const CRACK: f32 = 0.5;
+/// A step whose lower band goes less than this share of its length is held (T09-878).
+const HELD: f32 = 0.1;
 /// The ray that asks whether the feet are inside a part starts this far over them, metres (T09-681).
 const INSIDE_LIFT: f32 = 0.01;
 /// A fall longer than this is given up (the puppet keeps its height), metres.
@@ -754,6 +758,8 @@ pub struct Ground {
     grip: Option<(u16, f32)>,
     /// It has come through a face from behind and still touches it, now from the front (T09-870).
     through: bool,
+    /// Where what it came down into held it; it walks out of it as a thin body (T09-878, [`hull::is_shut_in`]).
+    shut_in: Option<Vec3>,
 }
 
 impl Default for Ground {
@@ -777,6 +783,7 @@ impl Default for Ground {
             water: None,
             grip: None,
             through: false,
+            shut_in: None,
         }
     }
 }
@@ -1045,12 +1052,19 @@ impl Ground {
             self.wait = 0;
             self.sliding = None;
             self.slid = 0.0;
+            self.shut_in = None;
         }
+        // T09-878: one that walks out of what it came down into is thin, and in it, until it is away. In the air
+        // it is as wide as ever: a thin one would jump into places narrower still.
+        self.shut_in = self.shut_in.filter(|at| {
+            matches!(self.footing, Footing::Standing(_))
+                && walls.is_some_and(|w| (at.x - from.x).hypot(at.z - from.z) < 2.0 * w.hull.radius)
+        });
         // T09-149: a hull that stands inside the level's walls (placed there, teleported, or put
         // there by a step) is pushed out first, as the original's solver does; the move then goes
         // on from there. A puppet that stands where it was left is not looked at.
         let watched = match walls {
-            Some(w) if w.statics => {
+            Some(w) if w.statics && self.shut_in.is_none() => {
                 let at_rest = !self.through
                     && matches!(self.footing, Footing::Standing(_))
                     && (to.x - from.x).hypot(to.z - from.z) <= MOVE_EPSILON;
@@ -1088,6 +1102,7 @@ impl Ground {
         let mut result = self.step(env, limits, walls, from, to, dt);
         if let Some(hull) = watched
             && !inside_before
+            && self.shut_in.is_none()
             && result != from
             && Self::inside(env, limits, hull, result)
         {
@@ -1399,8 +1414,25 @@ impl Ground {
         flat: Vec3,
     ) -> Vec3 {
         let climb = limits.climb(env.gravity);
-        let upper = hull::slide(env.physics, hull, climb, from, flat, statics);
-        let lower = hull::slide_low(env.physics, hull, climb, from, upper.delta, statics);
+        let squeezed = || hull::slide_squeezed(env.physics, hull, climb, from, flat, statics);
+        // T09-878: out of what it came down into it goes as a thin body ([`hull::slide_squeezed`]).
+        let (mut upper, mut lower) = match self.shut_in {
+            Some(_) => squeezed(),
+            None => {
+                let upper = hull::slide(env.physics, hull, climb, from, flat, statics);
+                let lower = hull::slide_low(env.physics, hull, climb, from, upper.delta, statics);
+                (upper, lower)
+            }
+        };
+        if self.shut_in.is_none()
+            && matches!(self.footing, Footing::Standing(_))
+            && (upper.blocked || lower.blocked)
+            && lower.delta.length() < HELD * flat.length()
+            && hull::is_shut_in(env.physics, hull, climb, from, flat, statics)
+        {
+            self.shut_in = Some(from);
+            (upper, lower) = squeezed();
+        }
         if !upper.blocked && !lower.blocked {
             return lower.delta;
         }

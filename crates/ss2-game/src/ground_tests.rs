@@ -883,6 +883,89 @@ fn a_puppet_walking_at_a_low_block_never_has_its_hull_in_it() {
     }
 }
 
+/// The middles of three stumps 0.1 m wide round the origin, each `near` it.
+fn stumps(near: f32) -> impl Iterator<Item = Vec3> {
+    (0..3).map(move |turn| {
+        let angle = turn as f32 * std::f32::consts::TAU / 3.0;
+        Vec3::new(angle.cos(), 0.0, angle.sin()) * (near + 0.05)
+    })
+}
+
+/// Push a body 0.9 m wide that stands at `start` in `world` along `way` for a second; where it is at each tick.
+fn push_on(world: &QueryWorld, start: Vec3, way: Vec3) -> Vec<Vec3> {
+    let env = GroundEnv {
+        physics: world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+        doors: &[],
+        owned: &[],
+    };
+    let walls = Walls {
+        hull: &Hull::STAND_IN,
+        statics: true,
+    };
+    let mut ground = Ground::default();
+    let mut at = start;
+    (0..60)
+        .map(|_| {
+            at = ground.resolve_with(&env, &LIMITS, Some(walls), at, at + way * 4.0 * DT, DT);
+            at
+        })
+        .collect()
+}
+
+/// T09-878: Kleers of `7_3_arenas_desertstadium` that had jumped in among the columns and the stumps of its ruins
+/// stood there for good: the body was in stone on every side, and whichever way it went, it went into one.
+#[test]
+fn a_puppet_that_came_down_between_things_closer_than_it_is_wide_walks_out() {
+    // Stumps in the lower part of the body, and columns that only its skin is in.
+    for (near, high) in [(0.3, 0.8), (0.44, 5.0)] {
+        let mut level = Level::default();
+        level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+        for at in stumps(near) {
+            let half = Vec3::new(0.05, 0.0, 0.05);
+            level.block(at - half, at + half + Vec3::Y * high);
+        }
+        let world = level.world();
+        for turn in 0..6 {
+            let angle = turn as f32 * std::f32::consts::TAU / 6.0;
+            let way = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let trace = push_on(&world, Vec3::ZERO, way);
+            // Its middle goes through nothing that is over its knees, however it pushes, and between two it goes out.
+            for at in &trace {
+                let through =
+                    stumps(near).any(|s| (at.x - s.x).abs() < 0.049 && (at.z - s.z).abs() < 0.049);
+                assert!(!through || at.y + 0.6 >= high, "{near} {turn}: {at:?}");
+            }
+            let end = trace[59];
+            assert!(
+                turn % 2 == 0 || end.dot(way) > 3.0,
+                "{near} {turn}: {end:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_puppet_shut_in_by_walls_without_a_gap_does_not_get_out_through_them() {
+    // Four walls, 5 m high, that only its skin is in.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    let p = Vec3::new;
+    level.block(p(0.44, 0.0, -2.0), p(0.5, 5.0, 2.0));
+    level.block(p(-0.5, 0.0, -2.0), p(-0.44, 5.0, 2.0));
+    level.block(p(-2.0, 0.0, 0.44), p(2.0, 5.0, 0.5));
+    level.block(p(-2.0, 0.0, -0.5), p(2.0, 5.0, -0.44));
+    let world = level.world();
+    for turn in 0..12 {
+        let angle = turn as f32 * std::f32::consts::TAU / 12.0;
+        let trace = push_on(&world, Vec3::ZERO, p(angle.cos(), 0.0, angle.sin()));
+        let held = |at: &Vec3| at.x.abs() < 0.44 && at.z.abs() < 0.44;
+        assert!(trace.iter().all(held), "{turn}: {:?}", trace[59]);
+    }
+}
+
 #[test]
 fn the_mesh_plane_is_the_floor_where_the_collision_has_none() {
     use ss2_world::nav::{NavMesh, NavNode};
