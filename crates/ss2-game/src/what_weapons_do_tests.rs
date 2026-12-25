@@ -865,7 +865,7 @@ fn shoot_prop(
         let _ = s.gameplay_mut().take_world_sounds();
         let _ = s.gameplay_mut().drain_sound_requests();
         let now = phase_of(&s).flatten();
-        if now != last.clone().into() && now.is_some() && gone.is_none() {
+        if now != last && now.is_some() && gone.is_none() {
             phases.push((last.clone().unwrap_or_default(), volleys, t));
             last = now;
         }
