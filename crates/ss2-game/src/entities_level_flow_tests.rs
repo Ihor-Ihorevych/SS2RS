@@ -709,6 +709,38 @@ fn netricsa_lines_and_icon_go_to_the_player() {
     assert!(world.take_script_messages().is_empty());
 }
 
+/// T06-069: `SayPuppet(character, sound, text, seconds)` (the shaman of the temple level): the character comes first,
+/// and one that is not there says and writes nothing.
+#[test]
+fn a_characters_line_names_who_says_it() {
+    let mut world = GameplayWorld::new();
+    let p = player_entity_id(0);
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let shaman = EntityId::from_u64(77);
+    let said = |who| {
+        [
+            who,
+            MacroValue::Str("Sounds/bye.ogg".into()),
+            MacroValue::Str("Bye, bye.".into()),
+            MacroValue::Float(0.5),
+        ]
+    };
+    act(&mut world, p, "SayPuppet", &said(MacroValue::Null));
+    assert!(world.take_script_messages().is_empty());
+    act(
+        &mut world,
+        p,
+        "SayPuppet",
+        &said(MacroValue::Entity(shaman)),
+    );
+    let lines = world.take_script_messages();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].speaker, Speaker::Puppet);
+    assert_eq!(lines[0].puppet, Some(shaman));
+    assert_eq!(lines[0].sound.as_deref(), Some("Sounds/bye.ogg"));
+    assert_eq!((lines[0].text.as_str(), lines[0].stay), ("Bye, bye.", 0.5));
+}
+
 /// T09-538: `ClearConversation` of a player (the Netricsa tips of `3_1_chifang_suburbs` cut each
 /// other off with it) reaches the HUD and the voices in order with the lines around it.
 #[test]

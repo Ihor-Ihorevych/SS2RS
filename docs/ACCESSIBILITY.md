@@ -69,8 +69,8 @@ Every row starts as **Open**.
 | IN-4 | Hold or toggle option for actions such as crouch, zoom and run | new requirement (listed in T10-010) | T10-010 | should | Done |
 | IN-5 | Gamepad dead zone and sensitivity settings; rumble can be turned off or reduced | fx.md (vibration patterns exist); new requirement | T03-003 | should | Open |
 | IN-6 | Invert look and mouse sensitivity options | spec: localization.md (`opslInvertLook`) | T10-012 | must | Open |
-| IN-7 | Menus are fully usable with keyboard or gamepad only, with a visible focus marker | new requirement | T10-005 | must | Open |
-| IN-8 | Input hints show the button or key currently bound to an action, by name, and update after rebinding | new requirement | no task yet | should | Open |
+| IN-7 | Menus are fully usable with keyboard or gamepad only, with a visible focus marker | new requirement | T10-005, T10-166 | must | Done |
+| IN-8 | Input hints show the button or key currently bound to an action, by name, and update after rebinding | new requirement | T10-054, T10-166 | should | In progress |
 | IN-9 | Movie and cutscene skip and pause are rebindable and shown in the on-screen prompt | spec: cutscenes.md (skip rule open); new requirement | T06-011, T10-021 | must | Open |
 | IN-10 | Single-player pause is available where the design allows; multiplayer pause rule stated | spec: none (pause semantics open); new requirement | T10-020, T08-003 | should | Open |
 | IN-11 | One-handed and alternative schemes (sticky aim, auto-fire, single-hand layouts) as goals | new requirement | no task yet | could | Open |
@@ -159,7 +159,7 @@ Every row starts as **Open**.
 
 ## 6. Gaps (items with no task yet)
 
-- IN-8 input hints by name; IN-11 one-handed and alternative schemes (goal).
+- IN-11 one-handed and alternative schemes (goal).
 - SU-2 part: subtitles for objective and Netricsa messages (T10-003 covers the objective HUD only).
 - VC-4 contrast ratio measurement; VC-6 crosshair options.
 - MO-2 head bob toggle and MO-1 camera shake toggle (T09-008 implements the effects but names no option).

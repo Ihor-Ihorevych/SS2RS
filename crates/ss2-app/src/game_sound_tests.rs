@@ -246,6 +246,7 @@ fn the_weapon_has_four_sound_sources() {
         (12, WeaponClip::Fire),
         vec![ResolvedCue {
             delay: 0.0,
+            length: 1.0,
             alternatives: vec![(
                 shot,
                 Alternative {
@@ -285,6 +286,7 @@ fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
         (3, WeaponClip::Fire),
         vec![ResolvedCue {
             delay: 0.2,
+            length: 1.0,
             alternatives: vec![(
                 shot,
                 Alternative {
@@ -329,6 +331,7 @@ fn reloading_is_heard_and_putting_down_drops_the_rest() {
     let sound = audio.resources().sound("Sounds/Weapons/Reload.wav");
     let cue = |delay| ResolvedCue {
         delay,
+        length: 1.0,
         alternatives: vec![(
             sound,
             Alternative {
@@ -411,7 +414,7 @@ fn the_zoom_sound_starts_at_the_end_of_the_ramp_and_stops_with_the_zoom() {
             volume: 1.0,
             pitch: 1.0,
             variation: 0.0,
-            looped: false,
+            looped: true,
             front_blend: false,
         },
     )]);
@@ -419,7 +422,9 @@ fn the_zoom_sound_starts_at_the_end_of_the_ramp_and_stops_with_the_zoom() {
     weapons.sniper_zoom(&mut audio, &vfs, false);
     assert_eq!(weapons.zoom.voice, None, "still ramping: no sound");
     weapons.sniper_zoom(&mut audio, &vfs, true);
-    assert!(weapons.zoom.voice.is_some(), "the end of the ramp");
+    let voice = weapons.zoom.voice.expect("the end of the ramp");
+    // T06-069: the scheme loops it (0.3 s) for as long as the zoom is held.
+    assert!(audio.voice(voice).unwrap().1.looped);
     let plays = audio.calls().len();
     weapons.sniper_zoom(&mut audio, &vfs, true);
     assert_eq!(audio.calls().len(), plays, "once, not every step");
@@ -851,4 +856,107 @@ fn a_static_sounds_times_follow_its_pitch_as_the_originals_do() {
     );
     wait(&mut audio, &mut sounds, 4.1);
     assert_eq!(audio.playing_count(), 1);
+}
+
+/// T06-069: while a cutscene looks from elsewhere, the reverb is that of the box its camera is in, as the sounds are heard from
+/// there; it was that of the box the player stood in.
+#[test]
+fn the_reverb_is_that_of_where_the_ears_are() {
+    use std::sync::Arc;
+
+    use ss2_sim::{Record, RecordValue};
+
+    let device = ss2_audio::NullDevice::manual(48_000);
+    let engine =
+        ss2_audio::AudioEngine::start_null(ss2_audio::EngineConfig::default(), &device).unwrap();
+    let mut app = AppAudio::new(Some(crate::audio_out::game_audio(engine, None)));
+    let room = Arc::new(ss2_world::scene::LevelScene::test_room());
+    let mut session = PlaySession::new(room, ss2_physics::query::QueryWorld::new());
+    let far = Vec3::new(500.0, 0.0, 0.0);
+    let mut cave =
+        Record::new(1, "CEnvSFXEntity").member("CEnvSFXProperties", "1", RecordValue::Int(8));
+    for edge in ["2", "3", "4"] {
+        cave = cave.member("CEnvSFXProperties", edge, RecordValue::Float(20.0));
+    }
+    cave.placement = Some(ss2_sim::Transform {
+        translation: far.to_array(),
+        ..ss2_sim::Transform::default()
+    });
+    session.gameplay_mut().spawn_records(&[cave]);
+    let mut sounds = app.begin_level(&session, None, None, None);
+    app.frame(&mut sounds, &mut session, None, None, 0.1, None);
+    assert_eq!(
+        (sounds.ears, app.environment),
+        (session.camera().position, 0)
+    );
+    let shot = Camera {
+        position: far,
+        ..session.camera()
+    };
+    app.frame(&mut sounds, &mut session, None, None, 0.1, Some(&shot));
+    assert_eq!((sounds.ears, app.environment), (far, 8));
+}
+
+/// A weapon whose animation `clip` has one sound, `delay` seconds into its one second.
+fn weapon_with(audio: &mut NullAudio, clip: WeaponClip, delay: f32) -> WeaponAudio {
+    let sound = audio.resources().sound("Sounds/Weapons/Load.wav");
+    let plays = Alternative {
+        path: "x".into(),
+        weight: 1,
+        volume: 1.0,
+        pitch: 1.0,
+        variation: 0.0,
+        looped: false,
+        front_blend: false,
+    };
+    let mut weapons = WeaponAudio::new();
+    weapons
+        .weapons
+        .insert((9, WeaponClip::Fire), Vec::<ResolvedCue>::new());
+    let cue = ResolvedCue {
+        delay,
+        length: 1.0,
+        alternatives: vec![(sound, plays)],
+    };
+    weapons.weapons.insert((9, clip), vec![cue]);
+    weapons
+}
+
+/// T06-069: what is in a weapon's idle animation is heard each time round, and no longer once the weapon does something else.
+#[test]
+fn a_held_weapon_is_heard_each_time_its_idle_animation_goes_round() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut weapons = weapon_with(&mut audio, WeaponClip::Idle, 0.25);
+    let to = |state| InventoryEvent::Weapon {
+        weapon: 9,
+        event: WeaponEvent::StateChanged {
+            from: WeaponState::BringingUp,
+            to: state,
+        },
+    };
+    weapons.observe(&mut audio, &vfs, &to(WeaponState::Idle));
+    let mut heard = Vec::new();
+    for _ in 0..5 {
+        weapons.update(&mut audio, 0.5);
+        heard.push(weapons.playing(&audio));
+    }
+    assert_eq!(heard, [1, 1, 2, 2, 3]);
+    weapons.observe(&mut audio, &vfs, &to(WeaponState::Recoil));
+    weapons.update(&mut audio, 5.0);
+    assert_eq!(weapons.playing(&audio), 3);
+}
+
+/// T06-069: a shot's animation is stretched to the recoil (T09-480), and so are the sounds in it: the shells of a shotgun click
+/// in when they are seen to.
+#[test]
+fn a_shots_later_sounds_come_with_its_stretched_animation() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut weapons = weapon_with(&mut audio, WeaponClip::Fire, 0.5);
+    weapons.fired_from(&mut audio, &vfs, Hand::Right, 9, 1, 2.0);
+    weapons.update(&mut audio, 0.9);
+    assert_eq!(weapons.playing(&audio), 0);
+    weapons.update(&mut audio, 0.2);
+    assert_eq!(weapons.playing(&audio), 1);
 }

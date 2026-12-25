@@ -37,21 +37,30 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Action | Keyboard and mouse | Gamepad |
 |---|---|---|
 | Move | W A S D | left stick |
-| Look | mouse | right stick |
+| Look | mouse, arrow keys | right stick |
+| Fire / secondary fire / hand grenade | left / right / middle button, Right Ctrl / `/` / `.` | right trigger / left trigger / D-pad up |
+| Use | E or F | X |
 | Jump (walking), rise (flying) | Space | South (A / Cross) |
-| Sink (flying) | Ctrl or C | |
-| Fly faster | Shift | left stick click |
+| Crouch, sink (flying) | Ctrl or C | B |
+| Sprint, fly faster | Shift | left stick click |
+| Netricsa | Tab | Back |
+| View from behind | H | Y |
+| Co-op: mark a place / chat / scoreboard (held) | G / T / F2 | D-pad down / D-pad right / right stick click |
 | Weapon 1 to 9 | number keys (a key shared by two weapons toggles them) | |
 | Next / previous weapon | mouse wheel up / down, `B` / `V` (on release) | right / left shoulder button |
 | Toggle last weapon | not bound by default | |
 | Switch walking / flying (a cheat: the level then gives no bonus) | L | not bound by default |
-| Combo wielding on / off (with `--combo-weapons` or the Options row "Combo weapons" on the Gameplay tab) | Z | |
+| Combo wielding on / off (with `--combo-weapons` or the Options row "Combo weapons" on the Gameplay tab) | Z | D-pad left |
 | Choose the left hand's weapon (with combo weapons) | hold Left Alt, then a number or the wheel | |
-| Pause menu (Resume, Save Game, Load Game, Options, Quit to Menu) | Esc | Start |
+| Pause menu (Resume, Save Game, Load Game, Options, Quit to Menu) | Esc, or the mouse's Back side button | Start |
 | Quick save / quick load | F6 / F9 | through the pause menu |
 | Screenshot | F12 | |
 
-The weapon keys can be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
+Every key and button can be changed in the options (Controls and Controller); a `bindings.toml` saved by an earlier version keeps what it says, so
+the newer pad buttons come with **Defaults** there. A pad pulled out in play pauses the game. What each device does in the menus is in
+[Navigation](NAVIGATION.md).
+
+The weapon keys can also be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
 horizontal one at the top or the vertical one at the right edge (Options, Gameplay tab, "Vertical weapons list", `--set
 vertical_weapons_list=on`, or `vertical_weapons_list = true` in `settings.toml`); see [Weapons](WEAPONS.md).
 

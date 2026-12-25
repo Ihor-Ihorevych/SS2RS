@@ -371,3 +371,65 @@ fn a_looping_puppet_clip_leaves_its_first_pass_events_out_of_later_rounds() {
     }
     assert_eq!(heard, ["once", "always", "always"]);
 }
+
+/// T06-069: the turning walls of the jungle arena grind for as long as they turn; the sound was played once.
+#[test]
+fn a_looping_sound_of_a_static_models_clip_ends_with_the_clip() {
+    let mut audio = ss2_audio_api::NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut anims = AnimAudio::new(Vec::new());
+    let sound = |path: &str, looped| crate::model_sounds::Alternative {
+        path: path.to_owned(),
+        weight: 1,
+        volume: 1.0,
+        pitch: 1.0,
+        variation: 0.0,
+        looped,
+        front_blend: false,
+    };
+    let (turn, thud) = ([sound("turn.wav", true)], [sound("thud.wav", false)]);
+    anims.book.teach(&mut audio, "wall.mdl", "Rotate", &turn);
+    anims.book.teach(&mut audio, "wall.mdl", "Thud", &thud);
+    let at = |delay, event: &str| (delay, AnimCue::Scheme(event.to_owned()), false);
+    let table = Table {
+        model: "wall.mdl".to_owned(),
+        clips: BTreeMap::from([("turn".to_owned(), vec![at(0.0, "Rotate"), at(1.0, "Thud")])]),
+        ranges: PuppetSoundOverrides::default(),
+        step_stretch: 1.0,
+    };
+    anims
+        .static_tables
+        .insert("wall.mdl".to_owned(), Some(table));
+    let key = (EntityId::new(1, 0), "turn".to_owned());
+    let mut before = None;
+    let mut step = |audio: &mut ss2_audio_api::NullAudio, at| {
+        let now = StaticClip {
+            model: "wall.mdl",
+            position: Vec3::ZERO,
+            range: SoundRange {
+                hot_spot: 10.0,
+                fall_off: 50.0,
+            },
+            started: 5,
+            at,
+            length: Some(2.0),
+            looped: false,
+        };
+        before = Some(anims.static_clip(audio, &vfs, &key, &now, before));
+        let running = (!now.over()).then(|| key.clone());
+        anims.end_static_loops(audio, &running.into_iter().collect());
+        let loops = anims.static_loops.values().copied().collect::<Vec<_>>();
+        (loops, audio.playing_count())
+    };
+    let (first, count) = step(&mut audio, 0.01);
+    assert_eq!((first.len(), count), (1, 1));
+    assert!(audio.voice(first[0]).unwrap().1.looped);
+    let (same, count) = step(&mut audio, 1.5);
+    assert_eq!(
+        (same, count),
+        (first, 2),
+        "it goes on, and the thud beside it"
+    );
+    let (none, count) = step(&mut audio, 2.0);
+    assert_eq!((none, count), (vec![], 1), "the wall stands still");
+}

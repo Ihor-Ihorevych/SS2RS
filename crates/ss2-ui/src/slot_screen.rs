@@ -410,10 +410,11 @@ impl SlotScreen {
                 self.confirm = Some(Confirm { entry, yes });
                 None
             }
-            (SlotMode::Load | SlotMode::Movies | SlotMode::Mods, Some(entry)) => self
-                .entries
-                .get(entry)
-                .map(|e| SlotCommand::Load(e.file.clone())),
+            (SlotMode::Load | SlotMode::Movies | SlotMode::Demos | SlotMode::Mods, Some(entry)) => {
+                self.entries
+                    .get(entry)
+                    .map(|e| SlotCommand::Load(e.file.clone()))
+            }
             _ => None,
         }
     }

@@ -28,8 +28,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::SoundRng;
 use crate::puppet_render::resolve_model_path;
-use crate::weapon_loops::pick;
-use crate::world_sound::{Choices, SchemeBook, placed};
+use crate::world_sound::{SchemeBook, placed};
 
 const ALIVE: &str = "Alive";
 const MOVING: &str = "Moving";
@@ -38,7 +37,7 @@ const DIVING: &str = "Diving";
 /// The fraction of its own speed above which a puppet is moving.
 const MOVING_RATIO: f32 = 0.01;
 /// The most puppet loops with a voice at once. **Chosen.**
-const MAX_LOOPS: usize = 24;
+const MAX_LOOPS: usize = 64;
 /// The speed of a puppet whose files name none, metres a second. **Chosen.**
 const SOME_SPEED: f32 = 5.0;
 const CUT: Duration = Duration::from_millis(15);
@@ -226,19 +225,13 @@ impl PuppetLoops {
                 Some(source) => source,
                 None => {
                     let alive = Channel {
-                        sound: draw(
-                            &mut self.book,
-                            audio,
-                            vfs,
-                            &kind.model,
-                            ALIVE,
-                            &mut self.rng,
-                        ),
+                        sound: self
+                            .book
+                            .draw_source(audio, vfs, &kind.model, ALIVE, &mut self.rng),
                         voice: None,
                     };
                     let motion = Channel {
-                        sound: draw(
-                            &mut self.book,
+                        sound: self.book.draw_source(
                             audio,
                             vfs,
                             &kind.model,
@@ -262,27 +255,17 @@ impl PuppetLoops {
                 source.moving = moving;
                 source.motion.stop(audio);
                 let event = if moving { MOVING } else { NOT_MOVING };
-                source.motion.sound = draw(
-                    &mut self.book,
-                    audio,
-                    vfs,
-                    &kind.model,
-                    event,
-                    &mut self.rng,
-                );
+                source.motion.sound =
+                    self.book
+                        .draw_source(audio, vfs, &kind.model, event, &mut self.rng);
             }
             if body.diving != source.diving {
                 source.diving = body.diving;
                 source.dive.stop(audio);
                 if body.diving {
-                    source.dive.sound = draw(
-                        &mut self.book,
-                        audio,
-                        vfs,
-                        &kind.model,
-                        DIVING,
-                        &mut self.rng,
-                    );
+                    source.dive.sound =
+                        self.book
+                            .draw_source(audio, vfs, &kind.model, DIVING, &mut self.rng);
                 }
             }
             let gain = if source.moving { ratio } else { 1.0 };
@@ -317,30 +300,6 @@ impl PuppetLoops {
             .get(&id)
             .map_or((None, None), |s| (s.alive.voice, s.motion.voice))
     }
-}
-
-/// One of `event`'s sounds by weight, or silence by the weight of its empty slots.
-fn draw(
-    book: &mut SchemeBook,
-    audio: &mut dyn Audio,
-    vfs: &dyn Vfs,
-    model: &str,
-    event: &str,
-    rng: &mut SoundRng,
-) -> Option<(SoundId, PlayParams)> {
-    let silent = book.silence(vfs, model, event);
-    let choices: &Choices = book.choices(audio, vfs, model, event);
-    let roll = rng.next_f32();
-    let u = rng.next_f32();
-    let voiced: u32 = choices.iter().map(|(_, a)| a.weight).sum();
-    let at = roll * (voiced + silent) as f32;
-    if at >= voiced as f32 {
-        return None;
-    }
-    let (sound, alt) = pick(choices, at / voiced as f32)?;
-    let mut params = alt.params(u);
-    params.looped = alt.looped;
-    Some((*sound, params))
 }
 
 #[cfg(test)]

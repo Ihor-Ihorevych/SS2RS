@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use crate::l10n::StringTable;
 
 /// `(page, our English text, key)`. The pages are the original's screens.
-const KEYS: &[(&str, &str, &str)] = &[
+pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ("MainMenu", "SINGLE PLAYER", "MainMenu.lnkSinglePlayer.Name"),
     ("MainMenu", "MULTIPLAYER", "MainMenu.btnMultiplayer.Name"),
     ("MainMenu", "OPTIONS", "MainMenu.lnkOptions.Name"),
@@ -499,6 +499,41 @@ const KEYS: &[(&str, &str, &str)] = &[
         "Enter keeps them, Esc goes back to the old ones.",
         "SS2RSPanel.KeepHelp",
     ),
+    (
+        "Panel",
+        "Type the text. Start keeps it, B leaves it as it was.",
+        "SS2RSPanel.TypingPad",
+    ),
+    (
+        "Panel",
+        "Press the pad button to use. Start keeps the old one.",
+        "SS2RSPanel.PadCapturePad",
+    ),
+    (
+        "Panel",
+        "Press the key or mouse button to use. B keeps the old ones.",
+        "SS2RSPanel.KeyCapturePad",
+    ),
+    (
+        "Panel",
+        "A, then type; Start keeps the text.",
+        "SS2RSPanel.TextRowPad",
+    ),
+    (
+        "Panel",
+        "A, then a pad button rebinds it: the new one goes first, the one before stays second, and no other action keeps it. X clears it.",
+        "SS2RSPanel.PadRowPad",
+    ),
+    (
+        "Panel",
+        "A, then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it. X clears it.",
+        "SS2RSPanel.KeyRowPad",
+    ),
+    (
+        "Panel",
+        "A keeps them, B goes back to the old ones.",
+        "SS2RSPanel.KeepHelpPad",
+    ),
     ("Panel", "Apply", "SS2RSPanel.Apply"),
     ("Panel", "Defaults", "SS2RSPanel.Defaults"),
     ("Panel", "Back", "SS2RSPanel.Back"),
@@ -632,6 +667,18 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
     ("Coop", "F2 specify IP", "SS2RSMenu.KeySpecifyIp"),
     ("Coop", "INS create match", "SS2RSMenu.KeyCreateMatch"),
+    ("ProfileSelection", "INS new", "SS2RSMenu.KeyNewProfile"),
+    (
+        "ProfileSelection",
+        "DEL delete",
+        "SS2RSMenu.KeyDeleteProfile",
+    ),
+    (
+        "ProfileSelection",
+        "DELETE WHICH PROFILE?",
+        "SS2RSMenu.DeleteWhich",
+    ),
+    ("SelectDifficulty", "F1 settings", "SS2RSMenu.KeySetup"),
     ("Coop", "select", "ServerList.bbrButtonBar.Right00"),
     ("Coop", "back", "ServerList.bbrButtonBar.Left00"),
 ];

@@ -102,7 +102,7 @@ impl MenuSkin {
         // The button bar: back at the left, the choice at the right, the server list's two actions beside them.
         let (bar_y, key, edge) = (414.0, 20.0, 591.5);
         let enter = shaped(edge - key, bar_y, key, key);
-        image(out, MenuImage::Enter, enter, WHITE);
+        image(out, self.choose_key(), enter, WHITE);
         let (y, at) = (bar_y + 2.0, edge - key - 4.0);
         Self::text(
             out,
@@ -114,7 +114,7 @@ impl MenuSkin {
             right,
             PALE_BLUE,
         );
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
+        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
         let at = 54.5 + key + 4.0;
         Self::text(
             out,
@@ -126,10 +126,8 @@ impl MenuSkin {
             left,
             PALE_BLUE,
         );
-        for action in &view.actions {
-            let x = (action.rect.x + action.rect.w / 2.0) / SX;
-            let label = &self.say("Coop", action.label.as_str());
-            Self::text(out, verdana, small, label, x, y, middle, PALE_BLUE);
+        for (side, action) in Side::ALL.into_iter().zip(&view.actions) {
+            self.draw_side("Coop", side, &action.label, out);
         }
 
         if let Some(name) = &view.naming {

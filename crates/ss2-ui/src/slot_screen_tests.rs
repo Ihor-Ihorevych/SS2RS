@@ -301,3 +301,13 @@ fn a_note_stands_whenever_there_is_no_message() {
     nav(&mut screen, NavInput::Down);
     assert_eq!(screen.view().message, Some("Others join at X"));
 }
+
+/// T10-166: a demo of the list plays; nothing happened when one was chosen.
+#[test]
+fn a_demo_is_chosen_from_its_list() {
+    let mut screen = SlotScreen::new(SlotMode::Demos, entries(2));
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(SlotCommand::Load("save_0000.ss2save".to_string()))
+    );
+}

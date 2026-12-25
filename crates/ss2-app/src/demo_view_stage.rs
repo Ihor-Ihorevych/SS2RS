@@ -516,15 +516,16 @@ impl Stage {
         for (i, line) in model.overlay_lines(controls).into_iter().enumerate() {
             text(list, 24.0, 18.0 + 38.0 * i as f32, line, 30.0, theme::TEXT);
         }
+        let key = if controls.pad { "Y" } else { "F" };
         let camera_name = match controls.camera {
-            CameraMode::Follow => "camera: original player's eyes (F: free)",
-            CameraMode::Free => "camera: free (F: back to the player)",
+            CameraMode::Follow => format!("camera: original player's eyes ({key}: free)"),
+            CameraMode::Free => format!("camera: free ({key}: back to the player)"),
         };
         text(
             list,
             24.0,
             18.0 + 38.0 * 4.0,
-            camera_name.to_string(),
+            camera_name,
             24.0,
             theme::TEXT,
         );
@@ -532,7 +533,12 @@ impl Stage {
             list,
             24.0,
             CANVAS_H - 78.0,
-            crate::demo_view_model::HELP.to_string(),
+            if controls.pad {
+                crate::demo_view_model::PAD_HELP
+            } else {
+                crate::demo_view_model::HELP
+            }
+            .to_string(),
             22.0,
             Color([0.85, 0.85, 0.85, 1.0]),
         );

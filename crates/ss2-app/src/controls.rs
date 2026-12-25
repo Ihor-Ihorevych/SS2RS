@@ -460,27 +460,51 @@ impl KeyMap {
                 USE,
                 vec![key(KeyCode::E), key(KeyCode::F), pad(GamepadButton::West)],
             ),
+            // T10-166: the keys by the arrow keys, which look, are for a player without a mouse, who could not fire (or
+            // come back to life, or skip a cutscene) at all. The original has none.
             (
                 FIRE,
-                vec![mouse(MouseButton::Left), trigger(GamepadAxis::RightTrigger)],
+                vec![
+                    mouse(MouseButton::Left),
+                    key(KeyCode::ControlRight),
+                    trigger(GamepadAxis::RightTrigger),
+                ],
             ),
             (
                 ALT_FIRE,
-                vec![mouse(MouseButton::Right), trigger(GamepadAxis::LeftTrigger)],
+                vec![
+                    mouse(MouseButton::Right),
+                    key(KeyCode::Slash),
+                    trigger(GamepadAxis::LeftTrigger),
+                ],
             ),
             (
                 GRENADE,
-                vec![mouse(MouseButton::Middle), pad(GamepadButton::DPadUp)],
+                vec![
+                    mouse(MouseButton::Middle),
+                    key(KeyCode::Period),
+                    pad(GamepadButton::DPadUp),
+                ],
             ),
-            (THIRD_PERSON, vec![key(KeyCode::H)]),
-            (TOGGLE_DUAL, vec![key(KeyCode::Z)]),
+            // T10-166: what a pad could not do at all has one of its free buttons. The combo weapons' is the original's.
+            (
+                THIRD_PERSON,
+                vec![key(KeyCode::H), pad(GamepadButton::North)],
+            ),
+            (
+                TOGGLE_DUAL,
+                vec![key(KeyCode::Z), pad(GamepadButton::DPadLeft)],
+            ),
             (CHOOSE_LEFT, vec![key(KeyCode::AltLeft)]),
             (QUICK_SAVE, vec![key(KeyCode::F6)]),
             (QUICK_LOAD, vec![key(KeyCode::F9)]),
             (FLY, vec![key(KeyCode::L)]),
-            (SCOREBOARD, vec![key(KeyCode::F2)]),
+            (
+                SCOREBOARD,
+                vec![key(KeyCode::F2), pad(GamepadButton::RightStick)],
+            ),
             (PING, vec![key(KeyCode::G), pad(GamepadButton::DPadDown)]),
-            (CHAT, vec![key(KeyCode::T)]),
+            (CHAT, vec![key(KeyCode::T), pad(GamepadButton::DPadRight)]),
             (
                 DISPLAY_NETRICSA,
                 vec![key(KeyCode::Tab), pad(GamepadButton::Select)],
@@ -508,6 +532,11 @@ impl KeyMap {
         self.map.bindings(action).contains(&binding)
     }
 
+    /// Whether `binding` is bound to anything.
+    pub(crate) fn in_use(&self, binding: Binding) -> bool {
+        !self.map.actions_using(binding).is_empty()
+    }
+
     /// The names of the keyboard and mouse bindings of `action`.
     pub(crate) fn names(&self, action: &str) -> Vec<String> {
         self.map
@@ -533,6 +562,14 @@ impl KeyMap {
             .into_iter()
             .next()
             .unwrap_or_else(|| fallback.to_owned())
+    }
+
+    /// What a prompt calls the way to `action`: the button of the pad while one is in use (`pad`) and has one for it, else
+    /// the key or mouse button.
+    pub(crate) fn prompt_name(&self, action: &str, pad: bool, fallback: &str) -> String {
+        pad.then(|| self.pad_names(action).into_iter().next())
+            .flatten()
+            .unwrap_or_else(|| self.first_name(action, fallback))
     }
 
     /// Replace the keyboard and mouse bindings of `action` by `keys`; the gamepad buttons stay.

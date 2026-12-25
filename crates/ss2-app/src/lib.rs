@@ -99,6 +99,7 @@ mod puppet_loops;
 mod puppet_render;
 mod save_writer;
 mod scenery_render;
+mod scenery_sound;
 mod scoreboard;
 mod screenshot;
 mod script_anim;
