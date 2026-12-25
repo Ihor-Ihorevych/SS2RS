@@ -211,6 +211,8 @@ pub(crate) mod stage;
 
 #[path = "entities_inspect.rs"]
 mod inspect;
+#[path = "entities_sizes.rs"]
+mod sizes;
 pub(crate) use boss::ScriptBlow;
 pub(crate) use boss::ThrowDescription;
 pub(crate) use boss::item_class;
@@ -1652,6 +1654,11 @@ fn small_enemy() -> u8 {
 /// (`entities_ride_kicks`, T09-262).
 const ORDINARY_BOSS_RADIUS: f32 = 3.5;
 
+/// T09-873: a hull wider than this (the Pyramid's is 252 m, Kwongo's 129 m) is no body of the crowd whether or not its
+/// script has registered it as the boss yet: the Pyramid stands in the level from its first chapter, and its cylinder
+/// would shove every character within 250 m and make every other one look that far for neighbours.
+const HUGE_BODY_RADIUS: f32 = 30.0;
+
 /// What a puppet model's default mechanism gives: the hull it collides with, every primitive
 /// hull of it and its mass.
 type ModelHulls = (
@@ -1821,7 +1828,8 @@ impl PuppetRuntime {
     /// Whether nothing stops this puppet on its way: a boss whose model hull is wider than
     /// [`ORDINARY_BOSS_RADIUS`] (T09-262; **stand-in**, the hull of such a boss catches on the scenery).
     fn walks_free(&self) -> bool {
-        self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS
+        self.hull.radius > HUGE_BODY_RADIUS
+            || (self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS)
     }
 
     /// Whether a closing door or mover puts this puppet out of its way (T09-132). Never one that
@@ -2237,6 +2245,12 @@ fn plain_stretch() -> f32 {
 }
 
 impl ItemRuntime {
+    /// What touching it gives the player.
+    #[must_use]
+    pub const fn effect(&self) -> items::ItemEffect {
+        self.effect
+    }
+
     /// Model-to-world to draw it with: [`Self::model_transform`], but on a co-op replica an item that falls or flies is
     /// drawn between two snapshots (T08-088). Its pickup hull stays at the newest.
     #[must_use]
@@ -2896,6 +2910,12 @@ pub struct GameplayWorld {
     /// [`Self::think_ai`] call, never wall-clock time, so [`Blackboard::mover_started`]/
     /// [`Blackboard::should_forget`] stay deterministic and replay-stable.
     ai_time: f32,
+    /// What [`Self::ai_time`] is rounded from (T03-108): the same clock summed in `f64`. An `f32` sum of steps of a sixtieth of a
+    /// second stops being right after hours (above 16 384 s it adds 0.0176 or 0.0156 for 0.0167, and the clock of a level left
+    /// running for a night is minutes off). Not saved: a clock that was loaded or moved by hand starts it over
+    /// ([`Self::advance_ai_clock`]).
+    #[serde(skip)]
+    ai_clock: f64,
     /// The world-info entity's war-measure history (T09-079): how many puppets had a foe, once per
     /// second of the AI clock.
     war: WarRing,
@@ -3330,6 +3350,7 @@ impl GameplayWorld {
             player_starts: Vec::new(),
             items: BTreeMap::new(),
             ai_time: 0.0,
+            ai_clock: 0.0,
             war: WarRing::default(),
             war_sample_at: 1.0,
             threat_sounds: Vec::new(),
@@ -6165,7 +6186,7 @@ impl GameplayWorld {
         if !dt.is_finite() || dt <= 0.0 {
             return events;
         }
-        self.ai_time += dt;
+        self.advance_ai_clock(dt);
         let now = self.ai_time;
         for puppet in self.puppets.values_mut() {
             puppet.note_velocity(dt);

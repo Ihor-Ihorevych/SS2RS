@@ -138,6 +138,61 @@ fn a_puppet_placed_with_a_rider_gets_it_and_a_script_throws_it_off() {
     assert_eq!(world.open_seat(ride), Some(0));
 }
 
+/// T09-872: a craft made with its pilot on the seat. An enemy pilot is hurt by the player's shots like any enemy, and once he is killed the
+/// seat is the player's; a friendly one takes nothing from the player and keeps the seat.
+#[test]
+fn the_seat_of_a_killed_enemy_pilot_is_open_to_the_player_and_a_friend_keeps_his() {
+    use crate::projectile::{DamageHit, DamageTarget, DamageType};
+    for (folder, dies) in [("Enemies", true), ("NPCs", false)] {
+        let mut world = GameplayWorld::new();
+        world.set_ride_profile(RIDE, profile(0));
+        let list = Record::new(7, "CCharacterMounts").member(
+            "CCharacterMounts",
+            "cm_acmMounts",
+            RecordValue::List(vec![RecordValue::Ref(Some(8))]),
+        );
+        let mount = Record::new(8, "CCharacterMount").member(
+            "CCharacterMount",
+            "cm_pppPuppetParams",
+            RecordValue::File(format!("Content/Test/{folder}/Rider.ep")),
+        );
+        world.set_mount_objects(&[(7, list), (8, mount)].into_iter().collect());
+        let record = ride_record(1).member(
+            "SPuppetEntity",
+            "en_hcpInstanceMounts",
+            RecordValue::Ref(Some(7)),
+        );
+        let ride = world.spawn_records(&[record]).entities[0].1.unwrap();
+        world.think_rides(&QueryWorld::new(), DT);
+        let pilot = world.rider_on_seat(ride, "Seat").expect("mounted");
+        assert_eq!(world.open_seat(ride), None, "the pilot sits");
+        let target = world
+            .puppet(pilot)
+            .map(DamageTarget::target_id)
+            .expect("a puppet");
+        let mut met = 0;
+        for body in world.damage_targets_mut() {
+            if body.target_id() == target {
+                met += 1;
+                let point = body.position();
+                body.receive_damage(DamageHit {
+                    impulse: None,
+                    amount: 1000.0,
+                    damage_type: DamageType::Piercing,
+                    dealer: crate::play::PLAYER_TARGET,
+                    direction: Vec3::NEG_Z,
+                    point,
+                });
+            }
+        }
+        assert_eq!(met, 1, "a rider is a target of its own");
+        world.think_rides(&QueryWorld::new(), DT);
+        world.sync_deaths();
+        assert_eq!(world.puppet(pilot).is_none(), dies, "{folder}");
+        assert_eq!(world.open_seat(ride), dies.then_some(0), "{folder}");
+    }
+}
+
 fn walker_record(id: u32, at: [f32; 3]) -> Record {
     let mut record = ride_record(id);
     record.placement = Some(Transform::from_translation(at));

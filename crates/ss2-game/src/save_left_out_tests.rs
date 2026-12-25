@@ -24,6 +24,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities.rs",
+        "ai_clock",
+        "what `ai_time` is rounded from; it goes on from the saved `ai_time` (`advance_ai_clock`)",
+    ),
+    (
+        "ss2-game/src/entities.rs",
         "damaged_by_seat",
         "the seat of the turn a damage was taken in; set with every damage",
     ),
@@ -306,8 +311,18 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-physics/src/controller.rs",
+        "jump_pending",
+        "a jump wish of a frame that ran no substep, spent by the next frame's (T03-107)",
+    ),
+    (
+        "ss2-physics/src/controller.rs",
         "lying",
         "set and cleared inside one step",
+    ),
+    (
+        "ss2-physics/src/controller.rs",
+        "moved",
+        "how far the last substep moved the feet, for drawing only (T03-107)",
     ),
     ("ss2-sim/src/bus.rs", "subscribers", "code, not state"),
     ("ss2-sim/src/model.rs", "behavior", "code, not state"),

@@ -2361,3 +2361,53 @@ fn the_last_level_is_kept() {
     let read = applied_settings_over(&screen_for(&s), &s).expect("the screen reads");
     assert_eq!(read.last_level, "1_2_village");
 }
+
+/// T10-168: a row nothing reads is left off the screen without costing the quality row, and its value is neither lost nor changed by a preset.
+#[test]
+fn the_rows_nothing_reads_are_left_off_and_the_quality_row_stays() {
+    let mut base = GameSettings::default();
+    base.quality.max_decals = 123;
+    base.network = NetworkSettings {
+        connection: 0,
+        max_up_bps: 3_000,
+        max_down_bps: 12_000,
+    };
+    // as the app builds it: the Network page keeps the co-op rows of the host
+    let host_row = RowSpec::new("player_name", "Player name", RowKind::Toggle, "off");
+    let mut screen = build_screen_with_all_rows(
+        &base,
+        &SIZES,
+        15.0,
+        &UNUSED_ROWS,
+        Vec::new(),
+        Vec::new(),
+        vec![host_row],
+    )
+    .unwrap();
+    for id in UNUSED_ROWS {
+        assert!(screen.row(id).is_none(), "{id}");
+    }
+    assert!(
+        screen.row(QUALITY_PRESET_ROW).is_some(),
+        "the quality row stays"
+    );
+    // a preset sets what is there and leaves what is not
+    for tier in QualityTier::ALL {
+        screen.set_text(QUALITY_PRESET_ROW, tier.name()).unwrap();
+        let mut want = QualitySettings::preset(tier);
+        want.max_decals = 123;
+        let got = pending_settings_over(&screen, &base).unwrap();
+        assert_eq!(got.quality, want, "{tier:?}");
+        assert_eq!(got.network, base.network);
+    }
+    // and one row off the preset still reads custom, then the preset again
+    screen.set_text("shadows", "off").unwrap();
+    assert_eq!(screen.pending(QUALITY_PRESET_ROW), Some("custom"));
+    // the file keeps the values of the rows that are off the screen
+    let text = base.options_text();
+    assert!(text.contains("max_decals = \"123\""), "{text}");
+    assert_eq!(GameSettings::default().with_options_text(&text), base);
+    // a row that something reads is still not left out by this: the old rule holds for it
+    let without_bloom = build_screen_without(&base, &SIZES, 15.0, &["bloom"]).unwrap();
+    assert!(without_bloom.row(QUALITY_PRESET_ROW).is_none());
+}

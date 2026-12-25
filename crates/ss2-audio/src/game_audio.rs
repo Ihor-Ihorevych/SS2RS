@@ -182,6 +182,29 @@ impl GameAudio {
         held.sweep(|voice| engine.is_playing(voice));
     }
 
+    /// The length of every table the sound system keeps, by name (T03-108): voices of the engine, those placed in the world,
+    /// plays waiting for a file, the bank's sounds (all, and decoded bytes) and the sounds the engine holds.
+    #[must_use]
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        let (waiting, started) = self.held.lens();
+        let bank = self.bank.stats();
+        vec![
+            ("audio voices (engine)", self.engine.live_voices()),
+            ("audio voices placed", self.placed.len()),
+            ("audio plays waiting", waiting),
+            ("audio plays started", started),
+            (
+                "audio sounds in the bank",
+                bank.pending + bank.ready + bank.streamed + bank.failed,
+            ),
+            (
+                "audio decoded bytes",
+                usize::try_from(bank.decoded_bytes).unwrap_or(usize::MAX),
+            ),
+            ("audio sounds in the engine", self.engine.sound_count()),
+        ]
+    }
+
     /// The sound voices that play now, oldest first, with their files and places. The music is not among them.
     #[must_use]
     pub fn sounding(&self) -> Vec<Sounding> {

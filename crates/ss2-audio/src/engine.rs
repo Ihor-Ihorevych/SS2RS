@@ -453,6 +453,16 @@ impl AudioEngine {
         self.send(|_| Command::StopAll(fade_ms));
     }
 
+    /// How many voices were asked for and have not ended (T03-108).
+    pub fn live_voices(&self) -> usize {
+        lock(&self.shared.live).voices.len()
+    }
+
+    /// How many sounds are registered with the engine (T03-108).
+    pub fn sound_count(&self) -> usize {
+        lock(&self.shared.sounds).len()
+    }
+
     /// Whether the voice is playing, still waiting for the next block, or virtualized; `false` once it ended or was stopped.
     pub fn is_playing(&self, voice: VoiceId) -> bool {
         lock(&self.shared.live).voices.contains_key(&voice)

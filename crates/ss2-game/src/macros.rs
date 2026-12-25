@@ -767,6 +767,23 @@ impl MacroRuntime {
         self.queue.len()
     }
 
+    /// The length of every collection the interpreter keeps, and the next thread number, for a measurement of what only grows
+    /// (T03-108).
+    #[must_use]
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("macro instances", self.instances.len()),
+            ("macro threads", self.threads.len()),
+            ("macro handlers", self.handlers.len()),
+            ("macro think queue", self.queue.len()),
+            ("macro latents", self.latents.len()),
+            ("macro unsupported", self.unsupported.len()),
+            ("macro group calls", self.group_calls.len()),
+            ("macro inline sends", self.inline_sends.len()),
+            ("macro next thread number", self.next_thread as usize),
+        ]
+    }
+
     /// Statements executed so far.
     #[must_use]
     pub const fn executed(&self) -> usize {
