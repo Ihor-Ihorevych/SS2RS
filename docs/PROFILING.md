@@ -316,6 +316,85 @@ view. After it come the simulation (the hulls of everything that moves are gathe
 `7_7_mental` a quarter of a frame; the enemies' thinking), the particles, and in the levels with many sounding things
 the sounds' distances.
 
+## What play does for the first time (T03-109)
+
+A frame that opens a file or makes a texture, a mesh or a pipeline takes longer than the frames around it, and one that
+does it for a whole weapon is a picture that stands still. All of that belongs behind the loading screen.
+`first_use_tests::what_a_level_does_for_the_first_time` in `ss2-app` finds what does not: it loads a level as the app does
+and then does everything in it once. Every weapon is taken out and fired (those the level has, then all others with
+`give all`, one and a pair), the sniper zooms, a grenade is thrown, the bomb goes off; every kind of enemy of the level comes
+(one, then two more), is hurt, dies and bursts; every kind of thing that lies about is taken, every ride ridden and fired
+from, every kind of prop and scenery broken; every camera plays; the player dies, starts again, and does some of it once
+more; every chapter begins and saves.
+
+```powershell
+$env:SS2_DATA_DIR = "C:\path\to\Serious Sam 2"
+$env:SS2_BUSY_LEVEL = "1_1_jungle"           # full level ids with commas, or: all
+$env:SS2_BUSY_OUT = "C:\some\folder"         # one table per level
+cargo test --release -p ss2-app --lib what_a_level_does_for_the_first_time -- --ignored --nocapture --test-threads=1
+```
+
+It prints a line for each step that read or made something, with the files' names. `SS2_FIRST_PARTS` picks parts
+(`weapons`, `enemies`, `items`, `rides`, `breaking`, `cameras`, `death`, `chapters`), `SS2_READ_WHO=1` adds to each file the
+functions that asked for it (needs `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, and slows the frames that read).
+The table has a line per frame: what was going on, its time, the counts and the five longest steps. **Counts do not depend
+on the machine's load, so rank by them first.** Times do: compare the cheapest of several runs of the same frame.
+
+`a_minute_with_every_weapon_and_every_enemy_reads_no_file` is the guard. With the game's data at hand it is one of the
+ordinary tests: the campaign's first level (or `SS2_BUSY_LEVEL`), every weapon and every kind of enemy at twice the pace, and
+no file may be read in a frame. `MAY_BE_READ` in the same file is the list of exceptions with the reason for each.
+
+What a player has that no level foresees (the console's `give`, a co-op partner's gift) is read by two threads as soon as
+he has it, and sent to the graphics card a megabyte a frame (`late_steps.rs`).
+
+### Measured 2026-12-25
+
+All 42 levels of the campaign, before and after; the counts of one run each (a second run of 14 levels gave the same ones). The times are of
+14 levels, each played twice by the old and the new build in turns on a laptop on which other builds ran, and each frame
+has the smaller of its two times. "Over their neighbours" is against the median of the twenty frames around it.
+
+| What happens | Files read, before | in frames | Files read now | Longest frame, before | now | Frames 8 ms over their neighbours, before | now |
+|---|---|---|---|---|---|---|---|
+| a weapon the level does not have is taken out (`give all`) | 8,354 | 451 | 0 | 93 ms | 15 ms | 111 | 15 |
+| its shots | 1,563 | 422 | 0 | 12 ms | 10 ms | 0 | 0 |
+| one of the level's own is taken out | 764 | 346 | 0 | 12 ms | 10 ms | 0 | 0 |
+| its shots | 995 | 384 | 0 | 11 ms | 11 ms | 0 | 0 |
+| a weapon after a death | 264 | 171 | 0 | 15 ms | 10 ms | 1 | 0 |
+| the Serious Bomb comes out and goes off | 588 | 85 | 0 | 75 ms | 14 ms | 11 | 0 |
+| the sniper zooms and fires | 169 | 127 | 0 | 8 ms | 8 ms | 0 | 0 |
+| a hand grenade | 210 | 42 | 0 | 8 ms | 8 ms | 0 | 0 |
+| a cut-scene, the view from behind | 187 | 17 | 0 | 31 ms | 8 ms | 9 | 0 |
+| the player dies and starts again | 91 | 85 | 0 | 112 ms | 18 ms | 17 | 8 |
+| an enemy comes, is hurt, dies, bursts | 82 | 50 | 0 | 82 ms | 37 ms | 34 | 19 |
+| a chapter begins and saves | 77 | 5 | 0 | 155 ms | 11 ms | 3 | 0 |
+| something is picked up | 32 | 9 | 0 | 32 ms | 8 ms | 1 | 0 |
+| something breaks | 29 | 22 | 0 | 12 ms | 9 ms | 0 | 0 |
+| everything else | 33 | 9 | 0 | 14 ms | 11 ms | 1 | 0 |
+| **together** | 13,438 | 2,225 | 0 | 155 ms | 37 ms | 188 | 42 |
+
+The game makes 3,856 textures, meshes and large buffers in 866 of these frames before, and 5,011 in 1,920 after. More, because a
+weapon handed out by `give all` is made as the body seen from outside holds it too, and in smaller portions: 4,617 of them
+are such weapons. Without them it is 854 before and 394 after.
+
+What still stands out, all of it 8 to 12 ms over the frames around it but the last: a single picture of 5.6 MB of a weapon that
+`give all` handed out (a picture goes to the card whole); the frame in which the player starts again after a death (the
+chapter's state is put back, 6 to 8 ms of simulation); the console's `spawn` itself; and a T-Mech, eleven metres wide, whom
+`spawn` puts into the scenery of `6_1_compound` and who is pushed out of it ten centimetres at a time in one tick (30 ms, 75
+before). Whether a spawner of the level ever puts one into the scenery was not looked at.
+
+Loading takes as long as before: of seven levels, each loaded 7 to 13 times by both builds in turns, the shortest times differ
+by -0.29 to +0.02 s (1.4 to 3.6 s), and the median memory of the process as the level is entered, about 1 GB, by -43 to
++9 MB. Three of them again with the finished code, four times each: -0.38 to -0.08 s and -13 to +10 MB. The runs of one build
+on one level lie 40 to 130 MB apart.
+
+What is still made on the graphics card in play, and stays:
+
+| What | Why |
+|---|---|
+| the pictures and meshes of a weapon the level does not foresee | read by threads, spread over the frames in which it is taken out |
+| another megabyte for the instances, uniforms and palettes, or for the particles | the pool grows with what is in view, once each time it is full |
+| the target a refraction samples, and that of the outlines | as large as the picture; made when something that refracts or an outline is first seen |
+
 ## Settings
 
 | `SS2_PROFILE` | Effect |

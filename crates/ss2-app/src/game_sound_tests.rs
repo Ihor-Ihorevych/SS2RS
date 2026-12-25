@@ -434,6 +434,18 @@ fn the_zoom_sound_starts_at_the_end_of_the_ramp_and_stops_with_the_zoom() {
     assert!(weapons.zoom.voice.is_some(), "and again at the next zoom");
 }
 
+/// T03-109: the zoom sound is asked for with the rifle's others, not in the frame the first zoom is at its end.
+#[test]
+fn the_first_zoom_reads_no_sound() {
+    let vfs = crate::frame_reads::Watched(std::sync::Arc::new(ss2_vfs::MemoryVfs::new()));
+    let mut audio = NullAudio::new();
+    let mut weapons = WeaponAudio::new();
+    weapons.prepare(&mut audio, &vfs, ss2_game::sniper_zoom::SNIPER);
+    crate::frame_reads::arm(true);
+    weapons.sniper_zoom(&mut audio, &vfs, true);
+    assert_eq!(crate::frame_reads::take().count, 0);
+}
+
 /// T09-015m (data-gated): the sniper's "Zoom" event of its model scheme is the zoom sound the original starts at the end of the ramp.
 #[test]
 fn the_sniper_rifle_has_a_zoom_sound() {

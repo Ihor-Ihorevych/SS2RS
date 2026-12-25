@@ -130,6 +130,8 @@ impl PlayerAudio {
             self.book.choices(audio, vfs, &model, PICKUP_EVENT);
         }
         self.steps.prepare(audio, vfs, STEP_EVENT);
+        self.steps
+            .prepare_material(audio, vfs, SHALLOW_WATER_MATERIAL, STEP_EVENT);
         self.lives = ss2_game::world_sounds::read_extra_life_sounds(vfs)
             .map(|path| Some(audio.resources().sound(&path?)));
     }

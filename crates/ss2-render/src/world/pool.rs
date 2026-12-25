@@ -6,12 +6,12 @@
 //! for a frame. Here each is a [`Region`] of a big buffer. A write goes into a copy in memory, and [`Pool::flush`] sends
 //! what has changed since the last one, in as few pieces as it lies in.
 
+use crate::made::NotedDevice;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
 
 use ss2_core::math::Mat4;
-use wgpu::util::DeviceExt;
 
 /// The size of a buffer, if nothing bigger is asked for.
 const CHUNK: usize = 1 << 20;
@@ -76,13 +76,11 @@ impl Uniform {
             pool.write(&region, 0, data);
             Self::Pooled(region, bytes.len() as u64)
         } else {
-            Self::Own(
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("material"),
-                    contents: bytes,
-                    usage: wgpu::BufferUsages::UNIFORM,
-                }),
-            )
+            Self::Own(device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("material"),
+                contents: bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            }))
         }
     }
 
@@ -131,7 +129,7 @@ impl Pool {
         let place = self.free_place(len, reach).unwrap_or_else(|| {
             let size = CHUNK.max(reach);
             self.chunks.push(Chunk {
-                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                buffer: device.noted_buffer(&wgpu::BufferDescriptor {
                     label: Some("pooled"),
                     size: size as u64,
                     usage: wgpu::BufferUsages::UNIFORM

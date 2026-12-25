@@ -101,6 +101,8 @@ pub(crate) fn build_session(
     // T09-050: each puppet's own `GetKillScore`.
     let scored = session.resolve_kill_scores(vfs);
     tracing::info!(scored, "kill scores resolved");
+    // T03-109: what a shot of each weapon needs, so that no first shot reads it.
+    session.read_shot_files(vfs);
     // T09-222: the player's third-person camera.
     session.resolve_player_cameras(vfs);
     // T09-345: the level's spawner tweaks (`spawnertweaks.rsc`).

@@ -16,6 +16,7 @@
 //! an intermediate texture and written through the ramp by a full-screen pass, in the values the frame stores.
 
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// The gamma, contrast and brightness bounds the original clamps its options to, and those of the biases and the
 /// levels.
@@ -134,7 +135,7 @@ pub(crate) struct GammaGpu {
 
 impl GammaGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("gamma ramp"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "gamma.wgsl",
@@ -196,7 +197,7 @@ impl GammaGpu {
             multiview_mask: None,
             cache: None,
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        let uniform = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("gamma ramp params"),
             size: 4 * UNIFORM_FLOATS as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,

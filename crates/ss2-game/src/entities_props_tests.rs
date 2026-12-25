@@ -229,6 +229,33 @@ fn the_models_a_break_turns_into_are_named_for_loading_ahead() {
     let flying = world.flying_models();
     assert_eq!(flying.substitutes.len(), 1);
     assert!(flying.substitutes.contains(BROKEN));
+    assert_eq!(flying.props, [CRATE.to_string(), BROKEN.into()].into());
+}
+
+/// T03-109: a crate that a spawner makes was read in the frame it was made.
+#[test]
+fn the_props_spawners_make_are_named_for_loading_ahead() {
+    let mut world = GameplayWorld::new();
+    // What a spawner owns names it.
+    let template = Record {
+        placement: Some(Transform::from_translation([50.0, 0.0, 0.0])),
+        ..Record::new(200, "SPropEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(200))
+    .member("SPropEntity", "200", RecordValue::File(CRATE.into()))
+    .member("SPropEntity", "50", RecordValue::Ref(Some(100)));
+    let spawner = Record {
+        placement: Some(Transform::from_translation([50.0, 0.0, 0.0])),
+        ..Record::new(100, "SSpawnerEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(String::new()))
+    .member("CEntity", "1", RecordValue::Int(100))
+    .member("SSpawnerEntity", "120", RecordValue::Ref(Some(200)));
+    world.spawn_records(&[spawner, template]);
+    assert_eq!(world.prop_count(), 0, "the template is dormant");
+    world.resolve_props(&ss2_vfs::MemoryVfs::new());
+    let props = world.flying_models().props;
+    assert_eq!(props, [CRATE.to_string()].into());
 }
 
 #[test]
@@ -675,6 +702,10 @@ fn a_hit_on_the_slab_lets_a_hanging_platform_go_and_one_on_the_bracket_does_not(
     );
     shot_at(&mut world, platform, 40.0, Vec3::new(1.0, 10.0, 0.0));
     assert!(!released(&world, platform), "the bracket is fixed");
+    // T03-109: the parts it will be drawn in can be loaded before it swings.
+    let still = world.prop(platform).unwrap();
+    assert!(still.swung_part().is_none());
+    assert_eq!(still.hinged_bone(), Some("Platform"));
     shot_at(&mut world, platform, 40.0, Vec3::new(-2.0, 9.85, 0.0));
     assert!(released(&world, platform));
     let revision = world.props_revision();
