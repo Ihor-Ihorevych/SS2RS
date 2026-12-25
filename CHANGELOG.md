@@ -290,6 +290,7 @@ mod author.
 - The mental fighters no longer brake or back up for a goal behind them: they fly on at full speed and come round, as in the original. The dropship and the bomber, turning as hard as they can for long, slow down sooner for a point they cannot turn to.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
 - After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
+- A game saved while Netricsa or someone else was talking now says the rest of the conversation when you load it (before, the line and everything after it were lost); a save also keeps how fast each enemy was moving, so it is aimed at as before. All 42 levels were saved and loaded at about 300 moments and the loaded game played on exactly as the unsaved one, except one dropped item that came to rest differently (T09-875).
 - "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.
 - Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
 - Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).
