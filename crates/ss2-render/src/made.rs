@@ -148,10 +148,17 @@ mod tests {
         pipeline();
         let made = take();
         assert_eq!((made.textures, made.meshes), (2, 1));
-        assert_eq!((made.buffers, made.pipelines), (1, 1), "a small one is not told");
+        assert_eq!(
+            (made.buffers, made.pipelines),
+            (1, 1),
+            "a small one is not told"
+        );
         assert_eq!(made.bytes, 100 + 2 * LARGE - 1);
         assert_eq!(made.count(), 5);
-        assert_eq!(made.to_string(), "2 textures, 1 meshes, 1 large buffers, 1 pipelines, 2.1 MB");
+        assert_eq!(
+            made.to_string(),
+            "2 textures, 1 meshes, 1 large buffers, 1 pipelines, 2.1 MB"
+        );
         assert_eq!(take(), Made::default(), "and forgotten");
     }
 

@@ -4100,6 +4100,12 @@ impl PlaySession {
         )
     }
 
+    /// Read what the shots of every weapon need, and the hand grenade's throw: behind the loading screen, not at the
+    /// first shot of each (T03-109).
+    pub fn read_shot_files(&mut self, vfs: &dyn Vfs) {
+        self.shot_files = weapon_fire::ShotFiles::read_all(vfs, false);
+    }
+
     /// Read the weapons' files anew at their next shots: they may have changed (T02-011b, developer mode).
     pub fn forget_shot_files(&mut self) {
         self.shot_files = Default::default();

@@ -485,7 +485,7 @@ impl Uses {
     }
 }
 
-/// `SS2_BUSY_LEVEL` names levels (commas) or `all`.
+/// `SS2_BUSY_LEVEL` names levels (commas) or `all`, `SS2_FIRST_PARTS` some of the parts below (commas).
 #[test]
 #[ignore = "a measurement, run by name"]
 fn what_a_level_does_for_the_first_time() {
@@ -509,14 +509,23 @@ fn what_a_level_does_for_the_first_time() {
             over: false,
         };
         uses.run("begins", 90);
-        uses.weapons();
-        uses.enemies();
-        uses.items();
-        uses.rides();
-        uses.breaking();
-        uses.cameras();
-        uses.chapters();
-        uses.death();
+        let parts: [(&str, fn(&mut Uses)); 8] = [
+            ("weapons", Uses::weapons),
+            ("enemies", Uses::enemies),
+            ("items", Uses::items),
+            ("rides", Uses::rides),
+            ("breaking", Uses::breaking),
+            ("cameras", Uses::cameras),
+            ("chapters", Uses::chapters),
+            ("death", Uses::death),
+        ];
+        let chosen = std::env::var("SS2_FIRST_PARTS").ok();
+        for (name, part) in parts {
+            let wanted = |chosen: &String| chosen.split(',').any(|c| c == name);
+            if chosen.as_ref().is_none_or(wanted) {
+                part(&mut uses);
+            }
+        }
         uses.tell(&level);
         crate::save_writer::flush();
     }

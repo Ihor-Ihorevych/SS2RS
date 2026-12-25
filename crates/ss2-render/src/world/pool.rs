@@ -6,8 +6,8 @@
 //! for a frame. Here each is a [`Region`] of a big buffer. A write goes into a copy in memory, and [`Pool::flush`] sends
 //! what has changed since the last one, in as few pieces as it lies in.
 
-use std::cell::RefCell;
 use crate::made::NotedDevice;
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -76,13 +76,11 @@ impl Uniform {
             pool.write(&region, 0, data);
             Self::Pooled(region, bytes.len() as u64)
         } else {
-            Self::Own(
-                device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("material"),
-                    contents: bytes,
-                    usage: wgpu::BufferUsages::UNIFORM,
-                }),
-            )
+            Self::Own(device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("material"),
+                contents: bytes,
+                usage: wgpu::BufferUsages::UNIFORM,
+            }))
         }
     }
 

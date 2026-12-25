@@ -28,11 +28,11 @@ use ss2_render_api::{Aabb, Camera, DebugLine, Frustum, Visibility};
 use wgpu::util::DeviceExt;
 
 use crate::blend_order::{PlacedBox, blend_order};
-use crate::made::NotedDevice;
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
 use crate::drawing::Drawing;
 use crate::flares::FlaresGpu;
+use crate::made::NotedDevice;
 use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
 use crate::world::bits::BitsMap;

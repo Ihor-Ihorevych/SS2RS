@@ -47,7 +47,7 @@
 //! is drawn back, and comes forward again in the recoil (`docs/re/weapon-view.md` section 2,
 //! [`ss2_game::player_view::charge_recoil_offset`], [`WeaponViewModel::set_charge`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use std::sync::Arc;
 
@@ -59,10 +59,11 @@ use ss2_game::circular_saw::CIRCULAR_SAW;
 use ss2_game::player_view::{ChargeRecoilParams, PlayerView, charge_recoil_offset};
 use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_game::weapon_state::{ChargeClock, WeaponState};
-use ss2_render::{Renderer, SkinnedDraw, ViewModel};
+use ss2_render::{Renderer, SkinnedDraw, TextureHandle, ViewModel};
 use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::skinning::{BoneTransform, SkeletonData, attachment_transform};
 use ss2_vfs::{Vfs, VfsPath};
+use ss2_world::load::StandaloneModel;
 #[cfg(test)]
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
@@ -665,7 +666,35 @@ pub(crate) fn load_weapon_viewmodel(
     vfs: &dyn Vfs,
     index: u16,
 ) -> Option<WeaponViewModel> {
-    load_hand_viewmodel(renderer, vfs, index, false)
+    load_held(renderer, vfs, index).map(|weapon| weapon.hand(false))
+}
+
+/// [`load_weapon_viewmodel`] for the left hand: mirrored, with that hand's muzzle effects.
+#[cfg(test)]
+pub(crate) fn load_left_viewmodel(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    index: u16,
+) -> Option<WeaponViewModel> {
+    load_held(renderer, vfs, index).map(|weapon| weapon.hand(true))
+}
+
+/// A weapon's view model for either hand: the meshes and textures are the same, only what a shot shows is not
+/// (T03-109: a pair was read and uploaded twice).
+struct HeldWeapon {
+    right: WeaponViewModel,
+    left_shots: WeaponShots,
+}
+
+impl HeldWeapon {
+    fn hand(&self, left: bool) -> WeaponViewModel {
+        let mut model = self.right.clone();
+        if left {
+            model.shots = self.left_shots.clone();
+            model.left = true;
+        }
+        model
+    }
 }
 
 /// The view models read and uploaded so far (T03-047): taking one into a hand copies it instead of reading its files
@@ -673,12 +702,12 @@ pub(crate) fn load_weapon_viewmodel(
 /// needs a new cache.
 #[derive(Default)]
 pub(crate) struct ViewModelCache {
-    /// By weapon and whether it is the left hand's; `None` for one that cannot be drawn.
-    models: BTreeMap<(u16, bool), Option<WeaponViewModel>>,
+    /// By weapon; `None` for one that cannot be drawn.
+    models: BTreeMap<u16, Option<HeldWeapon>>,
 }
 
 impl ViewModelCache {
-    /// Weapon `index`'s view model for one hand as [`load_hand_viewmodel`] gives it, read the first time.
+    /// Weapon `index`'s view model for one hand, read the first time.
     pub(crate) fn get(
         &mut self,
         renderer: &mut Renderer,
@@ -687,30 +716,48 @@ impl ViewModelCache {
         left: bool,
     ) -> Option<WeaponViewModel> {
         self.models
-            .entry((index, left))
-            .or_insert_with(|| load_hand_viewmodel(renderer, vfs, index, left))
-            .clone()
+            .entry(index)
+            .or_insert_with(|| load_held(renderer, vfs, index))
+            .as_ref()
+            .map(|weapon| weapon.hand(left))
+    }
+
+    /// Whether weapon `index` has been read, be it that it cannot be drawn.
+    pub(crate) fn knows(&self, index: u16) -> bool {
+        self.models.contains_key(&index)
     }
 
     /// Whether that view model has been read and can be drawn.
     #[cfg(test)]
-    pub(crate) fn holds(&self, index: u16, left: bool) -> bool {
-        self.models.get(&(index, left)).is_some_and(Option::is_some)
+    pub(crate) fn holds(&self, index: u16) -> bool {
+        self.models.get(&index).is_some_and(Option::is_some)
     }
 }
 
-/// The model of weapon `index`'s view model, as [`load_hand_viewmodel`] reads it first (for reading ahead, T02-047).
-pub(crate) fn weapon_model_path(vfs: &dyn Vfs, index: u16) -> Option<String> {
-    read_weapon_view(vfs, index).ok().map(|(model, _)| model)
+/// What the files say of a weapon as it is held: all of [`load_weapon_viewmodel`] that needs no renderer, for a thread
+/// to read ([`crate::load_ahead`]).
+pub(crate) struct WeaponFiles {
+    model_path: String,
+    view: WeaponView,
+    built: StandaloneModel,
+    /// What a shot shows with the weapon in the right hand, and in the left.
+    shots: [WeaponShots; 2],
+    /// The pictures of that ([`WeaponShots::named_pictures`]).
+    pictures: Vec<(String, TextureData)>,
 }
 
-/// [`load_weapon_viewmodel`] for one hand: the `left` one is mirrored and shows that hand's muzzle effects.
-pub(crate) fn load_hand_viewmodel(
-    renderer: &mut Renderer,
-    vfs: &dyn Vfs,
-    index: u16,
-    left: bool,
-) -> Option<WeaponViewModel> {
+/// The name [`WeaponFiles`] are set aside under by a plan, with the weapon's number.
+pub(crate) const WEAPON_FILES: &str = "weapon files";
+
+/// The clip a shot plays: the model's first animation called "Fire...".
+fn fire_clip(skinned: &SkinnedModelData) -> Option<u32> {
+    let mut names = skinned.animations.iter().map(|a| &a.name);
+    let first = names.position(|n| n.to_ascii_lowercase().starts_with("fire"));
+    first.map(|i| i as u32)
+}
+
+/// Read the files of weapon `index`; `None` (with a logged reason) when it has none that can be drawn.
+pub(crate) fn read_weapon_files(vfs: &dyn Vfs, index: u16) -> Option<WeaponFiles> {
     let (model_path, view) = match read_weapon_view(vfs, index) {
         Ok(v) => v,
         Err(e) => {
@@ -735,6 +782,60 @@ pub(crate) fn load_hand_viewmodel(
     for line in &built.skipped {
         tracing::debug!(weapon = index, "skipped: {line}");
     }
+    let fire = built.skinned.as_ref().and_then(|skinned| {
+        let clip = fire_clip(skinned)?;
+        Some(skinned.animations.get(clip as usize)?.name.clone())
+    });
+    let shots = [false, true].map(|left| {
+        let mut shots = fire
+            .as_ref()
+            .map(|clip| crate::muzzle::weapon_shots(vfs, &model_path, clip, left))
+            .transpose()
+            .unwrap_or_else(|e| {
+                tracing::warn!(weapon = index, error = %e, "muzzle effects not read");
+                None
+            })
+            .unwrap_or_default();
+        if index == BEAM_GUN {
+            // T09-156: the beam's own model, drawn while the beam is on.
+            shots.beam = beam_model(vfs).map(std::sync::Arc::new);
+        }
+        for what in &shots.missing {
+            tracing::warn!(weapon = index, what, "muzzle effect not found");
+        }
+        shots
+    });
+    let named = shots.iter().flat_map(WeaponShots::named_pictures);
+    let named: BTreeSet<String> = named.collect();
+    let pictures = named.into_iter().filter_map(|path| {
+        // One that cannot be read is left to the shot that shows it, which says so.
+        let data = crate::particles_view::read_texture(vfs, &path).ok()?;
+        Some((path, data))
+    });
+    let pictures = pictures.collect();
+    Some(WeaponFiles {
+        model_path,
+        view,
+        built,
+        shots,
+        pictures,
+    })
+}
+
+/// Load weapon `index`'s view-model from `vfs`, or take what a plan read of it, and upload it to `renderer`. `None` (with
+/// a logged reason) when the weapon has no files, unreadable view numbers, or no animated build to draw — the frame
+/// simply shows no weapon rather than failing.
+fn load_held(renderer: &mut Renderer, vfs: &dyn Vfs, index: u16) -> Option<HeldWeapon> {
+    let files = crate::load_ahead::memo(WEAPON_FILES, &index.to_string(), || {
+        read_weapon_files(vfs, index)
+    });
+    let WeaponFiles {
+        model_path,
+        view,
+        built,
+        shots: [mut shots, mut left_shots],
+        pictures,
+    } = files?;
     let Some(skinned) = built.skinned else {
         tracing::warn!(
             weapon = index,
@@ -779,12 +880,7 @@ pub(crate) fn load_hand_viewmodel(
         draw.refraction = None;
     }
     let player = skinned.default_player();
-    let fire = skinned
-        .animations
-        .iter()
-        .enumerate()
-        .find(|(_, a)| a.name.to_ascii_lowercase().starts_with("fire"))
-        .map(|(i, _)| i as u32);
+    let fire = fire_clip(&skinned);
     // The zap gun alone picks between two clips (`GetRecoilAnim`).
     let fire_second = if index == ZAP_GUN {
         skinned
@@ -795,23 +891,6 @@ pub(crate) fn load_hand_viewmodel(
     } else {
         None
     };
-    let shots = fire
-        .and_then(|i| skinned.animations.get(i as usize))
-        .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name, left))
-        .transpose()
-        .unwrap_or_else(|e| {
-            tracing::warn!(weapon = index, error = %e, "muzzle effects not read");
-            None
-        })
-        .unwrap_or_default();
-    let mut shots = shots;
-    if index == BEAM_GUN {
-        // T09-156: the beam's own model, drawn while the beam is on.
-        shots.beam = beam_model(vfs).map(std::sync::Arc::new);
-    }
-    for what in &shots.missing {
-        tracing::warn!(weapon = index, what, "muzzle effect not found");
-    }
     let names: Vec<&str> = (0..skinned.skeleton.bones().len())
         .map(|i| skinned.skeleton.bone_name(i).unwrap_or_default())
         .collect();
@@ -826,7 +905,16 @@ pub(crate) fn load_hand_viewmodel(
         speed: view.spin_speed_deg.to_radians(),
         ..Spin::default()
     };
-    Some(WeaponViewModel {
+    let mut on_gpu: BTreeMap<String, Option<TextureHandle>> = BTreeMap::new();
+    for (path, data) in pictures {
+        if let Ok(texture) = renderer.create_texture(&data) {
+            on_gpu.insert(path, Some(texture));
+        }
+    }
+    on_gpu.extend(shots.beam_pictures(renderer));
+    shots.pictures = std::sync::Arc::new(on_gpu);
+    left_shots.pictures = std::sync::Arc::clone(&shots.pictures);
+    let right = WeaponViewModel {
         ampules: crate::ampules::Ampules::of(&skinned.animations),
         state: None,
         spin,
@@ -839,10 +927,11 @@ pub(crate) fn load_hand_viewmodel(
         fire_second,
         shot_count: 0,
         displacement: Vec3::ZERO,
-        left,
+        left: false,
         two: false,
         squeeze: 1.0,
-    })
+    };
+    Some(HeldWeapon { right, left_shots })
 }
 
 /// `upload`'s draws at `time` seconds, posed with its idle animation player (or, for a shot's own

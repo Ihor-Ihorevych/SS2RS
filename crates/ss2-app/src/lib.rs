@@ -65,6 +65,7 @@ mod import_flow;
 mod input;
 mod item_particles;
 mod item_render;
+mod late_steps;
 mod level_end;
 mod level_preload;
 mod level_records;

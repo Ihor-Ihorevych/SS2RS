@@ -149,6 +149,8 @@ impl AnimAudio {
         gameplay: &GameplayWorld,
     ) {
         self.steps.prepare(audio, vfs, STEP_EVENT);
+        self.steps
+            .prepare_material(audio, vfs, SHALLOW_WATER_MATERIAL, STEP_EVENT);
         // T06-009: the plants that sway by themselves among them, or each one's model is read when it first plays.
         for model in gameplay.animated_static_models() {
             self.static_table(audio, vfs, model);

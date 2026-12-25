@@ -345,7 +345,6 @@ impl LoadAhead {
     }
 
     /// Whether the step `key` is read (or failed).
-    #[cfg(test)]
     pub(crate) fn done(&self, key: &str) -> bool {
         let inner = self.shared.lock();
         inner

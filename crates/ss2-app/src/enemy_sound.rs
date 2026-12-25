@@ -32,7 +32,7 @@ use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::SoundRng;
-use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme};
+use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme, whole};
 use crate::puppet_render::resolve_model_path;
 
 /// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry, the groan of who is knocked out and what
@@ -157,7 +157,8 @@ impl EnemyAudio {
             let scheme = self
                 .schemes
                 .entry(key.0.clone())
-                .or_insert_with(|| scheme_of(vfs, params));
+                // T03-109: with its file and those of its bases, for an event nobody foresaw (a first dive) is looked for in play.
+                .or_insert_with(|| Some(whole(vfs, scheme_of(vfs, params)?, 0)));
             let resolved = scheme
                 .as_ref()
                 .map_or_else(Resolved::default, |scheme| Resolved {

@@ -114,6 +114,14 @@ fn a_puppet_placed_with_a_rider_gets_it_and_a_script_throws_it_off() {
     );
     let ride = world.spawn_records(&[record]).entities[0].1.unwrap();
     world.set_event_log(true);
+    // T03-109: it is a kind of the level before it is made, so its files are read while the level loads.
+    let rider = "Content/Test/NPCs/Rider.ep";
+    assert!(
+        world
+            .puppet_kinds()
+            .iter()
+            .any(|(params, _)| params == rider)
+    );
     world.think_rides(&QueryWorld::new(), DT);
     let rider = world.rider_on_seat(ride, "Seat").expect("mounted");
     assert_eq!(world.ride_of(rider), Some((ride, 0)));

@@ -13,7 +13,7 @@
 //! **Presentation only.** **Chosen here**: the ribbon is cut into the texture's repeats (the particle sampler does not
 //! wrap); at most [`MAX_TRAILS`] at once (the oldest goes first).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use ss2_core::math::Vec3;
 use ss2_game::combat_fx::{BulletTrail, CombatFx};
@@ -21,7 +21,7 @@ use ss2_render::{Renderer, TextureHandle};
 use ss2_render_api::particles::{ParticleBlend, ParticleVertex};
 use ss2_vfs::Vfs;
 
-use crate::particles_view::read_texture;
+use crate::particles_view::picture;
 use crate::projectile_render::GlowRun;
 
 /// `sbt_fLifeTime`, seconds.
@@ -119,8 +119,8 @@ fn ribbon(trail: &BulletTrail, age: f32) -> Vec<ParticleVertex> {
 pub(crate) struct Tracers {
     /// Each with the time it was made, oldest first.
     live: VecDeque<(BulletTrail, f32)>,
-    /// The static and the moving trail's textures (`Some(None)`: could not be loaded, drawn white).
-    textures: [Option<Option<TextureHandle>>; 2],
+    /// Their pictures by path (`None`: could not be loaded, drawn white).
+    textures: BTreeMap<String, Option<TextureHandle>>,
     /// The renderer's world generation they belong to.
     textures_for: Option<u64>,
 }
@@ -154,6 +154,16 @@ impl Tracers {
         out
     }
 
+    /// The static and the moving trail's pictures, read the first time.
+    fn pictures(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) -> [Option<TextureHandle>; 2] {
+        let generation = renderer.world_generation();
+        if self.textures_for != Some(generation) {
+            self.textures.clear();
+            self.textures_for = Some(generation);
+        }
+        TEXTURES.map(|path| picture(&mut self.textures, renderer, Some(vfs), path))
+    }
+
     /// This frame's tracers, for the particle pass.
     pub(crate) fn runs(
         &mut self,
@@ -161,24 +171,14 @@ impl Tracers {
         vfs: &dyn Vfs,
         time: f32,
     ) -> Vec<GlowRun> {
-        let generation = renderer.world_generation();
-        if self.textures_for != Some(generation) {
-            self.textures = [None; 2];
-            self.textures_for = Some(generation);
-        }
+        // On the level's first frame, not with the first bullet that leaves one (T03-109).
+        let textures = self.pictures(renderer, vfs);
         let mut runs = Vec::new();
         for (kind, vertices) in self.triangles(time).into_iter().enumerate() {
             if vertices.is_empty() {
                 continue;
             }
-            let texture = *self.textures[kind].get_or_insert_with(|| {
-                read_texture(vfs, TEXTURES[kind])
-                    .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
-                    .map_err(|e| {
-                        tracing::warn!(texture = TEXTURES[kind], error = %e, "tracer texture not loaded")
-                    })
-                    .ok()
-            });
+            let texture = textures[kind];
             runs.push(GlowRun {
                 tiled: false,
                 texture,

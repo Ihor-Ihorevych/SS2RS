@@ -13,6 +13,7 @@ use ss2_physics::query::SpatialQuery;
 
 use super::*;
 use crate::beam_view::BeamModel;
+use crate::load_ahead::memo;
 
 /// The longest beam, metres (`bwp_fMaxRange` in single player and co-op).
 const RANGE: f32 = 100.0;
@@ -35,10 +36,80 @@ struct BeamOn {
 #[derive(Default)]
 pub(super) struct BodyBeam {
     on: Option<BeamOn>,
-    /// Read when the first beam shows; `Some(None)` when it cannot be.
-    model: Option<Option<BeamModel>>,
+}
+
+/// What the beams of all the bodies are made of, read with the gun ([`super::preload_held`]).
+#[derive(Default)]
+pub(super) struct BeamParts {
+    /// `Some(None)` when it cannot be read.
+    model: Option<Option<Arc<BeamModel>>>,
     /// The front of each gun in its own space, by the tool's path.
     fronts: BTreeMap<String, Vec3>,
+}
+
+/// The names they are set aside under by a plan; the front of a gun with the tool's path.
+const MODEL: &str = "beam model";
+const FRONT: &str = "gun front";
+
+/// Read them for the step that needs them.
+pub(super) fn plan_beam(vfs: &dyn Vfs, tools: &[String], out: &mut Prepared) {
+    out.put(MODEL, "", crate::viewmodel::beam_model(vfs));
+    for tool in tools {
+        let front = gun_front(vfs, tool).unwrap_or_default();
+        out.put(FRONT, &crate::load_ahead::key_of(tool), front);
+    }
+}
+
+impl PlayerParts {
+    fn beam_model(&mut self, vfs: &dyn Vfs) -> Option<Arc<BeamModel>> {
+        let read = || memo(MODEL, "", || crate::viewmodel::beam_model(vfs));
+        let model = &mut self.beam.model;
+        model.get_or_insert_with(|| read().map(Arc::new)).clone()
+    }
+
+    fn front_of(&mut self, vfs: &dyn Vfs, tool: &str) -> Vec3 {
+        *self.beam.fronts.entry(tool.to_owned()).or_insert_with(|| {
+            memo(FRONT, &crate::load_ahead::key_of(tool), || {
+                gun_front(vfs, tool).unwrap_or_default()
+            })
+        })
+    }
+
+    /// Picture `i` of the beam's model on the GPU, for one world generation.
+    fn beam_picture(
+        &mut self,
+        renderer: &mut Renderer,
+        model: &BeamModel,
+        i: u32,
+    ) -> Option<TextureHandle> {
+        let data = model.textures.get(i as usize)?;
+        *self
+            .pictures(renderer)
+            .entry(format!("<beam {i}>"))
+            .or_insert_with(|| {
+                renderer
+                    .supports(data.format)
+                    .then(|| renderer.create_texture(data).ok())
+                    .flatten()
+            })
+    }
+
+    /// Have the beam of a gun held by `tools`: read and on the GPU.
+    pub(super) fn preload_beam(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        tools: &[String],
+    ) {
+        for tool in tools {
+            self.front_of(vfs, tool);
+        }
+        if let Some(model) = self.beam_model(vfs) {
+            for i in 0..model.textures.len() as u32 {
+                self.beam_picture(renderer, &model, i);
+            }
+        }
+    }
 }
 
 /// The middle of what is farthest from the origin (the grip) among `points`; the origin for none.
@@ -116,7 +187,7 @@ impl PlayerBody {
         &mut self,
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
-        cache: &PuppetModelCache,
+        cache: &mut PuppetModelCache,
         world: &dyn SpatialQuery,
         info: &PlayerInfo,
         time: f32,
@@ -134,26 +205,17 @@ impl PlayerBody {
             let Some(tool) = tool.filter(|_| *weapon == Some(BEAM_GUN)) else {
                 continue;
             };
-            let front = *self
-                .beam
-                .fronts
-                .entry(tool.clone())
-                .or_insert_with(|| gun_front(vfs, &tool).unwrap_or_default());
+            let front = cache.players.front_of(vfs, &tool);
             if let Some((gun, _)) = self.tool_world(cache, &tool) {
                 guns.extend(between(gun.transform_point3(front), end));
             }
         }
-        let model = self
-            .beam
-            .model
-            .get_or_insert_with(|| crate::viewmodel::beam_model(vfs))
-            .take();
-        if let Some(model) = &model {
+        if let Some(model) = &cache.players.beam_model(vfs) {
             for (place, length) in guns {
                 for draw in model.draws(place, length, time - on.since) {
                     let texture = draw
                         .texture
-                        .and_then(|i| self.beam_texture(renderer, model, i));
+                        .and_then(|i| cache.players.beam_picture(renderer, model, i));
                     runs.push(GlowRun {
                         tiled: true,
                         texture,
@@ -163,28 +225,7 @@ impl PlayerBody {
                 }
             }
         }
-        self.beam.model = Some(model);
         runs
-    }
-
-    /// Picture `i` of the beam's model on the GPU, for one world generation.
-    fn beam_texture(
-        &mut self,
-        renderer: &mut Renderer,
-        model: &BeamModel,
-        i: u32,
-    ) -> Option<TextureHandle> {
-        self.forget_old_textures(renderer);
-        let data = model.textures.get(i as usize)?;
-        *self
-            .textures
-            .entry(format!("<beam {i}>"))
-            .or_insert_with(|| {
-                renderer
-                    .supports(data.format)
-                    .then(|| renderer.create_texture(data).ok())
-                    .flatten()
-            })
     }
 }
 

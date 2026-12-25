@@ -67,10 +67,15 @@ fn who() -> String {
         return String::new();
     }
     let all = std::backtrace::Backtrace::force_capture().to_string();
-    let names = all.lines().filter(|l| l.contains("ss2_") && !l.contains(" at "));
+    let names = all
+        .lines()
+        .filter(|l| l.contains("ss2_") && !l.contains(" at "));
     let names = names.map(|l| l.trim().split_once(": ").map_or(l, |(_, name)| name));
     let names = names.filter(|n| !["frame_reads", "vfs::"].iter().any(|own| n.contains(own)));
-    names.take(7).map(|n| format!("<{}", n.replace(' ', ""))).collect()
+    names
+        .take(7)
+        .map(|n| format!("<{}", n.replace(' ', "")))
+        .collect()
 }
 
 /// A file was opened or read on this thread, and it took `took`.

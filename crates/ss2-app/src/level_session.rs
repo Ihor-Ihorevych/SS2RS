@@ -2759,7 +2759,7 @@ pub(crate) fn take_level_screenshot(
     let mut right = crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon);
     // T09-037: the Uzi and the Colt are held in both hands.
     let mut left = ss2_game::weapon_switch::is_doubled(weapon)
-        .then(|| crate::viewmodel::load_hand_viewmodel(&mut renderer, game.vfs(), weapon, true))
+        .then(|| crate::viewmodel::load_left_viewmodel(&mut renderer, game.vfs(), weapon))
         .flatten();
     let two = left.is_some();
     for upload in [&mut right, &mut left].into_iter().flatten() {

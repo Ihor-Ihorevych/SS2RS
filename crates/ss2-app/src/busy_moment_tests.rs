@@ -229,11 +229,11 @@ impl Bench {
         let watched = self.scenes;
         if !watched
             && self
-            .playing()?
-            .session
-            .gameplay()
-            .current_camera()
-            .is_some()
+                .playing()?
+                .session
+                .gameplay()
+                .current_camera()
+                .is_some()
         {
             self.app.skip_cutscene();
         }

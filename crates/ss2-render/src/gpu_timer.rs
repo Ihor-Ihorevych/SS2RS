@@ -11,8 +11,8 @@
 //! encodes, and a pass asks [`stamp`] for its slots; outside a timed frame (timing off, a capture, a device without the
 //! feature) that gives `None` and the pass descriptor carries no timestamps, as before.
 
-use std::cell::RefCell;
 use crate::made::NotedDevice;
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -1945,7 +1945,9 @@ pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
 mod player;
 #[cfg(test)]
 pub(crate) use player::load_body;
-pub(crate) use player::{PlayerBody, keep_seats, preload_body, preload_held, preload_look};
+pub(crate) use player::{
+    PlayerBody, keep_seats, plan_held, plan_tools, preload_body, preload_held, preload_look,
+};
 #[path = "puppet_rider.rs"]
 mod rider;
 

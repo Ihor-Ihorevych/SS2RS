@@ -117,6 +117,8 @@ impl Playing {
             debris_clock: _,
             // The player: what he carries, holds and sees.
             weapons: _,
+            late_steps: _,
+            first_use: _,
             seat_weapons: _,
             ammo_quiet: _,
             viewmodel: _,

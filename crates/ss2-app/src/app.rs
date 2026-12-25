@@ -28,7 +28,7 @@ use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
 use ss2_game::settings::{GameSettings, SpeechSettings, applied_settings_over};
-use ss2_game::sniper_zoom::{self, SniperZoom};
+use ss2_game::sniper_zoom::SniperZoom;
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache, weapon_ammo};
 use ss2_game::weapon_state::{WeaponEvent, recoil_duration};
 use ss2_game::weapon_switch::{
@@ -71,6 +71,7 @@ use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
+use crate::late_steps::{LateSteps, Numbers};
 use crate::level_end::LevelEnd;
 use crate::level_session::{PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo};
 use crate::loading_screen::LoadingScreen;
@@ -297,10 +298,8 @@ fn client_events(
             }
             // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
             NetEvent::BombExploded { slot } => {
-                if let Some(vfs) = vfs {
-                    let scale = if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
-                    playing.bomb_glare = Some((SeriousBombGlare::read_or_retail(vfs), 0.0, scale));
-                }
+                let scale = if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
+                playing.bomb_glare = Some((playing.first_use.glare(), 0.0, scale));
             }
             // T08-043: the other players' shots are heard where they stand.
             NetEvent::WeaponFired { slot, weapon }
@@ -357,8 +356,7 @@ fn seats_fire(
         // T08-043: the host hears the shots of the other seats where they stand.
         // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
         if !playing.seat_weapons.take_bombed().is_empty() {
-            playing.bomb_glare =
-                Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
+            playing.bomb_glare = Some((playing.first_use.glare(), 0.0, OTHER_BOMB_GLARE));
         }
         for (slot, weapon, _) in playing.seat_weapons.take_fired() {
             if let Some(info) = playing.session.player_info(slot) {
@@ -435,6 +433,9 @@ struct Playing {
     left_muzzle: Muzzle,
     /// The view models read for this upload of the level.
     viewmodels: ViewModelCache,
+    /// What is read in play, without a frame waiting for it, and the numbers it would ask for once (T03-109).
+    late_steps: LateSteps,
+    first_use: Numbers,
     /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a switch finished, or a device
     /// rebuild that dropped every GPU handle) means it must be loaded again.
     viewmodel_loaded_for: Option<(u16, u64)>,
@@ -2056,6 +2057,11 @@ impl App {
             left_viewmodel: None,
             left_loaded_for: None,
             viewmodels,
+            late_steps: LateSteps::default(),
+            first_use: self
+                .levels
+                .vfs()
+                .map_or_else(Numbers::default, Numbers::read),
             left_muzzle: muzzle(),
             sniper_zoom: None,
             bomb_glare: None,
@@ -3262,11 +3268,7 @@ impl App {
             return;
         }
         if playing.sniper_zoom.is_none() {
-            playing.sniper_zoom = self
-                .levels
-                .vfs()
-                .and_then(|vfs| sniper_zoom::load_zoom_params(vfs, false).ok())
-                .map(SniperZoom::new);
+            playing.sniper_zoom = playing.first_use.zoom();
         }
         if let Some(zoom) = playing.sniper_zoom.as_mut() {
             let zoomed = zoom.toggle();
@@ -3474,7 +3476,9 @@ impl App {
         };
         // T09-577: at the next frame, when the chapter's first one is whole.
         if self.state.scene == Scene::Playing && std::mem::take(&mut self.autosave_due) {
+            let mut since = Instant::now();
             self.autosave();
+            frame_stats::step(&mut self.stats, "the save", &mut since);
         }
         self.tell_save_problems();
         // T08-114: somebody with lives joined a host whose team had run out of them: the game goes on, and what the
@@ -3938,8 +3942,7 @@ impl App {
                             let killed = playing.session.explode_serious_bomb();
                             tracing::info!(killed, "the Serious Bomb went off");
                             // T09-015k: the view whites out (`ggp_fSeriousBombGlarePeriod`).
-                            playing.bomb_glare =
-                                Some((SeriousBombGlare::read_or_retail(vfs), 0.0, 1.0));
+                            playing.bomb_glare = Some((playing.first_use.glare(), 0.0, 1.0));
                             // T08-048: the other players see the white-out of this bomb too, at half strength.
                             if playing.session.seat_count() > 1 {
                                 let local = playing.session.local_player();
@@ -4825,6 +4828,10 @@ impl App {
                         .weapons
                         .as_ref()
                         .map_or((None, None), |w| (w.current(), w.left_weapon()));
+                    // T03-109: one that is still being read is not in his hand yet.
+                    let late = &playing.late_steps;
+                    let here = |weapon: &u16| !late.coming_in_hand(*weapon);
+                    let hands = (hands.0.filter(here), hands.1.filter(here));
                     // T09-169: in a ride he sits on its seat, whatever the view.
                     let posed = match playing.session.rider_pose() {
                         Some(pose) => playing.player_body.update_riding(
@@ -5034,7 +5041,21 @@ impl App {
                 frame_stats::step(&mut self.stats, "door poses", &mut step);
                 if let Some(renderer) = self.renderer.as_mut() {
                     let generation = renderer.world_generation();
+                    // T03-109: a weapon the level does not have is read by threads as he is given it, and is not in his
+                    // hands until it is.
+                    if let (Some(vfs), Some(weapons)) = (self.levels.vfs(), &playing.weapons) {
+                        playing.late_steps.step(
+                            renderer,
+                            vfs,
+                            &mut playing.puppet_cache,
+                            &mut playing.weapon_cache,
+                            &mut playing.viewmodels,
+                        );
+                        playing.late_steps.ask(weapons.owned(), &playing.viewmodels);
+                    }
+                    let late = &playing.late_steps;
                     let current = playing.weapons.as_ref().and_then(PlayerWeapons::current);
+                    let current = current.filter(|weapon| !late.coming(*weapon));
                     let loaded_for = current.map(|w| (w, generation));
                     if current.is_some() && playing.viewmodel_loaded_for != loaded_for {
                         playing.viewmodel = current.and_then(|weapon| {
@@ -5052,7 +5073,8 @@ impl App {
                     let left = playing
                         .weapons
                         .as_ref()
-                        .and_then(PlayerWeapons::left_weapon);
+                        .and_then(PlayerWeapons::left_weapon)
+                        .filter(|weapon| !playing.late_steps.coming(*weapon));
                     let left_for = left.map(|w| (w, generation));
                     if playing.left_loaded_for != left_for {
                         playing.left_viewmodel = left.and_then(|weapon| {
@@ -5466,7 +5488,7 @@ impl App {
                     // T09-730: the beams of the beam guns in the players' hands.
                     if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())
                     {
-                        let (session, cache) = (&playing.session, &playing.puppet_cache);
+                        let (session, cache) = (&playing.session, &mut playing.puppet_cache);
                         let time = playing.animation_time as f32;
                         let me = session.local_player();
                         let bodies = std::iter::once((me, &mut playing.player_body))
