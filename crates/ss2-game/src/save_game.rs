@@ -73,6 +73,10 @@ pub struct SaveInfo {
     /// The pieces of broken models in the air or lying, at most as many as the options keep; empty in a save of an
     /// older build.
     pub debris: Vec<crate::debris::Piece>,
+    /// The lines of a conversation that were being said or waited to be (T09-875), in order: a load says them again
+    /// from the line that was on, so that the rest of a briefing is not lost with the game. Empty in a save of an
+    /// older build and when nobody was talking.
+    pub spoken: Vec<crate::entities::ScriptMessage>,
 }
 
 /// What a header without the stamp says its layout is.
@@ -96,6 +100,7 @@ impl Default for SaveInfo {
             mods: Vec::new(),
             totals: None,
             debris: Vec::new(),
+            spoken: Vec::new(),
         }
     }
 }
@@ -505,3 +510,7 @@ impl SaveGame {
 #[cfg(test)]
 #[path = "save_game_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "save_left_out_tests.rs"]
+mod left_out;

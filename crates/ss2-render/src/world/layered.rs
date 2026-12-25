@@ -17,6 +17,7 @@ use wgpu::util::DeviceExt;
 
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
+use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
 
 /// One texture of a [`LayeredBatch`].
@@ -253,7 +254,7 @@ impl LayeredGpu {
     }
 
     /// Draw the batches. The camera bind group must be set on `pass` already.
-    pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &[GpuMesh]) {
+    pub(super) fn encode(&self, pass: &mut Drawing<'_>, meshes: &[GpuMesh]) {
         if self.batches.is_empty() {
             return;
         }
@@ -268,8 +269,8 @@ impl LayeredGpu {
             pass.set_vertex_buffer(1, b.instances.slice(..));
             pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
             pass.set_vertex_buffer(3, mask_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
+            pass.set_index_buffer(mesh.indices.slice(..));
+            pass.draw_indexed(0..mesh.index_count, 0..b.count);
         }
     }
 }

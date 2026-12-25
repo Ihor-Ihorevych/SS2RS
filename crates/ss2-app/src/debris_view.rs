@@ -61,7 +61,8 @@ pub(crate) struct DebrisView {
 }
 
 impl DebrisView {
-    /// What was read of the pieces, for another game in the same level (T02-049): none has flown yet.
+    /// What was read of the pieces, for another game in the same level (T02-049) or the chapter begun again: none has
+    /// flown yet.
     pub(crate) fn begun_anew(self) -> Self {
         let Self {
             debris: _,
@@ -357,6 +358,10 @@ mod tests {
         view.prepare_break("Models/Crate.mdl", Some(config));
         let events = [broke("models/crate.mdl"), broke("models/other.mdl")];
         assert_eq!(view.shakes(&events, &vfs).len(), 1);
+        // T03-104: nor when the level has gone back to the chapter's start.
+        let mut again = view.begun_anew();
+        assert_eq!(again.shakes(&events, &vfs).len(), 1);
+        assert!(again.pieces().is_empty());
     }
 
     #[test]
