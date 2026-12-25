@@ -195,6 +195,57 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
 
+## How the rides drive
+
+Two tools (T09-872) take every ride the player can sit in (the 42 campaign levels' placed ones and what their spawners
+bring: turrets, hover craft, the saucer, the ball, the dinosaurs, the helicopter, the air fighter) and drive each one,
+without a window.
+
+`crates/ss2-game/src/every_ride_tests.rs` puts each kind on a flat floor with the real files and seats the player in it:
+
+- its **files**: speeds, turn rates, accelerations, the flight rules, each gun's period, blast and barrel decline;
+- its **drive**: full ahead, let go, back, the sides, the view turned, jump and crouch, then **against a wall**
+  (`wall`): speed and turn rate measured against the file, height, tilt;
+- its **guns** (`guns`): fired at a wall at 10, 50 and 150 m: where the shots land against the crosshair (the middle of
+  the view the game aims from and draws, the camera behind the ride, not the rider's eye), the rate, the scatter;
+- its **ends** (`ends`): hurt to half and to twice its health, what becomes of the rider;
+- **`dies`**: the world hurts him for more than he has while he sits in it (the ride takes the hit and is destroyed; where
+  the seat says so he dies with it or is hurt himself): the view, the body, the seat, the respawn with the weapon in
+  hand, getting in again;
+- **`saves`**: `save_state` and `load_state` while he sits in it, then driving on and getting out;
+- **`guest`**: a second player of a host (a replica on his own machine) gets in, steers, turns the view, shoots at a
+  wall, gets out, with the seat already taken for the host's own player;
+- **`scene`**: a camera scene begins while he sits in it and ends again.
+
+`crates/ss2-app/src/campaign_rides_tests.rs` does the same in the real level, in its own place (the app, no window): the
+use text and reach from twelve places round it, boarding, where the seat and the camera stand (a wall between them, the
+camera inside the ride's own hit shapes), the weapons put away, the drive, getting out. When the ride, or the rider with
+it, is moved by a scene, a respawn or a script, it says so and stops measuring (a jump of more than 20 m in a frame).
+
+```sh
+SS2_RIDES=HoverFighter,Dino SS2_RIDES_ONLY=drive \
+  cargo test -p ss2-game --lib every_ride_on_a_flat_floor -- --nocapture
+SS2_RIDES_LEVEL=5_2_seasidetownapproaching SS2_RIDES_PHASES=offer,drive \
+  cargo test -p ss2-app --lib every_ride_driven -- --nocapture
+```
+
+| Variable | Tool | Meaning | Default |
+|---|---|---|---|
+| `SS2_RIDES` | game | parts of the ride files' names, comma separated, or `all` | none: does nothing |
+| `SS2_RIDES_ONLY` | game | `list`, `drive`, `wall`, `guns`, `ends`, `dies`, `saves`, `guest` or `scene` | all of them |
+| `SS2_RIDES_METRES` | game | the distances of the wall the guns fire at | 10,50,150 |
+| `SS2_RIDES_SECONDS` | game, app | how long a gun fires (game), how long the last drive step, full ahead on, lasts (app) | 3 (game), 8 (app) |
+| `SS2_RIDES_TRACE` | game, app | every n-th frame, with `wall` only (game), or any value for every 6th frame (app): where the ride is and how it moves | 0: not |
+| `SS2_RIDES_LEVEL` | app | level names, comma separated, or `all` | none: does nothing |
+| `SS2_RIDES_PHASES` | app | `list`, `offer`, `drive`, `ends` | all of them |
+| `SS2_RIDES_ONLY` | app | parts of ride file names | all |
+| `SS2_RIDES_NUMBER` | app | only rides with these numbers of the level's list | all |
+| `SS2_RIDES_ALL` | app | drive every ride of a kind, not the first of each in a level | the first |
+| `SS2_RIDES_PART` | app | `i/n`: every n-th level from number `i` | all |
+
+The census of the 42 levels takes about 14 minutes; one ride in its level 30 seconds to a few minutes. It judges
+nothing and fails only on a panic. What it prints is game content: keep it out of the repository.
+
 ## What the weapons do
 
 `crates/ss2-game/src/what_weapons_do_tests.rs` (T09-874) puts every weapon of the player against every character the

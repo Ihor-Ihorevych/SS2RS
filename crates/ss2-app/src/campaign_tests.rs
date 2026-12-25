@@ -60,6 +60,9 @@ pub(super) use sweep::asked_levels;
 #[path = "save_audit_tests.rs"]
 mod audit;
 
+#[path = "campaign_rides_tests.rs"]
+mod rides;
+
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
 const MINIGUN: u16 = 5;

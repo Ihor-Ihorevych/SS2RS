@@ -54,6 +54,14 @@ impl GameplayWorld {
         Some(id)
     }
 
+    /// The records the spawners of the level make their copies from (tests only).
+    pub(crate) fn spawner_template_records(&self) -> Vec<Record> {
+        self.spawner_setups
+            .values()
+            .map(|setup| (*setup.template).clone())
+            .collect()
+    }
+
     /// The riders `record` is placed with: parameter file, behaviour file and seat.
     pub(crate) fn placed_riders(&self, record: &Record) -> Vec<(String, Option<String>, String)> {
         match record.find(&MemberKey::named("SPuppetEntity", "en_hcpInstanceMounts")) {
