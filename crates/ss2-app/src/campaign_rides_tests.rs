@@ -11,7 +11,6 @@ use ss2_game::rides::{RideKind, RideProfile};
 use ss2_physics::query::{Shape, SpatialQuery};
 use std::collections::{BTreeMap, BTreeSet};
 
-
 /// What `SS2_RIDES_*` asked for.
 struct Asked {
     /// Parts of the rides' parameter file names; none: every ride.
@@ -109,7 +108,11 @@ fn profile_words(p: &RideProfile) -> String {
         .collect();
     let gun = |g: &Option<ss2_game::rides::RideGun>| {
         g.as_ref().map_or("none".to_owned(), |g| {
-            let period: Vec<String> = g.passes.iter().map(|p| format!("{:.2}", p.period)).collect();
+            let period: Vec<String> = g
+                .passes
+                .iter()
+                .map(|p| format!("{:.2}", p.period))
+                .collect();
             format!("{} blasts, period {}", g.blasts.len(), period.join("/"))
         })
     };
@@ -204,7 +207,6 @@ fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
-
 impl Rig {
     fn ride_at(&self) -> Vec3 {
         self.d
@@ -219,10 +221,7 @@ impl Rig {
         let (yaw, up) = s.gameplay().puppet(self.ride).map_or((0.0, 1.0), |p| {
             let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
             let front = rotation * Vec3::NEG_Z;
-            (
-                (-front.x).atan2(-front.z),
-                (rotation * Vec3::Y).y,
-            )
+            ((-front.x).atan2(-front.z), (rotation * Vec3::Y).y)
         });
         Sample {
             t: self.d.time(),
@@ -285,7 +284,7 @@ impl Rig {
                 break;
             }
             out.push(now);
-            if trace && out.len() % 6 == 0 {
+            if trace && out.len().is_multiple_of(6) {
                 let at = self.sample();
                 let velocity = self
                     .d
@@ -401,10 +400,9 @@ fn offer(level: &str, index: usize, d: &mut Driver, ride: EntityId) {
             let side = {
                 let to = *feet - at;
                 let bearing = (-to.x).atan2(-to.z) - heading;
-                let n = (bearing.rem_euclid(std::f32::consts::TAU) / std::f32::consts::FRAC_PI_2 + 0.5)
+                (bearing.rem_euclid(std::f32::consts::TAU) / std::f32::consts::FRAC_PI_2 + 0.5)
                     as usize
-                    % 4;
-                n
+                    % 4
             };
             tries[side] += 1;
             if d.session().ride_to_enter() == Some(ride) {
@@ -425,7 +423,10 @@ fn offer(level: &str, index: usize, d: &mut Driver, ride: EntityId) {
             tries[3]
         ));
     }
-    eprintln!("RIDES offer {level} #{index}: use offered {}", report.join("; "));
+    eprintln!(
+        "RIDES offer {level} #{index}: use offered {}",
+        report.join("; ")
+    );
 }
 
 /// Get in by the use key from the nearest place that offers the ride.
@@ -433,7 +434,11 @@ fn board(rig: &mut Rig) -> Result<String, String> {
     let g = rig.d.session().gameplay();
     let seat = g.open_seat(rig.ride).ok_or("no seat a player may take")?;
     let at = g.seat_point(rig.ride, seat).ok_or("no seat")?;
-    for feet in places_round(rig.d.session().collision_world(), at, &[2.0, 3.0, 1.2, 4.0, 6.0]) {
+    for feet in places_round(
+        rig.d.session().collision_world(),
+        at,
+        &[2.0, 3.0, 1.2, 4.0, 6.0],
+    ) {
         rig.d.teleport(feet);
         rig.d.playing_mut().session.look_at(at);
         rig.d.frame();

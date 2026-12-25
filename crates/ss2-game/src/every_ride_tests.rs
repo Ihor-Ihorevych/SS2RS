@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ss2_core::math::{Quat, Vec2, Vec3};
+use ss2_core::math::{Quat, Vec3};
 use ss2_sim::Record;
 use ss2_sim::wld_records::ParsedWld;
 use ss2_vfs::Vfs;
@@ -56,11 +56,13 @@ fn input(movement: Vec3) -> PlayInput {
 
 /// The ride's place, heading (radians, 0 along -Z) and how far it stands up.
 fn pose(s: &PlaySession, ride: ss2_sim::EntityId) -> (Vec3, f32, f32) {
-    s.gameplay().puppet(ride).map_or((Vec3::ZERO, 0.0, 1.0), |p| {
-        let (_, r, _) = p.model_transform.to_scale_rotation_translation();
-        let f = r * Vec3::NEG_Z;
-        (p.position, (-f.x).atan2(-f.z), (r * Vec3::Y).y)
-    })
+    s.gameplay()
+        .puppet(ride)
+        .map_or((Vec3::ZERO, 0.0, 1.0), |p| {
+            let (_, r, _) = p.model_transform.to_scale_rotation_translation();
+            let f = r * Vec3::NEG_Z;
+            (p.position, (-f.x).atan2(-f.z), (r * Vec3::Y).y)
+        })
 }
 
 fn flat(v: Vec3) -> f32 {
@@ -76,7 +78,9 @@ fn seated(
 ) -> Option<(PlaySession, ss2_sim::EntityId)> {
     let mut s = session(ground, world, Difficulty::Normal, 500.0);
     let start = Vec3::new(0.0, if flies { 8.0 } else { 0.05 }, 0.0);
-    let ride = s.gameplay_mut().stage_one(&kind.record, start, Quat::IDENTITY)?;
+    let ride = s
+        .gameplay_mut()
+        .stage_one(&kind.record, start, Quat::IDENTITY)?;
     s.update(&PlayInput::default(), DT);
     let seat = s.gameplay().open_seat(ride)?;
     let at = s.gameplay().seat_point(ride, seat)?;
@@ -177,7 +181,11 @@ fn files(kind: &Kind) -> String {
                     )
                 })
                 .collect();
-            let period: Vec<String> = g.passes.iter().map(|p| format!("{:.3}", p.period)).collect();
+            let period: Vec<String> = g
+                .passes
+                .iter()
+                .map(|p| format!("{:.3}", p.period))
+                .collect();
             format!(
                 "period {} blasts {} events {}",
                 period.join("/"),
@@ -202,7 +210,11 @@ fn files(kind: &Kind) -> String {
         RideKind::Turret { turn_rate, .. } => format!("turret {:.0} deg/s", turn_rate.to_degrees()),
         RideKind::Other => "other".into(),
     };
-    format!("{motion}; gun {}; second {}", gun(&p.gun), gun(&p.secondary))
+    format!(
+        "{motion}; gun {}; second {}",
+        gun(&p.gun),
+        gun(&p.secondary)
+    )
 }
 
 fn drive(kind: &Kind, world: &GameplayWorld, flies: bool) {
@@ -223,15 +235,24 @@ fn drive(kind: &Kind, world: &GameplayWorld, flies: bool) {
     let fixed = !matches!(kind.profile.kind, RideKind::Ground(_) | RideKind::Air(_));
     if fixed {
         let run = hold(&mut s, ride, Vec3::ZERO, Some(right), 3.0);
-        eprintln!("{tag}: view 90 deg to the right, 3 s: {}", motion(&run, 0.0));
+        eprintln!(
+            "{tag}: view 90 deg to the right, 3 s: {}",
+            motion(&run, 0.0)
+        );
         let run = hold(&mut s, ride, Vec3::ZERO, Some(-right), 3.0);
-        eprintln!("{tag}: view 180 deg back to the left, 3 s: {}", motion(&run, 0.0));
+        eprintln!(
+            "{tag}: view 180 deg back to the left, 3 s: {}",
+            motion(&run, 0.0)
+        );
         return;
     }
     let run = hold(&mut s, ride, Vec3::ZERO, Some(ahead), 1.0);
     eprintln!("{tag}: rest {}", motion(&run, 0.0));
     let run = hold(&mut s, ride, Vec3::Z, Some(ahead), 5.0);
-    eprintln!("{tag}: forward 5 s (file {top:.1} m/s): {}", motion(&run, top));
+    eprintln!(
+        "{tag}: forward 5 s (file {top:.1} m/s): {}",
+        motion(&run, top)
+    );
     let run = hold(&mut s, ride, Vec3::ZERO, Some(ahead), 2.5);
     eprintln!("{tag}: let go 2.5 s: {}", motion(&run, 0.0));
     let run = hold(&mut s, ride, Vec3::NEG_Z, Some(ahead), 4.0);
@@ -241,13 +262,19 @@ fn drive(kind: &Kind, world: &GameplayWorld, flies: bool) {
     let run = hold(&mut s, ride, Vec3::X, Some(ahead), 2.0);
     eprintln!("{tag}: right 2 s: {}", motion(&run, 0.0));
     let run = hold(&mut s, ride, Vec3::ZERO, Some(right), 3.0);
-    eprintln!("{tag}: view 90 deg to the right, 3 s: {}", motion(&run, 0.0));
+    eprintln!(
+        "{tag}: view 90 deg to the right, 3 s: {}",
+        motion(&run, 0.0)
+    );
     let run = hold(&mut s, ride, Vec3::Y, Some(right), 2.0);
     eprintln!("{tag}: up 2 s: {}", motion(&run, 0.0));
     let run = hold(&mut s, ride, Vec3::NEG_Y, Some(right), 2.0);
     eprintln!("{tag}: down 2 s: {}", motion(&run, 0.0));
     let run = hold(&mut s, ride, Vec3::Z, Some(-ahead), 6.0);
-    eprintln!("{tag}: forward while the view is turned right round, 6 s: {}", motion(&run, top));
+    eprintln!(
+        "{tag}: forward while the view is turned right round, 6 s: {}",
+        motion(&run, top)
+    );
 }
 
 /// Driven at a wall, full ahead, then let go and backed away.
@@ -291,7 +318,10 @@ fn guns(kind: &Kind, world: &GameplayWorld, flies: bool, metres: &[f32], seconds
             return;
         };
         let tag = format!("RIDE gun {} at {far:.0} m", kind.file);
-        for (slot, gun) in [&kind.profile.gun, &kind.profile.secondary].into_iter().enumerate() {
+        for (slot, gun) in [&kind.profile.gun, &kind.profile.secondary]
+            .into_iter()
+            .enumerate()
+        {
             if gun.is_none() {
                 continue;
             }
@@ -340,7 +370,10 @@ fn guns(kind: &Kind, world: &GameplayWorld, flies: bool, metres: &[f32], seconds
             let spread = |of: &dyn Fn(&Vec3) -> f32| {
                 let n = impacts.len().max(1) as f32;
                 let mean = impacts.iter().map(of).sum::<f32>() / n;
-                let off = impacts.iter().map(|p| (of(p) - mean).abs()).fold(0.0, f32::max);
+                let off = impacts
+                    .iter()
+                    .map(|p| (of(p) - mean).abs())
+                    .fold(0.0, f32::max);
                 (mean, off)
             };
             let (mx, ox) = spread(&|p| p.x);
@@ -447,7 +480,8 @@ fn every_ride_on_a_flat_floor() {
                     crate::rides::read_ride(&vfs as &dyn Vfs, &params)
                         .filter(|p| {
                             p.seats.iter().any(|s| {
-                                s.flags & (crate::rides::SEAT_WAY_POINT | crate::rides::SEAT_NO_PLAYER)
+                                s.flags
+                                    & (crate::rides::SEAT_WAY_POINT | crate::rides::SEAT_NO_PLAYER)
                                     == 0
                             })
                         })
