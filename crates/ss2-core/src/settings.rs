@@ -251,6 +251,24 @@ impl Settings {
                     );
                 }
                 migrate_table(&mut table, version, &MIGRATIONS);
+                // One value that is not what its field takes (a word where a volume goes) costs that field only, not the whole file (T10-168).
+                if table.clone().try_into::<Settings>().is_err() {
+                    let keys: Vec<String> = table.keys().cloned().collect();
+                    for key in keys {
+                        let Some(value) = table.get(&key).cloned() else {
+                            continue;
+                        };
+                        let mut one = toml::Table::new();
+                        one.insert(key.clone(), value);
+                        if one.try_into::<Settings>().is_err() {
+                            tracing::warn!(
+                                "setting {key:?} of {} is not understood; using its default",
+                                path.display()
+                            );
+                            table.remove(&key);
+                        }
+                    }
+                }
                 table.try_into::<Settings>().map_err(|e| e.to_string())
             });
         match parsed {
@@ -322,6 +340,30 @@ mod tests {
         assert_eq!(
             (s.master_volume, s.music_volume, s.sfx_volume),
             (0.8, 0.6, 0.8)
+        );
+    }
+
+    /// T10-168: a value its field cannot take costs that field, not the whole file; a file that is not TOML at all is still the defaults.
+    #[test]
+    fn one_bad_value_loses_that_setting_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "vsync = \"maybe\"\nmaster_volume = 0.3\nfullscreen = true\nmusic_volume = \"loud\"\ndifficulty = \"hard\"\n",
+        )
+        .unwrap();
+        let s = Settings::load_from(&path);
+        let d = Settings::default();
+        assert_eq!(s.master_volume, 0.3, "the good values stay");
+        assert!(s.fullscreen);
+        assert_eq!(s.difficulty, "hard");
+        assert_eq!(s.vsync, d.vsync, "the bad ones are the defaults");
+        assert_eq!(s.music_volume, d.music_volume);
+        std::fs::write(&path, "master_volume = 0.3\n[broken").unwrap();
+        assert_eq!(
+            Settings::load_from(&path),
+            Settings::for_platform(PlatformClass::current())
         );
     }
 

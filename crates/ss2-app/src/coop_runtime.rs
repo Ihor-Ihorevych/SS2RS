@@ -23,6 +23,42 @@ pub const DEFAULT_PORT: u16 = 25600;
 /// The most ticks one frame may run to catch up; beyond it the lost time is dropped (a stall, not a stream).
 const MAX_CATCH_UP: u32 = 5;
 
+/// The buttons that ask for one thing each: a shot, the second kind of shot, a jump (T03-107).
+const ONE_THING: u16 = held::FIRE | held::ALT_FIRE | held::JUMP;
+
+/// What the local player did in the frames since the last tick (T03-107). A tick is 1/60 s and a frame on a faster screen is
+/// shorter, so most frames run no tick: what the player pressed in such a frame (the use key, the grenade, the mark) or tapped
+/// (a fire or jump key that came up again before the next tick) was dropped with the frame's input, 60 times in 144 frames of
+/// a use key's press in a game at 144 a second, and 9 of 10 at 500. [`Self::first_tick`] gives it to the next tick that runs.
+#[derive(Debug, Default)]
+struct SinceTick {
+    pressed: u16,
+    /// The one-thing buttons that went down since the last tick.
+    buttons: u16,
+    /// The buttons of the frame before.
+    before: u16,
+}
+
+impl SinceTick {
+    /// Take in the input of a frame, before the ticks it runs (if any). A button that was already down is no new tap: it was
+    /// seen by the tick it was down at, and one let go in a frame without a tick must not stay on for one more.
+    fn note(&mut self, local: &NetInput) {
+        self.pressed |= local.pressed;
+        self.buttons |= local.buttons & !self.before & ONE_THING;
+        self.before = local.buttons;
+    }
+
+    /// The input of the first tick of a frame: this frame's, with what was pressed or tapped since the last tick.
+    fn first_tick(&mut self, local: &NetInput) -> NetInput {
+        let mut input = *local;
+        input.pressed |= self.pressed;
+        input.buttons |= self.buttons;
+        self.pressed = 0;
+        self.buttons = 0;
+        input
+    }
+}
+
 /// The most inputs of one remote player kept waiting; older ones are merged away so a late burst cannot lag them.
 const MAX_QUEUED_INPUTS: usize = 6;
 
@@ -557,6 +593,8 @@ pub struct HostRuntime<L: HostLink> {
     deferred: Vec<HostLinkEvent>,
     /// The app clock at the last frame or idle call (T08-013b: when a joiner started loading).
     now_us: u64,
+    /// What the host's player did since the last tick.
+    since: SinceTick,
 }
 
 impl<L: HostLink> HostRuntime<L> {
@@ -574,7 +612,14 @@ impl<L: HostLink> HostRuntime<L> {
             }),
             deferred: Vec::new(),
             now_us: 0,
+            since: SinceTick::default(),
         }
+    }
+
+    /// How far into the next tick the last frame ended, seconds (T03-107): what the game has not been stepped through yet.
+    #[must_use]
+    pub fn ahead(&self) -> f32 {
+        self.acc
     }
 
     /// The seats whose clients are still loading the level and get no snapshots yet (T08-013b).
@@ -809,6 +854,7 @@ impl<L: HostLink> HostRuntime<L> {
 
         let step_dt = 1.0 / TICK_HZ as f32;
         self.acc += dt.max(0.0);
+        self.since.note(local);
         let mut ran = 0;
         let mut first = true;
         while self.acc >= step_dt {
@@ -818,11 +864,15 @@ impl<L: HostLink> HostRuntime<L> {
                 break;
             }
             ran += 1;
-            let mut local_now = *local;
-            if !first {
+            let local_now = if first {
+                self.since.first_tick(local)
+            } else {
                 // A press happened once, however many ticks the frame ran.
-                local_now.pressed = 0;
-            }
+                NetInput {
+                    pressed: 0,
+                    ..*local
+                }
+            };
             first = false;
             self.run_tick(game, local_now, step_dt);
         }
@@ -925,6 +975,8 @@ pub struct ClientRuntime<L: ClientLink> {
     seat_due: Option<u8>,
     /// T08-114: how many hosts were started again under this client.
     hosts_before: u32,
+    /// What the player did since the last tick (T03-107).
+    since: SinceTick,
 }
 
 /// The `session_counter` of a game that follows a host who is gone: no level start of the next one has this number.
@@ -946,6 +998,12 @@ enum Delivery {
 }
 
 impl<L: ClientLink> ClientRuntime<L> {
+    /// How far into the next tick the last frame ended, seconds (T03-107): what the game has not been predicted through yet.
+    #[must_use]
+    pub fn ahead(&self) -> f32 {
+        self.acc
+    }
+
     /// A client loop over a link that is already connecting.
     pub fn new(link: L) -> Self {
         Self {
@@ -959,6 +1017,7 @@ impl<L: ClientLink> ClientRuntime<L> {
             heard_snapshot: false,
             seat_due: None,
             hosts_before: 0,
+            since: SinceTick::default(),
         }
     }
 
@@ -1156,6 +1215,7 @@ impl<L: ClientLink> ClientRuntime<L> {
         if matches!(self.state, ConnState::Connected(_)) && self.pending_level().is_none() {
             let step_dt = 1.0 / TICK_HZ as f32;
             self.acc += dt.max(0.0);
+            self.since.note(local);
             let mut ran = 0;
             let mut first = true;
             while self.acc >= step_dt {
@@ -1165,10 +1225,14 @@ impl<L: ClientLink> ClientRuntime<L> {
                     break;
                 }
                 ran += 1;
-                let mut input = *local;
-                if !first {
-                    input.pressed = 0;
-                }
+                let input = if first {
+                    self.since.first_tick(local)
+                } else {
+                    NetInput {
+                        pressed: 0,
+                        ..*local
+                    }
+                };
                 first = false;
                 self.input_tick = self.input_tick.wrapping_add(1);
                 self.link.send_input(self.input_tick, &encode_input(&input));

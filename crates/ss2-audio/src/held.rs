@@ -135,6 +135,11 @@ impl Held {
         self.started.retain(|_, real| playing(*real));
     }
 
+    /// How many plays wait and how many started voices are remembered (T03-108).
+    pub(crate) fn lens(&self) -> (usize, usize) {
+        (self.waiting.len(), self.started.len())
+    }
+
     /// The level is over: nothing waits any more.
     pub(crate) fn clear(&mut self) {
         self.waiting.clear();
