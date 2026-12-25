@@ -12,6 +12,7 @@ pub mod nav;
 pub mod system_ui;
 pub mod touch;
 pub mod touch_controls;
+pub mod touch_edit;
 pub mod touch_menu;
 pub mod translate;
 pub mod window;
