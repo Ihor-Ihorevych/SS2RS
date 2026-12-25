@@ -10,7 +10,7 @@ use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::Rect;
 use ss2_ui::accessibility::AccessibilitySettings;
 use ss2_ui::high_contrast;
-use ss2_ui::hud::{HAlign, HudFrame, HudImage};
+use ss2_ui::hud::{HAlign, HudFrame, HudImage, PadPicture};
 use ss2_ui::l10n::StringTable;
 use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
 use ss2_ui::profile_screen::ProfileView;
@@ -45,6 +45,10 @@ fn pictures() -> impl Iterator<Item = (MenuImage, String)> {
         (MenuImage::BarMarker, "bar_marker"),
         (MenuImage::Enter, "pc_enter"),
         (MenuImage::Esc, "pc_esc"),
+        (MenuImage::Pad(PadPicture::A), "a_button"),
+        (MenuImage::Pad(PadPicture::B), "b_button"),
+        (MenuImage::Pad(PadPicture::X), "x_button"),
+        (MenuImage::Pad(PadPicture::Y), "y_button"),
     ]
     .into_iter()
     .map(|(image, name)| (image, name.to_string()))
@@ -138,6 +142,17 @@ impl MenuView {
         }
         self.assets = None;
         self.tried = false;
+    }
+
+    /// Whether the button bar shows a pad's buttons (T10-166), where the install has their pictures.
+    pub(crate) fn set_pad(&self, pad: bool) {
+        if let Some(assets) = &self.assets {
+            let pictured = [PadPicture::A, PadPicture::B, PadPicture::X, PadPicture::Y]
+                .map(|button| HudImage::Menu(MenuImage::Pad(button)))
+                .iter()
+                .all(|image| assets.images.contains_key(image));
+            assets.skin.set_pad(pad && pictured);
+        }
     }
 
     /// The accessibility options the menus follow: the text size and the contrast.

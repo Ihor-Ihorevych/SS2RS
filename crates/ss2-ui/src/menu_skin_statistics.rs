@@ -49,7 +49,7 @@ impl MenuSkin {
         if !screen.waiting() {
             image(
                 out,
-                MenuImage::Enter,
+                self.choose_key(),
                 shaped(right - key, bar_y, key, key),
                 WHITE,
             );
@@ -60,7 +60,7 @@ impl MenuSkin {
         };
         let go_on = self.say("Statistics", go_on);
         words(out, &go_on, at, end);
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
+        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
         let leave = self.say("Statistics", leave);
         words(out, &leave, 54.5 + key + 4.0, start);
     }

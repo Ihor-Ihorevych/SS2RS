@@ -13,8 +13,9 @@
 //! While a pad is in use the button bar shows its buttons (T10-054): the ones bound to the display and Use
 //! actions, and for closing otherwise B, the picture the original's pad page has there, so B closes it too.
 
+use ss2_core::input::NavInput;
 use ss2_game::entities::{GameplayWorld, ObjectiveState};
-use ss2_platform_api::{Binding, GamepadButton, InputEvent, KeyCode};
+use ss2_platform_api::{Binding, GamepadButton, InputEvent, KeyCode, MouseButton};
 use ss2_ui::hud::{NetricsaLevel, ObjectiveLine, PadPicture, PadPrompts};
 use ss2_ui::l10n::StringTable;
 
@@ -182,8 +183,8 @@ impl App {
         self.hud.set_netricsa_pad(pad);
     }
 
-    /// An input while the page is open: the display key, Escape and Start close it, the arrows, the page keys, the
-    /// wheel and the pad's D-pad scroll it; nothing reaches the game.
+    /// An input while the page is open: the display key, Escape, Start and the right mouse button close it, the arrows,
+    /// the page keys, the wheel and the pad's D-pad and left stick scroll it; nothing reaches the game.
     pub(super) fn netricsa_input(&mut self, input: &InputEvent) {
         match *input {
             InputEvent::Key {
@@ -226,19 +227,49 @@ impl App {
                     self.hud.close_netricsa();
                 } else if self.controls.is_bound(USE, Binding::GamepadButton(button)) {
                     self.hud.toggle_netricsa_left();
-                } else if button == GamepadButton::DPadUp {
-                    self.hud.scroll_netricsa(-1);
-                } else if button == GamepadButton::DPadDown {
-                    self.hud.scroll_netricsa(1);
+                } else {
+                    self.step_dpad();
+                    return;
                 }
+                // A direction that did something else does not go on scrolling.
+                self.dpad_xy = (0.0, 0.0);
             }
+            // T10-166: the mouse alone: the left button is the Use key, the right one goes back as in the menus.
+            InputEvent::MouseButton {
+                button,
+                pressed: true,
+            } => match button {
+                MouseButton::Left => self.hud.toggle_netricsa_left(),
+                MouseButton::Right | MouseButton::Back => self.hud.close_netricsa(),
+                _ => {}
+            },
             InputEvent::Scroll { dy, .. } => {
-                if dy > 0.0 {
-                    self.hud.scroll_netricsa(-WHEEL_LINES);
+                let lines = if dy > 0.0 {
+                    -WHEEL_LINES
                 } else if dy < 0.0 {
-                    self.hud.scroll_netricsa(WHEEL_LINES);
+                    WHEEL_LINES
+                } else {
+                    0
+                };
+                // The wheel has no second axis: it scrolls the description while that is what the left box shows.
+                if self.hud.netricsa_description() {
+                    self.hud.scroll_netricsa_description(lines);
+                } else {
+                    self.hud.scroll_netricsa(lines);
                 }
             }
+            _ => {}
+        }
+    }
+
+    /// A step of the pad's directions while the page is open, repeated while held: up and down scroll the objectives,
+    /// left and right the description.
+    pub(super) fn netricsa_step(&mut self, nav: NavInput) {
+        match nav {
+            NavInput::Up => self.hud.scroll_netricsa(-1),
+            NavInput::Down => self.hud.scroll_netricsa(1),
+            NavInput::Left => self.hud.scroll_netricsa_description(-WHEEL_LINES),
+            NavInput::Right => self.hud.scroll_netricsa_description(WHEEL_LINES),
             _ => {}
         }
     }

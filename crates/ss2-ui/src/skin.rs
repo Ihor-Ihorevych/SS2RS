@@ -18,6 +18,11 @@ impl Menu {
             .unwrap_or_else(|| item_rects(items(self.screen())))
     }
 
+    /// The text of each item of the current screen, in the order of [`Menu::item_rects`]; empty for a spacer.
+    pub fn item_labels(&self) -> Vec<&'static str> {
+        items(self.screen()).iter().map(Item::label).collect()
+    }
+
     /// Everything to draw for the current screen, back to front. Allocates a new list: a frame loop should keep one and call [`Menu::draw_into`].
     pub fn draw(&self) -> DrawList {
         let mut list = DrawList::default();

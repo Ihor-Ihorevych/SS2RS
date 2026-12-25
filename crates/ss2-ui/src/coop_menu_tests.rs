@@ -220,10 +220,10 @@ fn the_pointer_reaches_the_arrows_and_the_button_bar() {
     assert_eq!(m.view().caption, "MULTIPLAYER");
     enter_at(&mut m, 5); // round to the first entry, whatever had the focus
     m.open(Page::Hosts);
-    click(&mut m, specify_rect(), 0.5);
+    click(&mut m, Side::First.rect(), 0.5);
     assert!(m.typing());
     nav(&mut m, NavInput::Back);
-    click(&mut m, create_rect(), 0.5);
+    click(&mut m, Side::Second.rect(), 0.5);
     assert_eq!(m.view().caption, "SESSION SETTINGS");
 }
 

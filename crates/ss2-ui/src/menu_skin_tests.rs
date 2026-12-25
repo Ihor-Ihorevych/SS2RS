@@ -879,3 +879,64 @@ fn a_long_page_caption_ends_before_the_logo() {
     assert!(end > 54.5 * SX, "the caption is drawn");
     assert!(end <= logo.x, "{end} runs into the logo at {}", logo.x);
 }
+
+/// T10-166: with a pad in hand the button bar shows its buttons and the hints name them; with the keyboard the keys.
+#[test]
+fn the_button_bar_shows_the_device_in_hand() {
+    let skin = skin();
+    let mut menu = original();
+    menu.open_single();
+    nav(&mut menu, NavInput::Activate);
+    assert_eq!(menu.screen(), ScreenId::Difficulty);
+    let bar = |skin: &MenuSkin, menu: &Menu| {
+        let mut frame = HudFrame::default();
+        assert!(skin.draw(menu, 0.0, &mut frame));
+        [
+            MenuImage::Enter,
+            MenuImage::Esc,
+            MenuImage::Pad(PadPicture::A),
+            MenuImage::Pad(PadPicture::B),
+            MenuImage::Pad(PadPicture::X),
+        ]
+        .map(|image| draws(&frame, image))
+    };
+    assert_eq!(bar(&skin, &menu), [true, true, false, false, false]);
+    skin.set_pad(true);
+    assert_eq!(bar(&skin, &menu), [false, false, true, true, true]);
+    assert_eq!(
+        skin.say("Panel", "Enter keeps them, Esc goes back to the old ones."),
+        "A keeps them, B goes back to the old ones."
+    );
+    skin.set_pad(false);
+    assert_eq!(bar(&skin, &menu), [true, true, false, false, false]);
+}
+
+/// T10-166: the mouse reaches the set-up from the bar, and the boxes of the in-game menu have a Back to click; a fire
+/// button let go over it as the menu opens is not a click.
+#[test]
+fn the_mouse_presses_the_side_action_and_the_pause_menus_back() {
+    let middle = |r: Rect| Vec2 {
+        x: r.x + r.w / 2.0,
+        y: r.y + r.h / 2.0,
+    };
+    let mut menu = original();
+    menu.open_single();
+    nav(&mut menu, NavInput::Activate);
+    let at = middle(Side::First.rect());
+    menu.handle(UiInput::PointerPressed(at));
+    assert!(menu.press_activates(at));
+    assert_eq!(
+        menu.handle(UiInput::PointerReleased(at)),
+        vec![MenuCommand::OpenSetup]
+    );
+    assert_eq!(menu.side(Side::First), vec![MenuCommand::OpenSetup]);
+    menu.open_pause();
+    let at = middle(back_rect(ScreenId::PauseOriginal).unwrap());
+    assert!(menu.handle(UiInput::PointerReleased(at)).is_empty());
+    menu.handle(UiInput::PointerPressed(at));
+    assert_eq!(
+        menu.handle(UiInput::PointerReleased(at)),
+        vec![MenuCommand::Resume]
+    );
+    assert!(menu.side(Side::First).is_empty());
+}

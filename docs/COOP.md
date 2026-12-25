@@ -102,7 +102,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 
 ## 4. In the game
 
-- **F2** (held) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
+- **F2** (the right stick's click on a gamepad; held) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
   does not know shows "-". The host sees ping and packet loss of every client; a client sees only its own. The host's loss
   figure is an estimate over the last few hundred snapshots (T08-069): the client confirms its newest snapshot together
   with a bitmap of the 64 before it, and a snapshot counts as lost only when its bit stays clear, so a client that
@@ -113,7 +113,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   of sight sits at the edge of the screen with an arrow. A mark on an enemy is red and stays where the enemy stood. A player
   has one mark at a time, and three a second at most. The host finds the place from the view your input carries.
 - The chat also tells who joined and who left the game (T10-041), in the original's words.
-- **T** opens the chat (T10-014b, it can be rebound): type, Enter says it to everybody, Esc drops it. A line shows for ten
+- **T** (right on a gamepad's cross, which types on the keyboard of the screen) opens the chat (T10-014b, it can be rebound): type, Enter says it to everybody, Esc drops it. A line shows for ten
   seconds. While you type the keyboard does not move you; the mouse still looks. At most 200 characters; the host passes on
   five lines at once and one a second after that from each player, and drops the rest.
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.

@@ -3,6 +3,7 @@
 use crate::geometry::Vec2;
 use crate::options_panel::OptionsPanel;
 use crate::question::{Answer, Asked, Question, QuestionView};
+use crate::side_actions::Side;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 
@@ -101,6 +102,8 @@ pub enum MenuCommand {
     OpenMods,
     /// "Players" of a co-op host's pause menu (T10-018b): the host shows who is in the game, to throw one out.
     OpenPlayers,
+    /// Open the single-player set-up over the difficulty screen (T10-164).
+    OpenSetup,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
     /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
@@ -200,6 +203,19 @@ pub(crate) enum Item {
     Text {
         line: &'static str,
     },
+}
+
+impl Item {
+    /// Its text; a spacer has none.
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Item::Button { label, .. }
+            | Item::Toggle { label, .. }
+            | Item::Slider { label, .. }
+            | Item::Text { line: label } => label,
+            Item::Spacer => "",
+        }
+    }
 }
 
 pub(crate) fn title(screen: ScreenId) -> &'static str {
@@ -841,6 +857,25 @@ impl Menu {
                 .options
                 .as_ref()
                 .is_some_and(|p| p.capturing().is_some() || p.editing().is_some())
+    }
+
+    /// A side action of the button bar ([`Side`]): on the difficulty screen the first opens the set-up, on a row of keys or
+    /// of pad buttons of the options screen it takes the row's bindings away.
+    pub fn side(&mut self, side: Side) -> Vec<MenuCommand> {
+        if side != Side::First || self.question.is_some() {
+            return Vec::new();
+        }
+        if self.shows_options_panel() {
+            let cleared = self.options.as_mut().map(OptionsPanel::clear_focused);
+            return match cleared {
+                Some(outcome) if outcome.applied => vec![MenuCommand::OptionsApplied],
+                _ => Vec::new(),
+            };
+        }
+        if self.screen() == ScreenId::Difficulty {
+            return vec![MenuCommand::OpenSetup];
+        }
+        Vec::new()
     }
 
     /// The id of the key row of the options screen that waits for something to bind.
