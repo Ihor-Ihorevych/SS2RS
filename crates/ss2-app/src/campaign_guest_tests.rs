@@ -418,6 +418,17 @@ fn rounded_outline(g: &GameplayWorld) -> Vec<String> {
     all
 }
 
+/// What `a` has that `b` has not.
+fn only_in(a: &[String], b: &[String]) -> String {
+    let mut left: Vec<&String> = a.iter().collect();
+    for x in b {
+        if let Some(i) = left.iter().position(|y| *y == x) {
+            left.remove(i);
+        }
+    }
+    format!("{left:?}")
+}
+
 /// A puppet's label: its file and its entity.
 fn puppet_label(g: &GameplayWorld, id: EntityId) -> String {
     let file = g.puppet(id).and_then(|p| p.params_path.as_deref());
@@ -514,10 +525,11 @@ fn differences(
                 out.insert(
                     format!("puppet {label} missing"),
                     format!(
-                        "host alive at {:.1}, none on the guest; made by {} kind {:#x}, {:.0} m from his seat; the host's last snapshot to him {:?}",
+                        "host alive at {:.1}, none on the guest; made by {} kind {:#x}, riding {:?}, {:.0} m from his seat; the host's last snapshot to him {:?}",
                         hp.position,
                         name_of(hg, hp.spawner),
                         hp.kind,
+                        hg.ride_of(hp.id).map(|(r, s)| (puppet_label(hg, r), name_of(hg, hg.spawner_of(r)), s)),
                         guest.feet().distance(hp.position),
                         budget,
                     ),
@@ -823,12 +835,12 @@ fn differences(
         ),
         (
             "barriers",
-            format!("{:?}", rounded_outline(hg)),
-            format!("{:?}", rounded_outline(gg)),
+            only_in(&rounded_outline(hg), &rounded_outline(gg)),
+            only_in(&rounded_outline(gg), &rounded_outline(hg)),
         ),
     ] {
         if h != g {
-            let cut = |s: String| s.chars().take(220).collect::<String>();
+            let cut = |s: String| s.chars().take(700).collect::<String>();
             out.insert(format!("script {what}"), format!("host {} guest {}", cut(h), cut(g)));
         }
     }
@@ -836,6 +848,8 @@ fn differences(
         g.script_animated()
             // What a character plays is compared with the characters (their animation), by their own ids.
             .filter(|id| g.puppet(*id).is_none())
+            // One that is gone and left a clip behind is no model that shows.
+            .filter(|id| g.entity_name(*id).is_some() || g.static_model_now(*id).is_some())
             .filter_map(|id| {
                 let showing = g.script_clips_showing(id);
                 if showing.is_empty() {

@@ -396,3 +396,51 @@ fn a_seat_on_the_gun_tilts_with_it() {
     world.set_ride_profile(RIDE, turret);
     assert!((world.seat_point(ride, 0).unwrap() - level).length() < 1e-4);
 }
+
+/// T08-116: a ride's rider is made by the host's think; a replica runs none, so it makes the
+/// rider itself when the host reports it, seats it as the host has it, and does not make it twice.
+#[test]
+fn a_replica_makes_the_rider_the_host_reports() {
+    let rider_file = "Content/Test/NPCs/Rider.ep";
+    let setup = |world: &mut GameplayWorld| {
+        world.set_ride_profile(RIDE, profile(0));
+        let list = Record::new(7, "CCharacterMounts").member(
+            "CCharacterMounts",
+            "cm_acmMounts",
+            RecordValue::List(vec![RecordValue::Ref(Some(8))]),
+        );
+        let mount = Record::new(8, "CCharacterMount").member(
+            "CCharacterMount",
+            "cm_pppPuppetParams",
+            RecordValue::File(rider_file.into()),
+        );
+        world.set_mount_objects(&[(7, list), (8, mount)].into_iter().collect());
+        let record = ride_record(1).member(
+            "SPuppetEntity",
+            "en_hcpInstanceMounts",
+            RecordValue::Ref(Some(7)),
+        );
+        world.spawn_records(&[record]).entities[0].1.unwrap()
+    };
+    let mut host = GameplayWorld::new();
+    let ride = setup(&mut host);
+    host.think_rides(&QueryWorld::new(), DT);
+    let rider = host.rider_on_seat(ride, "Seat").expect("the host mounts it");
+    let told = host.replica_capture();
+    let sent = told.puppets.iter().find(|p| p.id == rider).expect("sent");
+    assert_eq!(sent.spawner, ride, "a rider says which ride it sits in");
+
+    let mut client = GameplayWorld::new();
+    client.set_replica_mode(true);
+    let client_ride = setup(&mut client);
+    assert_eq!(client_ride, ride, "the level numbers the ride the same");
+    assert_eq!(client.replica_apply(&told), 0, "everything is placed");
+    let local = client.replica_local_id(rider.to_u64());
+    assert!(client.puppet(local).is_some(), "the rider is there");
+    assert_ne!(local, ride);
+    assert_eq!(client.ride_of(local), Some((ride, 0)), "and sits in the ride");
+    let count = client.puppet_count();
+    assert_eq!(client.replica_apply(&told), 0);
+    assert_eq!(client.puppet_count(), count, "told again, made once");
+    assert_eq!(client.replica_local_id(rider.to_u64()), local);
+}

@@ -682,3 +682,30 @@ fn a_kicker_touches_a_model_at_the_nearest_point_of_its_box() {
         assert_eq!(model.kick_point_at(centre), listed);
     }
 }
+
+/// T08-116: the host breaks a model through both its phases in one go, which cascades to its
+/// child once; a replica taken there one phase after the other must not cascade twice.
+#[test]
+fn a_replica_does_not_break_a_child_more_than_the_host_did() {
+    let child = Record {
+        parent: Some(1),
+        ..model(2)
+    };
+    let records = [model(1), child];
+    let (mut host, ids) = world(&records, vec![palm(1), palm(2)]);
+    host.break_static(ids[0], true);
+    host.process_static_breaks();
+    let told = host.replica_capture();
+    assert_eq!(told.breakables, [(ids[0], 2), (ids[1], 1)]);
+
+    let (mut client, same) = world(&records, vec![palm(1), palm(2)]);
+    client.set_replica_mode(true);
+    assert_eq!(same, ids);
+    client.replica_apply(&told);
+    assert_eq!(client.static_breakable(ids[0]).unwrap().phase(), 2);
+    assert_eq!(
+        client.static_breakable(ids[1]).unwrap().phase(),
+        1,
+        "as the host has it"
+    );
+}

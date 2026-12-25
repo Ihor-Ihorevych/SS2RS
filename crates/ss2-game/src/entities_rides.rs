@@ -1412,6 +1412,46 @@ impl GameplayWorld {
         }
     }
 
+    /// On a co-op replica (T08-116): the rider of `ride` the host reports, of the character
+    /// `kind` ([`kind_hash`](super::kind_hash) of its parameter file), made and seated as the
+    /// host's own think does it (a replica runs no think): the first seat of the ride's placed
+    /// riders that has no rider here yet.
+    pub(crate) fn replica_make_rider(&mut self, ride: EntityId, kind: u32) -> Option<EntityId> {
+        let (list, record) = self
+            .rides
+            .waiting
+            .iter()
+            .find(|(r, ..)| *r == ride)
+            .map(|(_, list, record)| (*list, record.clone()))?;
+        let mounts = self.rides.mounts.get(&list)?.clone();
+        let profile = self.ride_profile(ride)?;
+        for mount in mounts {
+            if super::replica::kind_hash(&mount.params) != kind {
+                continue;
+            }
+            let seat = if mount.seat.is_empty() {
+                Some(0)
+            } else {
+                profile.seats.iter().position(|s| s.name == mount.seat)
+            };
+            let Some(seat) = seat else {
+                continue;
+            };
+            let taken = self
+                .rides
+                .riders
+                .iter()
+                .any(|(r, s)| s.ride == ride && s.seat == seat && self.puppets.contains_key(r));
+            if taken {
+                continue;
+            }
+            let rider = self.make_rider(&record, &mount, ride)?;
+            self.board(rider, ride, seat);
+            return Some(rider);
+        }
+        None
+    }
+
     /// A new character for `mount`, made out of the ride's own record.
     fn make_rider(
         &mut self,

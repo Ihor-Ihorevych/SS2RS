@@ -188,6 +188,17 @@ impl GameplayWorld {
         self.spawned_by.get(&id).copied().unwrap_or(EntityId::NULL)
     }
 
+    /// The spawner of `id`; for a rider no spawner made (a ride's rider is made by the ride's own
+    /// think), the ride it sits in, so that a replica can make it too (T08-116).
+    fn spawner_or_ride_of(&self, id: EntityId) -> EntityId {
+        let spawner = self.spawner_of(id);
+        if spawner.is_null() {
+            self.ride_of(id).map_or(EntityId::NULL, |(ride, _)| ride)
+        } else {
+            spawner
+        }
+    }
+
     /// The dynamic state of this world, for a replica ([`WorldNet`]).
     #[must_use]
     pub fn replica_capture(&self) -> WorldNet {
@@ -196,7 +207,7 @@ impl GameplayWorld {
             .iter()
             .map(|(&id, p)| PuppetNet {
                 id,
-                spawner: self.spawner_of(id),
+                spawner: self.spawner_or_ride_of(id),
                 kind: p.params_path.as_deref().map_or(0, kind_hash),
                 position: p.position,
                 transform: p.model_transform,
@@ -314,7 +325,13 @@ impl GameplayWorld {
         if self.replica_ids.len() >= MAX_REPLICA_MADE {
             return None;
         }
-        let setup = self.spawner_setups.get(&spawner)?;
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            // T08-116: no spawner: the host's own think seated it in a ride (`spawner` is that ride).
+            let ride = self.replica_resolve(spawner.to_u64())?;
+            let local = self.replica_make_rider(ride, kind)?;
+            self.replica_tie(host.to_u64(), local);
+            return Some(local);
+        };
         let template = match setup
             .extras
             .multi
