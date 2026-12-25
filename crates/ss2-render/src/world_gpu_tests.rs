@@ -782,9 +782,9 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
     );
 }
 
-/// Every kind of pass can be made ready before it is drawn, one at a time (T05-008).
+/// Every pipeline can be made ready before it is drawn with, one at a time (T05-008).
 #[test]
-fn the_pipelines_of_the_passes_are_made_ready_one_at_a_time() {
+fn the_pipelines_are_made_ready_one_at_a_time() {
     let _gpu = gpu_test_guard();
     let Some(r) = offscreen((16, 16)) else {
         return;
@@ -796,10 +796,11 @@ fn the_pipelines_of_the_passes_are_made_ready_one_at_a_time() {
             break;
         }
         times.push(began.elapsed().as_millis());
-        assert!(times.len() <= 24);
+        assert!(times.len() <= 36);
     }
     eprintln!("milliseconds: {times:?}");
-    assert_eq!(times.len(), 24);
+    // The 12 of the plain materials (T04-155) and the 24 of the passes.
+    assert_eq!(times.len(), 36);
     assert!(!r.prepare_pipelines());
 }
 

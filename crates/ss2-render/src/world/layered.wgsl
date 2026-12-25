@@ -99,33 +99,45 @@ fn layer(texel: vec4<f32>, i: u32) -> vec4<f32> {
 
 @fragment
 fn fs_layered(f: VertexOut) -> @location(0) vec4<f32> {
-    // Every texture is sampled for every fragment (uniform control flow); missing ones are white and not used.
+    // What the ground does not have is not sampled: the numbers asked are the same for the whole draw.
     let m = textureSample(mask_texture, clamped, tile(f.mask_uv, look.mask_uv));
     let mask = vec4<f32>(stored(m.rgb), m.a);
-    let l1 = layer(textureSample(layer_1, tiled, tile(f.uv, look.uv[0])), 0u);
-    let l2 = layer(textureSample(layer_2, tiled, tile(turned(f.uv, look.turns.xy), look.uv[1])), 1u);
-    let l3 = layer(textureSample(layer_3, tiled, tile(turned(f.uv, look.turns.zw), look.uv[2])), 2u);
-    let l4 = layer(textureSample(layer_4, tiled, tile(f.uv, look.uv[3])), 3u);
-    let l5 = layer(textureSample(layer_5, tiled, tile(f.uv, look.uv[4])), 4u);
-    let s1 = stored(textureSample(shade_1, tiled, tile(f.uv, look.shade_uv[0])).rgb);
-    let s2 = stored(textureSample(shade_2, tiled, tile(f.uv, look.shade_uv[1])).rgb);
-    let baked = textureSample(lightmap_texture, clamped, f.lightmap_uv).rgb;
     // Each layer over the ones below, by its alpha times its channel of the mask: alpha, blue, green, red.
-    var c = l1.rgb;
-    c = mix(c, l2.rgb, clamp(mask.a * l2.a, 0.0, 1.0) * look.present.x);
-    c = mix(c, l3.rgb, clamp(mask.b * l3.a, 0.0, 1.0) * look.present.y);
-    c = mix(c, l4.rgb, clamp(mask.g * l4.a, 0.0, 1.0) * look.present.z);
-    c = mix(c, l5.rgb, clamp(mask.r * l5.a, 0.0, 1.0) * look.present.w);
+    var c = layer(textureSample(layer_1, tiled, tile(f.uv, look.uv[0])), 0u).rgb;
+    if look.present.x > 0.5 {
+        let l = layer(textureSample(layer_2, tiled, tile(turned(f.uv, look.turns.xy), look.uv[1])), 1u);
+        c = mix(c, l.rgb, clamp(mask.a * l.a, 0.0, 1.0));
+    }
+    if look.present.y > 0.5 {
+        let l = layer(textureSample(layer_3, tiled, tile(turned(f.uv, look.turns.zw), look.uv[2])), 2u);
+        c = mix(c, l.rgb, clamp(mask.b * l.a, 0.0, 1.0));
+    }
+    if look.present.z > 0.5 {
+        let l = layer(textureSample(layer_4, tiled, tile(f.uv, look.uv[3])), 3u);
+        c = mix(c, l.rgb, clamp(mask.g * l.a, 0.0, 1.0));
+    }
+    if look.present.w > 0.5 {
+        let l = layer(textureSample(layer_5, tiled, tile(f.uv, look.uv[4])), 4u);
+        c = mix(c, l.rgb, clamp(mask.r * l.a, 0.0, 1.0));
+    }
     // The shades, the lightmap taking the second one's place (the game bakes it into that slot): one doubles; two
     // are multiplied, doubled and capped at 1, then doubled.
     let lit = look.params.y > 0.5;
-    let second = select(s2, stored(baked), lit);
+    var first = vec3<f32>(1.0);
+    if look.params.x > 0.5 {
+        first = stored(textureSample(shade_1, tiled, tile(f.uv, look.shade_uv[0])).rgb);
+    }
+    var second = vec3<f32>(1.0);
+    if lit {
+        second = stored(textureSample(lightmap_texture, clamped, f.lightmap_uv).rgb);
+    } else if look.params.x > 1.5 {
+        second = stored(textureSample(shade_2, tiled, tile(f.uv, look.shade_uv[1])).rgb);
+    }
     let count = min(look.params.x + select(0.0, 1.0, lit && look.params.x < 1.5), 2.0);
-    let first = select(s1, second, look.params.x < 0.5);
     if count > 1.5 {
-        c = c * 2.0 * min(2.0 * s1 * second, vec3<f32>(1.0));
+        c = c * 2.0 * min(2.0 * first * second, vec3<f32>(1.0));
     } else if count > 0.5 {
-        c = c * 2.0 * first;
+        c = c * 2.0 * select(first, second, look.params.x < 0.5);
     }
     var colour = c;
     if look.params.z > 0.5 {

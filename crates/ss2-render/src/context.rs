@@ -1827,9 +1827,16 @@ impl Renderer {
         }
     }
 
-    /// Build the pipelines of one more kind of material pass, which are otherwise built when a model that needs them
-    /// is first drawn and hold that frame. `false` when there is nothing left to build. For a loading screen: call it
-    /// until then, as often as a frame has time for.
+    /// [`WorldGpu::drawn_as_plain`].
+    #[cfg(test)]
+    pub(crate) fn drawn_as_plain(&self) -> usize {
+        self.world.drawn_as_plain()
+    }
+
+    /// Build one more of the pipelines that are otherwise built when a model that needs them is first drawn and hold that
+    /// frame (a material pass's), or without which the same picture takes the GPU longer (a plain material's, T04-155).
+    /// `false` when there is nothing left to build. For a loading screen: call it until then, as often as a frame has time
+    /// for.
     pub fn prepare_pipelines(&self) -> bool {
         self.world.prepare_pipelines(&self.device)
     }
