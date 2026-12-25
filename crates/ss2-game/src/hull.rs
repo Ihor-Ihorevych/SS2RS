@@ -57,6 +57,11 @@
 //!   enemy that a level makes inside a tent, a hut or a rock walks out of it through the wall and
 //!   cannot go back. A surface flagged double-sided stops from both sides. The floor, the player's
 //!   walker and what movers carry do not know the rule (T07-062).
+//! - **What a body stands in and leaves does not stop it, and nothing more** (T09-876): each thing it
+//!   touches is asked by itself, as each contact of a rigid body is, so a shoulder in one wall does not
+//!   take the body through the next. Which way is out of a face that goes right through it (the head
+//!   through a sloping roof) is told by the side the middle of the body is on, not by the way it goes:
+//!   it can always go back out.
 //! - Dead puppets, items and fliers are not obstacles; the other puppets are handled by
 //!   [`Crowd`], not by the sweep. The other half, the player's walker meeting the puppets, is
 //!   [`crate::solid_bodies`] (T09-205).
@@ -738,12 +743,14 @@ enum Band {
 }
 
 /// What the body of `hull` at `feet` is stopped by: a model's faces only from their front, the middle of the body
-/// decides (module docs, T09-870).
+/// decides (module docs, T09-870). What it stands in and leaves neither stops it nor hides what else is on its way
+/// (T09-876).
 pub(crate) fn filter_of(hull: &Hull, feet: Vec3, statics: bool) -> QueryFilter {
     QueryFilter {
         mask: Layers(!PUPPET_LAYER.0),
         statics,
         middle: Some(feet + Vec3::Y * (0.5 * (hull.bottom + hull.top))),
+        leaves: true,
         ..QueryFilter::default()
     }
 }
@@ -921,11 +928,6 @@ fn sweep<S: SpatialQuery + ?Sized>(
             break;
         };
         let into = rest.dot(normal);
-        if hit.started_overlapping && into >= 0.0 {
-            // Already inside, and leaving: let it.
-            at += rest;
-            break;
-        }
         if !hit.started_overlapping && into >= -1e-6 && hit.distance <= TOUCH {
             // Only touched and not moved into: the sweep reports it at distance 0 whichever way
             // the move goes, and it hides what lies beyond. Step off it and sweep again.
