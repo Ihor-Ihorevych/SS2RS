@@ -7699,7 +7699,8 @@ impl GameplayWorld {
                     barrier_modes.mode_of(puppet.entity),
                     hull.radius,
                     hull.top,
-                );
+                )
+                .walking();
                 let target = if free || barrier_set.is_empty() {
                     target
                 } else {
@@ -7710,7 +7711,9 @@ impl GameplayWorld {
                 } else {
                     crowd.constrain(key, &me, from, target)
                 };
-                let ceiling = target.y.max(from.y) + crate::hull::RIDE;
+                // What it steps up on a sloped field: at most as much as it goes along.
+                let along = Vec3::new(target.x - from.x, 0.0, target.z - from.z).length();
+                let ceiling = target.y.max(from.y) + crate::hull::RIDE + along;
                 // T09-020f: nor does a prop (the Transformer walks into the 16-ton weight that
                 // hangs from the crane of `6_5_bossarena`'s hangar and would stand there for good).
                 let mut landed = puppet.ground.resolve_with(
