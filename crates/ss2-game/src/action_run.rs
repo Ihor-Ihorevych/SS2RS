@@ -536,6 +536,11 @@ impl ActionRunner {
         }
     }
 
+    /// The clips resolved for the puppet's model, when they are.
+    pub(crate) fn table(&self) -> Option<&SharedClips> {
+        self.clips.as_ref()
+    }
+
     /// The clip called `clip` among those resolved for the puppet's model, and the blend time.
     pub(crate) fn clip_called(&self, clip: &str) -> Option<(PickedClip, f32)> {
         let table = self.clips.as_ref()?;

@@ -7,7 +7,13 @@
 //! With no locale set the original picks a locale folder that matches the system language, and so does [`locale`]; the player's choice on the options screen
 //! comes before both.
 //!
-//! **Stand-in:** The tables' own header is skipped as any line without `=` (the format is unseen).
+//! **From the original's code** (T10-169): the file is read by its first bytes (`FF FE` and `FE FF` are UTF-16 of either order, `EF BB BF` UTF-8), its
+//! first number is the count of entries (a file without one is not read at all), a line breaks at CR, LF or either pair, `\n` in a line is a line break,
+//! and a line with no `=` gives nothing. A file with no mark is read as ASCII, a byte beyond 0x7E coming out as a control character; ours reads it as
+//! UTF-8 when it is valid and as Windows-1252 when not (`ss2_vfs::decode_text`).
+//!
+//! **Stand-in:** The tables' own header is skipped as any line without `=` (the format of the header text is unseen, and a table with no count is read
+//! here though the original drops it), and a key met twice keeps the last text (the original's choice is unknown).
 
 use ss2_ui::l10n::StringTable;
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
@@ -24,26 +30,15 @@ pub(crate) fn current_locale(vfs: &dyn Vfs) -> String {
         .ok()
         .and_then(|p| vfs.read(&p).ok())
         .and_then(|ini| {
-            crate::controls::ini_value(&String::from_utf8_lossy(&ini), "str_strCurrentLocale")
+            crate::controls::ini_value(&ss2_vfs::decode_text(&ini), "str_strCurrentLocale")
                 .map(|v| v.trim_matches('"').trim().to_owned())
         })
         .unwrap_or_default()
 }
 
-/// A table file's text: UTF-16 with a byte-order mark, else UTF-8 (lossy).
+/// A table file's text, as the original's text reader takes it (UTF-16 of either byte order or UTF-8, by the mark; `ss2_vfs::decode_text`).
 fn table_text(bytes: &[u8]) -> String {
-    match bytes {
-        [0xFF, 0xFE, rest @ ..] => {
-            let units: Vec<u16> = rest
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes(*c))
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        _ => String::from_utf8_lossy(bytes).into_owned(),
-    }
+    ss2_vfs::decode_text(bytes)
 }
 
 /// The `.tbl` files at `dir`, and below it when `deep`, in name order.
@@ -223,6 +218,42 @@ mod tests {
         assert_eq!(choose("", "", Some("de")), "deu");
         assert_eq!(choose("", "", Some("ukr")), "");
         assert_eq!(choose("", "", None), "");
+    }
+
+    /// A table of a language in its own alphabet, as a pack of that language would carry it (T10-169): UTF-16 of either byte order
+    /// or UTF-8 with the mark, in one folder, one table each.
+    #[test]
+    fn the_tables_of_a_cyrillic_pack_are_read_whatever_their_mark() {
+        let text =
+            "3\r\nHealthItem.Name=Здоровье\r\nArmorItem.Name=Броня\\nщит\r\nWeapon.Name=Ёж\r\n";
+        let mut little = vec![0xFF, 0xFE];
+        let mut big = vec![0xFE, 0xFF];
+        for unit in text.encode_utf16() {
+            little.extend(unit.to_le_bytes());
+            big.extend(unit.to_be_bytes());
+        }
+        let mut marked = vec![0xEF, 0xBB, 0xBF];
+        marked.extend(text.as_bytes());
+        for (file, bytes) in [("a_le", little), ("b_be", big), ("c_utf8", marked)] {
+            let mut one = MemoryVfs::new();
+            one.insert(
+                &format!("Content/SeriousSam2/Locales/rus/{file}.tbl"),
+                bytes,
+            )
+            .unwrap();
+            let table = load_tables(&one, "rus");
+            assert_eq!(table.len(), 3, "{file}");
+            assert_eq!(
+                table.translate("ETRSHealthItem.Name=Health"),
+                "Здоровье",
+                "{file}"
+            );
+            assert_eq!(
+                table.translate("ETRSArmorItem.Name=Armor"),
+                "Броня\nщит",
+                "{file}"
+            );
+        }
     }
 
     #[test]

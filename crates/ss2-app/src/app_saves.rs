@@ -45,6 +45,7 @@ fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> SaveDraft {
         mods,
         totals: None,
         debris: playing.debris.pieces().to_vec(),
+        spoken: playing.said.open(),
         ..SaveInfo::default()
     };
     SaveDraft::of(info, &playing.session, playing.weapons.as_ref())

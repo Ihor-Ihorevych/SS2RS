@@ -222,8 +222,9 @@ impl Settings {
     /// migrated, and values are clamped.
     pub fn load_from(path: &std::path::Path) -> Settings {
         let defaults = || Settings::for_platform(PlatformClass::current());
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+        // T10-169: a file saved by hand in another editor may be UTF-16 or have a byte-order mark or an 8-bit code page.
+        let text = match std::fs::read(path) {
+            Ok(bytes) => crate::text::decode_text(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return defaults(),
             Err(e) => {
                 tracing::warn!(

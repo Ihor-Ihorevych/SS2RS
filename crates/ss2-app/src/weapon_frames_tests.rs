@@ -203,10 +203,10 @@ impl Stage {
             self.game.vfs(),
             self.session.gameplay(),
             &mut self.cache,
-            &self.uploaded.base_skinned,
+            self.uploaded.base_skinned.len(),
             self.time,
         );
-        self.renderer.set_skinned(draws).unwrap();
+        draws.send(&mut self.renderer).unwrap();
         pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
         let mut anims = crate::script_anim::ScriptDraw::default();
         puppet_render::pose(

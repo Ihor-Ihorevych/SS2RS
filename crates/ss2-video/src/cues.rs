@@ -28,16 +28,12 @@ pub struct Cue {
     pub pos: Option<(f32, f32)>,
 }
 
-/// Read the cues of a file's bytes: UTF-8 with an optional byte-order mark, falling back to Latin-1 when it is not UTF-8.
+/// Read the cues of a file's bytes as `ss2_vfs::decode_text` does: UTF-16 or UTF-8 by the byte-order mark, else UTF-8, or Windows-1252 when it is not UTF-8.
 /// Lines that belong to no cue are ignored; the cues come back in the order of the file.
 #[must_use]
 pub fn parse_cues(bytes: &[u8]) -> Vec<Cue> {
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    let text = match std::str::from_utf8(bytes) {
-        Ok(t) => t.to_owned(),
-        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
-    };
-    let lines: Vec<&str> = text.lines().collect();
+    let text = ss2_vfs::decode_text(bytes);
+    let lines: Vec<&str> = ss2_vfs::text_lines(&text).collect();
     let mut cues = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -210,6 +206,32 @@ mod tests {
         bytes = b"not a cue file at all\n\n00:00 --> nonsense\n".to_vec();
         assert!(parse_cues(&bytes).is_empty());
         assert!(parse_cues(b"").is_empty());
+    }
+
+    /// T10-169: the subtitles of a language with its own alphabet are UTF-16 (either byte order) or UTF-8 with the mark, and a file
+    /// from a Macintosh breaks its lines at a lone CR.
+    #[test]
+    fn subtitles_in_utf16_or_with_lone_carriage_returns_are_read() {
+        let text = "1\r00:00:01,000 --> 00:00:02,000\r<B sound=\"a.wav\">Привет, Сэм!\rЁж\r\r2\r00:00:03,000 --> 00:00:04,000\rZażółć\r";
+        for little in [true, false] {
+            let mut bytes = if little {
+                vec![0xFF, 0xFE]
+            } else {
+                vec![0xFE, 0xFF]
+            };
+            for unit in text.encode_utf16() {
+                bytes.extend(if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            let cues = parse_cues(&bytes);
+            assert_eq!(cues.len(), 2, "little {little}");
+            assert_eq!(cues[0].text, "Привет, Сэм!\nЁж");
+            assert_eq!(cues[0].sound.as_deref(), Some("a.wav"));
+            assert_eq!(cues[1].text, "Zażółć");
+        }
     }
 
     #[test]

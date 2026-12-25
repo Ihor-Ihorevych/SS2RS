@@ -43,6 +43,19 @@ fn a_moving_trail_flies_the_shot_s_way_and_then_is_gone() {
     assert!(ribbon(&t, 2.0).is_empty());
 }
 
+/// T03-104: the level goes back to the chapter's start: no trail is in flight, their textures are still there.
+#[test]
+fn a_chapter_begun_again_has_no_trails_and_reads_no_texture_again() {
+    let mut tracers = Tracers {
+        textures: [Some(None); 2],
+        ..Tracers::default()
+    };
+    tracers.take(&[CombatFx::Trail(trail(300.0, false))], 1.0);
+    tracers.forget();
+    assert!(tracers.triangles(1.1).iter().all(Vec::is_empty));
+    assert!(tracers.textures.iter().all(Option::is_some));
+}
+
 #[test]
 fn trails_are_kept_only_while_they_live() {
     let mut tracers = Tracers::default();

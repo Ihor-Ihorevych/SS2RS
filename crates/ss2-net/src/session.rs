@@ -948,11 +948,19 @@ pub struct ClientConfig {
 impl ClientConfig {
     /// A configuration with sensible timings: retry after half a second, give up after 10 s,
     /// 10 s of silence ends a connection, a keepalive every 2 s.
+    ///
+    /// A name longer than [`MAX_NAME`] bytes is cut to it at a character's edge (T10-169): the menu counts characters, and a name of
+    /// Chinese or Korean letters of three bytes each, or of emoji, would otherwise be over the limit, which the server cannot even
+    /// decode (the player would wait for an answer that never comes).
     pub fn new(handshake: Handshake, name: &str) -> Self {
+        let mut end = name.len().min(MAX_NAME);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
         Self {
             handshake,
             mod_hash: 0,
-            name: name.to_owned(),
+            name: name[..end].to_owned(),
             password: Vec::new(),
             token: Vec::new(),
             hello_retry_us: 500_000,
@@ -1568,12 +1576,34 @@ mod tests {
         );
     }
 
+    /// T10-169: a name the menu allows (16 characters) may be longer than the wire's limit in bytes; it is cut at a character, not refused.
+    #[test]
+    fn a_name_of_wide_letters_is_cut_to_the_limit_at_a_character() {
+        let chinese = "字".repeat(16);
+        assert!(chinese.len() > MAX_NAME);
+        let cut = ClientConfig::new(hs(), &chinese).name;
+        assert_eq!(cut.chars().count(), MAX_NAME / 3);
+        assert!(cut.len() <= MAX_NAME && name_is_valid(&cut));
+        // Letters of two bytes (Cyrillic, Greek, accents) fit as the menu counts them; short names are kept whole.
+        let russian = "Я".repeat(16);
+        assert_eq!(ClientConfig::new(hs(), &russian).name, russian);
+        assert_eq!(ClientConfig::new(hs(), "Sam").name, "Sam");
+        // The cut name joins.
+        let mut w = World::new(server_config());
+        let who = w.add(1, ClientConfig::new(hs(), &chinese), LinkConfig::default());
+        w.run(SECOND);
+        assert!(matches!(w.state(who), ClientState::Connected { .. }));
+    }
+
     #[test]
     fn names_must_be_sensible_and_unique() {
         let mut w = World::new(server_config());
         let long = "x".repeat(MAX_NAME + 1);
         let a = w.add(1, client_config(""), LinkConfig::default());
-        let b = w.add(2, client_config(&long), LinkConfig::default());
+        // `ClientConfig::new` cuts a name to the limit, so the name is put in after it.
+        let mut over = client_config("x");
+        over.name.clone_from(&long);
+        let b = w.add(2, over, LinkConfig::default());
         let c = w.add(3, client_config("bad\u{7}name"), LinkConfig::default());
         let d = w.add(4, client_config("Sam"), LinkConfig::default());
         let e = w.add(5, client_config("sam"), LinkConfig::default());

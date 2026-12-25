@@ -193,6 +193,7 @@ impl GameplayWorld {
             dynamics: true,
             exclude: own,
             front_only: false,
+            middle: None,
         };
         let ray = Ray::new(foot? + Vec3::Y * RIDE_PROBE_LIFT, Vec3::NEG_Y)?;
         let hit = physics.raycast(&ray, RIDE_PROBE_LIFT * 2.0, &filter)?;

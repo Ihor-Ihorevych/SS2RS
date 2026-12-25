@@ -100,6 +100,13 @@ No new variants: the ones of amendment 2 are now answered where they were refuse
   between the two and advancing by it (converges to 0.1 mm; an overlap at the start gives a near, not necessarily shortest, way out).
 - **A `Cylinder` probe stays `Unsupported`.** No body of ours is a cylinder that moves through the world.
 
+## Amendment 5 (T09-870): the front of a face for bodies
+
+One new field, `QueryFilter::middle: Option<Vec3>` (so `QueryFilter` is no longer `Eq`). A capsule or turned capsule that is cast or
+overlapped with it meets a triangle of the static world only while that point, the middle of the body, is in front of the triangle's
+plane; a triangle that is double-sided stops it from both sides. It is the rule the original has for every body against a model hull, and
+what `front_only` is for a ray. `None`, the default, is the old behaviour: both sides. The other probes do not look at it.
+
 ## Alternatives considered
 
 - **Return a list of all hits** instead of the nearest: more general (penetration, piercing bullets) but every caller then sorts and filters. A `raycast_all` can be added without changing these calls.

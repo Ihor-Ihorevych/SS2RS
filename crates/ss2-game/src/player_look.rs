@@ -79,8 +79,10 @@ pub fn story(vfs: &dyn Vfs, id: &str) -> String {
     let file = if id.is_empty() { SAM } else { &id };
     let path = VfsPath::new(&format!("{FOLDER}/{file}.dsc")).ok();
     let bytes = path.and_then(|p| vfs.read(&p).ok()).unwrap_or_default();
-    let text = String::from_utf8_lossy(&bytes).replace('\r', "");
-    text.trim_start_matches('\u{feff}').trim().to_owned()
+    let text = ss2_vfs::decode_text(&bytes)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    text.trim().to_owned()
 }
 
 /// Every character there is: Sam first, the others by name.
@@ -147,6 +149,25 @@ mod tests {
             .unwrap();
         assert_eq!(story(&vfs, "bob"), "Bob's story.\nThe end.");
         assert_eq!(story(&vfs, "zed"), "");
+    }
+
+    /// T10-169: a story in another language is UTF-16 (the original's text reader takes either byte order) or in an 8-bit code page.
+    #[test]
+    fn a_story_in_utf16_or_an_8_bit_code_page_reads_with_its_letters() {
+        let mut vfs = game();
+        let mut bytes = vec![0xFE, 0xFF];
+        for unit in "Боб\r\nКонец\r".encode_utf16() {
+            bytes.extend(unit.to_be_bytes());
+        }
+        vfs.insert(&format!("{FOLDER}/Bob.dsc"), bytes).unwrap();
+        assert_eq!(story(&vfs, "bob"), "Боб\nКонец");
+        // The retail install has files like this one: a Windows-1252 text with no mark.
+        vfs.insert(
+            &format!("{FOLDER}/Zed.dsc"),
+            b"Caf\xE9 \x93Zed\x94".to_vec(),
+        )
+        .unwrap();
+        assert_eq!(story(&vfs, "zed"), "Caf\u{e9} \u{201C}Zed\u{201D}");
     }
 
     #[test]

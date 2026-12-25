@@ -49,6 +49,8 @@
 
 use std::collections::BTreeMap;
 
+use std::sync::Arc;
+
 use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mdl::SlotParent;
@@ -57,9 +59,8 @@ use ss2_game::circular_saw::CIRCULAR_SAW;
 use ss2_game::player_view::{ChargeRecoilParams, PlayerView, charge_recoil_offset};
 use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_game::weapon_state::{ChargeClock, WeaponState};
-use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
-use ss2_render_api::Aabb;
-use ss2_render_api::scene_data::{MaterialData, TextureData};
+use ss2_render::{Renderer, SkinnedDraw, ViewModel};
+use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::skinning::{BoneTransform, SkeletonData, attachment_transform};
 use ss2_vfs::{Vfs, VfsPath};
 #[cfg(test)]
@@ -67,10 +68,9 @@ use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
 use crate::beam_view::BeamModel;
-use crate::level_session::{
-    alpha_cutoff, create_skinned_part_mesh, pass_looks, shade_look, skinned_part_uvs,
-};
+use crate::level_session::create_skinned_part_mesh;
 use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
+use crate::puppet_render::model_draws;
 
 /// The weapon of a level without a chapter (the test room): the Colt, one of the three default
 /// weapons (`docs/re/weapon-pickups.md` section 2: circular saw, zap gun, Colt) and the only one of the three
@@ -286,9 +286,8 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
 #[derive(Clone)]
 pub(crate) struct WeaponViewModel {
     skinned: SkinnedModelData,
-    meshes: Vec<SkinnedMeshHandle>,
-    textures: Vec<TextureHandle>,
-    materials: Vec<MaterialData>,
+    /// What draws it, still to be placed and posed.
+    draws: Vec<SkinnedDraw>,
     view: WeaponView,
     motion: Motion,
     /// The first animation named "Fire..." (`ss2_game::weapon_data`'s own recoil-animation
@@ -774,6 +773,11 @@ pub(crate) fn load_hand_viewmodel(
             }
         }
     }
+    let mut draws = model_draws(&skinned, (&meshes, &[]), &built.materials, &textures);
+    for draw in &mut draws {
+        // The view model is drawn without it.
+        draw.refraction = None;
+    }
     let player = skinned.default_player();
     let fire = skinned
         .animations
@@ -828,9 +832,7 @@ pub(crate) fn load_hand_viewmodel(
         spin,
         shots,
         skinned,
-        meshes,
-        textures,
-        materials: built.materials,
+        draws,
         view,
         motion: Motion::new(player),
         fire,
@@ -851,36 +853,15 @@ pub(crate) fn load_hand_viewmodel(
 /// [`ss2_game::player_view::PlayerView::weapon_offset`], scaled by this weapon's own
 /// `bwrp_fBobbingMul`), and its [`ViewModel`] numbers, for [`Renderer::set_viewmodel`].
 pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> ViewModel {
-    let palette = upload.palette(time);
+    let palette: Arc<[Mat4]> = upload.palette(time).into();
     let transform = upload.placement(view);
-    let bounds = upload
-        .skinned
-        .culling_bounds()
-        .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
     let draws = upload
-        .skinned
-        .parts
+        .draws
         .iter()
-        .zip(&upload.meshes)
-        .map(|(part, mesh)| {
-            let material = &upload.materials[part.material as usize];
-            SkinnedDraw {
-                mesh: *mesh,
-                texture: material.base_texture.map(|t| upload.textures[t as usize]),
-                tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(material),
-                transform,
-                palette: palette.clone(),
-                bounds,
-                lightmap: None,
-                shade: shade_look(material, skinned_part_uvs(part), |t| {
-                    upload.textures.get(t as usize).copied()
-                }),
-                refraction: None,
-                passes: pass_looks(material, skinned_part_uvs(part), |t| {
-                    upload.textures.get(t as usize).copied()
-                }),
-            }
+        .map(|draw| SkinnedDraw {
+            transform,
+            palette: Arc::clone(&palette),
+            ..draw.clone()
         })
         .collect();
     ViewModel {
