@@ -29,9 +29,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         renderer.set_ui_scale(scale);
     }
     // A diagnostic: `SS2_SHOT_TOUCH=1` draws the touch controls (T03-094) at rest over bands of colour, `SS2_SHOT_TOUCH=held` with a
-    // finger on every one; the `SS2_TOUCH_*` settings apply.
+    // finger on every one, `SS2_SHOT_TOUCH=edit` the screen they are arranged on, `SS2_SHOT_TOUCH=usual` without
+    // combo weapons and with the sniper rifle (T03-105); the `SS2_TOUCH_*` settings apply.
     if let Ok(what) = std::env::var("SS2_SHOT_TOUCH") {
-        return touch_shot(what == "held", &mut renderer, size, out);
+        return touch_shot(&what, &mut renderer, size, out);
     }
     let game = data_dir(None).and_then(|dir| GameData::open(&dir)).ok();
     let mut view = MenuView::default();
@@ -223,9 +224,10 @@ fn keyboard_overlay(size: (u32, u32)) -> Option<DrawList> {
     Some(list)
 }
 
-/// The touch controls of a co-op game over a sky, a jungle and a cave, `held` with a finger on every one of them.
+/// The touch controls of a co-op game with combo weapons over a sky, a jungle and a cave: `held` with a finger on every one of
+/// them, `edit` on the screen they are arranged on.
 fn touch_shot(
-    held: bool,
+    what: &str,
     renderer: &mut Renderer,
     size: (u32, u32),
     out: &Path,
@@ -238,7 +240,12 @@ fn touch_shot(
     let settings = crate::touch_overlay::TouchPrefs::from(None, &env, true).settings;
     let mut controls = TouchControls::new(settings, size.0, size.1);
     controls.set_team(true);
-    if held {
+    controls.set_combo((what != "usual").then_some(true));
+    if what == "usual" {
+        // As in a game with sprinting allowed and the sniper rifle in hand.
+        controls.set_second_fire(Some(ss2_platform::touch_controls::SecondFire::Scope));
+    }
+    if what == "held" {
         for (finger, shape) in (0..).zip(controls.overlay()) {
             let at = shape.center;
             match shape.kind {
@@ -248,11 +255,34 @@ fn touch_shot(
                     controls.event(finger, TouchPhase::Moved, pushed, 0.1);
                 }
                 ShapeKind::StickThumb { .. } => {}
-                ShapeKind::Button { .. } => controls.event(finger, TouchPhase::Started, at, 0.0),
+                ShapeKind::Button { .. } | ShapeKind::Scope { .. } => {
+                    controls.event(finger, TouchPhase::Started, at, 0.0);
+                }
             }
         }
     }
-    let shapes = controls.overlay();
+    let mut shapes = controls.overlay();
+    let mut panel = None;
+    if what == "edit" {
+        // The grenade button on its way to another place.
+        let mut editor = ss2_platform::touch_edit::TouchEditor::new(
+            settings,
+            &ss2_platform::touch_controls::TouchLayout::default(),
+            size.0,
+            size.1,
+        );
+        let grenade = editor.overlay().into_iter().find(|s| {
+            matches!(s.kind, ShapeKind::Button { button, .. }
+                if button == ss2_platform::touch_controls::TouchButton::Grenade)
+        });
+        if let Some(at) = grenade.map(|s| s.center) {
+            editor.event(0, TouchPhase::Started, at);
+            let to = Point::new(at.x - at.y * 0.3, at.y);
+            editor.event(0, TouchPhase::Moved, to);
+        }
+        shapes = editor.overlay();
+        panel = Some(editor.panel());
+    }
     let mut art = crate::touch_art::TouchArt::default();
     art.prepare(renderer, &shapes);
     let (w, h) = (size.0 as f32, size.1 as f32);
@@ -281,6 +311,9 @@ fn touch_shot(
     let image_of = |image| art.handle(image);
     let mut frame = HudFrame::default();
     crate::touch_overlay::fill(&shapes, &image_of, &mut frame);
+    if let Some(panel) = &panel {
+        crate::touch_overlay::edit_panel(panel, &mut frame);
+    }
     hud.add_overlay(&frame, size, &image_of);
     let image = renderer.render_frame_to_image(hud.frame(), theme::BACKGROUND);
     save_png(out, &image.map_err(|e| e.to_string())?)

@@ -215,6 +215,14 @@ impl PlaySession {
         self.gameplay.ride_of(self.me()).map(|(ride, _)| ride)
     }
 
+    /// Whether the ride the player sits in has a second gun, for the secondary fire key.
+    #[must_use]
+    pub fn ride_has_second_gun(&self) -> bool {
+        self.riding()
+            .and_then(|ride| self.gameplay.ride_profile(ride))
+            .is_some_and(|profile| profile.secondary.is_some())
+    }
+
     /// Whether the player in `slot` sits in a ride (T08-091).
     #[must_use]
     pub fn seat_rides(&self, slot: crate::coop::PlayerSlot) -> bool {

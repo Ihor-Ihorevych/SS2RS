@@ -91,6 +91,11 @@ mod author.
   the cold, his own blast, another player).
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
+- Touch screens: drag every button and the move stick to where you like them (Options, Game options, Controls, MOVE TOUCH BUTTONS;
+  RESET puts them all back). RUN is a switch now: one tap to sprint, another to stop; it sits beside FIRE, where the second fire
+  button was, and that one shows up only when it does something (the sniper rifle's scope, a second gun). With "Combo weapons" on
+  there is a button for them between the weapon arrows: tap it for a second weapon, choose that one with the arrows, tap it again
+  to put it away (T03-105).
 - The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
 - Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 

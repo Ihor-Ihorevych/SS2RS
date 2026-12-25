@@ -39,6 +39,8 @@ enum Action {
     Link(usize),
     /// Choose the value the host's detection suggested for the page's quality row and apply it (the original's "Auto-Detect Quality" button).
     AutoDetect,
+    /// The button the host gave the page ([`OptionsPanel::with_host_button`]).
+    Host,
     /// Put the rows of this page at their defaults and apply them.
     Defaults,
     /// Apply what waits (the display mode and the resolution, which ask before they stay).
@@ -72,6 +74,14 @@ impl OptionsPanel {
     #[must_use]
     pub fn with_auto_detect(mut self, row: &str) -> Self {
         self.auto_detect = Some(row.to_owned());
+        self
+    }
+
+    /// Give the page that has the row `row` a button `label` whose work is the host's: pressing it says so
+    /// ([`PanelOutcome::host_button`]) and changes nothing here. Without a hub, or with a `row` no page has, there is no button.
+    #[must_use]
+    pub fn with_host_button(mut self, row: &str, label: &str) -> Self {
+        self.host_button = Some((row.to_owned(), label.to_owned()));
         self
     }
 
@@ -208,6 +218,11 @@ impl OptionsPanel {
         {
             out.push(Action::AutoDetect);
         }
+        if let Some((row, _)) = &self.host_button
+            && self.screen.rows_in(page.tab).iter().any(|r| r.id == *row)
+        {
+            out.push(Action::Host);
+        }
         out.push(Action::Defaults);
         if self.screen.rows_in(page.tab).iter().any(|r| r.risky) {
             out.push(Action::Apply);
@@ -240,6 +255,11 @@ impl OptionsPanel {
         match self.actions().get(i) {
             Some(Action::Link(page)) => hub.pages[*page].title.clone(),
             Some(Action::AutoDetect) => hub.buttons.auto_detect.clone(),
+            Some(Action::Host) => self
+                .host_button
+                .as_ref()
+                .map(|(_, label)| label.clone())
+                .unwrap_or_default(),
             Some(Action::Defaults) => hub.buttons.defaults.clone(),
             Some(Action::Apply) if self.screen.has_changes() => {
                 format!("{} ({})", hub.buttons.apply, self.screen.changed().len())
@@ -261,6 +281,7 @@ impl OptionsPanel {
                 PanelOutcome::NONE
             }
             Some(Action::AutoDetect) => PanelOutcome::AUTO_DETECT,
+            Some(Action::Host) => PanelOutcome::HOST_BUTTON,
             Some(Action::Defaults) => {
                 self.ask(Asking::Defaults);
                 PanelOutcome::NONE

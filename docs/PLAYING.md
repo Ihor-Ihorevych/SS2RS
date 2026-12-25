@@ -60,6 +60,10 @@ Every key and button can be changed in the options (Controls and Controller). A 
 given the buttons that are new, where they are free. A pad pulled out in play pauses the game. What each device does in the menus is in
 [Navigation](NAVIGATION.md).
 
+**On a touch screen** RUN is a switch: tap it to sprint, tap it again to stop. The button between the weapon arrows (there when "Combo weapons" is on)
+gives you a second weapon and takes it away again; right after, and whenever the left hand's button is lit, the arrows choose what the left hand holds.
+Options, Game options, Controls, **MOVE TOUCH BUTTONS** lets you drag every button and the stick to where you like them.
+
 The weapon keys can also be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
 horizontal one at the top or the vertical one at the right edge (Options, Gameplay tab, "Vertical weapons list", `--set
 vertical_weapons_list=on`, or `vertical_weapons_list = true` in `settings.toml`); see [Weapons](WEAPONS.md).

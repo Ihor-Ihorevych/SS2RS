@@ -9,7 +9,8 @@
 //! how opaque and which hand.
 
 use ss2_platform::touch::Point;
-use ss2_platform::touch_controls::{Shape, ShapeKind, TouchSettings};
+use ss2_platform::touch_controls::{Shape, ShapeKind, TouchLayout, TouchSettings};
+use ss2_platform::touch_edit::PanelButton;
 use ss2_render::ImageHandle;
 use ss2_ui::hud::{HAlign, HudCmd, HudFrame, HudImage};
 use ss2_ui::{Color, Rect, Vec2};
@@ -77,13 +78,17 @@ pub(crate) fn fill(
             continue;
         }
         let (center, radius, a) = (shape.center, shape.radius, shape.alpha);
+        let label = match shape.kind {
+            ShapeKind::Button { button, .. } => button.label(),
+            _ => "ZOOM",
+        };
         match shape.kind {
             ShapeKind::StickBase { .. } => {
                 disc(out, center, radius, white(a * 0.55));
                 disc(out, center, radius * 0.94, dark(a * 0.75));
             }
             ShapeKind::StickThumb { .. } => disc(out, center, radius, white(a * 0.8)),
-            ShapeKind::Button { button, held } => {
+            ShapeKind::Button { held, .. } | ShapeKind::Scope { held } => {
                 disc(out, center, radius, white(a * 0.8));
                 if held {
                     disc(out, center, radius * 0.9, white(a * 0.55));
@@ -95,7 +100,7 @@ pub(crate) fn fill(
                         x: center.x,
                         y: center.y - radius * 0.28,
                     },
-                    text: button.label().into(),
+                    text: label.into(),
                     px: (radius * 0.56).max(10.0),
                     color: white((a * 1.4).min(1.0)),
                     align: HAlign::Center,
@@ -105,13 +110,89 @@ pub(crate) fn fill(
     }
 }
 
+/// Put the buttons of the screen on which the controls are arranged (T03-105) over what is in `out`, and what to do there above them.
+pub(crate) fn edit_panel(panel: &[PanelButton], out: &mut HudFrame) {
+    let Some(first) = panel.first() else {
+        return;
+    };
+    let middle = |out: &mut HudFrame, text: &'static str, x: f32, y: f32, px: f32, alpha: f32| {
+        out.cmds.push(HudCmd::Text {
+            pos: Vec2 { x, y },
+            text: text.into(),
+            px,
+            color: white(alpha),
+            align: HAlign::Center,
+        });
+    };
+    let row = panel.iter().map(|b| b.at.x + b.size.0 / 2.0).sum::<f32>() / panel.len() as f32;
+    let height = first.size.1;
+    let hint = (height * 0.42).max(10.0);
+    // On a band of its own: the scene behind may be a bright sky.
+    let left = panel.iter().map(|b| b.at.x).fold(f32::MAX, f32::min);
+    out.cmds.push(HudCmd::Quad {
+        rect: Rect {
+            x: left,
+            y: first.at.y - hint * 2.2,
+            w: (row - left) * 2.0,
+            h: hint * 1.7,
+        },
+        color: dark(0.75),
+    });
+    middle(
+        out,
+        "Drag the controls where you want them",
+        row,
+        first.at.y - hint * 1.9,
+        hint,
+        1.0,
+    );
+    for button in panel {
+        let (w, h) = button.size;
+        let rim = (h * 0.05).max(1.0);
+        let face = Rect {
+            x: button.at.x,
+            y: button.at.y,
+            w,
+            h,
+        };
+        out.cmds.push(HudCmd::Quad {
+            rect: face,
+            color: white(if button.held { 1.0 } else { 0.7 }),
+        });
+        out.cmds.push(HudCmd::Quad {
+            rect: Rect {
+                x: face.x + rim,
+                y: face.y + rim,
+                w: w - 2.0 * rim,
+                h: h - 2.0 * rim,
+            },
+            color: if button.held {
+                Color([0.85, 0.45, 0.1, 1.0])
+            } else {
+                Color([0.12, 0.08, 0.16, 1.0])
+            },
+        });
+        let px = (h * 0.5).max(10.0);
+        middle(
+            out,
+            button.button.label(),
+            face.x + w / 2.0,
+            face.y + (h - px) / 2.0,
+            px,
+            1.0,
+        );
+    }
+}
+
 /// What the player (or a developer) asked of the touch controls.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TouchPrefs {
     /// The controls are on: always on Android, elsewhere only when asked for (`SS2_TOUCH=1` or `touch.toml`'s `enabled`).
     pub(crate) enabled: bool,
     /// Size, opacity, hand and look speed.
     pub(crate) settings: TouchSettings,
+    /// Where the player has put the controls (T03-105).
+    pub(crate) layout: TouchLayout,
 }
 
 impl TouchPrefs {
@@ -153,6 +234,7 @@ impl TouchPrefs {
         Self {
             enabled: flag("enabled", "SS2_TOUCH").unwrap_or(phone),
             settings,
+            layout: crate::touch_options::layout_in(&table),
         }
     }
 }
