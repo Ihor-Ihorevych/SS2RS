@@ -883,7 +883,7 @@ fn the_reverb_is_that_of_where_the_ears_are() {
         ..ss2_sim::Transform::default()
     });
     session.gameplay_mut().spawn_records(&[cave]);
-    let mut sounds = app.begin_level(&session, None, None);
+    let mut sounds = app.begin_level(&session, None, None, None);
     app.frame(&mut sounds, &mut session, None, None, 0.1, None);
     assert_eq!(
         (sounds.ears, app.environment),
