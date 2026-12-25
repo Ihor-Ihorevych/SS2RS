@@ -179,6 +179,10 @@ fn level_sounds(
     // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
     // queued on the HUD (T10-003), which shows each for its stay.
     let me = playing.session.local_slot();
+    playing.said.step(dt);
+    if !playing.session.vitals().is_alive() {
+        playing.said.clear();
+    }
     for line in playing.session.gameplay_mut().take_script_messages() {
         // T08-055: a line to another seat is not for this screen.
         if !line.clear && !line.is_for(me) {
@@ -186,6 +190,7 @@ fn level_sounds(
         }
         // T09-538: `ClearConversation`.
         if line.clear {
+            playing.said.clear();
             hud.clear_conversation();
             sound.clear_speech(&mut playing.sounds);
             continue;
@@ -206,6 +211,7 @@ fn level_sounds(
         );
         if written {
             hud.say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+            playing.said.say(&line);
         }
         // T06-030: and heard.
         if let Some(spoken) = &line.sound
@@ -451,6 +457,8 @@ struct Playing {
     seen_dead: bool,
     /// T08-114: whether the team was out of lives when it last looked.
     seen_over: bool,
+    /// The lines of a conversation that are still to be said, for a save (T09-875).
+    said: crate::said_lines::SaidLines,
     /// T09-775: the team's deaths as this player is told them.
     team_notes: crate::team_notes::TeamNotes,
     /// T09-012: the places the team marked.
@@ -1933,12 +1941,15 @@ impl App {
         if let Some((mut save, state)) = saved {
             team = std::mem::take(&mut save.info.team);
             let pieces = std::mem::take(&mut save.info.debris);
+            let spoken = std::mem::take(&mut save.info.spoken);
             match saves::apply_save(save, state, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
                     self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
                     debris.restore(pieces, self.game.video.max_debris);
+                    // T09-875: the rest of a conversation is said again.
+                    session.gameplay_mut().say_again(spoken);
                 }
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
@@ -2058,6 +2069,7 @@ impl App {
             team_out: false,
             seen_dead: false,
             seen_over: false,
+            said: Default::default(),
             team_notes: Default::default(),
             ping_marks: Default::default(),
             debug_draw,

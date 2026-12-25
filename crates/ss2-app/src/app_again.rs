@@ -134,6 +134,7 @@ impl Playing {
             seen_dead: _,
             seen_over: _,
             team_notes: _,
+            said: _,
             ping_marks: _,
             exit_taken: _,
             the_end: _,

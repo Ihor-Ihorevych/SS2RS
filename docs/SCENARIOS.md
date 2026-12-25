@@ -225,3 +225,36 @@ SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%
 `NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
 and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
 each also skipped at three moments, took an hour beside other work.
+
+## The save audit
+
+`crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays
+the level with no window and looks, at every frame, for something a save might have left a part of out: a fight, a spawner at work, a
+camera scene, a door or a mover moving, a prop in the hands, a ride, the air, the water, enemies on fire, a power-up, a weapon being
+switched or half way through its cycle, a combo pair, shots under way, a corpse, a boss (hurt to under half when it is first seen), a script's
+timer, a line being said. At each one (and at the start, and at the end, which is also a death and a "Restart Level") it makes a
+quick save, loads it into **a fresh app** (the way "Continue" loads it) and into **an app that is playing** (the way F9 does), and plays
+the three games on with the same keys for 5 s. After the load and after 1, 2.5 and 5 s it compares the whole state, then member by member (the path of
+the first member that parts), the weapons and the numbers a player would notice, and what the app keeps beside the simulation: the
+HUD's conversation line, the objectives, the camera, the crosshair, the scope, the looping sounds, what the player carries to the next
+level. It prints how large each save was and how long it took on the frame, on the thread and to load. `SS2_AUDIT_BREAK=1` makes one
+of the loaded games one point healthier, to show that the compare sees a difference.
+It fails only on a panic or a save that cannot be loaded: read the `AUDIT` lines. Needs the game data and does nothing without `SS2_AUDIT_LEVEL`.
+
+```sh
+SS2_AUDIT_LEVEL=1_2_ApproachingVillage SS2_AUDIT_SECONDS=90 \
+  cargo test --release -p ss2-app --lib the_save_audit -- --nocapture --test-threads=1
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_AUDIT_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_AUDIT_SECONDS` | seconds a level is played looking for moments | 60 |
+| `SS2_AUDIT_MOMENTS` | the most moments per level | 6 |
+| `SS2_AUDIT_CHAPTERS` | `1`: also start each later chapter and take its start and 20 s | off |
+| `SS2_AUDIT_PICTURES` | an existing folder: also draw what the three games show (no HUD) after the load and 5 s later, and keep the pictures that differ there; needs a graphics card | none |
+| `SS2_AUDIT_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_AUDIT_SEED`, `SS2_AUDIT_INFO`, `SS2_AUDIT_BREAK` | another stream of keys; also print the numbers that only say how it goes (particles alive, the clock of animated models); the proof above | |
+
+A difference in the first frame after a load that is only the app's own line ("Game loaded") or the crosshair that the first frame makes is not told. What is
+printed is game content: keep it out of the repository.
