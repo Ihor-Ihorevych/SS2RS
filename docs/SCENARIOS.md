@@ -507,6 +507,7 @@ at his start health); it climbs in by the real use key.
 | `SS2_BOSSES_MG` | also use the machine gun (the secondary fire) | off |
 | `SS2_BOSSES_NODODGE` | do not dodge the boss himself | off |
 | `SS2_BOSSES_ONFOOT` | (the Transformer, without `SS2_BOSSES_PILOT`) the ordinary bot on the ground instead of the helicopter bot; with `SS2_BOSSES_LOADOUT=arena` it has what the player brings | off |
+| `SS2_BOSSES_VALVE` | (with `SS2_BOSSES_ONFOOT`) put the player on the item the script lays out 480 s after its timer starts, so it is picked up (a stand-in for the walk to it) | off |
 
 Per try the log tells: each rocket (aim off, craft speed, distance), each pickup, each hit the craft took and by what, each death with
 the last three seconds before it (`PILOT trail`: where craft and boss were, how fast, the keys), a line per life (how long, rockets

@@ -725,6 +725,20 @@ impl Bot {
 
     /// One frame of play: aim and fire, then the frame and what the watch sees of it.
     pub(super) fn step(&mut self, d: &mut Driver, w: &mut Watch) -> bool {
+        // T09-877 (`SS2_BOSSES_VALVE`): the item the Transformer's script lays out 480 s on, picked up where it lies
+        // (a stand-in for the walk to it).
+        if self.role == Role::Generic && env("SS2_BOSSES_VALVE").is_some() {
+            let key = d
+                .session()
+                .gameplay()
+                .alive_items()
+                .map(|item| item.position)
+                .find(|at| at.distance(Vec3::new(-244.0, 8.0, -1222.0)) < 6.0);
+            if let Some(at) = key {
+                d.teleport(at);
+                self.place_until = d.time() + 6.0;
+            }
+        }
         match self.role {
             Role::Kleerofski if self.hands_to_open(d) => self.step_hands(d),
             Role::Dragon => self.step_dragon(d),
