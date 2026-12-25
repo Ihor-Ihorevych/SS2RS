@@ -63,6 +63,30 @@ Read in the game module's camera, player-brain, world-info and player-puppet cla
 - **`Master`, the parent.** A `Master` track and the parent's placement and orientation are composed outside the camera's own path; `Master` is 0 and the parent options are 0 in all 76 cameras, so they are not modelled.
 - **User break.** `UserBreak1` and `UserBreak2` do the same: while the camera plays they set the interrupted flag, raise two macro events (`UserBreak`, then `UserBreak1` or `UserBreak2` for the function called; the names are read from the binary, and `UserBreak` is the only one the scripts use, so the game raises only that one) and, when user break is enabled (on at the start, `EnableUserBreak`/`DisableUserBreak`), stop the camera. They are raised by the player brain's input reading while a camera is current (T09-581): a press of the command `plcmdFire` calls `UserBreak1` and a press of `plcmdAltFire` calls `UserBreak2`; no other command skips (the call was found through the camera's virtual table, the two command names read from the binary). The key that opens the in-game menu (Esc, and Start on the pad) is read by the game's own input handler, apart from any camera: nothing there asks for the current camera, so during a cutscene it opens the same menu as in play (whether the simulation stops while it is up was not followed; the app pauses) and Continue returns to the cutscene; no key skips it except the two fire commands. On the pad the fire commands are the right and left triggers; the south button is jump (T10-121).
 
+### Watching every scene (T09-869)
+
+Read in the same classes and in the engine's scene renderer and sound source classes (**medium**), and seen by playing every
+scene of the 42 campaign levels without a window (`docs/SCENARIOS.md`, "The scenes"):
+
+- **The player is in the picture.** A picture leaves out only what belongs to the entity it is seen with. For the
+  player's own view that is his body; during a shot it is the camera entity, so his body, with the weapon in its hands,
+  is drawn like everybody else's (`PlaySession::shows_own_body`). Retail scenes that show him for some frames:
+  `4_1_wasteland` (the rocket launcher, a metre in front of the camera), `5_3_town_city` (the arrival) and
+  `6_1_compound` (at the picture's edge while it fades in).
+- **The ears are the camera's**, also for the room: the reverb is that of the environment box the one listener stands
+  in, not of the player's place.
+- **The overlay.** Over a shot come the messages, the subtitles, the damage and pick-up fadings, the death message and the
+  few HUD elements that ask for it; the name of the player who is aimed at, the beacons and the objectives' marks do not.
+  Our own marks and names of a co-op team (T08-044, T09-012) stay away as well.
+- **The first picture** is the shot's first frame, in the frame that starts it; no frame without a shot was found in any
+  scene, and none that still shows the place before.
+- **A camera that is replaced** by another goes on with its clip and raises its end; that does not end the new one. The
+  script of `1_3_village` does this at the gate.
+- **Which scenes there are.** 59 starts of a camera in 22 levels. The scripts never play these cameras: `1_1` Camera002,
+  `1_3` Dooor_Camera_03, `1_4` Chapter003Camera, `1_5` Camera_IHV, `1_6` Camera001, Camera006 and CameraOnShaman, `1_7`
+  Camera005, `2_3` Camera009, `2_5` Camera004, `3_4` Camera008, `4_2` Camera003 and Camera004, `5_6` Camera001, `6_4`
+  Camera_Hangar_15, `7_1` CameraCutsequence and `7_3` Camera001.
+
 ## Chapters and movies
 
 When a chapter with a "next level" ends, the level is finished: the **outro movie** named in the level's `.nfo` plays and the next level loads (`help-digest.md`). The **episode movie** is shown when an episode starts (menus: extras/movies/select episode, per the custom-level tutorial). `medallion_N` is presumably the clip shown on collecting an episode's medallion; unconfirmed.

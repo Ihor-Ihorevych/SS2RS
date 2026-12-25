@@ -56,7 +56,7 @@ pub(super) fn states(d: &Driver) -> States {
 }
 
 /// What `id` is called, its class and how far it is from the player.
-fn what(d: &Driver, id: EntityId) -> String {
+pub(super) fn what(d: &Driver, id: EntityId) -> String {
     let g = d.session().gameplay();
     let class = g
         .model()
