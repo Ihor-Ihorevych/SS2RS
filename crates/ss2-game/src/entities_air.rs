@@ -38,6 +38,12 @@
 //!   the level part of its flight as they turn a walk. The original's puppet has them in every
 //!   medium; it asks only that something was touched.
 //!
+//! * **A goal held** (T09-877): a boss whose mover has a move period of its own (the Transformer: five
+//!   seconds) flies to where its foe was when the mover was last asked, and on past it
+//!   ([`crate::goal_point::HeldGoal`]); it flies on only the way it faces, brakes instead of standing at
+//!   once when it stops to shoot, and the level holds it as it holds an aircraft (it would be out of the
+//!   arena or in the ground before it is asked again).
+//!
 //! **Stand-ins**: an aircraft meets the level as a ball about its hull's middle, and one that is
 //! in a wall already is held by its middle only; doors, lifts and props do not hold it. A
 //! script's flight to a marker goes where it is sent. A flying boss meets no scenery but the
@@ -238,6 +244,29 @@ impl Vigour {
         self.velocity -= self.velocity.clamp_length_max(deceleration * dt);
         self.coasting = self.velocity != Vec3::ZERO;
         at + self.velocity * dt
+    }
+
+    /// The flight from `from` to `to` as far as the level lets it ([`meet_level`]), and the velocity along
+    /// what stopped it.
+    pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        from: Vec3,
+        to: Vec3,
+        hull: &Hull,
+    ) -> Vec3 {
+        let (at, wall, _) = meet_level(physics, from, to, hull);
+        if let Some(wall) = wall {
+            self.slide_flight(wall.normal);
+        }
+        at
+    }
+
+    /// Brake a flier that has stopped flying anywhere from `at`, at `deceleration`: where it is
+    /// `dt` seconds later.
+    pub(super) fn brake_flight(&mut self, at: Vec3, deceleration: f32, dt: f32) -> Vec3 {
+        self.coasting = true;
+        self.coast(at, deceleration, dt)
     }
 
     /// Whether its velocity is still a launcher's (T09-250).

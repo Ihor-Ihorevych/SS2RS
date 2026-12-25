@@ -617,3 +617,33 @@ would dodge: it is put at a place with a clear line to the boss (a teleport), it
 Kleerofski bot shoots the diamond hands shut, the Dragon bot sits in the crossbow turret, the Transformer bot flies the
 helicopter and the Pyramid bot flies the fighter, with the ride mended below half (counted). A fight takes a few
 seconds to some minutes of wall time (the Transformer longest).
+
+### The pilot of the Transformer's helicopter (T09-877)
+
+Stage `pilot` (with `SS2_BOSSES=transformer`) plays `6_5_bossarena` as a person who flies: `crates/ss2-app/src/boss_pilot_tests.rs`
+presses the keys the profile binds (forward, back, sideways, up, down, fire, the machine gun) and moves the mouse, and nothing
+else: no teleport after the one next to the helicopter (see below), no health or ammunition given, the ride not mended. It
+keeps moving at the craft's real speed and acceleration, turns to aim, leads the boss, waits with the rockets until he can
+be hurt, flies to the nearest rocket pickup when it is empty, dodges what it sees coming (a shot in the air; the boss when he comes
+at the craft fast), and gets over what holds it. A death brings it back as it is (next to a new helicopter, 6 rockets, the boss
+at his start health); it climbs in by the real use key.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_BOSSES_PILOT` | style: `strafe` (always on the move), `cover` (hides behind what the level has and looks out), `clumsy` (reacts 0.4 s late, aims up to 3 degrees off) | none: the old bot |
+| `SS2_BOSSES_TRIES` | tries (each a new seed, the level started again) | 1 |
+| `SS2_BOSSES_SEED` | where the seeds start | 1 |
+| `SS2_BOSSES_HOARD` | fly to rocket pickups until this many are on board before shooting | 0 (when empty) |
+| `SS2_BOSSES_MG` | also use the machine gun (the secondary fire) | off |
+| `SS2_BOSSES_NODODGE` | do not dodge the boss himself | off |
+| `SS2_BOSSES_TRACK` | a `BOSSPOS` line every game second: the boss's place, how far he went in that second, his state and attack, his distance to the player | off |
+| `SS2_BOSSES_ONFOOT` | (the Transformer, without `SS2_BOSSES_PILOT`) the ordinary bot on the ground instead of the helicopter bot; with `SS2_BOSSES_LOADOUT=arena` it has what the player brings | off |
+| `SS2_BOSSES_VALVE` | (with `SS2_BOSSES_ONFOOT`) put the player on the item the script lays out 480 s after its timer starts, so it is picked up (a stand-in for the walk to it) | off |
+
+Per try the log tells: each rocket (aim off, craft speed, distance), each pickup, each hit the craft took and by what, each death with
+the last three seconds before it (`PILOT trail`: where craft and boss were, how fast, the keys), a line per life (how long, rockets
+fired and hit, pickups) and a line per try (`PILOT style`). **Stand-ins:** the pilot walks to the helicopter in a straight
+line, and where that does not get there in a second it is put 6 m beside it once (`PILOT (stand-in) put beside the helicopter`; the way
+is 800 m of level it does not know); it sees where things are (a person's eyes do not give the boss's speed as exactly); a pilot's mistakes
+are the three styles, no more.
+
