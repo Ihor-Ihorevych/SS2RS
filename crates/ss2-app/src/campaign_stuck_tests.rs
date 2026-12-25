@@ -207,7 +207,7 @@ impl<'a> Arena<'a> {
     fn floor_below(&self, at: Vec3, down: f32) -> Option<f32> {
         let ray = Ray::new(at, Vec3::NEG_Y)?;
         let hit = self.world.raycast(&ray, down, &self.level)?;
-        (!hit.started_overlapping && hit.normal.y > 0.3).then(|| at.y - hit.distance)
+        (!hit.started_overlapping && hit.normal.y > 0.3).then_some(at.y - hit.distance)
     }
 
     /// The water over `feet`, if any, as the player's walk is given it.
@@ -480,7 +480,7 @@ fn flood(arena: &Arena<'_>, seeds: &[Vec3], p: &Params<'_>) -> Flood {
         let mut dropped = vec![0.0f32; usize::from(p.dirs)];
         for &how in p.hows {
             // A blast is only a probe of the floors (it adds no cell): every few cells, from 8 headings.
-            if how == How::Blast && from % BLAST_EVERY != 0 {
+            if how == How::Blast && !from.is_multiple_of(BLAST_EVERY) {
                 continue;
             }
             for d in 0..p.dirs {
@@ -492,10 +492,10 @@ fn flood(arena: &Arena<'_>, seeds: &[Vec3], p: &Params<'_>) -> Flood {
                 let frontier =
                     walked[usize::from(d)] < SHORT_WALK || dropped[usize::from(d)] > STEEP_DROP;
                 let jump = matches!(how, How::Jump | How::RunJump | How::Power);
-                if jump && !frontier && from % 10 != 0 {
+                if jump && !frontier && !from.is_multiple_of(10) {
                     continue;
                 }
-                if how == How::Jump && d % 2 != 0 && from % 10 != 0 {
+                if how == How::Jump && d % 2 != 0 && !from.is_multiple_of(10) {
                     continue;
                 }
                 if how == How::Crouch && walked[usize::from(d)] > CROUCH_AFTER {
@@ -683,7 +683,7 @@ struct Target {
 fn targets(g: &GameplayWorld) -> Vec<Target> {
     let mut out = Vec::new();
     for item in g.alive_items() {
-        let (transform, hull) = (item.model_transform, item.hull.clone());
+        let (transform, hull) = (item.model_transform, item.hull);
         let kind = match item.effect() {
             ItemEffect::PowerUp(_) => "power-up",
             ItemEffect::Key => "key",
@@ -1302,7 +1302,6 @@ fn nowhere_to_be_stuck() {
                 }
             }
             drop(arena);
-            drop(world);
             if only.is_none() && starts.is_empty() {
                 starts = chain
                     .into_iter()
