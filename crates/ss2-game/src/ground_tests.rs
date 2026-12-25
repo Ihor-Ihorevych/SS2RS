@@ -597,15 +597,40 @@ fn a_puppet_whose_way_leads_over_a_deep_ledge_falls_and_walks_on() {
     assert!((fell - 20.0).abs() < 1e-3, "{fell}");
 }
 
-/// Where the level's collision has no floor at all there is nothing to land on: it stays.
+/// T09-876: a clown of `3_3_chaolin_chambers` that a blast had thrown onto the roof of the hall, outside the level,
+/// ran along its rim for ever, and the script waited for its death. The original's falls out of the level.
 #[test]
-fn a_puppet_stops_where_the_level_has_no_floor_at_all() {
+fn a_puppet_falls_out_of_the_level_where_that_has_no_floor_at_all() {
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
-    let (ground, trace) = walk(&level.world(), None, &LIMITS, Vec3::ZERO, 8.0, 3.0);
-    assert!(trace.end().x <= 10.0, "{:?}", trace.end());
-    assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
-    assert_eq!(ground.last_refusal(), Some(Refusal::Hole));
+    let (ground, trace) = walk(&level.world(), None, &LIMITS, Vec3::ZERO, 8.0, 5.0);
+    assert!(trace.end().x > 10.0, "{:?}", trace.end());
+    assert!(trace.end().y < -100.0, "{:?}", trace.end());
+    assert!(
+        matches!(ground.footing(), Footing::Falling { .. }),
+        "{ground:?}"
+    );
+    assert_eq!(ground.refused(), 0);
+}
+
+/// A crack between two pieces of the floor holds up nobody and drops nobody.
+#[test]
+fn a_puppet_walks_over_a_crack_in_the_floor() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
+    level.floor(0.0, (10.3, 60.0), (-50.0, 50.0));
+    let world = level.world();
+    for speed in [1.0, 8.0] {
+        let start = Vec3::new(9.0, 0.0, 0.0);
+        let (ground, trace) = walk(&world, None, &LIMITS, start, speed, 2.0);
+        assert!(
+            trace.end().distance(start + Vec3::X * 2.0 * speed) < 0.01,
+            "{:?}",
+            trace.end()
+        );
+        assert!(trace.positions.iter().all(|p| p.y.abs() < 1e-4));
+        assert_eq!(ground.refused(), 0);
+    }
 }
 
 #[test]
@@ -661,7 +686,8 @@ fn a_puppet_that_leaps_up_a_slope_lands_on_it_and_does_not_sink_through_it() {
         let mut ground = Ground::default();
         let mut at = Vec3::new(2.0, 2.0 * tan + 0.02, 0.0);
         ground.leap(at, 2.0);
-        for _ in 0..(4.0 / DT) as usize {
+        // To the end of the sheet at the most: there it falls off it (T09-876).
+        for _ in 0..(3.4 / DT) as usize {
             let to = at + Vec3::X * speed * DT;
             at = ground.resolve(&env, &LIMITS, at, to, DT);
             let sheet = at.x.clamp(0.0, 30.0) * tan;
@@ -2166,19 +2192,30 @@ fn a_diver_on_its_way_to_a_foe_above_the_water_comes_up() {
     assert!(p.position.y > 0.3, "{:?}", p.position);
 }
 
-/// A patrol to its only marker, 20 m on, with a wall `short` metres before it; the walker brakes
-/// by 8 m/s², so from 8 m/s within 4 m. Returns whether it still patrols.
+/// A patrol to its only marker, 20 m on, through a narrow passage that ends at a wall `short` metres before it,
+/// with a pit before the wall too deep to jump out of and hardly wider than the walker; it brakes by 8 m/s², so
+/// from 8 m/s within 4 m. Returns whether it still patrols.
 fn patrol_at_a_wall(short: f32) -> (bool, Vec3) {
     let mut level = Level::default();
-    level.floor(0.0, (-10.0, 40.0), (-10.0, 10.0));
     let p = Vec3::new;
     let x = 20.0 - short;
-    level.quad(
-        p(x, 0.0, -10.0),
-        p(x, 0.0, 10.0),
-        p(x, 4.0, 10.0),
-        p(x, 4.0, -10.0),
-    );
+    let (edge, half) = (x - 1.1, 0.6);
+    level.floor(0.0, (-10.0, edge), (-half, half));
+    level.floor(-2.5, (edge, x), (-half, half));
+    for (from, to, top) in [
+        ((x, -half), (x, half), 4.0),
+        ((x, half), (-10.0, half), 4.0),
+        ((-10.0, half), (-10.0, -half), 4.0),
+        ((-10.0, -half), (x, -half), 4.0),
+        ((edge, half), (edge, -half), 0.0),
+    ] {
+        level.quad(
+            p(from.0, -2.5, from.1),
+            p(to.0, -2.5, to.1),
+            p(to.0, top, to.1),
+            p(from.0, top, from.1),
+        );
+    }
     let physics = level.world();
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[puppet_record(1, Vec3::ZERO)]);
