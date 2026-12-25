@@ -57,12 +57,14 @@ pub fn decode_text(bytes: &[u8]) -> String {
         TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
             let little = encoding == TextEncoding::Utf16Le;
             let units: Vec<u16> = body
-                .chunks_exact(2)
-                .map(|c| {
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| {
                     if little {
-                        u16::from_le_bytes([c[0], c[1]])
+                        u16::from_le_bytes(c)
                     } else {
-                        u16::from_be_bytes([c[0], c[1]])
+                        u16::from_be_bytes(c)
                     }
                 })
                 .collect();
