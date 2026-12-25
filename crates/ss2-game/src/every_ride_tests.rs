@@ -884,6 +884,14 @@ fn every_ride_on_a_flat_floor() {
             let Some(profile) = profile else {
                 continue;
             };
+            for (rider, behavior, seat) in world.placed_riders(&record) {
+                println!(
+                    "RIDE pilot {} {} {}: {rider} on {seat:?}, behaviour {behavior:?}",
+                    level.id,
+                    if from_spawner { "spawner's" } else { "placed" },
+                    file_name(&params)
+                );
+            }
             let name = file_name(&params);
             let kind = kinds.entry(name.clone()).or_insert_with(|| Kind {
                 file: name,
