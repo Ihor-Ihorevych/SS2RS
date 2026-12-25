@@ -313,9 +313,29 @@ pub struct TiledTexture<T = u32> {
     pub texture: T,
     /// Its tiling.
     pub uv: [f32; 4],
+    /// It is laid on the mesh part's second coordinates (as [`ShadeMaterial::second_uv`]) instead of its own ones (RFC
+    /// 0013 amendment 62, T04-154).
+    pub second_uv: bool,
 }
 
 impl PassProgram {
+    /// Whether a texture of it is read on the part's second coordinates.
+    pub fn reads_second_uvs(&self) -> bool {
+        let on_second =
+            |l: [&Option<TiledTexture>; 2]| l.into_iter().flatten().any(|t| t.second_uv);
+        match self {
+            Self::Shade(s) => s.reads_second_uvs(),
+            Self::Specular(s) => on_second([&s.detail, &s.shade]),
+            Self::Reflection(r) => on_second([&r.bump, &r.shade]),
+            Self::NormalMapped(n) => on_second([&n.normal, &None]),
+        }
+    }
+
+    /// Whether a texture of it is read on the part's third coordinates.
+    pub fn reads_third_uvs(&self) -> bool {
+        matches!(self, Self::Shade(s) if s.reads_third_uvs())
+    }
+
     /// How the pass is laid over what is behind it.
     pub fn blend(&self) -> ParticleBlend {
         match self {
@@ -350,6 +370,9 @@ pub struct SpecularMaterial<T = u32> {
     pub detail: Option<TiledTexture<T>>,
     /// The shade map; `None`: mid grey.
     pub shade: Option<TiledTexture<T>>,
+    /// What the material's modifiers change over time, the detail map's tiling as the first shade texture's and the
+    /// shade map's as the second one's (RFC 0013 amendment 62); `None` for a still surface.
+    pub animation: Option<Arc<ShadeAnimation>>,
 }
 
 /// The game's normal-mapped material (`CPixelightShaderArgs`, `docs/re/mtr.md` "Normal-mapped"): a diffuse map lit by
@@ -402,6 +425,9 @@ pub struct ReflectionMaterial<T = u32> {
     pub full_bright: bool,
     /// How it is laid over what is behind it (the config's `GfuBlendType`).
     pub blend: ParticleBlend,
+    /// What the material's modifiers change over time, the bump map's tiling as the first shade texture's and the shade
+    /// map's as the second one's (RFC 0013 amendment 62); `None` for a still surface.
+    pub animation: Option<Arc<ShadeAnimation>>,
 }
 
 /// The height map of a reflection's parallax variant (`docs/re/mtr.md` "Reflection"): its two channels, as stored,
@@ -798,6 +824,7 @@ impl MaterialPass {
                         .chain([&s.power, &s.gloss])
                         .all(|c| c.is_finite())
                         && layers_ok(&[&s.detail, &s.shade])
+                        && s.animation.as_ref().is_none_or(|a| a.is_valid())
                 }
                 PassProgram::Reflection(r) => {
                     r.colour
@@ -807,6 +834,7 @@ impl MaterialPass {
                         .chain(r.height.iter().flat_map(|h| [&h.scale, &h.bias]))
                         .all(|c| c.is_finite())
                         && layers_ok(&[&r.bump, &r.shade])
+                        && r.animation.as_ref().is_none_or(|a| a.is_valid())
                 }
                 PassProgram::NormalMapped(n) => {
                     n.colour
@@ -1360,6 +1388,7 @@ mod tests {
                 height: None,
                 full_bright: false,
                 blend: ParticleBlend::Opaque,
+                animation: None,
             }),
             replaces_base,
             double_sided: true,
@@ -1370,5 +1399,63 @@ mod tests {
         m.validate().unwrap();
         m.passes = vec![pass(false), pass(true)];
         assert!(m.validate().is_err());
+    }
+
+    /// T04-154: a specular or reflection pass's modifiers are checked as a shade look's are.
+    #[test]
+    fn a_pass_s_animation_is_validated() {
+        use crate::material_animation::{MaterialCurve, ShadeAnimation, ShadeTarget, ShadeTrack};
+        let turning = |period| {
+            Some(Arc::new(ShadeAnimation {
+                tracks: vec![ShadeTrack {
+                    target: ShadeTarget::Colour,
+                    period,
+                    curve: MaterialCurve::Gradient(vec![(0.0, 0xFF00_0000), (1.0, 0xFFFF_FFFF)]),
+                }],
+                base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+            }))
+        };
+        let pass = |animation: Option<Arc<ShadeAnimation>>, specular: bool| {
+            let program = if specular {
+                PassProgram::Specular(SpecularMaterial {
+                    colour: [0.5; 4],
+                    specular_colour: [0.5; 3],
+                    power: 8.0,
+                    gloss: 1.0,
+                    full_bright: false,
+                    blend: ParticleBlend::Opaque,
+                    base_uv: ShadeMaterial::IDENTITY_UV,
+                    detail: None,
+                    shade: None,
+                    animation,
+                })
+            } else {
+                PassProgram::Reflection(ReflectionMaterial {
+                    colour: [0.5; 4],
+                    cube: None,
+                    fresnel: [0.0, 1.0],
+                    bump: None,
+                    bump_power: 1.0,
+                    shade: None,
+                    shade_strength: 0.5,
+                    height: None,
+                    full_bright: false,
+                    blend: ParticleBlend::Opaque,
+                    animation,
+                })
+            };
+            MaterialPass {
+                texture: None,
+                alpha: AlphaMode::Opaque,
+                program,
+                replaces_base: false,
+                double_sided: false,
+                lightmapped: false,
+            }
+        };
+        for specular in [true, false] {
+            assert!(pass(turning(2.0), specular).is_valid());
+            assert!(!pass(turning(f32::NAN), specular).is_valid());
+        }
     }
 }

@@ -44,7 +44,7 @@ use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
 use crate::entities::{
-    AttackTarget, BarrierMover, EffectEvent, GameplayError, GameplayWorld, ResetKind,
+    AttackTarget, BarrierMover, EffectEvent, EnemyFiles, GameplayError, GameplayWorld, ResetKind,
     USAGE_DISTANCE, UsageTarget,
 };
 use crate::flames::Flames;
@@ -329,6 +329,8 @@ pub struct PlaySession {
     gameplay: GameplayWorld,
     /// The shared, provisional AI numbers every puppet uses (T09-041, `crate::ai` module docs).
     ai_profile: crate::ai::AiProfile,
+    /// What [`SpawnedLevel::read_ahead`] read for [`Self::resolve_enemy_attacks`], until then.
+    enemy_files: EnemyFiles,
     /// How frozen the player is (T09-142, `crate::hazards`).
     freezing: crate::hazards::Freezing,
     /// The player's own health and armour (T09-006, `crate::player` module docs): reset by
@@ -469,9 +471,25 @@ pub struct PlaySession {
 pub struct SpawnedLevel {
     gameplay: GameplayWorld,
     report: SpawnReport,
+    enemies: EnemyFiles,
 }
 
 impl SpawnedLevel {
+    fn new(gameplay: GameplayWorld, report: SpawnReport) -> Self {
+        Self {
+            gameplay,
+            report,
+            enemies: EnemyFiles::default(),
+        }
+    }
+
+    /// Read what [`PlaySession::resolve_enemy_attacks`] will want to know from the game's files, while the level's
+    /// collision is made, say (T02-048). It changes when they are read and nothing else, and does nothing when this
+    /// thread's load has no helpers ([`ss2_core::crew`]).
+    pub fn read_ahead(&mut self, vfs: &dyn ss2_vfs::Vfs) {
+        self.enemies = self.gameplay.enemy_files(vfs);
+    }
+
     /// Spawn the entities of the world in `wld_bytes` and read its navigation mesh. A mesh that
     /// cannot be read costs the mesh alone (logged).
     ///
@@ -481,7 +499,7 @@ impl SpawnedLevel {
         let mut gameplay = GameplayWorld::new();
         let report = gameplay.spawn_level(wld_bytes)?;
         read_nav_graph(&mut gameplay, wld_bytes);
-        Ok(Self { gameplay, report })
+        Ok(Self::new(gameplay, report))
     }
 
     /// [`Self::from_wld_bytes`] of a world already decoded (T02-045), without the navigation mesh: that
@@ -493,7 +511,7 @@ impl SpawnedLevel {
     pub fn from_parsed(parsed: &ParsedWld<'_>) -> Result<Self, GameplayError> {
         let mut gameplay = GameplayWorld::new();
         let report = gameplay.spawn_level_in(parsed)?;
-        Ok(Self { gameplay, report })
+        Ok(Self::new(gameplay, report))
     }
 
     /// The level's navigation mesh (`World::nav_mesh`), `None` when it has none.
@@ -563,6 +581,7 @@ impl PlaySession {
             impact_marks: ImpactMarks::new(),
             gameplay: GameplayWorld::new(),
             ai_profile: crate::ai::AiProfile::default(),
+            enemy_files: EnemyFiles::default(),
             freezing: crate::hazards::Freezing::default(),
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             game_mode: SinglePlayerCampaign::default(),
@@ -654,8 +673,13 @@ impl PlaySession {
     /// The rest of [`Self::spawn_gameplay_entities`] for entities already spawned (T07-091): they
     /// become this session's own, with its gravity, its difficulty and its collision.
     pub fn adopt_spawned_level(&mut self, spawned: SpawnedLevel) -> SpawnReport {
-        let SpawnedLevel { gameplay, report } = spawned;
+        let SpawnedLevel {
+            gameplay,
+            report,
+            enemies,
+        } = spawned;
         self.gameplay = gameplay;
+        self.enemy_files = enemies;
         self.gameplay.set_gravity(self.scene.gravity);
         // The birth `Self::new` told the empty world it replaces.
         self.gameplay.player_born();
@@ -789,7 +813,9 @@ impl PlaySession {
         // free bodies (items, thrown props and puppets).
         self.gameplay
             .set_surfaces(vfs, &ss2_world::collision::physical_materials(&self.scene));
-        self.gameplay.resolve_enemy_attacks(vfs, &self.ai_profile)
+        let read = std::mem::take(&mut self.enemy_files);
+        self.gameplay
+            .resolve_enemies_with(vfs, &self.ai_profile, read)
     }
 
     /// Give every spawned puppet its own kill score from its `.ep` file (T09-050,

@@ -19,7 +19,7 @@ fn two_guests() -> Rig {
 impl Rig {
     /// Both guests sit where they sat and follow the level start the host plays.
     #[track_caller]
-    fn assert_seated(&self) {
+    pub(super) fn assert_seated(&self) {
         let level = self.host.level().expect("a level").counter;
         for (i, p) in self.peers.iter().enumerate().filter(|(_, p)| p.running) {
             assert_eq!(
@@ -35,24 +35,24 @@ impl Rig {
 
     /// The host goes on to level `name`, the guests load it and are in step with him.
     #[track_caller]
-    fn go_on(&mut self, name: &str) {
+    pub(super) fn go_on(&mut self, name: &str) {
         self.change_level(name);
         self.seconds(3.0);
         self.assert_seated();
     }
 
     /// The host's world stands still for `secs` (his statistics, a level that loads) while the guests play on.
-    fn host_busy(&mut self, secs: f32) {
+    pub(super) fn host_busy(&mut self, secs: f32) {
         for _ in 0..(secs * 60.0) as u64 {
             self.now += FRAME_US;
             self.frame += 1;
-            self.host.idle(self.now);
+            self.host.idle(self.now - self.host_since);
             self.step_peers();
         }
     }
 
     /// The link of guest `i` is down for `secs`; `then` is what the host does a second after it broke.
-    fn cut_off(&mut self, i: usize, secs: f32, then: impl FnOnce(&mut Rig)) {
+    pub(super) fn cut_off(&mut self, i: usize, secs: f32, then: impl FnOnce(&mut Rig)) {
         self.peers[i].dark.set(true);
         self.seconds(1.0);
         then(self);
@@ -61,12 +61,12 @@ impl Rig {
     }
 
     /// Guest `i` holds the forward key from now on.
-    fn walk(&mut self, i: usize) {
+    pub(super) fn walk(&mut self, i: usize) {
         self.peers[i].script = walking(0, 100, u64::MAX);
     }
 
     /// How far the host moves the player in `slot` in `secs`.
-    fn moves(&mut self, slot: u8, secs: f32) -> f32 {
+    pub(super) fn moves(&mut self, slot: u8, secs: f32) -> f32 {
         let from = self.feet(slot);
         self.seconds(secs);
         let to = self.feet(slot);

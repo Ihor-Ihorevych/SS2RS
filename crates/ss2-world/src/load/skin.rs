@@ -316,9 +316,9 @@ pub(super) fn append_skinned_surface(
     dropped
 }
 
-/// The skinned parts of one level of detail's `surfaces`, one per material: `material_of(i)` gives surface `i`'s scene
-/// material, base-colour UV map and the UV maps of the part's second and third coordinates, if it needs them
-/// ([`SkinnedPart::mask_uvs`], [`SkinnedPart::third_uvs`]). With `lightmap_stream`, every part also gets lightmap UVs from that stream
+/// The skinned parts of one level of detail's `surfaces`, one per material: `materials_of(i)` gives what surface `i` is
+/// drawn with, its own material first and then those laid over it (T04-154), each with the UV maps of the part's
+/// coordinates ([`SkinnedPart::mask_uvs`], [`SkinnedPart::third_uvs`]). With `lightmap_stream`, every part also gets lightmap UVs from that stream
 /// (the loader's module docs, "Lightmaps"; chosen by `lightmap::choose`, the same rule as a static mesh's). Parts
 /// that are empty or fail validation are left out (their errors returned). `idents` is the identifier table of the
 /// file `surfaces` were read from: palette entries name their bones through it ([`palette_joints`]).
@@ -327,13 +327,23 @@ pub(super) fn skinned_parts(
     skeleton: &SkeletonData,
     idents: &[String],
     lightmap_stream: Option<&super::LightStream>,
-    mut material_of: impl FnMut(usize) -> (u32, Option<u32>, Option<u32>, Option<u32>),
+    mut materials_of: impl FnMut(usize) -> Vec<super::Drawn>,
 ) -> (Vec<SkinnedPart>, Vec<String>, usize) {
     let mut parts: Vec<SkinnedPart> = Vec::new();
     let mut part_of: BTreeMap<u32, usize> = BTreeMap::new();
     let mut dropped = 0;
-    for (i, surface) in surfaces.iter().enumerate() {
-        let (material, uv_map, second, third) = material_of(i);
+    let drawn = surfaces.iter().enumerate().flat_map(|(i, surface)| {
+        let of_surface = materials_of(i).into_iter().enumerate();
+        of_surface.map(move |(nth, drawn)| (surface, nth, drawn))
+    });
+    for (surface, nth, drawn) in drawn {
+        let super::Drawn {
+            material,
+            uv_map,
+            second,
+            third,
+            ..
+        } = drawn;
         let p = *part_of.entry(material).or_insert_with(|| {
             parts.push(SkinnedPart {
                 mesh: SkinnedMeshData {
@@ -359,7 +369,7 @@ pub(super) fn skinned_parts(
             let uvs = parts[p].third_uvs.get_or_insert_with(Vec::new);
             super::append_uv_stream(uvs, surface, Some(map));
         }
-        dropped += append_skinned_surface(
+        let missing = append_skinned_surface(
             &mut parts[p].mesh,
             surface,
             uv_map,
@@ -368,6 +378,8 @@ pub(super) fn skinned_parts(
             skeleton,
             idents,
         );
+        // Counted once for a surface drawn in several parts.
+        dropped += if nth == 0 { missing } else { 0 };
     }
     let mut kept = Vec::with_capacity(parts.len());
     let mut left_out = Vec::new();
@@ -388,6 +400,22 @@ mod tests {
     use ss2_format_bmf::MaterialRef;
 
     use super::*;
+
+    /// One material on these UV maps.
+    fn on(
+        material: u32,
+        uv_map: Option<u32>,
+        second: Option<u32>,
+        third: Option<u32>,
+    ) -> Vec<super::super::Drawn> {
+        vec![super::super::Drawn {
+            material,
+            uv_map,
+            second,
+            third,
+            rest: Vec::new(),
+        }]
+    }
 
     fn skeleton() -> SkeletonData {
         SkeletonData::new(vec![
@@ -541,7 +569,7 @@ mod tests {
         // Palette slot 0 is bone id 2 (index 1), slot 1 is bone id 9: no bone.
         let (parts, left_out, dropped) =
             skinned_parts(&[surface(vec![2, 9])], &s, &[], None, |_| {
-                (3, None, None, None)
+                on(3, None, None, None)
             });
         assert!(left_out.is_empty());
         assert_eq!(dropped, 1);
@@ -558,7 +586,8 @@ mod tests {
         let mut plain = surface(Vec::new());
         plain.bone_weights = None;
         assert!(!is_skinned(&plain));
-        let (parts, _, dropped) = skinned_parts(&[plain], &s, &[], None, |_| (0, None, None, None));
+        let (parts, _, dropped) =
+            skinned_parts(&[plain], &s, &[], None, |_| on(0, None, None, None));
         assert_eq!(dropped, 0);
         assert!(parts[0].mesh.vertices.iter().all(|v| v.weights == [0.0; 4]));
     }
@@ -577,7 +606,7 @@ mod tests {
         surf.bone_weights = Some(vec![[255, 0, 0, 0]; 3]);
         surf.bone_indices = Some(vec![[0, 0, 0, 0], [1, 0, 0, 0], [2, 0, 0, 0]]);
         let (parts, _, dropped) =
-            skinned_parts(&[surf], &s, &idents, None, |_| (0, None, None, None));
+            skinned_parts(&[surf], &s, &idents, None, |_| on(0, None, None, None));
         let v = &parts[0].mesh.vertices;
         // Slot 0 = identifier 1 = "Tip": bone index 1, not bone id 1 ("Root", index 0).
         assert_eq!((v[0].joints[0], v[0].weights[0]), (1, 1.0));
@@ -590,7 +619,7 @@ mod tests {
         let mut surf = surface(vec![1, 2]);
         surf.bone_weights = Some(vec![[255, 0, 0, 0]; 3]);
         surf.bone_indices = Some(vec![[0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]]);
-        let (parts, _, _) = skinned_parts(&[surf], &s, &[], None, |_| (0, None, None, None));
+        let (parts, _, _) = skinned_parts(&[surf], &s, &[], None, |_| on(0, None, None, None));
         assert_eq!(parts[0].mesh.vertices[0].joints[0], 0);
         assert_eq!(parts[0].mesh.vertices[1].joints[0], 1);
     }
@@ -605,7 +634,7 @@ mod tests {
             .push(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
         // Without a chosen stream, no lightmap UVs at all.
         let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| {
-            (0, Some(0), None, None)
+            on(0, Some(0), None, None)
         });
         assert_eq!(parts[0].mesh.lightmap_uvs, None);
         // With one, every vertex gets slot 1's coordinates, independent of the base-colour UV map.
@@ -614,7 +643,7 @@ mod tests {
             &s,
             &[],
             Some(&super::super::LightStream::At(1)),
-            |_| (0, Some(0), None, None),
+            |_| on(0, Some(0), None, None),
         );
         assert_eq!(
             parts[0].mesh.lightmap_uvs,
@@ -641,7 +670,7 @@ mod tests {
             (&body, Some(4), 1),
         ] {
             let (parts, _, _) = skinned_parts(std::slice::from_ref(surf), &s, &[], None, |_| {
-                (0, id, None, None)
+                on(0, id, None, None)
             });
             let expect: Vec<[f32; 2]> = surf.uv_sets[want].clone();
             let got: Vec<[f32; 2]> = parts[0].mesh.vertices.iter().map(|v| v.uv).collect();
@@ -659,14 +688,15 @@ mod tests {
             .push(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]);
         two_streams.uv_map_ids = vec![8, 6];
         let (parts, _, _) = skinned_parts(&[two_streams.clone()], &s, &[], None, |_| {
-            (0, Some(8), Some(6), None)
+            on(0, Some(8), Some(6), None)
         });
         assert_eq!(
             parts[0].mask_uvs,
             Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])
         );
-        let (parts, _, _) =
-            skinned_parts(&[two_streams], &s, &[], None, |_| (0, Some(8), None, None));
+        let (parts, _, _) = skinned_parts(&[two_streams], &s, &[], None, |_| {
+            on(0, Some(8), None, None)
+        });
         assert_eq!(parts[0].mask_uvs, None);
     }
 

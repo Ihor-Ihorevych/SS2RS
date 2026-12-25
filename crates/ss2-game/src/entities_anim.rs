@@ -64,6 +64,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, has_helpers, in_order};
 use ss2_format_ans::Animation;
 use ss2_format_mdl::AnimSetSource;
 use ss2_sim::{EntityId, Record, SpawnReport, ThinkQueue, Transform, due_tick_after};
@@ -457,6 +458,17 @@ impl GameplayWorld {
             .chain(self.anims.static_auto_start.keys().copied())
             .collect();
         counts.targeted = targets.len();
+        if has_helpers() {
+            let models: BTreeSet<&String> = targets
+                .iter()
+                .filter_map(|t| self.anims.static_models.get(t)?.as_ref())
+                .collect();
+            let models: Vec<&String> = models.into_iter().collect();
+            let read = |model: &&String| {
+                let _ = ModelClips::shared(vfs, model, &mut SetCache::default());
+            };
+            in_order(&models, KEPT, read, |_, ()| {});
+        }
         for t in targets {
             // An embedded model's clips came with the level.
             if matches!(self.anims.static_models.get(&t), Some(None))
@@ -471,13 +483,7 @@ impl GameplayWorld {
             };
             let clips = by_path
                 .entry(path.clone())
-                .or_insert_with(|| match ModelClips::load_cached(vfs, &path, &mut cache) {
-                    Ok(m) => Some(Arc::new(m)),
-                    Err(why) => {
-                        tracing::warn!("animation lengths: {why}");
-                        None
-                    }
-                })
+                .or_insert_with(|| ModelClips::shared(vfs, &path, &mut cache))
                 .clone();
             match clips {
                 Some(c) => {

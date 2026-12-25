@@ -16,8 +16,9 @@
 //! applies it): the heading convention is the engine's own, 0 faces -Z and a positive turn goes
 //! towards -X, the same one the demo viewer draws headings in.
 
+use crate::level_files;
 use ss2_core::math::{Quat, Vec3};
-use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
+use ss2_format_ep::{ParamObject, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
 /// The turn rate a turret turns at when its parameter file was never read, radians per second:
@@ -210,9 +211,8 @@ pub fn turn_rate_of(root: &ParamObject) -> Option<f32> {
 /// [`gun_acceleration_of`]); `None` when the file cannot be read.
 #[must_use]
 pub fn read_gun_acceleration(vfs: &dyn Vfs, path: &str) -> Option<(f32, f32)> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
     Some(gun_acceleration_of(
-        &EntityParams::from_bytes(&bytes).ok()?.root,
+        &level_files::params(vfs, path).ok()?.root,
     ))
 }
 
@@ -229,8 +229,7 @@ pub fn read_pitch_limits(vfs: &dyn Vfs, path: &str) -> Option<(f32, f32)> {
 /// a turret's.
 #[must_use]
 pub fn read_turn_rate(vfs: &dyn Vfs, path: &str) -> Option<f32> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    turn_rate_of(&EntityParams::from_bytes(&bytes).ok()?.root)
+    turn_rate_of(&level_files::params(vfs, path).ok()?.root)
 }
 
 #[cfg(test)]

@@ -412,11 +412,8 @@ fn a_walker_s_body_faces_where_the_keys_point_and_backs_up() {
     assert!((turned.abs() - std::f32::consts::PI).abs() < 1e-5);
 }
 
-/// The fire key in a turret shoots its gun: the bullets meet the room's wall and show it, and the
-/// turret plays its shooting clip.
-#[test]
-fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
-    use crate::combat_fx::CombatFx;
+/// A machine gun turret: its `Fire` clip loops while it shoots.
+fn gun_turret() -> RideProfile {
     use crate::enemy_attacks::ShootBlast;
     use crate::enemy_bullets::{BulletKind, BulletShot};
     let bullets = BulletShot {
@@ -427,7 +424,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         velocity: 80.0,
         reach: 160.0,
     };
-    let (mut s, ride) = session_with(RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Turret {
             turn_rate: 300f32.to_radians(),
@@ -455,7 +452,15 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    });
+    }
+}
+
+/// The fire key in a turret shoots its gun: the bullets meet the room's wall and show it, and the
+/// turret plays its shooting clip.
+#[test]
+fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
+    use crate::combat_fx::CombatFx;
+    let (mut s, ride) = session_with(gun_turret());
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
     let _ = s.take_combat_fx();
@@ -798,16 +803,15 @@ fn bank_of(s: &PlaySession, ride: ss2_sim::EntityId) -> f32 {
     (rotation * Vec3::X).y.asin()
 }
 
-/// T09-225: a hovercraft banks into its turns, as far as its record's lean and at its banking
-/// speed, and rights itself when it goes straight and when the player gets off.
-#[test]
-fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
-    let lean = crate::rides::Lean {
-        max: 15f32.to_radians(),
-        speed: 60f32.to_radians(),
-        accel: 1000f32.to_radians(),
-    };
-    let (mut s, ride) = session_with(RideProfile {
+const LEAN: crate::rides::Lean = crate::rides::Lean {
+    max: 15f32.to_radians(),
+    speed: 60f32.to_radians(),
+    accel: 1000f32.to_radians(),
+};
+
+/// A hovercraft that leans into its turns by [`LEAN`].
+fn banking_craft() -> RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Ground(Mobility {
             forward: 20.0,
@@ -818,7 +822,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
             turn_accel: None,
-            lean: Some(lean),
+            lean: Some(LEAN),
             hover: None,
             turns_to_walk: false,
             ball_jump: None,
@@ -834,7 +838,14 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    });
+    }
+}
+
+/// T09-225: a hovercraft banks into its turns, as far as its record's lean and at its banking
+/// speed, and rights itself when it goes straight and when the player gets off.
+#[test]
+fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
+    let (mut s, ride) = session_with(banking_craft());
     press_use(&mut s);
     assert!(bank_of(&s, ride).abs() < 1e-3, "level at first");
     // Looking to the left (the mouse moving left turns the view): it turns left, right side up.
@@ -860,9 +871,9 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
     }
     let turning = bank_of(&s, ride);
     assert!(yaw(&s) != before, "it turned");
-    assert!(first.abs() < lean.max * 0.5, "banking takes time: {first}");
+    assert!(first.abs() < LEAN.max * 0.5, "banking takes time: {first}");
     assert!(
-        turning.abs() > first.abs() && turning.abs() <= lean.max + 1e-4,
+        turning.abs() > first.abs() && turning.abs() <= LEAN.max + 1e-4,
         "{first} {turning}"
     );
     let into_the_turn = turning.signum();
@@ -2280,4 +2291,71 @@ fn a_game_saved_just_out_of_a_ride_keeps_its_moment_of_grace() {
     let health = loaded.health();
     loaded.hurt_by_world(10.0);
     assert_eq!(loaded.health(), health);
+}
+
+/// T08-114: a player who leaves the game while he drives gets out as with the key: the craft is not left on its side, a
+/// gun that loops ends, the seat is free for another.
+#[test]
+fn a_player_who_leaves_in_a_ride_leaves_it_as_if_he_had_got_out() {
+    use crate::coop::{NetInput, PlayerSlot, held};
+    let (seat, other) = (PlayerSlot(1), PlayerSlot(2));
+    let driven = |profile: RideProfile, input: NetInput| {
+        let (mut host, ride) = session_with(profile);
+        host.seat_player(seat, "Second");
+        host.seat_player(other, "Third");
+        host.as_seat(seat, |s| assert!(s.enter_ride(ride, 0)));
+        host.step_seats(&[(seat, NetInput::default())], DT);
+        for _ in 0..6 {
+            host.step_seats(&[(seat, input)], DT);
+        }
+        (host, ride)
+    };
+    let free = |host: &mut PlaySession, ride| {
+        assert_eq!(host.gameplay.riders_of(ride), []);
+        assert!(host.as_seat(other, |s| s.enter_ride(ride, 0)).unwrap());
+    };
+
+    let turning = NetInput {
+        yaw: 1.5,
+        ..NetInput::default()
+    };
+    let (mut host, ride) = driven(banking_craft(), turning);
+    assert!(bank_of(&host, ride).abs() > 0.02, "it leans");
+    host.unseat_player(seat);
+    assert!(
+        bank_of(&host, ride).abs() < 1e-4,
+        "{}",
+        bank_of(&host, ride)
+    );
+    free(&mut host, ride);
+
+    let firing = NetInput {
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    let (mut host, ride) = driven(gun_turret(), firing);
+    let fires = |host: &PlaySession| {
+        let clips = host.gameplay.macro_animations(ride);
+        clips.iter().any(|a| a.clip == "Fire")
+    };
+    assert!(fires(&host), "it shoots");
+    host.unseat_player(seat);
+    assert!(!fires(&host), "nobody shoots");
+    free(&mut host, ride);
+}
+
+/// T08-114: a player whose line is dead gives the vehicle up while his seat is held, but is not dropped out of the air.
+#[test]
+fn a_silent_player_gives_up_his_vehicle_but_not_an_aircraft() {
+    use crate::coop::{CoopHost, PlayerSlot};
+    let seat = PlayerSlot(1);
+    for (profile, stays) in [(gun_turret(), false), (aircraft(None), true)] {
+        let (mut host, ride) = session_with(profile);
+        host.seat_player(seat, "Second");
+        host.as_seat(seat, |s| assert!(s.enter_ride(ride, 0)));
+        CoopHost::let_go(&mut host, seat);
+        CoopHost::let_go(&mut host, seat);
+        assert_eq!(host.seat_rides(seat), stays);
+        assert!(host.player_info(seat).unwrap().alive);
+    }
 }

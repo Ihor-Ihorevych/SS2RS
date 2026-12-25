@@ -225,6 +225,17 @@ fn a_client_joins_a_server_nobody_plays_on() {
     assert_eq!(seen.local_player(), PlayerSlot(1));
 }
 
+/// T08-114: a host who stops and hosts again in the same run gets his port again, on UDP and on TCP.
+#[test]
+fn the_port_of_a_hosted_game_is_free_as_soon_as_the_game_is_over() {
+    let first = host_app("room");
+    let port = host_port(&first);
+    drop(first);
+    let again = host_app_on(port, "room");
+    assert_eq!(host_port(&again), port);
+    assert!(takes_tunnels(&again));
+}
+
 /// T09-009: each machine learns who the other looks like, and still knows after a change of level.
 #[test]
 fn the_characters_of_both_players_are_known_on_both_machines() {

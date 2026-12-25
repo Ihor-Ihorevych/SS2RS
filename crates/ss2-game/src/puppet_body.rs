@@ -57,10 +57,11 @@ use crate::moving_anim::pose;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_physics::query::Shape;
-use ss2_vfs::{Vfs, VfsPath};
+use ss2_vfs::Vfs;
 
 use crate::entities::PuppetRuntime;
 use crate::hull::Primitive;
+use crate::level_files;
 use crate::model_clips::MovedPart;
 use crate::weapon_data::nth_member;
 
@@ -344,8 +345,7 @@ impl PuppetBody {
     /// Read the body record of the parameter file at `path`.
     #[must_use]
     pub fn read(vfs: &dyn Vfs, path: &str) -> Option<Self> {
-        let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-        Self::from_params(&EntityParams::from_bytes(&bytes).ok()?)
+        Self::from_params(&*level_files::params(vfs, path).ok()?)
     }
 }
 
@@ -367,8 +367,7 @@ pub fn keep_breath_period(params: &EntityParams) -> Option<f32> {
 /// [`keep_breath_period`] of the parameter file at `path`.
 #[must_use]
 pub fn read_keep_breath_period(vfs: &dyn Vfs, path: &str) -> Option<f32> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    keep_breath_period(&EntityParams::from_bytes(&bytes).ok()?)
+    keep_breath_period(&*level_files::params(vfs, path).ok()?)
 }
 
 /// A `Vector3f` member of the body record.

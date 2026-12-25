@@ -1827,9 +1827,16 @@ impl Renderer {
         }
     }
 
-    /// Build the pipelines of one more kind of material pass, which are otherwise built when a model that needs them
-    /// is first drawn and hold that frame. `false` when there is nothing left to build. For a loading screen: call it
-    /// until then, as often as a frame has time for.
+    /// [`WorldGpu::drawn_as_plain`].
+    #[cfg(test)]
+    pub(crate) fn drawn_as_plain(&self) -> usize {
+        self.world.drawn_as_plain()
+    }
+
+    /// Build one more of the pipelines that are otherwise built when a model that needs them is first drawn and hold that
+    /// frame (a material pass's), or without which the same picture takes the GPU longer (a plain material's, T04-155).
+    /// `false` when there is nothing left to build. For a loading screen: call it until then, as often as a frame has time
+    /// for.
     pub fn prepare_pipelines(&self) -> bool {
         self.world.prepare_pipelines(&self.device)
     }
@@ -1921,6 +1928,21 @@ impl Renderer {
     /// number).
     pub fn set_layered(&mut self, batches: Vec<crate::LayeredBatch>) -> Result<(), RenderError> {
         self.world.set_layered(&self.device, batches)
+    }
+
+    /// Move instance `instance` of layered batch `batch` (as numbered in the list given to [`Self::set_layered`]) to the
+    /// model-to-world `transform` from the next frame on (T04-154: a door or bridge a mover carries).
+    ///
+    /// # Errors
+    /// When there is no such instance (a batch without instances is not drawn) or the matrix is not finite.
+    pub fn set_layered_transform(
+        &mut self,
+        batch: usize,
+        instance: usize,
+        transform: Mat4,
+    ) -> Result<(), RenderError> {
+        self.world
+            .set_layered_transform(&self.queue, batch, instance, transform)
     }
 
     /// Replace the water surfaces the world draws (RFC 0013 amendment 16, T04-066); their meshes are made with

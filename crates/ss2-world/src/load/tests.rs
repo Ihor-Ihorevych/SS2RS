@@ -12,6 +12,7 @@ use std::sync::Mutex;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use ss2_core::crew::Crew;
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP, WRAP_REPEAT};
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TexelFormat, TextureData};
@@ -37,6 +38,11 @@ const ROT_Y90: [f32; 4] = [0.0, FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2];
 const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// The sky's heading in the synthetic world: 30 degrees about +y.
 const SKY_TURN: f32 = 30.0;
+
+/// A part's material and its own and second UV maps.
+fn ids(drawn: &Drawn) -> (u32, Option<u32>, Option<u32>) {
+    (drawn.material, drawn.uv_map, drawn.second)
+}
 
 fn quat_vect(b: ObjectBytes, rotation: [f32; 4], translation: [f32; 3]) -> ObjectBytes {
     let mut b = b;
@@ -2371,7 +2377,6 @@ fn an_animated_glass_surface_gets_the_refraction_material() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2397,7 +2402,7 @@ fn an_animated_glass_surface_gets_the_refraction_material() {
         }],
         physical: ss2_format_mtr::PhysicalMaterial::None,
     };
-    let (id, uv_map, mask_map, _) = loader.skinned_material(Some(&material));
+    let (id, uv_map, mask_map) = ids(&loader.skinned_materials(Some(&material))[0]);
     assert_eq!((uv_map, mask_map), (Some(2), Some(3)));
     assert!(loader.materials[id as usize].refraction.is_some());
 }
@@ -2412,7 +2417,6 @@ fn a_terrain_layer_after_an_empty_one_is_not_drawn() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2426,7 +2430,7 @@ fn a_terrain_layer_after_an_empty_one_is_not_drawn() {
             *value = Param::Texture(TextureRef::None);
         }
     }
-    let (id, ..) = loader.material(Some(&material));
+    let id = loader.material(Some(&material)).material;
     let look = loader.materials[id as usize].layered.as_ref().unwrap();
     let drawn = look.layers.map(|l| l.is_some());
     assert_eq!(drawn, [true, true, false, false, false]);
@@ -2441,7 +2445,6 @@ fn a_terrain_material_becomes_layered() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2450,7 +2453,7 @@ fn a_terrain_material_becomes_layered() {
         report: LightmapReport::default(),
     };
     let material = terrain_material();
-    let (id, uv_map, _) = loader.material(Some(&material));
+    let (id, uv_map, _) = ids(&loader.material(Some(&material)));
     assert_eq!(uv_map, Some(4));
     assert_eq!(mask_uv_map(&material), Some(3));
     let data = &loader.materials[id as usize];
@@ -2482,7 +2485,7 @@ fn a_terrain_material_becomes_layered() {
     assert!(look.shades[1].is_none());
     assert!(look.animation.is_none());
     // The same config again is the same scene material.
-    assert_eq!(loader.material(Some(&material)).0, id);
+    assert_eq!(loader.material(Some(&material)).material, id);
     // Modifiers on a drawn layer's and the shade's tiling run; one on the empty fifth layer is left out.
     let line = |target: &str| ss2_format_mtr::Modifier {
         class: "CFloatGraphShaderModifier".into(),
@@ -2503,7 +2506,7 @@ fn a_terrain_material_becomes_layered() {
         line("5 layer offset U"),
         line("1 shade offset U"),
     ];
-    let (id, _, _) = loader.material(Some(&moving));
+    let id = loader.material(Some(&moving)).material;
     let look = loader.materials[id as usize].layered.as_ref().unwrap();
     let targets: Vec<LayeredTarget> = look
         .animation
@@ -2538,7 +2541,6 @@ fn a_water_material_becomes_water() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2610,7 +2612,7 @@ fn a_water_material_becomes_water() {
         ramp("bump offset V", 30.0, -1.0),
         ramp("fade start", 1.0, 1.0),
     ];
-    let (id, uv_map, _) = loader.material(Some(&material));
+    let (id, uv_map, _) = ids(&loader.material(Some(&material)));
     assert_eq!(uv_map, Some(4));
     assert_eq!(mask_uv_map(&material), Some(3));
     let data = &loader.materials[id as usize];
@@ -2733,7 +2735,6 @@ fn a_shade_material_carries_its_own_look() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2800,7 +2801,7 @@ fn a_shade_material_carries_its_own_look() {
         }],
         physical: ss2_format_mtr::PhysicalMaterial::None,
     };
-    let (id, uv_map, second) = loader.material(Some(&material));
+    let (id, uv_map, second) = ids(&loader.material(Some(&material)));
     assert_eq!(uv_map, Some(3));
     // T04-072: the first shade texture on another UV map names the part's second coordinates.
     assert_eq!(second, Some(5));
@@ -2862,7 +2863,6 @@ fn a_part_carries_its_shade_texture_s_own_coordinates() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2952,7 +2952,6 @@ fn a_part_carries_a_third_set_of_coordinates_for_a_third_uv_map() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3035,7 +3034,6 @@ fn a_shade_pass_reads_its_texture_on_the_second_coordinates() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3142,7 +3140,6 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3178,7 +3175,7 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
             (22, Param::UvMap(1)),
         ],
     )]);
-    let (id, uv_map, _) = loader.material(Some(&tank));
+    let (id, uv_map, _) = ids(&loader.material(Some(&tank)));
     assert_eq!(uv_map, Some(1), "the diffuse map's coordinates");
     let data = loader.materials[id as usize].clone();
     data.validate().unwrap();
@@ -3222,7 +3219,7 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
             vec![(10, tex("Paint.tex")), (11, Param::UvMap(4))],
         ),
     ]);
-    let (id, uv_map, _) = loader.material(Some(&chrome));
+    let (id, uv_map, _) = ids(&loader.material(Some(&chrome)));
     assert_eq!(uv_map, Some(4));
     let data = &loader.materials[id as usize];
     let kinds: Vec<(bool, &str)> = data
@@ -3246,7 +3243,7 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
         "CShadeShaderArgs",
         vec![(10, tex("Paint.tex")), (11, Param::UvMap(4))],
     )]);
-    let (id, _, _) = loader.material(Some(&plain));
+    let id = loader.material(Some(&plain)).material;
     assert!(loader.materials[id as usize].passes.is_empty());
 
     // T04-106, T04-134: a normal-mapped (pixelight) config after the first is a pass of its own program, on the mesh's
@@ -3276,7 +3273,7 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
             vec![(10, tex("Elsewhere.tex")), (11, Param::UvMap(2))],
         ),
     ]);
-    let (id, _, _) = loader.material(Some(&windows));
+    let id = loader.material(Some(&windows)).material;
     let kinds: Vec<(bool, &str)> = loader.materials[id as usize]
         .passes
         .iter()
@@ -3306,7 +3303,6 @@ fn a_normal_mapped_config_is_drawn_by_its_own_program() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3339,7 +3335,7 @@ fn a_normal_mapped_config_is_drawn_by_its_own_program() {
         (40, Param::Color(0xFFFF_0000)),
         (42, Param::Float(500.0)),
     ]);
-    let (id, uv, _) = loader.material(Some(&wall));
+    let (id, uv, _) = ids(&loader.material(Some(&wall)));
     assert_eq!(uv, Some(4));
     let [pass] = &loader.materials[id as usize].passes[..] else {
         panic!("one pass");
@@ -3361,7 +3357,7 @@ fn a_normal_mapped_config_is_drawn_by_its_own_program() {
         (11, Param::UvMap(4)),
         (30, tex("Wall_h.tex")),
     ]);
-    let (id, _, _) = loader.material(Some(&plain));
+    let id = loader.material(Some(&plain)).material;
     let PassProgram::NormalMapped(n) = &loader.materials[id as usize].passes[0].program else {
         panic!("a normal-mapped pass");
     };
@@ -3384,7 +3380,7 @@ fn a_normal_mapped_config_is_drawn_by_its_own_program() {
     };
     let mut fall = wall;
     fall.configs[0].modifiers = vec![line("diffuse offset V"), line("normal offset V")];
-    let (id, _, _) = loader.material(Some(&fall));
+    let id = loader.material(Some(&fall)).material;
     let data = &loader.materials[id as usize];
     assert!(data.shade.is_none());
     let PassProgram::NormalMapped(n) = &data.passes[0].program else {
@@ -3414,7 +3410,6 @@ fn a_reflection_with_a_height_map_is_the_parallax_variant() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3437,7 +3432,7 @@ fn a_reflection_with_a_height_map_is_the_parallax_variant() {
             configs: vec![reflection(params)],
             physical: ss2_format_mtr::PhysicalMaterial::None,
         };
-        let (id, _, _) = loader.material(Some(&preset));
+        let id = loader.material(Some(&preset)).material;
         let data = loader.materials[id as usize].clone();
         let [pass] = data.passes.as_slice() else {
             panic!("one pass: {:?}", data.passes);
@@ -3482,7 +3477,6 @@ fn a_shade_pass_whose_base_is_on_another_map_swaps_with_its_layer_on_the_own_map
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3602,7 +3596,6 @@ fn a_blend_layers_config_keeps_every_texture_and_its_role() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3664,7 +3657,7 @@ fn a_blend_layers_config_keeps_every_texture_and_its_role() {
             points: vec![[0.0, 0.0], [1.0, -1.0]],
         }),
     }];
-    let (id, uv_map, second) = loader.material(Some(&material(vec![ground.clone()])));
+    let (id, uv_map, second) = ids(&loader.material(Some(&material(vec![ground.clone()]))));
     assert_eq!((uv_map, second), (Some(3), None));
     let look = loader.materials[id as usize].shade.clone().expect("a look");
     let layers = look.layers.expect("blend layers");
@@ -3687,7 +3680,7 @@ fn a_blend_layers_config_keeps_every_texture_and_its_role() {
     );
     // Without the texture its mask lays over, the grass alone, as before.
     ground.params.retain(|(m, _)| *m != 30);
-    let (id, _, _) = loader.material(Some(&material(vec![ground])));
+    let id = loader.material(Some(&material(vec![ground]))).material;
     assert!(loader.materials[id as usize].shade.is_none());
 
     let terrain = config(
@@ -3711,9 +3704,10 @@ fn a_blend_layers_config_keeps_every_texture_and_its_role() {
         ]
         .concat(),
     );
-    let (id, uv_map, second) = loader.material(Some(&material(vec![terrain, over])));
+    let drawn = loader.material(Some(&material(vec![terrain, over])));
+    let (id, uv_map, second) = ids(&drawn);
     assert_eq!((uv_map, second), (Some(6), Some(5)));
-    assert_eq!(loader.third_maps.get(&id), Some(&3));
+    assert_eq!(drawn.third, Some(3));
     let data = &loader.materials[id as usize];
     assert!(data.layered.is_some());
     let [pass] = &data.passes[..] else {
@@ -3744,7 +3738,6 @@ fn a_material_without_a_texture_keeps_its_colour() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
-        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3777,7 +3770,7 @@ fn a_material_without_a_texture_keeps_its_colour() {
             ],
         ),
     );
-    let (id, _, _) = loader.material(Some(&lamp));
+    let id = loader.material(Some(&lamp)).material;
     let data = loader.materials[id as usize].clone();
     let grey = data.base_texture.expect("a grey texel");
     assert_eq!(loader.texture_paths[grey as usize].as_str(), MID_GREY);
@@ -3796,7 +3789,7 @@ fn a_material_without_a_texture_keeps_its_colour() {
                 ],
             ),
         );
-        let (id, _, _) = loader.material(Some(&flag));
+        let id = loader.material(Some(&flag)).material;
         let water = loader.materials[id as usize].water.clone().unwrap();
         assert_eq!(water.reflection, grey);
         assert_eq!(water.opaque, opaque);
@@ -3831,4 +3824,132 @@ fn a_scene_made_from_a_read_world_is_the_loaded_one_and_reads_no_world() {
     assert!(!scene.instances.is_empty());
     assert_eq!(scene, loaded);
     assert!(events.iter().all(|p| p.stage != LoadStage::World));
+}
+
+/// The scene of `files` read by a crew of `helpers`, and what its load reported.
+fn load_with(files: &[(&str, Vec<u8>)], helpers: usize) -> (LevelScene, Vec<LoadProgress>) {
+    let vfs = CountingVfs::new(files);
+    let loaded = Crew::new(helpers).scope(|| load(&vfs));
+    // Whoever reads a file, it is read once.
+    for (path, _) in files {
+        assert!(vfs.reads(path) <= 1, "{path}");
+    }
+    loaded
+}
+
+/// T02-048: the crew changes who reads a file and when, never what comes of it: the order of the tables, the lines on
+/// what is missing or broken, and the progress.
+#[test]
+fn a_scene_is_the_same_however_many_threads_read_it() {
+    let mut broken_model = without(BOX_MDL);
+    broken_model.push((BOX_MDL, b"not a model".to_vec()));
+    let mut broken_texture = without(BODY_TEX);
+    broken_texture.push((BODY_TEX, vec![7; 100]));
+    let sets = [
+        all_files(),
+        sky_files(),
+        lit_files(&zlib(&lightmap_pixels())),
+        without(BOX_MDL),
+        without(BOX_MTR),
+        without(BODY_TEX),
+        broken_model,
+        broken_texture,
+    ];
+    for (n, files) in sets.iter().enumerate() {
+        let alone = load_with(files, 0);
+        for helpers in [1, 4] {
+            assert_eq!(load_with(files, helpers), alone, "{n}, {helpers} helpers");
+        }
+    }
+}
+
+/// A [`MemoryVfs`] whose load is given up when it has read `left` files.
+struct GivingUp {
+    inner: MemoryVfs,
+    crew: Crew,
+    left: Mutex<usize>,
+}
+
+impl Vfs for GivingUp {
+    fn stat(&self, path: &VfsPath) -> Result<Stat> {
+        self.inner.stat(path)
+    }
+
+    fn open(&self, path: &VfsPath) -> Result<Box<dyn ReadSeek>> {
+        let mut left = self.left.lock().unwrap();
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            self.crew.give_up();
+        }
+        self.inner.open(path)
+    }
+
+    fn list(&self, dir: &VfsPath) -> Result<Vec<DirEntry>> {
+        self.inner.list(dir)
+    }
+}
+
+/// A load that is given up ends at whatever file it is, without a panic over what it has not read.
+#[test]
+fn a_load_given_up_at_any_file_ends_there() {
+    let files = sky_files();
+    let files = MemoryVfs::from_files(files.iter().map(|(p, b)| (*p, b.as_slice()))).unwrap();
+    for left in 1..8 {
+        for helpers in [0, 3] {
+            let crew = Crew::new(helpers);
+            let vfs = GivingUp {
+                inner: files.clone(),
+                crew: crew.clone(),
+                left: Mutex::new(left),
+            };
+            let path = VfsPath::new(WLD).unwrap();
+            let load = || load_level(&vfs, &path, &OPTIONS, &mut |_| {}).unwrap();
+            let ended = crew.run(load).is_err();
+            // The world, its model and the model's material: a list follows each of them.
+            assert!(ended || left > 3, "{left}, {helpers} helpers");
+        }
+    }
+}
+
+/// A placement added from a model read once is the one added from a model read for it.
+#[test]
+fn a_copy_of_a_substitute_read_once_is_the_one_read_for_it() {
+    let vfs = CountingVfs::new(&all_files());
+    let (path, missing) = (
+        VfsPath::new(BOX_MDL).unwrap(),
+        VfsPath::new(MISSING_MDL).unwrap(),
+    );
+    let (mut each, _) = load(&vfs);
+    let mut copied = each.clone();
+    let before = vfs.reads(BOX_MDL);
+    let at = |x| Transform {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+
+    let read = SubstituteModels::read(
+        &vfs,
+        &[path.clone(), missing.clone(), path.clone()],
+        &OPTIONS,
+    );
+    for n in 0..3 {
+        copied
+            .add_movable_copy(&read, &path, at(n as f32), n)
+            .unwrap();
+    }
+    assert_eq!(vfs.reads(BOX_MDL), before + 1);
+    for n in 0..3 {
+        each.add_movable_model(&vfs, &path, &OPTIONS, at(n as f32), n)
+            .unwrap();
+    }
+    assert_eq!(copied, each);
+    assert_eq!(copied.movable.instances.len(), 3);
+
+    let why = |result: Result<()>| result.unwrap_err().to_string();
+    assert_eq!(
+        why(copied.add_movable_copy(&read, &missing, at(0.0), 9)),
+        why(each.add_movable_model(&vfs, &missing, &OPTIONS, at(0.0), 9))
+    );
+    assert_eq!(copied, each);
 }

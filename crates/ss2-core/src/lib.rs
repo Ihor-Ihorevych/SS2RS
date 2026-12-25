@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod console;
 pub mod crash;
+pub mod crew;
 pub mod error;
 pub mod hotreload;
 pub mod input;

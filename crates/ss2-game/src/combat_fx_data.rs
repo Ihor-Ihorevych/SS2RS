@@ -25,6 +25,7 @@ use ss2_format_mat::{ParticleScheme, PhysicalMaterial, SchemeRef};
 use ss2_format_rsc::{Graph, ResourceDatabase};
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
+use crate::level_files;
 use crate::weapon_data::{nth_member, player_weapon_indices, weapon_params_path};
 
 /// The event of a projectile model's particle scheme that is its trail.
@@ -129,8 +130,29 @@ fn event_effects(
 /// # Errors
 /// The model's scheme does not decode.
 pub fn model_effects(vfs: &dyn Vfs, bytes: &[u8], name: &str) -> Result<Vec<Weighted>, String> {
-    let scheme = ParticleScheme::of_model(bytes).map_err(|e| format!("particle scheme: {e}"))?;
-    Ok(event_effects(vfs, &scheme, name, 0))
+    Ok(ModelEffects::read(bytes)?.event(vfs, name))
+}
+
+/// The particle scheme of a model file, for whoever asks it for more than one event ([`model_effects`]).
+#[derive(Clone, Debug)]
+pub struct ModelEffects(SchemeRef<ParticleScheme>);
+
+impl ModelEffects {
+    /// Read it from the model file `bytes`.
+    ///
+    /// # Errors
+    /// The model's scheme does not decode.
+    pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        ParticleScheme::of_model(bytes)
+            .map(Self)
+            .map_err(|e| format!("particle scheme: {e}"))
+    }
+
+    /// The effects the event `name` plays; empty when the model has no such event.
+    #[must_use]
+    pub fn event(&self, vfs: &dyn Vfs, name: &str) -> Vec<Weighted> {
+        event_effects(vfs, &self.0, name, 0)
+    }
 }
 
 /// What one projectile parameter file's projectile looks like.
@@ -275,10 +297,7 @@ impl PuppetSoundOverrides {
 /// global default"); none when it cannot be read.
 #[must_use]
 pub fn puppet_sound_overrides(vfs: &dyn Vfs, params_path: &str) -> PuppetSoundOverrides {
-    let Some(ep) = read(vfs, params_path)
-        .ok()
-        .and_then(|b| EntityParams::from_bytes(&b).ok())
-    else {
+    let Ok(ep) = level_files::params(vfs, params_path) else {
         return PuppetSoundOverrides::default();
     };
     let number = |name: &str| {
@@ -343,11 +362,7 @@ impl Default for AliveLook {
 pub fn puppet_alive_look(vfs: &dyn Vfs, params_path: &str) -> AliveLook {
     let mut ep = None;
     let mut number = |name: &str| {
-        let ep = ep.get_or_insert_with(|| {
-            read(vfs, params_path)
-                .ok()
-                .and_then(|b| EntityParams::from_bytes(&b).ok())
-        });
+        let ep = ep.get_or_insert_with(|| level_files::params(vfs, params_path).ok());
         ep.as_ref()
             .and_then(|ep| deep_member(&ep.root, name))
             .and_then(ParamValue::as_f64)
@@ -363,9 +378,8 @@ pub fn puppet_alive_look(vfs: &dyn Vfs, params_path: &str) -> AliveLook {
 
 /// A finite number member of a puppet's parameter file.
 fn puppet_number(vfs: &dyn Vfs, params_path: &str, name: &str) -> Option<f32> {
-    read(vfs, params_path)
+    level_files::params(vfs, params_path)
         .ok()
-        .and_then(|b| EntityParams::from_bytes(&b).ok())
         .and_then(|ep| {
             deep_member(&ep.root, name)
                 .and_then(ParamValue::as_f64)

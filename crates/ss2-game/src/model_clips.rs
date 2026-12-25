@@ -25,13 +25,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ss2_core::crew::once;
 use ss2_core::math::Mat4;
 use ss2_format_ans::AnimSet;
-use ss2_format_ep::EntityParams;
 use ss2_format_mat::{AnimationScheme, MovingAnimationScheme, SchemeRef};
 use ss2_format_mdl::{AnimSetSource, Model};
 use ss2_vfs::{Vfs, VfsPath};
 
+use crate::level_files;
 use crate::model_attach::{AttachmentRig, Placement};
 use crate::weapon_data::nth_member;
 
@@ -60,8 +61,7 @@ pub struct PuppetModel {
 /// `None` when the file cannot be read or has no body model.
 #[must_use]
 pub fn puppet_model(vfs: &dyn Vfs, params_path: &str) -> Option<PuppetModel> {
-    let bytes = vfs.read(&VfsPath::new(params_path).ok()?).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let params = level_files::params(vfs, params_path).ok()?;
     let body = nth_member(&params.root, "SPuppetParams", BODY_PARAMS_POS)?.as_object()?;
     let path = nth_member(body, "SPuppetBodyParams", MODEL_POS)
         .and_then(ss2_format_ep::ParamValue::as_file)?
@@ -358,6 +358,15 @@ fn moved_parts(
 #[derive(Debug, Default)]
 pub struct SetCache(BTreeMap<String, Option<Arc<AnimSet>>>);
 
+impl SetCache {
+    /// Add the sets `other` has read.
+    pub(crate) fn take_over(&mut self, other: Self) {
+        for (path, set) in other.0 {
+            self.0.entry(path).or_insert(set);
+        }
+    }
+}
+
 /// The clips of `set`, their attack events posed on `rig`'s attachments `names`.
 fn set_lengths(set: &AnimSet, rig: &AttachmentRig, names: &[String]) -> Vec<Clip> {
     set.animations
@@ -525,17 +534,9 @@ impl ModelClips {
                 AnimSetSource::Embedded(set) => clips.extend(set_lengths(set, &rig, &names)),
                 AnimSetSource::External(p) => {
                     let set = cache.0.entry(p.clone()).or_insert_with(|| {
-                        let loaded = VfsPath::new(p)
-                            .map_err(|e| e.to_string())
-                            .and_then(|p| vfs.read(&p).map_err(|e| e.to_string()))
-                            .and_then(|b| AnimSet::from_bytes(&b).map_err(|e| e.to_string()));
-                        match loaded {
-                            Ok(set) => Some(Arc::new(set)),
-                            Err(why) => {
-                                tracing::warn!("animation set {p}: {why}");
-                                None
-                            }
-                        }
+                        level_files::anim_set(vfs, p)
+                            .map_err(|why| tracing::warn!("animation set {p}: {why}"))
+                            .ok()
                     });
                     if let Some(set) = set {
                         clips.extend(set_lengths(set, &rig, &names));
@@ -594,6 +595,23 @@ impl ModelClips {
             limp,
             attachments: Some(Arc::new(rig)),
         })
+    }
+
+    /// The clips of the model at `model_path`, read once for a load (T02-048): the enemies, the statues a script moves
+    /// and the player's own figure share models. `None`, and a line in the log, when it cannot be read.
+    #[must_use]
+    pub(crate) fn shared(
+        vfs: &dyn Vfs,
+        model_path: &str,
+        cache: &mut SetCache,
+    ) -> Option<Arc<Self>> {
+        let read = once("model clips", model_path, || {
+            Self::load_cached(vfs, model_path, cache)
+                .map_err(|why| tracing::warn!("animation lengths: {why}"))
+                .ok()
+                .map(Arc::new)
+        });
+        (*read).clone()
     }
 
     /// The stiff body a puppet of this model turns into while it falls dead, if it does (T09-066).

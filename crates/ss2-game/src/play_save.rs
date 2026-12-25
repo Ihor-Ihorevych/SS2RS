@@ -34,6 +34,7 @@ use crate::player::{PlayerVitals, Recharge};
 use crate::player_view::PlayerView;
 use crate::power_ups::PowerUpTimers;
 use crate::projectile::ProjectileWorld;
+use crate::rules::GameMode as _;
 use crate::rules::SinglePlayerCampaign;
 use crate::third_person::ThirdPerson;
 use crate::world_sounds::PlayerVoice;
@@ -77,6 +78,11 @@ pub(super) struct SavedSeat {
     pub(super) kills: u32,
     pub(super) score: i64,
     deaths: u32,
+}
+
+/// Upper and lower case are the same, as for who may join.
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// Name every field of [`PlaySession`] once: `saved` goes into a save, `kept` stays as the fresh
@@ -211,6 +217,7 @@ session_state! {
         coop_views,
         spectate,
         scene,
+        enemy_files,
         physics,
         zoom_fov_multiplier,
         zoom_damage_scale,
@@ -263,8 +270,36 @@ impl PlaySession {
         seated.chain(self.returning.iter().cloned()).collect()
     }
 
-    /// Give the player in `slot` what a loaded save kept of him, once: the player at this screen
-    /// is matched by his slot (his lives and deaths are the session's own), another by his name.
+    /// Remember the player who leaves `slot` for when he comes back to this level (T08-114): his
+    /// kills, score and deaths, and at least the full set of lives any joiner gets. The original
+    /// makes whoever joins anew and remembers nobody (`docs/re/players-session-classes.md`); that
+    /// his board stays his is ours.
+    pub(super) fn keep_seat_of_leaver(&mut self, slot: PlayerSlot) {
+        const MOST: usize = 16;
+        let (Some(name), Some(stats)) = (self.player_name(slot), self.player_stats(slot)) else {
+            return;
+        };
+        let left = SavedSeat {
+            slot: slot.0,
+            name: name.to_owned(),
+            lives: self
+                .seat_lives(slot)
+                .0
+                .max(self.game_mode.rules().max_lives()),
+            kills: stats.kills,
+            score: stats.score,
+            deaths: stats.deaths,
+        };
+        self.returning.retain(|r| !same_name(&r.name, &left.name));
+        self.returning.push(left);
+        if self.returning.len() > MOST {
+            self.returning.remove(0);
+        }
+    }
+
+    /// Give the player in `slot` what a loaded save kept of him, or what he left behind
+    /// ([`Self::keep_seat_of_leaver`]), once: the player at this screen is matched by his slot
+    /// (his lives and deaths are the session's own), another by his name.
     pub(super) fn claim_saved_seat(&mut self, slot: PlayerSlot) {
         let local = self.local;
         let Some(name) = self.player_name(slot) else {
@@ -273,7 +308,7 @@ impl PlaySession {
         let found = if slot == local {
             self.returning.iter().position(|r| r.slot == slot.0)
         } else {
-            let same = |r: &SavedSeat| r.slot != local.0 && r.name == name;
+            let same = |r: &SavedSeat| r.slot != local.0 && same_name(&r.name, name);
             self.returning
                 .iter()
                 .position(|r| r.slot == slot.0 && same(r))
