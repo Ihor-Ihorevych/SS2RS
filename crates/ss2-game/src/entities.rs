@@ -1027,6 +1027,9 @@ pub const ACCUMULATED_DAMAGE_SECONDS: f32 = 0.25;
 /// script's teleport and leaves it at rest.
 const MAX_TRACKED_SPEED: f32 = 80.0;
 
+/// About how many hulls a puppet's body has: the room its colliders are given ([`GameplayWorld::colliders`]).
+const PUPPET_HULLS: usize = 8;
+
 impl PuppetRuntime {
     /// Whether it is in the air: falling off a ledge or from a jump, or on a launch arc (T09-131).
     #[must_use]
@@ -4618,10 +4621,17 @@ impl GameplayWorld {
     #[must_use]
     pub fn colliders(&self) -> Vec<DynamicCollider> {
         let ridden = self.player_ridden();
-        self.puppets
-            .values()
-            .filter(|p| p.present() && !ridden.contains(&p.entity))
-            .flat_map(|p| {
+        // There are hundreds, gathered a few times a tick: the list is made as long as it gets at once.
+        let room = self.puppets.len() * PUPPET_HULLS
+            + self.props.len() * 2
+            + self.mover_part_boxes()
+            + self.doors.len() * 2;
+        let mut all = Vec::with_capacity(room);
+        for p in self.puppets.values() {
+            if !p.present() || ridden.contains(&p.entity) {
+                continue;
+            }
+            all.extend(
                 p.hit_volumes()
                     .into_iter()
                     .map(|(position, shape)| DynamicCollider {
@@ -4630,21 +4640,22 @@ impl GameplayWorld {
                         shape,
                         position,
                         material: PhysMaterialId::default(),
-                    })
-            })
-            // T09-303: the bodies that can still burst.
-            .chain(self.corpse_colliders())
-            // T09-084: the props' own boxes, below.
-            .chain(self.prop_colliders())
-            // T07-012: a closed (or mid-swing) door's own hulls, module docs on
-            // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
-            // makes from this method clears a door's collision once it is fully open.
-            .chain(self.door_colliders())
-            // T07-059: a mover's children, at their live placement (module `mover_parts`).
-            .chain(self.mover_part_colliders())
-            // T09-020d: the diamond hands' hulls.
-            .chain(self.diamond_colliders())
-            .collect()
+                    }),
+            );
+        }
+        // T09-303: the bodies that can still burst.
+        all.extend(self.corpse_colliders());
+        // T09-084: the props' own boxes, below.
+        all.extend(self.prop_colliders());
+        // T07-012: a closed (or mid-swing) door's own hulls, module docs on
+        // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
+        // makes from this method clears a door's collision once it is fully open.
+        all.extend(self.door_colliders());
+        // T07-059: a mover's children, at their live placement (module `mover_parts`).
+        self.push_mover_part_colliders(&mut all);
+        // T09-020d: the diamond hands' hulls.
+        all.extend(self.diamond_colliders());
+        all
     }
 
     /// How many puppets are currently alive.

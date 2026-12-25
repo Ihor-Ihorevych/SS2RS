@@ -301,6 +301,8 @@ pub struct PlaySession {
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
+    /// What the shots so far read from the weapons' files.
+    shot_files: weapon_fire::ShotFiles,
     /// The ride the player is driving (module `rides`) and the scatter of its bullets.
     drive: Option<rides::RideDrive>,
     ride_rng: ActionRng,
@@ -587,6 +589,7 @@ impl PlaySession {
             world_epoch: 0,
             grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
+            shot_files: Default::default(),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
             rider_clips: None,
@@ -4097,6 +4100,11 @@ impl PlaySession {
         )
     }
 
+    /// Read the weapons' files anew at their next shots: they may have changed (T02-011b, developer mode).
+    pub fn forget_shot_files(&mut self) {
+        self.shot_files = Default::default();
+    }
+
     /// [`Self::fire_weapon_shot`] with the weapon's muzzle given (T09-192): `muzzle` is where the barrel of the
     /// weapon in that hand is, from the eye in the view's own axes (x right, y up, -z ahead). Every shot of the
     /// weapon starts there: a projectile, the saw's cut and the beam ([`weapon_fire::muzzle_placement`]) and
@@ -4191,6 +4199,7 @@ impl PlaySession {
             deathmatch,
             &mut self.scatter_rng,
             vfs,
+            &mut self.shot_files,
             &sight,
             &bodies,
             &mut self.projectiles,

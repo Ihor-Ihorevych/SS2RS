@@ -111,6 +111,14 @@ impl WorldGpu {
         }
     }
 
+    /// A batch holds the levels of its mesh: the list is made again when it draws `mesh`. That of a model read in play
+    /// is in no batch yet (T03-104: the first shot of a weapon made the whole level's batches again).
+    fn remake_batches_of(&mut self, mesh: MeshHandle) {
+        if self.kept_list.draws(mesh) {
+            self.kept_list.make_again();
+        }
+    }
+
     /// Make `mesh` a level of detail of a model: drawn only where the model's level is its own (RFC 0013 amendment
     /// 49). Call it before the batches that use the mesh are set.
     pub(crate) fn set_mesh_lod(
@@ -120,7 +128,7 @@ impl WorldGpu {
     ) -> Result<(), RenderError> {
         let index = self.mesh_index(mesh)?;
         self.lod.tag_mesh(index).lod = Some(lod);
-        self.kept_list.clear();
+        self.remake_batches_of(mesh);
         Ok(())
     }
 
@@ -144,7 +152,7 @@ impl WorldGpu {
     ) -> Result<(), RenderError> {
         let index = self.mesh_index(mesh)?;
         self.lod.tag_mesh(index).cull = Some(cull);
-        self.kept_list.clear();
+        self.remake_batches_of(mesh);
         Ok(())
     }
 
@@ -167,7 +175,7 @@ impl WorldGpu {
             .filter(|(m, c)| c.is_set() && m.is_finite())
             .map(|(m, c)| (super::matrix_key(m), *c))
             .collect();
-        self.kept_list.clear();
+        self.kept_list.make_again();
     }
 
     /// The level's vis boxes, and which box's group each placement (by its matrix) and each flare (by its position)
@@ -190,7 +198,7 @@ impl WorldGpu {
         }));
         self.lod.vis_drawn.clear();
         // A batch holds the group of each of its placements.
-        self.kept_list.clear();
+        self.kept_list.make_again();
     }
 
     /// More placements and the vis box each is in, for what is made after the level was sent: items, props and doors
@@ -199,7 +207,7 @@ impl WorldGpu {
     pub(crate) fn add_vis_placements(&mut self, placements: &[(Mat4, Option<usize>)]) {
         if self.lod.add_vis_placements(placements) {
             // A batch holds the group of each of its placements.
-            self.kept_list.clear();
+            self.kept_list.make_again();
         }
     }
 
@@ -258,6 +266,7 @@ impl WorldGpu {
         let fine = self
             .lod
             .fine_models(self.skinned.iter().map(|d| (d.transform, d.fine)));
+        let pool = self.pool.get_mut();
         for (d, fine) in self.skinned.iter_mut().zip(fine) {
             d.fine = fine;
             let opacity = self.lod.opacity_of_skinned(d.mesh, &d.transform, fine);
@@ -265,8 +274,8 @@ impl WorldGpu {
             let faded = fade_byte(opacity);
             if faded != d.faded {
                 d.faded = faded;
-                let at = (super::FADE_SLOT - 16) as u64 * 4;
-                queue.write_buffer(&d.sh, at, bytemuck::bytes_of(&byte_to_fade(faded)));
+                let at = (super::FADE_SLOT - 16) * 4;
+                pool.write(&d.region, at, &[byte_to_fade(faded)]);
             }
         }
     }

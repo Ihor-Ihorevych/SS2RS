@@ -360,6 +360,8 @@ pub struct SpawnerInfo {
     pub spawned: u32,
     /// How many of them were credited dead or picked.
     pub killed: u32,
+    /// The chapter it was placed for (`SBaseEntity.1`), when it names one.
+    pub chapter: Option<EntityId>,
 }
 
 /// Which script command started a [`SpawnerRuntime`] (`spawner-state-machine.md` section 4: "the
@@ -780,6 +782,7 @@ impl GameplayWorld {
                     kind: runtime.map(|r| format!("{:?}", r.kind)),
                     spawned: runtime.map_or(0, |r| r.spawned),
                     killed: runtime.map_or(0, |r| r.killed),
+                    chapter: self.chapters.linked.get(&s.entity).copied(),
                 }
             })
             .collect()

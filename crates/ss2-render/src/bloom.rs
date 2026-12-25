@@ -98,8 +98,7 @@ struct Target {
 
 /// The bloom pipelines and their textures on one device.
 pub(crate) struct BloomGpu {
-    layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    groups: Groups,
     down: wgpu::RenderPipeline,
     high: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -121,6 +120,23 @@ struct Scene {
     framed: wgpu::TextureView,
     stored: wgpu::TextureView,
     size: (u32, u32),
+}
+
+/// What each pass of a frame binds, in the order they are drawn: kept from frame to frame (T03-104), as the textures stay
+/// and the numbers change seldom.
+struct Groups {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    kept: Vec<Group>,
+    /// How many of them this frame has taken.
+    taken: usize,
+}
+
+struct Group {
+    view: wgpu::TextureView,
+    params: [f32; 16],
+    buffer: wgpu::Buffer,
+    group: wgpu::BindGroup,
 }
 
 impl BloomGpu {
@@ -251,13 +267,17 @@ impl BloomGpu {
             add,
             copy,
             ok: all_made,
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("bloom sampler"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            }),
-            layout,
+            groups: Groups {
+                sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("bloom sampler"),
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    ..Default::default()
+                }),
+                layout,
+                kept: Vec::new(),
+                taken: 0,
+            },
             scene: None,
             steps: Vec::new(),
             spare: None,
@@ -335,28 +355,29 @@ impl BloomGpu {
 
     pub(crate) fn encode(
         &mut self,
-        device: &wgpu::Device,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::TextureView,
         size: (u32, u32),
         blooms: &[Bloom],
         bias: f32,
     ) {
+        self.groups.taken = 0;
         let big_enough = size.0 >= 32 && size.1 >= 32;
         for bloom in blooms.iter().filter(|_| big_enough) {
             let Some(intensity) = intensity(bloom, bias) else {
                 continue;
             };
-            self.encode_one(device, encoder, bloom, intensity, bias, size);
+            self.encode_one((device, queue), encoder, bloom, intensity, bias, size);
         }
         let scene = &self.scene.as_ref().expect("made by ready").framed;
-        let group = self.group(device, scene, Params::new(size));
+        let group = self.groups.next(device, queue, scene, Params::new(size));
         draw(encoder, frame, &self.copy, &group, Some(wgpu::Color::BLACK));
     }
 
     fn encode_one(
-        &self,
-        device: &wgpu::Device,
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         bloom: &Bloom,
         intensity: f32,
@@ -366,7 +387,8 @@ impl BloomGpu {
         let scene = &self.scene.as_ref().expect("made by encode").stored;
         let mut source = (scene, size);
         for step in &self.steps {
-            let group = self.group(device, source.0, Params::new(source.1));
+            let params = Params::new(source.1);
+            let group = self.groups.next(device, queue, source.0, params);
             draw(
                 encoder,
                 &step.view,
@@ -379,7 +401,7 @@ impl BloomGpu {
         let (a, b) = self.spare.as_ref().expect("made by encode");
         let mut params = Params::new(source.1);
         params.k = high_pass(bloom, bias);
-        let group = self.group(device, source.0, params);
+        let group = self.groups.next(device, queue, source.0, params);
         draw(
             encoder,
             &a.view,
@@ -398,7 +420,7 @@ impl BloomGpu {
             let mut params = Params::new(from.size);
             params.spacing = spacing;
             params.weights = weights;
-            let group = self.group(device, &from.view, params);
+            let group = self.groups.next(device, queue, &from.view, params);
             draw(
                 encoder,
                 &to.view,
@@ -409,22 +431,38 @@ impl BloomGpu {
         }
         let mut params = Params::new(a.size);
         params.tint = add_tint(bloom, bias);
-        let group = self.group(device, &a.view, params);
+        let group = self.groups.next(device, queue, &a.view, params);
         draw(encoder, scene, &self.add, &group, None);
     }
+}
 
-    fn group(
-        &self,
+impl Groups {
+    /// What the frame's next pass binds: `view` and `params`.
+    fn next(
+        &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         view: &wgpu::TextureView,
         params: Params,
     ) -> wgpu::BindGroup {
+        let params = params.floats();
+        let place = self.taken;
+        self.taken += 1;
+        if let Some(kept) = self.kept.get_mut(place)
+            && kept.view == *view
+        {
+            if kept.params != params {
+                queue.write_buffer(&kept.buffer, 0, bytemuck::cast_slice(&params));
+                kept.params = params;
+            }
+            return kept.group.clone();
+        }
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("bloom params"),
-            contents: bytemuck::cast_slice(&params.floats()),
-            usage: wgpu::BufferUsages::UNIFORM,
+            contents: bytemuck::cast_slice(&params),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bloom pass"),
             layout: &self.layout,
             entries: &[
@@ -441,7 +479,16 @@ impl BloomGpu {
                     resource: buffer.as_entire_binding(),
                 },
             ],
-        })
+        });
+        // The passes of a frame that has other blooms are others from here on.
+        self.kept.truncate(place);
+        self.kept.push(Group {
+            view: view.clone(),
+            params,
+            buffer,
+            group: group.clone(),
+        });
+        group
     }
 }
 
