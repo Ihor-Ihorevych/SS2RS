@@ -7265,7 +7265,10 @@ fn a_huge_hull_walks_free_before_it_is_registered() {
         huge.hull.radius = 252.0;
         assert!(huge.walks_free());
         huge.hull.radius = 20.0;
-        assert!(!huge.walks_free(), "an ordinary hull of 20 m that is no boss is a body of the crowd");
+        assert!(
+            !huge.walks_free(),
+            "an ordinary hull of 20 m that is no boss is a body of the crowd"
+        );
         huge.hull.radius = 252.0;
     }
     world.puppet_mut(near).unwrap().position = Vec3::new(10.0, 0.0, 0.0);
