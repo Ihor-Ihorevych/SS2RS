@@ -7,11 +7,20 @@
 //! [`file_text`] gives the new file. A value the environment gave (`SS2_TOUCH_SCALE` and the others) wins at the next start, as it
 //! always did.
 
-use ss2_platform::touch_controls::{MAX_SCALE, MIN_OPACITY, MIN_SCALE, TouchSettings};
+use ss2_platform::touch_controls::{
+    MAX_SCALE, MIN_OPACITY, MIN_SCALE, TouchLayout, TouchPart, TouchSettings,
+};
 use ss2_ui::settings_model::{RowKind, RowSpec, SettingsScreen, ValueFormat};
 
 /// The rows' names (also the keys the screen is read back by); none is one of the settings screen's own.
 const SCALE: &str = "touch_scale";
+/// The first of them, by which the page they are on is known.
+pub(crate) const FIRST_ROW: &str = SCALE;
+/// The button of that page that opens the screen on which the controls are dragged about (T03-105).
+pub(crate) const ARRANGE: &str = "MOVE TOUCH BUTTONS";
+/// The table of the file that says where the player has put the controls: `fire = [0.9, 0.7]`, the centre in shares of the width and
+/// the height of the screen's usable part.
+const LAYOUT: &str = "layout";
 const OPACITY: &str = "touch_opacity";
 const LEFT_HANDED: &str = "touch_left_handed";
 const LOOK: &str = "touch_look_speed";
@@ -131,9 +140,38 @@ pub(crate) fn settings_over(screen: &SettingsScreen, base: TouchSettings) -> Tou
     .sanitized()
 }
 
-/// The text of `touch.toml` after the player chose `settings`: the four values set in the file as it was (`existing`, so that
-/// `enabled` and anything else in it stay), or in a new one.
-pub(crate) fn file_text(existing: Option<&str>, settings: TouchSettings) -> String {
+/// Where the controls are by the table of `touch.toml` (`table`: the whole file); a name nobody has, or a place that is no pair of
+/// numbers, is passed over.
+pub(crate) fn layout_in(table: &toml::Table) -> TouchLayout {
+    let mut layout = TouchLayout::default();
+    let Some(places) = table.get(LAYOUT).and_then(toml::Value::as_table) else {
+        return layout;
+    };
+    let number = |v: &toml::Value| {
+        v.as_float()
+            .or_else(|| v.as_integer().map(|i| i as f64))
+            .map(|v| v as f32)
+    };
+    for part in TouchPart::all() {
+        if let Some([x, y]) = places
+            .get(part.name())
+            .and_then(toml::Value::as_array)
+            .map(Vec::as_slice)
+            && let (Some(x), Some(y)) = (number(x), number(y))
+        {
+            layout.put(part, (x, y));
+        }
+    }
+    layout
+}
+
+/// The text of `touch.toml` after the player chose `settings` and put the controls where `layout` says: the values set in the file
+/// as it was (`existing`, so that `enabled` and anything else in it stay), or in a new one.
+pub(crate) fn file_text(
+    existing: Option<&str>,
+    settings: TouchSettings,
+    layout: &TouchLayout,
+) -> String {
     let mut table = existing
         .and_then(|text| text.parse::<toml::Table>().ok())
         .unwrap_or_default();
@@ -149,6 +187,20 @@ pub(crate) fn file_text(existing: Option<&str>, settings: TouchSettings) -> Stri
         "look_gain".into(),
         toml::Value::Float(tidy(settings.look_gain)),
     );
+    if layout.is_empty() {
+        table.remove(LAYOUT);
+    } else {
+        // A ten-thousandth of the screen is less than a pixel.
+        let share = |v: f32| toml::Value::Float((f64::from(v) * 10_000.0).round() / 10_000.0);
+        let places = layout
+            .iter()
+            .map(|(part, (x, y))| {
+                let at = toml::Value::Array(vec![share(x), share(y)]);
+                (part.name().to_owned(), at)
+            })
+            .collect();
+        table.insert(LAYOUT.into(), toml::Value::Table(places));
+    }
     table.to_string()
 }
 
@@ -235,7 +287,8 @@ mod tests {
             left_handed: true,
             look_gain: 1.3,
         };
-        let text = file_text(Some("enabled = true\nmystery = 3\n"), chosen);
+        let usual = TouchLayout::default();
+        let text = file_text(Some("enabled = true\nmystery = 3\n"), chosen, &usual);
         assert!(
             text.contains("enabled = true") && text.contains("mystery = 3"),
             "{text}"
@@ -247,7 +300,40 @@ mod tests {
         assert!(prefs.settings.left_handed);
         assert!((prefs.settings.look_gain - 1.3).abs() < 1e-4);
         // A new file, and a broken one, are written afresh.
-        assert!(file_text(None, chosen).contains("left_handed = true"));
-        assert!(file_text(Some("this is [not toml"), chosen).contains("scale"));
+        assert!(file_text(None, chosen, &usual).contains("left_handed = true"));
+        assert!(file_text(Some("this is [not toml"), chosen, &usual).contains("scale"));
+    }
+
+    /// T03-105.
+    #[test]
+    fn the_places_of_the_controls_are_kept_in_the_file_and_what_is_wrong_in_it_is_passed_over() {
+        use crate::touch_overlay::TouchPrefs;
+        use ss2_platform::touch_controls::TouchButton;
+        let fire = TouchPart::Button(TouchButton::Fire);
+        let mut layout = TouchLayout::default();
+        layout.put(fire, (0.25, 0.75));
+        layout.put(TouchPart::Stick, (0.8, 0.123_456));
+        let settings = TouchSettings::default();
+        let text = file_text(Some("enabled = true\n"), settings, &layout);
+        let prefs = TouchPrefs::from(Some(&text), &|_| None, false);
+        assert!(prefs.enabled, "{text}");
+        assert_eq!(prefs.settings, settings);
+        assert_eq!(prefs.layout.get(fire), Some((0.25, 0.75)));
+        assert_eq!(prefs.layout.get(TouchPart::Stick), Some((0.8, 0.1235)));
+        // Changing a row afterwards keeps the places, and putting all back leaves no table.
+        let again = file_text(Some(&text), settings, &prefs.layout);
+        assert_eq!(
+            TouchPrefs::from(Some(&again), &|_| None, false).layout,
+            prefs.layout
+        );
+        let back = file_text(Some(&text), settings, &TouchLayout::default());
+        assert!(
+            !back.contains("layout") && back.contains("enabled = true"),
+            "{back}"
+        );
+        // A file edited by hand.
+        let wild = "[layout]\nfire = [1, 0.5]\njump = [0.5]\nuse = \"left\"\nnobody = [0.1, 0.1]\nstick = [nan, 0.5]\n";
+        let layout = TouchPrefs::from(Some(wild), &|_| None, true).layout;
+        assert_eq!(layout.iter().collect::<Vec<_>>(), [(fire, (1.0, 0.5))]);
     }
 }

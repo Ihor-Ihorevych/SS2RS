@@ -3090,6 +3090,9 @@ pub struct GameplayWorld {
     joint_hosts: BTreeMap<u32, u32>,
     /// The generic motors and the prop the player carries (T09-158, `plates_glue`).
     motors: BTreeMap<EntityId, plates_glue::MotorState>,
+    /// Where each player's feet were when the plates were last stepped (T09-867): who comes down
+    /// on one brings his speed along.
+    plate_feet: BTreeMap<EntityId, Vec3>,
     /// What scripts have set on the pitch axis of the motors that drive hinge platforms, by the
     /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
     hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
@@ -3392,6 +3395,7 @@ impl GameplayWorld {
             tethers: BTreeMap::new(),
             joint_hosts: BTreeMap::new(),
             motors: BTreeMap::new(),
+            plate_feet: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
             carried: None,
             carrier_proteins: false,
@@ -4738,10 +4742,9 @@ impl GameplayWorld {
         self.step_diamonds(dt);
         let player = player_entity_id(0);
         let crouched = self.player_crouched(player);
-        // T08-055: in a team a dead host does not stand in an area (a lone player's body does,
-        // as it always did).
-        let host_dead =
-            self.players.len() > 1 && self.players.get(&player).is_some_and(|p| !p.alive);
+        // The dead do not stand in an area: a body is of the category `corpse`, which no detector
+        // meets (T08-055 in a team, T09-867 a lone player's).
+        let host_dead = self.players.get(&player).is_some_and(|p| !p.alive);
         let mut touchers = Vec::new();
         // T09-855: with no record of slot 0 among others (a dedicated server) there is nobody
         // there to stand in an area.
@@ -5848,9 +5851,11 @@ impl GameplayWorld {
                 self.raise_spawner_event("Picked", *id);
                 if stays {
                     self.items_revision += 1;
-                } else {
+                } else if self.model.children_of(*id).is_ok_and(|c| c.is_empty()) {
                     let _ = self.model.destroy(*id);
                 }
+                // T09-867: else it is only hidden, as the original hides every item that is taken:
+                // the secret, the objective or the script that hangs on it is still needed.
             }
             self.model.flush_destroyed();
         }

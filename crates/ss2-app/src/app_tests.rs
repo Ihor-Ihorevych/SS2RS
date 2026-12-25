@@ -3735,3 +3735,65 @@ fn a_folder_dropped_on_the_wizard_is_checked_and_a_drop_without_a_wizard_does_no
     assert_eq!(wizard.view(), ss2_ui::data_wizard::WizardView::Result);
     assert_eq!(wizard.report().unwrap().dir, dropped);
 }
+
+/// T09-869: during a scene the team's marks and the names of the others stood where the player's own view had them, over
+/// a picture that is seen from elsewhere.
+#[test]
+fn a_scene_has_no_names_or_marks_of_the_players_own_view() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let Some(Phase::Playing(p)) = &mut a.phase else {
+        panic!("no level");
+    };
+    let record = ss2_sim::Record::new(1, "SCameraEntity");
+    let made = p.session.gameplay_mut().spawn_records(&[record]);
+    let camera = made.entities[0].1.expect("a camera");
+    let clip = ss2_format_ans::Animation {
+        name: "Default".into(),
+        first_frame: 0,
+        last_frame: 30,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: Vec::new(),
+        rotations: Vec::new(),
+        scalars: Vec::new(),
+        events: Vec::new(),
+    };
+    let world = p.session.gameplay_mut();
+    world.set_camera_animations(camera, vec![clip]);
+    let view = p.session.camera();
+    let ahead = view.position + view.forward() * 10.0;
+    p.ping_marks
+        .add(ss2_game::coop::PlayerSlot(1), "Ann", ahead, false);
+    p.ping_marks.update(0.0, &view, 1.5);
+    a.name_tags = vec![crate::name_tags::NameTag {
+        at: (0.5, 0.5),
+        text: "Bo".into(),
+        alpha: 1.0,
+        health: 1.0,
+    }];
+    let drawn = |a: &mut App| {
+        a.draw_list = Default::default();
+        a.draw_team_marks(ss2_ui::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        });
+        a.draw_list.texts.len()
+    };
+    assert_eq!(drawn(&mut a), 3, "the mark, its words and the name");
+    let world = |a: &mut App, plays: bool| match &mut a.phase {
+        Some(Phase::Playing(p)) if plays => {
+            let started = p.session.gameplay_mut();
+            assert!(started.replica_camera_start(camera, "Default"));
+        }
+        Some(Phase::Playing(p)) => p.session.gameplay_mut().replica_camera_stop(),
+        _ => panic!("no level"),
+    };
+    world(&mut a, true);
+    assert_eq!(drawn(&mut a), 0);
+    world(&mut a, false);
+    assert_eq!(drawn(&mut a), 3);
+}

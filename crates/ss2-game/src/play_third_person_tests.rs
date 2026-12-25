@@ -172,3 +172,32 @@ fn a_door_behind_stops_the_camera_and_an_enemy_does_not() {
     let enemy = distance(Layers::BODY);
     assert!((enemy - 4.0).abs() < 0.05, "{enemy}");
 }
+
+/// While a script's camera is the view the player's own body stands in the picture, as the original draws it: only the
+/// body whose eyes a picture is seen with is left out of it.
+#[test]
+fn a_scene_shows_the_players_own_body() {
+    let mut s = session_at(Vec3::ZERO);
+    let record = ss2_sim::Record::new(1, "SCameraEntity");
+    let camera = s.gameplay_mut().spawn_records(&[record]).entities[0]
+        .1
+        .expect("spawned");
+    let clip = ss2_format_ans::Animation {
+        name: "Default".into(),
+        first_frame: 0,
+        last_frame: 30,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: Vec::new(),
+        rotations: Vec::new(),
+        scalars: Vec::new(),
+        events: Vec::new(),
+    };
+    s.gameplay_mut().set_camera_animations(camera, vec![clip]);
+    assert!(!s.shows_own_body(), "he looks out of his own eyes");
+    assert!(s.gameplay_mut().replica_camera_start(camera, "Default"));
+    assert!(s.shows_own_body());
+    assert!(!s.renders_in_third_person(), "the view key is not on");
+    s.gameplay_mut().replica_camera_stop();
+    assert!(!s.shows_own_body());
+}

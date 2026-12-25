@@ -11,13 +11,22 @@
 //! mouse would have sent (the stick is a left stick, looking is mouse motion, a button is the key the player has bound to
 //! its action), so that everything downstream (sensitivity, weapon switching, Netricsa, pause) is the code that serves them.
 //!
+//! Three buttons are **switches** (T03-105) and no key's stand-in, so that one thumb is enough: sprinting stays on until it is
+//! tapped again; the combo weapons' button takes a weapon in each hand or puts the second one away; and the left hand's button makes
+//! the weapon buttons choose that hand's weapon (as the choose-left-weapon key does while it is held) until it is tapped again
+//! or a shot is fired. Where each control is, is the player's to say (`app_touch_edit.rs`).
+//!
 //! The controls are on for Android, or on a PC with `SS2_TOUCH=1` (or `enabled = true` in `touch.toml`); then the **mouse
 //! stands in for a finger** in a level: the left button is a finger down, the cursor moves it, so the controls can be tried
 //! with a mouse (the cursor is not captured then).
 
+use ss2_game::rules::GameMode as _;
+use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_platform::system_ui::SafeInsets;
 use ss2_platform::touch::Point;
-use ss2_platform::touch_controls::{TouchButton, TouchControls, TouchMode, TouchOutput};
+use ss2_platform::touch_controls::{
+    SecondFire, TouchButton, TouchControls, TouchMode, TouchOutput,
+};
 use ss2_platform::touch_menu::{MenuAction, MenuContext};
 use ss2_platform_api::{
     AppControl, AppHandler, Binding, GamepadAxis, GamepadId, InputEvent, KeyCode, MouseButton,
@@ -25,9 +34,7 @@ use ss2_platform_api::{
 };
 
 use super::{App, Phase, Scene};
-use crate::controls::{
-    ALT_FIRE, CHAT, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, SPRINT, USE,
-};
+use crate::controls::{ALT_FIRE, CHAT, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, USE};
 use ss2_ui::finger;
 use ss2_ui::level_select::LevelPicker;
 
@@ -37,7 +44,8 @@ const MOUSE_FINGER: u64 = u64::MAX;
 /// The pad the touch stick pretends to be.
 const TOUCH_PAD: GamepadId = GamepadId(u32::MAX);
 
-/// The action a button stands for, `None` for the pause button (which is the Escape key, always).
+/// The action a button stands for, `None` for the pause button (which is the Escape key, always) and for the switches,
+/// which [`App::touch_switch`] takes.
 fn action_of(button: TouchButton) -> Option<&'static str> {
     Some(match button {
         TouchButton::Fire => FIRE,
@@ -46,13 +54,14 @@ fn action_of(button: TouchButton) -> Option<&'static str> {
         TouchButton::Crouch => CROUCH,
         TouchButton::Use => USE,
         TouchButton::Grenade => GRENADE,
-        TouchButton::Sprint => SPRINT,
         TouchButton::PreviousWeapon => "previous_weapon",
         TouchButton::NextWeapon => "next_weapon",
         TouchButton::Netricsa => DISPLAY_NETRICSA,
         TouchButton::Mark => PING,
         TouchButton::Chat => CHAT,
-        TouchButton::Pause => return None,
+        TouchButton::Pause | TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand => {
+            return None;
+        }
     })
 }
 
@@ -94,11 +103,12 @@ pub(crate) fn events_for(
         ],
         TouchOutput::Look { dx, dy } => vec![InputEvent::MouseMotion { dx, dy }],
         TouchOutput::Button { button, pressed } => match action_of(button) {
-            None => vec![InputEvent::Key {
+            None if button == TouchButton::Pause => vec![InputEvent::Key {
                 key: KeyCode::Escape,
                 pressed,
                 repeat: false,
             }],
+            None => Vec::new(),
             Some(action) => bound(action)
                 .and_then(|binding| event_of(binding, pressed))
                 .into_iter()
@@ -427,32 +437,116 @@ impl App {
             return self.control();
         };
         let now = self.clock.as_secs_f32();
-        let mode = if self.netricsa_open() {
-            TouchMode::NetricsaOpen
-        } else {
-            TouchMode::Play
-        };
-        let settings = self.touch_prefs.settings;
-        let team = self.coop.is_some();
-        let controls = self
-            .touch_controls
-            .get_or_insert_with(|| TouchControls::new(settings, width, height));
-        controls.set_team(team);
-        controls.set_screen(
-            width,
-            height,
-            (insets.left, insets.top, insets.right, insets.bottom),
-        );
-        controls.set_mode(mode);
+        let page = self.netricsa_open();
+        let controls = self.touch_controls_now((width, height), insets, page);
         // With Netricsa's page open a finger off its button scrolls the page.
-        if mode == TouchMode::NetricsaOpen
-            && phase == TouchPhase::Started
-            && !controls.claims(Point::new(x, y))
-        {
+        if page && phase == TouchPhase::Started && !controls.claims(Point::new(x, y)) {
             return self.page_finger(id, phase, x, y);
         }
         controls.event(id, phase, Point::new(x, y), now);
         self.feed_touch_outputs()
+    }
+
+    /// The touch controls as they are this moment: the player's settings and places, the window, and what the game allows and
+    /// has switched on.
+    fn touch_controls_now(
+        &mut self,
+        window: (u32, u32),
+        insets: SafeInsets,
+        netricsa_open: bool,
+    ) -> &mut TouchControls {
+        let (sprint, combo) = match &self.phase {
+            Some(Phase::Playing(playing)) => (
+                playing.session.game_mode().rules().sprint_enabled(),
+                playing
+                    .weapons
+                    .as_ref()
+                    .filter(|weapons| weapons.combo_weapons())
+                    .map(PlayerWeapons::fires_separately),
+            ),
+            _ => (true, None),
+        };
+        let second_fire = self.second_fire();
+        let prefs = &self.touch_prefs;
+        let controls = self
+            .touch_controls
+            .get_or_insert_with(|| TouchControls::new(prefs.settings, window.0, window.1));
+        controls.set_layout(&prefs.layout);
+        controls.set_team(self.coop.is_some());
+        controls.set_sprint(sprint);
+        controls.set_second_fire(second_fire);
+        controls.set_combo(combo);
+        controls.set_lit(TouchButton::Sprint, self.controls.touch_sprint());
+        controls.set_lit(TouchButton::LeftHand, self.controls.touch_choose_left());
+        controls.set_screen(
+            window.0,
+            window.1,
+            (insets.left, insets.top, insets.right, insets.bottom),
+        );
+        controls.set_mode(if netricsa_open {
+            TouchMode::NetricsaOpen
+        } else {
+            TouchMode::Play
+        });
+        controls
+    }
+
+    /// What the second fire key would do now. Most of the time that is nothing, and then there is no button for it (T03-105).
+    fn second_fire(&self) -> Option<SecondFire> {
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return None;
+        };
+        let session = &playing.session;
+        // A vehicle's second gun; a dead player of a team looks at the next teammate with it.
+        if session.ride_has_second_gun() || session.spectated_slot().is_some() {
+            return Some(SecondFire::Gun);
+        }
+        let weapons = playing.weapons.as_ref()?;
+        if session.weapons_put_down() {
+            None
+        } else if weapons.fires_separately() {
+            Some(SecondFire::Gun)
+        } else {
+            weapons.may_zoom().then_some(SecondFire::Scope)
+        }
+    }
+
+    /// A button that is a switch went down or up: `true` when it was one, and nothing else is to come of it.
+    fn touch_switch(&mut self, button: TouchButton, pressed: bool) -> bool {
+        match button {
+            TouchButton::Sprint if pressed => self.controls.switch_touch_sprint(),
+            TouchButton::Combo if pressed => self.touch_combo(),
+            TouchButton::LeftHand if pressed => {
+                let on = !self.controls.touch_choose_left();
+                self.controls.set_touch_choose_left(on);
+            }
+            // Whoever shoots has chosen.
+            TouchButton::Fire | TouchButton::AltFire if pressed => {
+                self.controls.set_touch_choose_left(false);
+            }
+            _ => {}
+        }
+        matches!(
+            button,
+            TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand
+        )
+    }
+
+    /// Whether the player holds a weapon of their own choice in each hand.
+    fn combo_wielding(&self) -> bool {
+        matches!(&self.phase, Some(Phase::Playing(playing))
+            if playing.weapons.as_ref().is_some_and(PlayerWeapons::fires_separately))
+    }
+
+    /// The combo weapons' button: a second weapon, and the weapon buttons choose it at once; or away with it.
+    fn touch_combo(&mut self) {
+        let before = self.combo_wielding();
+        self.toggle_dual_wielding();
+        let now = self.combo_wielding();
+        // (A busy weapon refuses, as it does the key.)
+        if now != before {
+            self.controls.set_touch_choose_left(now);
+        }
     }
 
     /// Feed what the touch controls have asked as the events of a pad, a mouse and the keys.
@@ -461,6 +555,13 @@ impl App {
             Some(controls) => controls.take_outputs(),
             None => return self.control(),
         };
+        let outputs: Vec<TouchOutput> = outputs
+            .into_iter()
+            .filter(|output| match *output {
+                TouchOutput::Button { button, pressed } => !self.touch_switch(button, pressed),
+                _ => true,
+            })
+            .collect();
         let mut events = Vec::new();
         {
             let keys = self.controls.keys();
@@ -492,23 +593,8 @@ impl App {
         if !self.touch_prefs.enabled || !self.is_playing() || self.cutscene_is_view() {
             return;
         }
-        let settings = self.touch_prefs.settings;
-        let team = self.coop.is_some();
-        let controls = self
-            .touch_controls
-            .get_or_insert_with(|| TouchControls::new(settings, window.0, window.1));
-        controls.set_team(team);
-        controls.set_screen(
-            window.0,
-            window.1,
-            (insets.left, insets.top, insets.right, insets.bottom),
-        );
-        controls.set_mode(if self.hud.netricsa_open() {
-            TouchMode::NetricsaOpen
-        } else {
-            TouchMode::Play
-        });
-        let shapes = controls.overlay();
+        let page = self.hud.netricsa_open();
+        let shapes = self.touch_controls_now(window, insets, page).overlay();
         if let Some(renderer) = self.renderer.as_mut() {
             self.touch_art.prepare(renderer, &shapes);
         }
@@ -594,6 +680,33 @@ mod tests {
         }
     }
 
+    /// T03-105: only the pause button is the Escape key; a switch is nobody's key.
+    #[test]
+    fn a_switch_comes_to_no_key() {
+        for button in TouchButton::ALL {
+            let output = TouchOutput::Button {
+                button,
+                pressed: true,
+            };
+            let events = events_for(&output, &|_| Some(Binding::Key(KeyCode::Space)));
+            let escape = events.iter().any(|e| {
+                matches!(
+                    e,
+                    InputEvent::Key {
+                        key: KeyCode::Escape,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(escape, button == TouchButton::Pause, "{button:?}");
+            let switch = matches!(
+                button,
+                TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand
+            );
+            assert_eq!(events.is_empty(), switch, "{button:?}");
+        }
+    }
+
     #[test]
     fn the_stick_is_a_left_stick_and_a_swipe_is_mouse_motion() {
         let events = events_for(&TouchOutput::Move { x: 0.5, y: -1.0 }, &bound_to_keys);
@@ -662,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn every_button_but_pause_has_an_action_of_the_binding_table() {
+    fn every_button_but_pause_and_the_switches_has_an_action_of_the_binding_table() {
         for button in [
             TouchButton::Fire,
             TouchButton::AltFire,
@@ -670,7 +783,6 @@ mod tests {
             TouchButton::Crouch,
             TouchButton::Use,
             TouchButton::Grenade,
-            TouchButton::Sprint,
             TouchButton::PreviousWeapon,
             TouchButton::NextWeapon,
             TouchButton::Netricsa,

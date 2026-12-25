@@ -136,6 +136,8 @@ mod setup_screen;
 mod slots_screen;
 #[path = "app_touch.rs"]
 mod touch;
+#[path = "app_touch_edit.rs"]
+mod touch_edit;
 #[path = "app_trouble.rs"]
 mod trouble;
 use crate::touch_overlay::TouchPrefs;
@@ -943,6 +945,8 @@ struct App {
     /// `touch.toml`, where the touch settings are kept (beside the settings file).
     touch_path: Option<PathBuf>,
     touch_controls: Option<TouchControls>,
+    /// The screen on which the player drags the controls about, while it is open (T03-105, `app_touch_edit`).
+    touch_editor: Option<ss2_platform::touch_edit::TouchEditor>,
     /// The frame the controls are drawn into each frame.
     touch_frame: ss2_ui::hud::HudFrame,
     /// Their pictures (T03-094).
@@ -1397,6 +1401,7 @@ impl App {
                 cfg!(target_os = "android"),
             ),
             touch_controls: None,
+            touch_editor: None,
             touch_frame: ss2_ui::hud::HudFrame::default(),
             touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
@@ -2559,6 +2564,10 @@ impl App {
                     self.auto_detect_quality();
                     continue;
                 }
+                MenuCommand::ArrangeTouch => {
+                    self.open_touch_editor();
+                    continue;
+                }
                 // The built-in rows (no panel attached): T09-192's combo weapons row takes effect at once.
                 MenuCommand::SettingsChanged(_) => self.settings_in_force(),
                 _ => {}
@@ -2798,9 +2807,18 @@ impl App {
         if let Some(controls) = &mut self.touch_controls {
             controls.set_settings(settings);
         }
+        self.save_touch_prefs();
+    }
+
+    /// Write what the player chose of the touch controls to `touch.toml`.
+    fn save_touch_prefs(&self) {
         let Some(path) = &self.touch_path else { return };
         let existing = std::fs::read_to_string(path).ok();
-        let text = crate::touch_options::file_text(existing.as_deref(), settings);
+        let text = crate::touch_options::file_text(
+            existing.as_deref(),
+            self.touch_prefs.settings,
+            &self.touch_prefs.layout,
+        );
         crate::write_trouble::report(
             crate::write_trouble::Kind::Settings,
             path,
@@ -3177,6 +3195,18 @@ impl App {
         {
             self.request_weapon_switch(req);
         }
+    }
+
+    /// The places the team marked and the other players' names (T08-044), over the picture that fills `area`. They
+    /// are where the player's own view has them, so a scene, which is seen from elsewhere, has none (T09-869).
+    fn draw_team_marks(&mut self, area: ss2_ui::Rect) {
+        if self.cutscene_is_view() {
+            return;
+        }
+        if let Some(Phase::Playing(playing)) = &self.phase {
+            playing.ping_marks.draw(&mut self.draw_list, area);
+        }
+        crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
     }
 
     /// Whether a cutscene camera is the view of the level being played.
@@ -3876,6 +3906,10 @@ impl App {
                         playing.sniper_zoom.as_ref(),
                     ));
                     weapons.hold_choose_left(self.controls.choose_left_held());
+                    // T03-105: refused (a busy hand, one weapon only): the switch does not stay on for nothing.
+                    if !weapons.choosing_left() {
+                        self.controls.set_touch_choose_left(false);
+                    }
                     self.hud.set_choosing_left(weapons.choosing_left());
                     weapons.set_alt_trigger(
                         self.controls.alt_fire_held()
@@ -5253,19 +5287,6 @@ impl App {
                     }),
                     DebugColor::BLUE,
                 );
-                // T07-057: a debug box at every spawned mover's own live, envelope-sampled
-                // position — the model-less mover has no mesh of its own to draw, so this is the
-                // one visible sign a lift or moving platform actually moves (reachable from the
-                // running app, `GameplayWorld::think_mechanisms` already runs every frame below).
-                debug_viz::draw_movers(
-                    &mut playing.debug_draw,
-                    playing
-                        .session
-                        .gameplay()
-                        .movers()
-                        .filter_map(|(id, _)| playing.session.gameplay().mover_position(id)),
-                    DebugColor::MAGENTA,
-                );
                 if developer {
                     crate::dev_layers::draw(&mut playing.debug_draw, &playing.session);
                 }
@@ -5611,6 +5632,8 @@ impl App {
         }
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
+        // T03-105: or, over the options, the screen on which they are arranged.
+        let arranging = self.draw_touch_editor(window_px, insets);
         // T07-096: a file of the player's that could not be written, said once, over whatever is on the screen.
         if let Some(text) = crate::write_trouble::take_notice() {
             self.write_notice = Some((text, Instant::now() + crate::write_trouble::NOTICE_SHOWN));
@@ -5639,18 +5662,8 @@ impl App {
             playing
                 .team_notes
                 .draw(&mut self.draw_list, metrics.visible_area());
-            playing
-                .ping_marks
-                .draw(&mut self.draw_list, metrics.visible_area());
+            self.draw_team_marks(metrics.visible_area());
             self.chat.draw(&mut self.draw_list);
-        }
-        // T08-044: the other players' names, over the picture.
-        if self.state.scene == Scene::Playing
-            && !self.name_tags.is_empty()
-            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
-        {
-            let area = metrics.visible_area();
-            crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
         }
         // T08-061 begin: the watched teammate's name and the switch keys.
         if self.state.scene == Scene::Playing
@@ -5732,6 +5745,7 @@ impl App {
             let screen = match () {
                 () if movie_shown => self.movie.as_ref().map(|movie| movie.frame()),
                 () if loading_shown => Some(self.loading_screen.frame()),
+                () if arranging => Some(self.hud.frame()),
                 () if skinned => Some(self.menu_view.frame()),
                 () => None,
             };
@@ -5853,6 +5867,10 @@ impl AppHandler for App {
             }
         }
         if self.start_event(&event) {
+            return self.control();
+        }
+        // T03-105: the screen on which the touch controls are arranged takes everything.
+        if self.touch_editor.is_some() && self.touch_editor_event(&event) {
             return self.control();
         }
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).

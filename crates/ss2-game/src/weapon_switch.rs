@@ -403,6 +403,12 @@ impl PlayerWeapons {
         }
     }
 
+    /// Whether the session has the combo weapons option on ([`set_combo_weapons`](Self::set_combo_weapons)).
+    #[must_use]
+    pub fn combo_weapons(&self) -> bool {
+        self.combo
+    }
+
     /// Whether the two hands fire with their own buttons (combo wielding).
     #[must_use]
     pub fn fires_separately(&self) -> bool {

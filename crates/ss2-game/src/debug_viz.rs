@@ -136,6 +136,7 @@ const MOVER_BOX_HALF: Vec3 = Vec3::new(0.5, 0.1, 0.5);
 /// `GameplayWorld::mover_position`, resampled every tick by `GameplayWorld::think_mechanisms`) —
 /// the model-less mover has no real mesh of its own to draw (module docs), so this is the only
 /// way its own motion (a lift, a moving platform) is visible without a model that parents to it.
+/// On the entities' overlay ([`DebugCategory::Misc`]), which is off until somebody asks for it.
 pub fn draw_movers(
     debug: &mut DebugDraw,
     positions: impl Iterator<Item = Vec3>,
@@ -143,7 +144,7 @@ pub fn draw_movers(
 ) {
     for position in positions {
         debug.aabb(
-            CATEGORY,
+            DebugCategory::Misc,
             Aabb::new(position - MOVER_BOX_HALF, position + MOVER_BOX_HALF),
             color,
         );

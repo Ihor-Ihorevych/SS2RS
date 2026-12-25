@@ -148,6 +148,9 @@ impl HingeDrive {
 /// limits).
 const UNLIMITED: f32 = 1.0e6;
 
+/// The fastest a player comes down on a plate, metres per second: past it he was put there.
+const FASTEST_FALL: f32 = 60.0;
+
 /// Whether `foot` is on top of the box from `low` to `high`, `margin` round it.
 fn on_top(low: Vec3, high: Vec3, foot: Vec3, margin: f32) -> bool {
     foot.x >= low.x - margin
@@ -387,13 +390,19 @@ impl GameplayWorld {
                     .sum::<f32>();
             // T09-855: what is carried weighs under its carrier only.
             let carrier = player_entity_id(self.carrier_slot);
+            // What those who come down on it now bring along, kilograms times metres per second.
+            let (mut push, mut landed) = (0.0, 0.0);
             for (&id, player) in self.players.iter().filter(|(_, p)| p.alive) {
-                if on_top(
-                    bounds.min,
-                    bounds.max,
-                    player.position,
-                    PLAYER_HULL_RADIUS * 0.5,
-                ) {
+                let stands =
+                    |feet: Vec3| on_top(bounds.min, bounds.max, feet, PLAYER_HULL_RADIUS * 0.5);
+                if stands(player.position) {
+                    if let Some(&was) = self.plate_feet.get(&id).filter(|&&was| !stands(was)) {
+                        let fell = (was.y - player.position.y) / dt;
+                        if (0.0..=FASTEST_FALL).contains(&fell) {
+                            push += PLAYER_MASS * fell;
+                            landed += PLAYER_MASS;
+                        }
+                    }
                     mass += PLAYER_MASS;
                     if id == carrier {
                         mass += self.carried_mass();
@@ -416,6 +425,11 @@ impl GameplayWorld {
                 .map(|m| slider.drive(m.rotation, &m.axes))
                 .collect();
             let from = slider.offset;
+            // T09-867: a landing passes its speed on, shared out by weight (they go on together: a
+            // **stand-in** for the original's contact, which does it over some steps).
+            if push > 0.0 {
+                slider.speed = (slider.speed * (mass - landed) - push * slider.axis.y) / mass;
+            }
             for _ in 0..steps {
                 slider.step(mass, self.gravity, &drives, dt / steps as f32);
             }
@@ -436,6 +450,8 @@ impl GameplayWorld {
                 self.items_revision += 1;
             }
         }
+        let feet = self.players.iter().map(|(&id, p)| (id, p.position));
+        self.plate_feet = feet.collect();
     }
 
     /// The entities parented to the prop `id` (the gong's effect and sound of `3_5_bossarena`) ride
@@ -465,10 +481,9 @@ impl GameplayWorld {
                             // A prop in the player's hands is seen like any other: the big
                             // banana of `1_2` is carried into its secret's detector.
                             p.present()
-                                && p.hulls().iter().any(|h| {
-                                    let b = h.bounds();
-                                    area.touches_box(b.min, b.max)
-                                })
+                                && p.hulls()
+                                    .iter()
+                                    .any(|h| area.touches_shape(&h.shape(), h.position))
                         })
                     })
                     .map(move |&e| (id, e))
@@ -492,6 +507,20 @@ impl GameplayWorld {
         Some((b.min, b.max))
     }
 
+    /// Whether the joints that tie the prop `id`, if any, leave it to a hand that takes it: one a
+    /// script tied is pulled off (T09-535), and one of the level's own when a script waits for
+    /// the prop to be taken, for that script unties it (T09-867: the arm that jams the bridge
+    /// switch of `5_1_village`). **Stand-in:** the original takes any prop it is allowed to, tied
+    /// or not, and its manipulator then pulls at the joint in vain.
+    fn joints_let_go(&self, id: EntityId) -> bool {
+        let mut ties = (self.prop_joints.iter())
+            .filter(|j| j.ties(id) && !j.pullable)
+            .peekable();
+        let taken = |(object, event): &(EntityId, String)| *object == id && event == "BeenTaken";
+        ties.peek().is_none()
+            || ties.all(|j| !j.motor) && self.macros.awaited_events().iter().any(taken)
+    }
+
     /// The nearest prop the player can take that the view from `eye` along `forward` meets, and
     /// how far off it is.
     #[must_use]
@@ -508,8 +537,7 @@ impl GameplayWorld {
                     && p.swing().is_none()
                     && p.braces().is_none()
                     && p.mass > 0.0
-                    // A joint a script tied can be pulled off (T09-535).
-                    && !self.prop_joints.iter().any(|j| j.ties(p.entity) && !j.pullable)
+                    && self.joints_let_go(p.entity)
             })
             .filter_map(|p| {
                 let b = bounds_of(p.hulls())?;

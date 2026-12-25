@@ -134,6 +134,10 @@ pub(crate) struct PlayControls {
     toggle_view: bool,
     /// The weapon keys (T09-186), which survive [`Self::release_all`].
     weapons: WeaponInput,
+    /// The touch controls' sprint switch is on (T03-105): it stays so until it is tapped again, whatever is let go meanwhile.
+    touch_sprint: bool,
+    /// The touch controls' left hand switch is on: as if the choose-left-weapon key were held.
+    touch_choose_left: bool,
 }
 
 impl PlayControls {
@@ -307,9 +311,29 @@ impl PlayControls {
         self.action_held(crate::controls::SCOREBOARD)
     }
 
-    /// The choose-left-weapon key, held.
+    /// The choose-left-weapon key, held, or the touch controls' switch for it.
     pub(crate) fn choose_left_held(&self) -> bool {
-        self.action_held(CHOOSE_LEFT)
+        self.touch_choose_left || self.action_held(CHOOSE_LEFT)
+    }
+
+    /// The touch controls' sprint button was tapped.
+    pub(crate) fn switch_touch_sprint(&mut self) {
+        self.touch_sprint = !self.touch_sprint;
+    }
+
+    /// Whether the touch controls' sprint switch is on.
+    pub(crate) fn touch_sprint(&self) -> bool {
+        self.touch_sprint
+    }
+
+    /// Set the touch controls' left hand switch.
+    pub(crate) fn set_touch_choose_left(&mut self, on: bool) {
+        self.touch_choose_left = on;
+    }
+
+    /// Whether the touch controls' left hand switch is on.
+    pub(crate) fn touch_choose_left(&self) -> bool {
+        self.touch_choose_left
     }
 
     /// Whether `binding` is one of the weapon keys.
@@ -361,6 +385,7 @@ impl PlayControls {
             sprint_latch,
             left_stick: self.left_stick,
             right_stick: self.right_stick,
+            touch_sprint: self.touch_sprint,
             ..Self::default()
         };
     }
@@ -410,6 +435,8 @@ impl PlayControls {
             self.sprint_latch.cancel();
             faster = false;
         }
+        // The switch on the touch screen shows that it is on, so it waits for the player to move again.
+        let faster = faster || self.touch_sprint;
         // Stick up (positive) looks up, which is a negative look.y.
         let stick = Vec2::new(self.right_stick.x, -self.right_stick.y) * STICK_LOOK_SPEED * dt;
         // T10-097: the look keys (right and down are positive).
@@ -448,6 +475,28 @@ mod tests {
             pressed,
             repeat: false,
         }
+    }
+
+    /// T03-105: the sprint switch of the touch controls stays on when the player stops, pauses or lets go of the stick, whatever the
+    /// option says of the key; the left hand's does not outlive a pause.
+    #[test]
+    fn the_touch_switches_stay_on_until_they_are_tapped_again() {
+        let mut c = PlayControls::with_keys(KeyMap::standard());
+        for mode in [HoldMode::Hold, HoldMode::Toggle] {
+            c.set_hold_modes(HoldMode::Hold, mode);
+            assert!(!c.frame(0.016).sprint);
+            c.switch_touch_sprint();
+            assert!(c.frame(0.016).sprint, "standing still too");
+            c.release_all();
+            assert!(c.frame(0.016).sprint && c.touch_sprint());
+            c.switch_touch_sprint();
+            assert!(!c.frame(0.016).sprint);
+        }
+        assert!(!c.choose_left_held());
+        c.set_touch_choose_left(true);
+        assert!(c.choose_left_held());
+        c.release_all();
+        assert!(!c.choose_left_held());
     }
 
     /// T10-104: with crouch and sprint on "toggle", a press keeps the action on after the key is released and a second press ends it; "hold" is as before.

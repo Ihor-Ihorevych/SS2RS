@@ -1546,6 +1546,11 @@ impl GameplayWorld {
         self.flow.secrets_found = found.min(total);
     }
 
+    /// Every secret of the level and whether it is found.
+    pub fn secrets(&self) -> impl Iterator<Item = (EntityId, bool)> + '_ {
+        self.flow.secrets.iter().map(|(&id, &found)| (id, found))
+    }
+
     /// How many secrets this level has (the total the found counter is shown against).
     #[must_use]
     pub fn secrets_total(&self) -> usize {

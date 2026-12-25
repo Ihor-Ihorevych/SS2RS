@@ -263,6 +263,12 @@ impl StaticBreakable {
             .is_some_and(|p| p.custom.is_some())
     }
 
+    /// Who dealt the last hit (`GetLastDamager`).
+    #[must_use]
+    pub fn last_damager(&self) -> Option<TargetId> {
+        self.last_damager
+    }
+
     /// The box around what is there (the last one once nothing is).
     #[must_use]
     pub fn bounds(&self) -> Aabb {
@@ -779,6 +785,10 @@ impl GameplayWorld {
         } else if self.is_static_model(id) {
             self.scenery.unheard.push(id);
         }
+    }
+
+    pub(super) fn static_tells_next_hit(&self, id: EntityId) -> bool {
+        self.scenery.roster.get(&id).is_some_and(|s| s.report)
     }
 
     /// The static models whose reported damage has happened since the last call.

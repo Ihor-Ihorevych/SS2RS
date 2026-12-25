@@ -110,6 +110,8 @@ pub struct PanelOutcome {
     pub close: bool,
     /// The player pressed Auto detect quality: the host tests the machine and answers with [`OptionsPanel::apply_auto_detect`].
     pub auto_detect: bool,
+    /// The player pressed the host's own button of the page ([`OptionsPanel::with_host_button`]).
+    pub host_button: bool,
 }
 
 impl PanelOutcome {
@@ -117,6 +119,7 @@ impl PanelOutcome {
         applied: false,
         close: false,
         auto_detect: false,
+        host_button: false,
     };
     const APPLIED: Self = Self {
         applied: true,
@@ -128,6 +131,10 @@ impl PanelOutcome {
     };
     const AUTO_DETECT: Self = Self {
         auto_detect: true,
+        ..Self::NONE
+    };
+    const HOST_BUTTON: Self = Self {
+        host_button: true,
         ..Self::NONE
     };
 }
@@ -160,6 +167,8 @@ pub struct OptionsPanel {
     dragging: Option<String>,
     /// The "Auto-detect quality" button of the page that has the row: the row and the value the host's detection chose for it (T10-142).
     auto_detect: Option<String>,
+    /// The host's own button: the row whose page has it, and its label.
+    host_button: Option<(String, String)>,
     /// The page the panel was opened straight on ([`OptionsPanel::open_direct`]): leaving that page leaves the screen, whatever page links to it.
     direct: Option<usize>,
     /// What a finger's drag left of a row.
@@ -191,6 +200,7 @@ impl OptionsPanel {
             direct: None,
             auto_detect: None,
             pan_rest: 0.0,
+            host_button: None,
         }
     }
 

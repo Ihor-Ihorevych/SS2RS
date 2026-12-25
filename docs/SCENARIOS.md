@@ -81,6 +81,48 @@ the scripts or to what they act on, and to compare the two.
 | `SS2_STARTS_CHAPTER_SECONDS` | stand at the start of each later chapter; 0 leaves them out | 0 |
 | `SS2_STARTS_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
 
+## What a player does is answered
+
+`crates/ss2-app/src/campaign_answers_tests.rs` (T09-867) loads levels as the app does, with no window, asks the scripts
+what they wait for that a player brings about, and does it, one thing at a time from the same saved state: he walks into
+a detector from where he can stand, carries or pushes a registered prop into it, looks at a switch and presses Use, takes
+a prop, walks over an item, shoots a target, gets on a mounted gun or a vehicle, skips a camera. What the scripts wait
+for after that is tried next, then what they wait for once the enemies are dead, chapter by chapter. A guest of a team
+does the same from the same place. Where something waits for more than one thing, or a secret is not found yet, the
+chapter is gone through once more with everything done one after another and the enemies killed as they come. After the
+scripts' own things the detectors, items, pads and rides that no script asked for are tried by themselves. It judges
+nothing and fails only on a panic. What it prints is game content: keep it out of the repository.
+
+```sh
+SS2_ANSWERS_LEVEL=2_2_deserted_base \
+  cargo test --release -p ss2-app --lib what_a_player_does_is_answered -- --nocapture
+```
+
+Read the `ANSWERS` lines beside the level's scripts:
+
+| Line | Meaning |
+|---|---|
+| `ok` | the event came; after it what the scripts sent and changed. Words in capitals (`PUT IN`, `IN THE AIR`, `JUMPED`, `DIED`, `ENDS`) say that the tool had to help or what else came of it |
+| `ok ... after N things` | it came only in the pass that does everything one after another |
+| `SILENT` | it did not come, what was tried, and what stood in the way |
+| `guest` | the same by a guest, and whom the detector names as its activator |
+| `left` | silent in every chapter it was waited for |
+| `came without him` | silent when he did it, but it came another time (an aircraft in the air, an enemy) |
+| `secret not found` | a secret that no try fulfilled |
+| `thing` | a detector, item, pad or ride that no script waits for |
+
+It is no player: it does not climb, jump over gaps or solve a puzzle of several steps, and a silent line is a question
+to the scripts and the level, not yet a fault.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_ANSWERS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_ANSWERS_ONLY` | only the things with one of these in their name, or `#` and the number of one, comma separated | everything |
+| `SS2_ANSWERS_SECONDS` | the most seconds of play in one chapter | 240 |
+| `SS2_ANSWERS_WATCH` | how long the scripts are watched after an answer | 3 |
+| `SS2_ANSWERS_KILLS` | how often a chapter goes on by the enemies' death | 2 |
+| `SS2_ANSWERS_PART` | `i/n`: every n-th level from number `i` on, counted from 0 | all of them |
+
 ## What a level has to sound
 
 `crates/ss2-app/src/campaign_heard_tests.rs` (T06-069) loads levels as the app does, with no window and no sound device,
@@ -152,3 +194,34 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
+
+## The scenes
+
+`crates/ss2-app/src/campaign_scenes_tests.rs` (T09-869) finds every camera a level's scripts play, reads from the scripts
+what has to happen first, makes that happen (the player is put into the area or onto the item, the enemies are killed,
+and what cannot be done that way is given as the event it is), and follows the scene frame by frame as the app shows it,
+with no window. It tells who starts the scene, where the camera and the player are, which characters are in the picture
+and where, the events, and what the player has afterwards. With a folder to put them in it writes a sheet of small
+pictures of each scene, HUD and all, with the second under each. It judges nothing and fails only on a panic: look at the
+sheets. What it writes is game content: keep it out of the repository. The sheets need a graphics card.
+
+```sh
+SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%,-0.5 \
+  cargo test --release -p ss2-app --lib every_camera_scene -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_SCENES_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_SCENES_CAMERA` | parts of the cameras' names, comma separated | every scene |
+| `SS2_SCENES_LIST` | `1`: only tell which scenes there are, what starts them, and which cameras no script plays | off |
+| `SS2_SCENES_OUT` | an existing folder for the sheets, its whole path | none: no pictures |
+| `SS2_SCENES_EVERY` | seconds between two pictures | 1 |
+| `SS2_SCENES_STILLS` | seconds of a scene that are also kept as pictures of 960 by 540, comma separated | none |
+| `SS2_SCENES_SKIP` | play each scene again and skip it then: seconds into it, seconds before its end (`-0.5`) or a share of it (`50%`), comma separated | none |
+| `SS2_SCENES_AFTER` | seconds the level is followed after a scene | 4 |
+| `SS2_SCENES_PART` | `i/n`: every n-th level from number `i` on, counted from 0 | all of them |
+
+`NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
+and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
+each also skipped at three moments, took an hour beside other work.

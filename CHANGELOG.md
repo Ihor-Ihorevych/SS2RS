@@ -92,6 +92,11 @@ mod author.
   the cold, his own blast, another player).
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
+- Touch screens: drag every button and the move stick to where you like them (Options, Game options, Controls, MOVE TOUCH BUTTONS;
+  RESET puts them all back). RUN is a switch now: one tap to sprint, another to stop; it sits beside FIRE, where the second fire
+  button was, and that one shows up only when it does something (the sniper rifle's scope, a second gun). With "Combo weapons" on
+  there is a button for them between the weapon arrows: tap it for a second weapon, choose that one with the arrows, tap it again
+  to put it away (T03-105).
 - The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
 - Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 
@@ -123,6 +128,7 @@ mod author.
 - Co-op: joining, leaving and coming back at a bad moment. A player whose connection breaks is waited for as long as his seat is held, a minute instead of half of one, with the seconds left on his screen; one whose game crashed gets his seat back as soon as he starts it again, with his kills; whoever leaves or goes silent lets go of the vehicle or the thing he holds; "Game over" ends when somebody with lives joins; the others are no longer drawn late in the first second of a level; and a game to host that you backed out of no longer turns your next single player game into a hosted one (T08-114, T08-115).
 - Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
 - More of the levels is drawn as the original draws it: flames lick along the lava shores of Kleer's levels and the lava stadium, the windows of the night city's towers are lit, the swamp ripples, conveyor belts run, a switch that waits for you fades in and out, and the cave door of the first level, two moving bridges and a tunnel no longer wear one stretched texture (T04-154).
+- Camera scenes show Sam where he stands, his weapon in his hands, as in the original: at the arrival in `5_3 Town City` and at the rocket launcher of `4_1 Wasteland`, for example. The pink wire boxes that marked gates, lifts and rocks that move, in the scenes and in play, are gone. Co-op: the names and marks of your team no longer float over a scene, where they pointed at the wrong places (T09-869).
 - Minimising the window holds the level behind the pause menu instead of letting enemies shoot you unseen, and a co-op host with its window minimised no longer keeps a processor core busy (T03-101).
 - Coming back to the game with Alt+Tab gives the mouse back to the game at once; a pause of many seconds (the computer slept, a program held the game) no longer counts as playing time or lets enemies and shots jump ahead (T03-101).
 - If the graphics card stops working in the middle of a level (a driver reset or update), the game saves, says so in plain words and ends, and no longer ends with a crash report (T03-101).
@@ -138,6 +144,7 @@ mod author.
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
 - `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
 - The dropships of `1_1` and `1_4` open their doors before the troops come out, ZumZum of `2_6` no longer stays away from his healing flower for ever when something is in his way, and the phone booth of `7_6` counts as a secret (T09-863).
+- Things you do in a level now answer where they did not: the trumpets that hide secrets in `2_1` and `2_2` and the shotgun of `3_1` count when you pick them up, every key of the big piano in `2_5` plays when you stand or land on it (one of them needs a jump), and the arm in `5_1` can be taken. A trigger that stands turned no longer goes off before you, or the ball you throw at the hoops of `1_1` and `1_7`, are really in it, and nothing goes off for a player who is dead (T09-867).
 - The secret lift of `2_3 Branchester` goes up and down as often as you use it (it stopped for good after one trip each way), the stall of `5_6` where you throw balls at cans gives its reward in every round and not only the first, the press of `6_3` works each time, and the tank general of `7_2` comes 220 seconds after you enter his area and not at once (T09-866).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).

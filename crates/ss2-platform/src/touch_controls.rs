@@ -10,11 +10,12 @@
 //! **Layout.** Everything is laid out in the *safe rectangle* (the window less the notch and the system bars) from its
 //! height, so that a phone and a tablet get the same hand-sized controls: a left half for the stick, a right half for
 //! looking, the buttons in the lower-right corner (the thumb's reach) and along the top. [`TouchSettings::left_handed`]
-//! mirrors it all. Fingers are owned by what they landed on: a finger that lands on a button is that button's until it
+//! mirrors it all, and a control the player has put somewhere else ([`TouchLayout`], [`crate::touch_edit`]) stays there.
+//! Fingers are owned by what they landed on: a finger that lands on a button is that button's until it
 //! lifts (and the fire buttons look as they move, so one thumb can fire and aim); one that lands in the stick's half is
 //! the stick's (floating: the stick is centred where the finger landed); one anywhere else is the look pad's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_platform_api::TouchPhase;
 
@@ -35,7 +36,7 @@ pub enum TouchButton {
     Use,
     /// Throw a hand grenade.
     Grenade,
-    /// Sprint (held).
+    /// Sprint (a switch: a tap turns it on, the next one off).
     Sprint,
     /// The weapon before this one.
     PreviousWeapon,
@@ -49,9 +50,54 @@ pub enum TouchButton {
     Mark,
     /// Write to the team (only in a co-op game, T10-153).
     Chat,
+    /// Hold a weapon of one's own choice in each hand, or go back to one (a switch; only where the game allows combo
+    /// weapons, [`TouchControls::set_combo`]).
+    Combo,
+    /// The weapon buttons choose the left hand's weapon (a switch; only while [`TouchButton::Combo`] is on).
+    LeftHand,
 }
 
 impl TouchButton {
+    /// Every button.
+    pub const ALL: [TouchButton; 15] = [
+        TouchButton::Fire,
+        TouchButton::AltFire,
+        TouchButton::Jump,
+        TouchButton::Crouch,
+        TouchButton::Use,
+        TouchButton::Grenade,
+        TouchButton::Sprint,
+        TouchButton::PreviousWeapon,
+        TouchButton::NextWeapon,
+        TouchButton::Netricsa,
+        TouchButton::Pause,
+        TouchButton::Mark,
+        TouchButton::Chat,
+        TouchButton::Combo,
+        TouchButton::LeftHand,
+    ];
+
+    /// The button's name in a file ([`TouchPart::name`]).
+    fn name(self) -> &'static str {
+        match self {
+            TouchButton::Fire => "fire",
+            TouchButton::AltFire => "alt_fire",
+            TouchButton::Jump => "jump",
+            TouchButton::Crouch => "crouch",
+            TouchButton::Use => "use",
+            TouchButton::Grenade => "grenade",
+            TouchButton::Sprint => "sprint",
+            TouchButton::PreviousWeapon => "previous_weapon",
+            TouchButton::NextWeapon => "next_weapon",
+            TouchButton::Netricsa => "netricsa",
+            TouchButton::Pause => "pause",
+            TouchButton::Mark => "mark",
+            TouchButton::Chat => "chat",
+            TouchButton::Combo => "combo",
+            TouchButton::LeftHand => "left_hand",
+        }
+    }
+
     /// The short word on the button.
     pub fn label(self) -> &'static str {
         match self {
@@ -68,12 +114,69 @@ impl TouchButton {
             TouchButton::Pause => "II",
             TouchButton::Mark => "MARK",
             TouchButton::Chat => "CHAT",
+            TouchButton::Combo => "DUAL",
+            TouchButton::LeftHand => "LEFT",
         }
     }
 
     /// Whether moving the finger that holds this button turns the view (the buttons the thumb stays on while aiming).
     fn looks(self) -> bool {
         matches!(self, TouchButton::Fire | TouchButton::AltFire)
+    }
+}
+
+/// A control the player can put somewhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TouchPart {
+    /// The move stick: the place it rests at, and with it the half of the screen that is its own.
+    Stick,
+    /// A button.
+    Button(TouchButton),
+}
+
+impl TouchPart {
+    /// Every one of them.
+    pub fn all() -> impl Iterator<Item = TouchPart> {
+        std::iter::once(TouchPart::Stick).chain(TouchButton::ALL.map(TouchPart::Button))
+    }
+
+    /// Its name in a file.
+    pub fn name(self) -> &'static str {
+        match self {
+            TouchPart::Stick => "stick",
+            TouchPart::Button(button) => button.name(),
+        }
+    }
+}
+
+/// Where the player has put the controls that are not at their usual place: the centre of each, as shares (0 to 1) of
+/// the width and the height of the safe rectangle, of the right-handed layout ([`TouchSettings::left_handed`] mirrors them
+/// with the rest).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TouchLayout(BTreeMap<TouchPart, (f32, f32)>);
+
+impl TouchLayout {
+    /// Whether every control is at its usual place.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Put `part` at `at`; a place that is not a number is refused, one off the screen is brought to its edge.
+    pub fn put(&mut self, part: TouchPart, at: (f32, f32)) {
+        if at.0.is_finite() && at.1.is_finite() {
+            self.0
+                .insert(part, (at.0.clamp(0.0, 1.0), at.1.clamp(0.0, 1.0)));
+        }
+    }
+
+    /// Where the player has put `part`, if anywhere.
+    pub fn get(&self, part: TouchPart) -> Option<(f32, f32)> {
+        self.0.get(&part).copied()
+    }
+
+    /// Every control that was put somewhere, and where.
+    pub fn iter(&self) -> impl Iterator<Item = (TouchPart, (f32, f32))> + '_ {
+        self.0.iter().map(|(part, at)| (*part, *at))
     }
 }
 
@@ -186,13 +289,27 @@ pub struct Shape {
     pub alpha: f32,
 }
 
+/// What the second fire button is good for now ([`TouchControls::set_second_fire`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondFire {
+    /// The scope of the weapon in hand.
+    Scope,
+    /// A second gun: the left hand's, or a vehicle's.
+    Gun,
+}
+
 /// What a [`Shape`] stands for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ShapeKind {
-    /// A button; `held` while a finger is on it.
+    /// A button; `held` while a finger is on it, or while it is a switch that is on.
     Button {
         /// Which.
         button: TouchButton,
+        /// A finger is on it, or it is on.
+        held: bool,
+    },
+    /// The second fire button ([`TouchButton::AltFire`]) while it works a scope.
+    Scope {
         /// A finger is on it.
         held: bool,
     },
@@ -270,14 +387,15 @@ const fn slot(button: TouchButton, corner: Corner, x: f32, y: f32, radius: f32) 
 
 /// The right-handed layout (the left-handed one is its mirror image). The thumb rests at the lower right: fire under it,
 /// the others in an arc around it.
-const SLOTS: [Slot; 13] = [
+const SLOTS: [Slot; 15] = [
     slot(TouchButton::Fire, Corner::BottomRight, 0.17, 0.27, 0.115),
-    slot(TouchButton::AltFire, Corner::BottomRight, 0.37, 0.14, 0.08),
+    // Seldom there (a scope, a second gun), so not in the best place.
+    slot(TouchButton::AltFire, Corner::BottomRight, 0.57, 0.12, 0.065),
     slot(TouchButton::Jump, Corner::BottomRight, 0.12, 0.48, 0.08),
     slot(TouchButton::Crouch, Corner::BottomRight, 0.37, 0.40, 0.065),
     slot(TouchButton::Use, Corner::BottomRight, 0.58, 0.52, 0.065),
     slot(TouchButton::Grenade, Corner::BottomRight, 0.56, 0.30, 0.055),
-    slot(TouchButton::Sprint, Corner::BottomLeft, 0.10, 0.50, 0.06),
+    slot(TouchButton::Sprint, Corner::BottomRight, 0.37, 0.14, 0.075),
     slot(TouchButton::Mark, Corner::BottomLeft, 0.10, 0.66, 0.05),
     slot(TouchButton::Chat, Corner::BottomLeft, 0.25, 0.66, 0.05),
     slot(
@@ -296,6 +414,14 @@ const SLOTS: [Slot; 13] = [
     ),
     slot(TouchButton::Netricsa, Corner::TopRight, 0.07, 0.07, 0.05),
     slot(TouchButton::Pause, Corner::TopRight, 0.20, 0.07, 0.05),
+    slot(TouchButton::Combo, Corner::TopMiddle, 0.0, 0.07, 0.05),
+    slot(
+        TouchButton::LeftHand,
+        Corner::BottomRight,
+        0.37,
+        0.54,
+        0.045,
+    ),
 ];
 
 /// How much bigger than drawn a button is to the finger: a thumb is not precise.
@@ -327,8 +453,17 @@ struct Stick {
 #[derive(Debug)]
 pub struct TouchControls {
     settings: TouchSettings,
+    placed: TouchLayout,
     mode: TouchMode,
     team: bool,
+    /// Sprinting is allowed.
+    sprint: bool,
+    /// What the second fire button does, if anything.
+    second_fire: Option<SecondFire>,
+    /// Combo weapons are allowed, and whether they are on.
+    combo: Option<bool>,
+    /// The switches that are on.
+    lit: BTreeSet<TouchButton>,
     window: (f32, f32),
     insets: (f32, f32, f32, f32),
     safe: Safe,
@@ -347,8 +482,13 @@ impl TouchControls {
     pub fn new(settings: TouchSettings, width: u32, height: u32) -> Self {
         let mut controls = Self {
             settings: settings.sanitized(),
+            placed: TouchLayout::default(),
             mode: TouchMode::Play,
             team: false,
+            sprint: true,
+            second_fire: Some(SecondFire::Gun),
+            combo: None,
+            lit: BTreeSet::new(),
             window: (0.0, 0.0),
             insets: (0.0, 0.0, 0.0, 0.0),
             safe: Safe {
@@ -378,8 +518,79 @@ impl TouchControls {
         let settings = settings.sanitized();
         if settings != self.settings {
             self.settings = settings;
-            self.layout();
+            self.lay_out();
         }
+    }
+
+    /// Where the player has put the controls.
+    pub fn layout(&self) -> &TouchLayout {
+        &self.placed
+    }
+
+    /// Put the controls where `layout` says, the others at their usual places.
+    pub fn set_layout(&mut self, layout: &TouchLayout) {
+        if *layout != self.placed {
+            self.placed = layout.clone();
+            self.lay_out();
+        }
+    }
+
+    /// Put `part` as near to `at` (window pixels) as it is whole inside the safe rectangle.
+    pub(crate) fn move_part(&mut self, part: TouchPart, at: Point) {
+        let Some((_, radius)) = self.place_of(part) else {
+            return;
+        };
+        let safe = self.safe;
+        let x = fit(at.x, safe.left + radius, safe.right - radius);
+        let y = fit(at.y, safe.top + radius, safe.bottom - radius);
+        let across = (x - safe.left) / safe.width();
+        let across = if self.settings.left_handed {
+            1.0 - across
+        } else {
+            across
+        };
+        self.placed
+            .put(part, (across, (y - safe.top) / safe.height()));
+        self.lay_out();
+    }
+
+    /// The centre and the radius of `part`, in window pixels.
+    pub(crate) fn place_of(&self, part: TouchPart) -> Option<(Point, f32)> {
+        match part {
+            TouchPart::Stick => Some((self.stick_home(), self.stick_radius())),
+            TouchPart::Button(button) => self
+                .buttons
+                .iter()
+                .find(|p| p.button == button)
+                .map(|p| (p.center, p.radius)),
+        }
+    }
+
+    /// The control at `at` to take hold of: of those the point is on, the nearest by share of its radius.
+    pub(crate) fn part_at(&self, at: Point) -> Option<TouchPart> {
+        TouchPart::all()
+            .filter(|part| match part {
+                TouchPart::Stick => self.mode == TouchMode::Play,
+                TouchPart::Button(button) => self.live(*button),
+            })
+            .filter_map(|part| {
+                let (center, radius) = self.place_of(part)?;
+                let share = center.distance(at) / radius;
+                (share <= HIT_SLOP).then_some((part, share))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(part, _)| part)
+    }
+
+    /// The safe rectangle: its left, top, right and bottom edges in window pixels.
+    pub(crate) fn safe_edges(&self) -> (f32, f32, f32, f32) {
+        let Safe {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.safe;
+        (left, top, right, bottom)
     }
 
     /// Which controls are live.
@@ -400,17 +611,43 @@ impl TouchControls {
         self.team = team;
     }
 
+    /// Whether the game allows sprinting: only then is there a button for it.
+    pub fn set_sprint(&mut self, allowed: bool) {
+        self.sprint = allowed;
+    }
+
+    /// What second fire would do now: with nothing for it to do there is no button for it.
+    pub fn set_second_fire(&mut self, use_of_it: Option<SecondFire>) {
+        self.second_fire = use_of_it;
+    }
+
+    /// `None`: the game has no combo weapons and there is no button for them. Else whether the player holds two weapons of
+    /// their own choice now, which is when the left hand's button is there too.
+    pub fn set_combo(&mut self, combo: Option<bool>) {
+        self.combo = combo;
+        self.set_lit(TouchButton::Combo, combo == Some(true));
+    }
+
+    /// Show `button` as switched on: it looks pressed with no finger on it.
+    pub fn set_lit(&mut self, button: TouchButton, on: bool) {
+        if on {
+            self.lit.insert(button);
+        } else {
+            self.lit.remove(&button);
+        }
+    }
+
     /// The window is `width` by `height` pixels and the system covers `insets` (left, top, right, bottom) of it.
     pub fn set_screen(&mut self, width: u32, height: u32, insets: (f32, f32, f32, f32)) {
         let window = (width.max(1) as f32, height.max(1) as f32);
         if window != self.window || insets != self.insets {
             self.window = window;
             self.insets = insets;
-            self.layout();
+            self.lay_out();
         }
     }
 
-    fn layout(&mut self) {
+    fn lay_out(&mut self) {
         let (w, h) = self.window;
         let (l, t, r, b) = self.insets;
         let mut safe = Safe {
@@ -437,17 +674,24 @@ impl TouchControls {
                 // The whole layout grows or shrinks about its corners, so that bigger buttons never run into each other.
                 let (dx, dy) = (s.x * unit * scale, s.y * unit * scale);
                 let radius = s.radius * unit * scale;
-                let (x, y) = match s.corner {
-                    Corner::BottomRight => (safe.right - dx, safe.bottom - dy),
-                    Corner::BottomLeft => (safe.left + dx, safe.bottom - dy),
-                    Corner::TopRight => (safe.right - dx, safe.top + dy),
-                    Corner::TopMiddle => ((safe.left + safe.right) / 2.0 + dx, safe.top + dy),
+                let own = self.placed.get(TouchPart::Button(s.button));
+                let (x, y) = match (own, s.corner) {
+                    (Some((x, y)), _) => {
+                        (safe.left + x * safe.width(), safe.top + y * safe.height())
+                    }
+                    (None, Corner::BottomRight) => (safe.right - dx, safe.bottom - dy),
+                    (None, Corner::BottomLeft) => (safe.left + dx, safe.bottom - dy),
+                    (None, Corner::TopRight) => (safe.right - dx, safe.top + dy),
+                    (None, Corner::TopMiddle) => {
+                        ((safe.left + safe.right) / 2.0 + dx, safe.top + dy)
+                    }
                 };
                 // Keep the whole button on the screen even at the largest scale.
                 let x = fit(x, safe.left + radius, safe.right - radius);
                 let y = fit(y, safe.top + radius, safe.bottom - radius);
-                // The two along the top are a pair that points left and right: they keep their sides.
-                let x = if mirror && !matches!(s.corner, Corner::TopMiddle) {
+                // The two along the top are a pair that points left and right: they keep their sides, unless the player
+                // has put them somewhere.
+                let x = if mirror && (own.is_some() || !matches!(s.corner, Corner::TopMiddle)) {
                     safe.left + safe.right - x
                 } else {
                     x
@@ -463,9 +707,14 @@ impl TouchControls {
 
     fn live(&self, button: TouchButton) -> bool {
         match self.mode {
-            TouchMode::Play => {
-                self.team || !matches!(button, TouchButton::Mark | TouchButton::Chat)
-            }
+            TouchMode::Play => match button {
+                TouchButton::Mark | TouchButton::Chat => self.team,
+                TouchButton::Sprint => self.sprint,
+                TouchButton::AltFire => self.second_fire.is_some(),
+                TouchButton::Combo => self.combo.is_some(),
+                TouchButton::LeftHand => self.combo == Some(true),
+                _ => true,
+            },
             TouchMode::NetricsaOpen => button == TouchButton::Netricsa,
         }
     }
@@ -488,20 +737,39 @@ impl TouchControls {
 
     /// Where the stick sits while no finger is on it.
     fn stick_home(&self) -> Point {
-        let unit = self.safe.height();
-        let x = self.safe.left + STICK_HOME.0 * unit;
+        let safe = self.safe;
+        let unit = safe.height();
+        let radius = self.stick_radius();
+        let (x, y) = match self.placed.get(TouchPart::Stick) {
+            Some((x, y)) => (
+                fit(
+                    safe.left + x * safe.width(),
+                    safe.left + radius,
+                    safe.right - radius,
+                ),
+                fit(safe.top + y * unit, safe.top + radius, safe.bottom - radius),
+            ),
+            None => (
+                safe.left + STICK_HOME.0 * unit,
+                safe.bottom - STICK_HOME.1 * unit,
+            ),
+        };
         let x = if self.settings.left_handed {
-            self.safe.left + self.safe.right - x
+            safe.left + safe.right - x
         } else {
             x
         };
-        Point::new(x, self.safe.bottom - STICK_HOME.1 * unit)
+        Point::new(x, y)
     }
 
-    /// Whether `at` is in the half of the screen the stick owns.
+    /// Whether `at` is in the half of the screen the stick owns: the one it rests in.
     fn in_stick_half(&self, at: Point) -> bool {
         let middle = (self.safe.left + self.safe.right) / 2.0;
-        (at.x < middle) != self.settings.left_handed
+        let left = match self.placed.get(TouchPart::Stick) {
+            Some((x, _)) => (x <= 0.5) != self.settings.left_handed,
+            None => !self.settings.left_handed,
+        };
+        (at.x < middle) == left
     }
 
     fn claim(&self, at: Point) -> Option<Owner> {
@@ -701,11 +969,18 @@ impl TouchControls {
             }
         }
         for placed in self.buttons.iter().filter(|p| self.live(p.button)) {
-            let held = self.held.values().any(|b| *b == placed.button);
+            let held = self.lit.contains(&placed.button)
+                || self.held.values().any(|b| *b == placed.button);
+            let scope = placed.button == TouchButton::AltFire
+                && self.second_fire == Some(SecondFire::Scope);
             shapes.push(Shape {
-                kind: ShapeKind::Button {
-                    button: placed.button,
-                    held,
+                kind: if scope {
+                    ShapeKind::Scope { held }
+                } else {
+                    ShapeKind::Button {
+                        button: placed.button,
+                        held,
+                    }
                 },
                 center: placed.center,
                 radius: placed.radius,
@@ -1099,6 +1374,156 @@ mod tests {
             c.set_mode(TouchMode::NetricsaOpen);
             assert_ne!(c.button_at(at), Some(button));
         }
+    }
+
+    #[test]
+    fn the_buttons_of_what_the_game_does_not_allow_are_not_there() {
+        let mut c = controls();
+        let shown = |c: &TouchControls, button| {
+            c.overlay()
+                .iter()
+                .any(|s| matches!(s.kind, ShapeKind::Button { button: b, .. } if b == button))
+        };
+        assert!(shown(&c, TouchButton::Sprint));
+        assert!(!shown(&c, TouchButton::Combo) && !shown(&c, TouchButton::LeftHand));
+        c.set_combo(Some(false));
+        assert!(shown(&c, TouchButton::Combo) && !shown(&c, TouchButton::LeftHand));
+        c.set_combo(Some(true));
+        assert!(shown(&c, TouchButton::LeftHand));
+        c.set_combo(None);
+        c.set_sprint(false);
+        for button in [
+            TouchButton::Sprint,
+            TouchButton::Combo,
+            TouchButton::LeftHand,
+        ] {
+            assert!(!shown(&c, button));
+            assert_ne!(c.button_at(center_of(&c, button)), Some(button));
+        }
+    }
+
+    #[test]
+    fn second_fire_is_there_only_while_it_does_something() {
+        let mut c = controls();
+        let at = center_of(&c, TouchButton::AltFire);
+        c.set_second_fire(Some(SecondFire::Scope));
+        let scope = |c: &TouchControls, held| {
+            c.overlay()
+                .iter()
+                .any(|s| s.kind == ShapeKind::Scope { held } && s.center == at)
+        };
+        assert!(scope(&c, false));
+        down(&mut c, 1, at);
+        assert!(scope(&c, true));
+        assert_eq!(c.take_outputs(), [pressed(TouchButton::AltFire, true)]);
+        // The rifle is put away under the finger: the button goes, and is let go with the finger.
+        c.set_second_fire(None);
+        let count = c.overlay().len();
+        c.event(1, TouchPhase::Ended, at, 0.0);
+        assert_eq!(c.take_outputs(), [pressed(TouchButton::AltFire, false)]);
+        assert_ne!(c.button_at(at), Some(TouchButton::AltFire));
+        c.set_second_fire(Some(SecondFire::Gun));
+        assert_eq!(c.overlay().len(), count + 1);
+        assert_eq!(c.button_at(at), Some(TouchButton::AltFire));
+    }
+
+    #[test]
+    fn a_switch_that_is_on_looks_pressed_without_a_finger() {
+        let mut c = controls();
+        let held = |c: &TouchControls, button| {
+            c.overlay().iter().any(
+                |s| matches!(s.kind, ShapeKind::Button { button: b, held: true } if b == button),
+            )
+        };
+        assert!(!held(&c, TouchButton::Sprint));
+        c.set_lit(TouchButton::Sprint, true);
+        assert!(held(&c, TouchButton::Sprint));
+        c.release_all();
+        assert!(held(&c, TouchButton::Sprint), "no finger held it");
+        c.set_lit(TouchButton::Sprint, false);
+        assert!(!held(&c, TouchButton::Sprint));
+        c.set_combo(Some(true));
+        assert!(held(&c, TouchButton::Combo));
+    }
+
+    #[test]
+    fn a_control_the_player_moved_is_there_on_every_screen_and_hand() {
+        let fire = TouchPart::Button(TouchButton::Fire);
+        let mut c = controls();
+        let usual = center_of(&c, TouchButton::Jump);
+        c.move_part(fire, Point::new(1200.0, 540.0));
+        assert_eq!(center_of(&c, TouchButton::Fire), Point::new(1200.0, 540.0));
+        assert_eq!(center_of(&c, TouchButton::Jump), usual, "only that one");
+        // Pressing it there works, and where it was nobody is.
+        down(&mut c, 1, Point::new(1200.0, 540.0));
+        assert_eq!(c.take_outputs(), vec![pressed(TouchButton::Fire, true)]);
+        up(&mut c, 1, Point::new(1200.0, 540.0));
+        // A corner of the screen: it stays whole on it.
+        c.move_part(fire, Point::new(-500.0, 9000.0));
+        let (at, r) = (
+            center_of(&c, TouchButton::Fire),
+            radius_of(&c, TouchButton::Fire),
+        );
+        assert!((at.x - r).abs() < 0.1 && (at.y - (1080.0 - r)).abs() < 0.1);
+        // Another screen with a notch: still in its corner, still whole.
+        c.set_screen(1600, 1200, (100.0, 0.0, 0.0, 40.0));
+        let (at, r) = (
+            center_of(&c, TouchButton::Fire),
+            radius_of(&c, TouchButton::Fire),
+        );
+        assert!(at.x - r >= 99.9 && at.y + r <= 1160.1, "{at:?}");
+        // The other hand mirrors it, and a drag there lands under the finger too.
+        let layout = c.layout().clone();
+        let mut left = TouchControls::new(
+            TouchSettings {
+                left_handed: true,
+                ..TouchSettings::default()
+            },
+            2400,
+            1080,
+        );
+        left.set_layout(&layout);
+        assert!(center_of(&left, TouchButton::Fire).x > 2000.0);
+        left.move_part(fire, Point::new(700.0, 300.0));
+        let at = center_of(&left, TouchButton::Fire);
+        assert!((at.x - 700.0).abs() < 0.1 && (at.y - 300.0).abs() < 0.1);
+        // And back to the usual places.
+        c.set_layout(&TouchLayout::default());
+        c.set_screen(2400, 1080, (0.0, 0.0, 0.0, 0.0));
+        assert_eq!(
+            center_of(&c, TouchButton::Fire),
+            center_of(&controls(), TouchButton::Fire)
+        );
+    }
+
+    #[test]
+    fn the_stick_moves_with_its_half_of_the_screen() {
+        let mut c = controls();
+        c.move_part(TouchPart::Stick, Point::new(2000.0, 700.0));
+        assert!(c.stick_home().distance(Point::new(2000.0, 700.0)) < 0.1);
+        // The right half steers now and the left one looks.
+        down(&mut c, 1, Point::new(1700.0, 300.0));
+        drag(&mut c, 1, Point::new(1700.0, 100.0));
+        assert!(matches!(c.take_outputs()[..], [TouchOutput::Move { .. }]));
+        up(&mut c, 1, Point::new(1700.0, 100.0));
+        c.take_outputs();
+        down(&mut c, 2, Point::new(500.0, 300.0));
+        drag(&mut c, 2, Point::new(500.0, 200.0));
+        assert!(matches!(c.take_outputs()[..], [TouchOutput::Look { .. }]));
+    }
+
+    #[test]
+    fn every_part_has_a_name_of_its_own_and_a_place() {
+        let names: BTreeSet<&str> = TouchPart::all().map(TouchPart::name).collect();
+        assert_eq!(names.len(), TouchPart::all().count());
+        assert_eq!(names.len(), SLOTS.len() + 1);
+        let c = controls();
+        assert!(TouchPart::all().all(|part| c.place_of(part).is_some()));
+        let mut layout = TouchLayout::default();
+        layout.put(TouchPart::Stick, (f32::NAN, 0.5));
+        assert!(layout.is_empty());
+        layout.put(TouchPart::Stick, (4.0, -1.0));
+        assert_eq!(layout.get(TouchPart::Stick), Some((1.0, 0.0)));
     }
 
     #[test]

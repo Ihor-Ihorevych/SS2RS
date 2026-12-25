@@ -1204,3 +1204,95 @@ fn without_a_finger_the_title_and_the_options_are_as_they_were() {
     }
     assert!(!p.a.menu.scrollable());
 }
+
+/// T03-105: from the options of a paused game the player opens the screen of the touch controls, drags one, and is back on the
+/// options with the place kept; Escape keeps the places as they were.
+#[test]
+fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
+    use ss2_platform::touch_controls::{TouchButton, TouchPart};
+    use ss2_platform_api::TouchPhase;
+    let fire = TouchPart::Button(TouchButton::Fire);
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = in_the_test_room();
+    p.a.touch_prefs.enabled = true;
+    p.a.touch_path = Some(tmp.path().join("touch.toml"));
+    p.pause();
+    p.device = Device::Mouse;
+    for link in ["OPTIONS", "GAME OPTIONS", "CONTROLS", "MOVE TOUCH BUTTONS"] {
+        p.choose(link);
+    }
+    assert!(p.a.touch_editor.is_some());
+    let shown = |p: &mut Player| {
+        let insets = ss2_platform::system_ui::SafeInsets::default();
+        p.a.draw_touch_editor((1280, 720), insets)
+    };
+    assert!(shown(&mut p));
+    let touch = |phase, x, y| InputEvent::Touch { id: 5, phase, x, y };
+    let drag = |p: &mut Player| {
+        // Where the fire button usually is on a screen this size.
+        p.send(touch(TouchPhase::Started, 1157.6, 525.6));
+        p.send(touch(TouchPhase::Moved, 640.0, 540.0));
+        p.send(touch(TouchPhase::Ended, 640.0, 540.0));
+    };
+    drag(&mut p);
+    p.device = Device::Keys;
+    p.key(KeyCode::Escape);
+    p.device = Device::Mouse;
+    assert!(p.a.touch_editor.is_none() && p.a.touch_prefs.layout.is_empty());
+    assert!(!tmp.path().join("touch.toml").exists());
+    assert!(p.a.menu.shows_options_panel(), "back on the options");
+
+    p.choose("MOVE TOUCH BUTTONS");
+    drag(&mut p);
+    assert!(p.a.touch_prefs.layout.is_empty(), "not before it is done");
+    p.device = Device::Pad;
+    p.button(GamepadButton::South);
+    p.device = Device::Mouse;
+    assert!(p.a.touch_editor.is_none());
+    let (x, y) = p.a.touch_prefs.layout.get(fire).unwrap();
+    assert!((x - 0.5).abs() < 1e-3 && (y - 0.75).abs() < 1e-3, "{x} {y}");
+    let text = std::fs::read_to_string(tmp.path().join("touch.toml")).unwrap();
+    assert!(text.contains("fire = [0.5, 0.75]"), "{text}");
+    // It closes by itself when the options are gone.
+    p.choose("MOVE TOUCH BUTTONS");
+    p.a.menu.open_main();
+    assert!(!shown(&mut p) && p.a.touch_editor.is_none());
+}
+
+/// T03-105: a tap on the sprint button switches it, with no key held; without weapons the combo button does nothing.
+#[test]
+fn a_tap_on_the_sprint_button_switches_sprinting() {
+    use ss2_platform::touch::Point;
+    use ss2_platform::touch_controls::{ShapeKind, TouchButton, TouchControls};
+    use ss2_platform_api::TouchPhase;
+    let mut p = in_the_test_room();
+    p.a.touch_prefs.enabled = true;
+    let mut controls = TouchControls::new(p.a.touch_prefs.settings, 1280, 720);
+    controls.set_combo(Some(true));
+    p.a.touch_controls = Some(controls);
+    let tap = |p: &mut Player, wanted: TouchButton| {
+        let controls = p.a.touch_controls.as_mut().unwrap();
+        let at: Point = controls
+            .overlay()
+            .iter()
+            .find(|s| matches!(s.kind, ShapeKind::Button { button, .. } if button == wanted))
+            .unwrap()
+            .center;
+        controls.event(1, TouchPhase::Started, at, 0.0);
+        p.a.release_play_touch();
+    };
+    assert!(!p.a.controls.frame(0.01).sprint);
+    tap(&mut p, TouchButton::Sprint);
+    assert!(p.a.controls.frame(0.01).sprint);
+    tap(&mut p, TouchButton::Jump);
+    assert!(p.a.controls.frame(0.01).sprint, "until it is tapped again");
+    tap(&mut p, TouchButton::Sprint);
+    assert!(!p.a.controls.frame(0.01).sprint);
+    tap(&mut p, TouchButton::Combo);
+    assert!(!p.a.controls.touch_choose_left());
+    // The left hand's switch ends with a shot.
+    tap(&mut p, TouchButton::LeftHand);
+    assert!(p.a.controls.touch_choose_left());
+    tap(&mut p, TouchButton::Fire);
+    assert!(!p.a.controls.touch_choose_left());
+}
