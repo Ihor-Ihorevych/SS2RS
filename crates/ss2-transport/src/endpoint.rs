@@ -513,6 +513,10 @@ impl<T: Transport> HostEndpoint<T> {
             && !self.clients.contains_key(&peer)
             && let Some(token) = token_of(token)
         {
+            // T08-115: his line or his game broke a moment ago: his seat is held from now on, not only after the timeout.
+            if self.server.give_up_silent(name, now_us) {
+                self.drain_server_events();
+            }
             self.hello_token = Some((peer, token));
             // The token is 128 random bits: nobody guesses it, while wrong tries (a new player's hello while a
             // seat is held, or a stranger's) would lock the seat's owner out for good.
