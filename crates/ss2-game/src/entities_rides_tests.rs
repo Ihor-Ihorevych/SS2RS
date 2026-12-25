@@ -138,6 +138,54 @@ fn a_puppet_placed_with_a_rider_gets_it_and_a_script_throws_it_off() {
     assert_eq!(world.open_seat(ride), Some(0));
 }
 
+/// T09-872: a hover craft of `1_4` is made with its enemy pilot on the seat (no seat a player may take); when the pilot
+/// is killed the seat is the player's, and the pilot's body does not keep it.
+#[test]
+fn the_seat_of_a_killed_pilot_is_open_to_the_player() {
+    use crate::projectile::{DamageHit, DamageTarget, DamageType};
+    let mut world = GameplayWorld::new();
+    world.set_ride_profile(RIDE, profile(0));
+    let list = Record::new(7, "CCharacterMounts").member(
+        "CCharacterMounts",
+        "cm_acmMounts",
+        RecordValue::List(vec![RecordValue::Ref(Some(8))]),
+    );
+    let mount = Record::new(8, "CCharacterMount").member(
+        "CCharacterMount",
+        "cm_pppPuppetParams",
+        RecordValue::File("Content/Test/NPCs/Rider.ep".into()),
+    );
+    world.set_mount_objects(&[(7, list), (8, mount)].into_iter().collect());
+    let record = ride_record(1).member(
+        "SPuppetEntity",
+        "en_hcpInstanceMounts",
+        RecordValue::Ref(Some(7)),
+    );
+    let ride = world.spawn_records(&[record]).entities[0].1.unwrap();
+    world.think_rides(&QueryWorld::new(), DT);
+    let pilot = world.rider_on_seat(ride, "Seat").expect("mounted");
+    assert_eq!(world.open_seat(ride), None, "the pilot sits");
+    let target = world.puppet(pilot).map(DamageTarget::target_id).expect("a puppet");
+    for body in world.damage_targets_mut() {
+        if body.target_id() == target {
+            let point = body.position();
+            body.receive_damage(DamageHit {
+                impulse: None,
+                amount: 100_000.0,
+                damage_type: DamageType::Piercing,
+                dealer: crate::play::PLAYER_TARGET,
+                direction: Vec3::NEG_Z,
+                point,
+            });
+        }
+    }
+    for _ in 0..40 {
+        world.think_rides(&QueryWorld::new(), DT);
+    }
+    assert!(world.puppet(pilot).is_none(), "the pilot is dead");
+    assert_eq!(world.open_seat(ride), Some(0), "the seat is free");
+}
+
 fn walker_record(id: u32, at: [f32; 3]) -> Record {
     let mut record = ride_record(id);
     record.placement = Some(Transform::from_translation(at));

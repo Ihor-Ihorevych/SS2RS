@@ -569,6 +569,12 @@ fn saves(kind: &Kind, world: &GameplayWorld, flies: bool) {
         "{tag}: before {before}\n{tag}: after  {after}\n{tag}: {}",
         if before == after { "same" } else { "DIFFERENT" }
     );
+    // The next tenth of a second with nothing held, in the game that was saved and in the loaded one: the speed it had
+    // is the speed it goes on with.
+    for (name, game) in [("saved", &mut s), ("loaded", &mut loaded)] {
+        hold(game, ride, Vec3::ZERO, Some(ahead), 0.1);
+        eprintln!("{tag}: 0.1 s on, {name}: {}", state(game, ride));
+    }
     let run = hold(&mut loaded, ride, Vec3::Z, Some(ahead), 2.0);
     eprintln!("{tag}: driven on 2 s: {}", motion(&run, 0.0));
     for _ in 0..30 {
@@ -719,6 +725,82 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
     );
 }
 
+/// A camera scene begins while he sits in it and ends again: he stays seated, nothing hurts him, the ride and the view
+/// are his again after.
+fn scene(kind: &Kind, world: &GameplayWorld, flies: bool) {
+    use ss2_sim::RecordValue;
+    let open = floor(Ground::Open);
+    let tag = format!("RIDE scene {}", kind.file);
+    let Some((mut s, ride)) = seated(&open, world, kind, flies) else {
+        eprintln!("{tag}: NOT SAT IN");
+        return;
+    };
+    let record = Record::new(900_001, "SCameraEntity")
+        .member("CEntityProperties", "4", RecordValue::Text("RideCam".into()))
+        .member("CEntity", "1", RecordValue::Int(900_001))
+        .member("SCameraProperties", "1", RecordValue::Text("Default".into()));
+    let report = s.gameplay_mut().spawn_records(&[record]);
+    let Some(Some(cam)) = report.entities.first().map(|e| e.1) else {
+        eprintln!("{tag}: NO CAMERA MADE");
+        return;
+    };
+    s.gameplay_mut().set_camera_animations(
+        cam,
+        vec![ss2_format_ans::Animation {
+            name: "Default".into(),
+            first_frame: 0,
+            last_frame: 300,
+            seconds_per_frame: 1.0 / 30.0,
+            fps: 30.0,
+            translations: Vec::new(),
+            rotations: Vec::new(),
+            scalars: Vec::new(),
+            events: Vec::new(),
+        }],
+    );
+    let (_, heading, _) = pose(&s, ride);
+    let ahead = Vec3::new(-heading.sin(), 0.0, -heading.cos());
+    hold(&mut s, ride, Vec3::Z, Some(ahead), 1.0);
+    eprintln!("{tag}: before: {}", state(&s, ride));
+    s.gameplay_mut().play_camera(cam, "Default");
+    for second in 1..=3 {
+        let run = hold(&mut s, ride, Vec3::Z, Some(ahead), 1.0);
+        let hurt = {
+            let at = s.gameplay().puppet(ride).map_or(Vec3::ZERO, |p| p.position);
+            s.hurt_by_world(50.0);
+            let _ = at;
+            s.health()
+        };
+        eprintln!(
+            "{tag}: scene {second} s: camera {} {}; hit for 50 -> player {hurt:.0}; {}",
+            s.gameplay().current_camera().is_some(),
+            motion(&run, 0.0),
+            state(&s, ride)
+        );
+    }
+    s.gameplay_mut().camera_user_break(cam);
+    for _ in 0..30 {
+        s.update(&input(Vec3::ZERO), DT);
+    }
+    let run = hold(&mut s, ride, Vec3::Z, Some(ahead), 1.0);
+    eprintln!(
+        "{tag}: after: camera {} {}; {}",
+        s.gameplay().current_camera().is_some(),
+        motion(&run, 0.0),
+        state(&s, ride)
+    );
+    s.update(&use_key(), DT);
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+    }
+    eprintln!(
+        "{tag}: use pressed: riding {} weapons down {} feet {:.1}",
+        s.riding().is_some(),
+        s.weapons_put_down(),
+        s.feet()
+    );
+}
+
 /// `SS2_RIDES` names rides (parts of their file names, commas) or `all`; `SS2_RIDES_ONLY` is `list`, `drive`, `guns` or
 /// `ends` (several, commas; none: all); `SS2_RIDES_METRES` the wall distances (10,50,150); `SS2_RIDES_SECONDS` how long
 /// a gun fires (3).
@@ -810,7 +892,7 @@ fn every_ride_on_a_flat_floor() {
             kind.level,
             files(kind)
         );
-        if ["drive", "guns", "ends", "wall", "dies", "saves", "guest"]
+        if ["drive", "guns", "ends", "wall", "dies", "saves", "guest", "scene"]
             .iter()
             .all(|w| !wanted(w))
         {
@@ -838,6 +920,9 @@ fn every_ride_on_a_flat_floor() {
         }
         if wanted("guest") {
             guest(kind, &world, flies);
+        }
+        if wanted("scene") {
+            scene(kind, &world, flies);
         }
     }
     let _ = build_static;
