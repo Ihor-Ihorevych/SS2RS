@@ -81,6 +81,13 @@ pub(super) struct Pilot {
     dodge: Option<(Vec3, f32)>,
     last_use: f32,
     next_say: f32,
+    /// Where the craft and the boss last were, and the craft's health: for the line of its death.
+    last_craft: Option<(Vec3, f32)>,
+    last_boss: Option<(Vec3, String, f32)>,
+    last_off: f32,
+    stuck_since: Option<f32>,
+    /// The pickup it is flying to.
+    target: Option<Vec3>,
     last_position: Option<Vec3>,
     velocity: Vec3,
     last_ride_health: f32,
@@ -141,6 +148,11 @@ impl Pilot {
             dodge: None,
             last_use: -10.0,
             next_say: 0.0,
+            last_craft: None,
+            last_boss: None,
+            last_off: 0.0,
+            stuck_since: None,
+            target: None,
             last_position: None,
             velocity: Vec3::ZERO,
             last_ride_health: 0.0,
@@ -308,7 +320,50 @@ impl Pilot {
             self.last_ammo = None;
             self.spot = None;
             self.dodge = None;
-            Self::say(d, w, &format!("PILOT the player died (death {deaths})"));
+            let shots: Vec<String> = d
+                .session()
+                .projectiles()
+                .views()
+                .filter(|p| {
+                    self.last_craft
+                        .is_some_and(|(c, _)| p.position.distance(c) < 60.0)
+                })
+                .map(|p| {
+                    format!(
+                        "{:016x} {:.0} m/s at {:.0} m",
+                        p.source.0,
+                        p.velocity.length(),
+                        self.last_craft.map_or(0.0, |(c, _)| p.position.distance(c))
+                    )
+                })
+                .take(8)
+                .collect();
+            Self::say(
+                d,
+                w,
+                &format!(
+                    "PILOT the player died (death {deaths}); the craft was last at {:?} with health {:?}; the boss {:?}; shots near: {shots:?}",
+                    self.last_craft.map(|(c, _)| c),
+                    self.last_craft.map(|(_, h)| h),
+                    self.last_boss
+                ),
+            );
+            if self.life.from > 0.0 || self.life.fired > 0 {
+                let l = self.life.clone();
+                Self::say(
+                    d,
+                    w,
+                    &format!(
+                        "PILOT life: {:.0} s from {:.0} s, rockets fired {} hit {} picked {}",
+                        now - l.from,
+                        l.from,
+                        l.fired,
+                        l.hit,
+                        l.picked
+                    ),
+                );
+                self.life = Life::default();
+            }
         }
         let ride = d.session().riding();
         let boss = boss_view(d);
@@ -395,6 +450,23 @@ impl Pilot {
             }
             return;
         };
+        // Stand-in: the way from where the player starts to the helicopter (800 m of the arena, in his chapter's
+        // doors and rubble) is not what is asked; once the helicopter is there and he is not near it, he is put
+        // 6 m from it (after a death he comes back there on his own).
+        if feet.distance(at) > 40.0 {
+            let since = *self.stuck_since.get_or_insert(now);
+            if now - since > 1.0 {
+                let spot = at + Vec3::new(0.0, 1.0, 6.0);
+                d.teleport(spot);
+                self.stuck_since = None;
+                Self::say(
+                    d,
+                    w,
+                    &format!("PILOT (stand-in) put beside the helicopter at {spot:.0?}"),
+                );
+                return;
+            }
+        }
         // Look at it, walk up to it, press the use key where the game says it can be used.
         self.look_at(d, at + Vec3::Y * 1.0);
         self.press(d, crate::controls::SPRINT, true);
@@ -447,12 +519,13 @@ impl Pilot {
             .last_position
             .map_or(Vec3::ZERO, |p| (position - p) / dt.max(1e-3));
         self.last_position = Some(position);
+        self.press(d, crate::controls::SPRINT, false);
         if self.sens.is_none() || self.calib.is_some() {
             self.turn_to(d, 0.0, 0.0);
             return;
         }
         // The craft's own life.
-        if self.life.from == 0.0 && self.lives.is_empty() || self.life.ended.is_some() {
+        if self.life.from == 0.0 {
             self.life = Life {
                 from: now,
                 boss_from: boss.map_or(0.0, |b| b.2),
@@ -463,6 +536,16 @@ impl Pilot {
             if now_ammo < last {
                 self.rockets_fired += (last - now_ammo) as u32;
                 self.life.fired += (last - now_ammo) as u32;
+                Self::say(
+                    d,
+                    w,
+                    &format!(
+                        "PILOT rocket {now_ammo} left: aim off {:.1} deg, craft speed {:.0}, boss {:.0} m",
+                        self.last_off.to_degrees(),
+                        self.velocity.length(),
+                        boss.map_or(0.0, |b| b.1.distance(position))
+                    ),
+                );
             } else if now_ammo > last {
                 self.pickups += 1;
                 self.life.picked += 1;
@@ -507,6 +590,9 @@ impl Pilot {
             }
         }
         self.last_ride_health = health;
+        self.last_craft = Some((position, health));
+        self.last_boss =
+            boss.map(|b| (b.1, b.7.clone().unwrap_or_default(), b.1.distance(position)));
         if d.session().gameplay().puppet(ride).is_none() {
             return;
         }
@@ -592,11 +678,18 @@ impl Pilot {
                 if goal == Goal::Resupply && !pickups.is_empty() =>
             {
                 // To the nearest pickup (and look where it goes).
-                let nearest = pickups
-                    .iter()
-                    .copied()
-                    .min_by(|a, b| a.distance(position).total_cmp(&b.distance(position)))
-                    .unwrap_or(position);
+                // The one it is going to, while it is still there; else the nearest.
+                let kept = self
+                    .target
+                    .filter(|t| pickups.iter().any(|p| p.distance(*t) < 2.0));
+                let nearest = kept.unwrap_or_else(|| {
+                    pickups
+                        .iter()
+                        .copied()
+                        .min_by(|a, b| a.distance(position).total_cmp(&b.distance(position)))
+                        .unwrap_or(position)
+                });
+                self.target = Some(nearest);
                 let to = nearest - position;
                 goto = Vec3::new(to.x, 0.0, to.z);
                 up = if to.y > 4.0 {
@@ -656,10 +749,14 @@ impl Pilot {
                 d,
                 w,
                 &format!(
-                    "PILOT flying {goal:?} at {position:.0?} speed {:.0} health {health:.0} rockets {ammo:?}, boss {:.0} m away, keys {:?}",
+                    "PILOT flying {goal:?} at {position:.0?} speed {:.0} health {health:.0} rockets {ammo:?}, boss {:.0} m away, keys {:?}, pickups {:?}",
                     self.velocity.length(),
                     distance,
-                    self.held
+                    self.held,
+                    pickups
+                        .iter()
+                        .map(|p| format!("{p:.0?}"))
+                        .collect::<Vec<_>>()
                 ),
             );
         }
@@ -690,6 +787,7 @@ impl Pilot {
                 let (vy, vp, _) = Self::view(d);
                 let off = (wrap(vy - ((-to.x).atan2(-to.z))).abs())
                     .max((vp - (to.y / to.length().max(1.0)).clamp(-1.0, 1.0).asin()).abs());
+                self.last_off = off;
                 let tolerance = if self.style == Style::Clumsy {
                     6.0
                 } else {
