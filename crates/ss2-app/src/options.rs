@@ -173,7 +173,14 @@ pub(crate) fn panel(
                 labels::localize(&mut screen, Some(&mut hub), &|t| {
                     strings.translate(t).into_owned()
                 });
-                let panel = OptionsPanel::new(screen).with_hub(hub);
+                let mut panel = OptionsPanel::new(screen).with_hub(hub);
+                // T03-105: the page with the touch controls' rows opens the screen they are arranged on.
+                if touch.is_some() {
+                    panel = panel.with_host_button(
+                        crate::touch_options::FIRST_ROW,
+                        crate::touch_options::ARRANGE,
+                    );
+                }
                 // The Video page's "Auto detect quality" button chooses the preset the machine's test gave (T10-142).
                 Some(if can_test {
                     panel.with_auto_detect(QUALITY_PRESET_ROW)

@@ -15,9 +15,9 @@ const EVERY: u64 = 6;
 
 /// The state of everything that a script can change, by entity: only what is not as nothing had
 /// happened to it is in it.
-type States = BTreeMap<EntityId, String>;
+pub(super) type States = BTreeMap<EntityId, String>;
 
-fn states(d: &Driver) -> States {
+pub(super) fn states(d: &Driver) -> States {
     let g = d.session().gameplay();
     let mut out = States::new();
     let mut add = |id: EntityId, text: String| {
@@ -56,7 +56,7 @@ fn states(d: &Driver) -> States {
 }
 
 /// What `id` is called, its class and how far it is from the player.
-fn what(d: &Driver, id: EntityId) -> String {
+pub(super) fn what(d: &Driver, id: EntityId) -> String {
     let g = d.session().gameplay();
     let class = g
         .model()

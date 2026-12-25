@@ -32,6 +32,9 @@ mod boss_full;
 #[path = "campaign_city_tests.rs"]
 mod city;
 
+#[path = "campaign_answers_tests.rs"]
+mod answers;
+
 #[path = "campaign_auto_tests.rs"]
 mod auto;
 
@@ -43,6 +46,9 @@ mod starts;
 
 #[path = "campaign_arrive_tests.rs"]
 mod arrive;
+
+#[path = "campaign_scenes_tests.rs"]
+mod scenes;
 
 #[path = "campaign_sweep_tests.rs"]
 mod sweep;
@@ -56,6 +62,8 @@ struct Driver {
     frames: u64,
     /// Seconds of play, `(time, "Event@Object")`: every named event the scripts were given.
     events: Vec<(f32, String)>,
+    /// The object of each of [`Self::events`].
+    objects: Vec<Option<EntityId>>,
     firing: bool,
     walking: bool,
     /// Trigger areas, by name, that [`Self::kill`] does not shoot from: ones that move the level
@@ -104,6 +112,7 @@ impl Driver {
             a,
             frames: 0,
             events: Vec::new(),
+            objects: Vec::new(),
             firing: false,
             walking: false,
             keep_out: &[],
@@ -292,6 +301,7 @@ impl Driver {
         };
         let gameplay = playing.session.gameplay_mut();
         for (name, object) in gameplay.take_event_log() {
+            self.objects.push(object);
             let object = object.and_then(|o| gameplay.entity_name(o)).unwrap_or("?");
             self.events.push((time, format!("{name}@{object}")));
         }

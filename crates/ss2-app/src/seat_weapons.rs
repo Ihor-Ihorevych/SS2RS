@@ -135,6 +135,12 @@ impl SeatWeapons {
         }
     }
 
+    /// The weapons of the seat `slot`, for a test that puts something in his hands.
+    #[cfg(test)]
+    pub fn of_mut(&mut self, slot: PlayerSlot) -> Option<&mut PlayerWeapons> {
+        self.by_slot.get_mut(&slot)
+    }
+
     /// The shots the seats fired in the last [`Self::step`] (who, which weapon, how many); taken once.
     pub fn take_fired(&mut self) -> Vec<(PlayerSlot, u16, u32)> {
         std::mem::take(&mut self.fired)

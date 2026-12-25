@@ -557,6 +557,15 @@ impl GameplayWorld {
         self.damage_reports.iter().copied()
     }
 
+    /// Whether the next hit on `id` is told to the scripts (`ReportDamage` was asked for and no
+    /// hit has come since).
+    #[must_use]
+    pub fn tells_next_hit(&self, id: EntityId) -> bool {
+        self.puppets.get(&id).is_some_and(|p| p.report_damage)
+            || self.props.get(&id).is_some_and(|p| p.report)
+            || self.static_tells_next_hit(id)
+    }
+
     /// Send the `Damaged` event of every puppet whose armed [`crate::entities::PuppetRuntime::
     /// report_damage`] fired since the last tick (in entity order), so a script handler on it
     /// runs this tick. Called first in [`GameplayWorld::think_triggers`].

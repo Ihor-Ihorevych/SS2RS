@@ -27,6 +27,8 @@ pub const PLAYER_MASS: f32 = 100.0;
 /// The part of the distance to a motor's target position it closes in one step
 /// (`phy_fLimitSp`).
 const POSITION_GAIN: f32 = 0.2;
+/// A body this near to the limit it went past is on it, metres.
+const LIMIT_REACHED: f32 = 1.0e-3;
 /// The step a slider is moved by, seconds.
 pub const SLIDER_STEP: f32 = 1.0 / 60.0;
 
@@ -76,6 +78,7 @@ impl Slider {
         if !(mass > 0.0 && h > 0.0) {
             return;
         }
+        let from = self.offset;
         self.speed -= gravity * self.axis.y * h;
         for motor in motors.iter().filter(|m| m.force > 0.0) {
             let target = match motor.position {
@@ -90,10 +93,22 @@ impl Slider {
             self.speed += (target - self.speed).clamp(-most, most);
         }
         self.offset += self.speed * h;
-        if self.offset <= self.min {
-            (self.offset, self.speed) = (self.min, self.speed.max(0.0));
-        } else if self.offset >= self.max {
-            (self.offset, self.speed) = (self.max, self.speed.min(0.0));
+        // T09-867: the joint's limit acts only on a body that is past it, so one that arrives goes
+        // past by up to a step of its speed and is then led back by [`POSITION_GAIN`] of the rest
+        // each step (`docs/re/bouncer-motor-joint-rules.md` 4.2): the last centimetres by which
+        // the black piano keys of `2_5` reach their detectors. One that lies on it stays there.
+        for (limit, out) in [(self.min, -1.0), (self.max, 1.0)] {
+            let (was, past) = ((from - limit) * out, (self.offset - limit) * out);
+            if past < 0.0 {
+                continue;
+            }
+            if was >= 0.0 {
+                let left = past.min(was * (1.0 - POSITION_GAIN));
+                self.offset = limit + out * if left < LIMIT_REACHED { 0.0 } else { left };
+            }
+            if self.speed * out > 0.0 {
+                self.speed = 0.0;
+            }
         }
     }
 
@@ -274,6 +289,31 @@ mod tests {
         assert!(plate.offset > -0.005, "taken off: {}", plate.offset);
         run(&mut plate, 100.0 + PLAYER_MASS, 1.0);
         assert!(plate.offset < -0.29, "the player: {}", plate.offset);
+    }
+
+    /// T09-867: a plate that sinks fast goes past its limit by less than a step, once, and then
+    /// lies on it.
+    #[test]
+    fn a_plate_arrives_a_little_past_its_limit_and_comes_back_to_it() {
+        let mut plate = Slider::new(Vec3::Y, -0.45, 0.0);
+        let mut deepest = 0.0_f32;
+        for _ in 0..60 {
+            plate.step(150.0, GRAVITY, &held(), SLIDER_STEP);
+            deepest = deepest.min(plate.offset);
+        }
+        assert!(
+            plate.offset > -0.005,
+            "the motor holds it: {}",
+            plate.offset
+        );
+        for _ in 0..60 {
+            plate.step(300.0, GRAVITY, &held(), SLIDER_STEP);
+            deepest = deepest.min(plate.offset);
+        }
+        assert!((-0.55..-0.46).contains(&deepest), "went to {deepest}");
+        assert_eq!(plate.offset, -0.45);
+        plate.step(300.0, GRAVITY, &held(), SLIDER_STEP);
+        assert_eq!(plate.offset, -0.45, "and lies there");
     }
 
     #[test]
