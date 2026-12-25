@@ -38,7 +38,7 @@ const GETS_ON: f32 = 8.0;
 /// A new chapter whose place is farther than this from the player begins there, metres.
 const ELSEWHERE: f32 = 60.0;
 /// The step up between two places of the mesh the player gets over with a jump, metres.
-const HE_CLIMBS: f32 = 1.8;
+pub(super) const HE_CLIMBS: f32 = 1.8;
 /// How many of one spawner's enemies are followed; the rest go at once.
 const OF_ONE: usize = 12;
 /// How near the player must be for an enemy the level itself placed to be asked for.
@@ -104,7 +104,7 @@ impl Track {
     }
 }
 
-fn file_name(path: Option<&str>) -> String {
+pub(super) fn file_name(path: Option<&str>) -> String {
     let path = path.unwrap_or("?");
     let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
     file.split('.').next().unwrap_or(file).to_owned()
@@ -114,7 +114,7 @@ fn flat(a: Vec3, b: Vec3) -> f32 {
     city::flat(a, b)
 }
 
-fn level_filter() -> QueryFilter {
+pub(super) fn level_filter() -> QueryFilter {
     QueryFilter {
         mask: Layers::PLATFORM,
         ..QueryFilter::default()
@@ -122,7 +122,7 @@ fn level_filter() -> QueryFilter {
 }
 
 /// Whether nothing of the level stands between `from` and `to`, but for the last `slack` metres.
-fn sees(world: &QueryWorld, from: Vec3, to: Vec3, slack: f32) -> bool {
+pub(super) fn sees(world: &QueryWorld, from: Vec3, to: Vec3, slack: f32) -> bool {
     let line = to - from;
     Ray::new(from, line)
         .and_then(|ray| world.raycast(&ray, line.length(), &level_filter()))
@@ -137,7 +137,7 @@ fn floor_under(world: &QueryWorld, at: Vec3, down: f32) -> Option<Vec3> {
 }
 
 /// What `p` is doing, for the reader.
-fn doing(p: &PuppetRuntime) -> String {
+pub(super) fn doing(p: &PuppetRuntime) -> String {
     let band = p
         .brain
         .as_ref()
@@ -183,7 +183,7 @@ fn doing(p: &PuppetRuntime) -> String {
 }
 
 /// What stands apart in the enemy's record: why it may have a right to stay where it is.
-fn rights(p: &PuppetRuntime) -> String {
+pub(super) fn rights(p: &PuppetRuntime) -> String {
     let mut out = format!("{:?}", p.senses.sensitivity);
     if p.senses.allowed_moving_range >= 0.0 {
         out += &format!(" ties {:.0}", p.senses.allowed_moving_range);
@@ -216,6 +216,34 @@ fn bound(p: &PuppetRuntime) -> Option<&'static str> {
         (0.0..NEAR)
             .contains(&p.senses.allowed_moving_range)
             .then_some("TIED")
+    }
+}
+
+/// Take `id` and who rides on it out of the fight, as shot dead.
+pub(super) fn kill(d: &mut Driver, id: EntityId) {
+    let session = &mut d.playing_mut().session;
+    let mut all = vec![id];
+    all.extend(session.gameplay().riders_of(id));
+    for id in all {
+        let Some(body) = session.gameplay_mut().puppet_mut(id) else {
+            continue;
+        };
+        // Away from the others: many burst as they die.
+        body.position.y += 300.0;
+        let target = body.target_id();
+        for body in session.gameplay_mut().damage_targets_mut() {
+            if body.target_id() == target {
+                let point = body.position();
+                body.receive_damage(DamageHit {
+                    impulse: None,
+                    amount: i32::MAX as f32,
+                    damage_type: DamageType::Piercing,
+                    dealer: ss2_game::play::PLAYER_TARGET,
+                    direction: Vec3::NEG_Z,
+                    point,
+                });
+            }
+        }
     }
 }
 
@@ -600,30 +628,7 @@ impl Ghost<'_> {
     }
 
     fn kill(&mut self, id: EntityId) {
-        let session = &mut self.d.playing_mut().session;
-        let mut all = vec![id];
-        all.extend(session.gameplay().riders_of(id));
-        for id in all {
-            let Some(body) = session.gameplay_mut().puppet_mut(id) else {
-                continue;
-            };
-            // Away from the others: many burst as they die.
-            body.position.y += 300.0;
-            let target = body.target_id();
-            for body in session.gameplay_mut().damage_targets_mut() {
-                if body.target_id() == target {
-                    let point = body.position();
-                    body.receive_damage(DamageHit {
-                        impulse: None,
-                        amount: i32::MAX as f32,
-                        damage_type: DamageType::Piercing,
-                        dealer: ss2_game::play::PLAYER_TARGET,
-                        direction: Vec3::NEG_Z,
-                        point,
-                    });
-                }
-            }
-        }
+        kill(&mut self.d, id);
     }
 
     /// The enemies that are still followed.

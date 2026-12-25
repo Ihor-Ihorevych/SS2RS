@@ -367,6 +367,48 @@ to place, so an enemy that had seen him goes to where he was last; he goes to wh
 player would stand (in the thing he is to break, or where a wall of the level moves over him); doors, switches and items
 that need a key or a throw are told to the scripts as done.
 
+## Whether anything a script waits for can be left behind
+
+`crates/ss2-app/src/campaign_behind_tests.rs` (T09-876) asks the opposite question: a player who walks on and leaves every
+enemy alive, can he still finish the level? He cannot die, never shoots, and does the next thing a script waits for wherever
+he can get to on foot, past the doors, the barrier fields and the movers as they stand at that moment. When the level lets
+him no farther, each living enemy that a script waits for is asked for: from every part of the level he may be in by then (a
+pit he can drop into and not climb out of is a part of its own), is there still a place he can shoot it from? If not, he is
+walked into that part, and the enemy has 140 seconds to come or to die by itself, and the chapter 700 to end by a script of
+its own. The word after `BEHIND` tells how it went:
+
+| Word | Meaning |
+|---|---|
+| `part of` | the part he was walked into, with what is shut around it |
+| `came`, `died by itself` | it did not hold him |
+| `HELD` | it did neither. `then` tells what its death sets off: only if that is more than its spawner's own events does it hold the level |
+| `THE LEVEL ENDS IT`, `HE GOES ON` | the level went on without its death |
+| `LATE` | somebody a script sends to a marker did not get there in two minutes |
+| `FRIEND FALLS` | a friend came down more than 2.5 m at once, with what a script waits for from him |
+| `NO WAY TO` | an area, an item, a switch or a thing to break that a script waits for and he cannot get to or hit on foot; he is put there, and it goes on |
+
+Read each line beside the level's script. It knows no lifts, jump pads or vehicles, and he may leap where a player would
+not (which places he cannot get to at all is the next tool's question). It fails only on a panic. What it prints is game
+content: keep it out of the repository.
+
+```sh
+SS2_BEHIND_LEVEL=3_3_chaolin_chambers \
+  cargo test --release -p ss2-app --lib nothing_awaited -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_BEHIND_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_BEHIND_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_BEHIND_THROW` | throw every enemy once, up to about this many metres, as a blast or a launcher would | 0: nobody is thrown |
+| `SS2_BEHIND_SECONDS` | how long an enemy out of reach has to come | 140 |
+| `SS2_BEHIND_MOST` | seconds of play from one start | 1800 |
+| `SS2_BEHIND_ALL` | tell also the goals that went well | off |
+| `SS2_BEHIND_EVENTS` | tell every event that a script could wait for | off |
+| `SS2_BEHIND_PART` | `i/n`: every n-th level from number `i` on, counted from 0 | all of them |
+
+A level takes from half a minute to five minutes in an optimised build.
+
 ## Whether a second player meets what the host meets
 
 `crates/ss2-app/src/campaign_guest_tests.rs` (T08-116) plays a level with a real host (the whole app, a hosted game on a
