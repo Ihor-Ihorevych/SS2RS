@@ -24,6 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const SETTLES: f32 = 10.0;
 /// How far a player shoots, metres.
 const SHOOTS: f32 = 100.0;
+/// How fast he runs, metres a second.
+const RUNS: f32 = 10.0;
 /// Seconds somebody may take to where a script waits for him.
 const ARRIVES: f32 = 120.0;
 /// Seconds after which a chapter that ends by itself has done so.
@@ -47,6 +49,8 @@ struct Asks {
     most: f32,
     /// Say every goal, also the ones that went well.
     all: bool,
+    /// Say every event a script could wait for.
+    events: bool,
     /// Throw each enemy once, this far, as a blast or a ride would, metres; 0 for not at all.
     throw: f32,
 }
@@ -63,8 +67,8 @@ struct Ways {
 struct Land {
     /// The place before each on that way.
     before: Vec<Option<usize>>,
-    /// Over which point he gets into each, where the mesh knows no way.
-    leap: Vec<Option<Vec3>>,
+    /// Over which point he gets into each, and whether the mesh knows no way there: a leap.
+    over: Vec<Option<(Vec3, bool)>>,
     /// Metres of walking to each node.
     way: Vec<Option<f32>>,
     /// The part each node belongs to: within one he can go from anywhere to anywhere.
@@ -83,6 +87,8 @@ struct Part {
 
 struct Followed {
     since: f32,
+    /// Where it has been, a place every three metres.
+    trail: Vec<Vec3>,
     source: EntityId,
     judged: bool,
     thrown: bool,
@@ -105,8 +111,12 @@ struct Runner<'a> {
     sums: BTreeMap<String, usize>,
     /// The chapter in which he was last put to a place he could not get to.
     jumped: String,
+    /// How often something shut before him on his way to each goal.
+    turned: BTreeMap<(EntityId, String), usize>,
     /// The leaps he has tried on his own legs, from node to node, and whether he got over.
     leaps: BTreeMap<(usize, usize), bool>,
+    /// How often he has died at each place.
+    died: BTreeMap<[i32; 2], u32>,
 }
 
 impl Ways {
@@ -295,66 +305,98 @@ impl Runner<'_> {
         Some(who)
     }
 
+    /// What stops him on a straight way over a floor.
+    fn leg<S: SpatialQuery>(
+        &self,
+        world: &S,
+        from: Vec3,
+        to: Vec3,
+        filter: &QueryFilter,
+    ) -> Option<(String, Vec3)> {
+        for up in [0.7, 1.4] {
+            let (mut at, to) = (from + Vec3::Y * up, to + Vec3::Y * up);
+            // Past what gives way.
+            for _ in 0..6 {
+                let line = to - at;
+                let hit =
+                    Ray::new(at, line).and_then(|ray| world.raycast(&ray, line.length(), filter));
+                let Some(hit) = hit else {
+                    break;
+                };
+                if hit.collider.is_none() && filter.statics && hit.triangle.is_some() {
+                    return Some((String::new(), hit.point));
+                }
+                if let Some(what) = self.stops(hit.collider) {
+                    return Some((what, hit.point));
+                }
+                at = hit.point + line.normalize_or_zero() * 0.6;
+                if (to - at).dot(line) <= 0.0 {
+                    break;
+                }
+            }
+        }
+        None
+    }
+
     /// Where he can get to from where he stands.
     fn land(&self) -> Land {
         let nodes = &self.nav.mesh().nodes;
         let mut land = Land {
             before: vec![None; nodes.len()],
-            leap: vec![None; nodes.len()],
+            over: vec![None; nodes.len()],
             way: vec![None; nodes.len()],
             part: vec![None; nodes.len()],
             parts: Vec::new(),
             shut: BTreeMap::new(),
         };
         let feet = self.d.session().feet();
-        let far = |&i: &usize| nodes[i].center().distance(feet);
+        // Where the mesh has nothing under him: on his own floor sooner than on the roof.
+        let far = |&i: &usize| {
+            let n = &nodes[i];
+            let x = feet.x.clamp(n.x as f32, n.x as f32 + f32::from(n.width));
+            let z = feet.z.clamp(n.z as f32, n.z as f32 + f32::from(n.depth));
+            let off = Vec3::new(x, n.height_at(x, z), z) - feet;
+            Vec3::new(off.x, off.y * 5.0, off.z).length()
+        };
         let nearest = || (0..nodes.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
         let Some(start) = self.nav.node_at(feet).or_else(nearest) else {
             return land;
         };
+        if far(&start) > 8.0 {
+            eprintln!(
+                "BEHIND NO MESH at {feet:.1}: the nearest is at {:.1}",
+                nodes[start].center()
+            );
+        }
         let fields = self.g().barrier_set();
         let world = fields.around(self.d.session().collision_world(), BarrierMover::Player);
         let moving = QueryFilter {
             statics: false,
             ..level_filter()
         };
-        // What stops him on a straight way over a floor.
-        let leg = |from: Vec3, to: Vec3, filter: &QueryFilter| -> Option<(String, Vec3)> {
-            for up in [0.7, 1.4] {
-                let (mut at, to) = (from + Vec3::Y * up, to + Vec3::Y * up);
-                // Past what gives way.
-                for _ in 0..6 {
-                    let line = to - at;
-                    let hit = Ray::new(at, line)
-                        .and_then(|ray| world.raycast(&ray, line.length(), filter));
-                    let Some(hit) = hit else {
-                        break;
-                    };
-                    if hit.collider.is_none() && filter.statics && hit.triangle.is_some() {
-                        return Some((String::new(), hit.point));
-                    }
-                    if let Some(what) = self.stops(hit.collider) {
-                        return Some((what, hit.point));
-                    }
-                    at = hit.point + line.normalize_or_zero() * 0.6;
-                    if (to - at).dot(line) <= 0.0 {
-                        break;
-                    }
-                }
-            }
-            None
+        let leg = |from: Vec3, to: Vec3, filter: &QueryFilter| self.leg(&world, from, to, filter);
+        // The mesh knows no fields: the middle of the node he stands in may be behind one.
+        let open = |i: &usize| leg(feet, nodes[*i].center(), &moving).is_none();
+        let start = if open(&start) {
+            start
+        } else {
+            let near = (0..nodes.len()).filter(|i| far(i) < 6.0 && open(i));
+            near.min_by(|a, b| far(a).total_cmp(&far(b)))
+                .unwrap_or(start)
         };
-        // The same past what stands alone on the floor: a rock, a pillar.
+        // The same past what stands alone on the floor, a rock, a pillar, or beside the way, as many
+        // a field that lines a wall.
         let round = |from: Vec3, to: Vec3| -> Option<(String, Vec3)> {
             let (what, at) = leg(from, to, &moving)?;
-            if !what.starts_with("door") && !what.starts_with("a barrier") {
+            if !what.starts_with("door") {
                 let line = to - from;
                 let side = line.cross(Vec3::Y).normalize_or_zero();
                 let along = (at - from).dot(line) / line.length_squared().max(0.01);
                 for aside in [1.5, -1.5, 3.0, -3.0] {
                     let via = from + line * along + side * aside;
                     let free = |a: Vec3, b: Vec3| leg(a, b, &level_filter()).is_none();
-                    if free(from, via) && free(via, to) {
+                    let floor = !what.starts_with("a barrier") || self.nav.node_at(via).is_some();
+                    if floor && free(from, via) && free(via, to) {
                         return None;
                     }
                 }
@@ -397,6 +439,13 @@ impl Runner<'_> {
                 }
                 if let Some((what, point)) = stop {
                     if !what.is_empty() {
+                        // Each field once.
+                        let place = format!(" by {:.0}", point / 20.0);
+                        let what = if what.starts_with("a barrier") {
+                            what + &place
+                        } else {
+                            what
+                        };
                         land.shut.entry(what).or_insert(point);
                     }
                     continue;
@@ -406,7 +455,7 @@ impl Runner<'_> {
                     let long = nodes[at].center().distance(nodes[b].center());
                     land.way[b] = Some(so_far + long);
                     land.before[b] = Some(at);
-                    land.leap[b] = drop.then_some(point);
+                    land.over[b] = Some((point, drop));
                     queue.push_back(b);
                 }
             }
@@ -496,6 +545,7 @@ impl Runner<'_> {
                 id,
                 Followed {
                     since: now,
+                    trail: Vec::new(),
                     source,
                     judged: extra,
                     thrown: self.asks.throw <= 0.0,
@@ -503,6 +553,15 @@ impl Runner<'_> {
             );
             if extra {
                 kill(&mut self.d, id);
+            }
+        }
+        let g = self.d.session().gameplay();
+        for (&id, f) in self.seen.iter_mut().filter(|(_, f)| !f.judged) {
+            let Some(at) = g.puppet(id).map(|p| p.position) else {
+                continue;
+            };
+            if f.trail.last().is_none_or(|last| last.distance(at) > 3.0) {
+                f.trail.push(at);
             }
         }
         let ready: Vec<EntityId> = self
@@ -644,15 +703,42 @@ impl Runner<'_> {
     /// `seconds` of play; `false` once the level is over.
     fn play(&mut self, seconds: f32) -> bool {
         let end = self.d.time() + seconds;
-        while self.d.time() < end {
-            if !self.d.frame() || !self.d.on_level() {
+        loop {
+            if !self.d.on_level() {
                 return false;
+            }
+            // A death would put the chapter back to its start.
+            self.d.playing_mut().session.set_cheats(true, false);
+            let deaths = self.d.session().deaths();
+            let feet = self.d.session().feet();
+            let told = self.d.events.len();
+            let goes_on = self.d.frame() && self.d.on_level();
+            if self.asks.events {
+                for ((t, e), object) in self.d.events[told..].iter().zip(&self.d.objects[told..]) {
+                    let of = object.map_or(0, |o| o.index());
+                    eprintln!("BEHIND EVENT {t:.1} {e}#{of}");
+                }
+            }
+            if !goes_on {
+                return false;
+            }
+            if self.d.session().deaths() > deaths {
+                let at = [feet.x, feet.z].map(|v| v.round() as i32);
+                *self.died.entry(at).or_default() += 1;
+                eprintln!(
+                    "BEHIND HE DIED t={:.0} {}/{} at {feet:.1}",
+                    self.d.time(),
+                    self.level,
+                    self.chapter()
+                );
             }
             if self.d.frames.is_multiple_of(6) {
                 self.look();
             }
+            if self.d.time() >= end {
+                return true;
+            }
         }
-        true
     }
 
     /// Where he goes for what `(id, event)` asks of him, if he can get there; else why not.
@@ -763,11 +849,19 @@ impl Runner<'_> {
             .into_iter()
             .filter(|a| of_him(&a.1) && !self.tried.contains(a))
             .filter(|(id, event)| g.puppet(*id).is_none() || event != "Damaged")
+            // A field that kills who touches it is no place to go to.
+            .filter(|(id, _)| g.killers().all(|(killer, ..)| killer != *id))
             .filter(|(id, _)| {
                 let area = g.trigger_areas().find(|(a, _)| a == id);
                 area.is_none_or(|(_, area)| !area.activated)
             })
             .collect()
+    }
+
+    /// Whether something has come up that he can do from where he is: he need not wait then.
+    fn can_go_on(&self, land: &Land) -> bool {
+        let mut goals = self.goals().into_iter();
+        goals.any(|(id, event)| self.place(land, id, &event).is_ok())
     }
 
     /// Do the next thing the scripts wait for, the nearest first; with `anyhow` also one he cannot
@@ -830,6 +924,20 @@ impl Runner<'_> {
                 .collect();
             let near = self.nearest_of(&reached, to);
             eprintln!("BEHIND   at most {}", self.told(&land, near));
+            let told = self.d.events.len().saturating_sub(16);
+            let last: Vec<String> = self.d.events[told..]
+                .iter()
+                .map(|(t, e)| format!("{t:.0} {e}"))
+                .collect();
+            let waited: BTreeSet<String> = self
+                .g()
+                .macros()
+                .awaited_events()
+                .into_iter()
+                .filter(|(_, event)| event.contains("Killed") || event.contains("Spawned"))
+                .map(|(id, event)| format!("{event}@{}", self.name(id)))
+                .collect();
+            eprintln!("BEHIND   last {last:?}\nBEHIND   waited for {waited:?}");
         }
         let node = place.as_ref().ok().and_then(|&to| self.nav.node_at(to));
         if let Some(node) = node.filter(|_| self.asks.all) {
@@ -838,8 +946,20 @@ impl Runner<'_> {
         self.tried.insert((id, event.clone()));
         let seen = format!("{event}@{}", self.g().entity_name(id).unwrap_or("?"));
         let told = self.d.events.len();
-        let to = place.ok().or_else(|| self.g().entity_position(id));
-        if let Some(to) = to {
+        if let (Ok(to), Some(node)) = (&place, node) {
+            if !self.walk(&land, node, *to) {
+                // Another way, or later.
+                let again = self.turned.entry((id, event.clone())).or_default();
+                *again += 1;
+                if *again < 4 {
+                    self.tried.remove(&(id, event));
+                }
+                return true;
+            }
+            if !self.d.on_level() {
+                return true;
+            }
+        } else if let Some(to) = place.ok().or_else(|| self.g().entity_position(id)) {
             self.d.teleport(to + Vec3::Y * 0.05);
         }
         if !self.play(0.5) {
@@ -885,8 +1005,9 @@ impl Runner<'_> {
         way.join(" ")
     }
 
-    /// As far from here as he gets.
+    /// As far from here as he gets in the time it takes him: a door may shut before he is there.
     fn go_far(&mut self) {
+        let (mut under_way, mut tries) = (false, 0);
         loop {
             let land = self.land();
             let far = |i: &usize| land.way[*i].filter(|w| *w < 400.0);
@@ -899,13 +1020,76 @@ impl Runner<'_> {
             if !self.gets_there(&land, node) {
                 continue;
             }
+            if !std::mem::replace(&mut under_way, true) {
+                if !self.play(land.way[node].unwrap_or(0.0) / RUNS) {
+                    return;
+                }
+                continue;
+            }
             let to = self.nav.mesh().nodes[node].center();
             if self.asks.all {
                 eprintln!("BEHIND way {}", self.told(&land, node));
             }
-            self.d.teleport(to + Vec3::Y * 0.05);
+            tries += 1;
+            if tries < 4 && !self.walk(&land, node, to) {
+                continue;
+            }
             return;
         }
+    }
+
+    /// Take him along the way of `land` to `node` and on to `to`, over all that he touches on it.
+    /// `false` if a door shuts before him: he stands there then, and `land` is out of date.
+    fn walk(&mut self, land: &Land, node: usize, to: Vec3) -> bool {
+        let nodes = &self.nav.mesh().nodes;
+        let mut way = vec![(to, false)];
+        let mut at = node;
+        way.push((nodes[at].center(), false));
+        while let (Some(before), Some((over, _))) = (land.before[at], land.over[at]) {
+            for (i, of) in [(at, at), (before, before)] {
+                let on = Vec3::new(over.x, nodes[of].height_at(over.x, over.z), over.z);
+                // A door may stand right on the edge: ask for the whole of the way over it.
+                way.push((on, i == before));
+            }
+            at = before;
+            way.push((nodes[at].center(), false));
+        }
+        way.reverse();
+        let mut here = way[0].0;
+        for (next, edge) in way.into_iter().skip(1) {
+            let shut = {
+                let fields = self.g().barrier_set();
+                let world = fields.around(self.d.session().collision_world(), BarrierMover::Player);
+                let moving = QueryFilter {
+                    statics: false,
+                    ..level_filter()
+                };
+                let on = (next - here).normalize_or_zero() * if edge { 0.6 } else { 0.0 };
+                let stop = self.leg(&world, here, next + on, &moving);
+                stop.filter(|(what, _)| what.starts_with("door") || what.starts_with("a barrier"))
+            };
+            if shut.is_some() {
+                return false;
+            }
+            let steps = here.distance(next).ceil().max(1.0);
+            for i in 1..=steps as usize {
+                self.d
+                    .teleport(here.lerp(next, i as f32 / steps) + Vec3::Y * 0.05);
+                if !self.play(0.0) {
+                    return true;
+                }
+            }
+            for _ in 0..60 {
+                if self.g().current_camera().is_none() {
+                    break;
+                }
+                if !self.play(1.0) {
+                    return true;
+                }
+            }
+            here = next;
+        }
+        true
     }
 
     /// Whether every leap on the way to `node` is one he can make: each is tried once with his own
@@ -913,7 +1097,7 @@ impl Runner<'_> {
     fn gets_there(&mut self, land: &Land, node: usize) -> bool {
         let mut at = node;
         while let Some(before) = land.before[at] {
-            if let Some(over) = land.leap[at] {
+            if let Some((over, true)) = land.over[at] {
                 let made = match self.leaps.get(&(before, at)) {
                     Some(&made) => made,
                     None => {
@@ -1005,6 +1189,10 @@ impl Runner<'_> {
             rights(p),
             doing(p),
         );
+        let trail = &self.seen[&id].trail;
+        let last = &trail[trail.len().saturating_sub(40)..];
+        let way: Vec<String> = last.iter().map(|p| format!("{p:.0}")).collect();
+        eprintln!("BEHIND   its way {}", way.join(" "));
     }
 
     /// Judge the living that a script waits for; `false` if there are none.
@@ -1074,7 +1262,10 @@ impl Runner<'_> {
             land.parts.len(),
             land.parts.iter().map(|p| p.area).sum::<f32>()
         );
-        self.d.teleport(to + Vec3::Y * 0.05);
+        let node = self.nearest_of(inside, middle);
+        if !self.walk(&land, node, to) || !self.d.on_level() {
+            return true;
+        }
         let from = self.d.time();
         lost.retain(|(_, cut)| cut.contains(&part));
         while !lost.is_empty() && self.d.time() - from < self.asks.seconds {
@@ -1082,6 +1273,9 @@ impl Runner<'_> {
                 return true;
             }
             let land = self.land();
+            if self.can_go_on(&land) {
+                return true;
+            }
             // From wherever he can still get to.
             for (id, _) in std::mem::take(&mut lost) {
                 let gone = format!("after {:.0} s", self.d.time() - from);
@@ -1106,6 +1300,10 @@ impl Runner<'_> {
         while !lost.is_empty() && late(self) < SAFETY {
             if !self.play(5.0) {
                 eprintln!("BEHIND THE LEVEL ENDS IT after {:.0} s, left", late(self));
+                return true;
+            }
+            if self.can_go_on(&self.land()) {
+                eprintln!("BEHIND HE GOES ON after {:.0} s", late(self));
                 return true;
             }
             lost.retain(|(id, _)| self.g().puppet(*id).is_some_and(|p| p.alive));
@@ -1179,6 +1377,10 @@ impl Runner<'_> {
             return;
         }
         while self.d.on_level() && self.d.time() < self.asks.most {
+            // The tool takes him off an island again and again: the next start is asked instead.
+            if self.died.values().any(|&times| times > 2) {
+                return;
+            }
             if self.g().current_camera().is_some() {
                 self.play(1.0);
             } else if self.go_on(false) {
@@ -1187,11 +1389,22 @@ impl Runner<'_> {
                 self.play(2.0);
             } else {
                 // A script may only be counting seconds, or a wave be on its way.
-                let mut news = false;
-                for _ in 0..5 {
+                let (mut news, mut quiet) = (false, 0);
+                while quiet < 5 && self.d.time() < self.asks.most {
+                    let told = self.d.events.len();
                     self.play(8.0);
                     if !self.d.on_level() {
                         return;
+                    }
+                    // A spawner that still runs: those after its first dozen go as they come.
+                    let busy = |(_, e): &(f32, String)| {
+                        ["OneSpawned@", "OneKilled@", "Started@"]
+                            .iter()
+                            .any(|b| e.starts_with(b))
+                    };
+                    quiet += 1;
+                    if self.d.events[told..].iter().any(busy) {
+                        quiet = 0;
                     }
                     let mut living = self.awaited().into_iter();
                     news = living.any(|id| self.seen.get(&id).is_none_or(|f| !f.judged))
@@ -1227,6 +1440,7 @@ fn nothing_awaited_is_left_behind() {
         seconds: number("SS2_BEHIND_SECONDS", 140.0),
         most: number("SS2_BEHIND_MOST", 1800.0),
         all: std::env::var_os("SS2_BEHIND_ALL").is_some(),
+        events: std::env::var_os("SS2_BEHIND_EVENTS").is_some(),
         throw: number("SS2_BEHIND_THROW", 0.0),
     };
     let only = std::env::var("SS2_BEHIND_CHAPTER").ok();
@@ -1262,9 +1476,11 @@ fn nothing_awaited_is_left_behind() {
                 tried: BTreeSet::new(),
                 jumped: String::new(),
                 leaps: BTreeMap::new(),
+                turned: BTreeMap::new(),
                 chapters: BTreeSet::new(),
                 friends: BTreeMap::new(),
                 arrivals: BTreeMap::new(),
+                died: BTreeMap::new(),
                 sums: std::mem::take(&mut sums),
             };
             if chapter.is_none() {
