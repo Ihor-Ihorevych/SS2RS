@@ -414,6 +414,8 @@ pub(super) struct Wall {
 
 /// No wall but a floor or a ceiling, for the feelers: the vertical part of its normal is more than this.
 const LEVEL_NORMAL: f32 = 0.7;
+/// A touch no farther ahead than this is beside the flier or behind it, metres.
+const AHEAD: f32 = 1e-3;
 
 /// `aim`, the flight that the flier's mover asks for, turned round what is in its way: the level part
 /// of it by the feelers and the de-blocking (`steer`), the climb as it is.
@@ -444,8 +446,10 @@ pub(super) fn steer_round(
 
 /// Move a flier's body (a ball about the middle of `hull`) from `from` to `to` through the static
 /// world: where it gets to, sliding along what it meets, the first thing that stopped it, and where it
-/// touched the first upright one (for its feelers). A
-/// body that is in something already is held by its middle only (it could never leave otherwise).
+/// touched the upright one that lies farthest ahead (for its feelers). As in the original, a touch that
+/// is not ahead on its way is none: a flier that leaves a deck rolls over the rim, and would follow
+/// it round for good. A body that is in something already is held by its middle only (it could
+/// never leave otherwise).
 ///
 /// (**Stand-in**, T09-814: the ball, not the craft's hull. Only a sphere sweep passes a back face,
 /// and a longer body would be held where the ball passes.)
@@ -467,6 +471,8 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
         ..QueryFilter::default()
     };
     let (mut at, mut rest, mut wall, mut touch) = (from, to - from, None, None);
+    let ahead = Vec3::new(rest.x, 0.0, rest.z).normalize_or_zero();
+    let mut farthest = AHEAD;
     let mut whole = true;
     // The floor, a wall and a corner, and once more for a body that is in one.
     for _ in 0..4 {
@@ -496,8 +502,9 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
             normal: hit.normal,
             triangle: hit.triangle,
         });
-        if hit.normal.y.abs() < LEVEL_NORMAL {
-            touch.get_or_insert(hit.point);
+        let reach = (hit.point - at).dot(ahead);
+        if hit.normal.y.abs() < LEVEL_NORMAL && reach > farthest {
+            (touch, farthest) = (Some(hit.point), reach);
         }
     }
     (at, wall, touch)
