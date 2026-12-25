@@ -6,8 +6,8 @@
 //! first member that parts, and what the app keeps beside the simulation is compared too. Needs the game data and does
 //! nothing without `SS2_AUDIT_LEVEL` (the method is in `docs/SCENARIOS.md`).
 
-use super::*;
 use super::super::save_round_trip_tests::{first_difference, mp, node_diff, seen, state};
+use super::*;
 use ss2_game::mechanisms::MoverState;
 use ss2_game::weapon_state::WeaponState;
 use std::collections::BTreeSet;
@@ -121,7 +121,11 @@ impl Plan {
         if d.on_level() {
             let eye = d.playing_mut().session.camera().position;
             let (yaw, pitch) = self.look;
-            let toward = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), -yaw.cos() * pitch.cos());
+            let toward = Vec3::new(
+                yaw.sin() * pitch.cos(),
+                pitch.sin(),
+                -yaw.cos() * pitch.cos(),
+            );
             d.playing_mut().session.look_at(eye + toward * 10.0);
             d.a.request_weapon_switch(SwitchRequest::Index(self.weapon));
         }
@@ -284,9 +288,16 @@ fn outside(d: &mut Driver) -> Vec<(&'static str, bool, String)> {
         (
             "scope zoomed",
             true,
-            format!("{}", p.sniper_zoom.as_ref().is_some_and(SniperZoom::is_zoomed)),
+            format!(
+                "{}",
+                p.sniper_zoom.as_ref().is_some_and(SniperZoom::is_zoomed)
+            ),
         ),
-        ("looping sounds", true, format!("{:?}", g.looping_static_sounds())),
+        (
+            "looping sounds",
+            true,
+            format!("{:?}", g.looping_static_sounds()),
+        ),
         ("difficulty", true, difficulty),
         (
             "what the player carries to the next level",
@@ -294,7 +305,11 @@ fn outside(d: &mut Driver) -> Vec<(&'static str, bool, String)> {
             format!("{:?}", carry_from_playing(p)),
         ),
         ("debris pieces", true, p.debris.pieces().len().to_string()),
-        ("exit taken, the end", true, format!("{} {}", p.exit_taken, p.the_end)),
+        (
+            "exit taken, the end",
+            true,
+            format!("{} {}", p.exit_taken, p.the_end),
+        ),
         (
             "particles alive (a fresh game has fewer)",
             false,
@@ -337,7 +352,11 @@ fn differences(a: &mut Driver, b: &mut Driver, immediate: bool) -> Vec<String> {
             .unwrap_or(0)
             .saturating_sub(60);
         let cut = |s: &str| s.chars().skip(from).take(160).collect::<String>();
-        lines.push(format!("weapons: {} | {}", cut(&weapons_x), cut(&weapons_y)));
+        lines.push(format!(
+            "weapons: {} | {}",
+            cut(&weapons_x),
+            cut(&weapons_y)
+        ));
     }
     for ((what, from_a), (_, from_b)) in seen(&mut a.a).into_iter().zip(seen(&mut b.a)) {
         if from_a != from_b {
@@ -494,7 +513,8 @@ fn moment(
     let folder = tempfile::tempdir().expect("a folder");
     a.a.save_dir = Some(folder.path().to_path_buf());
     // What was being said: a loaded game has to say it again.
-    let line_at_save = Some(line_of(&a.a.hud.said_text()).to_owned()).filter(|t| t.starts_with("Some(("));
+    let line_at_save =
+        Some(line_of(&a.a.hud.said_text()).to_owned()).filter(|t| t.starts_with("Some(("));
     let began = Instant::now();
     a.a.quick_save();
     let frame_ms = began.elapsed().as_secs_f32() * 1e3;
@@ -562,7 +582,13 @@ fn moment(
             eprintln!("{tag}: no picture {when}");
             return;
         };
-        let name = |what: &str| out.join(format!("{level}_{}_{}.png", tag.len() + passed_name(when), what));
+        let name = |what: &str| {
+            out.join(format!(
+                "{level}_{}_{}.png",
+                tag.len() + passed_name(when),
+                what
+            ))
+        };
         for (what, other) in [("fresh", &y), ("running", &z)] {
             if let Some(how) = picture_difference(&x, other) {
                 eprintln!("{tag}: PICTURE {what} {when}: {how}");
@@ -626,7 +652,12 @@ fn moment(
         }
         play_plan(&mut [&mut *a, &mut b, &mut *running], &mut dice, 2.0);
         report("after a return to the chapter's start", "fresh", a, &mut b);
-        report("after a return to the chapter's start", "running", a, running);
+        report(
+            "after a return to the chapter's start",
+            "running",
+            a,
+            running,
+        );
         // "Restart Level" (the quick restart of T02-049): all three begin the level again.
         for d in [&mut *a, &mut b, &mut *running] {
             d.a.restart_level();
@@ -651,7 +682,14 @@ fn moment(
 }
 
 /// The level `level` (from `chapter`) played for `play` seconds; moments of it compared.
-fn audit(level: &str, chapter: Option<&str>, play: f32, most: usize, seed: u64, totals: &mut Totals) -> Vec<String> {
+fn audit(
+    level: &str,
+    chapter: Option<&str>,
+    play: f32,
+    most: usize,
+    seed: u64,
+    totals: &mut Totals,
+) -> Vec<String> {
     let mut a = Driver::start_at(level, chapter).expect("game data");
     a.a.game.video.max_fps = 0;
     let Some(mut running) = Driver::start_at(level, None) else {
@@ -676,7 +714,16 @@ fn audit(level: &str, chapter: Option<&str>, play: f32, most: usize, seed: u64, 
     // The running app plays something else first: another place, another time.
     play_plan(&mut [&mut running], &mut other, 4.0);
     // The first moment: where the game has just begun.
-    moment(level, "the start", &mut a, &mut running, seed, 5.0, false, totals);
+    moment(
+        level,
+        "the start",
+        &mut a,
+        &mut running,
+        seed,
+        5.0,
+        false,
+        totals,
+    );
     let mut had: BTreeSet<&'static str> = BTreeSet::new();
     let mut taken = 1;
     let mut last = a.time();
@@ -729,7 +776,11 @@ fn audit(level: &str, chapter: Option<&str>, play: f32, most: usize, seed: u64, 
             }
             // A boss is hurt half way, to have a boss half dead.
             let boss = a.session().gameplay().boss().map(|(id, _)| id);
-            let fresh_boss = a.session().gameplay().boss_bar().is_some_and(|(_, h)| h > 0.7);
+            let fresh_boss = a
+                .session()
+                .gameplay()
+                .boss_bar()
+                .is_some_and(|(_, h)| h > 0.7);
             if let Some(id) = boss
                 && fresh_boss
                 && !had.contains("a boss half dead")
@@ -737,7 +788,12 @@ fn audit(level: &str, chapter: Option<&str>, play: f32, most: usize, seed: u64, 
             {
                 p.health = p.max_health * 0.45;
             }
-            let common = ["a weapon being switched", "in the air", "shots under way", "a fight"];
+            let common = [
+                "a weapon being switched",
+                "in the air",
+                "shots under way",
+                "a fight",
+            ];
             let now: Vec<&'static str> = features(&mut a)
                 .into_iter()
                 .filter(|f| !had.contains(f))
@@ -752,7 +808,16 @@ fn audit(level: &str, chapter: Option<&str>, play: f32, most: usize, seed: u64, 
                 had.extend(now.iter().copied());
                 last = a.time();
                 taken += 1;
-                moment(level, &now.join(", "), &mut a, &mut running, seed + taken as u64, 5.0, false, totals);
+                moment(
+                    level,
+                    &now.join(", "),
+                    &mut a,
+                    &mut running,
+                    seed + taken as u64,
+                    5.0,
+                    false,
+                    totals,
+                );
                 let _ = first;
                 break;
             }
@@ -761,7 +826,16 @@ fn audit(level: &str, chapter: Option<&str>, play: f32, most: usize, seed: u64, 
     // The last: after it a death and the level's restart are compared too.
     if a.on_level() {
         arm(&mut a);
-        moment(level, "the end of the play, then a death and a restart", &mut a, &mut running, seed + 99, 5.0, true, totals);
+        moment(
+            level,
+            "the end of the play, then a death and a restart",
+            &mut a,
+            &mut running,
+            seed + 99,
+            5.0,
+            true,
+            totals,
+        );
     }
     eprintln!(
         "AUDIT {name}: moments seen {:?}",
@@ -799,9 +873,16 @@ fn the_save_audit() {
         let began = Instant::now();
         let mut queue: Vec<Option<String>> = vec![None];
         while let Some(chapter) = queue.pop() {
-            eprintln!("AUDIT {level}: {}", chapter.as_deref().unwrap_or("from the start"));
+            eprintln!(
+                "AUDIT {level}: {}",
+                chapter.as_deref().unwrap_or("from the start")
+            );
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let (play, most) = if chapter.is_some() { (play.min(20.0), most.min(3)) } else { (play, most) };
+                let (play, most) = if chapter.is_some() {
+                    (play.min(20.0), most.min(3))
+                } else {
+                    (play, most)
+                };
                 audit(level, chapter.as_deref(), play, most, seed, &mut totals)
             }));
             match result {
@@ -820,7 +901,10 @@ fn the_save_audit() {
                 }
             }
         }
-        eprintln!("AUDIT {level}: done in {:.0} s", began.elapsed().as_secs_f32());
+        eprintln!(
+            "AUDIT {level}: done in {:.0} s",
+            began.elapsed().as_secs_f32()
+        );
     }
     let mut heaviest = totals.costs.clone();
     heaviest.sort_by(|x, y| y.2.cmp(&x.2));

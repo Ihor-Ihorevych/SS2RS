@@ -94,7 +94,11 @@ mod tests {
         said.step(1.0);
         assert_eq!(texts(&said), ["a", "b", "c"]);
         said.step(2.5);
-        assert_eq!(texts(&said), ["b", "c"], "the first is over, the second has run half a second");
+        assert_eq!(
+            texts(&said),
+            ["b", "c"],
+            "the first is over, the second has run half a second"
+        );
         said.step(1.6);
         assert_eq!(texts(&said), ["c"]);
         // A line without a stay stays as long as the HUD's.
@@ -113,7 +117,11 @@ mod tests {
         assert!(said.open().is_empty());
         said.say(&line("b", 3.0));
         said.step(2.9);
-        assert_eq!(texts(&said), ["b"], "the new line starts from its own beginning");
+        assert_eq!(
+            texts(&said),
+            ["b"],
+            "the new line starts from its own beginning"
+        );
     }
 
     #[test]
