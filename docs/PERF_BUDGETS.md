@@ -377,6 +377,51 @@ steps"). The loading screen's frames over 100 ms fell from 9 to 21 to 1 to 7 a l
 in quiet runs. What is left on the main thread is the upload (about 0.75 s), the pipelines and the first level's HUD.
 Not measured: a windowed game, a phone, a machine with 2 cores or a slow disk.
 
+**The first half in parallel (T02-048).** The loading worker's half, from the start of the load to a session ready to
+be entered, was one thread. A throwaway probe on the same laptop (optimised test build, other builds running) said
+where its time went, in ms:
+
+| | `1_1_jungle` | `1_5_city_suburbs` | `5_1_village` | `7_7_mental` |
+|---|---:|---:|---:|---:|
+| the `.wld`: read, unpack, decode | 98 | 132 | 154 | 83 |
+| the world and the records of it | 109 | 113 | 116 | 75 |
+| models (read, decode, build) | 86 | 71 | 73 | 29 |
+| textures and lightmaps | 193 | 196 | 159 | 130 |
+| ground crumbs | 28 | 25 | 148 | 136 |
+| what breakable things turn into | 70 | 64 | 34 | 737 |
+| collision | 115 | 138 | 76 | 3 |
+| boxes of the pieces set apart | 22 | 1 | 7 | 288 |
+| the enemies, props and rides of the session | 409 | 220 | 572 | 595 |
+| cameras, scripts, lengths of sounds | 116 | 100 | 110 | 67 |
+| effects of the level and its fights | 663 | 598 | 576 | 717 |
+
+Reading and unpacking are a small part again; much of the rest was done more than once: the two animation sets the
+bipeds share were decoded 7 to 10 times a load, a kind of enemy's parameter file was opened by each of about ten
+readers, and `7_7_mental` read the model and the texture of one broken tree 134 times. A file is now decoded once a
+load, and the decoding, the crumbs and the shapes run on helper threads (`ss2_core::crew`; as many as T02-047 reads
+ahead with, and those start when these have ended), while the loading thread puts the results together in the order it
+always did. The medians of five loads, the two builds in turns, each a new process whose first load is thrown away:
+
+| Level | 4 cores pinned, 2 helpers: before, after | 12 logical cores, 6 helpers: before, after |
+|---|---:|---:|
+| `1_1_jungle` | 1.59 s, 0.61 s | 2.20 s, 0.63 s |
+| `1_5_city_suburbs` | 1.40 s, 0.60 s | 1.81 s, 0.61 s |
+| `5_1_village` | 1.74 s, 0.77 s | 1.71 s, 0.58 s |
+| `7_7_mental` | 2.93 s, 0.98 s | 2.59 s, 0.59 s |
+
+The five runs of a cell lie within 20 % of each other; other builds shared the machine (the session on 12 cores was the
+busier one: its "before" is slower than that on 4). Without helpers (`SS2_LOAD_WORKERS=0`, 4 cores) the new build takes
+1.18 s in the jungle and 1.53 s in `7_7_mental`: that much is work no longer done twice. The whole load, to the level
+entered (`load_memory_measure`, medians of five in turns), fell on 4 cores from 3.59 to 2.13 s in the jungle and from
+5.49 to 3.04 s in `7_7_mental`, on 12 from 2.85 to 1.43 s in the jungle and from 3.06 to 1.77 s in the village. The
+longest frame of the loading screen is what it was (medians 121 to 143 ms after, 128 to 149 before); the first run of
+the new program had one of 520 and 390 ms, which none of the 24 after it had and which was not looked into. The peak
+working set of the whole load is the same within 4 MiB (medians), the peak private memory 6 to 41 MiB higher; the first
+half alone peaks 6 to 21 MiB higher. A load that is left (Escape, another load, a client's level change) ends within
+0.2 s of it, measured at every 25 ms of two levels; before it ran to its end. What is left is mostly one thread's: the
+`.wld` file and the world made of it (about 0.2 s) and the collision tree (0.1 to 0.15 s, the enemies are read beside
+it). Not measured: a windowed game, a phone, a machine with 2 cores or a slow disk.
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine
