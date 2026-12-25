@@ -6,7 +6,7 @@
 //! 2. The player's own profile in the install (`Content/SeriousSam2/PlayerProfiles/<profile>/Profile.dat`, the one `plp_strActiveProfile` of `Sam2.ini` names):
 //!    for every action the profile gives a keyboard or mouse key, that key replaces the standard one ([`import_profile`]). The gamepad buttons stay.
 //! 3. `bindings.toml` beside the settings file: what the player rebound on the Controls tab. An action it names replaces everything of that action; an
-//!    empty list unbinds it.
+//!    empty list unbinds it. A file saved before a standard binding was added is given it as it is read ([`ADDED`], T10-167).
 //!
 //! The keys of the **Controls** tab are rows of `ss2_ui::settings_model::RowKind::Key`: the text of a row is the names of its keyboard and mouse keys joined
 //! by ` / ` (at most two). The pad's buttons are rows of their own on the **Controller** page (T10-054), as the original has a screen for each; their names
@@ -24,6 +24,41 @@ use ss2_ui::settings_model::{RowKind, RowSpec};
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
 use crate::weapon_keys::SLOT_ACTIONS;
+
+/// What a saved `bindings.toml` knows of the standard bindings: raise it with every line added to [`ADDED`].
+const REVISION: i64 = 1;
+
+/// The standard bindings that came after players could save theirs, and the revision they came with. A file names every action,
+/// so without this list whoever had ever changed a key would never get a button that is new (T10-167).
+const ADDED: [(i64, &str, Binding); 7] = [
+    (1, FIRE, Binding::Key(KeyCode::ControlRight)),
+    (1, ALT_FIRE, Binding::Key(KeyCode::Slash)),
+    (1, GRENADE, Binding::Key(KeyCode::Period)),
+    (
+        1,
+        THIRD_PERSON,
+        Binding::GamepadButton(GamepadButton::North),
+    ),
+    (
+        1,
+        TOGGLE_DUAL,
+        Binding::GamepadButton(GamepadButton::DPadLeft),
+    ),
+    (
+        1,
+        SCOREBOARD,
+        Binding::GamepadButton(GamepadButton::RightStick),
+    ),
+    (1, CHAT, Binding::GamepadButton(GamepadButton::DPadRight)),
+];
+
+/// Whether `binding` is a pad's.
+fn is_pads(binding: &Binding) -> bool {
+    matches!(
+        binding,
+        Binding::GamepadButton(_) | Binding::GamepadAxis { .. }
+    )
+}
 
 /// One action of the Controls tab.
 pub(crate) struct ActionInfo {
@@ -628,6 +663,20 @@ impl KeyMap {
         self
     }
 
+    /// These bindings, just read from a file of `revision`, with the standard ones it could not know. The player's own choices
+    /// come first: nothing is added to an action they unbound, no input that already does something is taken for another action,
+    /// and an action has at most two keys and two buttons, as its row has room for.
+    fn with_added(mut self, revision: i64) -> Self {
+        for (_, action, binding) in ADDED.iter().filter(|(since, _, _)| *since > revision) {
+            let has = self.map.bindings(action);
+            let alike = has.iter().filter(|b| is_pads(b) == is_pads(binding));
+            if !has.is_empty() && alike.count() < 2 && !self.in_use(*binding) {
+                self.map.bind(*action, *binding);
+            }
+        }
+        self
+    }
+
     /// These bindings with the player's `bindings.toml` over them. A missing file changes nothing; a file that cannot be read is logged and ignored.
     #[must_use]
     pub(crate) fn load_over(self, path: Option<&Path>) -> Self {
@@ -642,8 +691,17 @@ impl KeyMap {
                 return self;
             }
         };
+        // One without a number is of a build that wrote none, or was written by hand.
+        let revision = |text: &str| {
+            text.parse::<toml::Table>()
+                .ok()?
+                .get("revision")?
+                .as_integer()
+        };
         match toml::from_str::<ActionMap>(&text) {
-            Ok(file) => self.with_file(&file),
+            Ok(file) => self
+                .with_file(&file)
+                .with_added(revision(&text).unwrap_or(0)),
             Err(e) => {
                 tracing::warn!(
                     "the bindings {} are not understood ({e}); using the defaults",
@@ -670,6 +728,7 @@ impl KeyMap {
             actions.insert(info.id.to_owned(), toml::Value::Array(list));
         }
         let mut file = toml::Table::new();
+        file.insert("revision".to_owned(), toml::Value::Integer(REVISION));
         file.insert("actions".to_owned(), toml::Value::Table(actions));
         let text = toml::to_string(&file).map_err(|e| format!("cannot write the bindings: {e}"))?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
