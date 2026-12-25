@@ -14,7 +14,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::geometry::{Aabb, Capsule, Obb, Ray, SweepHit, closest_points_segment_segment};
+use crate::geometry::{Aabb, Capsule, Obb, Ray, SweepHit, closest_points_segment_segment, is_left};
 use ss2_core::math::Vec3;
 
 /// A set of up to 32 layers, as bits. Things are on layers and a query has a mask: a thing is
@@ -759,6 +759,20 @@ impl Triangle {
     /// those is exact. A capsule that already overlaps the triangle is reported at 0 with the
     /// direction to push it out.
     pub fn sweep_capsule(&self, a: Vec3, b: Vec3, radius: f32, delta: Vec3) -> Option<SweepHit> {
+        self.sweep_capsule_of(None, a, b, radius, delta)
+    }
+
+    /// [`Self::sweep_capsule`] for a part of a body with its middle at `of`: where the triangle goes right through
+    /// the segment, the way out is to the side that middle is on, whichever way the capsule goes (T09-876). With no
+    /// body to ask it is against the movement.
+    fn sweep_capsule_of(
+        &self,
+        of: Option<Vec3>,
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+        delta: Vec3,
+    ) -> Option<SweepHit> {
         if !a.is_finite()
             || !b.is_finite()
             || !delta.is_finite()
@@ -768,7 +782,8 @@ impl Triangle {
             return None;
         }
         let normal = (self.b - self.a).cross(self.c - self.a).try_normalize()?;
-        let away = if normal.dot(delta) <= 0.0 {
+        let side = of.map_or(0.0, |middle| (middle - self.a).dot(normal));
+        let away = if side > 0.0 || (side == 0.0 && normal.dot(delta) <= 0.0) {
             normal
         } else {
             -normal
@@ -1393,14 +1408,15 @@ impl TriMesh {
         delta: Vec3,
         mask: Layers,
     ) -> Option<(SweepHit, u32)> {
-        self.sweep_capsule_of(None, a, b, radius, delta, mask)
+        self.sweep_capsule_of((None, false), a, b, radius, delta, mask)
     }
 
     /// [`TriMesh::sweep_capsule`] for a capsule that is part of a body with its middle at `middle` (T09-870): a
-    /// one-sided triangle that body is behind does not touch it, as in [`TriMesh::sweep_sphere_front`].
+    /// one-sided triangle that body is behind does not touch it, as in [`TriMesh::sweep_sphere_front`]. One that
+    /// `leaves` is not stopped by a triangle it overlaps at the start and moves out of (T09-876).
     pub fn sweep_capsule_of(
         &self,
-        middle: Option<Vec3>,
+        (middle, leaves): (Option<Vec3>, bool),
         a: Vec3,
         b: Vec3,
         radius: f32,
@@ -1425,7 +1441,8 @@ impl TriMesh {
             if !t.aabb().overlaps(&swept) || middle.is_some_and(|m| self.is_behind(i, m)) {
                 return None;
             }
-            t.sweep_capsule(a, b, radius, delta)
+            t.sweep_capsule_of(middle, a, b, radius, delta)
+                .filter(|h| !(leaves && is_left(h.overlapping_at_start, h.normal, delta)))
         })
     }
 

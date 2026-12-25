@@ -487,6 +487,7 @@ pub(crate) fn platforms_only() -> QueryFilter {
         exclude: None,
         front_only: false,
         middle: None,
+        leaves: false,
     }
 }
 
