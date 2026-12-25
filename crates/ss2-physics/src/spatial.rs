@@ -1162,17 +1162,16 @@ impl TriMesh {
         if changes.is_empty() {
             return;
         }
-        let layers = &self.layers;
-        self.bvh.set_item_layers(|&i| {
-            let change = changes.iter().rev().find(|(range, _)| range.contains(&i));
-            change.map(|&(_, solid)| {
-                if solid {
-                    layers[i as usize]
-                } else {
-                    Layers::NONE
-                }
-            })
-        });
+        // Written down by triangle first: a loaded game or a chapter tells of everything in the level that breaks, and
+        // looking each triangle up in that list took a tenth of a second (T02-049).
+        let mut told = vec![None; self.triangles.len()];
+        for (range, solid) in changes {
+            let named = told.iter_mut().zip(&self.layers);
+            for (told, own) in named.skip(range.start as usize).take(range.len()) {
+                *told = Some(if *solid { *own } else { Layers::NONE });
+            }
+        }
+        self.bvh.set_item_layers(|&i| told[i as usize]);
     }
 
     /// How many triangles the mesh has.
@@ -2287,5 +2286,50 @@ mod tests {
             "another layer is not seen"
         );
         assert!(mesh.raycast(&ray, 100.0, Layers::ALL).is_some());
+    }
+
+    /// Of the changes that name a triangle the last one counts, whatever they overlap and however far they reach; one
+    /// that no change names stays as it was.
+    #[test]
+    fn the_last_change_of_a_triangle_counts() {
+        const COUNT: u32 = 60;
+        let corners: Vec<Vec3> = (0..COUNT)
+            .flat_map(|i| {
+                let x = i as f32 * 2.0;
+                [
+                    Vec3::new(x, 0.0, 0.0),
+                    Vec3::new(x + 1.0, 0.0, 0.0),
+                    Vec3::new(x, 1.0, 0.0),
+                ]
+            })
+            .collect();
+        let mut mesh = TriMesh::new(&corners, &(0..COUNT * 3).collect::<Vec<_>>()).unwrap();
+        mesh.set_all_layers(Layers::bit(3));
+        let there = |mesh: &TriMesh, i: u32| {
+            let from = Vec3::new(i as f32 * 2.0 + 0.25, 0.25, 5.0);
+            let ray = Ray::new(from, Vec3::NEG_Z).unwrap();
+            mesh.raycast(&ray, 100.0, Layers::bit(3)).is_some()
+        };
+        let mut rng = Lcg(49);
+        let mut solid = vec![true; COUNT as usize];
+        for _ in 0..40 {
+            let changes: Vec<(Range<u32>, bool)> = (0..rng.below(12))
+                .map(|_| {
+                    let start = rng.below(COUNT + 10);
+                    let end = match rng.below(8) {
+                        0 => u32::MAX,
+                        _ => start + rng.below(9),
+                    };
+                    (start..end, rng.below(2) == 0)
+                })
+                .collect();
+            mesh.set_solid(&changes);
+            for (i, was) in (0..COUNT).zip(&mut solid) {
+                if let Some((_, now)) = changes.iter().rev().find(|(r, _)| r.contains(&i)) {
+                    *was = *now;
+                }
+                assert_eq!(there(&mesh, i), *was, "triangle {i} after {changes:?}");
+            }
+        }
     }
 }

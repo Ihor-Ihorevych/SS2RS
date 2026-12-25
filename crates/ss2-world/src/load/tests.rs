@@ -3911,9 +3911,10 @@ fn a_load_given_up_at_any_file_ends_there() {
     }
 }
 
-/// A placement added from a model read once is the one added from a model read for it.
+/// T02-049: a substitute is read once and is in the scene once, however many placements stand on it, and each of them is
+/// the one a model read for it alone would give.
 #[test]
-fn a_copy_of_a_substitute_read_once_is_the_one_read_for_it() {
+fn placements_of_one_substitute_share_the_model_that_was_read() {
     let vfs = CountingVfs::new(&all_files());
     let (path, missing) = (
         VfsPath::new(BOX_MDL).unwrap(),
@@ -3928,14 +3929,15 @@ fn a_copy_of_a_substitute_read_once_is_the_one_read_for_it() {
         scale: Vec3::ONE,
     };
 
-    let read = SubstituteModels::read(
+    let (models, textures) = (each.models.len(), each.textures.len());
+    let mut read = SubstituteModels::read(
         &vfs,
         &[path.clone(), missing.clone(), path.clone()],
         &OPTIONS,
     );
     for n in 0..3 {
         copied
-            .add_movable_copy(&read, &path, at(n as f32), n)
+            .add_movable_substitute(&mut read, &path, at(n as f32), n)
             .unwrap();
     }
     assert_eq!(vfs.reads(BOX_MDL), before + 1);
@@ -3943,13 +3945,39 @@ fn a_copy_of_a_substitute_read_once_is_the_one_read_for_it() {
         each.add_movable_model(&vfs, &path, &OPTIONS, at(n as f32), n)
             .unwrap();
     }
-    assert_eq!(copied, each);
+    assert_eq!(copied.models.len(), models + 1, "one model for the three");
+    assert_eq!(each.models.len(), models + 3);
+    let one = (each.textures.len() - textures) / 3;
+    assert_eq!(
+        copied.textures.len(),
+        textures + one,
+        "and its textures once"
+    );
     assert_eq!(copied.movable.instances.len(), 3);
+    for (shared, own) in copied.movable.instances.iter().zip(&each.movable.instances) {
+        assert_eq!(shared.model as usize, models);
+        assert_eq!(
+            Instance {
+                model: own.model,
+                ..*shared
+            },
+            *own
+        );
+        let (a, b) = (
+            &copied.models[shared.model as usize],
+            &each.models[own.model as usize],
+        );
+        assert_eq!(a.collision, b.collision);
+        assert_eq!(a.parts.len(), b.parts.len());
+        for (a, b) in a.parts.iter().zip(&b.parts) {
+            assert_eq!(a.mesh, b.mesh);
+        }
+    }
 
     let why = |result: Result<()>| result.unwrap_err().to_string();
     assert_eq!(
-        why(copied.add_movable_copy(&read, &missing, at(0.0), 9)),
+        why(copied.add_movable_substitute(&mut read, &missing, at(0.0), 9)),
         why(each.add_movable_model(&vfs, &missing, &OPTIONS, at(0.0), 9))
     );
-    assert_eq!(copied, each);
+    assert_eq!(copied.movable.instances.len(), 3, "nothing was placed");
 }

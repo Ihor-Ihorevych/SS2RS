@@ -61,6 +61,26 @@ pub(crate) struct DebrisView {
 }
 
 impl DebrisView {
+    /// What was read of the pieces, for another game in the same level (T02-049): none has flown yet.
+    pub(crate) fn begun_anew(self) -> Self {
+        let Self {
+            debris: _,
+            breaking,
+            bodies,
+            puppets,
+            models,
+            uploaded_for,
+        } = self;
+        Self {
+            debris: Debris::default(),
+            breaking,
+            bodies,
+            puppets,
+            models: models.begun_anew(),
+            uploaded_for,
+        }
+    }
+
     /// Keep what the model at `model` does as it breaks (`config`: its destruction configuration, `None` for a model
     /// without one). Returns the models of its pieces, for [`Self::load_piece`].
     pub(crate) fn prepare_break(

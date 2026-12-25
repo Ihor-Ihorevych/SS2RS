@@ -195,11 +195,11 @@ pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usi
     let mut count = apart.len();
     let later = apart.values().flat_map(|(chain, _)| chain.iter().skip(1));
     let later: Vec<VfsPath> = later.filter_map(|p| VfsPath::new(&p.model).ok()).collect();
-    let later = SubstituteModels::read(vfs, &later, &options);
+    let mut later = SubstituteModels::read(vfs, &later, &options);
     for (serial, (chain, at)) in &apart {
         for phase in chain.iter().skip(1) {
             let added = VfsPath::new(&phase.model)
-                .and_then(|p| scene.add_movable_copy(&later, &p, *at, *serial));
+                .and_then(|p| scene.add_movable_substitute(&mut later, &p, *at, *serial));
             if let Err(e) = added {
                 tracing::warn!(error = %e, path = %phase.model, "T09-027c: a substitute model could not be read");
                 break;

@@ -605,26 +605,33 @@ impl LevelScene {
         transform: Transform,
         entity: u32,
     ) -> Result<()> {
-        let read = SubstituteModels::read(vfs, std::slice::from_ref(path), options);
-        self.add_movable_copy(&read, path, transform, entity)
+        let mut read = SubstituteModels::read(vfs, std::slice::from_ref(path), options);
+        self.add_movable_substitute(&mut read, path, transform, entity)
     }
 
-    /// [`Self::add_movable_model`] of a model that was read already: every placement gets a copy of its own, as if it
-    /// had been read for it.
+    /// [`Self::add_movable_model`] of a model that was read already for this scene: the first placement of it brings it
+    /// into the scene, and those after it stand on the same one (T02-049).
     ///
     /// # Errors
     /// When the model could not be read, or was not asked for.
-    pub fn add_movable_copy(
+    pub fn add_movable_substitute(
         &mut self,
-        models: &SubstituteModels,
+        models: &mut SubstituteModels,
         path: &VfsPath,
         transform: Transform,
         entity: u32,
     ) -> Result<()> {
         let unread = |why: &str| Error::invalid("substitute model", why.to_owned());
-        let alone = models.0.get(path).ok_or_else(|| unread("not read"))?;
-        let added = self.append(alone.clone()).pop();
-        let model = added.unwrap_or_else(|| Err(unread("not read")))?;
+        let substitute = models.0.get_mut(path).ok_or_else(|| unread("not read"))?;
+        let model = match substitute {
+            Substitute::InScene(model) => *model,
+            Substitute::Read(alone) => {
+                let added = self.append(alone.clone()).pop();
+                let model = added.unwrap_or_else(|| Err(unread("not read")))?;
+                *substitute = Substitute::InScene(model);
+                model
+            }
+        };
         let collidable = self
             .models
             .get(model as usize)
@@ -714,10 +721,19 @@ impl Apart {
     }
 }
 
-/// Models read once to be added to a scene as often as it needs them ([`LevelScene::add_movable_copy`], T02-048): a
-/// late level places a tree a hundred times that turns into the same model when it breaks.
+/// Models read once to be placed in one scene as often as it needs them ([`LevelScene::add_movable_substitute`],
+/// T02-048): a late level places a tree a hundred times that turns into the same model when it breaks.
 #[derive(Clone, Debug)]
-pub struct SubstituteModels(BTreeMap<VfsPath, Apart>);
+pub struct SubstituteModels(BTreeMap<VfsPath, Substitute>);
+
+/// One of the [`SubstituteModels`].
+#[derive(Clone, Debug)]
+enum Substitute {
+    /// Not placed yet.
+    Read(Apart),
+    /// Its place in [`LevelScene::models`].
+    InScene(u32),
+}
 
 impl SubstituteModels {
     /// Read the `.mdl` files at `paths`, with their collision and their textures, each on its own.
@@ -729,7 +745,7 @@ impl SubstituteModels {
         let mut models = BTreeMap::new();
         let read = |path: &VfsPath| Apart::read(vfs, std::slice::from_ref(path), options);
         in_order(&paths, KEPT, read, |path, apart| {
-            models.insert(path.clone(), apart);
+            models.insert(path.clone(), Substitute::Read(apart));
         });
         Self(models)
     }
