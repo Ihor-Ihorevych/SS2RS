@@ -851,6 +851,15 @@ impl Bot {
             return;
         }
         let _ = (id, invulnerable, state);
+        // A player flies out of the way of what is shot at him; the tool cannot, so the helicopter is mended below
+        // half (counted, and said in the summary).
+        if let Some(ride) = d.session().riding()
+            && let Some(r) = d.playing_mut().session.gameplay_mut().puppet_mut(ride)
+            && r.health < r.max_health * 0.5
+        {
+            r.health = r.max_health;
+            self.mended += 1;
+        }
         let aim = d.session().gameplay().puppet(id).map(|p| p.aim_point()).unwrap_or(at);
         d.playing_mut().session.look_at(aim);
         // One press a shot: the fire key starts the rockets' series.
@@ -924,7 +933,7 @@ fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
     let mut d = start_driver(level)?;
     d.refill_to_the_most();
     let mut w = Watch::new(level);
-    let bot = Bot::new(level);
+    let mut bot = Bot::new(level);
     // What the arena puts into the player's hands.
     if let Some(p) = d.playing()
         && let Some(weapons) = p.weapons.as_ref()
@@ -1070,13 +1079,28 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
             w.say(&d, &format!("ACTION {action:?} at change {nth} ({}); before: {}", w.marks[nth].1, snapshot(&d)));
             match action {
                 Action::Die => {
-                    // A fall from high up kills (there is no way in to hurt the player from outside).
+                    // Nothing outside hurts the player, so he is left at one point of health beside the boss (or in
+                    // a ride at one point) until something kills him.
                     deaths = d.session().deaths();
                     d.refill = (1.0, 0.0);
-                    let feet = d.session().feet();
-                    d.teleport(feet + Vec3::new(0.0, 900.0, 0.0));
-                    let until = d.time() + 15.0;
-                    while d.time() < until && d.session().deaths() == deaths && d.frame() {}
+                    let until = d.time() + 60.0;
+                    let mut next_move = 0.0;
+                    while d.time() < until && d.session().deaths() == deaths {
+                        if let Some(ride) = d.session().riding() {
+                            if let Some(r) = d.playing_mut().session.gameplay_mut().puppet_mut(ride) {
+                                r.health = 1.0;
+                            }
+                        } else if d.time() >= next_move
+                            && let Some((id, ..)) = boss_view(&d)
+                            && let Some(at) = d.session().gameplay().puppet(id).map(|p| p.position)
+                        {
+                            d.teleport(at + Vec3::new(8.0, 1.0, 0.0));
+                            next_move = d.time() + 2.0;
+                        }
+                        if !d.frame() {
+                            break;
+                        }
+                    }
                     w.say(&d, &format!("the player died: deaths {} -> {}", deaths, d.session().deaths()));
                     d.refill_to_the_most();
                 }
@@ -1175,6 +1199,7 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
         w.say(&d, &format!("statistics {:?}", p.session.level_statistics(0)));
     }
     w.sum_up(&d);
+    w.say(&d, &format!("the player's ride was mended {} times (a stand-in for flying out of the way)", bot.mended));
     if d.playing().is_some() && !d.on_level() {
         d.run_until(30.0, |d| d.playing().is_none());
     }
@@ -1233,7 +1258,8 @@ fn every_boss_fight() {
             "list" => eprintln!("{name}: {level}"),
             "fight" => fight(level),
             "death" => at_every_change(level, Action::Die),
-            "scene" => at_every_change(level, Action::KillBoss),
+            "scene" => at_every_change(level, Action::Wound),
+            "hit" => at_every_change(level, Action::KillBoss),
             "leave" => at_every_change(level, Action::Leave),
             "wound" => at_every_change(level, Action::Wound),
             "save" => at_every_change(level, Action::SaveLoad),
