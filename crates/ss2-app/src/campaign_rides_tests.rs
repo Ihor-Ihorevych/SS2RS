@@ -244,7 +244,7 @@ impl Rig {
             self.d.key(key, true);
         }
         let end = self.d.time() + seconds;
-        let mut out = Vec::new();
+        let mut out: Vec<Sample> = Vec::new();
         let trace = std::env::var_os("SS2_RIDES_TRACE").is_some();
         while self.d.time() < end {
             if let Some(direction) = look
