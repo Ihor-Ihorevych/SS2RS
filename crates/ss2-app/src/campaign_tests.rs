@@ -29,6 +29,9 @@ mod pyramid;
 #[path = "boss_full_tests.rs"]
 mod boss_full;
 
+#[path = "boss_fights_tests.rs"]
+mod boss_fights;
+
 #[path = "campaign_city_tests.rs"]
 mod city;
 
