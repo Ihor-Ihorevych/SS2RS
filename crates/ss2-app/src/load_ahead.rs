@@ -24,8 +24,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use ss2_render_api::scene_data::TextureData;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, StandaloneModel, load_standalone_model};
+
+use crate::viewmodel::WeaponFiles;
 
 /// How many steps ahead of the main thread the workers may be: what waits in memory is the work of at most this many
 /// steps.
@@ -68,6 +71,19 @@ impl Prepared {
         let (_, _, value) = self.items.swap_remove(at);
         self.hits += 1;
         value.downcast::<T>().ok().map(|boxed| *boxed)
+    }
+
+    /// The pictures in what is set aside, for [`crate::late_steps`] to send to the graphics card before the step does.
+    pub(crate) fn pictures(&self) -> Vec<&TextureData> {
+        let mut out = Vec::new();
+        for (_, _, value) in &self.items {
+            if let Some(model) = value.downcast_ref::<StandaloneModel>() {
+                out.extend(&model.textures);
+            } else if let Some(files) = value.downcast_ref::<Option<WeaponFiles>>() {
+                out.extend(files.iter().flat_map(WeaponFiles::textures));
+            }
+        }
+        out
     }
 
     /// Run `step` with what is set aside here to be found by [`taken`] on this thread. What it did not take, and how
@@ -345,7 +361,6 @@ impl LoadAhead {
     }
 
     /// Whether the step `key` is read (or failed).
-    #[cfg(test)]
     pub(crate) fn done(&self, key: &str) -> bool {
         let inner = self.shared.lock();
         inner

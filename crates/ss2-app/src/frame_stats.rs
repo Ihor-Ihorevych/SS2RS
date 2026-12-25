@@ -12,6 +12,7 @@
 use std::time::{Duration, Instant};
 
 use crate::frame_reads::FrameReads;
+use ss2_render::made::Made;
 
 /// How much frame time one report covers.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
@@ -88,6 +89,8 @@ pub(crate) struct FrameStats {
     longest_step: (Duration, &'static str),
     /// What the frame in progress read from the archives (T03-098).
     reads: FrameReads,
+    /// What it made on the graphics card (T03-109).
+    made: Made,
     /// When the last hitch was logged.
     slow_logged: Option<Instant>,
     /// Hitches since then that the rate limit kept out of the log.
@@ -98,6 +101,9 @@ pub(crate) struct FrameStats {
     /// What the last frame of play read, for the same.
     #[cfg(test)]
     pub(crate) last_reads: FrameReads,
+    /// And what it made.
+    #[cfg(test)]
+    pub(crate) last_made: Made,
 }
 
 impl FrameStats {
@@ -169,6 +175,10 @@ impl FrameStats {
                 reads.longest.1
             );
         }
+        // T03-109: and what has to be made for the graphics card is the next.
+        if self.made.count() > 0 {
+            line += &format!("; made on the graphics card: {}", self.made);
+        }
         if unlogged > 0 {
             line += &format!("; {unlogged} more since the last line");
         }
@@ -182,6 +192,15 @@ impl FrameStats {
             self.last_reads = reads.clone();
         }
         self.reads = reads;
+    }
+
+    /// What the frame in progress made on the graphics card.
+    pub(crate) fn record_made(&mut self, made: Made) {
+        #[cfg(test)]
+        {
+            self.last_made = made;
+        }
+        self.made = made;
     }
 
     /// A named step of the frame in progress took `time`.
@@ -229,6 +248,7 @@ impl FrameStats {
         }
         self.longest_step = Default::default();
         self.reads = FrameReads::default();
+        self.made = Made::default();
     }
 
     /// Forget the frame in progress: it was not one of play.
@@ -238,6 +258,7 @@ impl FrameStats {
         self.current = Default::default();
         self.longest_step = Default::default();
         self.reads = FrameReads::default();
+        self.made = Made::default();
     }
 
     /// Mean, 99th percentile (nearest rank) and worst of every stage over the kept frames; zeros without one.
@@ -449,6 +470,7 @@ mod tests {
             count: 3,
             total: ms(48),
             longest: (ms(40), "models/gun.mdl".to_owned()),
+            files: Vec::new(),
         });
         let line = stats.slow_frame(start).expect("a hitch");
         assert!(

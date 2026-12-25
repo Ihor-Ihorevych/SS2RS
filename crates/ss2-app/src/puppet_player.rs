@@ -30,6 +30,7 @@ use ss2_game::third_person::{self, BodyAnimation, DrawnTool, PLAYER_MODEL, PLAYE
 use ss2_render_api::particles::ParticleVertex;
 
 use super::*;
+use crate::load_ahead::Prepared;
 use crate::muzzle::{Flare, flare_of};
 use crate::outline_shadow::Pose;
 use crate::projectile_render::GlowRun;
@@ -115,6 +116,13 @@ pub(crate) struct PlayerParts {
     animations: BTreeMap<String, Option<BodyAnimation>>,
     /// The flashing slots of each weapon model, by the tool's path in lower case (`None`: the model has none).
     flash_slots: BTreeMap<String, Option<Vec<FlashSlot>>>,
+    /// The tools each weapon puts in the right and the left hand.
+    tools: BTreeMap<u16, [Option<DrawnTool>; 2]>,
+    /// The flares' pictures by path, for one world generation.
+    pictures: BTreeMap<String, Option<TextureHandle>>,
+    pictures_for: Option<u64>,
+    /// The beam of a beam gun seen from outside.
+    beam: beam::BeamParts,
     /// Where a character that was chosen after the level began is read from, on a thread of its own (T03-098).
     background: Option<Arc<dyn Vfs>>,
     /// The bodies being read that way, by the model's path.
@@ -174,16 +182,68 @@ impl PlayerParts {
             })
             .clone()
     }
+
+    /// The tools `weapon` puts in the right and the left hand, read the first time.
+    fn tools(&mut self, vfs: &dyn Vfs, weapon: u16) -> &[Option<DrawnTool>; 2] {
+        self.tools.entry(weapon).or_insert_with(|| {
+            crate::load_ahead::memo(TOOLS, &weapon.to_string(), || drawn_tools(vfs, weapon))
+        })
+    }
+
+    /// The pictures of the flares and beams, those of another world gone.
+    fn pictures(&mut self, renderer: &Renderer) -> &mut BTreeMap<String, Option<TextureHandle>> {
+        let generation = renderer.world_generation();
+        if self.pictures_for != Some(generation) {
+            self.pictures.clear();
+            self.pictures_for = Some(generation);
+        }
+        &mut self.pictures
+    }
+
+    /// The flare's picture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
+    fn picture(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        path: &str,
+    ) -> Option<TextureHandle> {
+        let pictures = self.pictures(renderer);
+        crate::particles_view::picture(pictures, renderer, Some(vfs), path)
+    }
+}
+
+/// The name the tools of a weapon are set aside under by a plan, with the weapon's number.
+const TOOLS: &str = "tools in hand";
+
+/// The tools `weapon` puts in the right and the left hand.
+fn drawn_tools(vfs: &dyn Vfs, weapon: u16) -> [Option<DrawnTool>; 2] {
+    let (right, left) = third_person::weapon_tools(vfs, weapon);
+    [right, left].map(|path| Some(drawn_tool(vfs, &path?)))
+}
+
+/// Set the tools of `weapon` aside for the step that needs them.
+pub(crate) fn plan_tools(vfs: &dyn Vfs, weapon: u16, out: &mut Prepared) {
+    out.put(TOOLS, &weapon.to_string(), drawn_tools(vfs, weapon));
 }
 
 impl PuppetModelCache {
+    /// Read which tools `weapon` puts in the hands and how they are drawn: asked for at every change of weapon, whether
+    /// a body is seen or not (T03-109).
+    pub(crate) fn read_tools(&mut self, vfs: &dyn Vfs, weapon: u16) {
+        self.players.tools(vfs, weapon);
+    }
+
     /// The slots of the weapon model of `tool` that flash. The tool itself is read by then, or its model is read here.
     fn flashes(&mut self, vfs: &dyn Vfs, tool: &str) -> &[FlashSlot] {
         let models = &self.tool_models;
         self.players
             .flash_slots
             .entry(tool.to_ascii_lowercase())
-            .or_insert_with(|| read_flash_slots(vfs, tool, models))
+            .or_insert_with(|| {
+                crate::load_ahead::memo(FLASH_SLOTS, &crate::load_ahead::key_of(tool), || {
+                    read_flash_slots(vfs, tool, models)
+                })
+            })
             .as_deref()
             .unwrap_or_default()
     }
@@ -274,11 +334,56 @@ pub(crate) fn preload_held(
     cache: &mut PuppetModelCache,
     weapon: u16,
 ) {
-    let (right, left) = third_person::weapon_tools(vfs, weapon);
-    let tools: Vec<String> = right.into_iter().chain(left).collect();
+    let tools = cache.players.tools(vfs, weapon).iter().flatten();
+    let tools: Vec<String> = tools.map(|tool| tool.path.clone()).collect();
     cache.load_tools(renderer, vfs, &tools);
     for tool in &tools {
-        cache.flashes(vfs, tool);
+        let flares = cache.flashes(vfs, tool).iter();
+        let pictures: Vec<String> = flares.filter_map(|s| s.flare.texture.clone()).collect();
+        for path in pictures {
+            cache.players.picture(renderer, vfs, &path);
+        }
+    }
+    if weapon == ss2_game::beam_gun::BEAM_GUN {
+        cache.players.preload_beam(renderer, vfs, &tools);
+    }
+}
+
+/// The name the slots of a tool that flash are set aside under by a plan, with the tool's path.
+const FLASH_SLOTS: &str = "flash slots";
+
+/// All of [`preload_held`] that needs no renderer, for a thread to do ([`crate::load_ahead_plans`]).
+pub(crate) fn plan_held(vfs: &dyn Vfs, weapon: u16, out: &mut Prepared) {
+    let tools = drawn_tools(vfs, weapon);
+    let paths: Vec<String> = tools.iter().flatten().map(|t| t.path.clone()).collect();
+    out.put(TOOLS, &weapon.to_string(), tools);
+    if weapon == ss2_game::beam_gun::BEAM_GUN {
+        beam::plan_beam(vfs, &paths, out);
+    }
+    let mut models: BTreeMap<String, ToolModel> = BTreeMap::new();
+    for ctl in paths {
+        let tool = VfsPath::new(&ctl).ok().and_then(|p| vfs.read(&p).ok());
+        let tool = tool.and_then(|b| ss2_format_rsc::CharacterTool::from_bytes(&b).ok());
+        if let Some(model) = tool.and_then(|tool| tool.model) {
+            models.entry(model.to_ascii_lowercase()).or_insert_with(|| {
+                let built = read_static(vfs, &model);
+                let rest = built.as_ref().and_then(ToolRest::of).map(Arc::new);
+                if let Some(built) = built {
+                    out.put("model", &crate::load_ahead::key_of(&model), built);
+                }
+                ToolModel {
+                    parts: Arc::default(),
+                    rest,
+                }
+            });
+        }
+        let slots = read_flash_slots(vfs, &ctl, &models);
+        for slot in slots.iter().flatten() {
+            if let Some(path) = &slot.flare.texture {
+                crate::particles_view::plan_picture(vfs, path, out);
+            }
+        }
+        out.put(FLASH_SLOTS, &crate::load_ahead::key_of(&ctl), slots);
     }
 }
 
@@ -322,8 +427,6 @@ pub(crate) struct PlayerBody {
     tools_for: Option<(Option<u16>, Option<u16>, bool)>,
     /// The `.ctl` paths of the tools in the right and the left hand.
     hands: [Option<String>; 2],
-    /// Each tool's draw and store terms, blend flags and limb, by path.
-    draws: BTreeMap<String, DrawnTool>,
     /// Where he stands and his pose this frame, for his tools.
     transform: Mat4,
     palette: Vec<Mat4>,
@@ -335,9 +438,6 @@ pub(crate) struct PlayerBody {
     /// The animation clock at the last update.
     clock: Option<f64>,
     pending: Vec<PendingFlash>,
-    /// The flares' textures by path, for one world generation.
-    textures: BTreeMap<String, Option<TextureHandle>>,
-    textures_for: Option<u64>,
     rolls: u64,
     /// The body of another player (T08-041): drawn whenever that player lives, whatever the view.
     other_player: bool,
@@ -364,12 +464,6 @@ pub(crate) const REMOTE_FLASH_GAP: f32 = 0.08;
 /// Whether a flash may be shown at `time` after one at `last` (T08-048).
 pub(crate) fn remote_flash_due(last: Option<f32>, time: f32) -> bool {
     last.is_none_or(|l| time - l >= REMOTE_FLASH_GAP || time < l)
-}
-
-/// The tool a weapon puts in one hand: its right-hand tool in the right, its left-hand tool in the left.
-fn hand_tool(vfs: &dyn Vfs, weapon: Option<u16>, left: bool) -> Option<String> {
-    let (right, left_tool) = third_person::weapon_tools(vfs, weapon?);
-    if left { left_tool } else { right }
 }
 
 /// The draw and store terms, their blend flags and the limb of the tool at `path` (none when it cannot be read).
@@ -548,7 +642,7 @@ impl PlayerBody {
         behind: bool,
     ) {
         if self.tools_for != Some((right, left, busy)) {
-            self.take_in_hands(vfs, (right, left), busy, behind);
+            self.take_in_hands(vfs, cache, (right, left), busy, behind);
         }
         // Their models are read only once he is drawn (T03-047): in first person nothing shows them, and reading
         // them held the frame of a switch.
@@ -567,28 +661,23 @@ impl PlayerBody {
     fn take_in_hands(
         &mut self,
         vfs: &dyn Vfs,
+        cache: &mut PuppetModelCache,
         (right, left): (Option<u16>, Option<u16>),
         busy: bool,
         behind: bool,
     ) {
         let first = self.tools_for.is_none();
         self.tools_for = Some((right, left, busy));
-        self.hands = [hand_tool(vfs, right, false), hand_tool(vfs, left, true)];
-        let paths: Vec<String> = self.hands.iter().flatten().cloned().collect();
+        // A weapon's right-hand tool in the right hand, its left-hand tool in the left.
+        let [right, left] = [(right, 0), (left, 1)]
+            .map(|(weapon, hand)| cache.players.tools(vfs, weapon?)[hand].clone());
+        self.hands = [&right, &left].map(|tool| Some(tool.as_ref()?.path.clone()));
         // The weapons are put away while the hands carry a prop.
-        let held: Vec<DrawnTool> = if busy {
-            Vec::new()
-        } else {
-            paths
-                .iter()
-                .map(|p| {
-                    self.draws
-                        .entry(p.to_ascii_lowercase())
-                        .or_insert_with(|| drawn_tool(vfs, p))
-                        .clone()
-                })
-                .collect()
-        };
+        let held: Vec<DrawnTool> = [right, left]
+            .into_iter()
+            .flatten()
+            .filter(|_| !busy)
+            .collect();
         if let Some(a) = self.animation.as_mut() {
             a.hold(&held, first || !behind);
         }
@@ -858,36 +947,6 @@ impl PlayerBody {
         left
     }
 
-    /// The textures of another world are gone.
-    fn forget_old_textures(&mut self, renderer: &Renderer) {
-        let generation = renderer.world_generation();
-        if self.textures_for != Some(generation) {
-            self.textures.clear();
-            self.textures_for = Some(generation);
-        }
-    }
-
-    /// The flare's texture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
-    fn texture(
-        &mut self,
-        renderer: &mut Renderer,
-        vfs: &dyn Vfs,
-        path: &str,
-    ) -> Option<TextureHandle> {
-        self.forget_old_textures(renderer);
-        *self
-            .textures
-            .entry(path.to_ascii_lowercase())
-            .or_insert_with(|| {
-                crate::particles_view::read_texture(vfs, path)
-                    .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
-                    .map_err(|e| {
-                        tracing::warn!(texture = %path, error = %e, "flare texture not loaded");
-                    })
-                    .ok()
-            })
-    }
-
     /// The flashes due by `time` on the weapons in his hands (module docs, "Muzzle flashes"), as world-space blended
     /// triangles for this frame only.
     pub(crate) fn flash_glow(
@@ -935,7 +994,7 @@ impl PlayerBody {
                 })
                 .collect();
             let (blend, texture) = (flare.blend, flare.texture.clone());
-            let texture = texture.and_then(|t| self.texture(renderer, vfs, &t));
+            let texture = texture.and_then(|t| cache.players.picture(renderer, vfs, &t));
             runs.push(GlowRun {
                 tiled: false,
                 texture,

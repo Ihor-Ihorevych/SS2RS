@@ -620,6 +620,35 @@ impl ContactAudio {
         }
     }
 
+    /// The same for `material`, which the model at `model` is of: a prop's, a door's or a mover's part (T03-109).
+    pub(crate) fn prepare_model(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        (model, material): (&str, Option<&str>),
+        events: &[&'static str],
+    ) {
+        let material = material.map(str::to_owned);
+        self.models
+            .insert(model.to_ascii_lowercase(), material.clone());
+        for event in events {
+            if let Some(material) = &material {
+                self.choices(audio, vfs, material, event);
+            }
+        }
+    }
+
+    /// The same for `material`, which the level need not have: the shallow water's.
+    pub(crate) fn prepare_material(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        material: &str,
+        event: &'static str,
+    ) {
+        self.choices(audio, vfs, material, event);
+    }
+
     /// Play what the material of `contact`'s surface has for its event, there (nothing when it
     /// has nothing).
     pub(crate) fn play(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, contact: &WeaponContact) {

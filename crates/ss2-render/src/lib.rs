@@ -33,6 +33,7 @@ mod guarded_gpu_tests;
 mod hud_frame;
 mod image_diff;
 mod images;
+pub mod made;
 mod mips;
 #[cfg(test)]
 mod model_cull_gpu_tests;

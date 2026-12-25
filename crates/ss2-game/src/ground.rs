@@ -73,8 +73,14 @@
 //!   all (its only rays are the feelers, along the way, and the auto-jump's). What keeps a puppet
 //!   from an abyss is the navigation, which sends it down a link of the mesh of up to its step-down
 //!   height; one that stands where the mesh has no node, a balcony, goes straight for its foe and
-//!   comes down from any height. Only where the collision has no floor at all does it stay (a
-//!   **stand-in** for the fall out of the level).
+//!   comes down from any height. Where the collision has no floor at all under the edge it falls
+//!   out of the level and dies there (T09-876; [`crate::entities::GameplayWorld::remove_lost_enemies`],
+//!   [`crate::entities::GameplayWorld::kill_fallen_puppets`]): one blown onto a roof outside the level
+//!   must not live on it for ever while a script waits for its death. A gap of half a metre is
+//!   crossed at the height the puppet has (a **stand-in** for the round bottom that rides over it), and
+//!   one that waded in under the open edge of a floor as high as it climbs (the giants of `1_8`, under
+//!   the arena's) is put on that floor (a **stand-in** for the solver, which pushes it up on its way in).
+//!   A huge boss, whom nothing stops, stays at the rim (a **stand-in**, [`Limits::huge`]).
 //! - **A slope that rises under a fall** (T09-180). A puppet in the air (a jump, a leap, a fall)
 //!   that moves along a ramp rises less than the ramp does and would end its step under the
 //!   surface; on a single sheet of the level's collision (the `1_5` corridor is built of them)
@@ -139,6 +145,8 @@ pub const SNAP_DROP: f32 = 0.35;
 pub const SEARCH_DEPTH: f32 = 1_000.0;
 /// A fall starts this far above the floor it was found over, metres.
 const FALL_LIFT: f32 = 0.05;
+/// A gap in the floor with floor again within this far ahead is no edge, metres (T09-876).
+const CRACK: f32 = 0.5;
 /// The ray that asks whether the feet are inside a part starts this far over them, metres (T09-681).
 const INSIDE_LIFT: f32 = 0.01;
 /// A fall longer than this is given up (the puppet keeps its height), metres.
@@ -207,6 +215,9 @@ pub struct Limits {
     pub brake: f32,
     /// `pep_fAcceleration` of the land record, metres per second squared: what it steers with in the air (T09-799).
     pub drive: f32,
+    /// The body is a huge boss's that nothing stops on its way (T09-020a): it does not fall over the level's rim
+    /// either, where the ray under its middle finds no floor (T09-876).
+    pub huge: bool,
 }
 
 impl Limits {
@@ -255,6 +266,7 @@ impl Default for Limits {
             jump_slope_cos: DEFAULT_JUMP_SLOPE_COS,
             brake: DEFAULT_BRAKE,
             drive: DEFAULT_DRIVE,
+            huge: false,
         }
     }
 }
@@ -415,7 +427,8 @@ pub enum Refusal {
     Wall,
     /// A ledge deeper than the puppet walks off: only in saves from before T09-870.
     Ledge,
-    /// No floor in reach where the collision has one under the puppet's feet.
+    /// No floor in reach where the collision has one under the puppet's feet: a huge boss's only
+    /// ([`Limits::huge`]), and in saves from before T09-876.
     Hole,
 }
 
@@ -487,6 +500,7 @@ pub(crate) fn platforms_only() -> QueryFilter {
         exclude: None,
         front_only: false,
         middle: None,
+        leaves: false,
     }
 }
 
@@ -807,6 +821,15 @@ impl Ground {
     #[must_use]
     pub fn footing(&self) -> Footing {
         self.footing
+    }
+
+    /// How far the puppet has fallen when its feet are at `y`, metres; nothing for one that does not fall.
+    #[must_use]
+    pub fn fallen(&self, y: f32) -> f32 {
+        match self.footing {
+            Footing::Falling { peak, .. } => peak - y,
+            _ => 0.0,
+        }
     }
 
     /// Whether the puppet is in the air.
@@ -1548,25 +1571,49 @@ impl Ground {
             };
             on_collision.then(|| env.floor(target.x, target.z, &below))?
         });
-        let Some(floor) = floor else {
-            // No floor at all. A puppet that stood on collision has come to a hole in it: it stays
-            // (**stand-in**, the original's falls out of the level). One with no known floor goes on
-            // at its height.
-            if on_collision {
+        match floor {
+            Some(floor) if from.y - floor.y <= allowance => {
+                self.stand_on(&floor);
+                return Vec3::new(target.x, floor.y, target.z);
+            }
+            // A drop deeper than the stairs': it falls, from however high (T09-870).
+            Some(_) => {}
+            None if on_collision && limits.huge => {
                 self.refused += 1;
                 self.cause = Some(Refusal::Hole);
                 return from;
             }
-            self.footing = Footing::Unknown;
-            self.wait = LOOK_AGAIN_TICKS;
-            return target;
-        };
-        let drop = from.y - floor.y;
-        if drop <= allowance {
-            self.stand_on(&floor);
-            return Vec3::new(target.x, floor.y, target.z);
+            // No floor at all, and a puppet that stood on collision: over a crack it goes on, over the
+            // rim of the level it falls (T09-876).
+            None if on_collision => {
+                let on = Vec3::new(target.x - from.x, 0.0, target.z - from.z) * (CRACK / step);
+                let ahead = Window {
+                    trust_mesh: false,
+                    ..window
+                };
+                if env
+                    .floor(target.x + on.x, target.z + on.z, &ahead)
+                    .is_some()
+                {
+                    return Vec3::new(target.x, from.y, target.z);
+                }
+                let legs = Window {
+                    top: from.y + limits.climb(env.gravity),
+                    depth: limits.climb(env.gravity),
+                    ..ahead
+                };
+                if let Some(floor) = env.floor(target.x, target.z, &legs) {
+                    self.stand_on(&floor);
+                    return Vec3::new(target.x, floor.y, target.z);
+                }
+            }
+            // One with no known floor goes on at its height.
+            None => {
+                self.footing = Footing::Unknown;
+                self.wait = LOOK_AGAIN_TICKS;
+                return target;
+            }
         }
-        // A drop deeper than the stairs': it falls, from however high (T09-870).
         self.footing = Footing::Falling {
             speed: 0.0,
             peak: from.y,

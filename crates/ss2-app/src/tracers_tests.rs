@@ -47,13 +47,15 @@ fn a_moving_trail_flies_the_shot_s_way_and_then_is_gone() {
 #[test]
 fn a_chapter_begun_again_has_no_trails_and_reads_no_texture_again() {
     let mut tracers = Tracers {
-        textures: [Some(None); 2],
+        textures: super::TEXTURES
+            .map(|t| (t.to_ascii_lowercase(), None))
+            .into(),
         ..Tracers::default()
     };
     tracers.take(&[CombatFx::Trail(trail(300.0, false))], 1.0);
     tracers.forget();
     assert!(tracers.triangles(1.1).iter().all(Vec::is_empty));
-    assert!(tracers.textures.iter().all(Option::is_some));
+    assert_eq!(tracers.textures.len(), 2);
 }
 
 #[test]

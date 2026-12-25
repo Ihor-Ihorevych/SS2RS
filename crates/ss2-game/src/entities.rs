@@ -6090,13 +6090,14 @@ impl GameplayWorld {
             .collect()
     }
 
-    /// Every distinct (parameter file, behaviour file) pair of the level's puppets and of its
-    /// spawners' templates, in sorted order: the kinds of enemy the level can ever have. A
-    /// puppet with no parameter file is left out.
+    /// Every distinct (parameter file, behaviour file) pair of the level's puppets, of its
+    /// spawners' templates and of the riders either is made with (T03-109), in sorted order: the kinds
+    /// of enemy the level can ever have. A puppet with no parameter file is left out.
     #[must_use]
     pub fn puppet_kinds(&self) -> Vec<(String, Option<String>)> {
         let mut kinds: std::collections::BTreeSet<(String, Option<String>)> =
             self.spawner_template_kinds().into_iter().collect();
+        kinds.extend(self.mount_kinds());
         for puppet in self.puppets.values() {
             if let Some(params) = &puppet.params_path {
                 kinds.insert((params.clone(), puppet.behavior_path.clone()));
@@ -7669,6 +7670,7 @@ impl GameplayWorld {
                 // T09-262: a boss of an ordinary size (Kleerofski) is stopped by the walls, the
                 // bodies and the props as every character is.
                 let free = puppet.walks_free();
+                limits.huge = free;
                 let statics = !free;
                 let me = crate::hull::Body {
                     feet: from,

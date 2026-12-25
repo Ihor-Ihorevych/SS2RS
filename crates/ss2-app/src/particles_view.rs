@@ -36,6 +36,7 @@ use ss2_world::scene::LevelScene;
 
 use crate::combat_particles::{CombatParticles, Fight, Play};
 use crate::item_particles::ItemParticles;
+use crate::load_ahead::{Prepared, key_of, memo};
 use crate::projectile_render::GlowRun;
 use crate::puppet_effects::{PuppetEffectsView, SlotPlace};
 use crate::puppet_render::Playing;
@@ -216,6 +217,10 @@ impl LevelParticles {
             .into_iter()
             .map(|(params, _)| params);
         self.combat.load(scene, puppets, &mut play);
+        // T03-109: the first breath in a cold level was read in the frame it was drawn.
+        if !gameplay.freezing_zones().is_empty() {
+            crate::cold_breath::prepare(&mut self.files, vfs);
+        }
         self.prepare_puppets(gameplay, vfs);
     }
 
@@ -378,14 +383,15 @@ impl LevelParticles {
     /// level has some 70, up to 2 ms each on a PC, which the frame an effect first shows would wait for (T03-046).
     pub(crate) fn missing_pictures(&mut self, renderer: &Renderer) -> BTreeSet<String> {
         self.keep_up(renderer);
-        self.files
-            .values()
-            .flatten()
-            .flat_map(|effect| &effect.particle_effects)
-            .filter_map(|p| p.texture.texture.as_deref())
-            .map(str::to_ascii_lowercase)
-            .filter(|path| !self.pictures.contains_key(path))
-            .collect()
+        let mut paths = picture_paths(&self.files, &self.items);
+        paths.retain(|path| !self.pictures.contains_key(path));
+        paths
+    }
+
+    /// Read what a hit on the model at `model`, which is of `material`, looks like (T03-109).
+    pub(crate) fn prepare_surface(&mut self, vfs: &dyn Vfs, model: &str, material: Option<String>) {
+        self.combat
+            .prepare_surface(vfs, model, material, &mut self.files);
     }
 
     /// Read and upload the picture at `path` now.
@@ -535,8 +541,16 @@ fn owner_of(gameplay: &GameplayWorld, id: EntityId) -> Owner {
     }
 }
 
+/// The name a picture is set aside under by a plan, with its path.
+const PICTURE: &str = "picture";
+
+/// Read the picture at `path` for the [`picture`] of a step to come.
+pub(crate) fn plan_picture(vfs: &dyn Vfs, path: &str, out: &mut Prepared) {
+    out.put(PICTURE, &key_of(path), read_texture(vfs, path));
+}
+
 /// The picture at `path` on the GPU, read the first time (a failure is logged once: drawn white).
-fn picture(
+pub(crate) fn picture(
     pictures: &mut BTreeMap<String, Option<TextureHandle>>,
     renderer: &mut Renderer,
     vfs: Option<&dyn Vfs>,
@@ -546,7 +560,7 @@ fn picture(
         .entry(path.to_ascii_lowercase())
         .or_insert_with(|| {
             vfs.ok_or_else(|| "no game data".to_string())
-                .and_then(|vfs| read_texture(vfs, path))
+                .and_then(|vfs| memo(PICTURE, &key_of(path), || read_texture(vfs, path)))
                 .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
                 .inspect_err(|e| {
                     tracing::warn!(texture = %path, error = %e, "particle texture not loaded (drawn white)");
@@ -644,6 +658,19 @@ impl LevelParticles {
         self.puppets.fingerprint(out)?;
         self.items.fingerprint(out)
     }
+}
+
+/// The pictures of the effects in `files` and of those that an item's model keeps in itself (T03-109: the glow of the
+/// helicopter's rockets is in no file of its own, and its picture was read in the frame it first showed).
+pub(crate) fn picture_paths(files: &EffectFiles, items: &ItemParticles) -> BTreeSet<String> {
+    files
+        .values()
+        .flatten()
+        .chain(items.effects())
+        .flat_map(|effect| &effect.particle_effects)
+        .filter_map(|p| p.texture.texture.as_deref())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 #[cfg(test)]

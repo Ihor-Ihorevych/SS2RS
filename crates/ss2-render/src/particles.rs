@@ -16,6 +16,7 @@ use ss2_render_api::particles::{ParticleBlend, ParticleFactor, ParticleVertex};
 
 use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 use crate::world::{DEPTH_FORMAT, fog_neutral, multisample};
 
 /// The wgpu blend factor of a particle blend factor.
@@ -107,14 +108,14 @@ pub(crate) struct ParticlesGpu {
 
 impl ParticlesGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("particles"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "particles.wgsl",
                 include_str!("particles.wgsl"),
             )),
         });
-        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let camera_buffer = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("particles camera"),
             size: (CAMERA_FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -284,7 +285,7 @@ impl ParticlesGpu {
         let size = bytes.len() as u64;
         if self.vertices.as_ref().is_none_or(|b| b.size() < size) {
             let capacity = size.next_power_of_two().max(64 * 1024);
-            self.vertices = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.vertices = Some(device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("particle vertices"),
                 size: capacity,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,

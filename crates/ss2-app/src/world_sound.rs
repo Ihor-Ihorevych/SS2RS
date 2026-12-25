@@ -443,11 +443,23 @@ impl FightAudio {
         self.prepare_destruction(audio, vfs, model);
     }
 
+    /// Ask the bank for what a bullet that meets a model of a material sounds like, and the model as it lands (T03-109).
+    pub(crate) fn prepare_surface(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        of: (&str, Option<&str>),
+    ) {
+        self.impacts
+            .prepare_model(audio, vfs, of, &[BULLET_HIT_EVENT, PROP_LAND_EVENT]);
+    }
+
     /// Ask the bank for what the puppets of the parameter file `params` sound like when a bullet meets them and when
     /// they explode, so it is there by then (T03-099).
     pub(crate) fn prepare_kind(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, params: &str) {
         self.impacts
-            .prepare_puppet(audio, vfs, params, &[BULLET_HIT_EVENT]);
+            // T03-109: and what lands on them, a prop or a shot.
+            .prepare_puppet(audio, vfs, params, &[BULLET_HIT_EVENT, PROP_LAND_EVENT]);
         if let Some(model) = self.model_of(vfs, params) {
             self.book.choices(audio, vfs, &model, EXPLODE_EVENT);
         }
