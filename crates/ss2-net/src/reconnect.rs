@@ -173,6 +173,24 @@ impl SeatKeeper {
         self.held.values().find(|r| r.slot == slot)
     }
 
+    /// The slot held for a player called `name` (upper and lower case are the same), if any: whoever starts his game
+    /// again has a new token and is still the player everybody waits for (T08-114). The session asks for its password
+    /// before anybody gets a seat, and a name is all it knows of a player.
+    pub fn held_for(&self, name: &str) -> Option<u8> {
+        let name = name.to_lowercase();
+        self.held
+            .values()
+            .find(|r| r.name.to_lowercase() == name)
+            .map(|r| r.slot)
+    }
+
+    /// End the hold of `slot`; `false` when it is not held.
+    pub fn release(&mut self, slot: u8) -> bool {
+        let before = self.held.len();
+        self.held.retain(|_, r| r.slot != slot);
+        self.held.len() != before
+    }
+
     /// How many seats are held.
     pub fn held_count(&self) -> usize {
         self.held.len()
@@ -345,6 +363,13 @@ impl Backoff {
         self.attempts
     }
 
+    /// How much longer it will go on trying at time `now_us`, in microseconds (its limit of attempts may end it sooner).
+    pub fn left_us(&self, now_us: u64) -> u64 {
+        self.dropped_at
+            .saturating_add(self.policy.give_up_after_us)
+            .saturating_sub(now_us)
+    }
+
     /// Why it stopped, once it has.
     pub fn stopped(&self) -> Option<&Stopped> {
         self.stopped.as_ref()
@@ -419,6 +444,20 @@ mod tests {
     }
 
     // ---- holding seats --------------------------------------------------------------------------------
+
+    #[test]
+    fn a_seat_is_held_for_a_name_until_it_is_released() {
+        let mut k = keeper();
+        k.player_joined(2, "Sam", token(1));
+        assert_eq!(k.held_for("Sam"), None, "he is here");
+        k.player_left(2, LeaveReason::TimedOut, 0, 0);
+        assert_eq!(k.held_for("SAM"), Some(2));
+        assert_eq!(k.held_for("Sammy"), None);
+        assert!(k.release(2));
+        assert!(!k.release(2), "once");
+        assert_eq!((k.held_for("Sam"), k.held_count()), (None, 0));
+        assert_eq!(k.claim(&token(1), "Sam", 1), Claim::Unknown);
+    }
 
     #[test]
     fn a_timed_out_player_keeps_the_seat_and_gets_it_back_with_the_token() {

@@ -2533,6 +2533,13 @@ fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
     assert!(over(host, false, false));
     host.as_seat(slot, |s| s.set_vitals(100.0, 0.0));
     assert!(!over(host, true, false), "he plays again");
+    // T08-114: he and the host are out of lives, then somebody joins who has some.
+    host.as_seat(slot, |s| s.game_mode_mut().set_lives_state(0, true));
+    host.game_mode_mut().set_lives_state(0, true);
+    assert!(over(host, true, true));
+    assert!(over(host, true, false));
+    assert!(host.seat_player(PlayerSlot(2), "Bob"));
+    assert!(!over(host, true, false), "Bob plays on for the team");
     drop_saves(&dir);
     drop_saves(&host_dir);
 }
@@ -3262,6 +3269,116 @@ fn a_second_co_op_game_begins_without_the_first_ones_chat_and_team() {
     host(&mut a);
     assert_eq!(shown(&a), 0);
     assert!(!a.chat.is_open());
+    drop_saves(&dir);
+}
+
+/// T08-114: somebody with lives joins a host whose team has run out of them while his "Game over" screen is up: the game
+/// goes on, and nothing offers him to put it back to the chapter's start any more.
+#[test]
+fn a_joiner_ends_the_hosts_game_over_screen() {
+    let (mut a, dir) = playing_with_saves("join-ends-game-over");
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Host { port: 0 },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+    force_game_over(&mut a);
+    a.pause();
+    a.advance(1.0 / 60.0);
+    assert_eq!(a.menu.screen(), ss2_ui::ScreenId::GameOver);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    assert!(
+        playing
+            .session
+            .seat_player(ss2_game::coop::PlayerSlot(1), "Bob")
+    );
+    a.advance(1.0 / 60.0);
+    assert_eq!(a.menu.screen(), ss2_ui::ScreenId::PauseHost);
+    drop_saves(&dir);
+}
+
+/// T08-114: one run of the program hosts, joins, plays alone and hosts again: nothing of a game is in the next one.
+#[test]
+fn a_run_that_hosts_joins_plays_alone_and_hosts_again_mixes_nothing_up() {
+    use crate::coop_runtime::{CoopArgs, CoopRole};
+    use ss2_game::coop::PlayerSlot;
+    let (mut a, dir) = playing_with_saves("one-run");
+    a.leave_game();
+    let args = |role| CoopArgs {
+        role,
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    let play = |a: &mut App| {
+        a.state.scene = Scene::Playing;
+        a.start_loading(TEST_ROOM_ID);
+        until_playing(a);
+        a.advance(1.0 / 60.0);
+    };
+    let menu_role = |a: &mut App| {
+        a.pause();
+        let screen = a.menu.screen();
+        a.state.scene = Scene::Playing;
+        screen
+    };
+    let host = |a: &mut App| {
+        a.coop_from_menu = true;
+        a.coop_done = false;
+        a.coop_menu_args = Some(args(CoopRole::Host { port: 0 }));
+    };
+    // He hosts, with a guest, friendly fire and no lives left.
+    host(&mut a);
+    play(&mut a);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    assert!(playing.session.seat_player(PlayerSlot(1), "Bob"));
+    playing.session.set_coop_friendly_fire(true);
+    playing.team_out = true;
+    a.advance(1.0 / 60.0);
+    assert_eq!(menu_role(&mut a), ss2_ui::ScreenId::PauseHost);
+    assert!(!a.coop_status.is_empty());
+    a.leave_game();
+    // He joins somebody who does not answer.
+    a.coop_from_menu = true;
+    let client = args(CoopRole::Client {
+        addr: "127.0.0.1:9".into(),
+    });
+    a.begin_coop_wait(&client);
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.as_ref().is_some_and(|c| c.is_client()));
+    a.leave_game();
+    // He sets out to host, and backs out while the level loads.
+    host(&mut a);
+    a.state.scene = Scene::Playing;
+    a.start_loading(TEST_ROOM_ID);
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.phase.is_none(), "at the main menu");
+    // He plays alone.
+    play(&mut a);
+    assert!(a.coop.is_none(), "nobody can join a game of one's own");
+    assert!(!session(&a).friendly_fire_on());
+    assert!(!session(&a).game_over());
+    assert_eq!(session(&a).seated(), [PlayerSlot::HOST]);
+    assert!(a.coop_status.is_empty() && a.spectating.is_none());
+    assert!(!matches!(
+        menu_role(&mut a),
+        ss2_ui::ScreenId::PauseHost | ss2_ui::ScreenId::GameOver
+    ));
+    a.leave_game();
+    // And he hosts again.
+    host(&mut a);
+    play(&mut a);
+    assert!(a.coop.as_ref().is_some_and(|c| !c.is_client()));
+    assert_eq!(session(&a).seated(), [PlayerSlot::HOST]);
+    assert!(!session(&a).friendly_fire_on());
+    assert!(matches!(&a.phase, Some(Phase::Playing(p)) if !p.team_out));
     drop_saves(&dir);
 }
 

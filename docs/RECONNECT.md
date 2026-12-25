@@ -15,6 +15,7 @@ A returning player calls `claim(token, name, now)` and gets a `Claim`:
 - **`Resume { slot, last_acked_tick }`**: the same slot as before. The caller decides between catching up from that tick and sending a full snapshot (join-in-progress, T08-013).
 - **`Unknown`**: no seat is held for that token (never issued, expired, already taken back): treat the player as new.
 - **`WrongName`**: the token is right but the name differs (names compare without case).
+- **No token, but the name (T08-114).** A game that crashed and was started again has another token. `held_for(name)` finds the seat that is held for somebody of that name; the transport gives it to him (also in a full game) and calls `release(slot)`: the one he left goes, he comes in anew. A name is no proof: in a game with friends that is the kinder mistake, and a password keeps strangers out. While the host has not yet missed the old connection (10 s) the name is still taken.
 - **`LockedOut`**: ten wrong tokens or wrong names have been tried since the last time no seats were held: claims are refused, even the right ones, until `reset_lockout()` or until the last hold ends. A guess made while **no** seat is held is not counted (there was nothing to guess at).
 
 The token is compared against **every** held seat in constant time (`session::constant_time_eq`, no early exit), so the time taken does not say how close a guess was. A hold that has run out is not honoured even if `expire(now)` has not run yet; `expire` (call it every tick) returns the slots whose holds ended, in order, so they can be freed. A token handed out twice (a bug of the caller) is resolved safely: the newest owner wins, any reservation under that token is dropped, and an earlier connected player with it loses their seat entry.
@@ -25,6 +26,7 @@ The token is compared against **every** held seat in constant time (`session::co
 
 - The waits **double from 0.5 s up to 8 s** (0.5, 1, 2, 4, 8, 8, ...), at most 12 attempts, and it gives up 90 s after the drop (a little longer than the 60 s seat hold).
 - **`refused(now, reason)` splits the refusals.** Permanent ones **stop** it: a ban, a version or schema or mod mismatch, a wrong password, a failed auth, an invalid name (none of these will change by waiting). Transient ones go on: the server is full, the name is still held by the old connection, or a rate limit, whose `retry_after` is honoured if it is longer than the schedule.
+- The game's client (`coop_net`) tries for as long as its seat is held: every 3 s at most, for 60 s after the connection was given up, and shows the seconds that are left (`Backoff::left_us`, T08-114; it gave up after 25 s).
 - `connected(now)` starts the schedule over for the next drop (the attempts, the give-up clock and a stopped state are all reset).
 
 The shifts and sums saturate: tested with 200 failures at the largest time values.
