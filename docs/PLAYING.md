@@ -56,8 +56,8 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Quick save / quick load | F6 / F9 | through the pause menu |
 | Screenshot | F12 | |
 
-Every key and button can be changed in the options (Controls and Controller); a `bindings.toml` saved by an earlier version keeps what it says, so
-the newer pad buttons come with **Defaults** there. A pad pulled out in play pauses the game. What each device does in the menus is in
+Every key and button can be changed in the options (Controls and Controller). A `bindings.toml` saved by an earlier version keeps what it says and is
+given the buttons that are new, where they are free. A pad pulled out in play pauses the game. What each device does in the menus is in
 [Navigation](NAVIGATION.md).
 
 The weapon keys can also be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
