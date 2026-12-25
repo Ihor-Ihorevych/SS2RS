@@ -240,3 +240,26 @@ fn the_entity_layer_labels_the_entities() {
     };
     assert!(labels > 0);
 }
+
+/// T09-869: the box that stands for a mover is the developer's: in play a lift showed a wire frame of it, as did the
+/// gates and rocks that move in the scenes.
+#[test]
+fn a_mover_has_no_wire_box_in_play() {
+    let mut a = in_the_room();
+    let lines = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.debug_draw.lines().len(),
+        _ => panic!("no level"),
+    };
+    let Some(Phase::Playing(p)) = &mut a.phase else {
+        panic!("no level");
+    };
+    let record = ss2_sim::Record::new(1, "SAnimatedMoverEntity");
+    p.session.gameplay_mut().spawn_records(&[record]);
+    assert_eq!(p.session.gameplay().movers().count(), 1);
+    frame(&mut a);
+    assert_eq!(lines(&a), 0);
+    type_line(&mut a, "sv_cheats 1");
+    assert_eq!(lines(&a), 0);
+    type_line(&mut a, "r_debug misc");
+    assert!(lines(&a) >= 12, "{}", lines(&a));
+}
