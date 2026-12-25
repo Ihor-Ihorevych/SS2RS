@@ -82,7 +82,7 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
-    hoard: u32,
+    hoard: i64,
     hoard_done: bool,
     vel_ref: Option<(f32, Vec3)>,
     vel_est: Vec3,
