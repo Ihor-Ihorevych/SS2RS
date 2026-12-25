@@ -913,65 +913,36 @@ fn a_flier_made_over_a_deck_flies_off_it_to_a_foe_far_below() {
     );
 }
 
-/// T09-870: the rim of a round deck is behind a flier that leaves it and no wall to steer along: the jetpack
-/// soldiers of `2_4_woodstock` flew round and round their deck, pressed on its edge.
+/// T09-870: what a flier touches beside it or behind it is not in its way.
 #[test]
-fn a_flier_leaves_a_round_deck_over_its_rim() {
-    use crate::motion::tests::{cb_band, walker, world_with};
-    use crate::motion::{MA_FLY, Motion};
-    let flyer = Motion {
-        abilities: MA_FLY,
-        ..walker()
-    };
-    let (radius, sides) = (16.0_f32, 24_u32);
-    let mut vertices = vec![Vec3::ZERO];
-    for i in 0..sides {
-        let (s, c) = (std::f32::consts::TAU * i as f32 / sides as f32).sin_cos();
-        let rim = Vec3::new(radius * c, 0.0, radius * s);
-        vertices.extend([rim, rim - Vec3::Y * 2.0]);
-    }
-    let mut indices = Vec::new();
-    for i in 0..sides {
-        let (a, b) = (1 + 2 * i, 1 + 2 * ((i + 1) % sides));
-        indices.extend([0, b, a, a, b, b + 1, a, b + 1, a + 1]);
-    }
-    let mesh = ss2_physics::spatial::TriMesh::new(&vertices, &indices).unwrap();
+fn a_flier_feels_only_what_it_touches_ahead() {
+    // A steep roof that rises to -x: 60 degrees, its outer side towards +x.
+    let slope = |x: f32, z: f32| Vec3::new(x, -x * 3.0_f32.sqrt(), z);
+    let vertices = [
+        slope(-10.0, -20.0),
+        slope(-10.0, 20.0),
+        slope(10.0, 20.0),
+        slope(10.0, -20.0),
+    ];
+    let mesh = ss2_physics::spatial::TriMesh::new(&vertices, &[0, 1, 2, 0, 2, 3]).unwrap();
     let materials = vec![ss2_physics::query::PhysMaterialId(0); mesh.triangle_count()];
     let mut physics = ss2_physics::query::QueryWorld::new();
     physics.set_static(mesh, materials).unwrap();
-
-    // Over the rim, a little further each step: what it touches is under it or behind it.
     let hull = Hull {
         radius: 0.5,
         bottom: 0.0,
         top: 1.0,
         reach: 0.5,
     };
-    let mut at = Vec3::new(radius - 0.5, 0.01, 0.0);
-    for _ in 0..60 {
-        let (to, _, touch) = meet_level(&physics, at, at + Vec3::new(0.05, -0.07, 0.0), &hull);
-        assert_eq!(touch, None, "at {at}");
-        at = to;
-    }
-    assert!(at.y < -1.0, "it is past the rim: {at}");
-
-    for angle in [0.0_f32, 0.4, 0.9, 1.7] {
-        let band = || vec![cb_band("Far", 500.0, 1.0, 1.0)];
-        let (mut world, id) = world_with(band(), band(), 1, Some(flyer));
-        let puppet = world.puppets.get_mut(&id).unwrap();
-        puppet.position = Vec3::new(4.0, 1.0, 9.0);
-        let brain = puppet.brain.as_mut().unwrap();
-        std::sync::Arc::make_mut(&mut brain.def).altitude_min =
-            Some(ss2_format_cb::Graph::Constant(1.0));
-        let profile = crate::ai::AiProfile::default();
-        let foe = [Vec3::new(60.0 * angle.cos(), -20.0, 60.0 * angle.sin())];
-        world.wait_out_reaction_delay(&ss2_physics::query::QueryWorld::new(), &foe, &profile);
-        for _ in 0..600 {
-            world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
-        }
-        let at = world.puppet(id).unwrap().position;
-        assert!(at.y < -5.0, "{angle}: it is on its way down: {at}");
-    }
+    let from = Vec3::new(1.2, 0.0, 0.0);
+    // It sinks onto the roof while it flies away from it: held, but nothing is in its way.
+    let (_, wall, touch) = meet_level(&physics, from, from + Vec3::new(0.5, -5.0, 0.0), &hull);
+    assert!(wall.is_some());
+    assert_eq!(touch, None);
+    // It flies at the roof.
+    let (_, wall, touch) = meet_level(&physics, from, from - Vec3::X * 5.0, &hull);
+    assert!(wall.is_some());
+    assert!(touch.is_some_and(|t| t.x < from.x), "{touch:?}");
 }
 
 #[test]

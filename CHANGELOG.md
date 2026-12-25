@@ -186,7 +186,7 @@ mod author.
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
-- Enemies get to you: those a level makes inside a tent, a hut, a closet or a rock walk out of it instead of standing in it for good, those on a balcony or a roof jump down to you, and flying ones go round a tower and leave a deck instead of hanging there. Waves no longer wait for an enemy that nobody could reach, most of all in Chi Fang City, Chan's palace and the Land of Giants (T09-870).
+- Enemies get to you: those a level makes inside a tent, a hut, a closet or a rock walk out of it instead of standing in it for good, those on a balcony or a roof jump down to you, and flying ones go round what is in their way instead of hanging at it. Waves no longer wait for an enemy that nobody could reach, most of all in Chi Fang City, the military compound (`6_1`) and the third part of the city (`7_6`), where the big spiders of the last fight now climb over the houses and drop into the street (T09-870).
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.

@@ -447,9 +447,8 @@ pub(super) fn steer_round(
 /// Move a flier's body (a ball about the middle of `hull`) from `from` to `to` through the static
 /// world: where it gets to, sliding along what it meets, the first thing that stopped it, and where it
 /// touched the upright one that lies farthest ahead (for its feelers). As in the original, a touch that
-/// is not ahead on its way is none: a flier that leaves a deck rolls over the rim, and would follow
-/// it round for good. A body that is in something already is held by its middle only (it could
-/// never leave otherwise).
+/// is not ahead on its way is none. A body that is in something already is held by its middle only
+/// (it could never leave otherwise).
 ///
 /// (**Stand-in**, T09-814: the ball, not the craft's hull. Only a sphere sweep passes a back face,
 /// and a longer body would be held where the ball passes.)
