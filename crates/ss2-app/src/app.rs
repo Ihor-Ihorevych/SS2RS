@@ -72,9 +72,7 @@ use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_end::LevelEnd;
-use crate::level_session::{
-    PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo, send_static_world,
-};
+use crate::level_session::{PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo};
 use crate::loading_screen::LoadingScreen;
 use crate::menu_view::{self, MenuView, Place};
 use crate::mover_render;
@@ -179,6 +177,10 @@ fn level_sounds(
     // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
     // queued on the HUD (T10-003), which shows each for its stay.
     let me = playing.session.local_slot();
+    playing.said.step(dt);
+    if !playing.session.vitals().is_alive() {
+        playing.said.clear();
+    }
     for line in playing.session.gameplay_mut().take_script_messages() {
         // T08-055: a line to another seat is not for this screen.
         if !line.clear && !line.is_for(me) {
@@ -186,6 +188,7 @@ fn level_sounds(
         }
         // T09-538: `ClearConversation`.
         if line.clear {
+            playing.said.clear();
             hud.clear_conversation();
             sound.clear_speech(&mut playing.sounds);
             continue;
@@ -206,6 +209,10 @@ fn level_sounds(
         );
         if written {
             hud.say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+        }
+        // With the subtitles off the voice alone is a line too.
+        if written || (heard && line.sound.is_some()) {
+            playing.said.say(&line);
         }
         // T06-030: and heard.
         if let Some(spoken) = &line.sound
@@ -451,6 +458,8 @@ struct Playing {
     seen_dead: bool,
     /// T08-114: whether the team was out of lives when it last looked.
     seen_over: bool,
+    /// The lines of a conversation that are still to be said, for a save (T09-875).
+    said: crate::said_lines::SaidLines,
     /// T09-775: the team's deaths as this player is told them.
     team_notes: crate::team_notes::TeamNotes,
     /// T09-012: the places the team marked.
@@ -482,9 +491,9 @@ struct Playing {
     item_cache: ItemModelCache,
     /// The still-in-the-world items' own static batches (T09-061, `item_render::rebuild`), one
     /// per resolved model's own part, each instanced once per item placement that shares it;
-    /// resent every frame `crate::level_session::pose_attachments` resends the world (its own
-    /// `extra` batches), unchanged until the next rebuild.
-    item_batches: Vec<WorldBatch>,
+    /// drawn after the level's own batches (`crate::level_session::pose_attachments`), the same
+    /// list until the next rebuild.
+    item_batches: Arc<[WorldBatch]>,
     /// Which still-in-the-world item draws with a real model right now (T09-061);
     /// `crate::debug_viz::draw_items` falls back to the debug box for every other item.
     item_draws: ItemDraws,
@@ -499,8 +508,7 @@ struct Playing {
     /// same convention as `puppet_cache`/`item_cache`.
     door_cache: DoorModelCache,
     /// The still-drawn doors' own static batches (T07-055, `door_render::rebuild`'s non-skinned
-    /// doors), resent every frame `pose_attachments` resends the world's own `extra` batches,
-    /// alongside `item_batches`.
+    /// doors), given to `pose_attachments` every frame with what else moves.
     door_batches: Vec<WorldBatch>,
     /// Which doors draw with a real model right now, and every skinned one's own slot in the
     /// renderer's skinned pool (T07-055, `door_render::rebuild`); `door_render::pose` re-poses
@@ -537,8 +545,6 @@ struct Playing {
     projectile_models: ProjectileModels,
     /// The glow of the crystals of the Kleerofski arena (T09-264).
     diamond_glow: crate::diamond_glow::DiamondGlow,
-    /// Whether the last world sent had projectile bodies in it, so that it is sent again when they are gone.
-    bodies_sent: bool,
     /// What the weapon's shots show at its muzzle (T04-050).
     muzzle: Muzzle,
     /// The `animation_time` the particles were last stepped to.
@@ -799,8 +805,10 @@ fn drop_what_was_restored(playing: &mut Playing) -> bool {
         playing.script_draw = Default::default();
         playing.pose_memo.clear();
         playing.sniper_zoom = None;
-        playing.debris = Default::default();
-        playing.tracers = Default::default();
+        // T03-104: the pieces and trails in flight go, what was read for them stays: the first enemies that burst after
+        // each death of the player held the frame until their pieces were read again.
+        playing.debris = std::mem::take(&mut playing.debris).begun_anew();
+        playing.tracers.forget();
     }
     restored
 }
@@ -1938,12 +1946,15 @@ impl App {
         if let Some((mut save, state)) = saved {
             team = std::mem::take(&mut save.info.team);
             let pieces = std::mem::take(&mut save.info.debris);
+            let spoken = std::mem::take(&mut save.info.spoken);
             match saves::apply_save(save, state, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
                     self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
                     debris.restore(pieces, self.game.video.max_debris);
+                    // T09-875: the rest of a conversation is said again.
+                    session.gameplay_mut().say_again(spoken);
                 }
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
@@ -2063,6 +2074,7 @@ impl App {
             team_out: false,
             seen_dead: false,
             seen_over: false,
+            said: Default::default(),
             team_notes: Default::default(),
             ping_marks: Default::default(),
             debug_draw,
@@ -2070,7 +2082,7 @@ impl App {
             puppet_draws: PuppetDraws::default(),
             puppet_alive_at_build: None,
             item_cache,
-            item_batches: Vec::new(),
+            item_batches: Arc::default(),
             item_draws: ItemDraws::default(),
             item_count_at_build: None,
             door_cache,
@@ -2089,7 +2101,6 @@ impl App {
             particles,
             projectile_models,
             diamond_glow: Default::default(),
-            bodies_sent: false,
             muzzle: muzzle(),
             particles_clock: 0.0,
             debris,
@@ -3593,6 +3604,7 @@ impl App {
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 // T09-817: the world's clock runs by the time commands' factor, the screen's own by the real
                 // one; a step stays at most 0.1 s, as in the original.
+                let mut step = Instant::now();
                 let real_dt = dt;
                 let dt = if time_factor == 1.0 {
                     dt
@@ -3732,6 +3744,7 @@ impl App {
                 } else {
                     playing.session.update(&input, dt);
                 }
+                frame_stats::step(&mut self.stats, "simulation", &mut step);
                 level_sounds(
                     &mut self.sound,
                     &mut self.hud,
@@ -3740,6 +3753,7 @@ impl App {
                     playing,
                     dt,
                 );
+                frame_stats::step(&mut self.stats, "the level's sounds", &mut step);
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 if drop_what_was_restored(playing) {
                     // T09-492: the player was booted again, and the view comes out of black.
@@ -4106,6 +4120,7 @@ impl App {
                     self.hud.extra_life(by_score);
                     self.sound.extra_life(&mut playing.sounds, by_score);
                 }
+                frame_stats::step(&mut self.stats, "weapons and pickups", &mut step);
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.
                 let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {
@@ -4370,6 +4385,7 @@ impl App {
                 };
                 self.hud.set_prompt(prompt);
                 playing.hud_state = state;
+                frame_stats::step(&mut self.stats, "aim and HUD state", &mut step);
             }
             _ => {}
         }
@@ -4602,15 +4618,14 @@ impl App {
                             .any(|b| b.arrived(&playing.puppet_cache))
                     {
                         if let Some(vfs) = self.levels.vfs() {
-                            let (mut after_puppets, puppet_draws, puppet_report) =
-                                puppet_render::rebuild(
-                                    renderer,
-                                    vfs,
-                                    playing.session.gameplay(),
-                                    &mut playing.puppet_cache,
-                                    &world.base_skinned,
-                                    playing.animation_time as f32,
-                                );
+                            let (mut draws, puppet_draws, puppet_report) = puppet_render::rebuild(
+                                renderer,
+                                vfs,
+                                playing.session.gameplay(),
+                                &mut playing.puppet_cache,
+                                world.base_skinned.len(),
+                                playing.animation_time as f32,
+                            );
                             // T09-222: Sam's body, shown while the view is behind him.
                             let me = playing.session.local_player();
                             playing
@@ -4620,34 +4635,30 @@ impl App {
                                 renderer,
                                 vfs,
                                 &mut playing.puppet_cache,
-                                &mut after_puppets,
+                                &mut draws,
                             );
                             // T08-041: and the bodies of the other players.
                             crate::puppet_render::keep_seats(&mut playing.seat_bodies, &others);
                             for (seat, body) in &mut playing.seat_bodies {
                                 body.wear(vfs, playing.session.player_look(*seat));
-                                body.add(
-                                    renderer,
-                                    vfs,
-                                    &mut playing.puppet_cache,
-                                    &mut after_puppets,
-                                );
+                                body.add(renderer, vfs, &mut playing.puppet_cache, &mut draws);
                             }
-                            let (draws, door_batches, door_draws, door_report) =
-                                door_render::rebuild(
-                                    renderer,
-                                    vfs,
-                                    playing.session.gameplay_mut(),
-                                    &mut playing.door_cache,
-                                    &after_puppets,
-                                    &mut playing.vis_things,
-                                );
-                            match renderer.set_skinned(draws) {
+                            let (door_batches, door_draws, door_report) = door_render::rebuild(
+                                renderer,
+                                vfs,
+                                playing.session.gameplay_mut(),
+                                &mut playing.door_cache,
+                                &mut draws,
+                                &mut playing.vis_things,
+                            );
+                            match draws.send(renderer) {
                                 Ok(()) => {
-                                    // Every palette is new again (the level's own at their first frame).
-                                    playing.pose_memo.clear();
-                                    if let Some(world) = playing.world.as_mut() {
-                                        world.movers.resent();
+                                    // T03-104: the level's own stay as they are, but the first time they are as sent.
+                                    if playing.puppet_alive_at_build.is_none() {
+                                        playing.pose_memo.clear();
+                                        if let Some(world) = playing.world.as_mut() {
+                                            world.movers.resent();
+                                        }
                                     }
                                     tracing::info!(
                                         total = puppet_report.total,
@@ -4697,8 +4708,7 @@ impl App {
                 // T09-061: resolve every still-in-the-world item's own static model, falling back
                 // to `debug_viz::draw_items`'s box for any left unresolved. Rebuilt into
                 // `item_batches` when one is made, picked up or moves (T09-115), which
-                // `pose_attachments` below resends as its own `extra` batches every frame it
-                // resends the world at all.
+                // `pose_attachments` below draws after the level's own.
                 if let Some(renderer) = self.renderer.as_mut() {
                     // T09-084: a prop that broke changes the draw as an item picked up does.
                     let items_left = (
@@ -4724,7 +4734,7 @@ impl App {
                                     "item models bound"
                                 );
                             }
-                            playing.item_batches = batches;
+                            playing.item_batches = batches.into();
                             playing.item_draws = item_draws;
                         }
                         playing.item_count_at_build = Some(items_left);
@@ -4938,10 +4948,8 @@ impl App {
                     }
                 }
                 frame_stats::step(&mut self.stats, "debris", &mut step);
-                let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
-                playing.bodies_sent = !bodies.batches.is_empty();
-                // T07-055: a door with no animated build draws as a static batch too (same
-                // `extra` list the items and held weapons already ride on).
+                // T07-055: a door with no animated build draws as a static batch too (in the
+                // list of what moves, with the held weapons).
                 // T09-273: the items that turn, posed at this frame's time.
                 // T04-145: those in a vis group the eye is too far from are left out (not over a cutscene's shot, which
                 // has a camera of its own: they all draw then).
@@ -4961,7 +4969,7 @@ impl App {
                     );
                     renderer.vis_groups_drawn(&eye, &mut vis_drawn);
                 }
-                let turning = playing.item_cache.turning(
+                let mut moves = playing.item_cache.turning(
                     &playing.item_draws,
                     playing.animation_time,
                     &mut bodies.glass,
@@ -4976,36 +4984,17 @@ impl App {
                 {
                     tracing::warn!(error = %e, "flying glass not sent");
                 }
-                let extra = if held.is_empty()
-                    && turning.is_empty()
-                    && playing.door_batches.is_empty()
-                    && bodies.batches.is_empty()
-                {
-                    std::borrow::Cow::Borrowed(playing.item_batches.as_slice())
-                } else {
-                    let mut all = playing.item_batches.clone();
-                    all.extend(turning);
-                    all.extend(playing.door_batches.iter().cloned());
-                    all.extend(held);
-                    all.extend(bodies.batches);
-                    std::borrow::Cow::Owned(all)
-                };
-                // With nothing left to add, `pose_attachments` sends nothing: take the last bodies away.
-                if bodies_gone
-                    && extra.is_empty()
-                    && let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = &playing.world
-                    && let Err(e) = send_static_world(renderer, world)
-                {
-                    tracing::warn!(error = %e, "world not sent again");
-                }
+                moves.extend(playing.door_batches.iter().cloned());
+                moves.extend(held);
+                moves.extend(bodies.batches);
                 if let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = &playing.world
+                    && let Some(world) = &mut playing.world
                     && let Err(e) = pose_attachments(
                         renderer,
                         playing.session.scene(),
                         world,
-                        &extra,
+                        &playing.item_batches,
+                        moves,
                         playing.animation_time as f32,
                     )
                 {
@@ -5558,7 +5547,7 @@ impl App {
                             playing.blob_shadows.runs(
                                 renderer,
                                 &casters,
-                                &ground,
+                                (&ground, playing.session.gameplay().scenery_revision()),
                                 &camera,
                                 aspect,
                                 outlines.as_ref(),
@@ -5621,6 +5610,7 @@ impl App {
             right: insets.right,
             bottom: insets.bottom,
         });
+        let mut step = Instant::now();
         if let (Scene::Playing, Some(Phase::Playing(playing))) = (self.state.scene, &self.phase)
             && world.is_some()
         {
@@ -5630,6 +5620,7 @@ impl App {
         } else {
             self.hud.build(None, None, window_px, &HudState::default());
         }
+        frame_stats::step(&mut self.stats, "HUD", &mut step);
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
         // T03-105: or, over the options, the screen on which they are arranged.
@@ -6135,6 +6126,9 @@ impl AppHandler for App {
         self.cheats_tick();
         self.console_audio_tick();
         if let Some(loose) = self.levels.loose() {
+            if let Some(Phase::Playing(playing)) = &mut self.phase {
+                playing.session.forget_shot_files();
+            }
             // Weapon numbers are not read again in a co-op game, where each side would get its own.
             let weapons = match (&mut self.phase, self.levels.vfs()) {
                 (Some(Phase::Playing(playing)), Some(vfs)) if self.coop.is_none() => {
@@ -6367,6 +6361,10 @@ mod sound_tests;
 #[cfg(test)]
 #[path = "preload_measure_tests.rs"]
 mod preload_measure_tests;
+
+#[cfg(test)]
+#[path = "busy_moment_tests.rs"]
+mod busy_moment_tests;
 
 #[cfg(test)]
 #[path = "app_music_tests.rs"]

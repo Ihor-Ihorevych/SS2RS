@@ -9,6 +9,7 @@ mod context;
 mod debug_lines;
 #[cfg(test)]
 mod debug_lines_gpu_tests;
+mod drawing;
 mod flares;
 #[cfg(test)]
 mod flares_gpu_tests;

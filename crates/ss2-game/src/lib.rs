@@ -133,4 +133,5 @@ pub mod world_sounds;
 mod every_enemy_tests;
 
 #[cfg(test)]
+mod what_weapons_do_tests;
 mod every_ride_tests;

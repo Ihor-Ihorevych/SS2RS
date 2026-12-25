@@ -44,11 +44,18 @@ mod heard;
 #[path = "campaign_starts_tests.rs"]
 mod starts;
 
+#[path = "campaign_arrive_tests.rs"]
+mod arrive;
+
 #[path = "campaign_scenes_tests.rs"]
 mod scenes;
 
 #[path = "campaign_sweep_tests.rs"]
 mod sweep;
+pub(super) use sweep::asked_levels;
+
+#[path = "save_audit_tests.rs"]
+mod audit;
 
 #[path = "campaign_rides_tests.rs"]
 mod rides;

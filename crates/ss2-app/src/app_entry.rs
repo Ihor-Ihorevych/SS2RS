@@ -630,7 +630,7 @@ impl Playing {
         self.puppet_draws = PuppetDraws::default();
         self.puppet_alive_at_build = None;
         self.item_cache = ItemModelCache::new();
-        self.item_batches = Vec::new();
+        self.item_batches = Arc::default();
         self.item_draws = ItemDraws::default();
         self.item_count_at_build = None;
         self.door_cache = DoorModelCache::new();

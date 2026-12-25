@@ -2426,3 +2426,65 @@ fn a_silent_player_gives_up_his_vehicle_but_not_an_aircraft() {
         assert!(host.player_info(seat).unwrap().alive);
     }
 }
+
+/// T09-871: a character on a seat turns its upper body to its foe as far as its spine bends, the body stays with
+/// the seat, and a puppet that stands as a fixed turret still has no look.
+#[test]
+fn a_rider_turns_its_upper_body_to_its_foe_and_not_its_seat() {
+    let (mut s, ride) = session();
+    let record = Record {
+        placement: Some(Transform::from_translation(
+            (s.feet() + Vec3::new(8.0, 0.0, -3.0)).to_array(),
+        )),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(50))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(50));
+    let rider = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    let hull = s.hit_hull();
+    s.gameplay.set_player_hull(0, hull);
+    let limits = crate::spine_look::LookLimits {
+        max_heading: 1.0,
+        max_pitch: 0.5,
+        speed: std::f32::consts::FRAC_PI_2,
+    };
+    let puppet = s.gameplay.puppet_mut(rider).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        health_bar: Default::default(),
+        stretch: 1.0,
+        view_origin: Vec3::Y * 1.6,
+        view_sitting: None,
+        pose_heights: None,
+        shoot_target: Vec3::Y,
+        max_health: None,
+        healing: None,
+        kick: None,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        look: Some(limits),
+    });
+    assert!(s.gameplay.board(rider, ride, 0));
+    assert!(
+        s.gameplay.puppet(rider).unwrap().fixed_mount,
+        "he is on a seat"
+    );
+    for tick in 1..=90 {
+        s.gameplay.turn_looks(tick as f32 / 30.0);
+    }
+    let aiming = s.gameplay.puppet(rider).unwrap().aiming();
+    // The foe stands off to his side: he turns as far as the spine goes, and the seat's body does not.
+    assert!(aiming.bend.0.abs() > 0.5, "{aiming:?}");
+    assert!(
+        aiming.bend.0.abs() <= limits.max_heading + 1e-4,
+        "{aiming:?}"
+    );
+    assert_eq!(aiming.model, 0.0, "{aiming:?}");
+    // The same puppet fixed in place with no seat (a placed turret) has no look.
+    s.gameplay.leave_ride(rider);
+    s.gameplay.puppet_mut(rider).unwrap().fixed_mount = true;
+    s.gameplay.turn_looks(4.0);
+    assert_eq!(s.gameplay.puppet(rider).unwrap().look, None);
+}

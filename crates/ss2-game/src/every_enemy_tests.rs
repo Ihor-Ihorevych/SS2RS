@@ -34,19 +34,19 @@ const PISTOL: u16 = 12;
 const ROCKETS: u16 = 6;
 
 /// A character as the levels use it.
-struct Kind {
+pub(crate) struct Kind {
     /// What it is called here: its files, its class and its riders.
-    name: String,
+    pub(crate) name: String,
     /// The level whose stage it is made on.
-    level: String,
-    record: Record,
+    pub(crate) level: String,
+    pub(crate) record: Record,
     /// How it finds a foe, of all the records of this kind.
     senses: BTreeSet<String>,
     /// It is made in the air.
-    flies: bool,
+    pub(crate) flies: bool,
     /// How often the campaign's levels hold it.
-    count: usize,
-    levels: BTreeSet<String>,
+    pub(crate) count: usize,
+    pub(crate) levels: BTreeSet<String>,
 }
 
 pub(crate) fn file_name(path: &str) -> String {
@@ -398,7 +398,7 @@ fn deep(def: &CompiledBehavior, index: u32) -> String {
 }
 
 /// How well somebody with these senses finds a foe, and may go after him.
-fn keen(senses: &Senses) -> (i32, bool) {
+pub(crate) fn keen(senses: &Senses) -> (i32, bool) {
     let sight = match senses.sensitivity {
         Sensitivity::DeadHorse => 0,
         Sensitivity::DamageOnly => 1,
@@ -413,8 +413,15 @@ fn keen(senses: &Senses) -> (i32, bool) {
 }
 
 /// What the files of `p` say.
-fn tell_files(vfs: &dyn Vfs, p: &PuppetRuntime) {
+fn tell_files(vfs: &dyn Vfs, world: &GameplayWorld, p: &PuppetRuntime) {
     eprintln!("  {:?} {:?}", p.params_path, p.alignment);
+    // T09-871: whether its hit volumes can follow its upper body.
+    if let Some((hulls, on_spine, sideways, upwards)) = world.spine_hulls(p) {
+        eprintln!(
+            "  HULLS {hulls} parts with hulls, {on_spine} on the spine; bones move hulls {}; a hull moves up to {sideways:.2} m with the upper body turned to its side limit, {upwards:.2} m up to its upward limit",
+            p.body.is_some_and(|b| b.bones_move_hulls)
+        );
+    }
     let Some(brain) = &p.brain else {
         let why = p.behavior_path.as_deref().map(|path| {
             crate::behavior::load(vfs, path)
@@ -879,26 +886,12 @@ fn fight(
     }
 }
 
-/// `SS2_FIGHTS` names characters (parts of their names, commas) or `all`; `SS2_FIGHTS_PART=i/n`
-/// takes every n-th; `SS2_FIGHTS_ONLY=list` tells only who there is, `files` what their files say,
-/// `fights` and `ends` are the two halves of what they are put through;
-/// `SS2_FIGHTS_SECONDS`, `SS2_FIGHTS_METRES` (commas) and `SS2_FIGHTS_TRACE` say how each is
-/// followed.
-#[test]
-fn every_enemy_fights() {
-    let Ok(dir) = ss2_testkit::game_data_dir() else {
-        eprintln!("skipped: no game data");
-        return;
-    };
-    let Some(asked) = env("SS2_FIGHTS") else {
-        eprintln!("skipped: SS2_FIGHTS is not set");
-        return;
-    };
-    let only = env("SS2_FIGHTS_ONLY").unwrap_or_default();
-    let vfs = ss2_vfs::mount_install(&dir).expect("the install mounts");
+/// Every character the 42 campaign levels place or spawn, by what makes it different (its files,
+/// class, start state, riders), and the bytes of each level.
+pub(crate) fn campaign_kinds(vfs: &dyn Vfs) -> (BTreeMap<String, Kind>, BTreeMap<String, Vec<u8>>) {
     let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
     let mut bytes_of: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    for level in ss2_vfs::levels::discover_levels(&vfs).expect("levels") {
+    for level in ss2_vfs::levels::discover_levels(vfs).expect("levels") {
         if !level.id.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
@@ -963,6 +956,27 @@ fn every_enemy_fights() {
         }
         bytes_of.insert(level.id.clone(), bytes);
     }
+    (kinds, bytes_of)
+}
+
+/// `SS2_FIGHTS` names characters (parts of their names, commas) or `all`; `SS2_FIGHTS_PART=i/n`
+/// takes every n-th; `SS2_FIGHTS_ONLY=list` tells only who there is, `files` what their files say,
+/// `fights` and `ends` are the two halves of what they are put through;
+/// `SS2_FIGHTS_SECONDS`, `SS2_FIGHTS_METRES` (commas) and `SS2_FIGHTS_TRACE` say how each is
+/// followed.
+#[test]
+fn every_enemy_fights() {
+    let Ok(dir) = ss2_testkit::game_data_dir() else {
+        eprintln!("skipped: no game data");
+        return;
+    };
+    let Some(asked) = env("SS2_FIGHTS") else {
+        eprintln!("skipped: SS2_FIGHTS is not set");
+        return;
+    };
+    let only = env("SS2_FIGHTS_ONLY").unwrap_or_default();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the install mounts");
+    let (kinds, bytes_of) = campaign_kinds(&vfs);
     let mut chosen: Vec<Kind> = kinds
         .into_values()
         .filter(|k| asked == "all" || asked.split(',').any(|a| k.name.contains(a)))
@@ -1010,7 +1024,7 @@ fn every_enemy_fights() {
                 } else {
                     eprintln!("  WITH {:?} {:?}", p.params_path, p.behavior_path);
                 }
-                tell_files(&vfs, p);
+                tell_files(&vfs, s.gameplay(), p);
             }
         }
         if only == "files" {

@@ -2648,6 +2648,77 @@ fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot()
     crate::save_writer::flush();
 }
 
+/// T09-875: a game saved in the middle of a conversation says the rest of it when it is loaded: the HUD's lines are the app's,
+/// and a load used to start with none, so the rest of a briefing was lost with it.
+#[test]
+fn a_game_saved_in_a_conversation_says_the_rest_of_it_when_loaded() {
+    use ss2_game::entities::{ScriptMessage, Speaker};
+    let line = |text: &str| ScriptMessage {
+        player: ss2_sim::EntityId::from_u64(1),
+        speaker: Speaker::Netricsa,
+        sound: None,
+        text: text.to_string(),
+        stay: 3.0,
+        jingle: None,
+        clear: false,
+        puppet: None,
+    };
+    let said = |a: &App| a.hud.said_text();
+    let until = |a: &mut App, text: &str, frames: usize| {
+        for _ in 0..frames {
+            if said(a).contains(text) {
+                return true;
+            }
+            run_script(a, [ScriptStep::Frame]);
+        }
+        said(a).contains(text)
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("playing");
+    };
+    playing
+        .session
+        .gameplay_mut()
+        .say_again(vec![line("the first line"), line("the second line")]);
+    assert!(until(&mut a, "the first line", 30), "the first line is on");
+    a.quick_save();
+    crate::save_writer::flush();
+
+    a.quick_load();
+    until_playing(&mut a);
+    assert!(
+        // After the app's own "Game loaded", which is queued first.
+        until(&mut a, "the first line", 600),
+        "the line that was on is said again: {}",
+        said(&a)
+    );
+    assert!(
+        until(&mut a, "the second line", 900),
+        "and the one that waited: {}",
+        said(&a)
+    );
+    for _ in 0..900 {
+        if said(&a).starts_with("None") {
+            break;
+        }
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+    assert!(
+        said(&a).starts_with("None"),
+        "and then the conversation is over: {}",
+        said(&a)
+    );
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("playing");
+    };
+    assert!(playing.said.open().is_empty());
+}
+
 /// T08-022c: a save of another version, or of a level this game does not have, is refused in the menu with a plain
 /// sentence; the game being played goes on and the file is not touched.
 #[test]

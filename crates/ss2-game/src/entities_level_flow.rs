@@ -1850,6 +1850,12 @@ impl GameplayWorld {
         &self.flow.messages
     }
 
+    /// Lines a loaded game says again (T09-875): those of the conversation that a save found being said, put after
+    /// whatever the loaded state had waiting.
+    pub fn say_again(&mut self, lines: Vec<ScriptMessage>) {
+        self.flow.messages.extend(lines);
+    }
+
     /// Take the pending lines (the HUD layer shows them).
     pub fn take_script_messages(&mut self) -> Vec<ScriptMessage> {
         std::mem::take(&mut self.flow.messages)

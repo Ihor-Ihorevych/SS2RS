@@ -29,13 +29,13 @@ pub(crate) fn add_ghost(
     vfs: &dyn Vfs,
     cache: &mut PuppetModelCache,
     ep_path: &str,
-    draws: &mut Vec<SkinnedDraw>,
+    draws: &mut PoolDraws,
     tint: [f32; 4],
 ) -> Option<GhostSlot> {
     let model = cache.get_or_load(renderer, vfs, ep_path)?;
-    let first = draws.len();
-    let parts = push_draws(draws, model, hidden_transform());
-    for draw in &mut draws[first..] {
+    let from = draws.draws.len();
+    let (first, parts) = draws.push_model(model, hidden_transform());
+    for draw in &mut draws.draws[from..] {
         for (channel, by) in draw.tint.iter_mut().zip(tint) {
             *channel *= by;
         }
@@ -65,13 +65,13 @@ pub(crate) fn place_ghost(
         return Ok(());
     };
     let player = start_player(&model.skinned, intent, 0.0);
-    let palette = model.skinned.palette_of(&player, time);
+    let palette: Arc<[Mat4]> = model.skinned.palette_of(&player, time).into();
     for i in 0..slot.parts {
         renderer
             .set_skinned_transform(slot.first + i, transform)
             .map_err(|e| e.to_string())?;
         renderer
-            .set_bone_palette(slot.first + i, &palette)
+            .set_bone_palette_shared(slot.first + i, &palette)
             .map_err(|e| e.to_string())?;
     }
     slot.shown = true;

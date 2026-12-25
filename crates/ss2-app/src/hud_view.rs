@@ -454,6 +454,21 @@ impl HudView {
         self.radar.as_ref()
     }
 
+    /// What the HUD says now that a game keeps beside the simulation: the line spoken and the boss's bar (T09-875).
+    #[cfg(test)]
+    pub(crate) fn said_text(&self) -> String {
+        // The app's own notes ("Game loaded") are not what the game said.
+        format!(
+            "{:?} boss {:?}",
+            self.hud
+                .messages
+                .shown()
+                .filter(|s| !s.text.starts_with("Game "))
+                .map(|s| (format!("{:?}", s.talker), s.text.clone())),
+            self.boss
+        )
+    }
+
     /// Whether a level script keeps Netricsa's icon up; `subtitles` is Netricsa's subtitle option, without which
     /// the icon is not shown (`ShowNetricsaIconInternal`).
     pub(crate) fn set_netricsa(&mut self, shown: bool, subtitles: bool) {

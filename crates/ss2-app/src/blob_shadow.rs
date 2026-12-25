@@ -31,6 +31,8 @@
 //! against the world and never written to depth, like everything blended. On a target that blends in linear values
 //! the colour is corrected so that the ground darkens by the same share the original's stored-value blend gave.
 
+use std::collections::HashMap;
+
 use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
@@ -160,10 +162,92 @@ fn scales(m: Mat4) -> Vec3 {
     )
 }
 
-/// The shadow of `caster` seen by `camera` (of the window's `aspect`), if it has one. `ground` casts the ray.
-pub(crate) fn blob(
+/// Where the light throws the disc of a caster, whoever looks at it.
+#[derive(Clone, Copy, Debug)]
+struct Fallen {
+    /// Its middle on the surface, and the surface's unit normal.
+    hit: Vec3,
+    normal: Vec3,
+    /// How strong it is there, 0 to 1.
+    strength: f32,
+}
+
+/// [`Fallen`] and the disc's corners, worked out when they are first asked for.
+#[derive(Default)]
+struct Landing {
+    /// `Some(None)`: on nothing.
+    fallen: Option<Option<Fallen>>,
+    corners: Option<[Vec3; 4]>,
+    /// Whether it was asked for since the last [`Landings::forget_unused`].
+    used: bool,
+}
+
+/// The landings of the last frame's casters (T03-104): a caster that stands still, as nearly all the things of a level
+/// do, throws its shadow where it did, so the ray down and one for every corner are not cast again.
+#[derive(Default)]
+struct Landings {
+    /// The caster's matrix, its box and the direction towards the light, bit by bit.
+    held: HashMap<[u32; 25], Landing>,
+    /// The state of the ground they lie on.
+    ground: u64,
+}
+
+impl Landings {
+    /// Take them all back if the ground is another than `ground`.
+    fn on(&mut self, ground: u64) {
+        if self.ground != ground {
+            self.held.clear();
+            self.ground = ground;
+        }
+    }
+
+    fn of(&mut self, caster: &Caster, towards: Vec3) -> &mut Landing {
+        let mut key = [0; 25];
+        let numbers = (caster.transform.to_cols_array().into_iter())
+            .chain(caster.bounds.min.to_array())
+            .chain(caster.bounds.max.to_array())
+            .chain(towards.to_array());
+        for (bits, number) in key.iter_mut().zip(numbers) {
+            *bits = number.to_bits();
+        }
+        let landing = self.held.entry(key).or_default();
+        landing.used = true;
+        landing
+    }
+
+    fn forget_unused(&mut self) {
+        self.held.retain(|_, l| std::mem::take(&mut l.used));
+    }
+}
+
+/// Where the disc of `caster`, whose box is `size` in the world with its middle at `centre`, falls. `ground` casts the
+/// ray.
+fn fall(size: Vec3, centre: Vec3, towards: Vec3, ground: &Ground<'_>) -> Option<Fallen> {
+    let height = size.y;
+    let direction = -towards.try_normalize()?;
+    let origin = centre + Vec3::Y * (height * 0.5);
+    let (distance, normal) = ground(origin, direction, height * REACH)?;
+    let normal = normal.try_normalize()?;
+    let hit = origin + direction * distance;
+    let above = origin.y - hit.y;
+    let ramp = if above > height * NEAR {
+        1.0 - above / (height * REACH)
+    } else {
+        above / (height * NEAR)
+    };
+    Some(Fallen {
+        hit,
+        normal,
+        strength: (ramp * normal.y).clamp(0.0, 1.0),
+    })
+}
+
+/// The shadow of `caster` seen by `camera` (of the window's `aspect`), if it has one. `ground` casts the rays that
+/// `landing` does not know the answers of.
+fn blob(
     caster: &Caster,
     light: Light,
+    landing: &mut Landing,
     ground: &Ground<'_>,
     camera: &Camera,
     aspect: f32,
@@ -190,18 +274,13 @@ pub(crate) fn blob(
     } else {
         1.0
     };
-    let direction = -light.towards.try_normalize()?;
-    let origin = centre + Vec3::Y * (height * 0.5);
-    let (distance, normal) = ground(origin, direction, height * REACH)?;
-    let normal = normal.try_normalize()?;
-    let hit = origin + direction * distance;
-    let above = origin.y - hit.y;
-    let ramp = if above > height * NEAR {
-        1.0 - above / (height * REACH)
-    } else {
-        above / (height * NEAR)
-    };
-    let strength = (ramp * normal.y).clamp(0.0, 1.0);
+    let Fallen {
+        hit,
+        normal,
+        strength,
+    } = (*landing
+        .fallen
+        .get_or_insert_with(|| fall(size, centre, light.towards, ground)))?;
     let amount = light.colour.map(|c| (c * fade * strength).clamp(0.0, 1.0));
     let colour = amount.map(|a| (a * 255.0).round() as u8);
     // The engine draws nothing when the colour's grey is under two of 255.
@@ -210,7 +289,15 @@ pub(crate) fn blob(
     if grey < 2 {
         return None;
     }
-    let width = (size.x + size.z) * 0.5;
+    let corners = *landing.corners.get_or_insert_with(|| {
+        let width = (size.x + size.z) * 0.5;
+        disc_corners(hit, normal, width, ground)
+    });
+    Some(Blob { corners, colour })
+}
+
+/// The corners of a disc of `width` that lies at `hit` on a surface.
+fn disc_corners(hit: Vec3, normal: Vec3, width: f32, ground: &Ground<'_>) -> [Vec3; 4] {
     let helper = if normal.y.abs() < 0.9 {
         Vec3::Y
     } else {
@@ -219,9 +306,8 @@ pub(crate) fn blob(
     let a = normal.cross(helper).normalize() * (width * 0.5);
     let b = normal.cross(a).normalize() * (width * 0.5);
     let at = hit + normal * LIFT;
-    let corners = [at - a - b, at - a + b, at + a + b, at + a - b]
-        .map(|corner| settle(corner, normal, width * 0.5, ground));
-    Some(Blob { corners, colour })
+    [at - a - b, at - a + b, at + a + b, at + a - b]
+        .map(|corner| settle(corner, normal, width * 0.5, ground))
 }
 
 /// `corner` of a disc lying in the plane of the surface `normal`, brought down to the surface under it: the disc is
@@ -397,6 +483,7 @@ fn outline_run(
 pub(crate) struct BlobShadows {
     /// The disc's texture and the renderer's world generation it belongs to.
     texture: Option<(u64, Option<TextureHandle>)>,
+    landings: Landings,
 }
 
 impl BlobShadows {
@@ -406,7 +493,7 @@ impl BlobShadows {
         &mut self,
         renderer: &mut Renderer,
         casters: &[Caster],
-        ground: &Ground<'_>,
+        (ground, ground_state): (&Ground<'_>, u64),
         camera: &Camera,
         aspect: f32,
         outlines: Option<&Outlines<'_>>,
@@ -431,6 +518,7 @@ impl BlobShadows {
         });
         let mut runs: Vec<GlowRun> = outlined.into_iter().collect();
         let mut quads = Vec::new();
+        self.landings.on(ground_state);
         for (i, caster) in casters.iter().enumerate() {
             if drawn.contains(&i) {
                 continue;
@@ -448,10 +536,12 @@ impl BlobShadows {
                 towards: Vec3::from(direction),
                 colour,
             };
-            if let Some(shadow) = blob(caster, light, ground, camera, aspect) {
+            let landing = self.landings.of(caster, light.towards);
+            if let Some(shadow) = blob(caster, light, landing, ground, camera, aspect) {
                 quads.extend(vertices(&shadow, srgb));
             }
         }
+        self.landings.forget_unused();
         if !quads.is_empty() {
             runs.push(GlowRun {
                 tiled: false,

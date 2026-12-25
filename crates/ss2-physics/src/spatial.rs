@@ -1360,19 +1360,25 @@ impl TriMesh {
         delta: Vec3,
         mask: Layers,
     ) -> Option<(SweepHit, u32)> {
-        /// What lies on a face and has sunk in by rounding is still in front of it.
-        const GIVE: f32 = 1e-3;
         if !center.is_finite() || !delta.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
         }
         self.first_touch(center, Vec3::splat(radius), delta, mask, |i, t| {
-            let behind = self.one_sided.get(i as usize) == Some(&true)
-                && self.double_sided.get(i as usize) != Some(&true)
-                && t.turned_normal()
-                    .try_normalize()
-                    .is_some_and(|n| n.dot(center - t.a) < -GIVE);
-            (!behind).then(|| t.sweep_sphere(center, radius, delta))?
+            (!self.is_behind(i, center)).then(|| t.sweep_sphere(center, radius, delta))?
         })
+    }
+
+    /// Whether a body whose middle is at `middle` is behind triangle `i`, where it has no face for it: a one-sided
+    /// triangle ([`TriMesh::set_one_sided`]) whose surface is not double-sided ([`TriMesh::set_double_sided`]).
+    fn is_behind(&self, i: u32, middle: Vec3) -> bool {
+        /// What lies on a face and has sunk in by rounding is still in front of it.
+        const GIVE: f32 = 1e-3;
+        let t = &self.triangles[i as usize];
+        self.one_sided.get(i as usize) == Some(&true)
+            && self.double_sided.get(i as usize) != Some(&true)
+            && t.turned_normal()
+                .try_normalize()
+                .is_some_and(|n| n.dot(middle - t.a) < -GIVE)
     }
 
     /// Move the capsule around the segment `a..b` (with `radius`) by `delta` and find the first
@@ -1381,6 +1387,20 @@ impl TriMesh {
     /// [`SweepHit::position`] is the middle of the segment).
     pub fn sweep_capsule(
         &self,
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+        delta: Vec3,
+        mask: Layers,
+    ) -> Option<(SweepHit, u32)> {
+        self.sweep_capsule_of(None, a, b, radius, delta, mask)
+    }
+
+    /// [`TriMesh::sweep_capsule`] for a capsule that is part of a body with its middle at `middle` (T09-870): a
+    /// one-sided triangle that body is behind does not touch it, as in [`TriMesh::sweep_sphere_front`].
+    pub fn sweep_capsule_of(
+        &self,
+        middle: Option<Vec3>,
         a: Vec3,
         b: Vec3,
         radius: f32,
@@ -1401,8 +1421,8 @@ impl TriMesh {
         // rounding) skips the triangles it cannot reach before the exact test.
         let start = Aabb::new(a.min(b), a.max(b)).expanded(radius + 1e-3);
         let swept = start.union(&Aabb::new(start.min + delta, start.max + delta));
-        self.first_touch((a + b) * 0.5, reach, delta, mask, |_, t| {
-            if !t.aabb().overlaps(&swept) {
+        self.first_touch((a + b) * 0.5, reach, delta, mask, |i, t| {
+            if !t.aabb().overlaps(&swept) || middle.is_some_and(|m| self.is_behind(i, m)) {
                 return None;
             }
             t.sweep_capsule(a, b, radius, delta)
@@ -1498,9 +1518,25 @@ impl TriMesh {
         mask: Layers,
         visit: &mut impl FnMut(u32),
     ) {
+        self.query_capsule_of(None, a, b, radius, mask, visit);
+    }
+
+    /// [`TriMesh::query_capsule`] for a part of the body with its middle at `middle`
+    /// ([`TriMesh::sweep_capsule_of`]).
+    pub fn query_capsule_of(
+        &self,
+        middle: Option<Vec3>,
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+        mask: Layers,
+        visit: &mut impl FnMut(u32),
+    ) {
         let region = Aabb::new(a.min(b), a.max(b)).expanded(radius);
         self.bvh.query_aabb(&region, mask, &mut |i| {
-            if self.triangles[*i as usize].overlaps_capsule(a, b, radius) {
+            if self.triangles[*i as usize].overlaps_capsule(a, b, radius)
+                && !middle.is_some_and(|m| self.is_behind(*i, m))
+            {
                 visit(*i);
             }
         });

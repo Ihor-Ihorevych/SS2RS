@@ -49,7 +49,7 @@ pub struct ColliderId(pub u64);
 pub struct PhysMaterialId(pub u16);
 
 /// What a query looks at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QueryFilter {
     /// Only things on a layer of this mask are considered.
     pub mask: Layers,
@@ -62,6 +62,10 @@ pub struct QueryFilter {
     /// The query is a shot's (or looks along one): a ray and a sphere cast pass through the static world's one-sided
     /// triangles from behind ([`TriMesh::set_one_sided`], T07-062). Other shapes do not look at it.
     pub front_only: bool,
+    /// The capsule asked about is part of a body with its middle here: the static world's one-sided triangles this
+    /// point is behind do not touch it, unless their surface is double-sided (T09-870). Other shapes and a ray do
+    /// not look at it.
+    pub middle: Option<Vec3>,
 }
 
 impl Default for QueryFilter {
@@ -73,6 +77,7 @@ impl Default for QueryFilter {
             statics: true,
             dynamics: true,
             front_only: false,
+            middle: None,
         }
     }
 }
@@ -949,7 +954,7 @@ impl SpatialQuery for QueryWorld {
                     radius,
                 } => {
                     let body = capsule_at(from, half_height, radius);
-                    mesh.sweep_capsule(body.a, body.b, radius, delta, mask)
+                    mesh.sweep_capsule_of(filter.middle, body.a, body.b, radius, delta, mask)
                         .map(|(s, i)| {
                             let shift = s.position - from;
                             let (_, contact) = mesh
@@ -973,13 +978,14 @@ impl SpatialQuery for QueryWorld {
                     rotation,
                 } => {
                     let (a, b) = capsule_axis(from, rotation, half_height);
-                    mesh.sweep_capsule(a, b, radius, delta, mask).map(|(s, i)| {
-                        let shift = s.position - (a + b) * 0.5;
-                        let (_, contact) = mesh
-                            .triangle(i)
-                            .closest_points_segment(a + shift, b + shift);
-                        (s, i, contact)
-                    })
+                    mesh.sweep_capsule_of(filter.middle, a, b, radius, delta, mask)
+                        .map(|(s, i)| {
+                            let shift = s.position - (a + b) * 0.5;
+                            let (_, contact) = mesh
+                                .triangle(i)
+                                .closest_points_segment(a + shift, b + shift);
+                            (s, i, contact)
+                        })
                 }
                 // Refused above (`probes`).
                 Shape::Cylinder { .. } => None,
@@ -1062,7 +1068,14 @@ impl SpatialQuery for QueryWorld {
                     radius,
                 } => {
                     let body = capsule_at(at, half_height, radius);
-                    mesh.query_capsule(body.a, body.b, radius, filter.mask, &mut add);
+                    mesh.query_capsule_of(
+                        filter.middle,
+                        body.a,
+                        body.b,
+                        radius,
+                        filter.mask,
+                        &mut add,
+                    );
                 }
                 Shape::Box { half_extents } => mesh.query_box(
                     &Aabb::from_center_half(at, half_extents),
@@ -1079,7 +1092,7 @@ impl SpatialQuery for QueryWorld {
                     rotation,
                 } => {
                     let (a, b) = capsule_axis(at, rotation, half_height);
-                    mesh.query_capsule(a, b, radius, filter.mask, &mut add);
+                    mesh.query_capsule_of(filter.middle, a, b, radius, filter.mask, &mut add);
                 }
                 // Refused above (`probes`).
                 Shape::Cylinder { .. } => {}
@@ -1185,6 +1198,53 @@ mod tests {
                 w.raycast(&Ray::new(from, way).unwrap(), 4.0, &shot)
                     .is_none()
             );
+        }
+    }
+
+    /// T09-870: a body goes out through a wall that has its front on the other side, and not back in; a
+    /// double-sided one holds it on both sides, and so does every wall whose sides are not told.
+    #[test]
+    fn a_body_passes_the_back_of_a_one_sided_wall_and_meets_its_front() {
+        let v = [
+            Vec3::new(0.0, 0.0, -5.0),
+            Vec3::new(0.0, 5.0, -5.0),
+            Vec3::new(0.0, 5.0, 5.0),
+            Vec3::new(0.0, 0.0, 5.0),
+        ];
+        // The front looks towards +X.
+        for (one_sided, double_sided, out_stops) in [
+            (true, false, false),
+            (true, true, true),
+            (false, false, true),
+        ] {
+            let mut mesh = TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap();
+            mesh.set_one_sided(vec![one_sided; 2]);
+            mesh.set_double_sided(vec![double_sided; 2]);
+            let mut w = QueryWorld::new();
+            w.set_static(mesh, vec![GRASS, GRASS]).unwrap();
+            let shape = Shape::Capsule {
+                half_height: 0.5,
+                radius: 0.5,
+            };
+            for (from, stops) in [(-2.0, out_stops), (2.0, true)] {
+                let from = Vec3::new(from, 1.0, 0.0);
+                let way = Vec3::X * from.x * -2.0;
+                let body = QueryFilter {
+                    middle: Some(from),
+                    ..QueryFilter::default()
+                };
+                let hit = w.shapecast(&shape, from, way, &body).unwrap();
+                assert_eq!(hit.is_some(), stops, "{one_sided} {double_sided} {from}");
+                // It leans into the wall: its middle is still on its own side.
+                let at = Vec3::new(from.x * 0.1, 1.0, 0.0);
+                let body = QueryFilter {
+                    middle: Some(at),
+                    ..body
+                };
+                let mut touched = Vec::new();
+                w.overlap(&shape, at, &body, &mut touched).unwrap();
+                assert_eq!(!touched.is_empty(), stops, "leans: {one_sided} {from}");
+            }
         }
     }
 

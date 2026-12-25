@@ -582,42 +582,30 @@ fn a_puppet_walks_off_a_ledge_within_its_fall_height_falls_lands_and_walks_on() 
     );
 }
 
+/// T09-870: the dogs of `1_5_city_suburbs` stand on a balcony 9 m up, where the mesh has no node.
+/// They stopped at its edge for good; the original's walk knows no edge.
 #[test]
-fn a_ledge_deeper_than_the_puppet_walks_off_is_an_edge_it_stops_at() {
+fn a_puppet_whose_way_leads_over_a_deep_ledge_falls_and_walks_on() {
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
     level.floor(-20.0, (10.0, 60.0), (-50.0, 50.0));
-    let (ground, trace) = walk(
-        &level.world(),
-        None,
-        &LIMITS,
-        Vec3::new(0.0, 0.0, 0.0),
-        8.0,
-        3.0,
-    );
+    let (ground, trace) = walk(&level.world(), None, &LIMITS, Vec3::ZERO, 8.0, 4.0);
+    assert!((trace.end().y + 20.0).abs() < 1e-4, "{:?}", trace.end());
+    assert!(trace.end().x > 25.0, "{:?}", trace.end());
+    assert_eq!(ground.refused(), 0);
+    let fell = ground.last_fall().expect("it fell");
+    assert!((fell - 20.0).abs() < 1e-3, "{fell}");
+}
+
+/// Where the level's collision has no floor at all there is nothing to land on: it stays.
+#[test]
+fn a_puppet_stops_where_the_level_has_no_floor_at_all() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
+    let (ground, trace) = walk(&level.world(), None, &LIMITS, Vec3::ZERO, 8.0, 3.0);
     assert!(trace.end().x <= 10.0, "{:?}", trace.end());
     assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
-    assert!(
-        trace
-            .footings
-            .iter()
-            .all(|f| matches!(f, Footing::Standing(_)))
-    );
-    assert!(ground.refused() > 0);
-    // A puppet whose record lets it fall that far (the records' 10,000) steps off.
-    let bold = Limits {
-        fall: 10_000.0,
-        ..LIMITS
-    };
-    let (_, trace) = walk(
-        &level.world(),
-        None,
-        &bold,
-        Vec3::new(0.0, 0.0, 0.0),
-        8.0,
-        4.0,
-    );
-    assert!((trace.end().y + 20.0).abs() < 1e-4, "{:?}", trace.end());
+    assert_eq!(ground.last_refusal(), Some(Refusal::Hole));
 }
 
 #[test]
@@ -699,6 +687,56 @@ fn a_puppet_below_the_floor_by_a_step_is_put_on_it_and_one_inside_a_wall_is_not_
         0.1,
     );
     assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
+}
+
+/// T09-870: the clowns of `3_2_chifang_city` appear inside closed tents, whose faces look outwards.
+/// The original's body meets a model's face from its front only: they walk out through the wall,
+/// and what is outside does not get in. They stood at the canvas for good.
+#[test]
+fn a_puppet_made_inside_a_closed_hut_walks_out_and_not_back_in() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 4.0, 3.0));
+    let hull = Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.0,
+        reach: 0.5,
+    };
+    for one_sided in [true, false] {
+        let mut mesh = TriMesh::new(&level.vertices, &level.indices).unwrap();
+        let count = mesh.triangle_count();
+        mesh.set_one_sided(vec![one_sided; count]);
+        let mut world = QueryWorld::new();
+        world
+            .set_static(mesh, vec![PhysMaterialId(0); count])
+            .unwrap();
+        let env = GroundEnv {
+            physics: &world,
+            nav: None,
+            gravity: DEFAULT_GRAVITY,
+            platforms: false,
+            doors: &[],
+            owned: &[],
+        };
+        let mut ground = Ground::default();
+        let mut go = |mut at: Vec3, speed: f32| {
+            for _ in 0..120 {
+                let to = at + Vec3::X * speed * DT;
+                at = ground.resolve_with(&env, &LIMITS, Some(Walls::of(&hull)), at, to, DT);
+            }
+            at
+        };
+        let out = go(Vec3::ZERO, 5.0);
+        assert!(out.y.abs() < 1e-3, "{out}");
+        if one_sided {
+            assert!((out.x - 10.0).abs() < 0.1, "{out}");
+            let back = go(out, -5.0);
+            assert!((back.x - 3.5).abs() < 0.05, "{back}");
+        } else {
+            assert!((out.x - 2.5).abs() < 0.05, "{out}");
+        }
+    }
 }
 
 #[test]

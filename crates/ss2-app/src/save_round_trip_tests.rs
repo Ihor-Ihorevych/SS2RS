@@ -300,7 +300,7 @@ fn fire(app: &mut App, count: u64) {
 }
 
 /// What a player would notice of the game `app` is playing, one named line each.
-fn seen(app: &mut App) -> Vec<(&'static str, String)> {
+pub(super) fn seen(app: &mut App) -> Vec<(&'static str, String)> {
     let playing = playing(app);
     let session = &playing.session;
     let gameplay = session.gameplay();

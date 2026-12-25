@@ -138,6 +138,11 @@ impl Tracers {
         }
     }
 
+    /// The level goes back to an earlier state: no trail is in flight. Their textures stay.
+    pub(crate) fn forget(&mut self) {
+        self.live.clear();
+    }
+
     /// The triangles of the trails still alive at `time`, a run for each kind.
     fn triangles(&mut self, time: f32) -> [Vec<ParticleVertex>; 2] {
         self.live
