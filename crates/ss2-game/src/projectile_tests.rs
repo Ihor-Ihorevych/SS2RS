@@ -2231,3 +2231,42 @@ fn a_homing_shot_that_keeps_moving_flies_on() {
         );
     }
 }
+
+/// T09-871: a rider's shot starts inside the mount it sits on; for `bp_fIgnoreLauncherPeriod` it passes the mount as
+/// it passes the rider, after the period it bursts on it.
+#[test]
+fn a_riders_shot_passes_its_mount_for_the_launcher_period_and_not_after() {
+    let mut class = rocket_class(30.0);
+    class.ignore_launcher_period = 0.2;
+    let first_burst = |mount_at: f32, told: bool| {
+        let mount = TestTarget::new(7, Vec3::new(0.0, 0.0, mount_at)).puppet();
+        let world = world_of(std::slice::from_ref(&mount), Some(-30.0));
+        let mut shots = ProjectileWorld::new();
+        let id = shots.spawn(basic_spawn(class, Vec3::ZERO, Vec3::NEG_Z));
+        if told {
+            shots.set_launcher_mount(id, TargetId(7));
+        }
+        let refs: [&dyn DamageTarget; 1] = [&mount];
+        for _ in 0..120 {
+            if let Some(burst) = shots.step(DT, &world, GRAVITY, &refs).first() {
+                return burst.position.z;
+            }
+        }
+        panic!("it never burst");
+    };
+    // The mount holds the muzzle; the shot is out of it and past in 0.2 s (6 m).
+    assert!(
+        first_burst(-0.2, true) < -5.0,
+        "{}",
+        first_burst(-0.2, true)
+    );
+    // Not told it sits on it, it bursts on it as it leaves the hand.
+    assert!(
+        first_burst(-0.2, false) > -1.0,
+        "{}",
+        first_burst(-0.2, false)
+    );
+    // A mount it meets after the period is hit.
+    let late = first_burst(-12.0, true);
+    assert!((-13.0..-11.0).contains(&late), "{late}");
+}

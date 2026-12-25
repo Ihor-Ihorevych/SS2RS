@@ -413,8 +413,15 @@ fn keen(senses: &Senses) -> (i32, bool) {
 }
 
 /// What the files of `p` say.
-fn tell_files(vfs: &dyn Vfs, p: &PuppetRuntime) {
+fn tell_files(vfs: &dyn Vfs, world: &GameplayWorld, p: &PuppetRuntime) {
     eprintln!("  {:?} {:?}", p.params_path, p.alignment);
+    // T09-871: whether its hit volumes can follow its upper body.
+    if let Some((hulls, on_spine, sideways, upwards)) = world.spine_hulls(p) {
+        eprintln!(
+            "  HULLS {hulls} parts with hulls, {on_spine} on the spine; bones move hulls {}; a hull moves up to {sideways:.2} m with the upper body turned to its side limit, {upwards:.2} m up to its upward limit",
+            p.body.is_some_and(|b| b.bones_move_hulls)
+        );
+    }
     let Some(brain) = &p.brain else {
         let why = p.behavior_path.as_deref().map(|path| {
             crate::behavior::load(vfs, path)
@@ -1010,7 +1017,7 @@ fn every_enemy_fights() {
                 } else {
                     eprintln!("  WITH {:?} {:?}", p.params_path, p.behavior_path);
                 }
-                tell_files(&vfs, p);
+                tell_files(&vfs, s.gameplay(), p);
             }
         }
         if only == "files" {

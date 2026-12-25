@@ -2009,6 +2009,12 @@ impl PlaySession {
         };
         // T09-116: the shooter's bullets pass its ride and its riders.
         let skip = self.gameplay.mount_colliders(attacker);
+        // T09-871: a rider's own shots pass its mount as they pass the rider, for the launcher-ignore period.
+        let mount = self
+            .gameplay
+            .ride_of(attacker)
+            .and_then(|(ride, _)| self.gameplay.puppet(ride))
+            .map(|ride| ride.target_id());
         let Some(puppet) = self.gameplay.puppet_mut(attacker) else {
             return;
         };
@@ -2120,7 +2126,7 @@ impl PlaySession {
                     w.point() - (origin - eye).normalize_or_zero() * enemy_bullets::WALL_BACK_OFF
                 });
                 for _ in 0..count.max(1) {
-                    self.projectiles.spawn(ProjectileSpawn {
+                    let id = self.projectiles.spawn(ProjectileSpawn {
                         class,
                         position: origin,
                         direction,
@@ -2132,6 +2138,9 @@ impl PlaySession {
                         homing_target: class.homing.then_some(foe_target),
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
+                    if let Some(mount) = mount {
+                        self.projectiles.set_launcher_mount(id, mount);
+                    }
                 }
             }
             EnemyShot::Bullets(b) if !b.kind.is_ray() && wall.is_none() => {
@@ -2148,7 +2157,7 @@ impl PlaySession {
                         u2,
                         0,
                     );
-                    self.projectiles.spawn(ProjectileSpawn {
+                    let id = self.projectiles.spawn(ProjectileSpawn {
                         class,
                         position: origin,
                         direction: frame * local,
@@ -2160,6 +2169,9 @@ impl PlaySession {
                         homing_target: None,
                         max_bounces: 0,
                     });
+                    if let Some(mount) = mount {
+                        self.projectiles.set_launcher_mount(id, mount);
+                    }
                 }
             }
             // A physical bullet whose muzzle is behind a wall hits it as a ray does.
