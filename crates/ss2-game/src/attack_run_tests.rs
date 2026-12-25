@@ -1096,7 +1096,7 @@ fn a_fist_and_a_barrel_go_with_the_turned_body() {
     let table = blast(BlastKind::Melee, "Swing");
     let mut rng = Seq(vec![0.5], 0);
     let mut run = MeleeRun::start(&attack(), Some(&sw), Some(&table), &mut rng, &ctx()).unwrap();
-    let (fires, _) = run_melee(&mut run, |_| turned.clone());
+    let (fires, _) = run_melee(&mut run, |_| turned);
     let Fire::Melee { blow, .. } = fires[0].1 else {
         panic!("a blow");
     };
@@ -1107,7 +1107,7 @@ fn a_fist_and_a_barrel_go_with_the_turned_body() {
     let table = blast(BlastKind::Shoot, "Fire");
     let mut run =
         ShootRun::start(&process(), Some(&s), Some(&table), draw(1, true), &ctx()).unwrap();
-    let out = run_series(&mut run, 5.0, |_| turned.clone());
+    let out = run_series(&mut run, 5.0, |_| turned);
     let Fire::Shoot { aim, .. } = out.fires[0].1 else {
         panic!("a projectile");
     };
