@@ -82,6 +82,7 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
+    craft_dumped: bool,
     near_lines: u32,
     last_parts: Option<(Vec3, Vec<(Vec3, ss2_physics::query::Shape)>)>,
     dodges_boss: bool,
@@ -154,6 +155,7 @@ impl Pilot {
             last_use: -10.0,
             next_say: 0.0,
             dumped: false,
+            craft_dumped: false,
             near_lines: 0,
             last_parts: None,
             dodges_boss: env("SS2_BOSSES_NODODGE").is_none(),
@@ -588,8 +590,29 @@ impl Pilot {
             return;
         };
         let (position, health, max_health) = (me.position, me.health, me.max_health);
+        let craft_text = (!self.craft_dumped).then(|| {
+            format!(
+                "PILOT craft hull {:?}, hit extent {:?}, body volumes {:?}",
+                me.hull,
+                me.hit_extent(),
+                me.upright_volumes()
+                    .iter()
+                    .map(|(c, s)| format!(
+                        "{c:.1?} {}",
+                        format!("{s:?}")
+                            .split(", rotation")
+                            .next()
+                            .unwrap_or_default()
+                    ))
+                    .collect::<Vec<_>>()
+            )
+        });
         let rotation = me.model_transform.to_scale_rotation_translation().1;
         let front = rotation * Vec3::NEG_Z;
+        if let Some(text) = craft_text {
+            self.craft_dumped = true;
+            Self::say(d, w, &text);
+        }
         let ammo = d.session().gameplay().ride_ammo(ride, 0);
         self.velocity = self
             .last_position
