@@ -168,10 +168,9 @@
 //! as the original clamps them. Their modifiers on the colour and on the maps' tilings become the pass's animation as a
 //! shade config's do (T04-154: belts, ripples, the glow of a switch), and the detail, shade or normal map may be on the
 //! part's second coordinates ([`TiledTexture::second_uv`], RFC 0013 amendment 62). A config of another class is left
-//! out; so is the water's refraction config (drawn
-//! as the water's, above). A shade pass whose base is on other coordinates than the
-//! first config's, with a shade texture on those, has
-//! its base and that texture change places, the base becoming a shade texture on the part's second coordinates (T04-119).
+//! out; so is the water's refraction config (drawn as the water's, above). A shade pass whose base is on other
+//! coordinates than the first config's, with a shade texture on those, has its base and that texture change places, the
+//! base becoming a shade texture on the part's second coordinates (T04-119).
 //! Configs before the first one drawn (a preset whose first config has no base texture
 //! while a later one has) are still not drawn, except a first config of the specular or reflection class (T04-082):
 //! that one becomes the first pass, [`MaterialPass::replaces_base`], drawn in place of the fields of
@@ -180,7 +179,7 @@
 //! (RFC 0013 amendments 26 and 27).
 //!
 //! A mesh part has one set of coordinates of its own and at most two more. From the first later config on that needs
-//! others (the drips running down a cave's walls, the lights in a tower's windows), the configs become further
+//! others (the flames along a lava shore, the lights in a tower's windows), the configs become further
 //! **parts laid over** the surface (T04-154): the same triangles again on that config's coordinates, in a material of
 //! nothing but passes, the first of which [`MaterialPass::replaces_base`], in the order of the preset. The surfaces of
 //! an animated model get them too.
@@ -4096,8 +4095,9 @@ fn swapped_base_map(configs: &[ShaderConfig], uv_map: Option<u32>) -> Option<u32
 }
 
 /// The UV map a config's textures need besides the first one's `uv_map`: that of the first of them on another one (a
-/// shade config's shade and add textures, T04-072; the detail, shade or normal map of the other programs, T04-154). An id of 0 names no map of any mesh; like every other id the mesh does not have, it is read at the
-/// vertices' positions ([`append_uv_stream`], T04-154).
+/// shade config's shade and add textures, T04-072; the detail, shade or normal map of the other programs, T04-154). An
+/// id of 0 names no map of any mesh; like every other id the mesh does not have, it is read at the vertices' positions
+/// ([`append_uv_stream`]).
 fn second_uv_map(config: &ShaderConfig, uv_map: Option<u32>) -> Option<u32> {
     other_uv_map(config, |m| m != uv_map)
 }

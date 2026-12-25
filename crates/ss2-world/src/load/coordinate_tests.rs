@@ -87,8 +87,9 @@ fn pass_textures<'l>(loader: &'l Loader<'_>, part: &ModelPart) -> Vec<&'l str> {
         .collect()
 }
 
-/// The drips of a cave: a later config whose own texture is on another UV map than the first one's is a part of its own
-/// over the surface, and so are those after it that need other coordinates again; the order of the preset is kept.
+/// The flames along a lava shore: a later config whose own texture is on another UV map than the first one's is a part
+/// of its own over the surface, and so are those after it that need other coordinates again; the order of the preset is
+/// kept.
 #[test]
 fn a_config_on_other_coordinates_is_a_part_laid_over_the_surface() {
     let vfs = MemoryVfs::new();
@@ -96,7 +97,7 @@ fn a_config_on_other_coordinates_is_a_part_laid_over_the_surface() {
     let material = preset(vec![
         painted("rock.tex", 1, NONE),
         painted("moss.tex", 1, ADD),
-        painted("drips.tex", 2, ADD),
+        painted("flames.tex", 2, ADD),
         painted("glow.tex", 2, ADD),
         painted("dust.tex", 1, ADD),
     ]);
@@ -109,7 +110,7 @@ fn a_config_on_other_coordinates_is_a_part_laid_over_the_surface() {
         seen,
         [
             (1.0, vec!["moss.tex"]),
-            (2.0, vec!["drips.tex", "glow.tex"]),
+            (2.0, vec!["flames.tex", "glow.tex"]),
             (1.0, vec!["dust.tex"]),
         ]
     );
