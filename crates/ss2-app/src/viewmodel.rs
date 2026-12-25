@@ -670,7 +670,6 @@ pub(crate) fn load_weapon_viewmodel(
 }
 
 /// [`load_weapon_viewmodel`] for the left hand: mirrored, with that hand's muzzle effects.
-#[cfg(test)]
 pub(crate) fn load_left_viewmodel(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,

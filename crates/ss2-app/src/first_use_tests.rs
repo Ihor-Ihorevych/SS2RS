@@ -23,6 +23,9 @@ const SNIPER: u16 = 13;
 /// The most kinds of scenery broken in one level.
 const BROKEN: usize = 60;
 
+/// Some of what is done in a level.
+type Part = fn(&mut Uses);
+
 /// One frame, or one press of a key between two of them.
 struct Row {
     what: String,
@@ -568,7 +571,7 @@ fn what_a_level_does_for_the_first_time() {
         bench.enter(&level, None);
         let mut uses = Uses::new(bench, 1);
         uses.run("begins", 90);
-        let parts: [(&str, fn(&mut Uses)); 8] = [
+        let parts: [(&str, Part); 8] = [
             ("weapons", Uses::weapons),
             ("enemies", Uses::enemies),
             ("items", Uses::items),

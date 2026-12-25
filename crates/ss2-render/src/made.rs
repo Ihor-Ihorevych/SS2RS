@@ -2,7 +2,7 @@
 //! large buffer made in a frame of play holds that frame, whether or not a file was read for it; a level is meant to
 //! have all of them before it is played. The game asks once a frame ([`take`]) and names what a hitch made.
 //!
-//! Everything the renderer makes goes through [`NotedDevice`] or `guarded.rs`. A buffer counts from [`LARGE`] on: small
+//! Everything the renderer makes goes through `NotedDevice` or `guarded.rs`. A buffer counts from `LARGE` on: small
 //! ones come and go with what is drawn. What a mesh is made of is one mesh, however many buffers it takes.
 
 use std::cell::Cell;
@@ -15,7 +15,7 @@ pub const LARGE: u64 = 1 << 20;
 pub struct Made {
     pub textures: u32,
     pub meshes: u32,
-    /// Buffers of [`LARGE`] bytes or more, those of meshes among them.
+    /// Buffers of `LARGE` bytes or more, those of meshes among them.
     pub buffers: u32,
     pub pipelines: u32,
     pub shaders: u32,
