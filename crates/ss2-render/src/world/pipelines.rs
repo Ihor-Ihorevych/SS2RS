@@ -63,15 +63,14 @@ impl Side {
         let [x, y, z] =
             [placement.x_axis, placement.y_axis, placement.z_axis].map(|c| c.truncate());
         let turned = x.dot(y.cross(z));
-        let size = x.length() * y.length() * z.length();
-        if !(turned.abs() > size * 1.0e-4) {
-            return None;
-        }
-        Some(if turned < 0.0 {
-            Self::Mirrored
+        let flat = x.length() * y.length() * z.length() * 1.0e-4;
+        if turned > flat {
+            Some(Self::AsMade)
+        } else if turned < -flat {
+            Some(Self::Mirrored)
         } else {
-            Self::AsMade
-        })
+            None
+        }
     }
 
     /// The side all of `placements` have, if it is the same one.

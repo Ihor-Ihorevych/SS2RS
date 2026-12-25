@@ -305,9 +305,11 @@ fn dither(p: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if !PLAIN && ((u32(material.base_v.w + 0.5) >> 8u) & 1u) == 1u && hidden(front, f.turned) {
-        discard;
-    }
+    // Whether the pixel is left out. It is dropped after the last texture is read: next to a dropped pixel OpenGL does not
+    // say how fast the coordinates run, so a neighbour that is drawn could read the wrong size of its textures, and a
+    // placement that fades out leaves out every other pixel. A plain cut-out drops its own at once, which spares a chip
+    // the rest of the work for the gaps between leaves (up to 3 ms of a frame on built-in graphics).
+    var gone = !PLAIN && ((u32(material.base_v.w + 0.5) >> 8u) & 1u) == 1u && hidden(front, f.turned);
     // The branches below ask the material's numbers, the same for the whole draw, so what a material does not use is
     // neither sampled nor worked out.
     let shaded = PLAIN || material.params.w > 0.5;
@@ -344,13 +346,14 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         if !PLAIN && cutoff < 0.0 {
             cutoff = dither(f.clip.xy);
         }
-        if texel.a < cutoff {
+        gone = gone || texel.a < cutoff;
+        if PLAIN && gone {
             discard;
         }
     }
     // A placement fading out at its cull distance is drawn as a share of its pixels equal to what is left of it.
-    if !PLAIN && f.faded > 0.0 && 1.0 - f.faded < dither(f.clip.xy) {
-        discard;
+    if !PLAIN && f.faded > 0.0 {
+        gone = gone || 1.0 - f.faded < dither(f.clip.xy);
     }
     let unlit = !PLAIN && material.params.y > 0.5;
     let lightmapped = material.params.z > 0.5;
@@ -412,6 +415,9 @@ fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         if material.look.z > 0.5 {
             colour = pow(colour, vec3<f32>(2.2));
         }
+    }
+    if !PLAIN && gone {
+        discard;
     }
     // Linear fog in view depth (along the camera's forward axis, which `light_dir` holds).
     let d = dot(f.world - camera.eye.xyz, camera.light_dir.xyz);
