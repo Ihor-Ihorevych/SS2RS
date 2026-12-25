@@ -275,6 +275,25 @@ impl OptionsPanel {
         self.apply_ordinary()
     }
 
+    /// Take the bindings of the focused row away, as Delete does while it waits for one; nothing on any other row or under
+    /// a question.
+    pub fn clear_focused(&mut self) -> PanelOutcome {
+        let on_keys = self.slot == Slot::Row
+            && self
+                .screen
+                .row(self.screen.focused())
+                .is_some_and(|r| r.kind == RowKind::Key);
+        let busy = self.asking.is_some()
+            || self.editing.is_some()
+            || self.capturing.is_some()
+            || self.screen.is_confirming();
+        if !on_keys || busy {
+            return PanelOutcome::NONE;
+        }
+        self.capturing = Some(self.screen.focused().to_owned());
+        self.capture_clear()
+    }
+
     /// The row waiting for a key has all its keys taken away (Delete while capturing).
     pub fn capture_clear(&mut self) -> PanelOutcome {
         let Some(id) = self.capturing.take() else {

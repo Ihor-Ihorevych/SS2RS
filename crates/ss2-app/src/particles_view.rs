@@ -99,8 +99,9 @@ impl LevelParticles {
     }
 
     /// The effects of the same level for the state `gameplay` has come to since they were loaded (a saved game or a
-    /// chapter was laid over it), with those of its fights. What was read is not read again: that took half a second
-    /// of the frame a saved game appears in (T02-048).
+    /// chapter was laid over it) or for another game in it (T02-049), with those of its fights. What was read is not
+    /// read again: that took half a second of the frame a saved game appears in (T02-048). Nor are the pictures that
+    /// are on the GPU, as long as the renderer's world is the one they are in ([`Self::keep_up`]).
     pub(crate) fn begun_anew(
         self,
         scene: &LevelScene,
@@ -110,6 +111,8 @@ impl LevelParticles {
         let mut anew = Self::load_knowing(self.files, gameplay, vfs);
         anew.combat = self.combat.begun_anew();
         anew.puppets = self.puppets.begun_anew();
+        anew.pictures = self.pictures;
+        anew.textures_for = self.textures_for;
         anew.load_fight(scene, gameplay, vfs);
         anew
     }
@@ -619,12 +622,24 @@ fn settle_time(effect: &Effect) -> f32 {
 
 #[cfg(test)]
 impl LevelParticles {
-    /// Everything that was read for the level, written out, to be compared (T02-048).
-    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+    /// The effect files that were read.
+    pub(crate) const fn files(&self) -> &EffectFiles {
+        &self.files
+    }
+
+    /// Everything that was read for the level, with the effect `files` or without, written out, to be compared
+    /// (T02-048).
+    pub(crate) fn fingerprint(
+        &self,
+        files: bool,
+        out: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
         for e in &self.entities {
             write!(out, "{:?}", (e.entity, e.handle, e.serial, e.lasts))?;
         }
-        write!(out, "{:?}", self.files)?;
+        if files {
+            write!(out, "{:?}", self.files)?;
+        }
         self.combat.fingerprint(out)?;
         self.puppets.fingerprint(out)?;
         self.items.fingerprint(out)

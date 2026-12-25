@@ -47,13 +47,15 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::SoundRng;
 use crate::model_sounds::{Alternative, event_alternatives, model_scheme};
+use crate::world_sound::Voices;
 
 /// `msr_fSawHotSpot` and `msr_fSawFallOff` of the global parameters' material sound ranges
 /// (`docs/re/helper-classes-params.md`): full volume to the first, silent past the second.
 const CONTACT_RANGE: (f32, f32) = (1.0, 35.0);
 /// The most contact sounds at once. **Chosen:** the original gives every contact its own effect
-/// entity, up to twenty a second.
-const CONTACT_VOICES: usize = 8;
+/// entity, up to twenty a second. The mixer chooses which of them are heard, by loudness (T06-069; it was 8, taken in turn:
+/// the steps of a horde far away cut those of the enemy beside the player).
+const CONTACT_VOICES: usize = 32;
 
 /// How long a sound that is cut off by the next one on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
@@ -138,6 +140,14 @@ pub(crate) struct SawAudio {
 }
 
 impl SawAudio {
+    /// Another game in the same level (T02-049): what was read is kept, the saw is not up.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sounds: self.sounds,
+            ..Self::default()
+        }
+    }
+
     /// Read the saw's sounds and ask the bank for them, so they are there by the first press.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         if self.sounds.is_some() {
@@ -291,6 +301,14 @@ fn beam_choices(audio: &mut dyn Audio, vfs: &dyn Vfs) -> Result<BeamChoices, Str
 }
 
 impl BeamAudio {
+    /// Another game in the same level (T02-049): what was read is kept, the beam is off.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sounds: self.sounds,
+            ..Self::default()
+        }
+    }
+
     /// Read the gun's sounds and ask the bank for them.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         if self.sounds.is_none() {
@@ -392,6 +410,14 @@ impl Default for ChargeAudio {
 }
 
 impl ChargeAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing charges.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sounds: self.sounds,
+            ..Self::default()
+        }
+    }
+
     /// Ask the bank for the charge sounds, so they are there by the first press.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         for weapon in CHARGING_WEAPONS {
@@ -488,12 +514,21 @@ pub(crate) struct ContactAudio {
     models: BTreeMap<String, Option<String>>,
     /// Hot spot and fall-off of what is played, metres.
     range: (f32, f32),
-    voices: [Option<VoiceId>; CONTACT_VOICES],
-    next: usize,
+    voices: Voices,
     rng: SoundRng,
 }
 
 impl ContactAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing touches anything.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            choices: self.choices,
+            puppets: self.puppets,
+            models: self.models,
+            ..Self::with_range(self.materials, self.range)
+        }
+    }
+
     /// For a level whose static materials are `materials`.
     pub(crate) fn new(materials: Vec<String>) -> Self {
         Self::with_range(materials, CONTACT_RANGE)
@@ -507,8 +542,7 @@ impl ContactAudio {
             choices: BTreeMap::new(),
             puppets: BTreeMap::new(),
             models: BTreeMap::new(),
-            voices: [None; CONTACT_VOICES],
-            next: 0,
+            voices: Voices::new(CONTACT_VOICES),
             rng: SoundRng::new(0x5A11_5A11),
         }
     }
@@ -666,25 +700,13 @@ impl ContactAudio {
         let chosen = chosen.clone();
         let mut params = contact_params(&chosen, point, range, u);
         params.volume *= gain;
-        let slot = self.next;
-        self.next = (slot + 1) % CONTACT_VOICES;
-        if let Some(old) = self.voices[slot].take() {
-            audio.stop(old, CUT);
-        }
-        match audio.play(sound, &params) {
-            Ok(voice) => self.voices[slot] = Some(voice),
-            Err(why) => tracing::warn!("contact sound not played: {why}"),
-        }
+        self.voices.play(audio, sound, &params);
     }
 
     /// How many contact sounds are playing.
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
-        self.voices
-            .iter()
-            .flatten()
-            .filter(|v| audio.is_playing(**v))
-            .count()
+        self.voices.playing(audio)
     }
 }
 

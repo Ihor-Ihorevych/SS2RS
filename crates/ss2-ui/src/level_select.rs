@@ -96,6 +96,8 @@ pub struct LevelPicker {
     wheel_rest: f32,
     /// A sentence for the player over the list, such as why the last level did not load (T03-102).
     note: Option<String>,
+    /// The player has a pad in his hands: the last line names its buttons ([`LevelPicker::set_pad`]).
+    pad: bool,
 }
 
 /// The longest note, in characters: one line at its size between the heading and the list.
@@ -126,6 +128,7 @@ impl LevelPicker {
             dragging: None,
             wheel_rest: 0.0,
             note: None,
+            pad: false,
         };
         picker.keep_focus_visible();
         picker
@@ -147,6 +150,11 @@ impl LevelPicker {
     /// The sentence over the list, if any.
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
+    }
+
+    /// Whether the line at the bottom names the buttons of a pad instead of the keys.
+    pub fn set_pad(&mut self, pad: bool) {
+        self.pad = pad;
     }
 
     /// The focused level's id.
@@ -398,7 +406,11 @@ impl LevelPicker {
                 x: CANVAS_W / 2.0,
                 y: LIST_TOP + list_height() + 24.0,
             },
-            text: Cow::Borrowed("Enter: play    Left/Right or wheel: scroll    Esc: back"),
+            text: Cow::Borrowed(if self.pad {
+                "A: play    Left/Right: a page    B: back"
+            } else {
+                "Enter: play    Left/Right or wheel: scroll    Esc or right button: back"
+            }),
             size: 28.0,
             color: HINT,
             align: TextAlign::Center,

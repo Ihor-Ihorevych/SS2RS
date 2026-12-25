@@ -234,6 +234,11 @@ impl StaticBreakable {
         self.setup.phases.get(self.phase).map(|p| p.model.as_str())
     }
 
+    /// The models of all its phases, as placed first.
+    pub fn models(&self) -> impl Iterator<Item = &str> + '_ {
+        self.setup.phases.iter().map(|p| p.model.as_str())
+    }
+
     /// Whether it cannot break and is here only to tell of a hit (module docs).
     fn only_tells(&self) -> bool {
         self.setup.only_tells()

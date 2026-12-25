@@ -45,6 +45,8 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     );
     view.set_strings(strings.clone());
     view.set_window(size);
+    // A diagnostic: `SS2_SHOT_PAD=1` shows the screen as a player with a pad sees it (T10-166).
+    view.set_pad(std::env::var("SS2_SHOT_PAD").is_ok());
     let mut menu = Menu::new(Settings::default());
     menu.set_original(view.ready());
     // A diagnostic: `SS2_SHOT_SLOTS=save` or `load` draws the save list over made-up saves, `movies` the Extras page (`SS2_SHOT_SLOTS_ASK=1` with

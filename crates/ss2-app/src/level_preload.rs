@@ -15,7 +15,7 @@ use crate::puppet_render::PuppetModelCache;
 use crate::viewmodel::ViewModelCache;
 
 /// One model to read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum PlayStep {
     /// A kind of enemy, by its parameter file.
     Kind(String),

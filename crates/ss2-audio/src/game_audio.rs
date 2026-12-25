@@ -2,9 +2,12 @@
 //! thread and the output device) and the [`SoundBank`] (sounds by path), so the app can hand the game one `&mut dyn Audio`.
 //!
 //! * **Resolution** ([`Audio::resources`]) is the bank's: a path gives a [`SoundId`] at once, whatever became of the file.
-//! * **Playing a sound that is not (yet) loaded, or never will be, is silent and not an error**: [`Audio::play`] returns a voice that is
+//! * **Playing a sound that is not there is silent and not an error**: [`Audio::play`] returns a voice that is
 //!   not [`playing`](Audio::is_playing) (its id is from a range the engine never hands out, so it cannot be mistaken for a real voice).
 //!   Only invalid [`PlayParams`] are an error.
+//! * **Playing a sound whose file is still being read** gives such a voice too, but the play is kept and starts when the file is there
+//!   (T06-069, `crate::held`): a loop whenever that is, a one-shot only within a moment. Until then the voice counts as playing and can
+//!   be stopped, moved and changed.
 //! * **Music**, two ways. [`Audio::play_music`] is the generic contract: one looping voice on [`Bus::Music`]; a new track comes up over the
 //!   crossfade while the old one goes down over it (the first starts at once, at its full volume). A track the bank holds decoded plays from
 //!   there, one it streams ([`SoundStatus::Streamed`]) or has not finished reading as a stream of its own (`crate::music`).
@@ -40,7 +43,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ss2_audio_api::{
     Audio, AudioResources, Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate,
@@ -51,6 +54,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::bank::{BankConfig, SoundBank, SoundStatus};
 use crate::engine::{AudioEngine, EngineStatus};
+use crate::held::{FileState, Held};
 use crate::music::{MusicPlayer, MusicSlot, MusicStats};
 use crate::stream::StreamConfig;
 
@@ -83,6 +87,23 @@ pub struct GameAudio {
     refused: u64,
     /// The voices started and where each is, for [`GameAudio::sounding`].
     placed: BTreeMap<VoiceId, (SoundId, Option<Vec3>)>,
+    /// The plays whose file is still being read (T06-069).
+    held: Held,
+    /// Every play asked for, while a tool listens ([`GameAudio::set_journal`]).
+    journal: Option<Vec<Asked>>,
+}
+
+/// One play asked for, as [`GameAudio::take_journal`] tells it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asked {
+    /// The file of its sound.
+    pub path: String,
+    /// How it was to play.
+    pub params: PlayParams,
+    /// The voice its owner was given.
+    pub voice: VoiceId,
+    /// What had become of the file; `None` for a sound of a level that is over.
+    pub file: Option<SoundStatus>,
 }
 
 /// A voice that sounds now ([`GameAudio::sounding`]).
@@ -111,7 +132,54 @@ impl GameAudio {
             player,
             refused: 0,
             placed: BTreeMap::new(),
+            held: Held::default(),
+            journal: None,
         }
+    }
+
+    /// Write down every play asked for from now on, for [`GameAudio::take_journal`] (a tool's ear), or stop doing so.
+    pub fn set_journal(&mut self, on: bool) {
+        self.journal = on.then(Vec::new);
+    }
+
+    /// The plays asked for since the last call, oldest first; none unless [`GameAudio::set_journal`] asked for them.
+    pub fn take_journal(&mut self) -> Vec<Asked> {
+        self.journal
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    /// The engine's voice for the one its owner was given: another for a play that had to wait for its file; `None` while it waits
+    /// and for a play that was refused.
+    fn real(&self, voice: VoiceId) -> Option<VoiceId> {
+        if voice.0 < REFUSED_VOICE_BASE {
+            Some(voice)
+        } else {
+            self.held.started(voice)
+        }
+    }
+
+    /// Start the plays whose files have arrived.
+    fn start_held(&mut self) {
+        let Self {
+            engine,
+            bank,
+            held,
+            placed,
+            ..
+        } = self;
+        let state = |sound| match bank.status(sound) {
+            Some(SoundStatus::Pending) => FileState::Pending,
+            Some(SoundStatus::Ready { .. }) => FileState::Ready,
+            Some(SoundStatus::Streamed { .. } | SoundStatus::Failed(_)) | None => FileState::Lost,
+        };
+        held.start(Instant::now(), state, |sound, params| {
+            let voice = engine.play(sound, params).ok()?;
+            placed.insert(voice, (sound, params.spatial.map(|s| s.position)));
+            Some(voice)
+        });
+        held.sweep(|voice| engine.is_playing(voice));
     }
 
     /// The sound voices that play now, oldest first, with their files and places. The music is not among them.
@@ -163,7 +231,19 @@ impl GameAudio {
     /// forgotten with them. Ids resolved before this are dead afterwards.
     pub fn end_level(&mut self, fade: Duration) {
         self.engine.stop_all(ms(fade));
+        self.held.clear();
         self.bank.clear();
+        self.music = None;
+        if let Some(player) = &mut self.player {
+            player.stop_all(&self.engine, ms(fade));
+        }
+    }
+
+    /// The same level begins again (T02-049): every voice fades out over `fade` and the music is forgotten, as at
+    /// [`Self::end_level`], but the sounds that were read stay, and the ids resolved before go on standing for them.
+    pub fn stop_level(&mut self, fade: Duration) {
+        self.engine.stop_all(ms(fade));
+        self.held.clear();
         self.music = None;
         if let Some(player) = &mut self.player {
             player.stop_all(&self.engine, ms(fade));
@@ -226,15 +306,8 @@ impl GameAudio {
         self.refused += 1;
         VoiceId(REFUSED_VOICE_BASE + self.refused)
     }
-}
 
-impl Audio for GameAudio {
-    fn resources(&mut self) -> &mut dyn AudioResources {
-        &mut self.bank
-    }
-
-    fn play(&mut self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
-        params.validate()?;
+    fn play_or_hold(&mut self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
         // The engine refuses a sound it has not been given (still loading, failed, streamed, dropped): silent, not an error.
         match self.engine.play(sound, params) {
             Ok(voice) => {
@@ -244,23 +317,57 @@ impl Audio for GameAudio {
                 self.placed.insert(voice, (sound, position));
                 Ok(voice)
             }
-            Err(_) => Ok(self.refused_voice()),
+            Err(_) => {
+                let voice = self.refused_voice();
+                // Ready by now: it arrived between the two questions.
+                if let Some(SoundStatus::Pending | SoundStatus::Ready { .. }) =
+                    self.bank.status(sound)
+                {
+                    self.held.hold(voice, sound, *params, Instant::now());
+                }
+                Ok(voice)
+            }
         }
+    }
+}
+
+impl Audio for GameAudio {
+    fn resources(&mut self) -> &mut dyn AudioResources {
+        &mut self.bank
+    }
+
+    fn play(&mut self, sound: SoundId, params: &PlayParams) -> Result<VoiceId> {
+        params.validate()?;
+        let played = self.play_or_hold(sound, params);
+        if let (Some(journal), Ok(voice)) = (&mut self.journal, &played) {
+            journal.push(Asked {
+                path: self.bank.path_of(sound).unwrap_or_default(),
+                params: *params,
+                voice: *voice,
+                file: self.bank.status(sound),
+            });
+        }
+        played
     }
 
     fn stop(&mut self, voice: VoiceId, fade: Duration) {
-        if voice.0 < REFUSED_VOICE_BASE {
+        self.held.forget(voice);
+        if let Some(voice) = self.real(voice) {
             self.engine.stop(voice, ms(fade));
         }
     }
 
     fn is_playing(&self, voice: VoiceId) -> bool {
-        voice.0 < REFUSED_VOICE_BASE && self.engine.is_playing(voice)
+        self.held.is_waiting(voice)
+            || self
+                .real(voice)
+                .is_some_and(|voice| self.engine.is_playing(voice))
     }
 
     fn update_voice(&mut self, voice: VoiceId, update: &VoiceUpdate) -> Result<()> {
         update.validate()?;
-        if voice.0 < REFUSED_VOICE_BASE {
+        self.held.update(voice, update);
+        if let Some(voice) = self.real(voice) {
             self.engine.update_voice(voice, update)?;
             // A new place counts only for a voice that had one.
             if let (Some(to), Some((_, Some(at)))) = (update.position, self.placed.get_mut(&voice))
@@ -272,6 +379,8 @@ impl Audio for GameAudio {
     }
 
     fn set_listener(&mut self, listener: &Listener) -> Result<()> {
+        // Once a frame, whoever plays: what waited for its file starts.
+        self.start_held();
         self.engine.set_listener(listener)
     }
 

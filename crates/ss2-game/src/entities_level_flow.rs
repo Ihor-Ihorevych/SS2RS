@@ -305,6 +305,10 @@ pub struct ScriptMessage {
     /// breath is heard speaking.
     #[serde(default)]
     pub clear: bool,
+    /// The character who says it (`SayPuppet`, T06-069): the sound comes from his own voice, where he
+    /// stands. `None` for the player's and Netricsa's lines, heard in the player's head.
+    #[serde(default)]
+    pub puppet: Option<EntityId>,
 }
 
 impl ScriptMessage {
@@ -921,6 +925,7 @@ impl GameplayWorld {
                     stay: SCRIPT_TEXT_SECONDS,
                     jingle: None,
                     clear: false,
+                    puppet: None,
                 });
             }
             return Some(ActionOutcome::Done);
@@ -1087,6 +1092,7 @@ impl GameplayWorld {
             stay: line.stay,
             jingle: line.jingle.clone(),
             clear: false,
+            puppet: None,
         };
         if wait <= 0.0 {
             self.flow_push_message(message);
@@ -1176,6 +1182,7 @@ impl GameplayWorld {
                 stay: notice.stay,
                 jingle: notice.jingle,
                 clear: false,
+                puppet: None,
             });
         }
         Some(ActionOutcome::Done)
@@ -1359,11 +1366,18 @@ impl GameplayWorld {
                         stay: 0.0,
                         jingle: None,
                         clear: true,
+                        puppet: None,
                     });
                 }
                 return Some(ActionOutcome::Done);
             }
             _ => return None,
+        };
+        // T06-069: `SayPuppet` names the character first; one that is not there says nothing.
+        let (puppet, args) = match (name, args) {
+            ("SayPuppet", [MacroValue::Entity(who), said @ ..]) => (Some(*who), said),
+            ("SayPuppet", _) => return Some(ActionOutcome::Done),
+            _ => (None, args),
         };
         for &t in targets {
             if let Some(speaker) = speaker {
@@ -1389,6 +1403,7 @@ impl GameplayWorld {
                     stay,
                     jingle: None,
                     clear: false,
+                    puppet,
                 });
             } else if name == "ShowNetricsaIcon" {
                 self.flow.icon_shown.insert(t);

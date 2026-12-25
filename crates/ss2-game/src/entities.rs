@@ -3475,6 +3475,11 @@ impl GameplayWorld {
         self.nav = nav;
     }
 
+    /// The level's navigation mesh, for the next game in the same level (T02-049): play only reads it.
+    pub(crate) fn take_nav_graph(&mut self) -> Option<ss2_world::nav::NavGraph> {
+        self.nav.take()
+    }
+
     /// Set the level's gravity (T09-125): the pull on a puppet that has no floor under it is the
     /// magnitude of its vertical part; a non-finite or zero gravity keeps the default of the retail
     /// levels ([`crate::ground::DEFAULT_GRAVITY`]).

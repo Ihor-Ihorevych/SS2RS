@@ -123,6 +123,42 @@ to the scripts and the level, not yet a fault.
 | `SS2_ANSWERS_KILLS` | how often a chapter goes on by the enemies' death | 2 |
 | `SS2_ANSWERS_PART` | `i/n`: every n-th level from number `i` on, counted from 0 | all of them |
 
+## What a level has to sound
+
+`crates/ss2-app/src/campaign_heard_tests.rs` (T06-069) loads levels as the app does, with no window and no sound device,
+and follows every sound to the voice the mixer would play. The sound system runs on a device that makes nothing and
+writes down each play it is asked for. For each level it tells:
+
+- the sound files its records name, by who holds them, and what became of each: read, broken, missing, never asked for;
+- the sound events of every model it uses (what stands there, items, props, characters, projectiles, the player) and of
+  the ground's materials, and those that nobody asked for (`silent`);
+- every sound its scripts ask for: `Play...`, music, and the lines of NETRICSA, Sam and others, with the file, its length,
+  the text and how long that stays;
+- the player standing where the level starts: what plays meanwhile (`stood`), the music too;
+- then everything made to sound once (`made`): each static sound, break, item, projectile, cry; what the mixer is asked
+  for is compared with the data (volume, range, loop, bus).
+
+It judges nothing and fails only on a panic. Read the lines that begin with `HEARD !` first: a file that cannot be played,
+a name bound to nothing, a sound that was lost, or one that does not loop as the data says. `HEARD quiet` says that a level or a chapter
+stood without music to the end: see that its file means it. `HEARD late` is a sound asked for
+before its file was read (it is held until then); there are many here, for the models' break and death sounds are read
+with their pictures. What it prints is game content: keep it out of the repository.
+
+```sh
+SS2_HEARD_LEVEL=4_2_canyon \
+  cargo test --release -p ss2-app --lib everything_a_level_has_to_sound -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_HEARD_LEVEL` | level ids, comma separated, `all` (the campaign) or `every` (the others too) | none: the test does nothing |
+| `SS2_HEARD_SECONDS` | stand at the level's start | 5 |
+| `SS2_HEARD_CHAPTER_SECONDS` | stand at the start of each later chapter, as after Continue; 0 leaves them out | 0 |
+| `SS2_HEARD_WEAPONS` | set: tell the sounds of every weapon's animations first | not set |
+| `SS2_HEARD_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
+
+All 58 levels take about two minutes in an optimised build.
+
 ## How the enemies fight
 
 `crates/ss2-game/src/every_enemy_tests.rs` (T09-868) takes every character that the 42 campaign levels place or spawn,

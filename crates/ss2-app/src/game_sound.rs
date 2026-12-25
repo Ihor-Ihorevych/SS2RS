@@ -38,7 +38,7 @@ use ss2_audio_api::{
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
 use ss2_game::combat_fx::{CombatFx, ProjectileView};
-use ss2_game::entities::Speaker;
+use ss2_game::entities::{GameplayWorld, Speaker};
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
 use ss2_game::play::PlaySession;
@@ -60,6 +60,7 @@ use crate::model_sounds::{Alternative, WeaponClip, weapon_cues};
 use crate::player_sound::PlayerAudio;
 use crate::puppet_loops::PuppetLoops;
 use crate::puppet_render::Playing;
+use crate::scenery_sound::SceneryAudio;
 use crate::speech_sound::SpeechAudio;
 use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
 use crate::world_sound::{FightAudio, source_range};
@@ -456,12 +457,18 @@ pub(crate) fn resolve_sound_lengths(session: &mut PlaySession, vfs: &dyn Vfs) ->
 
 struct ResolvedCue {
     delay: f32,
+    /// The length of the animation it is in.
+    length: f32,
     alternatives: Vec<(SoundId, Alternative)>,
 }
 
 struct Delayed {
     hand: usize,
+    /// The animation it is in: another one that starts ends it.
+    clip: WeaponClip,
     left: f32,
+    /// How long until it comes again, for the idle animation, which goes round.
+    again: Option<f32>,
     sound: SoundId,
     params: PlayParams,
 }
@@ -489,6 +496,18 @@ struct ZoomSound {
 }
 
 impl WeaponAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing sounds.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            weapons: self.weapons,
+            zoom: ZoomSound {
+                sounds: self.zoom.sounds,
+                ..ZoomSound::default()
+            },
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             weapons: BTreeMap::new(),
@@ -532,7 +551,9 @@ impl WeaponAudio {
         }
         let (sound, alt) = chosen;
         let u = self.rng.next_f32();
-        let params = alt.params(u).with_priority(Priority::HIGH);
+        let mut params = alt.params(u).with_priority(Priority::HIGH);
+        // T06-069: the scheme loops it, for as long as the zoom is held.
+        params.looped = alt.looped;
         match audio.play(*sound, &params) {
             Ok(voice) => self.zoom.voice = Some(voice),
             Err(why) => tracing::warn!("sniper zoom sound not played: {why}"),
@@ -544,11 +565,17 @@ impl WeaponAudio {
         if self.weapons.contains_key(&(weapon, WeaponClip::Fire)) {
             return;
         }
-        for which in [WeaponClip::Fire, WeaponClip::Reload, WeaponClip::Boring] {
+        for which in [
+            WeaponClip::Fire,
+            WeaponClip::Reload,
+            WeaponClip::Boring,
+            WeaponClip::Idle,
+        ] {
             let cues = weapon_cues(vfs, weapon, which)
                 .into_iter()
                 .map(|cue| ResolvedCue {
                     delay: cue.delay,
+                    length: cue.length,
                     alternatives: cue
                         .alternatives
                         .into_iter()
@@ -573,33 +600,43 @@ impl WeaponAudio {
             } => (Hand::Left, *weapon, *to),
             _ => return,
         };
+        let hand = usize::from(hand == Hand::Left);
+        // T06-069: the bored and the idle animation end with their state, and what was still to come in them.
+        self.delayed
+            .retain(|d| d.hand != hand || !matches!(d.clip, WeaponClip::Boring | WeaponClip::Idle));
         let which = match to {
             WeaponState::Reload => WeaponClip::Reload,
             WeaponState::Boring => WeaponClip::Boring,
+            WeaponState::Idle => WeaponClip::Idle,
             WeaponState::PuttingDown => {
-                let hand = usize::from(hand == Hand::Left);
                 self.delayed.retain(|d| d.hand != hand);
                 return;
             }
             _ => return,
         };
         self.prepare(audio, vfs, weapon);
-        self.cue(audio, usize::from(hand == Hand::Left), (weapon, which));
+        self.cue(audio, hand, (weapon, which), 0.0);
     }
 
-    /// Play the cues of one animation from `hand`, now or when their time comes.
-    fn cue(&mut self, audio: &mut dyn Audio, hand: usize, key: (u16, WeaponClip)) {
+    /// Play the cues of one animation from `hand`, now or when their time comes. The animation is stretched to last `recoil`
+    /// seconds, as it is drawn (0: its own length).
+    fn cue(&mut self, audio: &mut dyn Audio, hand: usize, key: (u16, WeaponClip), recoil: f32) {
         let n = self.weapons.get(&key).map_or(0, Vec::len);
         for c in 0..n {
             let Some((sound, params, delay)) = self.pick(key, c) else {
                 continue;
             };
-            if delay <= 0.0 {
+            let length = self.weapons[&key][c].length;
+            let left = delay * crate::viewmodel::fire_stretch(length, recoil);
+            let again = Some(length).filter(|l| key.1 == WeaponClip::Idle && *l > 0.0);
+            if left <= 0.0 && again.is_none() {
                 self.play_on_next_source(audio, hand, sound, &params);
             } else {
                 self.delayed.push(Delayed {
                     hand,
-                    left: delay,
+                    clip: key.1,
+                    left,
+                    again,
                     sound,
                     params,
                 });
@@ -610,10 +647,10 @@ impl WeaponAudio {
     /// `count` shots of `weapon` were just fired from the right hand.
     #[cfg(test)]
     pub(crate) fn fired(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, weapon: u16, count: u32) {
-        self.fired_from(audio, vfs, Hand::Right, weapon, count);
+        self.fired_from(audio, vfs, Hand::Right, weapon, count, 0.0);
     }
 
-    /// `count` shots of the `weapon` in `hand` were just fired.
+    /// `count` shots of the `weapon` in `hand` were just fired, with a recoil of `recoil` seconds.
     pub(crate) fn fired_from(
         &mut self,
         audio: &mut dyn Audio,
@@ -621,12 +658,13 @@ impl WeaponAudio {
         hand: Hand,
         weapon: u16,
         count: u32,
+        recoil: f32,
     ) {
         let hand = usize::from(hand == Hand::Left);
         self.prepare(audio, vfs, weapon);
         // More shots in one frame than the weapon has sources would cut each other off at once.
         for _ in 0..(count.max(1) as usize).min(WEAPON_SOURCES) {
-            self.cue(audio, hand, (weapon, WeaponClip::Fire));
+            self.cue(audio, hand, (weapon, WeaponClip::Fire), recoil);
         }
     }
 
@@ -655,12 +693,12 @@ impl WeaponAudio {
         let mut due = Vec::new();
         self.delayed.retain_mut(|d| {
             d.left -= dt;
-            if d.left <= 0.0 {
-                due.push((d.hand, d.sound, d.params));
-                false
-            } else {
-                true
+            if d.left > 0.0 {
+                return true;
             }
+            due.push((d.hand, d.sound, d.params));
+            d.left += d.again.unwrap_or(0.0);
+            d.again.is_some()
         });
         for (hand, sound, params) in due {
             self.play_on_next_source(audio, hand, sound, &params);
@@ -770,6 +808,16 @@ struct LeftHandAudio {
 }
 
 impl LeftHandAudio {
+    /// [`LevelAudio::begun_anew`] for this hand.
+    fn begun_anew(self) -> Self {
+        Self {
+            saw: self.saw.begun_anew(),
+            minigun: self.minigun.begun_anew(),
+            beam: self.beam.begun_anew(),
+            charge: self.charge.begun_anew(),
+        }
+    }
+
     /// An event of the left hand's machine, as an event of any hand's (`InventoryEvent::Weapon`).
     fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
         self.saw.observe(audio, vfs, event);
@@ -812,11 +860,90 @@ pub(crate) struct LevelAudio {
     anims: AnimAudio,
     /// The engines and other loops of the puppets (T06-034, `crate::puppet_loops`).
     puppets: PuppetLoops,
+    /// The placed models that sound by themselves (T06-069, `crate::scenery_sound`).
+    scenery: SceneryAudio,
+    /// Where the ears are: at the player's eyes, or at the shot of a cutscene. What is left out for being out of earshot and
+    /// which box's reverb is heard go by it too (T06-069).
+    ears: Vec3,
     /// The minigun's spin, fire and click (T06-030, `crate::minigun_sound`).
     minigun: MinigunAudio,
 }
 
 impl LevelAudio {
+    /// The sounds of a level nobody has played in; `materials` are its physical ones.
+    fn new(materials: &[String]) -> Self {
+        Self {
+            level: LevelSounds::empty(),
+            weapons: WeaponAudio::new(),
+            saw: SawAudio::default(),
+            minigun: MinigunAudio::default(),
+            beam: BeamAudio::default(),
+            charge: ChargeAudio::default(),
+            left: LeftHandAudio::default(),
+            contacts: ContactAudio::new(materials.to_vec()),
+            enemies: EnemyAudio::new(),
+            fight: FightAudio::new(materials.to_vec()),
+            player: PlayerAudio::new(materials.to_vec()),
+            feels: BTreeMap::new(),
+            speech: SpeechAudio::default(),
+            doors: DoorAudio::new(),
+            burning: BurningAudio::default(),
+            anims: AnimAudio::new(materials.to_vec()),
+            puppets: PuppetLoops::new(),
+            scenery: SceneryAudio::new(),
+            ears: Vec3::ZERO,
+        }
+    }
+
+    /// Another game in the same level (T02-049): what was read of the game's files is kept, and with it the ids of the
+    /// sounds ([`AppAudio::end_level`] with `again` keeps those in the bank); everything that sounds, waits to or was
+    /// heard is gone, and the dice are those of a new level.
+    fn begun_anew(self) -> Self {
+        let Self {
+            // The next game's own.
+            level: _,
+            feels: _,
+            speech: _,
+            ears: _,
+            weapons,
+            saw,
+            minigun,
+            beam,
+            charge,
+            left,
+            contacts,
+            enemies,
+            fight,
+            player,
+            doors,
+            burning,
+            anims,
+            puppets,
+            scenery,
+        } = self;
+        Self {
+            level: LevelSounds::empty(),
+            feels: BTreeMap::new(),
+            speech: SpeechAudio::default(),
+            ears: Vec3::ZERO,
+            weapons: weapons.begun_anew(),
+            saw: saw.begun_anew(),
+            minigun: minigun.begun_anew(),
+            beam: beam.begun_anew(),
+            charge: charge.begun_anew(),
+            left: left.begun_anew(),
+            contacts: contacts.begun_anew(),
+            enemies: enemies.begun_anew(),
+            fight: fight.begun_anew(),
+            player: player.begun_anew(),
+            doors: doors.begun_anew(),
+            burning: burning.begun_anew(),
+            anims: anims.begun_anew(),
+            puppets: puppets.begun_anew(),
+            scenery: scenery.begun_anew(),
+        }
+    }
+
     /// How many of the level's sound entities have a voice playing now.
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
@@ -968,6 +1095,20 @@ impl AppAudio {
         self.audio.as_ref()
     }
 
+    /// A test makes `events` heard, as the game's own queue would.
+    #[cfg(test)]
+    pub(crate) fn happens(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        events: &[ss2_game::world_sounds::WorldSound],
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.fight.world(audio, vfs, events);
+            sounds.player.world(audio, vfs, events);
+        }
+    }
+
     /// A test makes an enemy say `request`, as the game's own queue would.
     #[cfg(test)]
     pub(crate) fn enemy_says(
@@ -985,11 +1126,12 @@ impl AppAudio {
     pub(crate) fn prepare_break(
         &mut self,
         sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
         model: &str,
         config: Option<&ss2_format_mdl::DestructionConfig>,
     ) {
         if let Some(audio) = &mut self.audio {
-            sounds.fight.prepare_break(audio, model, config);
+            sounds.fight.prepare_break(audio, vfs, model, config);
         }
     }
 
@@ -1138,31 +1280,48 @@ impl AppAudio {
     }
 
     /// A level's gameplay entities are spawned: register its sound entities and the weapon's and start loading them
-    /// ([`Self::level_loaded`] waits for them).
+    /// ([`Self::level_loaded`] waits for them). `before` is the sound state of a game in this same level that ended with
+    /// `again` ([`Self::end_level`]): what it had read is not read again (T02-049).
     pub(crate) fn begin_level(
         &mut self,
         session: &PlaySession,
         vfs: Option<&dyn Vfs>,
         weapon: Option<u16>,
+        before: Option<LevelAudio>,
     ) -> LevelAudio {
-        let mut weapons = WeaponAudio::new();
-        let mut saw = SawAudio::default();
-        let mut minigun = MinigunAudio::default();
-        let mut beam = BeamAudio::default();
-        let mut charge = ChargeAudio::default();
-        let mut contacts =
-            ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
-        let mut enemies = EnemyAudio::new();
-        let mut doors = DoorAudio::new();
-        let mut burning = BurningAudio::default();
-        let mut anims = AnimAudio::new(ss2_world::collision::physical_materials(session.scene()));
-        let mut puppets = PuppetLoops::new();
-        let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
-        let mut player =
-            PlayerAudio::new(ss2_world::collision::physical_materials(session.scene()));
+        let again = before.is_some();
+        let mut sounds = before.map_or_else(
+            || LevelAudio::new(&ss2_world::collision::physical_materials(session.scene())),
+            LevelAudio::begun_anew,
+        );
+        let LevelAudio {
+            weapons,
+            saw,
+            minigun,
+            beam,
+            charge,
+            contacts,
+            enemies,
+            fight,
+            player,
+            doors,
+            burning,
+            anims,
+            puppets,
+            scenery,
+            level: _,
+            left: _,
+            feels: _,
+            speech: _,
+            ears: _,
+        } = &mut sounds;
         let level = match &mut self.audio {
             Some(audio) => {
-                audio.end_level(Duration::ZERO);
+                if again {
+                    audio.stop_level(Duration::ZERO);
+                } else {
+                    audio.end_level(Duration::ZERO);
+                }
                 audio.set_environment(0);
                 self.environment = 0;
                 let level = LevelSounds::register(audio, session.gameplay().static_sounds());
@@ -1193,6 +1352,9 @@ impl AppAudio {
                         .alive_props()
                         .filter_map(|p| p.model_path.clone());
                     fight.prepare_breakables(audio, vfs, breakables);
+                    for model in scenery.prepare(audio, vfs, session.gameplay()) {
+                        fight.prepare_destruction(audio, vfs, &model);
+                    }
                     fight.prepare_carriers(
                         audio,
                         vfs,
@@ -1230,25 +1392,7 @@ impl AppAudio {
         };
         // The music's first state line comes a second into the level (what plays at spawn, and at which volumes), not ten.
         self.music_log = MUSIC_LOG_EVERY - 1.0;
-        let mut sounds = LevelAudio {
-            level,
-            weapons,
-            saw,
-            minigun,
-            beam,
-            charge,
-            left: LeftHandAudio::default(),
-            contacts,
-            enemies,
-            fight,
-            player,
-            feels: BTreeMap::new(),
-            speech: SpeechAudio::default(),
-            doors,
-            burning,
-            anims,
-            puppets,
-        };
+        sounds.level = level;
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
             self.weapon_event(
@@ -1260,10 +1404,13 @@ impl AppAudio {
         sounds
     }
 
-    /// A level ended (left, restarted, or another one is loading): its voices fade out and its sounds are dropped.
-    pub(crate) fn end_level(&mut self) {
-        if let Some(audio) = &mut self.audio {
-            audio.end_level(LEVEL_END_FADE);
+    /// A level ended (left, restarted, or another one is loading): its voices fade out and its sounds are dropped; not
+    /// the sounds when the same level begins `again` with the state it had ([`Self::begin_level`], T02-049).
+    pub(crate) fn end_level(&mut self, again: bool) {
+        match &mut self.audio {
+            Some(audio) if again => audio.stop_level(LEVEL_END_FADE),
+            Some(audio) => audio.end_level(LEVEL_END_FADE),
+            None => {}
         }
     }
 
@@ -1317,10 +1464,9 @@ impl AppAudio {
         if let Err(why) = audio.set_listener(&listener_from(&heard)) {
             tracing::debug!("listener not set: {why}");
         }
+        sounds.ears = heard.position;
         // The reverb of the box the ears are in (a `CEnvSFXEntity`, T09-426).
-        let preset = session
-            .gameplay()
-            .sound_environment_at(session.camera().position);
+        let preset = session.gameplay().sound_environment_at(sounds.ears);
         if preset != self.environment {
             self.environment = preset;
             audio.set_environment(preset);
@@ -1372,7 +1518,7 @@ impl AppAudio {
                 .follow(audio, &|id| gameplay.puppet_voice_place(id));
             sounds.enemies.sync(audio, vfs, gameplay);
             sounds.fight.world(audio, vfs, &broke);
-            sounds.player.listen_at(session.camera().position);
+            sounds.player.listen_at(sounds.ears);
             // T09-783: everybody cries with the voice of who they look like.
             let me = session.local_player();
             sounds.player.speak_as(
@@ -1399,9 +1545,10 @@ impl AppAudio {
             sounds.burning.sync(audio, vfs, &session.burning_puppets());
             sounds.anims.sync(audio, vfs, session.gameplay());
             sounds.anims.statics(audio, vfs, session.gameplay());
+            sounds.scenery.sync(audio, vfs, session.gameplay());
             sounds
                 .puppets
-                .world(audio, vfs, session.camera().position, session.gameplay());
+                .world(audio, vfs, sounds.ears, session.gameplay());
         }
     }
 
@@ -1418,7 +1565,7 @@ impl AppAudio {
         let Some(audio) = &mut self.audio else {
             return Vec::new();
         };
-        let ears = session.camera().position;
+        let ears = sounds.ears;
         let ground = |at| session.ground_material(at);
         sounds.anims.hear(audio, vfs, ears, &ground, foot, playing)
     }
@@ -1427,6 +1574,30 @@ impl AppAudio {
     pub(crate) fn say(&mut self, sounds: &mut LevelAudio, speaker: Speaker, sound: &str) {
         if let Some(audio) = &mut self.audio {
             sounds.speech.say(audio, speaker, sound);
+        }
+    }
+
+    /// The character `who` says the sound file `sound` where he stands (`SayPuppet`, T06-069): the one voice he also
+    /// shouts and dies with, as loud as it is recorded. One who is not there says nothing.
+    pub(crate) fn say_as(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: Option<&dyn Vfs>,
+        gameplay: &GameplayWorld,
+        who: EntityId,
+        sound: &str,
+    ) {
+        let place = gameplay.puppet_voice_place(who);
+        if let (Some(audio), Some(vfs), Some((position, _))) = (&mut self.audio, vfs, place) {
+            let line = WorldSound::Voice {
+                entity: who,
+                sound: sound.to_owned(),
+                position,
+                volume: 1.0,
+                pitch: 1.0,
+                variation: 0.0,
+            };
+            sounds.enemies.lines(audio, vfs, gameplay, &[line]);
         }
     }
 
@@ -1467,6 +1638,13 @@ impl AppAudio {
     ) {
         if let Some(audio) = &mut self.audio {
             sounds.fight.projectiles_broke(audio, vfs, broke);
+        }
+    }
+
+    /// The player has a life more, `by_score` or found (T06-069).
+    pub(crate) fn extra_life(&mut self, sounds: &mut LevelAudio, by_score: bool) {
+        if let Some(audio) = &mut self.audio {
+            sounds.player.extra_life(audio, by_score);
         }
     }
 
@@ -1543,7 +1721,7 @@ impl AppAudio {
         }
     }
 
-    /// The weapon in `hand` fired `count` shots.
+    /// The weapon in `hand` fired `count` shots, with a recoil of `recoil` seconds.
     pub(crate) fn weapon_fired(
         &mut self,
         sounds: &mut LevelAudio,
@@ -1551,9 +1729,12 @@ impl AppAudio {
         hand: Hand,
         weapon: u16,
         count: u32,
+        recoil: f32,
     ) {
         if let Some(audio) = &mut self.audio {
-            sounds.weapons.fired_from(audio, vfs, hand, weapon, count);
+            sounds
+                .weapons
+                .fired_from(audio, vfs, hand, weapon, count, recoil);
         }
     }
 }

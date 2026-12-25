@@ -141,7 +141,7 @@ impl MenuSkin {
         let (end, start) = (HAlign::Right, HAlign::Left);
         image(
             out,
-            MenuImage::Enter,
+            self.choose_key(),
             shaped(right - key, bar_y, key, key),
             WHITE,
         );
@@ -163,7 +163,7 @@ impl MenuSkin {
             end,
             PALE_BLUE,
         );
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
+        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
         let at = 54.5 + key + 4.0;
         Self::text(
             out,

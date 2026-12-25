@@ -422,6 +422,30 @@ half alone peaks 6 to 21 MiB higher. A load that is left (Escape, another load, 
 `.wld` file and the world made of it (about 0.2 s) and the collision tree (0.1 to 0.15 s, the enemies are read beside
 it). Not measured: a windowed game, a phone, a machine with 2 cores or a slow disk.
 
+**The same level again (T02-049).** A saved game of the level being played, "Restart Level", or a co-op host's restart
+that his guests follow: the scene, the collision, what is on the graphics card and the models and sounds of the fights
+go from one game to the next, and only the session is made again. All 59 levels of the install, each loaded whole,
+played a little, restarted, saved and loaded (`again_compare`, optimised test build, 320x180 without a window, 12
+logical cores with 6 helpers, other builds on the machine); the 42 campaign levels, median (least to most):
+
+| | Whole load | Restarted | A saved game loaded |
+|---|---:|---:|---:|
+| to the level entered | 1.66 s (1.07 to 2.79) | 0.44 s (0.42 to 1.12) | 0.48 s (0.43 to 1.00) |
+| longest frame | 120 ms (94 to 181) | 13 ms (6 to 46) | 28 ms (10 to 62) |
+
+A least time of 0.4 s is in these: the loading screen stands that long, or it would only flash up. What is left is the
+`.wld` file and the world made of it, and the enemies, props and items of the session. No mesh is on the card twice
+after a restart, and at most two small textures more (128 KiB: pictures that play first needed), once.
+Two things were found on the way that every load of a saved game had: its state was read twice, and putting it over the
+level looked each triangle of the collision up in the list of everything that breaks. `1_7_city_metropolis` stood still
+for 194 ms there and now for 55; a chapter that begins again after a death did the second of them too. And what a
+breakable thing turns into is in the scene once and not once for each placement: the peak working set of `7_7_mental`'s
+load fell from 675 to 611 and 621 MiB (two runs of each build in turns); the peak private memory did not
+(1,093 and 1,103 before, 1,104 and 1,116 MiB after).
+The process does not grow with the restarts: in `5_1_village`, played a little each time, the working set was 407 MiB in
+the first game, 471 in the ninth and 488 in the eightieth; whole loads one after another do the same (409 in the first
+game, 517 in the sixteenth).
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine

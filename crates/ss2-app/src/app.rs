@@ -23,7 +23,7 @@ use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
 use ss2_game::difficulty::Difficulty;
 use ss2_game::entities::level_id_from_next_level_path;
-use ss2_game::play::{Mode, PlaySession};
+use ss2_game::play::{Mode, PlaySession, ReadState};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
@@ -95,8 +95,11 @@ use crate::wizard_scene::{ImportOffer, Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
+use ss2_ui::side_actions::Side;
 use ss2_ui::statistics_screen::StatisticsSound;
 
+#[path = "app_again.rs"]
+pub(crate) mod again;
 #[path = "app_cheats.rs"]
 mod cheats;
 #[path = "app_console_audio.rs"]
@@ -107,6 +110,8 @@ mod coop_flow;
 mod dedicated;
 #[path = "app_demos.rs"]
 pub(crate) mod demos;
+#[path = "app_device.rs"]
+mod device;
 #[path = "app_entry.rs"]
 mod entry;
 #[path = "app_keyboard.rs"]
@@ -204,7 +209,14 @@ fn level_sounds(
         if let Some(spoken) = &line.sound
             && heard
         {
-            sound.say(&mut playing.sounds, line.speaker, spoken);
+            // T06-069: a character's line comes from where he stands, in his own voice.
+            match line.puppet {
+                Some(who) => {
+                    let world = playing.session.gameplay();
+                    sound.say_as(&mut playing.sounds, vfs, world, who, spoken);
+                }
+                None => sound.say(&mut playing.sounds, line.speaker, spoken),
+            }
         }
         // T09-286: a found secret's jingle.
         if let Some(jingle) = &line.jingle {
@@ -384,8 +396,16 @@ struct Playing {
     /// The renderer's world generation right after this level was uploaded; another value means it must be
     /// uploaded again (a GPU device rebuild dropped it).
     uploaded: Option<u64>,
+    /// The player's anti-aliasing option as the level was uploaded with it.
+    anti_aliasing: Option<u8>,
+    /// The install and mods the level was loaded from.
+    levels: Arc<Levels>,
     /// The upload and the reading of models still going on (T03-095): the world stands until it is done.
     entry: Option<entry::Entry>,
+    /// The level is on the GPU as the game before left it, and is to be put back to how it begins (T02-049).
+    again: bool,
+    /// What the entry has read, for another game in the level.
+    read: entry::Read,
     /// What [`upload_with`] put on the GPU, kept to re-pose attachments every frame ([`pose_attachments`]) without
     /// recreating any mesh; `None` before the first upload.
     world: Option<WorldUpload>,
@@ -830,7 +850,8 @@ fn reboot_player(
 /// T08-045: seconds with no fire key down after which a co-op client takes the host's ammunition count.
 const AMMO_QUIET: f32 = 0.5;
 
-/// Whether `input` is the press that leaves the co-op waiting screen (Escape, or Start on a pad).
+/// Whether `input` is the press that leaves the co-op waiting screen (Escape, B or Start on a pad, or what is Back on a
+/// mouse).
 fn wait_leave_pressed(input: &InputEvent) -> bool {
     matches!(
         input,
@@ -839,9 +860,12 @@ fn wait_leave_pressed(input: &InputEvent) -> bool {
             pressed: true,
             ..
         } | InputEvent::GamepadButton {
-            button: GamepadButton::Start,
+            button: GamepadButton::Start | GamepadButton::East,
             pressed: true,
             ..
+        } | InputEvent::MouseButton {
+            button: MouseButton::Right | MouseButton::Back,
+            pressed: true,
         }
     )
 }
@@ -1003,6 +1027,12 @@ struct App {
     controls: PlayControls,
     /// Whether the last key or button pressed was a pad's: the on-screen button pictures follow it (T10-054).
     pad_in_use: bool,
+    /// The pad the player used last (T10-166): only its going pauses the game.
+    pad_id: Option<ss2_platform_api::GamepadId>,
+    /// Where the mouse rested when it was first heard of while a pad was in use, window pixels.
+    pointer_rest: std::cell::Cell<Option<Vec2>>,
+    /// The keyboard on the screen is typing: its keys are the app's own.
+    typing_on_screen: bool,
     /// What the Controls tab's **Defaults** return to: the standard keys with the player's profile over them.
     key_defaults: KeyMap,
     /// Where the player's rebound keys are saved (`bindings.toml`).
@@ -1054,7 +1084,7 @@ struct App {
     /// T09-577: a chapter has begun, and the automatic save is to be made of it.
     autosave_due: bool,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
-    pending_load: Option<SaveGame>,
+    pending_load: Option<(SaveGame, ReadState)>,
     /// T10-094: the player profiles; `None` in a run that has no configuration folder to keep them in.
     profiles: Option<crate::profiles::ProfileStore>,
     /// The profile list, while it is up over the main menu.
@@ -1081,6 +1111,9 @@ struct App {
     /// What the cursor was last asked to be (tests have no window to ask).
     #[cfg(test)]
     cursor_captured: std::cell::Cell<bool>,
+    /// Whether the free cursor was last asked to show.
+    #[cfg(test)]
+    pointer_shown: std::cell::Cell<bool>,
     /// The stage times of the frames of play: for the hitches in the log, and with `SS2_FRAME_STATS=1` the whole report
     /// ([`FrameStats`]).
     stats: Option<FrameStats>,
@@ -1408,6 +1441,9 @@ impl App {
             phase: None,
             controls: PlayControls::with_keys(keys),
             pad_in_use: false,
+            pad_id: None,
+            pointer_rest: std::cell::Cell::new(None),
+            typing_on_screen: false,
             key_defaults,
             bindings_path,
             crosshair: profile_crosshair.chosen(&loaded.game.crosshair),
@@ -1444,6 +1480,8 @@ impl App {
             combo_weapons: false,
             #[cfg(test)]
             cursor_captured: std::cell::Cell::new(false),
+            #[cfg(test)]
+            pointer_shown: std::cell::Cell::new(true),
             stats: None,
         };
         app.apply_net_prefs();
@@ -1605,6 +1643,7 @@ impl App {
         if captured && (self.touch_prefs.enabled || waits) {
             return;
         }
+        self.pointer_rest.set(None);
         #[cfg(test)]
         self.cursor_captured.set(captured);
         if let Some(w) = &self.window
@@ -1706,7 +1745,9 @@ impl App {
     fn start_loading(&mut self, id: &str) {
         self.entry_movies = false;
         self.stop_movies();
-        self.sound.end_level();
+        // T02-049: another game in the level he is in goes on from what is there of it.
+        let again = self.begins_again(id);
+        self.sound.end_level(again);
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
@@ -1717,11 +1758,18 @@ impl App {
         self.stop_demo();
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
-        self.phase = Some(Phase::Loading(Loading::start(
-            self.levels.clone(),
-            id,
-            self.game.gameplay.difficulty,
-        )));
+        let played = if again { self.end_for_another() } else { None };
+        let (levels, difficulty) = (self.levels.clone(), self.game.gameplay.difficulty);
+        self.phase = Some(Phase::Loading(match played {
+            Some((played, kept)) => {
+                let mut loading = Loading::start_again(levels, id, difficulty, played, kept);
+                if self.renderer.is_some() {
+                    loading.show_for(again::SHOWN_AT_LEAST);
+                }
+                loading
+            }
+            None => Loading::start(levels, id, difficulty),
+        }));
     }
 
     /// A level that is not coming takes what was carried to it along (T09-855): another one must not start with it.
@@ -1741,7 +1789,15 @@ impl App {
         }
     }
 
-    fn enter_play(&mut self, level: LoadedLevel, level_id: String, name: String) {
+    /// The level is loaded: the game in it begins. `kept` is what is there of it from the game before, when that was in
+    /// the same level (T02-049).
+    fn enter_play(
+        &mut self,
+        level: LoadedLevel,
+        level_id: String,
+        name: String,
+        kept: Option<Box<again::Kept>>,
+    ) {
         let LoadedLevel {
             scene,
             textures,
@@ -1755,9 +1811,26 @@ impl App {
         let mut lap = |name: &'static str| laps.push((name, entered.elapsed().as_millis()));
         self.controls.release_all();
         self.hud.reset();
-        // Deathmatch sessions are not modeled yet, so this is always the single-player table
-        // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
-        let mut weapon_cache = WeaponDataCache::new(false);
+        let again::Kept {
+            textures: kept_textures,
+            uploaded,
+            anti_aliasing,
+            world,
+            read,
+            sounds: sounds_before,
+            mut weapon_cache,
+            viewmodels,
+            puppet_cache,
+            item_cache,
+            door_cache,
+            projectile_models,
+            mut debris,
+        } = kept.map_or_else(again::Kept::nothing, |kept| *kept);
+        let textures = if textures.is_empty() {
+            kept_textures
+        } else {
+            textures
+        };
         // T09-039: which overlays are on is `r_debug`'s (the gameplay one unless switched off).
         let mut debug_draw = DebugDraw::new(16_384, 128);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
@@ -1846,17 +1919,16 @@ impl App {
         let saved = self
             .pending_load
             .take()
-            .filter(|save| save.info.level_id == level_id);
+            .filter(|(save, _)| save.info.level_id == level_id);
         let resumed = saved.is_some();
         if resumed {
             // As with a chapter: they are those of the state the save leaves.
             state_changed = true;
         }
-        let mut debris = crate::debris_view::DebrisView::default();
-        if let Some(mut save) = saved {
+        if let Some((mut save, state)) = saved {
             team = std::mem::take(&mut save.info.team);
             let pieces = std::mem::take(&mut save.info.debris);
-            match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
+            match saves::apply_save(save, state, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
@@ -1892,6 +1964,7 @@ impl App {
             &session,
             self.levels.vfs(),
             weapons.as_ref().and_then(PlayerWeapons::current),
+            sounds_before,
         );
         // T04-013: the level's effect entities and their `.pfx` files, read once here, with those of its fights
         // (T04-054).
@@ -1956,9 +2029,14 @@ impl App {
             name,
             level_id,
             textures,
-            uploaded: None,
+            again: world.is_some(),
+            // Without the draws kept with it, the renderer's world is of no use.
+            uploaded: uploaded.filter(|_| world.is_some()),
+            anti_aliasing,
+            levels: self.levels.clone(),
             entry: None,
-            world: None,
+            read,
+            world,
             animation_time: 0.0,
             weapons,
             weapon_cache,
@@ -1968,7 +2046,7 @@ impl App {
             viewmodel_loaded_for: None,
             left_viewmodel: None,
             left_loaded_for: None,
-            viewmodels: ViewModelCache::default(),
+            viewmodels,
             left_muzzle: muzzle(),
             sniper_zoom: None,
             bomb_glare: None,
@@ -1978,14 +2056,14 @@ impl App {
             team_notes: Default::default(),
             ping_marks: Default::default(),
             debug_draw,
-            puppet_cache: PuppetModelCache::new(),
+            puppet_cache,
             puppet_draws: PuppetDraws::default(),
             puppet_alive_at_build: None,
-            item_cache: ItemModelCache::new(),
+            item_cache,
             item_batches: Vec::new(),
             item_draws: ItemDraws::default(),
             item_count_at_build: None,
-            door_cache: DoorModelCache::new(),
+            door_cache,
             door_batches: Vec::new(),
             door_draws: DoorDraws::default(),
             door_built: false,
@@ -1999,7 +2077,7 @@ impl App {
             exit_taken: false,
             the_end: 0.0,
             particles,
-            projectile_models: ProjectileModels::default(),
+            projectile_models,
             diamond_glow: Default::default(),
             bodies_sent: false,
             muzzle: muzzle(),
@@ -2113,6 +2191,18 @@ impl App {
         }
     }
 
+    /// Whether the loading screen of a level that is being read is up.
+    fn level_loads(&self) -> bool {
+        self.state.scene == Scene::Playing
+            && self.level_end.is_none()
+            && matches!(self.phase, Some(Phase::Loading(_)))
+    }
+
+    /// Whether the statistics are up and wait for the host of the co-op game to go on.
+    fn waits_for_host(&self) -> bool {
+        (self.level_end.as_ref()).is_some_and(|end| end.screen.waiting())
+    }
+
     /// Whether this is a co-op game somebody else hosts.
     pub(crate) fn is_coop_client(&self) -> bool {
         self.coop.as_ref().is_some_and(|c| c.is_client())
@@ -2217,7 +2307,7 @@ impl App {
         self.stop_demo();
         self.stop_movies();
         self.hud.close_netricsa();
-        self.sound.end_level();
+        self.sound.end_level(false);
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
@@ -2455,6 +2545,7 @@ impl App {
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OpenPlayers => self.open_players(),
+                MenuCommand::OpenSetup => self.open_setup(None),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
@@ -2791,9 +2882,8 @@ impl App {
     /// "Restart Level" from the game-over screen (T09-054, boot type 5,
     /// `docs/re/chapter-restore-players.md` §2.2): the level is loaded again, behind the loading screen, as a fresh
     /// pick of it is, and so goes through [`App::enter_play`] exactly as a fresh pick would: every reset (health,
-    /// armour, ammunition, weapons, lives, kills) is the same one a new session already gets. It used to keep the
-    /// outgoing session's scene and `.wld` bytes; since T02-021 a level keeps no CPU copy of its textures once they
-    /// are on the GPU, and loading it again on the worker thread also takes the collision build off the frame.
+    /// armour, ammunition, weapons, lives, kills) is the same one a new session already gets. What play does not change
+    /// of the level is not read and uploaded again (T02-049, [`again`]).
     fn restart_level(&mut self) {
         // T08-022c: the level is the host's to start again.
         if self.is_coop_client() {
@@ -2890,6 +2980,8 @@ impl App {
         } else if self
             .controls
             .is_bound(controls::QUICK_LOAD, Binding::Key(key))
+            // T10-166: a key the menus go by stays theirs, or the menu over a game could not be walked through.
+            && nav_for_key(key).is_none()
             && matches!(self.phase, Some(Phase::Playing(_)))
         {
             // T10-045: the quick load also works from the pause and game-over screens.
@@ -2963,6 +3055,17 @@ impl App {
                 pressed: true,
                 ..
             } => self.pause(),
+            // T10-166: the mouse alone has to get out of a level too: its Back button, where the player did not bind it.
+            InputEvent::MouseButton {
+                button: MouseButton::Back,
+                pressed: true,
+            } if !self
+                .controls
+                .keys()
+                .in_use(Binding::Mouse(MouseButton::Back)) =>
+            {
+                self.pause()
+            }
             InputEvent::Key {
                 key: KeyCode::F12,
                 pressed: true,
@@ -3363,8 +3466,19 @@ impl App {
                 if let Some(result) = loading.poll(dt) {
                     let name = loading.name.clone();
                     let id = loading.id.clone();
+                    let kept = loading.kept.take();
                     match result {
-                        Ok(level) => self.enter_play(level, id, name),
+                        Ok(level) => self.enter_play(level, id, name, kept),
+                        // T02-049: what the game before left could not be used: the level is loaded whole.
+                        Err(e) if kept.is_some() => {
+                            tracing::warn!("{name} does not begin again, it is loaded: {e}");
+                            self.sound.end_level(false);
+                            self.phase = Some(Phase::Loading(Loading::start(
+                                self.levels.clone(),
+                                &id,
+                                self.game.gameplay.difficulty,
+                            )));
+                        }
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
                             if self.coop.as_ref().is_some_and(|c| c.is_client()) {
@@ -3843,13 +3957,14 @@ impl App {
                         };
                         if let Some((hand, weapon, count, fire_power)) = shot {
                             tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
-                            self.sound
-                                .weapon_fired(&mut playing.sounds, vfs, hand, weapon, count);
                             // T09-480: the shot's clip is stretched to its recoil duration.
                             let recoil = playing
                                 .weapon_cache
                                 .get(vfs, weapon)
                                 .map_or(0.0, |d| recoil_duration(&d.timing, fire_power));
+                            let sounds = &mut playing.sounds;
+                            self.sound
+                                .weapon_fired(sounds, vfs, hand, weapon, count, recoil);
                             let (vm, muzzle) = match hand {
                                 Hand::Right => (playing.viewmodel.as_mut(), &mut playing.muzzle),
                                 Hand::Left => {
@@ -3950,6 +4065,7 @@ impl App {
                 if mode.take_lives_added() > 0 && mode.lives_left().is_some() {
                     let by_score = mode.last_life_by_score();
                     self.hud.extra_life(by_score);
+                    self.sound.extra_life(&mut playing.sounds, by_score);
                 }
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.
@@ -4001,7 +4117,9 @@ impl App {
                         self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
                     }
                 }
-                self.chat.set_touch(self.touch_prefs.enabled);
+                // The keyboard on the screen, a finger's or a pad's, needs the lower part of the picture.
+                let keyboard = self.touch_prefs.enabled || (self.pad_in_use && self.chat.is_open());
+                self.chat.set_touch(keyboard);
                 self.chat.update(real_dt);
                 // T09-012: the places the team marked, on a host.
                 for ping in playing.session.take_pings() {
@@ -4038,6 +4156,7 @@ impl App {
                     let lives = session.game_mode().lives_left();
                     if playing.team_notes.extra_life(lives) && coop.is_client() {
                         self.hud.extra_life(false);
+                        self.sound.extra_life(&mut playing.sounds, false);
                     }
                 }
                 // T08-061 begin: whom a dead co-op player watches, and the keys that switch.
@@ -4050,8 +4169,12 @@ impl App {
                         crate::spectate_hud::lines(
                             playing.session.out_of_lives_in_team(),
                             playing.session.player_name(slot),
-                            &keys.first_name(controls::ALT_FIRE, "Mouse Button 2"),
-                            &keys.first_name(controls::JUMP, "Space"),
+                            &keys.prompt_name(
+                                controls::ALT_FIRE,
+                                self.pad_in_use,
+                                "Mouse Button 2",
+                            ),
+                            &keys.prompt_name(controls::JUMP, self.pad_in_use, "Space"),
                         )
                     });
                 // T08-061 end.
@@ -4152,7 +4275,8 @@ impl App {
                 self.hud.set_boss_invulnerable(gameplay.boss_invulnerable());
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
-                let use_key = self.controls.keys().first_name(controls::USE, "E");
+                let use_key =
+                    (self.controls.keys()).prompt_name(controls::USE, self.pad_in_use, "E");
                 let ride = playing.session.ride_to_enter().map(|_| {
                     if playing.session.ride_to_fix() {
                         hud_view::fix_prompt(self.hud.strings(), &use_key)
@@ -4262,6 +4386,7 @@ impl App {
             renderer.set_ui_insets(covered);
         }
         self.menu_view.set_window(window_now);
+        self.show_device();
         self.menu_view.set_accessibility(&self.game.accessibility);
         // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
         // Not on a phone: it reports 2.5 to 3.5, and nobody has looked at lines that tall on its small canvas.
@@ -5063,10 +5188,11 @@ impl App {
                     playing.session.mode() == Mode::Fly,
                 );
                 // T10-048: the game's own text over the world is the HUD's, in the game's fonts.
-                let fire_key = self
-                    .controls
-                    .keys()
-                    .first_name(controls::FIRE, "Mouse Button 1");
+                let fire_key = self.controls.keys().prompt_name(
+                    controls::FIRE,
+                    self.pad_in_use,
+                    "Mouse Button 1",
+                );
                 self.hud
                     .set_game_over(playing.session.game_over() || playing.team_out);
                 self.hud.set_announcements(
@@ -5696,11 +5822,11 @@ impl AppHandler for App {
             }
             return self.control();
         }
-        if let PlatformEvent::Input(input) = &event
-            && let Some(pad) = crate::play_input::device_of(input)
-        {
-            self.pad_in_use = pad;
-            self.show_netricsa_buttons();
+        if let PlatformEvent::Input(input) = &event {
+            self.follow_directions(input);
+            if self.follow_device(input) {
+                return self.control();
+            }
         }
         // T10-007b: the developer console opens on the back quote and then takes the keyboard.
         if let PlatformEvent::Input(input) = &event {
@@ -5730,29 +5856,6 @@ impl AppHandler for App {
         }
         if self.mouse_as_finger(&event) {
             return self.control();
-        }
-        // T10-005b: the D-pad is followed in play too (and under a movie or a demo, T09-855), so that a direction let go
-        // there does not stay held for the next menu.
-        if let PlatformEvent::Input(InputEvent::GamepadButton {
-            button, pressed, ..
-        }) = &event
-        {
-            let held = if *pressed { 1.0 } else { 0.0 };
-            match button {
-                GamepadButton::DPadUp => self.dpad_xy.1 = held,
-                GamepadButton::DPadDown => self.dpad_xy.1 = -held,
-                GamepadButton::DPadLeft => self.dpad_xy.0 = -held,
-                GamepadButton::DPadRight => self.dpad_xy.0 = held,
-                _ => {}
-            }
-        }
-        // The stick is followed in play too: a menu that opens over a pushed stick has to know it is pushed.
-        if let PlatformEvent::Input(InputEvent::GamepadAxis { axis, value, .. }) = &event {
-            match axis {
-                GamepadAxis::LeftStickX => self.stick_xy.0 = *value,
-                GamepadAxis::LeftStickY => self.stick_xy.1 = *value,
-                _ => {}
-            }
         }
         // T10-165: a demo takes the keys and the mouse.
         if self.demo.is_some() && self.demo_event(&event) {
@@ -5922,34 +6025,38 @@ impl AppHandler for App {
                 button: MouseButton::Left,
                 pressed,
             }) => self.left_button(pressed),
-            // The original's menus take the right button as Back.
+            // T10-166: these come up by themselves out of play, where the right mouse button is the secondary fire and the
+            // pad's B the crouch, and going back from them costs the player the level or the co-op game: Escape, Start and
+            // the mouse's Back button leave them. The statistics' button bar has a place to click, and names B.
             PlatformEvent::Input(InputEvent::MouseButton {
                 button: MouseButton::Right,
                 pressed: true,
-            }) if self.menu_place().is_some() && self.movie.is_none() => {
-                self.dispatch(UiInput::Nav(NavInput::Back));
-            }
+            }) if self.level_loads() || self.waits_for_host() => {}
             PlatformEvent::Input(InputEvent::GamepadButton {
-                button,
+                button: GamepadButton::East,
                 pressed: true,
                 ..
-            }) => {
-                // The D-pad's directions come from `frame`, which repeats them while held.
-                if !matches!(
-                    button,
-                    GamepadButton::DPadUp
-                        | GamepadButton::DPadDown
-                        | GamepadButton::DPadLeft
-                        | GamepadButton::DPadRight
-                ) && let Some(nav) = nav_for_button(button)
-                {
-                    self.dispatch(UiInput::Nav(nav));
+            }) if self.level_loads() => {}
+            // The original's menus take the right button as Back; so do the statistics and the first start, or the mouse
+            // alone would not get out of them (T10-166).
+            PlatformEvent::Input(InputEvent::MouseButton {
+                button: MouseButton::Right | MouseButton::Back,
+                pressed: true,
+            }) => self.dispatch(UiInput::Nav(NavInput::Back)),
+            PlatformEvent::Input(InputEvent::GamepadButton {
+                button, pressed, ..
+            }) => match button {
+                GamepadButton::DPadUp
+                | GamepadButton::DPadDown
+                | GamepadButton::DPadLeft
+                | GamepadButton::DPadRight => self.step_dpad(),
+                GamepadButton::West if pressed => self.side_button(Side::First),
+                GamepadButton::North if pressed => self.side_button(Side::Second),
+                _ => {
+                    if pressed && let Some(nav) = nav_for_button(button) {
+                        self.dispatch(UiInput::Nav(nav));
+                    }
                 }
-            }
-            PlatformEvent::Input(InputEvent::GamepadAxis { axis, value, .. }) => match axis {
-                GamepadAxis::LeftStickX => self.stick_xy.0 = value,
-                GamepadAxis::LeftStickY => self.stick_xy.1 = value,
-                _ => {}
             },
             _ => {}
         }
@@ -6068,29 +6175,7 @@ impl AppHandler for App {
                 &self.game.display,
             ));
         }
-        let now_ms = u64::try_from(self.clock.as_millis()).unwrap_or(u64::MAX);
-        // Play uses the stick to move: a menu that opens over it waits for the stick to come back to the middle once.
-        let neutral = self.stick_xy.0.abs().max(self.stick_xy.1.abs()) < STICK_NEUTRAL;
-        if self.is_playing() {
-            self.stick_armed = false;
-        } else if neutral {
-            self.stick_armed = true;
-        }
-        if !self.is_playing()
-            && let Some(nav) = self.stick.update(self.stick_xy.0, self.stick_xy.1, now_ms)
-            && self.stick_armed
-        {
-            self.dispatch(UiInput::Nav(nav));
-        }
-        // T10-005b: a held D-pad direction steps the menu, then repeats as the stick does.
-        let dpad = if self.is_playing() {
-            (0.0, 0.0)
-        } else {
-            self.dpad_xy
-        };
-        if let Some(nav) = self.dpad.update(dpad.0, dpad.1, now_ms) {
-            self.dispatch(UiInput::Nav(nav));
-        }
+        self.step_held_directions();
         let menu = (self.menu_view.ready() && self.phase.is_none()
             || matches!(self.phase, Some(Phase::Picking(_))))
             && self.movie.is_none()
@@ -6268,6 +6353,10 @@ mod save_round_trip_tests;
 #[cfg(test)]
 #[path = "campaign_tests.rs"]
 mod campaign_tests;
+
+#[cfg(test)]
+#[path = "input_walk_tests.rs"]
+mod input_walk_tests;
 
 /// The render scale a phone starts at when the player has chosen no quality (T03-091): its GPU draws 2712 by 1220 pixels, and the
 /// scale is the cheapest thing to give up (the UI is drawn at the screen's own resolution either way). Dynamic resolution may still
