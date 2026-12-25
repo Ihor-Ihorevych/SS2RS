@@ -554,6 +554,7 @@ at his start health); it climbs in by the real use key.
 | `SS2_BOSSES_HOARD` | fly to rocket pickups until this many are on board before shooting | 0 (when empty) |
 | `SS2_BOSSES_MG` | also use the machine gun (the secondary fire) | off |
 | `SS2_BOSSES_NODODGE` | do not dodge the boss himself | off |
+| `SS2_BOSSES_TRACK` | a `BOSSPOS` line every game second: the boss's place, how far he went in that second, his state and attack, his distance to the player | off |
 | `SS2_BOSSES_ONFOOT` | (the Transformer, without `SS2_BOSSES_PILOT`) the ordinary bot on the ground instead of the helicopter bot; with `SS2_BOSSES_LOADOUT=arena` it has what the player brings | off |
 | `SS2_BOSSES_VALVE` | (with `SS2_BOSSES_ONFOOT`) put the player on the item the script lays out 480 s after its timer starts, so it is picked up (a stand-in for the walk to it) | off |
 

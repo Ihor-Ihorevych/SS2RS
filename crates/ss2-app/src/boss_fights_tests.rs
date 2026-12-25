@@ -102,6 +102,9 @@ pub(super) struct Watch {
     /// The moments the fight changes: a state, an invulnerability, a scene, a chapter.
     pub(super) marks: Vec<(f32, String)>,
     next_log: f32,
+    /// `SS2_BOSSES_TRACK` (T09-877): the next second a place line is due, and the last place seen.
+    track_next: f32,
+    track_last: Option<Vec3>,
     pub(super) lowest: f32,
     pub(super) lines: Vec<String>,
 }
@@ -466,6 +469,24 @@ impl Watch {
                 }
             }
             self.last_ammo = Some(counts);
+        }
+        // `SS2_BOSSES_TRACK`: where the boss is and how fast he goes, every second.
+        if now >= self.track_next && env("SS2_BOSSES_TRACK").is_some() {
+            self.track_next = now + 1.0;
+            if let Some((_, at, _, _, alive, _, state, anim)) = boss.clone() {
+                let speed = self.track_last.map_or(0.0, |last| at.distance(last));
+                self.track_last = Some(at);
+                let feet = d.session().feet();
+                self.say(
+                    d,
+                    &format!(
+                        "BOSSPOS {at:.0?} speed {speed:.0} {state} {} dist {:.0} {}",
+                        anim.as_deref().unwrap_or("-"),
+                        at.distance(feet),
+                        if alive { "" } else { "dead" }
+                    ),
+                );
+            }
         }
         // A line every ten seconds.
         if now >= self.next_log {
