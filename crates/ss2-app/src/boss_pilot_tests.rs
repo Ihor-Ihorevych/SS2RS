@@ -82,6 +82,7 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
+    near_lines: u32,
     last_parts: Option<(Vec3, Vec<(Vec3, ss2_physics::query::Shape)>)>,
     dodges_boss: bool,
     pub(super) boss_dodges: u32,
@@ -153,6 +154,7 @@ impl Pilot {
             last_use: -10.0,
             next_say: 0.0,
             dumped: false,
+            near_lines: 0,
             last_parts: None,
             dodges_boss: env("SS2_BOSSES_NODODGE").is_none(),
             boss_dodges: 0,
@@ -667,6 +669,29 @@ impl Pilot {
         self.last_craft = Some((position, health));
         self.last_boss =
             boss.map(|b| (b.1, b.7.clone().unwrap_or_default(), b.1.distance(position)));
+        if let Some(b) = boss
+            && b.1.distance(position) < 45.0
+            && self.near_lines < 200
+        {
+            self.near_lines += 1;
+            let hull = d.session().gameplay().players().next().map(|(id, rec)| {
+                (
+                    rec.position,
+                    d.session()
+                        .gameplay()
+                        .player_hull(id)
+                        .map(|h| (h.feet, h.height)),
+                )
+            });
+            Self::say(
+                d,
+                w,
+                &format!(
+                    "PILOT near: craft {position:.1?} health {health:.0} velocity {:.1?}; boss {:.1?} anim {:?}; player record {hull:.1?}",
+                    self.velocity, b.1, b.7
+                ),
+            );
+        }
         if let Some(b) = boss
             && let Some(p) = d.session().gameplay().puppet(b.0)
         {
