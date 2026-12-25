@@ -222,10 +222,11 @@ impl PlaySession {
         corpse.step(&env, body.limp_way(), stretch, dt)
     }
 
-    /// Where the player's body model stands: his feet, turned to the look's heading.
+    /// Where the player's body model is drawn: his feet, turned to the look's heading, as far on as the view is
+    /// ([`Self::drawn_ahead`]).
     #[must_use]
     pub fn body_placement(&self) -> (Vec3, f32) {
-        (self.walker.position, self.camera.yaw())
+        (self.walker.position + self.drawn_ahead(), self.camera.yaw())
     }
 }
 

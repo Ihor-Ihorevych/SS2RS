@@ -3427,6 +3427,17 @@ impl PlaySession {
         };
     }
 
+    /// How far on from the walker's own place the picture has the player on foot (T03-107): where he is by now, between two of the
+    /// walker's substeps. His eyes, the view behind him and his body ([`Self::body_placement`]) are drawn on by the same, so that none
+    /// shakes against the others; nothing in the game reads it.
+    pub(crate) fn drawn_ahead(&self) -> Vec3 {
+        if self.mode == Mode::Walk && self.drive.is_none() && self.vitals.is_alive() {
+            self.walker.lead_after(self.view_ahead)
+        } else {
+            Vec3::ZERO
+        }
+    }
+
     /// How strongly shakers move the view of [`Self::rendered_camera`]: 1 as the game made them, 0 not at all
     /// (the "Reduce motion" option, T10-107). A number outside 0 to 1 is clamped.
     pub fn set_shake_strength(&mut self, strength: f32) {
@@ -3448,6 +3459,7 @@ impl PlaySession {
         // T09-222: behind the player, nothing of the first person's view animation applies.
         if self.renders_in_third_person() {
             let mut camera = self.third_person_camera();
+            camera.position += self.drawn_ahead();
             if let Projection::Perspective { near, .. } = camera.projection {
                 camera.projection = Projection::Perspective {
                     fov_y: main_view_fov_y(aspect),
@@ -3465,10 +3477,7 @@ impl PlaySession {
             };
         }
         camera.position += camera.up() * self.view.camera_damping_offset();
-        // T03-107: where the walker is by now, between two of its substeps (drawing only).
-        if self.mode == Mode::Walk && self.drive.is_none() {
-            camera.position += self.walker.lead_after(self.view_ahead);
-        }
+        camera.position += self.drawn_ahead();
         // T09-015g: the circular saw shakes the eye while it cuts.
         let shake = self.saw_shake.offset(f64::from(self.play_time));
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
