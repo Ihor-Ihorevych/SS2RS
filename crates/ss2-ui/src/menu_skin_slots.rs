@@ -80,7 +80,10 @@ impl MenuSkin {
                 PALE_BLUE,
             );
         }
-        let (arrow_x, last) = (370.0, 112.0 + 24.0 * (view.rows.len().max(1) - 1) as f32);
+        let (arrow_x, last) = (
+            370.0,
+            view.rows.last().map_or(112.0 * SY, |r| r.rect.y) / SY,
+        );
         if view.more_above {
             let up = HAlign::Left;
             Self::text(out, verdana, small, "^", arrow_x, 112.0, up, PALE_BLUE);

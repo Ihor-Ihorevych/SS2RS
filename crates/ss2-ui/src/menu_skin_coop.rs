@@ -21,7 +21,10 @@ impl MenuSkin {
         let small = DESCRIPTION_SCALE * 0.8;
         let color_of = |focused: bool| if focused { pulse } else { IDLE_TEXT };
         for link in &view.links {
-            let (x, y) = ((link.rect.x + link.rect.w / 2.0) / SX, link.rect.y / SY);
+            let (x, y) = (
+                (link.rect.x + link.rect.w / 2.0) / SX,
+                (link.rect.y + link.lift) / SY,
+            );
             let color = color_of(link.focused);
             let label = &self.say("Coop", link.label.as_str());
             Self::text(out, zurich, ZURICH_SCALE, label, x, y, middle, color);

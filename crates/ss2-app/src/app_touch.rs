@@ -28,6 +28,7 @@ use super::{App, Phase, Scene};
 use crate::controls::{
     ALT_FIRE, CHAT, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, SPRINT, USE,
 };
+use ss2_ui::finger;
 use ss2_ui::level_select::LevelPicker;
 
 /// The id the mouse's finger has when the mouse stands in for one.
@@ -135,15 +136,22 @@ pub(crate) fn mouse_events(action: &MenuAction) -> Vec<InputEvent> {
     }
 }
 
-/// How far a tap may miss a row: 4 mm in canvas units, on a display with the system scale factor `scale_factor` and
-/// a canvas of `canvas_scale` pixels a unit. A factor of 1 is 160 pixels an inch on Android and 96 elsewhere.
-fn tap_reach(scale_factor: f32, canvas_scale: f32) -> f32 {
-    let per_inch = if cfg!(target_os = "android") {
+/// Pixels to the inch of a display with the system scale factor `scale_factor`: a factor of 1 is 160 pixels an inch on
+/// Android and 96 elsewhere. `said` (`SS2_PPI`) is what the player says it is, for a look at a phone's menus on a PC.
+fn pixels_per_inch(scale_factor: f32, said: Option<f32>) -> f32 {
+    let per_factor = if cfg!(target_os = "android") {
         160.0
     } else {
         96.0
     };
-    4.0 / 25.4 * per_inch * scale_factor / canvas_scale
+    said.filter(|p| p.is_finite() && *p > 0.0)
+        .unwrap_or(per_factor * scale_factor)
+}
+
+/// How far a tap may miss a row: 4 mm in canvas units, on a display of `per_inch` pixels to the inch and a canvas of
+/// `canvas_scale` pixels a unit.
+fn tap_reach(per_inch: f32, canvas_scale: f32) -> f32 {
+    finger::units_of_mm(4.0, per_inch, canvas_scale)
 }
 
 /// A line of Netricsa's page in window heights: the page's text is about this tall, so a finger that travels this far moves
@@ -173,6 +181,22 @@ impl PageScroll {
 }
 
 impl App {
+    /// Tell the menus how tall a thumb needs a pressed thing to be (T03-106, `ss2_ui::finger`): with the touch controls
+    /// on, `AIM_MM` millimetres of the display; without them nothing, and every menu is the PC's, to the pixel. Called
+    /// wherever the layout is used: before an event and a frame.
+    pub(super) fn sync_finger(&self) {
+        let press = if self.touch_prefs.enabled {
+            self.canvas().map(|canvas| {
+                let scale_factor = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                let per_inch = pixels_per_inch(scale_factor, self.ppi);
+                finger::units_of_mm(finger::AIM_MM, per_inch, canvas.scale)
+            })
+        } else {
+            None
+        };
+        finger::set_press(press);
+    }
+
     /// One finger report. Returns what the app answers to the loop.
     pub(super) fn touch_event(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
         if self.keyboard_finger(id, phase, x, y) {
@@ -214,7 +238,12 @@ impl App {
                 || self
                     .coop_screen
                     .as_ref()
-                    .is_some_and(ss2_ui::coop_menu::CoopMenu::scrollable),
+                    .is_some_and(ss2_ui::coop_menu::CoopMenu::scrollable)
+                || self.setup.as_ref().is_some_and(|s| s.screen.scrollable())
+                || self.menu_on_top() && self.menu.scrollable(),
+            // The options' sliders and rows are pressed where the finger lands: a press waits until it is known not to be a
+            // drag along the page (T03-106).
+            defer_press: self.menu_on_top() && self.menu.shows_options_panel(),
             // Only the level list has a scroll bar to grab (the others are scrolled by dragging alone).
             bar_grabbed: self.profile_screen.is_none()
                 && self.slots.is_none()
@@ -222,6 +251,17 @@ impl App {
             // The Controls tab waiting for a button takes a right click as a button to bind.
             right_click: self.menu.options_capturing(),
         }
+    }
+
+    /// Whether the menu itself is what shows: no other screen is over it.
+    fn menu_on_top(&self) -> bool {
+        matches!(self.state.scene, Scene::Menu)
+            && self.wizard.is_none()
+            && self.movie.is_none()
+            && self.coop_screen.is_none()
+            && self.setup.is_none()
+            && self.profile_screen.is_none()
+            && self.slots.is_none()
     }
 
     /// The level list when it is what the wheel would scroll (the same test as the wheel's).
@@ -264,11 +304,16 @@ impl App {
             return p;
         };
         let at = canvas.to_canvas(ss2_ui::Vec2 { x: p.x, y: p.y });
-        let reach = tap_reach(window.scale_factor(), canvas.scale);
+        let reach = tap_reach(
+            pixels_per_inch(window.scale_factor(), self.ppi),
+            canvas.scale,
+        );
         let to = if let Some(profiles) = &self.profile_screen {
             profiles.snap_tap(at, reach)
         } else if let Some(slots) = &self.slots {
             slots.snap_tap(at, reach)
+        } else if let Some(coop) = &self.coop_screen {
+            coop.snap_tap(at, reach)
         } else if let Some(picker) = self.picker_shown() {
             picker.snap_tap(at, reach)
         } else {
@@ -283,7 +328,7 @@ impl App {
 
     /// Drag the list on screen `dy` window pixels down (negative: up), the profile and save lists first, then the level list:
     /// the order the wheel has.
-    fn pan_menu_list(&mut self, dy: f32) {
+    pub(super) fn pan_menu_list(&mut self, dy: f32) {
         // (Without a window, as in a test, a pixel is a canvas unit.)
         let dy = dy / self.canvas().map_or(1.0, |canvas| canvas.scale);
         if let Some(wizard) = &mut self.wizard {
@@ -294,12 +339,16 @@ impl App {
             slots.pan(dy);
         } else if let Some(coop) = &mut self.coop_screen {
             coop.pan(dy);
+        } else if let Some(setup) = &mut self.setup {
+            setup.screen.pan(dy);
         } else if self.wizard.is_none()
             && self.setup.is_none()
             && matches!(self.state.scene, Scene::Playing)
             && let Some(Phase::Picking(picker)) = &mut self.phase
         {
             picker.pan(dy);
+        } else if self.menu_on_top() {
+            self.menu.pan(dy);
         }
     }
 
@@ -641,22 +690,32 @@ mod tests {
 
     #[test]
     fn a_tap_reaches_four_millimetres_of_the_display() {
-        let one = super::tap_reach(1.0, 1.0);
         let inch = if cfg!(target_os = "android") {
             160.0
         } else {
             96.0
         };
+        let one = super::tap_reach(super::pixels_per_inch(1.0, None), 1.0);
         assert!((one - inch * 4.0 / 25.4).abs() < 1e-3);
         // A denser display takes more pixels, a larger canvas fewer units.
-        assert!((super::tap_reach(2.5, 1.0) - 2.5 * one).abs() < 1e-3);
-        assert!((super::tap_reach(1.0, 2.0) - one / 2.0).abs() < 1e-3);
+        let dense = super::tap_reach(super::pixels_per_inch(2.5, None), 1.0);
+        assert!((dense - 2.5 * one).abs() < 1e-3);
+        assert!(
+            (super::tap_reach(super::pixels_per_inch(1.0, None), 2.0) - one / 2.0).abs() < 1e-3
+        );
+        // The player can say what the display is: 395 pixels to the inch is 15.55 units to the millimetre.
+        let said = super::pixels_per_inch(1.0, Some(395.0));
+        assert!((super::tap_reach(said, 1.0) / 4.0 - 15.55).abs() < 0.01);
+        for bad in [0.0, -1.0, f32::NAN] {
+            assert_eq!(super::pixels_per_inch(1.0, Some(bad)), inch);
+        }
     }
 
     const LIST: MenuContext = MenuContext {
         scrollable: true,
         bar_grabbed: false,
         right_click: false,
+        defer_press: false,
     };
 
     fn feed(t: &mut MenuTouch, id: u64, phase: TouchPhase, x: f32, y: f32) -> Vec<InputEvent> {

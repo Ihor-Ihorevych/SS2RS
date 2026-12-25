@@ -33,6 +33,26 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     if let Ok(what) = std::env::var("SS2_SHOT_TOUCH") {
         return touch_shot(what == "held", &mut renderer, size, out);
     }
+    // A diagnostic (T03-106): `SS2_TOUCH=1` lays the menus out for a finger, on a display of `SS2_PPI` pixels to the inch (395,
+    // a phone's, unless said), as the app does with the touch controls on.
+    let touch = crate::touch_overlay::TouchPrefs::from(
+        None,
+        &|name| std::env::var(name).ok(),
+        cfg!(target_os = "android"),
+    );
+    if touch.enabled
+        && let Some(canvas) = crate::window_canvas(size.0, size.1)
+    {
+        let ppi = std::env::var("SS2_PPI")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(395.0);
+        ss2_ui::finger::set_press(Some(ss2_ui::finger::units_of_mm(
+            ss2_ui::finger::AIM_MM,
+            ppi,
+            canvas.scale,
+        )));
+    }
     let game = data_dir(None).and_then(|dir| GameData::open(&dir)).ok();
     let mut view = MenuView::default();
     if let Some(game) = &game {
