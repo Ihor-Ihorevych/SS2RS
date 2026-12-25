@@ -5,8 +5,9 @@
 //! ([`crate::hanging`], a stand-in).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use ss2_core::crew::{KEPT, has_helpers, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, SpatialQuery};
@@ -450,6 +451,58 @@ fn in_world_name(object: u32) -> String {
 /// The object a model's name of [`in_world_name`] stands for.
 fn in_world_of(name: &str) -> Option<u32> {
     name.strip_prefix("\nworld#")?.parse().ok()
+}
+
+/// The files of the props a level has, read by the threads of its load (T02-048); empty when it has only the one.
+#[derive(Default)]
+struct PropsAhead {
+    /// By path.
+    models: BTreeMap<String, Option<props::ModelDestruction>>,
+    hulls: BTreeMap<(String, String), Result<PropMechanism, NoHull>>,
+}
+
+impl PropsAhead {
+    /// Read `wanted` (model, mechanism, pose) and what each turns into.
+    fn read(vfs: &dyn Vfs, wanted: BTreeSet<(String, String, String)>) -> Self {
+        let mut ahead = Self::default();
+        if !has_helpers() {
+            return ahead;
+        }
+        let mut now = wanted;
+        while !now.is_empty() {
+            let mut later = BTreeSet::new();
+            let list: Vec<_> = now.into_iter().collect();
+            let read = |(path, mechanism, pose): &(String, String, String)| {
+                let hulls = posed_mechanism(vfs, path, mechanism, pose);
+                (props::read_path(vfs, path), hulls)
+            };
+            in_order(
+                &list,
+                KEPT,
+                read,
+                |(path, mechanism, pose), (data, hulls)| {
+                    if let Some(d) = &data
+                        && let Substitute::Model(next) = &d.substitute
+                        && !ahead
+                            .hulls
+                            .contains_key(&mechanism_key(next, mechanism, pose))
+                    {
+                        later.insert((next.clone(), mechanism.clone(), pose.clone()));
+                    }
+                    ahead.models.insert(path.clone(), data);
+                    ahead
+                        .hulls
+                        .insert(mechanism_key(path, mechanism, pose), hulls);
+                },
+            );
+            later.retain(|(path, mechanism, pose)| {
+                let key = mechanism_key(path, mechanism, pose);
+                !ahead.hulls.contains_key(&key)
+            });
+            now = later;
+        }
+        ahead
+    }
 }
 
 /// The hulls of the model at `path` as a prop in the pose `pose` makes them
@@ -1178,6 +1231,11 @@ impl GameplayWorld {
             }
         }));
         let mut read = 0;
+        let unread = wanted.iter().filter(|(path, mechanism, pose)| {
+            let key = mechanism_key(path, mechanism, pose);
+            !self.prop_mechanisms.contains_key(&key)
+        });
+        let mut ahead = PropsAhead::read(vfs, unread.cloned().collect());
         while let Some((path, mechanism, pose)) = wanted.pop() {
             let key = mechanism_key(&path, &mechanism, &pose);
             if self.prop_mechanisms.contains_key(&key) {
@@ -1185,7 +1243,10 @@ impl GameplayWorld {
             }
             let path = &path;
             if !self.prop_models.contains_key(path) {
-                let data = props::read_path(vfs, path);
+                let data = ahead
+                    .models
+                    .remove(path)
+                    .unwrap_or_else(|| props::read_path(vfs, path));
                 read += usize::from(data.is_some());
                 self.prop_models.insert(path.clone(), data);
             }
@@ -1194,7 +1255,10 @@ impl GameplayWorld {
             {
                 wanted.push((next.clone(), mechanism.clone(), pose.clone()));
             }
-            let hulls = posed_mechanism(vfs, path, &mechanism, &pose);
+            let hulls = ahead
+                .hulls
+                .remove(&key)
+                .unwrap_or_else(|| posed_mechanism(vfs, path, &mechanism, &pose));
             self.prop_mechanisms.insert(key, hulls);
         }
         let ids: Vec<EntityId> = self.props.keys().copied().collect();

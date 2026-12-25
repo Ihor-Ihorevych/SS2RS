@@ -5,6 +5,7 @@
 //! knowledge of the game classes. Unknown shapes make the decode fail; nothing is guessed.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use ss2_core::{Error, Result};
 
@@ -111,13 +112,39 @@ pub struct FlatMember {
     pub type_id: u32,
 }
 
+/// The hash of a type id, which is looked up for every value that is decoded and every member that is read (T02-048):
+/// one multiplication in place of the standard library's, which was a fifth of the time a file took to decode. The ids
+/// are a file's own short table: one made to collide slows its own reading down, by no more than its table is long.
+#[derive(Clone, Copy, Debug, Default)]
+struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, id: u32) {
+        // A map takes a value's place from the low bits and its tag from the high ones: every bit has to reach both.
+        let mixed = (self.0 ^ u64::from(id)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+}
+
+type IdMap<T> = HashMap<u32, T, BuildHasherDefault<IdHasher>>;
+
 /// The decoding rules of one file, built from its type table.
 #[derive(Clone, Debug, Default)]
 pub struct TypeSystem {
-    codecs: HashMap<u32, Codec>,
-    layouts: HashMap<u32, Vec<FlatMember>>,
-    min_sizes: HashMap<u32, usize>,
-    names: HashMap<u32, String>,
+    codecs: IdMap<Codec>,
+    layouts: IdMap<Vec<FlatMember>>,
+    min_sizes: IdMap<usize>,
+    names: IdMap<String>,
 }
 
 fn external_primitive(name: &str) -> Option<Prim> {

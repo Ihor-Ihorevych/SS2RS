@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::EntityParams;
 use ss2_physics::geometry::Ray;
@@ -19,11 +20,12 @@ use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_sim::EntityId;
 use ss2_sim::model::Transform;
 use ss2_sim::record::{MemberKey, Record, RecordMember, RecordValue};
-use ss2_vfs::{Vfs, VfsPath};
+use ss2_vfs::Vfs;
 
 use super::solid_glue::solid_of;
 use super::{Alignment, GameplayWorld};
 use crate::free_body::Surface;
+use crate::level_files;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::rides::{
     self, RideProfile, SEAT_NO_PLAYER, SEAT_NON_PLAYER_INVULNERABLE, SEAT_RIDER_DIES,
@@ -331,33 +333,52 @@ impl GameplayWorld {
             .collect()
     }
 
-    /// Read the seats of every puppet's and spawner template's parameter file, and the health of
-    /// every mounted rider's.
-    pub(super) fn resolve_rides(&mut self, vfs: &dyn Vfs, templates: &[(String, Option<String>)]) {
+    /// Read what the parameter files of the puppets and spawner templates that are not in `read` say of them as rides:
+    /// a ride's model is read for its seats, which is most of the work (T02-048). Returns the paths of all.
+    pub(super) fn read_rides(
+        &self,
+        vfs: &dyn Vfs,
+        templates: &[(String, Option<String>)],
+        read: &mut BTreeMap<String, Option<RideProfile>>,
+    ) -> BTreeSet<String> {
         let paths: BTreeSet<String> = self
             .puppets
             .values()
             .filter_map(|p| p.params_path.clone())
             .chain(templates.iter().map(|(p, _)| p.clone()))
             .collect();
-        for path in paths.clone() {
-            if let Some(params) = VfsPath::new(&path)
-                .ok()
-                .and_then(|p| vfs.read(&p).ok())
-                .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
-            {
-                self.note_ball_params(&path, &params);
-                self.note_air_params(&path, &params);
-                if self.rides.ball_speeds.contains_key(&path)
-                    && let Some(surface) = crate::model_clips::puppet_model_path(vfs, &path)
+        let unread = paths.iter().filter(|path| !read.contains_key(*path));
+        let unread: Vec<String> = unread.cloned().collect();
+        let read_one = |path: &String| rides::read_ride(vfs, path);
+        in_order(&unread, KEPT, read_one, |path, profile| {
+            read.insert(path.clone(), profile);
+        });
+        paths
+    }
+
+    /// Read the seats of every puppet's and spawner template's parameter file, and the health of
+    /// every mounted rider's.
+    pub(super) fn resolve_rides(
+        &mut self,
+        vfs: &dyn Vfs,
+        templates: &[(String, Option<String>)],
+        mut read: BTreeMap<String, Option<RideProfile>>,
+    ) {
+        let paths = self.read_rides(vfs, templates, &mut read);
+        for (path, profile) in &mut read {
+            if let Ok(params) = level_files::params(vfs, path) {
+                self.note_ball_params(path, &params);
+                self.note_air_params(path, &params);
+                if self.rides.ball_speeds.contains_key(path)
+                    && let Some(surface) = crate::model_clips::puppet_model_path(vfs, path)
                         .and_then(|model| crate::combat_fx_data::model_surface(vfs, &model))
                         .and_then(|material| Surface::read(vfs, &material))
                 {
                     self.rides.ball_surfaces.insert(path.clone(), surface);
                 }
             }
-            if let Some(profile) = rides::read_ride(vfs, &path) {
-                self.rides.profiles.insert(path, Arc::new(profile));
+            if let Some(profile) = profile.take() {
+                self.rides.profiles.insert(path.clone(), Arc::new(profile));
             }
         }
         self.read_met_surfaces(vfs, &paths);

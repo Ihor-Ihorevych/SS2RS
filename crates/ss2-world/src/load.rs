@@ -334,6 +334,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Quat, Vec3};
 use ss2_core::{Error, Result};
 use ss2_format_ans::AnimSet;
@@ -521,11 +522,7 @@ pub fn load_standalone_model(
     let built = loader
         .model(path, false, UNLIT)
         .map_err(|e| Error::invalid("standalone model", format!("{}: {e}", path.as_str())))?;
-    let paths = std::mem::take(&mut loader.texture_paths);
-    let textures = paths
-        .iter()
-        .map(|p| loader.texture(p, options.max_texture_size))
-        .collect();
+    let textures = loader.textures(options);
     Ok(StandaloneModel {
         model: built.model,
         skinned: built.skinned,
@@ -578,11 +575,7 @@ pub fn load_world_models(
         let Ok(built) = loader.model_parts(&name, &model, &[], false, UNLIT, false) else {
             continue;
         };
-        let paths = std::mem::take(&mut loader.texture_paths);
-        let textures = paths
-            .iter()
-            .map(|p| loader.texture(p, options.max_texture_size))
-            .collect();
+        let textures = loader.textures(options);
         out.push((
             object,
             StandaloneModel {
@@ -612,10 +605,26 @@ impl LevelScene {
         transform: Transform,
         entity: u32,
     ) -> Result<()> {
-        let model = self
-            .add_models(vfs, std::slice::from_ref(path), options)
-            .pop()
-            .unwrap_or_else(|| Err(Error::invalid("substitute model", "not read")))?;
+        let read = SubstituteModels::read(vfs, std::slice::from_ref(path), options);
+        self.add_movable_copy(&read, path, transform, entity)
+    }
+
+    /// [`Self::add_movable_model`] of a model that was read already: every placement gets a copy of its own, as if it
+    /// had been read for it.
+    ///
+    /// # Errors
+    /// When the model could not be read, or was not asked for.
+    pub fn add_movable_copy(
+        &mut self,
+        models: &SubstituteModels,
+        path: &VfsPath,
+        transform: Transform,
+        entity: u32,
+    ) -> Result<()> {
+        let unread = |why: &str| Error::invalid("substitute model", why.to_owned());
+        let alone = models.0.get(path).ok_or_else(|| unread("not read"))?;
+        let added = self.append(alone.clone()).pop();
+        let model = added.unwrap_or_else(|| Err(unread("not read")))?;
         let collidable = self
             .models
             .get(model as usize)
@@ -642,38 +651,27 @@ impl LevelScene {
         paths: &[VfsPath],
         options: &LoadOptions,
     ) -> Vec<Result<u32>> {
-        let mut loader = Loader::new(vfs);
-        let built: Vec<Result<ModelData>> = paths
-            .iter()
-            .map(|path| {
-                loader
-                    .model(path, true, UNLIT)
-                    .map(|b| b.model)
-                    .map_err(|e| {
-                        Error::invalid("substitute model", format!("{}: {e}", path.as_str()))
-                    })
-            })
-            .collect();
-        let textures = std::mem::take(&mut loader.texture_paths);
-        // The models' own tables go after the level's.
+        self.append(Apart::read(vfs, paths, options))
+    }
+
+    /// Put what was read apart behind what the scene has.
+    fn append(&mut self, apart: Apart) -> Vec<Result<u32>> {
         let index = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let (first_texture, first_material) =
             (index(self.textures.len()), index(self.materials.len()));
-        for p in &textures {
-            let texture = loader.texture(p, options.max_texture_size);
-            self.textures.push(texture);
-        }
+        self.textures.extend(apart.textures);
         self.materials.extend(
-            loader
+            apart
                 .materials
-                .drain(..)
+                .into_iter()
                 .map(|m| with_textures_from(m, first_texture)),
         );
-        self.skipped.append(&mut loader.skipped);
-        built
+        self.skipped.extend(apart.skipped);
+        apart
+            .models
             .into_iter()
             .map(|model| {
-                let mut model = model?;
+                let mut model = model.map_err(|e| Error::invalid("substitute model", e))?;
                 for part in &mut model.parts {
                     part.material += first_material;
                 }
@@ -681,6 +679,59 @@ impl LevelScene {
                 Ok(index(self.models.len() - 1))
             })
             .collect()
+    }
+}
+
+/// Models with the materials and textures they use, whose numbers count from 0 ([`LevelScene::add_models`]).
+#[derive(Clone, Debug)]
+struct Apart {
+    /// Each model asked for, or why it could not be built.
+    models: Vec<std::result::Result<ModelData, String>>,
+    materials: Vec<MaterialData>,
+    textures: Vec<TextureData>,
+    skipped: Vec<String>,
+}
+
+impl Apart {
+    fn read(vfs: &dyn Vfs, paths: &[VfsPath], options: &LoadOptions) -> Self {
+        let mut loader = Loader::new(vfs);
+        let mut models = Vec::with_capacity(paths.len());
+        let read = |path: &VfsPath| ReadModel::read(vfs, path);
+        in_order(paths, MODELS_AHEAD, read, |path, read| {
+            models.push(
+                read.and_then(|read| loader.model_read(path, &read, true, UNLIT))
+                    .map(|built| built.model)
+                    .map_err(|e| format!("{}: {e}", path.as_str())),
+            );
+        });
+        let textures = loader.textures(options);
+        Self {
+            models,
+            materials: loader.materials,
+            textures,
+            skipped: loader.skipped,
+        }
+    }
+}
+
+/// Models read once to be added to a scene as often as it needs them ([`LevelScene::add_movable_copy`], T02-048): a
+/// late level places a tree a hundred times that turns into the same model when it breaks.
+#[derive(Clone, Debug)]
+pub struct SubstituteModels(BTreeMap<VfsPath, Apart>);
+
+impl SubstituteModels {
+    /// Read the `.mdl` files at `paths`, with their collision and their textures, each on its own.
+    #[must_use]
+    pub fn read(vfs: &dyn Vfs, paths: &[VfsPath], options: &LoadOptions) -> Self {
+        let mut paths = paths.to_vec();
+        paths.sort_unstable();
+        paths.dedup();
+        let mut models = BTreeMap::new();
+        let read = |path: &VfsPath| Apart::read(vfs, std::slice::from_ref(path), options);
+        in_order(&paths, KEPT, read, |path, apart| {
+            models.insert(path.clone(), apart);
+        });
+        Self(models)
     }
 }
 
@@ -762,11 +813,7 @@ pub fn load_model_parted_by_bone(
     let mut loader = Loader::new(vfs);
     let invalid = |e: String| Error::invalid("parted model", format!("{}: {e}", path.as_str()));
     let (rest, moved) = loader.parted(path, bone).map_err(invalid)?;
-    let paths = std::mem::take(&mut loader.texture_paths);
-    let textures = paths
-        .iter()
-        .map(|p| loader.texture(p, options.max_texture_size))
-        .collect();
+    let textures = loader.textures(options);
     let model = StandaloneModel {
         model: ModelData {
             lods: Default::default(),
@@ -851,7 +898,12 @@ fn scene_of_world(
     let mut skinned_models: Vec<SkinnedModelData> = Vec::new();
     let mut skinned_index: BTreeMap<ModelKey, u32> = BTreeMap::new();
     report(progress, LoadStage::Models, 0, model_order.len());
-    for (i, key) in model_order.iter().enumerate() {
+    let mut built_models = 0;
+    let read = |key: &ModelKey| match key {
+        ModelKey::File(path) => Some(ReadModel::read(vfs, path)),
+        ModelKey::Embedded(_) => None,
+    };
+    in_order(&model_order, MODELS_AHEAD, read, |key, read| {
         let (uses, collide, placements) = model_use[key];
         let lit = Lit {
             placements,
@@ -860,7 +912,8 @@ fn scene_of_world(
         let (label, built) = match key {
             ModelKey::File(path) => (
                 format!("`{}`", path.as_str()),
-                loader.model(path, collide, lit),
+                read.unwrap_or_else(|| ReadModel::read(vfs, path))
+                    .and_then(|read| loader.model_read(path, &read, collide, lit)),
             ),
             ModelKey::Embedded(id) => {
                 let name = format!("{}#{id}", wld.as_str());
@@ -891,8 +944,9 @@ fn scene_of_world(
                 if uses == 1 { "" } else { "s" }
             )),
         }
-        report(progress, LoadStage::Models, i + 1, model_order.len());
-    }
+        built_models += 1;
+        report(progress, LoadStage::Models, built_models, model_order.len());
+    });
 
     loader.report.lit_placements = world
         .static_models
@@ -1124,12 +1178,11 @@ fn scene_of_world(
 
     let total = loader.texture_paths.len();
     report(progress, LoadStage::Textures, 0, total);
-    let paths = std::mem::take(&mut loader.texture_paths);
     let mut textures = Vec::with_capacity(total);
-    for (i, path) in paths.iter().enumerate() {
-        textures.push(loader.texture(path, options.max_texture_size));
-        report(progress, LoadStage::Textures, i + 1, total);
-    }
+    loader.read_textures(options.max_texture_size, |texture| {
+        textures.push(texture);
+        report(progress, LoadStage::Textures, textures.len(), total);
+    });
 
     // Each lit placement's own lightmap, after the file textures.
     for (instance, m) in instances.iter_mut().zip(&instance_source) {
@@ -1639,6 +1692,28 @@ const UNLIT: Lit<'static> = Lit {
     uv_map: "",
 };
 
+/// How many models read ahead of the one being built may wait (T02-048): a model as its file has it is larger than what
+/// the scene keeps of it, and most are read faster than built.
+const MODELS_AHEAD: usize = 8;
+
+/// A model file read and decoded: what building it needs that depends on the file alone.
+struct ReadModel {
+    model: Model,
+    /// The file's identifier table: an embedded mesh's bone palette names its bones through it
+    /// (`skin::skinned_parts`).
+    idents: Vec<String>,
+}
+
+impl ReadModel {
+    fn read(vfs: &dyn Vfs, path: &VfsPath) -> std::result::Result<Self, String> {
+        let bytes = vfs.read(path).map_err(|e| e.to_string())?;
+        Ok(Self {
+            model: Model::from_bytes(&bytes).map_err(|e| e.to_string())?,
+            idents: file_idents(&bytes),
+        })
+    }
+}
+
 /// How a scene material is built from the preset recorded for it.
 #[derive(Clone, Copy, PartialEq)]
 enum PresetUse {
@@ -1716,12 +1791,19 @@ impl<'a> Loader<'a> {
         collide: bool,
         lit: Lit<'_>,
     ) -> std::result::Result<Built, String> {
-        let bytes = self.vfs.read(path).map_err(|e| e.to_string())?;
-        let model = Model::from_bytes(&bytes).map_err(|e| e.to_string())?;
-        // The file's identifier table: an embedded mesh's bone palette names its bones through it
-        // (`skin::skinned_parts`).
-        let idents = file_idents(&bytes);
-        self.model_parts(path.as_str(), &model, &idents, collide, lit, true)
+        let read = ReadModel::read(self.vfs, path)?;
+        self.model_read(path, &read, collide, lit)
+    }
+
+    /// [`Self::model`] of a file that was read already.
+    fn model_read(
+        &mut self,
+        path: &VfsPath,
+        read: &ReadModel,
+        collide: bool,
+        lit: Lit<'_>,
+    ) -> std::result::Result<Built, String> {
+        self.model_parts(path.as_str(), &read.model, &read.idents, collide, lit, true)
     }
 
     /// Build a read model (from a `.mdl` file or embedded in the world); `name` names it in
@@ -3648,21 +3730,33 @@ impl<'a> Loader<'a> {
         })
     }
 
-    /// Read and convert one texture; white on failure.
-    fn texture(&mut self, path: &VfsPath, max: u32) -> TextureData {
-        if path.as_str() == MID_GREY {
-            return TextureData::solid([128, 128, 128, 255]);
-        }
-        let read = self
-            .vfs
-            .read(path)
-            .and_then(|b| Texture::from_bytes(&b))
-            .map_err(|e| e.to_string())
-            .and_then(|t| texture_data(&t, max));
-        read.unwrap_or_else(|why| {
-            self.skip(format!("texture `{}`: {why} (drawn white)", path.as_str()));
-            TextureData::solid([255; 4])
-        })
+    /// [`Self::read_textures`], all of them together.
+    fn textures(&mut self, options: &LoadOptions) -> Vec<TextureData> {
+        let mut textures = Vec::with_capacity(self.texture_paths.len());
+        self.read_textures(options.max_texture_size, |texture| textures.push(texture));
+        textures
+    }
+
+    /// Read and convert the textures named so far, in their order; white for one that cannot be read. They are taken
+    /// off the list.
+    fn read_textures(&mut self, max: u32, mut take: impl FnMut(TextureData)) {
+        let vfs = self.vfs;
+        let read = |path: &VfsPath| {
+            if path.as_str() == MID_GREY {
+                return Ok(TextureData::solid([128, 128, 128, 255]));
+            }
+            vfs.read(path)
+                .and_then(|b| Texture::from_bytes(&b))
+                .map_err(|e| e.to_string())
+                .and_then(|t| texture_data(&t, max))
+        };
+        let paths = std::mem::take(&mut self.texture_paths);
+        in_order(&paths, KEPT, read, |path, texture| {
+            take(texture.unwrap_or_else(|why| {
+                self.skip(format!("texture `{}`: {why} (drawn white)", path.as_str()));
+                TextureData::solid([255; 4])
+            }));
+        });
     }
 
     fn spawn(&mut self, marker: &Marker) -> Option<SpawnPoint> {

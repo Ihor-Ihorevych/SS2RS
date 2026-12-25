@@ -27,12 +27,14 @@
 //! **Presentation only.** **Chosen here**: which of an event's weighted alternatives plays (a counter); an effect is
 //! grown by the puppet's stretch; effects farther than [`SIGHT`] from the eye are left out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Vec3};
-use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
+use ss2_format_ans::{AnimEvent, Animation, EventValue};
 use ss2_format_mdl::{AnimSetSource, AttachedModel, Model};
-use ss2_game::combat_fx_data::{self, AliveLook, Weighted};
+use ss2_game::combat_fx_data::{self, AliveLook, ModelEffects, Weighted};
+use ss2_game::level_files::anim_set;
 use ss2_game::shaker::ShakingParams;
 use ss2_particles::{EffectHandle, ParticleSystem};
 use ss2_sim::EntityId;
@@ -41,7 +43,7 @@ use ss2_world::load::{LoadOptions, load_standalone_model};
 
 use crate::anim_sound::{crossed, in_first_pass, passed};
 use crate::muzzle::owner_of;
-use crate::particles_view::{EffectFiles, load_file};
+use crate::particles_view::{EffectFiles, load_file, load_files};
 use crate::puppet_render::{Playing, resolve_model_path};
 
 /// The animation event that plays an effect of the model's scheme at a slot.
@@ -167,16 +169,17 @@ pub(crate) struct AliveSet {
 }
 
 /// The alive effects of the model file `model`; `look` is its parameter file's.
-pub(crate) fn alive_of(vfs: &dyn Vfs, model: &str, look: AliveLook) -> Result<AliveSet, String> {
-    let bytes = read(vfs, model)?;
-    let parsed = Model::from_bytes(&bytes).map_err(|e| format!("{model}: {e}"))?;
+pub(crate) fn alive_of(vfs: &dyn Vfs, model: &PuppetModel, look: AliveLook) -> AliveSet {
     let origin = SlotAt {
         attachment: None,
         local: Mat4::IDENTITY,
     };
     let mut cues = Vec::new();
     for name in combat_fx_data::ALIVE_EVENTS {
-        let effects = combat_fx_data::model_effects(vfs, &bytes, name).unwrap_or_default();
+        let effects = match &model.effects {
+            Ok(scheme) => scheme.event(vfs, name),
+            Err(_) => Vec::new(),
+        };
         if effects.is_empty() {
             continue;
         }
@@ -184,7 +187,7 @@ pub(crate) fn alive_of(vfs: &dyn Vfs, model: &str, look: AliveLook) -> Result<Al
         let at = if own_stretch {
             origin.clone()
         } else {
-            slot_at(vfs, &parsed, name).unwrap_or_else(|| origin.clone())
+            slot_at(vfs, &model.model, name).unwrap_or_else(|| origin.clone())
         };
         cues.push(AliveCue {
             at,
@@ -192,7 +195,27 @@ pub(crate) fn alive_of(vfs: &dyn Vfs, model: &str, look: AliveLook) -> Result<Al
             own_stretch,
         });
     }
-    Ok(AliveSet { look, cues })
+    AliveSet { look, cues }
+}
+
+/// A puppet's model file, read once for all this layer takes from it.
+pub(crate) struct PuppetModel {
+    path: String,
+    model: Model,
+    /// Its particle scheme, or why it has none.
+    effects: Result<ModelEffects, String>,
+}
+
+impl PuppetModel {
+    /// Read the model file `path`.
+    pub(crate) fn read(vfs: &dyn Vfs, path: &str) -> Result<Self, String> {
+        let bytes = read(vfs, path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            model: Model::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?,
+            effects: ModelEffects::read(&bytes),
+        })
+    }
 }
 
 /// A model's effect events by animation name (lower case).
@@ -204,16 +227,16 @@ fn read(vfs: &dyn Vfs, path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Every effect event in the animations of the model file `model`.
-pub(crate) fn table_of(vfs: &dyn Vfs, model: &str) -> Result<Table, String> {
-    let bytes = read(vfs, model)?;
-    let parsed = Model::from_bytes(&bytes).map_err(|e| format!("{model}: {e}"))?;
+pub(crate) fn table_of(vfs: &dyn Vfs, model: &PuppetModel) -> Result<Table, String> {
     let mut out = Table::new();
     let mut schemes: BTreeMap<String, Vec<Weighted>> = BTreeMap::new();
-    for source in &parsed.anim_sets {
+    for source in &model.model.anim_sets {
+        let shared;
         let set = match source {
-            AnimSetSource::Embedded(set) => set.clone(),
+            AnimSetSource::Embedded(set) => set,
             AnimSetSource::External(path) => {
-                AnimSet::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?
+                shared = anim_set(vfs, path).map_err(|e| format!("{path}: {e}"))?;
+                &*shared
             }
             AnimSetSource::Unreadable(_) | AnimSetSource::None => continue,
         };
@@ -221,11 +244,12 @@ pub(crate) fn table_of(vfs: &dyn Vfs, model: &str) -> Result<Table, String> {
             let cues = cues_of(animation, |name| {
                 schemes
                     .entry(name.to_owned())
-                    .or_insert_with(|| {
-                        combat_fx_data::model_effects(vfs, &bytes, name).unwrap_or_else(|e| {
-                            tracing::warn!(model, error = %e, "animation effect not read");
+                    .or_insert_with(|| match &model.effects {
+                        Ok(scheme) => scheme.event(vfs, name),
+                        Err(e) => {
+                            tracing::warn!(model = model.path, error = %e, "animation effect not read");
                             Vec::new()
-                        })
+                        }
                     })
                     .clone()
             });
@@ -238,10 +262,29 @@ pub(crate) fn table_of(vfs: &dyn Vfs, model: &str) -> Result<Table, String> {
     for cue in out.values_mut().flatten() {
         cue.at = found
             .entry(cue.slot.clone())
-            .or_insert_with(|| slot_at(vfs, &parsed, &cue.slot))
+            .or_insert_with(|| slot_at(vfs, &model.model, &cue.slot))
             .clone();
     }
     Ok(out)
+}
+
+/// What the puppets of the parameter file `params` play as they move, and while they live.
+fn played_by(vfs: &dyn Vfs, params: &str) -> (Table, AliveSet) {
+    let path = VfsPath::new(params)
+        .ok()
+        .and_then(|p| resolve_model_path(vfs, &p));
+    let Some(model) = path.and_then(|path| {
+        PuppetModel::read(vfs, &path)
+            .map_err(|e| tracing::debug!(error = %e, "puppet effects not read"))
+            .ok()
+    }) else {
+        return Default::default();
+    };
+    let table = table_of(vfs, &model)
+        .map_err(|e| tracing::debug!(error = %e, "puppet effects not read"))
+        .unwrap_or_default();
+    let look = combat_fx_data::puppet_alive_look(vfs, params);
+    (table, alive_of(vfs, &model, look))
 }
 
 /// The numbers of a shake event; `None` when it has none or one is not finite.
@@ -357,43 +400,42 @@ pub(crate) struct PuppetEffectsView {
 }
 
 impl PuppetEffectsView {
+    /// The puppets of the same level begun anew: what was read is kept, nothing plays (T02-048).
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            tables: self.tables,
+            alive: self.alive,
+            ..Self::default()
+        }
+    }
+
     /// Read what the puppets of the parameter file `params` play, and their effect files.
     pub(crate) fn prepare(&mut self, params: &str, files: &mut EffectFiles, vfs: &dyn Vfs) {
-        if self.tables.contains_key(params) {
-            return;
+        if !self.tables.contains_key(params) {
+            self.prepare_all(vec![params.to_owned()], files, vfs);
         }
-        let model = VfsPath::new(params)
-            .ok()
-            .and_then(|p| resolve_model_path(vfs, &p));
-        let table = model
-            .as_deref()
-            .and_then(|model| {
-                table_of(vfs, model)
-                    .map_err(|e| tracing::debug!(error = %e, "puppet effects not read"))
-                    .ok()
-            })
-            .unwrap_or_default();
-        let alive = model
-            .as_deref()
-            .and_then(|model| {
-                let look = combat_fx_data::puppet_alive_look(vfs, params);
-                alive_of(vfs, model, look)
-                    .map_err(|e| tracing::debug!(error = %e, "alive effects not read"))
-                    .ok()
-            })
-            .unwrap_or_default();
-        for cue in &alive.cues {
-            for w in &cue.effects {
-                load_file(files, vfs, &w.effect);
-            }
-        }
-        self.alive.insert(params.to_owned(), alive);
-        for cue in table.values().flatten() {
-            for w in &cue.effects {
-                load_file(files, vfs, &w.effect);
-            }
-        }
-        self.tables.insert(params.to_owned(), table);
+    }
+
+    /// [`Self::prepare`] for the parameter files `kinds`, on the threads of the load if it is one (T02-048).
+    pub(crate) fn prepare_all(
+        &mut self,
+        mut kinds: Vec<String>,
+        files: &mut EffectFiles,
+        vfs: &dyn Vfs,
+    ) {
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds.retain(|params| !self.tables.contains_key(params));
+        let mut effects = BTreeSet::new();
+        let read = |params: &String| played_by(vfs, params);
+        in_order(&kinds, KEPT, read, |params, (table, alive)| {
+            let cues = alive.cues.iter().map(|c| &c.effects);
+            let cues = cues.chain(table.values().flatten().map(|c| &c.effects));
+            effects.extend(cues.flatten().map(|w| w.effect.clone()));
+            self.alive.insert(params.clone(), alive);
+            self.tables.insert(params.clone(), table);
+        });
+        load_files(files, vfs, &effects);
     }
 
     /// Play the effect events the puppets' animations have passed since the last call, and move the attached ones
@@ -563,6 +605,14 @@ impl PuppetEffectsView {
         for attached in self.living.remove(&id).map_or_else(Vec::new, |l| l.effects) {
             system.terminate(attached.handle);
         }
+    }
+}
+
+#[cfg(test)]
+impl PuppetEffectsView {
+    /// Everything that was read of the puppets, written out (T02-048).
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", (&self.tables, &self.alive))
     }
 }
 

@@ -30,10 +30,11 @@ impl PlaySession {
     /// his getting on and off a ride.
     pub fn resolve_player_cameras(&mut self, vfs: &dyn Vfs) {
         self.player_cameras = PlayerCameras::read(vfs, PLAYER_PARAMS);
-        self.rider_clips = crate::model_clips::ModelClips::load(vfs, third_person::PLAYER_MODEL)
-            .map_err(|e| tracing::warn!(error = %e, "the player's clips not read"))
-            .ok()
-            .map(std::sync::Arc::new);
+        self.rider_clips = crate::model_clips::ModelClips::shared(
+            vfs,
+            third_person::PLAYER_MODEL,
+            &mut Default::default(),
+        );
     }
 
     /// The view key ("3rd person view"): the view behind the player on or off.

@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
 use ss2_format_mdl::DestructionConfig;
@@ -94,9 +95,29 @@ impl LevelParticles {
     /// Read the effect file of every effect entity of `gameplay` (each distinct file once) and make one stopped effect
     /// per entity; files that cannot be read are logged and skipped.
     pub(crate) fn load(gameplay: &GameplayWorld, vfs: &dyn Vfs) -> Self {
+        Self::load_knowing(EffectFiles::new(), gameplay, vfs)
+    }
+
+    /// The effects of the same level for the state `gameplay` has come to since they were loaded (a saved game or a
+    /// chapter was laid over it), with those of its fights. What was read is not read again: that took half a second
+    /// of the frame a saved game appears in (T02-048).
+    pub(crate) fn begun_anew(
+        self,
+        scene: &LevelScene,
+        gameplay: &GameplayWorld,
+        vfs: &dyn Vfs,
+    ) -> Self {
+        let mut anew = Self::load_knowing(self.files, gameplay, vfs);
+        anew.combat = self.combat.begun_anew();
+        anew.puppets = self.puppets.begun_anew();
+        anew.load_fight(scene, gameplay, vfs);
+        anew
+    }
+
+    /// [`Self::load`] with the effect files `files` read already.
+    fn load_knowing(mut files: EffectFiles, gameplay: &GameplayWorld, vfs: &dyn Vfs) -> Self {
         let mut system = ParticleSystem::new(SystemConfig::default());
         system.set_bias(crate::level_session::particle_bias(vfs));
-        let mut files = EffectFiles::new();
         let mut entities = Vec::new();
         let mut settle = 0.0f32;
         for path in gameplay.spawn_effect_particle_files() {
@@ -197,9 +218,9 @@ impl LevelParticles {
 
     /// Read what the animations of the level's puppets play at their slots (T09-014).
     pub(crate) fn prepare_puppets(&mut self, gameplay: &GameplayWorld, vfs: &dyn Vfs) {
-        for (params, _) in gameplay.puppet_kinds() {
-            self.puppets.prepare(&params, &mut self.files, vfs);
-        }
+        let kinds = gameplay.puppet_kinds();
+        let kinds = kinds.into_iter().map(|(params, _)| params).collect();
+        self.puppets.prepare_all(kinds, &mut self.files, vfs);
     }
 
     /// Play the effects the drawn puppets' animations have reached ([`PuppetEffectsView::follow`]); call it before
@@ -535,14 +556,31 @@ fn picture(
 pub(crate) fn load_file(files: &mut EffectFiles, vfs: &dyn Vfs, path: &str) -> Option<Arc<Effect>> {
     files
         .entry(path.to_ascii_lowercase())
-        .or_insert_with(|| match read_effect(vfs, path) {
-            Ok(fx) => Some(Arc::new(fx)),
-            Err(e) => {
-                tracing::warn!(effect = %path, error = %e, "particle effect not loaded");
-                None
-            }
-        })
+        .or_insert_with(|| kept_effect(path, read_effect(vfs, path)))
         .clone()
+}
+
+/// [`load_file`] for every one of `paths`, on the threads of the load if it is one (T02-048).
+pub(crate) fn load_files(files: &mut EffectFiles, vfs: &dyn Vfs, paths: &BTreeSet<String>) {
+    let mut seen = BTreeSet::new();
+    let unread: Vec<&String> = paths
+        .iter()
+        .filter(|path| {
+            let key = path.to_ascii_lowercase();
+            !files.contains_key(&key) && seen.insert(key)
+        })
+        .collect();
+    let read = |path: &&String| read_effect(vfs, path);
+    in_order(&unread, KEPT, read, |path, effect| {
+        files.insert(path.to_ascii_lowercase(), kept_effect(path, effect));
+    });
+}
+
+/// What is kept of the effect file `path`: an unreadable one is told of once.
+fn kept_effect(path: &str, read: Result<Effect, String>) -> Option<Arc<Effect>> {
+    read.map(Arc::new)
+        .map_err(|e| tracing::warn!(effect = %path, error = %e, "particle effect not loaded"))
+        .ok()
 }
 
 fn read_effect(vfs: &dyn Vfs, path: &str) -> Result<Effect, String> {
@@ -577,6 +615,20 @@ fn settle_time(effect: &Effect) -> f32 {
         .map(|p| p.member_8.max(0.0) + ss2_particles::effect::particle_max_life(p))
         .filter(|t| t.is_finite())
         .fold(0.0, f32::max)
+}
+
+#[cfg(test)]
+impl LevelParticles {
+    /// Everything that was read for the level, written out, to be compared (T02-048).
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        for e in &self.entities {
+            write!(out, "{:?}", (e.entity, e.handle, e.serial, e.lasts))?;
+        }
+        write!(out, "{:?}", self.files)?;
+        self.combat.fingerprint(out)?;
+        self.puppets.fingerprint(out)?;
+        self.items.fingerprint(out)
+    }
 }
 
 #[cfg(test)]

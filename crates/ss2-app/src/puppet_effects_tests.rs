@@ -7,7 +7,7 @@ use ss2_game::shaker::ShakingParams;
 
 use super::{
     AliveCue, AliveSet, EffectFiles, EntityId, Mat4, ParticleSystem, Playing, PuppetEffectsView,
-    SlotAt, Table, Vec3, cues_of, table_of,
+    PuppetModel, SlotAt, Table, Vec3, cues_of, table_of,
 };
 
 #[test]
@@ -29,7 +29,8 @@ fn census_of_the_enemies_effect_events() {
             if path.extension() != Some("mdl") || !lower.contains("enem") {
                 continue;
             }
-            let Ok(table) = table_of(&vfs, path.as_str()) else {
+            let model = PuppetModel::read(&vfs, path.as_str());
+            let Ok(table) = model.and_then(|model| table_of(&vfs, &model)) else {
                 continue;
             };
             if table.is_empty() {
