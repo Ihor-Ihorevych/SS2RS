@@ -223,7 +223,7 @@ impl PlaySession {
     }
 
     /// Where the player's body model is drawn: his feet, turned to the look's heading, as far on as the view is
-    /// ([`Self::drawn_ahead`]).
+    /// (`drawn_ahead`).
     #[must_use]
     pub fn body_placement(&self) -> (Vec3, f32) {
         (self.walker.position + self.drawn_ahead(), self.camera.yaw())
