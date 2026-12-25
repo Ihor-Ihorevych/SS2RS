@@ -165,7 +165,10 @@ fn the_seat_of_a_killed_pilot_is_open_to_the_player() {
     world.think_rides(&QueryWorld::new(), DT);
     let pilot = world.rider_on_seat(ride, "Seat").expect("mounted");
     assert_eq!(world.open_seat(ride), None, "the pilot sits");
-    let target = world.puppet(pilot).map(DamageTarget::target_id).expect("a puppet");
+    let target = world
+        .puppet(pilot)
+        .map(DamageTarget::target_id)
+        .expect("a puppet");
     for body in world.damage_targets_mut() {
         if body.target_id() == target {
             let point = body.position();

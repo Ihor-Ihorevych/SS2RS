@@ -482,7 +482,11 @@ fn dies(kind: &Kind, world: &GameplayWorld, flies: bool) {
         return;
     };
     s.set_respawn_on_fire(true);
-    let seat = s.gameplay().ride_of(crate::entities::player_entity_id(0)).map(|(_, i)| i).unwrap_or(0);
+    let seat = s
+        .gameplay()
+        .ride_of(crate::entities::player_entity_id(0))
+        .map(|(_, i)| i)
+        .unwrap_or(0);
     eprintln!("{tag}: sitting: {}", state(&s, ride));
     s.hurt_by_world(1.0e6);
     for second in 1..=3 {
@@ -520,12 +524,10 @@ fn dies(kind: &Kind, world: &GameplayWorld, flies: bool) {
     }
     let again = s.gameplay().open_seat(ride);
     let got_in = again.is_some_and(|open| {
-        s.gameplay()
-            .seat_point(ride, open)
-            .is_some_and(|at| {
-                s.teleport(at - Vec3::Y);
-                s.enter_ride(ride, open)
-            })
+        s.gameplay().seat_point(ride, open).is_some_and(|at| {
+            s.teleport(at - Vec3::Y);
+            s.enter_ride(ride, open)
+        })
     });
     let _ = seat;
     eprintln!(
@@ -597,7 +599,12 @@ fn saves(kind: &Kind, world: &GameplayWorld, flies: bool) {
 }
 
 /// Hand the host's world to the replica.
-fn tell(host: &mut PlaySession, client: &mut PlaySession, tick: u32, slot: crate::coop::PlayerSlot) {
+fn tell(
+    host: &mut PlaySession,
+    client: &mut PlaySession,
+    tick: u32,
+    slot: crate::coop::PlayerSlot,
+) {
     use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
     apply_snapshot(client, tick, tick, &encode_snapshot(host, slot));
 }
@@ -612,7 +619,9 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
     let start = Vec3::new(0.0, if flies { 8.0 } else { 0.05 }, 0.0);
     let make = || {
         let mut s = session(&open, world, Difficulty::Normal, 500.0);
-        let ride = s.gameplay_mut().stage_one(&kind.record, start, Quat::IDENTITY);
+        let ride = s
+            .gameplay_mut()
+            .stage_one(&kind.record, start, Quat::IDENTITY);
         s.update(&PlayInput::default(), DT);
         (s, ride)
     };
@@ -647,14 +656,15 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
         || !host.enter_ride(ride, host.gameplay().open_seat(ride).unwrap_or(seat));
     eprintln!("{tag}: the seat is taken for the host's player: {taken}");
     let mut tick = 2;
-    let mut run = |host: &mut PlaySession, client: &mut PlaySession, input: NetInput, ticks: u32| {
-        for _ in 0..ticks {
-            client.predict(tick, &input, DT);
-            host.step_seats(&[(slot, input)], DT);
-            tell(host, client, tick, slot);
-            tick += 1;
-        }
-    };
+    let mut run =
+        |host: &mut PlaySession, client: &mut PlaySession, input: NetInput, ticks: u32| {
+            for _ in 0..ticks {
+                client.predict(tick, &input, DT);
+                host.step_seats(&[(slot, input)], DT);
+                tell(host, client, tick, slot);
+                tick += 1;
+            }
+        };
     let ammo0 = host.gameplay().ride_ammo(ride, 0);
     let _ = host.take_combat_fx();
     run(
@@ -674,7 +684,10 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
         client.gameplay().ride_ammo(own, 0),
         client.gameplay().ride_ammo(own, 1)
     );
-    let from = host.gameplay().puppet(ride).map_or(Vec3::ZERO, |p| p.position);
+    let from = host
+        .gameplay()
+        .puppet(ride)
+        .map_or(Vec3::ZERO, |p| p.position);
     run(
         &mut host,
         &mut client,
@@ -684,8 +697,14 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
         },
         120,
     );
-    let there = host.gameplay().puppet(ride).map_or(Vec3::ZERO, |p| p.position);
-    let here = client.gameplay().puppet(own).map_or(Vec3::ZERO, |p| p.position);
+    let there = host
+        .gameplay()
+        .puppet(ride)
+        .map_or(Vec3::ZERO, |p| p.position);
+    let here = client
+        .gameplay()
+        .puppet(own)
+        .map_or(Vec3::ZERO, |p| p.position);
     eprintln!(
         "{tag}: steered 2 s: host's ride moved {:.1} m, replica's ride {:.1} m from it; replica's eye {:.1} from the ride",
         (there - from).length(),
@@ -740,9 +759,17 @@ fn scene(kind: &Kind, world: &GameplayWorld, flies: bool) {
         return;
     };
     let record = Record::new(900_001, "SCameraEntity")
-        .member("CEntityProperties", "4", RecordValue::Text("RideCam".into()))
+        .member(
+            "CEntityProperties",
+            "4",
+            RecordValue::Text("RideCam".into()),
+        )
         .member("CEntity", "1", RecordValue::Int(900_001))
-        .member("SCameraProperties", "1", RecordValue::Text("Default".into()));
+        .member(
+            "SCameraProperties",
+            "1",
+            RecordValue::Text("Default".into()),
+        );
     let report = s.gameplay_mut().spawn_records(&[record]);
     let Some(Some(cam)) = report.entities.first().map(|e| e.1) else {
         eprintln!("{tag}: NO CAMERA MADE");
@@ -896,9 +923,11 @@ fn every_ride_on_a_flat_floor() {
             kind.level,
             files(kind)
         );
-        if ["drive", "guns", "ends", "wall", "dies", "saves", "guest", "scene"]
-            .iter()
-            .all(|w| !wanted(w))
+        if [
+            "drive", "guns", "ends", "wall", "dies", "saves", "guest", "scene",
+        ]
+        .iter()
+        .all(|w| !wanted(w))
         {
             continue;
         }

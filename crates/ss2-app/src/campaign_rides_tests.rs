@@ -240,9 +240,11 @@ impl Rig {
         let s = self.d.session();
         format!(
             "level {:?}, tool says riding {}, session says riding {}, scene camera {}, deaths {}, respawns {}, health {:.0}, feet {:.1}",
-            self.d
-                .playing()
-                .map(|p| (p.name.clone(), p.exit_taken, p.session.level_exit().map(str::to_owned))),
+            self.d.playing().map(|p| (
+                p.name.clone(),
+                p.exit_taken,
+                p.session.level_exit().map(str::to_owned)
+            )),
             self.riding(),
             s.riding().is_some(),
             s.gameplay().current_camera().is_some(),
@@ -359,16 +361,11 @@ impl Rig {
                         .and_then(|ray| world.raycast(&ray, 60.0, &level_filter()))
                         .map(|hit| at.at.y - hit.point.y)
                 };
-                let (ahead, behind) = (
-                    under(at.at + heading * 2.5),
-                    under(at.at - heading * 2.5),
-                );
+                let (ahead, behind) = (under(at.at + heading * 2.5), under(at.at - heading * 2.5));
                 let wall = ss2_physics::geometry::Ray::new(at.at + Vec3::Y * 0.5, heading)
                     .and_then(|ray| world.raycast(&ray, 6.0, &level_filter()))
                     .map(|hit| hit.distance);
-                eprintln!(
-                    "TRACE ahead {ahead:?} behind {behind:?} wall at {wall:?}"
-                );
+                eprintln!("TRACE ahead {ahead:?} behind {behind:?} wall at {wall:?}");
                 eprintln!(
                     "TRACE t={:.2} keys {keys:?} at {:.2} yaw {:.0} up {:.2} velocity {:.1} (speed {:.1}) over the floor by {floor:?}",
                     at.t,
@@ -450,7 +447,9 @@ fn offer(level: &str, index: usize, d: &mut Driver, ride: EntityId) {
             "RIDES offer {level} #{index}: no seat a player may take; riders {riders:?} ({}), alive {:?}",
             riders
                 .iter()
-                .map(|r| g.puppet(*r).map_or("?".into(), |p| format!("health {:.0}", p.health)))
+                .map(|r| g
+                    .puppet(*r)
+                    .map_or("?".into(), |p| format!("health {:.0}", p.health)))
                 .collect::<Vec<_>>()
                 .join(", "),
             g.puppet(ride).map(|p| p.alive),
@@ -471,7 +470,9 @@ fn offer(level: &str, index: usize, d: &mut Driver, ride: EntityId) {
             .raycast(&ray, 400.0, &level_filter())
             .map(|hit| hit.distance)
     });
-    eprintln!("RIDES offer {level} #{index}: floor below the seat {below:?} m (None: no floor within 400 m)");
+    eprintln!(
+        "RIDES offer {level} #{index}: floor below the seat {below:?} m (None: no floor within 400 m)"
+    );
     let mut report = Vec::new();
     for far in [1.5_f32, 3.0, 5.0, 7.0] {
         let places = places_round(d.session().collision_world(), at, &[far]);

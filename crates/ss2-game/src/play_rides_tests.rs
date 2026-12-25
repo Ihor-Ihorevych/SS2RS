@@ -1649,11 +1649,7 @@ fn a_camera_scene_leaves_the_rider_seated_and_unhurt() {
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
     let camera = Record::new(900, "SCameraEntity")
-        .member(
-            "CEntityProperties",
-            "4",
-            RecordValue::Text("Cam900".into()),
-        )
+        .member("CEntityProperties", "4", RecordValue::Text("Cam900".into()))
         .member("CEntity", "1", RecordValue::Int(900))
         .member(
             "SCameraProperties",
