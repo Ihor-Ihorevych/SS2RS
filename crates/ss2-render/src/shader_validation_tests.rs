@@ -29,12 +29,6 @@ fn shaders() -> Vec<Shader> {
         source: source.to_string(),
         constants: vec![Vec::new()],
     };
-    // `A2C` is set on the fragment stage of a multisampled target and left at its default otherwise
-    // (`world::coverage_options`).
-    let a2c = |name: &'static str, source: &str| Shader {
-        constants: vec![Vec::new(), vec![("A2C", 1.0)]],
-        ..plain(name, source)
-    };
     // `FOG_TOWARDS` is set per blend mode (`world::fog_neutral`).
     let fog: Vec<Vec<(&'static str, f64)>> = ParticleBlend::ALL
         .iter()
@@ -60,8 +54,28 @@ fn shaders() -> Vec<Shader> {
             ..plain("particles.wgsl", include_str!("particles.wgsl"))
         },
         plain("shader.wgsl", include_str!("shader.wgsl")),
-        a2c("world.wgsl", include_str!("world.wgsl")),
-        a2c("world/crumbs.wgsl", include_str!("world/crumbs.wgsl")),
+        Shader {
+            // `A2C` is set on the fragment stage of a multisampled target and left at its default otherwise
+            // (`world::coverage_options`); the others by the pipelines of `world/pipelines.rs`: any material, then the
+            // plain ones, solid and cut out.
+            constants: vec![
+                Vec::new(),
+                vec![("A2C", 1.0)],
+                vec![("PLAIN", 1.0), ("CUT_OUT", 0.0)],
+                vec![("PLAIN", 1.0), ("CUT_OUT", 1.0)],
+                vec![("A2C", 1.0), ("PLAIN", 1.0), ("CUT_OUT", 1.0)],
+            ],
+            ..plain("world.wgsl", include_str!("world.wgsl"))
+        },
+        Shader {
+            constants: vec![
+                Vec::new(),
+                vec![("A2C", 1.0)],
+                vec![("UNLIT", 1.0)],
+                vec![("A2C", 1.0), ("UNLIT", 1.0)],
+            ],
+            ..plain("world/crumbs.wgsl", include_str!("world/crumbs.wgsl"))
+        },
         plain("world/layered.wgsl", include_str!("world/layered.wgsl")),
         plain("world/outlines.wgsl", include_str!("world/outlines.wgsl")),
         plain("world/passes.wgsl", include_str!("world/passes.wgsl")),

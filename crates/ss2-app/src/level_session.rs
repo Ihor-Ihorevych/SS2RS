@@ -2798,6 +2798,8 @@ pub(crate) fn take_level_screenshot(
         )),
         _ => None,
     };
+    // As behind the game's loading screen.
+    while renderer.prepare_pipelines() {}
     let image = match &hud_frame {
         Some(frame) => renderer.render_world_with_frame_to_image(
             &camera,
