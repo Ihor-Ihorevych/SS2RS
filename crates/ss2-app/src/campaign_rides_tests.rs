@@ -239,7 +239,10 @@ impl Rig {
     fn what(&self) -> String {
         let s = self.d.session();
         format!(
-            "tool says riding {}, session says riding {}, scene camera {}, deaths {}, respawns {}, health {:.0}, feet {:.1}",
+            "level {:?}, tool says riding {}, session says riding {}, scene camera {}, deaths {}, respawns {}, health {:.0}, feet {:.1}",
+            self.d
+                .playing()
+                .map(|p| (p.name.clone(), p.exit_taken, p.session.level_exit().map(str::to_owned))),
             self.riding(),
             s.riding().is_some(),
             s.gameplay().current_camera().is_some(),
@@ -262,6 +265,7 @@ impl Rig {
         let end = self.d.time() + seconds;
         let mut out: Vec<Sample> = Vec::new();
         let mut gone = false;
+        let mut last_health: Option<f32> = None;
         let trace = std::env::var_os("SS2_RIDES_TRACE").is_some();
         while self.d.time() < end {
             if let Some(direction) = look
@@ -286,10 +290,29 @@ impl Rig {
                 break;
             }
             let now = self.sample();
+            let health = self
+                .d
+                .session()
+                .gameplay()
+                .puppet(self.ride)
+                .map(|p| p.health);
+            if let (Some(before), Some(after)) = (last_health, health)
+                && after < before
+            {
+                eprintln!(
+                    "RIDES note: the ride lost {:.0} health at t={:.2} ({after:.0} left) at {:.1}",
+                    before - after,
+                    now.t,
+                    now.at,
+                );
+            }
+            if health.is_some() {
+                last_health = health;
+            }
             if self.d.session().gameplay().puppet(self.ride).is_none() && !gone {
                 gone = true;
                 eprintln!(
-                    "RIDES note: the ride is gone from the world at t={:.2} (hidden by a script or a patrol: {}; place and alive: {:?}): {}",
+                    "RIDES note: the ride is gone from the world at t={:.2} (hidden by a script or a patrol: {}; place and alive: {:?}; its health a frame before: {last_health:?}): {}",
                     now.t,
                     self.d.session().gameplay().is_hidden(self.ride),
                     self.d.session().gameplay().puppet_voice_place(self.ride),
