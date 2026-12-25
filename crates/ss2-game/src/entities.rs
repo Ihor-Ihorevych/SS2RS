@@ -650,12 +650,12 @@ pub struct PuppetRuntime {
     #[serde(default)]
     pub position: Vec3,
     /// How fast the puppet moved over the last tick, metres per second (`GetVelocity` of the
-    /// original's puppet: what a shooter leads it by, T09-174); not saved, a loaded game starts
-    /// from rest.
-    #[serde(skip)]
+    /// original's puppet: what a shooter leads it by, T09-174); saved (T09-875), so that a shooter
+    /// leads a loaded puppet from its first tick as it does an unsaved one.
+    #[serde(default)]
     pub velocity: Vec3,
     /// Where the puppet stood when [`Self::velocity`] was last worked out.
-    #[serde(skip)]
+    #[serde(default)]
     velocity_from: Vec3,
     /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-040): a
     /// model draw needs the rotation too, which a bare point does not carry.
