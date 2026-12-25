@@ -29,6 +29,55 @@ fn forward() -> PlayInput {
     }
 }
 
+/// T03-107: the walker steps in substeps of 1/120 s, so on a frame that ends between two the view stood where the last one left it.
+/// The frame is drawn on from there along the way the body was going; for a co-op game, stepped in ticks, by what the frame is
+/// past the last one ([`PlaySession::set_view_ahead`]). The game itself does not see it.
+#[test]
+fn the_view_is_drawn_on_along_the_way_of_the_body_and_the_game_does_not_see_it() {
+    let mut s = session();
+    run(&mut s, &forward(), 1.0);
+    // A frame of 1/144 s: a substep and a bit, or none.
+    let mut leads = Vec::new();
+    for _ in 0..24 {
+        s.update(&forward(), 1.0 / 144.0);
+        let eye = s.camera().position;
+        leads.push((s.rendered_camera(16.0 / 9.0).position - eye).length());
+    }
+    assert!(
+        leads.iter().any(|l| *l > 1.0e-4),
+        "a frame between two substeps is drawn on: {leads:?}"
+    );
+    assert!(
+        leads.iter().all(|l| *l < 0.08),
+        "by less than a substep's way: {leads:?}"
+    );
+    // A tick of 1/60 s is two whole substeps: nothing is left over, and what is asked for is what is added.
+    let mut s = session();
+    run(&mut s, &forward(), 1.0);
+    let eye = s.camera().position;
+    let still = s.rendered_camera(16.0 / 9.0).position;
+    assert!(
+        (still - eye).length() < 1.0e-5,
+        "no lead after a whole tick"
+    );
+    let feet = s.feet();
+    s.set_view_ahead(0.008);
+    let ahead = s.rendered_camera(16.0 / 9.0).position;
+    assert!(
+        (ahead - eye).length() > 0.01 && (ahead - eye).length() < 0.1,
+        "{:?}",
+        ahead - eye
+    );
+    assert_eq!(s.feet(), feet, "the body itself is where it was");
+    assert_eq!(
+        s.camera().position,
+        eye,
+        "and so is the eye the game aims from"
+    );
+    s.set_view_ahead(f32::NAN);
+    assert!((s.rendered_camera(16.0 / 9.0).position - eye).length() < 1.0e-5);
+}
+
 #[test]
 fn a_started_shaker_shakes_the_rendered_camera_and_not_the_player_s_own_eye() {
     // T09-255: the thunder of `1_7`.

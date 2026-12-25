@@ -246,6 +246,117 @@ fn a_long_frame_runs_a_bounded_number_of_ticks() {
     assert_eq!(game.steps.len(), MAX_CATCH_UP as usize);
 }
 
+/// T03-107: a frame at 144 a second runs a tick in 60 of its 144; what the player pressed in the others was dropped.
+#[test]
+fn a_press_or_a_tap_in_a_frame_that_runs_no_tick_reaches_the_next_tick() {
+    let frame = 1.0 / 144.0;
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    // The first frame runs no tick.
+    let press = NetInput {
+        pressed: pressed::USE | pressed::GRENADE,
+        buttons: held::FIRE | held::CROUCH,
+        ..NetInput::default()
+    };
+    rt.frame(&mut game, &press, frame, 0);
+    assert!(game.steps.is_empty(), "no tick yet");
+    assert!(rt.ahead() > 0.0 && rt.ahead() < TICK);
+    // The keys are up again by the next frames.
+    let mut frames = 0;
+    while game.steps.is_empty() {
+        rt.frame(&mut game, &NetInput::default(), frame, 0);
+        frames += 1;
+        assert!(frames < 10, "a tick runs");
+    }
+    let first = game.steps[0][0].1;
+    assert_eq!(first.pressed, pressed::USE | pressed::GRENADE, "the press");
+    assert_eq!(
+        first.buttons,
+        held::FIRE,
+        "the tap of the fire key, and not a crouch that was let go"
+    );
+    // And once: the next ticks have none of it.
+    while game.steps.len() < 3 {
+        rt.frame(&mut game, &NetInput::default(), frame, 0);
+    }
+    for step in &game.steps[1..] {
+        assert_eq!(step[0].1.pressed, 0);
+        assert_eq!(step[0].1.buttons, 0);
+    }
+    // A frame that runs two ticks gives the press to the first only, and a held key to both.
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    let both = NetInput {
+        pressed: pressed::USE,
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    rt.frame(&mut game, &both, 2.0 * TICK, 0);
+    assert_eq!(game.steps.len(), 2);
+    assert_eq!(game.steps[0][0].1.pressed, pressed::USE);
+    assert_eq!(game.steps[1][0].1.pressed, 0);
+    assert_eq!(game.steps[1][0].1.buttons, held::FIRE);
+}
+
+#[test]
+fn a_button_let_go_in_a_frame_without_a_tick_does_not_stay_on_for_one_more() {
+    let mut since = SinceTick::default();
+    let down = NetInput {
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    let up = NetInput::default();
+    // Held through a tick, then let go in a frame that runs the next one.
+    since.note(&down);
+    assert_eq!(since.first_tick(&down).buttons, held::FIRE);
+    since.note(&down);
+    since.note(&up);
+    assert_eq!(since.first_tick(&up).buttons, 0, "held, not tapped");
+    // Down and up again between two ticks is a tap.
+    since.note(&down);
+    since.note(&up);
+    assert_eq!(since.first_tick(&up).buttons, held::FIRE, "a tap");
+    since.note(&up);
+    assert_eq!(since.first_tick(&up).buttons, 0, "and once");
+}
+
+#[test]
+fn a_client_keeps_a_press_of_a_frame_without_a_tick_for_the_next_tick_too() {
+    let frame = 1.0 / 144.0;
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    rt.link_mut().incoming.extend([
+        ClientLinkEvent::Connected { slot: 1 },
+        announce_event(1, "1_1_jungle"),
+        ClientLinkEvent::Snapshot {
+            tick: 4,
+            acked_input_tick: 0,
+            bytes: vec![1],
+        },
+    ]);
+    rt.frame(&mut game, &NetInput::default(), frame, 0);
+    // That frame ran no tick, or one: count from here.
+    let before = rt.link().sent.len();
+    let press = NetInput {
+        pressed: pressed::USE,
+        buttons: held::JUMP,
+        ..NetInput::default()
+    };
+    // Frames until one runs a tick: the press is made in the frame that does not.
+    let mut sent = None;
+    for n in 0..8 {
+        let local = if n == 0 { press } else { NetInput::default() };
+        rt.frame(&mut game, &local, frame, 0);
+        if rt.link().sent.len() > before {
+            sent = rt.link().sent.last().cloned();
+            break;
+        }
+    }
+    let input = decode_input(&sent.expect("a tick ran").1).unwrap();
+    assert_eq!(input.pressed & pressed::USE, pressed::USE);
+    assert_eq!(input.buttons & held::JUMP, held::JUMP);
+}
+
 #[derive(Default)]
 struct FakeClientLink {
     incoming: Vec<ClientLinkEvent>,

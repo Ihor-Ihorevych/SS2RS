@@ -328,6 +328,9 @@ const LEVEL_GROUND: f32 = 0.999_998;
 /// The least share of the ground acceleration left on a steep climb, so that a slope the body can
 /// stand on (60 degrees) is still climbed, slowly.
 const CLIMB_LEAST: f32 = 0.1;
+/// The most time [`Walker::lead_after`] carries the drawn feet on beyond the last substep: a tick of the co-op game (1/60 s), a
+/// substep over.
+pub const LEAD_LONGEST: f32 = 1.0 / 60.0 + SUBSTEP;
 /// The longest frame [`Walker::step`] simulates; longer frames are cut to this.
 pub const MAX_FRAME: f32 = 0.1;
 /// The radius of [`floor_beside`]'s sphere, as a share of the body's.
@@ -622,6 +625,9 @@ pub struct Walker {
     pub grounded: bool,
     /// Time not yet simulated (less than one substep).
     carry: f32,
+    /// How far the last substep moved the feet (T03-107), for [`Self::lead`]; not saved.
+    #[serde(skip)]
+    moved: Vec3,
     /// Crouched (T09-007): the body is [`WalkConfig::crouch_height`] tall and the eyes are at
     /// [`WalkConfig::crouch_eye_height`] instead of the standing values.
     crouched: bool,
@@ -677,6 +683,10 @@ pub struct Walker {
     /// wish, spent by a jump from the ground. Holding the key gives one jump, not a hop on every
     /// landing. A walker loaded from an older save starts unarmed until the key is first let go.
     jump_armed: bool,
+    /// A jump wish of a frame in which no substep ran (T03-107: above 120 frames a second a frame is shorter than a substep),
+    /// kept for the next frame's substep; not saved.
+    #[serde(skip)]
+    jump_pending: bool,
     /// How far above (+) or below (-) its place the eye still is after a step, metres.
     eye_step: f32,
     /// While a swimmer or diver is moved: the horizontal direction its lying capsule points in
@@ -713,6 +723,7 @@ impl Walker {
             velocity: Vec3::ZERO,
             grounded: false,
             carry: 0.0,
+            moved: Vec3::ZERO,
             crouched: false,
             ground_material: PhysMaterialId::default(),
             ground_collider: None,
@@ -735,9 +746,39 @@ impl Walker {
             jumped_from_water: false,
             auto_jumped: None,
             jump_armed: true,
+            jump_pending: false,
             eye_step: 0.0,
             lying: None,
         }
+    }
+
+    /// How far on the feet are by now, beyond where the last substep left them (T03-107): the body moves in substeps of
+    /// [`SUBSTEP`], and a frame ends somewhere between two of them. A picture drawn at [`Self::position`] stands still on a
+    /// frame that ran no substep and jumps on the next, which shows as judder whenever the frame rate is not a multiple of 120
+    /// (144, 75, a real 60 with a frame now and then late). This is that part of the way, from the last substep's own move
+    /// (so a wall or a slope that stopped it makes none), at most the one substep's it has run into. For drawing only: nothing in
+    /// the game reads it.
+    #[must_use]
+    pub fn lead(&self) -> Vec3 {
+        self.lead_after(0.0)
+    }
+
+    /// [`Self::lead`] for a frame that ends `extra` seconds after the time this walker has been stepped to, as in a co-op game, where
+    /// the game is stepped in ticks of 1/60 s and a frame is part way into the next one. At most [`LEAD_LONGEST`] is carried on.
+    #[must_use]
+    pub fn lead_after(&self, extra: f32) -> Vec3 {
+        let seconds = (self.carry + extra.max(0.0)).min(LEAD_LONGEST);
+        let part = seconds / SUBSTEP;
+        if part <= 0.0 || !self.moved.is_finite() {
+            return Vec3::ZERO;
+        }
+        let mut by = self.moved * part;
+        // On the ground a rise steeper than a slope you can walk is a step up, which the eye's own blend smooths: not carried on.
+        let flat = Vec3::new(by.x, 0.0, by.z).length();
+        if self.grounded && by.y.abs() > flat {
+            by.y = 0.0;
+        }
+        by
     }
 
     /// Where the eyes are: [`WalkConfig::eye_height`], [`WalkConfig::crouch_eye_height`] while
@@ -915,11 +956,17 @@ impl Walker {
         if !input.jump {
             self.jump_armed = true;
         }
-        let mut jump = input.jump;
+        // T03-107: a press that came in a frame with no substep in it is taken by the next frame's first (a tap of 8 ms at 500
+        // frames a second was lost three times in four).
+        let mut jump = input.jump || self.jump_pending;
+        // Not a held key that already jumped (armed again only by letting go): that would hop once more as it is let go.
+        self.jump_pending = jump && self.jump_armed && self.carry < SUBSTEP;
         let elapsed = (self.carry / SUBSTEP).floor() * SUBSTEP;
         while self.carry >= SUBSTEP {
             self.carry -= SUBSTEP;
+            let from = self.position;
             self.substep(world, cfg, gravity, input, &mut jump);
+            self.moved = self.position - from;
         }
         // The eye moves to the height of the pose it ended in (T07-018).
         let target = self.pose_eye(cfg);

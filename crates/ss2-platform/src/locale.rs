@@ -21,12 +21,30 @@ pub fn system_language() -> Option<String> {
         .and_then(|value| language_of(&value))
 }
 
-/// The language of a POSIX locale name; `None` for `C`, `POSIX` and anything that names no language.
+/// The language of a POSIX locale name; `None` for `C`, `POSIX` and anything that names no language. A language the Windows abbreviation does
+/// not begin with the letters of (`zh`, `ja`, `ko`, `nb`) is given as the Windows one, since a language folder is named like that (T10-169).
 #[cfg_attr(windows, allow(dead_code))]
 fn language_of(locale: &str) -> Option<String> {
-    let language = locale.split(['_', '.', '@', '-']).next()?;
-    ((2..=3).contains(&language.len()) && language.chars().all(|c| c.is_ascii_alphabetic()))
-        .then(|| language.to_ascii_lowercase())
+    let mut parts = locale.split(['_', '.', '@', '-']);
+    let language = parts.next()?;
+    if !((2..=3).contains(&language.len()) && language.chars().all(|c| c.is_ascii_alphabetic())) {
+        return None;
+    }
+    let language = language.to_ascii_lowercase();
+    let traditional = parts
+        .next()
+        .is_some_and(|r| ["tw", "hk", "mo", "hant"].contains(&r.to_ascii_lowercase().as_str()));
+    Some(
+        match language.as_str() {
+            "zh" if traditional => "cht",
+            "zh" => "chs",
+            "ja" => "jpn",
+            "ko" => "kor",
+            "nb" | "nn" => "nor",
+            other => other,
+        }
+        .to_owned(),
+    )
 }
 
 #[cfg(windows)]
@@ -62,6 +80,13 @@ mod tests {
     fn a_posix_locale_names_its_language() {
         assert_eq!(language_of("de_DE.UTF-8").as_deref(), Some("de"));
         assert_eq!(language_of("FR").as_deref(), Some("fr"));
+        // The languages whose Windows abbreviation does not start with their two letters.
+        assert_eq!(language_of("zh_CN.UTF-8").as_deref(), Some("chs"));
+        assert_eq!(language_of("zh_TW.UTF-8").as_deref(), Some("cht"));
+        assert_eq!(language_of("ja_JP").as_deref(), Some("jpn"));
+        assert_eq!(language_of("ko").as_deref(), Some("kor"));
+        assert_eq!(language_of("nb_NO").as_deref(), Some("nor"));
+        assert_eq!(language_of("ru_RU.UTF-8").as_deref(), Some("ru"));
         assert_eq!(language_of("C"), None);
         assert_eq!(language_of("POSIX"), None);
         assert_eq!(language_of(""), None);

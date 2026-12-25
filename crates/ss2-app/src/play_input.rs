@@ -105,6 +105,14 @@ impl Latch {
     }
 }
 
+/// The actions that ask for one thing each (a shot, a jump) and so must not be lost to a press that is shorter than a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tapped {
+    fire: bool,
+    alt_fire: bool,
+    jump: bool,
+}
+
 /// What is held and what happened since the last frame.
 #[derive(Debug, Default)]
 pub(crate) struct PlayControls {
@@ -114,6 +122,11 @@ pub(crate) struct PlayControls {
     keys: KeyMap,
     /// The keys and buttons that are down.
     held: BTreeSet<Binding>,
+    /// The keys and buttons that went down since the last frame, held still or not (T03-107): one that went up again before
+    /// the frame read the keys would be lost, and with it the shot or the jump it asked for. Ages out in [`Self::frame`].
+    pressed_since_frame: BTreeSet<Binding>,
+    /// What was tapped (down and up again between two frames) and counts as held for the frame just taken.
+    tapped: Tapped,
     look: Vec2,
     /// Average each frame's mouse movement with the frame before's (the options' "Mouse smoothing"); [`Self::set_mouse_smoothing`].
     smoothing: bool,
@@ -228,6 +241,7 @@ impl PlayControls {
             if pressed {
                 if !repeat && !self.held.contains(&binding) {
                     self.pressed_once(binding);
+                    self.pressed_since_frame.insert(binding);
                 }
                 self.held.insert(binding);
             } else {
@@ -260,6 +274,7 @@ impl PlayControls {
                         if value >= TRIGGER_PRESS || (down && value > TRIGGER_RELEASE) {
                             if !down {
                                 self.pressed_once(binding);
+                                self.pressed_since_frame.insert(binding);
                             }
                             self.held.insert(binding);
                         } else {
@@ -282,12 +297,12 @@ impl PlayControls {
 
     /// The fire key, held (T09-036).
     pub(crate) fn fire_held(&self) -> bool {
-        self.action_held(FIRE)
+        self.action_held(FIRE) || self.tapped.fire
     }
 
     /// The alternative fire key, held.
     pub(crate) fn alt_fire_held(&self) -> bool {
-        self.action_held(ALT_FIRE)
+        self.action_held(ALT_FIRE) || self.tapped.alt_fire
     }
 
     /// Whether the hand grenade button was pressed since the last call. One press, one throw:
@@ -354,6 +369,8 @@ impl PlayControls {
 
     /// Forget the mouse's movement and the single presses that gathered; what is held stays held.
     pub(crate) fn forget_presses(&mut self) {
+        self.pressed_since_frame.clear();
+        self.tapped = Tapped::default();
         self.look = Vec2::ZERO;
         self.previous_look = Vec2::ZERO;
         self.toggle_fly = false;
@@ -408,9 +425,23 @@ impl PlayControls {
     /// This frame's input after `dt` seconds; the look and the fly switch are used up.
     pub(crate) fn frame(&mut self, dt: f32) -> PlayInput {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        // T03-107: a key that went down and up again since the last frame was down for part of it. A shot or a jump asks for
+        // one thing, so such a tap counts; walking is read as it is (a tap is a short step, as likely too short as too long).
+        let tapped = |this: &Self, action: &str| {
+            !this.action_held(action)
+                && (this.keys.bindings(action).iter()).any(|b| this.pressed_since_frame.contains(b))
+        };
+        self.tapped = Tapped {
+            fire: tapped(self, FIRE),
+            alt_fire: tapped(self, ALT_FIRE),
+            jump: tapped(self, JUMP),
+        };
+        self.pressed_since_frame.clear();
         let keys_x = self.held_axis(MOVE_RIGHT) - self.held_axis(MOVE_LEFT);
         let keys_z = self.held_axis(MOVE_FORWARD) - self.held_axis(MOVE_BACKWARD);
-        let up = self.held_axis(JUMP);
+        let up = self
+            .held_axis(JUMP)
+            .max(f32::from(u8::from(self.tapped.jump)));
         // The same "crouch or sink" key(s) serve both roles, walking or flying (T09-007 module docs).
         let down = if self.crouch_latch.update(self.action_held(CROUCH)) {
             1.0
@@ -457,8 +488,8 @@ impl PlayControls {
             boost: faster,
             toggle_fly: std::mem::take(&mut self.toggle_fly),
             use_object: std::mem::take(&mut self.use_object),
-            fire: self.action_held(FIRE),
-            alt_fire: self.action_held(ALT_FIRE),
+            fire: self.fire_held(),
+            alt_fire: self.alt_fire_held(),
             toggle_view: std::mem::take(&mut self.toggle_view),
         }
     }
@@ -549,6 +580,46 @@ mod tests {
         c.on_event(&motion(10.0));
         assert_eq!(c.frame(0.016).look, Vec2::new(10.0, 0.0));
         assert_eq!(c.frame(0.016).look, Vec2::ZERO);
+    }
+
+    /// T03-107: a press that is down and up again between two frames (a quick click at a low frame rate, or a tap on a key) was lost: the frame
+    /// read the keys and found none down. A shot and a jump ask for one thing each, so the frame counts them as held; and only that one frame.
+    #[test]
+    fn a_tap_shorter_than_a_frame_still_fires_and_jumps_for_one_frame() {
+        let mut c = PlayControls::default();
+        let fire = InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        };
+        let up = InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        };
+        c.on_event(&fire);
+        c.on_event(&up);
+        assert!(!c.action_held(FIRE), "the key is up by the frame");
+        let input = c.frame(0.066);
+        assert!(input.fire && c.fire_held(), "the tap fires");
+        assert!(!c.alt_fire_held() && !input.alt_fire);
+        let input = c.frame(0.066);
+        assert!(!input.fire && !c.fire_held(), "and fires once");
+        // The jump key the same.
+        c.on_event(&key(KeyCode::Space, true));
+        c.on_event(&key(KeyCode::Space, false));
+        let input = c.frame(0.066);
+        assert!(input.jump && input.movement.y > 0.0, "the tap jumps");
+        assert!(!c.frame(0.066).jump);
+        // A key held through the frame is not counted twice, and its release makes no tap.
+        c.on_event(&fire);
+        assert!(c.frame(0.016).fire);
+        assert!(c.frame(0.016).fire);
+        c.on_event(&up);
+        assert!(!c.frame(0.016).fire);
+        // What gathered before the level began (a click at its loading screen) does not shoot in it.
+        c.on_event(&fire);
+        c.on_event(&up);
+        c.forget_presses();
+        assert!(!c.frame(0.016).fire);
     }
 
     /// T10-097: the arrow keys turn the view at a thousand counts a second, right and down positive, and cancel when both of a pair are held.

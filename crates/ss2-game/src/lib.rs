@@ -134,3 +134,6 @@ mod every_enemy_tests;
 
 #[cfg(test)]
 mod what_weapons_do_tests;
+
+#[cfg(test)]
+mod every_ride_tests;

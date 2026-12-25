@@ -330,6 +330,8 @@ impl CoopApp {
                     }
                 }
                 coop_net::host_frame(rt, &self.clock, session, &local, dt);
+                // T03-107: a frame is part way into the next tick: the view is drawn that far on.
+                session.set_view_ahead(rt.ahead());
                 self.stats_log += dt;
                 if self.stats_log >= STATS_LOG_SECONDS {
                     self.stats_log = 0.0;
@@ -355,6 +357,7 @@ impl CoopApp {
                     local.fire_seq = session.next_fire_seq();
                 }
                 coop_net::client_frame(rt, &self.clock, session, &local, dt);
+                session.set_view_ahead(rt.ahead());
                 // The other players and the puppets are drawn between the snapshots around that time.
                 if let Some(t) = rt.link().render_time_us() {
                     session.set_render_time_us(t);
