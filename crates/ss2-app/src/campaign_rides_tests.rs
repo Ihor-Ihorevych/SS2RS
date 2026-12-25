@@ -323,6 +323,25 @@ impl Rig {
                             .raycast(&ray, 60.0, &level_filter())
                     })
                     .map(|hit| at.at.y - (hit.point.y));
+                // What lies ahead (2.5 m) and behind (2.5 m) along the heading: the floor under it, and a wall
+                // across the way at knee height.
+                let heading = Vec3::new(-at.yaw.sin(), 0.0, -at.yaw.cos());
+                let world = self.d.session().collision_world();
+                let under = |p: Vec3| {
+                    ss2_physics::geometry::Ray::new(p + Vec3::Y * 2.0, Vec3::NEG_Y)
+                        .and_then(|ray| world.raycast(&ray, 60.0, &level_filter()))
+                        .map(|hit| at.at.y - hit.point.y)
+                };
+                let (ahead, behind) = (
+                    under(at.at + heading * 2.5),
+                    under(at.at - heading * 2.5),
+                );
+                let wall = ss2_physics::geometry::Ray::new(at.at + Vec3::Y * 0.5, heading)
+                    .and_then(|ray| world.raycast(&ray, 6.0, &level_filter()))
+                    .map(|hit| hit.distance);
+                eprintln!(
+                    "TRACE ahead {ahead:?} behind {behind:?} wall at {wall:?}"
+                );
                 eprintln!(
                     "TRACE t={:.2} keys {keys:?} at {:.2} yaw {:.0} up {:.2} velocity {:.1} (speed {:.1}) over the floor by {floor:?}",
                     at.t,
@@ -466,6 +485,30 @@ fn offer(level: &str, index: usize, d: &mut Driver, ride: EntityId) {
         "RIDES offer {level} #{index}: use offered {}",
         report.join("; ")
     );
+    if report.iter().all(|r| r.contains(": 0/0")) {
+        // Nowhere to stand: maybe water to swim in. Feet 1.5 m under the seat, 2 and 4 m round it.
+        let mut offered = 0;
+        let mut tried = 0;
+        for far in [2.0_f32, 4.0] {
+            for k in 0..8 {
+                let angle = k as f32 * std::f32::consts::FRAC_PI_4;
+                let feet = at + Vec3::new(angle.cos() * far, -1.5, angle.sin() * far);
+                d.teleport(feet);
+                d.playing_mut().session.look_at(at);
+                d.frame();
+                d.playing_mut().session.look_at(at);
+                tried += 1;
+                if d.session().ride_to_enter() == Some(ride) {
+                    offered += 1;
+                }
+            }
+        }
+        eprintln!(
+            "RIDES offer {level} #{index}: nowhere to stand; from 16 places in the air or water 1.5 m under the seat: {offered}/{tried} offered; feet there {:.1}, grounded {}",
+            d.session().feet(),
+            d.session().grounded()
+        );
+    }
 }
 
 /// Get in by the use key from the nearest place that offers the ride.
