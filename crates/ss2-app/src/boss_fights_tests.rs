@@ -689,7 +689,7 @@ pub(super) struct Bot {
     /// Pyramid: how often the fighter was mended (a stand-in for a player who looks after it).
     pub(super) mended: u32,
     /// The pilot of T09-877.
-    pub(super) pilot: Option<pilot::Pilot>,
+    pilot: Option<pilot::Pilot>,
 }
 
 impl Bot {

@@ -82,6 +82,8 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
+    hoard: u32,
+    hoard_done: bool,
     vel_ref: Option<(f32, Vec3)>,
     vel_est: Vec3,
     fly_stuck: Option<f32>,
@@ -127,7 +129,6 @@ struct Life {
     fired: u32,
     hit: u32,
     picked: u32,
-    boss_from: f32,
     ended: Option<(f32, f32, String)>,
 }
 
@@ -163,6 +164,10 @@ impl Pilot {
             last_use: -10.0,
             next_say: 0.0,
             dumped: false,
+            hoard: env("SS2_BOSSES_HOARD")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            hoard_done: false,
             vel_ref: None,
             vel_est: Vec3::ZERO,
             fly_stuck: None,
@@ -348,6 +353,7 @@ impl Pilot {
             self.last_ammo = None;
             self.spot = None;
             self.dodge = None;
+            self.hoard_done = false;
             let shots: Vec<String> = d
                 .session()
                 .projectiles()
@@ -658,7 +664,6 @@ impl Pilot {
         if self.life.from == 0.0 {
             self.life = Life {
                 from: now,
-                boss_from: boss.map_or(0.0, |b| b.2),
                 ..Life::default()
             };
         }
@@ -678,6 +683,9 @@ impl Pilot {
                 );
             } else if now_ammo > last {
                 self.pickups += 1;
+                if self.hoard > 0 && now_ammo >= self.hoard {
+                    self.hoard_done = true;
+                }
                 self.life.picked += 1;
                 Self::say(
                     d,
@@ -741,7 +749,7 @@ impl Pilot {
                     b.1.distance(position)
                 );
                 self.trail_tick += 1;
-                if self.trail_tick % 6 == 0 {
+                if self.trail_tick.is_multiple_of(6) {
                     if self.trail.len() >= 30 {
                         self.trail.pop_front();
                     }
@@ -765,7 +773,13 @@ impl Pilot {
         let pickups = Self::pickups(d);
         let goal = if boss.is_none() || !boss_alive {
             Goal::Wait
-        } else if ammo == Some(0) {
+        } else if ammo == Some(0)
+            || (self.hoard > 0
+                && ammo.is_some_and(|a| a < self.hoard)
+                && !pickups.is_empty()
+                && !self.hoard_done
+                && boss.is_some_and(|b| b.1.distance(position) > 120.0))
+        {
             Goal::Resupply
         } else if !vulnerable {
             Goal::Wait
@@ -791,7 +805,7 @@ impl Pilot {
                     let rel = me - p.position;
                     let speed = p.velocity.length();
                     speed > 5.0
-                        && rel.length() < 12.0 * speed.min(60.0).max(30.0) / 3.0
+                        && rel.length() < 12.0 * speed.clamp(30.0, 60.0) / 3.0
                         && rel.length() > 8.0
                         && p.velocity.dot(rel) > 0.0
                         // Not one of its own rockets, which leave from it.
