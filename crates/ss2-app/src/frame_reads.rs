@@ -32,6 +32,9 @@ pub(crate) struct FrameReads {
     pub(crate) total: Duration,
     /// The longest of them, and its file.
     pub(crate) longest: (Duration, String),
+    /// All of them, for the tests that say which.
+    #[cfg(test)]
+    pub(crate) files: Vec<String>,
 }
 
 thread_local! {
@@ -56,6 +59,25 @@ pub(crate) fn take() -> FrameReads {
     READS.with(RefCell::take)
 }
 
+/// The functions of the game that asked for a file, the nearest first, with `SS2_READ_WHO` set (which slows the frames
+/// that read, and needs a build with line tables).
+#[cfg(test)]
+fn who() -> String {
+    if std::env::var_os("SS2_READ_WHO").is_none() {
+        return String::new();
+    }
+    let all = std::backtrace::Backtrace::force_capture().to_string();
+    let names = all
+        .lines()
+        .filter(|l| l.contains("ss2_") && !l.contains(" at "));
+    let names = names.map(|l| l.trim().split_once(": ").map_or(l, |(_, name)| name));
+    let names = names.filter(|n| !["frame_reads", "vfs::"].iter().any(|own| n.contains(own)));
+    names
+        .take(7)
+        .map(|n| format!("<{}", n.replace(' ', "")))
+        .collect()
+}
+
 /// A file was opened or read on this thread, and it took `took`.
 fn note(path: &VfsPath, took: Duration) {
     if !ARMED.with(Cell::get) {
@@ -65,6 +87,8 @@ fn note(path: &VfsPath, took: Duration) {
         let mut reads = reads.borrow_mut();
         reads.count += 1;
         reads.total += took;
+        #[cfg(test)]
+        reads.files.push(format!("{}{}", path.as_str(), who()));
         if took >= reads.longest.0 {
             reads.longest = (took, path.as_str().to_owned());
         }

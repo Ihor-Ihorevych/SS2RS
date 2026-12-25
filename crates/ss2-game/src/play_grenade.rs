@@ -32,6 +32,16 @@ impl Throwing {
 }
 
 impl PlaySession {
+    /// The numbers of a throw: those of an earlier one, those read with the level, or read now.
+    fn grenade_data(&mut self, vfs: &dyn Vfs) -> Result<HandGrenade, String> {
+        let data = match self.grenade.data.or(self.shot_files.grenade) {
+            Some(data) => data,
+            None => HandGrenade::load(vfs)?,
+        };
+        self.grenade.data = Some(data);
+        Ok(data)
+    }
+
     /// The throw button was pressed: one grenade out of `ammo` leaves the eye. `Ok(None)` when
     /// nothing is thrown (dead, riding, carrying a prop, too soon after the last one, none left).
     /// Like the original, a press with none left still starts the interval.
@@ -51,10 +61,7 @@ impl PlaySession {
         {
             return Ok(None);
         }
-        let data = match self.grenade.data {
-            Some(data) => data,
-            None => *self.grenade.data.insert(HandGrenade::load(vfs)?),
-        };
+        let data = self.grenade_data(vfs)?;
         self.grenade.wait = data.interval;
         if !ammo.take(AmmoKind::HandGrenades, 1) {
             return Ok(None);
@@ -83,10 +90,7 @@ impl PlaySession {
         {
             return Ok(None);
         }
-        let data = match self.grenade.data {
-            Some(data) => data,
-            None => *self.grenade.data.insert(HandGrenade::load(vfs)?),
-        };
+        let data = self.grenade_data(vfs)?;
         self.grenade.wait = data.interval;
         if ammo.count(AmmoKind::HandGrenades) == 0 {
             return Ok(None);

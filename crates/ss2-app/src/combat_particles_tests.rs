@@ -689,3 +689,42 @@ fn a_burst_breaks_the_projectile_s_model() {
     );
     assert_eq!(broke[0].position, burst.position);
 }
+
+/// T03-109: what a piece trails as it flies is read with what breaks, not in the frame the first piece flies.
+#[test]
+fn the_smoke_behind_a_piece_is_read_with_what_breaks() {
+    use ss2_format_mdl::{DestructionConfig, DestructionDebris, Spread, WeightedDebris};
+    let piece = WeightedDebris {
+        weight: 1,
+        model: "lid.mdl".into(),
+        stretch: [1.0; 2],
+        speed: [1.0; 2],
+        direction: Vec3::Y,
+        fixed_direction: false,
+        disturbance: [[0.0; 2]; 3],
+        spin: [0.0; 2],
+        life: [1.0; 2],
+        trail: Some("Black_Smoke.pfx".into()),
+        toughness: 0,
+        explode_on_timer: false,
+        collision: 0,
+    };
+    let config = DestructionConfig {
+        platform_mask: u32::MAX,
+        particles: Vec::new(),
+        sounds: Vec::new(),
+        debris: vec![DestructionDebris {
+            alternatives: vec![piece],
+            translation: Vec3::ZERO,
+            rotation: ss2_core::math::Quat::IDENTITY,
+            bone: String::new(),
+            spread: Spread::Point,
+            transfer_velocity: true,
+        }],
+        shakers: Vec::new(),
+    };
+    let mut b = bench();
+    b.combat
+        .prepare_break(&b.vfs, "Computer.mdl", Some(&config), &mut b.files);
+    assert!(b.files.contains_key("black_smoke.pfx"));
+}

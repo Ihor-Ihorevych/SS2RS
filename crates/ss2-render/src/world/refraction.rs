@@ -15,7 +15,6 @@ use ss2_core::math::{Mat4, Vec3, Vec4};
 use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
 use ss2_render_api::{Aabb, Camera};
-use wgpu::util::DeviceExt;
 
 use super::{
     DEPTH_FORMAT, GpuMesh, GpuSkinnedDraw, GpuSkinnedMesh, MeshHandle, SkinnedVertex,
@@ -24,6 +23,7 @@ use super::{
 use crate::context::RenderError;
 use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// A refracting surface drawn at many places ([`crate::Renderer::set_refraction`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -196,7 +196,7 @@ impl RefractionGpu {
         camera_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("refraction"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/refraction.wgsl",
@@ -328,7 +328,7 @@ impl RefractionGpu {
         let (pipeline, made) = draw_pipeline(&pipeline_layout, "vs_refraction", &buffers);
         let (skinned_pipeline, skinned_made) =
             draw_pipeline(&skinned_layout, "vs_skinned", &skinned_buffers);
-        let view = device.create_buffer(&wgpu::BufferDescriptor {
+        let view = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("refraction view"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -342,7 +342,7 @@ impl RefractionGpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let stretch_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let stretch_shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("stretch refraction crop"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/refraction_copy.wgsl",
@@ -924,7 +924,7 @@ impl WorldGpu {
             if b.instances.is_empty() {
                 continue;
             }
-            let instances = device.create_buffer(&wgpu::BufferDescriptor {
+            let instances = device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("refraction instances"),
                 size: (b.instances.len() * INSTANCE_FLOATS * 4) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -957,7 +957,7 @@ impl WorldGpu {
         };
         let bump = view(look.bump.map(|(t, _)| t))?;
         let mask = view(look.mask.map(|(t, _)| t))?;
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("refraction material"),
             contents: bytemuck::cast_slice(&uniform_of(look, &look.frame(), self.srgb)),
             usage: if look.animation.is_some() {
@@ -1016,7 +1016,7 @@ impl WorldGpu {
         }
         Ok(GpuSkinnedRefraction {
             look: self.refraction_look(device, look)?,
-            instance: device.create_buffer(&wgpu::BufferDescriptor {
+            instance: device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("skinned refraction instance"),
                 size: (INSTANCE_FLOATS * 4) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,

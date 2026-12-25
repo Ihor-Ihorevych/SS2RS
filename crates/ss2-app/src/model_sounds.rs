@@ -240,6 +240,36 @@ pub(crate) fn event_alternatives(
     lookup(vfs, scheme, event, 0)
 }
 
+/// `scheme` with what its file and those of its base schemes hold in it: looking an event up in it reads nothing.
+pub(crate) fn whole(
+    vfs: &dyn Vfs,
+    scheme: SchemeRef<SoundScheme>,
+    depth: usize,
+) -> SchemeRef<SoundScheme> {
+    let mut scheme = match scheme {
+        SchemeRef::None => return SchemeRef::None,
+        SchemeRef::Embedded(scheme) => scheme,
+        SchemeRef::External(path) => {
+            let read = VfsPath::new(&path)
+                .and_then(|p| vfs.read(&p))
+                .and_then(|b| SoundScheme::from_bytes(&b));
+            match read {
+                Ok(scheme) => Box::new(scheme),
+                Err(e) => {
+                    tracing::warn!("sound scheme {path}: {e}");
+                    return SchemeRef::None;
+                }
+            }
+        }
+    };
+    scheme.base = if depth < MAX_BASES {
+        whole(vfs, scheme.base, depth + 1)
+    } else {
+        SchemeRef::None
+    };
+    SchemeRef::Embedded(scheme)
+}
+
 fn lookup(
     vfs: &dyn Vfs,
     scheme: &SchemeRef<SoundScheme>,

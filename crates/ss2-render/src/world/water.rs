@@ -10,13 +10,13 @@ use std::sync::Arc;
 use ss2_core::math::{Mat4, Quat};
 use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
-use wgpu::util::DeviceExt;
 
 use super::lighting::{SH_FLOATS, Sh};
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// A water surface drawn at many places ([`crate::Renderer::set_water`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -126,7 +126,7 @@ impl WaterGpu {
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("water"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/water.wgsl",
@@ -444,7 +444,7 @@ impl WorldGpu {
             if b.instances.is_empty() {
                 continue;
             }
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let params = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("water material"),
                 contents: bytemuck::cast_slice(&uniform_of(b, &b.frame(), self.srgb)),
                 usage: if b.animation.is_some() {
@@ -495,7 +495,7 @@ impl WorldGpu {
                     instance_of(*m, &light)
                 })
                 .collect();
-            let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let instances = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("water instances"),
                 contents: bytemuck::cast_slice(&matrices),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,

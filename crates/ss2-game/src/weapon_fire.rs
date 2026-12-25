@@ -62,6 +62,7 @@ use ss2_vfs::Vfs;
 use crate::beam_gun::{self, BEAM_GUN, BeamParams, BeamTick};
 use crate::circular_saw::{self, CIRCULAR_SAW, SawCut, SawParams};
 use crate::damage::{Dealer, KillCredit};
+use crate::hand_grenade::HandGrenade;
 use crate::hitscan::{HitscanHit, ScatterClass, ScatterRng, fire_hitscan, strike_wall, wall_hits};
 use crate::hitscan_data::load_hitscan_for_weapon;
 use crate::projectile::{
@@ -364,6 +365,74 @@ pub struct ShotFiles {
     missiles: BTreeMap<(u16, bool), (ProjectileClass, (f32, f32))>,
     beam: BTreeMap<bool, BeamParams>,
     saw: BTreeMap<bool, SawParams>,
+    /// What the player throws by hand.
+    pub(crate) grenade: Option<HandGrenade>,
+}
+
+impl ShotFiles {
+    /// Every weapon's, and the hand grenade's: for the loading screen, so that no first shot reads a file (T03-109).
+    /// What cannot be read is left to its first shot, which says so.
+    pub fn read_all(vfs: &dyn Vfs, deathmatch: bool) -> Self {
+        let mut files = Self {
+            grenade: HandGrenade::load(vfs).ok(),
+            ..Self::default()
+        };
+        for weapon in crate::weapon_data::player_weapon_indices() {
+            // An error is the shot's to say.
+            let _ = files.read(vfs, weapon, deathmatch);
+        }
+        files
+    }
+
+    fn read(&mut self, vfs: &dyn Vfs, weapon: u16, deathmatch: bool) -> Result<(), String> {
+        match fire_kind(weapon) {
+            Some(FireKind::Hitscan) => {
+                self.hitscan(vfs, weapon, deathmatch)?;
+            }
+            Some(FireKind::Projectile) => {
+                self.missile(vfs, weapon, deathmatch)?;
+            }
+            Some(FireKind::Beam) => {
+                self.beam(vfs, deathmatch)?;
+            }
+            Some(FireKind::CircularSaw) => {
+                self.saw(vfs, deathmatch)?;
+            }
+            Some(FireKind::SeriousBomb) | None => {}
+        }
+        Ok(())
+    }
+
+    fn hitscan(&mut self, vfs: &dyn Vfs, weapon: u16, dm: bool) -> Result<&ScatterClass, String> {
+        kept_or_read(&mut self.hitscan, (weapon, dm), || {
+            load_hitscan_for_weapon(vfs, weapon, dm)
+        })
+    }
+
+    fn missile(
+        &mut self,
+        vfs: &dyn Vfs,
+        weapon: u16,
+        deathmatch: bool,
+    ) -> Result<&(ProjectileClass, (f32, f32)), String> {
+        kept_or_read(&mut self.missiles, (weapon, deathmatch), || {
+            let class = load_projectile_for_weapon(vfs, weapon, deathmatch)?;
+            let speed = load_launch_velocity(vfs, weapon, deathmatch)?;
+            Ok((class, speed))
+        })
+    }
+
+    fn beam(&mut self, vfs: &dyn Vfs, deathmatch: bool) -> Result<&BeamParams, String> {
+        kept_or_read(&mut self.beam, deathmatch, || {
+            beam_gun::load_beam_params(vfs, deathmatch)
+        })
+    }
+
+    fn saw(&mut self, vfs: &dyn Vfs, deathmatch: bool) -> Result<&SawParams, String> {
+        kept_or_read(&mut self.saw, deathmatch, || {
+            circular_saw::load_saw_params(vfs, deathmatch)
+        })
+    }
 }
 
 /// What `kept` has for `key`, or what `read` reads, kept from now on.
@@ -446,9 +515,7 @@ pub fn fire_weapon_aimed(
     };
     match kind {
         Some(FireKind::Hitscan) => {
-            let class = kept_or_read(&mut files.hitscan, (weapon_index, deathmatch), || {
-                load_hitscan_for_weapon(vfs, weapon_index, deathmatch)
-            })?;
+            let class = files.hitscan(vfs, weapon_index, deathmatch)?;
             let mut hitscan = Vec::new();
             for _ in 0..shots {
                 if let Some((met, along)) = wall {
@@ -494,12 +561,7 @@ pub fn fire_weapon_aimed(
             })
         }
         Some(FireKind::Projectile) => {
-            let &(class, (min, max)) =
-                kept_or_read(&mut files.missiles, (weapon_index, deathmatch), || {
-                    let class = load_projectile_for_weapon(vfs, weapon_index, deathmatch)?;
-                    let speed = load_launch_velocity(vfs, weapon_index, deathmatch)?;
-                    Ok((class, speed))
-                })?;
+            let &(class, (min, max)) = files.missile(vfs, weapon_index, deathmatch)?;
             let launch_velocity = resolve_launch_velocity(min, max, fire_power);
             let direction = placement.orientation * Vec3::NEG_Z;
             let mut spawned = Vec::new();
@@ -538,9 +600,7 @@ pub fn fire_weapon_aimed(
         }
         Some(FireKind::SeriousBomb) => Ok(FireOutcome::default()),
         Some(FireKind::Beam) => {
-            let params = kept_or_read(&mut files.beam, deathmatch, || {
-                beam_gun::load_beam_params(vfs, deathmatch)
-            })?;
+            let params = files.beam(vfs, deathmatch)?;
             let beams: Vec<BeamTick> = (0..shots)
                 .map(|_| {
                     beam_gun::tick(
@@ -572,9 +632,7 @@ pub fn fire_weapon_aimed(
             })
         }
         Some(FireKind::CircularSaw) => {
-            let params = kept_or_read(&mut files.saw, deathmatch, || {
-                circular_saw::load_saw_params(vfs, deathmatch)
-            })?;
+            let params = files.saw(vfs, deathmatch)?;
             let cuts: Vec<SawCut> = (0..shots)
                 .map(|_| {
                     circular_saw::cut(

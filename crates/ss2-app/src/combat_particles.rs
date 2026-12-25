@@ -617,6 +617,23 @@ impl CombatParticles {
             .as_ref()
     }
 
+    /// Read what a hit on the model at `model`, which is of `material`, looks like (T03-109).
+    pub(crate) fn prepare_surface(
+        &mut self,
+        vfs: &dyn Vfs,
+        model: &str,
+        material: Option<String>,
+        files: &mut EffectFiles,
+    ) {
+        self.model_materials
+            .insert(model.to_ascii_lowercase(), material.clone());
+        if let Some(surface) = material.and_then(|m| self.surface(vfs, &m)) {
+            for path in surface.files() {
+                load_file(files, vfs, path);
+            }
+        }
+    }
+
     /// Play what the surface's material has for `event` (`samSpawnEffectForMaterial`: nothing when it has nothing).
     #[allow(clippy::too_many_arguments)]
     fn surface_effect(
@@ -739,6 +756,13 @@ impl CombatParticles {
             .flat_map(|e| &e.alternatives)
         {
             if let Some(path) = &alternative.effect {
+                load_file(files, vfs, path);
+            }
+        }
+        // And what its pieces trail as they fly.
+        let debris = config.iter().flat_map(|c| &c.debris);
+        for piece in debris.flat_map(|d| &d.alternatives) {
+            if let Some(path) = &piece.trail {
                 load_file(files, vfs, path);
             }
         }
