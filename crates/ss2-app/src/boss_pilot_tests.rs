@@ -359,6 +359,45 @@ impl Pilot {
                         .map(|p| (p.hull.radius, p.hull.bottom, p.hull.top, p.position))
                 ),
             );
+            // Which part of the boss was near the craft: the shapes of his body and how far each is from the craft.
+            if let Some((craft, _)) = self.last_craft
+                && let Some(boss) = d
+                    .session()
+                    .gameplay()
+                    .alive_puppets()
+                    .filter(|p| p.max_health >= 50_000.0)
+                    .min_by(|a, b| {
+                        a.position
+                            .distance(craft)
+                            .total_cmp(&b.position.distance(craft))
+                    })
+            {
+                let mut parts: Vec<(f32, String)> = boss
+                    .hit_volumes()
+                    .into_iter()
+                    .map(|(c, shape)| {
+                        (
+                            c.distance(craft),
+                            format!("{:.0?} {shape:?}", c - boss.position),
+                        )
+                    })
+                    .collect();
+                parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                Self::say(
+                    d,
+                    w,
+                    &format!(
+                        "PILOT boss at {:.0?} ({} parts), nearest to the craft: {:?}",
+                        boss.position,
+                        parts.len(),
+                        parts
+                            .iter()
+                            .take(4)
+                            .map(|(dist, t)| format!("{dist:.1} m: {t}"))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
             if self.life.from > 0.0 || self.life.fired > 0 {
                 let l = self.life.clone();
                 Self::say(
