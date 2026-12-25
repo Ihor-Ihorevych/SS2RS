@@ -1641,6 +1641,69 @@ fn a_rider_is_met_where_his_ride_hovers() {
     assert_eq!(s.hit_hull(), s.player_hull());
 }
 
+/// T09-872: a camera scene that begins while he sits in a ride leaves him seated; nothing hurts him or the ride while it
+/// plays; when it ends the ride is his again and he gets out as before.
+#[test]
+fn a_camera_scene_leaves_the_rider_seated_and_unhurt() {
+    let (mut s, ride) = session();
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let camera = Record::new(900, "SCameraEntity")
+        .member("CEntityProperties", "4", RecordValue::Text("Cam900".into()))
+        .member("CEntity", "1", RecordValue::Int(900))
+        .member(
+            "SCameraProperties",
+            "1",
+            RecordValue::Text("Default".into()),
+        );
+    let cam = s.gameplay.spawn_records(&[camera]).entities[0].1.unwrap();
+    s.gameplay.set_camera_animations(
+        cam,
+        vec![ss2_format_ans::Animation {
+            name: "Default".into(),
+            first_frame: 0,
+            last_frame: 300,
+            seconds_per_frame: 1.0 / 30.0,
+            fps: 30.0,
+            translations: Vec::new(),
+            rotations: Vec::new(),
+            scalars: Vec::new(),
+            events: Vec::new(),
+        }],
+    );
+    assert!(s.gameplay.play_camera(cam, "Default"));
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(s.gameplay.current_camera().is_some(), "the scene plays");
+    let (health, ride_health) = (s.health(), s.gameplay.puppet(ride).unwrap().health);
+    s.apply_damage_to_player(Damage {
+        amount: 50.0,
+        damage_type: DamageType::Piercing,
+        dealer: Dealer::World,
+        direction: Vec3::Z,
+        point: s.feet(),
+    });
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), Some(ride), "still seated");
+    assert_eq!(s.health(), health, "unhurt");
+    assert_eq!(s.gameplay.puppet(ride).unwrap().health, ride_health);
+    s.gameplay.camera_user_break(cam);
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(s.gameplay.current_camera().is_none());
+    assert_eq!(s.riding(), Some(ride));
+    press_use(&mut s);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None, "he gets out as before");
+    assert!(!s.weapons_put_down());
+}
+
 /// Hand the host's world to the replica, both having ticked once.
 fn tell(host: &mut PlaySession, client: &mut PlaySession, tick: u32) {
     use crate::play::coop_replication::{apply_snapshot, encode_snapshot};

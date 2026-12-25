@@ -6311,8 +6311,12 @@ impl PlatformApp for App {
         if video.window_mode == WindowMode::Windowed {
             if !self.resolution_chosen {
                 video.resolution = window.size();
-            } else if window.size() != video.resolution {
-                window.set_display(&video.display_request());
+            } else {
+                // A size from a bigger screen would open a window whose edges are off this one.
+                video.resolution = options::fit_saved_size(video.resolution, &window.monitors());
+                if window.size() != video.resolution {
+                    window.set_display(&video.display_request());
+                }
             }
         }
         if self.is_playing() {
@@ -6355,6 +6359,10 @@ pub(super) mod tests;
 mod options_tests;
 
 #[cfg(test)]
+#[path = "options_census_tests.rs"]
+mod options_census_tests;
+
+#[cfg(test)]
 #[path = "app_sound_tests.rs"]
 mod sound_tests;
 
@@ -6365,6 +6373,10 @@ mod preload_measure_tests;
 #[cfg(test)]
 #[path = "busy_moment_tests.rs"]
 mod busy_moment_tests;
+
+#[cfg(test)]
+#[path = "evening_tests.rs"]
+mod evening_tests;
 
 #[cfg(test)]
 #[path = "app_music_tests.rs"]

@@ -571,6 +571,144 @@ fn the_same_inputs_give_the_same_trace_and_frame_splits_do_not_matter() {
     );
 }
 
+/// The feet drawn where [`Walker::lead`] says, frame after frame at `fps`: how far each frame moved them along -z.
+fn drawn_steps(w: &QueryWorld, input: &WalkInput, fps: f32, seconds: f32, lead: bool) -> Vec<f32> {
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::ZERO);
+    // Up to speed first.
+    for _ in 0..120 {
+        p.step(w, &cfg, GRAVITY, input, DT);
+    }
+    let drawn = |p: &Walker| {
+        let at = if lead {
+            p.position + p.lead()
+        } else {
+            p.position
+        };
+        -at.z
+    };
+    let mut last = drawn(&p);
+    let mut steps = Vec::new();
+    for _ in 0..(seconds * fps) as usize {
+        p.step(w, &cfg, GRAVITY, input, 1.0 / fps);
+        steps.push(drawn(&p) - last);
+        last = drawn(&p);
+    }
+    steps
+}
+
+/// T03-107: a jump wish of one frame is a jump at any frame rate. Above 120 frames a second a frame can hold no substep (the body
+/// moves in steps of 1/120 s), and the press of that frame was gone with it: a tap of 8 ms at 500 frames a second jumped one time
+/// in four.
+#[test]
+fn a_tap_of_the_jump_key_in_a_frame_without_a_substep_still_jumps() {
+    let w = world(&[floor()]);
+    let cfg = WalkConfig::PROVISIONAL;
+    for fps in [60.0f32, 144.0, 240.0, 500.0, 1000.0] {
+        // Every phase of the frames against the substeps.
+        for offset in 0..12 {
+            let mut p = Walker::new(Vec3::ZERO);
+            for _ in 0..24 {
+                p.step(&w, &cfg, GRAVITY, &idle(), DT);
+            }
+            // Frames of a rate that does not divide a substep, to come to a phase.
+            for _ in 0..offset {
+                p.step(&w, &cfg, GRAVITY, &idle(), 1.0 / fps);
+            }
+            let jump = WalkInput {
+                jump: true,
+                ..idle()
+            };
+            p.step(&w, &cfg, GRAVITY, &jump, 1.0 / fps);
+            // The key is up again.
+            for _ in 0..(fps * 0.25) as usize {
+                p.step(&w, &cfg, GRAVITY, &idle(), 1.0 / fps);
+            }
+            // A quarter second: the jump (apex 1.2 m or so at 0.4 s) is on its way up or at its top, not on the floor.
+            assert!(
+                p.position.y > 0.2,
+                "{fps} fps, phase {offset}: the tap made no jump (feet at {})",
+                p.position.y
+            );
+        }
+    }
+    // A key held after the jump does not hop once more when it is let go, in any frame rate.
+    for fps in [144.0f32, 500.0] {
+        let mut p = Walker::new(Vec3::ZERO);
+        run(&w, &mut p, &idle(), 0.2);
+        let jump = WalkInput {
+            jump: true,
+            ..idle()
+        };
+        for _ in 0..(fps * 3.0) as usize {
+            p.step(&w, &cfg, GRAVITY, &jump, 1.0 / fps);
+        }
+        assert!(p.grounded, "{fps} fps: down again");
+        for _ in 0..4 {
+            p.step(&w, &cfg, GRAVITY, &idle(), 1.0 / fps);
+        }
+        assert!(
+            p.grounded && p.position.y.abs() < 0.02,
+            "{fps} fps: no second jump"
+        );
+    }
+}
+
+/// T03-107: the substeps are 1/120 s, so at 144 frames a second one frame in six runs none and stands still, and at 75 the frames
+/// alternate between one and two. The drawn feet (`position` plus [`Walker::lead`]) move evenly instead; a frame of 1/60 s, which
+/// is two whole substeps, is not changed at all.
+#[test]
+fn the_feet_drawn_between_two_substeps_move_evenly_at_any_frame_rate() {
+    let w = world(&[floor()]);
+    let input = forward();
+    let spread = |steps: &[f32]| {
+        let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+        steps.iter().map(|s| (s - mean).abs()).fold(0.0, f32::max) / mean
+    };
+    for fps in [75.0, 144.0, 90.0, 100.0, 240.0, 500.0, 37.0] {
+        let plain = drawn_steps(&w, &input, fps, 2.0, false);
+        let led = drawn_steps(&w, &input, fps, 2.0, true);
+        assert!(
+            spread(&led) < 0.02,
+            "{fps} fps: the frames move by {:.3} of the mean at most",
+            spread(&led)
+        );
+        if fps == 144.0 || fps == 75.0 || fps == 240.0 {
+            assert!(
+                spread(&plain) > 0.25,
+                "{fps} fps: without it a frame stands still or doubles ({:.3})",
+                spread(&plain)
+            );
+        }
+    }
+    // At 60 the frame ends on a substep: nothing is added.
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::ZERO);
+    for _ in 0..100 {
+        p.step(&w, &cfg, GRAVITY, &input, DT);
+        assert_eq!(p.lead(), Vec3::ZERO);
+    }
+}
+
+/// T03-107: what stopped the body makes no lead: against a wall the drawn feet do not go into it.
+#[test]
+fn the_lead_stops_where_the_body_is_stopped() {
+    let wall = (Vec3::new(-5.0, 0.0, -3.2), Vec3::new(5.0, 3.0, -3.0));
+    let w = world(&[floor(), wall]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::ZERO);
+    let mut deepest = 0.0f32;
+    for _ in 0..(4.0 * 144.0) as usize {
+        p.step(&w, &cfg, GRAVITY, &forward(), 1.0 / 144.0);
+        deepest = deepest.max(-(p.position + p.lead()).z);
+    }
+    assert!(
+        deepest < 3.2 - cfg.radius + 0.02,
+        "the drawn feet went {deepest} into the wall"
+    );
+    assert_eq!(p.lead().z, 0.0, "standing against the wall");
+}
+
 /// A floor, a 0.1 m slab at chest height whose edge faces the walker at z = -3, and a low
 /// ceiling that leaves no room to step up onto the slab.
 fn chest_ledge() -> QueryWorld {

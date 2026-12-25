@@ -392,6 +392,25 @@ impl<T: Transport> HostEndpoint<T> {
         self.clients.len()
     }
 
+    /// The length of every table the host keeps about clients and strangers, by name, for a measurement of what only grows
+    /// (T03-108): connected clients, held seats, strangers told "unknown", clients thrown out, refused peers, events in the log
+    /// and what each connected client keeps of the snapshots it was sent.
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("clients", self.clients.len()),
+            ("held clients", self.held_clients.len()),
+            ("strangers", self.strangers.len()),
+            ("kicked", self.kicked.len()),
+            ("refused", self.refused.len()),
+            ("event log", self.log.len()),
+            ("pending events", self.pending.len()),
+            (
+                "snapshots kept",
+                self.clients.values().map(|c| c.snaps.sent.len()).sum(),
+            ),
+        ]
+    }
+
     /// T08-062: the round trip and the loss of the link to the client in `slot`, as the host sees them (an estimate from
     /// the snapshot confirmations). `None` for a slot with no connected client.
     pub fn link_quality(&self, slot: u8) -> Option<&crate::link_quality::LinkQuality> {
