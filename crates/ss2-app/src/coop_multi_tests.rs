@@ -25,6 +25,10 @@ use ss2_world::scene::LevelScene;
 use super::{NetClientLink, NetHostLink, client_over, host_over};
 use crate::coop_runtime::{ClientRuntime, ConnState, HostRuntime};
 
+/// T08-113: what goes on: the next level, the restart, the player who comes back.
+#[path = "coop_onward_tests.rs"]
+mod onward;
+
 const DT: f32 = 1.0 / 60.0;
 const FRAME_US: u64 = 16_667;
 
@@ -281,6 +285,11 @@ impl Rig {
         self.frame += 1;
         let hin = (self.host_script)(self.frame);
         self.host.frame(&mut self.hs, &hin, DT, self.now);
+        self.step_peers();
+    }
+
+    /// A frame of every guest.
+    fn step_peers(&mut self) {
         for p in &mut self.peers {
             if !p.running {
                 continue;

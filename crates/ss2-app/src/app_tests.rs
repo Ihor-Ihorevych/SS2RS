@@ -2469,6 +2469,74 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
     drop_saves(&host_dir);
 }
 
+/// T08-113: "Game over" stays until the player rises, whether the word of it or the snapshot he is dead in comes first,
+/// and goes when he does although the word of that was lost with his connection.
+#[test]
+fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
+    use ss2_game::coop::{CoopReplica, NetInput, PlayerSlot, held};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot,
+    };
+    let slot = PlayerSlot(1);
+    let (mut a, dir) = playing_with_saves("client-rises");
+    let (mut host, host_dir) = playing_with_saves("client-rises-host");
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.set_respawn_on_fire(true);
+    theirs.session.seat_player(slot, "Ann");
+    // Past the protection of who has just come, which ends some seconds after he first does something.
+    let jump = NetInput {
+        buttons: held::JUMP,
+        ..NetInput::default()
+    };
+    for _ in 0..600 {
+        theirs.session.step_seats(&[(slot, jump)], 1.0 / 60.0);
+    }
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays");
+    };
+    mine.session.become_replica(slot);
+    let mut tick = 0;
+    // The next snapshot, which must show him so, and whether his screen says "Game over" after it.
+    let mut over = |theirs: &PlaySession, alive: bool, word: bool| {
+        let Some(Phase::Playing(mine)) = &mut a.phase else {
+            panic!("the client plays on");
+        };
+        tick += 1;
+        apply_snapshot(&mut mine.session, tick, 0, &encode_snapshot(theirs, slot));
+        if word {
+            apply_event(&mut mine.session, &NetEvent::TeamOutOfLives.encode());
+        }
+        assert_eq!(mine.session.vitals().is_alive(), alive);
+        a.advance(1.0 / 60.0);
+        match &a.phase {
+            Some(Phase::Playing(mine)) => mine.team_out,
+            _ => panic!("the client plays on"),
+        }
+    };
+    let host = &mut theirs.session;
+    assert!(!over(host, true, false));
+    assert!(over(host, true, true), "his death is not here yet");
+    host.as_seat(slot, |s| s.hurt_by_world(1.0e6));
+    assert_eq!(host.player_info(slot).map(|p| p.alive), Some(false));
+    assert!(over(host, false, false));
+    assert!(over(host, false, false));
+    host.as_seat(slot, |s| s.set_vitals(100.0, 0.0));
+    assert!(!over(host, true, false), "he plays again");
+    drop_saves(&dir);
+    drop_saves(&host_dir);
+}
+
 /// T09-577: a chapter that has begun is saved, so "Continue" comes back to it.
 #[test]
 fn a_chapter_that_has_begun_is_autosaved_on_the_next_frame() {
@@ -3154,6 +3222,47 @@ fn until_picking(a: &mut App) {
         a.advance(0.01);
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// T08-113: a second co-op game in the same run is not the first one: nobody of that one "has left", nothing said there
+/// is on the screen, and the line that was being typed is not open.
+#[test]
+fn a_second_co_op_game_begins_without_the_first_ones_chat_and_team() {
+    let (mut a, dir) = playing_with_saves("second-co-op");
+    let host = |a: &mut App| {
+        a.coop_menu_args = Some(crate::coop_runtime::CoopArgs {
+            role: crate::coop_runtime::CoopRole::Host { port: 0 },
+            name: "Ann".into(),
+            dedicated: false,
+            password: String::new(),
+        });
+        a.start_loading(TEST_ROOM_ID);
+        until_playing(a);
+        a.advance(1.0 / 60.0);
+        assert!(a.coop.is_some());
+    };
+    let shown = |a: &App| {
+        let mut list = DrawList::default();
+        a.chat.draw(&mut list);
+        list.texts.len()
+    };
+    host(&mut a);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    assert!(
+        playing
+            .session
+            .seat_player(ss2_game::coop::PlayerSlot(1), "Bob")
+    );
+    a.advance(1.0 / 60.0);
+    assert!(shown(&a) > 0, "Bob has joined the game");
+    a.chat.open();
+    a.leave_game();
+    host(&mut a);
+    assert_eq!(shown(&a), 0);
+    assert!(!a.chat.is_open());
+    drop_saves(&dir);
 }
 
 /// T09-855: a host back at the level list still services its connection.

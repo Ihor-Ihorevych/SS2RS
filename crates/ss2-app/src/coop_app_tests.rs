@@ -423,6 +423,33 @@ fn a_slow_client_follows_a_host_that_changes_level_and_restarts() {
     assert_eq!(client.loaded.last().unwrap(), "1_3_next");
 }
 
+/// T08-113: a host who loads (a restart, a saved game, the list of levels) sends no world but answers: nothing is wrong
+/// with the connection, and the player is not told so. One who is gone is another thing.
+#[test]
+fn a_host_who_loads_is_waited_for_and_one_who_is_gone_is_not() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert_eq!(client.app().banner(), None);
+    let mut busy = |client: &mut ClientSide, answers: bool| {
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end {
+            if answers {
+                host.as_mut().unwrap().0.idle();
+            }
+            client.step();
+            pace();
+        }
+        client.app().banner().unwrap().0
+    };
+    assert_eq!(busy(&mut client, true), "Waiting for the host...");
+    assert_eq!(busy(&mut client, false), "Reconnecting to the host...");
+}
+
 /// (g) The host quits to the menu: the client learns it at once (not after a timeout) and ends its run after the grace
 /// time; the host's seat for it is freed when the client leaves.
 #[test]
