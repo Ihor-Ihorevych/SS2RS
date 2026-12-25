@@ -6761,6 +6761,50 @@ fn an_evil_puppet_with_a_foe_makes_the_music_a_fight() {
     );
 }
 
+/// T06-069: a script that forces a track in its first line (the last level's, the arenas') is what the level plays: the start of
+/// a chapter puts the music back to `Relaxing` before the scripts run, not after.
+#[test]
+fn the_music_a_script_starts_with_is_heard() {
+    use crate::macros::MacroValue;
+    use crate::music::MusicType;
+    use ss2_sim::wld_macro::{
+        MacroBlock, MacroFunction, MacroProgram, MacroStatement, MacroVariant, ObjExpr,
+    };
+
+    let mut world = GameplayWorld::new();
+    let records = [world_info_record(1)];
+    let report = world.spawn_records(&records);
+    world.collect_music(&records, &report);
+    let info = report.entities[0].1.unwrap();
+    let action = |name: &str, args: &[&str]| MacroStatement::Action {
+        object: ObjExpr::Var("WorldInfo".into()),
+        name: name.into(),
+        args: args
+            .iter()
+            .map(|a| MacroVariant::Str((*a).into()))
+            .collect(),
+        is_async: false,
+    };
+    let statements = vec![
+        action("SetMusic", &["Continuous", "music/last.ogg"]),
+        action("ForceMusic", &["Continuous"]),
+    ];
+    let program = MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: MacroBlock { id: 0, statements },
+            handlers: vec![],
+        }],
+    };
+    let vars = std::iter::once(("WorldInfo".to_owned(), MacroValue::Entity(info))).collect();
+    world.add_macro_instance(info, std::sync::Arc::new(program), "Main", vars);
+    world.boot_macros();
+    assert_eq!(world.music().current(), Some(MusicType::Continuous));
+    let track = &world.music_view().slots[MusicType::Continuous.index()];
+    assert_eq!(track.sound.as_deref(), Some("music/last.ogg"));
+}
+
 /// The three script actions go to the world-info entity only, with the original's argument rules.
 #[test]
 fn the_music_script_actions_go_to_the_world_info_entity() {

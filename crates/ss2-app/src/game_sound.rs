@@ -38,7 +38,7 @@ use ss2_audio_api::{
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
 use ss2_game::combat_fx::{CombatFx, ProjectileView};
-use ss2_game::entities::Speaker;
+use ss2_game::entities::{GameplayWorld, Speaker};
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
 use ss2_game::play::PlaySession;

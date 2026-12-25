@@ -413,6 +413,7 @@ mod author.
 - Enemies of the formations that turn them round now face the way they do in the original.
 - Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
 - Many sounds close to you (hits, steps, enemies) no longer swing from ear to ear, and a sound whose range is shorter than its full-volume radius is heard out to that radius (T06-066).
+- The levels sound as they should: the whole last level, the arenas and most boss fights have their music (it was missing), trees rustle, and lamps, machines, windmills, fountains, force fields and lava are heard where they stand; barrels and glass burst with a sound of their own; rockets and fireballs hum as long as they fly; the shaman of the temple is heard and his words are written instead of a file's name; the spiked gate of the canyon grinds; an extra life has its sound; and in a big fight the sounds beside you are no longer cut by those far away (T06-069).
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - Ambient sounds behave as in the original: near ones no longer swing from ear to ear, the ones without a place are heard everywhere, music-like ones follow the music volume, the few with a direction are quieter off it, and the fire or smoke (and its sound) on something you destroy stops.
 - The game stands still while the developer console is open in single player, as in the original.

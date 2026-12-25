@@ -567,6 +567,9 @@ fn stand(
         music = now;
         asked.extend(d.asked_to_play());
     }
+    if music.contains(" - gain") {
+        eprintln!("HEARD quiet no music in the end: {music}");
+    }
     tell_plays("stood", &asked, data);
     asked
 }
