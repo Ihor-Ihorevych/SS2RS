@@ -286,6 +286,7 @@ fn hour(dir: &std::path::Path) {
                 .app
                 .write_save("sample.ss2save", "")
                 .ok()
+                .inspect(|()| crate::save_writer::flush())
                 .and_then(|()| std::fs::metadata(saves.join("sample.ss2save")).ok())
                 .map_or(0, |m| m.len());
             let (mean, worst) = if frame_ms.is_empty() {

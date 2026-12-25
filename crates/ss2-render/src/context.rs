@@ -545,7 +545,7 @@ impl Renderer {
             e.1 += a.size;
         }
         let mut by_label: Vec<_> = by_label.into_iter().map(|(l, (n, b))| (l, n, b)).collect();
-        by_label.sort_by(|a, b| b.2.cmp(&a.2));
+        by_label.sort_by_key(|a| std::cmp::Reverse(a.2));
         Some(GpuMemory {
             allocations: report.allocations.len(),
             allocated_bytes: report.total_allocated_bytes,

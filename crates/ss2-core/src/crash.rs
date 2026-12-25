@@ -187,12 +187,12 @@ pub fn prune_reports(dir: &Path, keep: usize) {
     };
     // The time each was written first: a name that a pruned report left free is used again, so the name alone does not say which is
     // the newest.
-    let mut reports: Vec<((std::time::SystemTime, (u64, u32)), PathBuf)> = entries
+    let mut reports: Vec<(std::time::SystemTime, (u64, u32), PathBuf)> = entries
         .filter_map(std::result::Result::ok)
         .filter_map(|e| {
             let order = report_order(&e.file_name().to_string_lossy())?;
             let written = e.metadata().and_then(|m| m.modified()).ok()?;
-            Some(((written, order), e.path()))
+            Some((written, order, e.path()))
         })
         .collect();
     if reports.len() <= keep {
@@ -200,7 +200,7 @@ pub fn prune_reports(dir: &Path, keep: usize) {
     }
     reports.sort();
     let excess = reports.len() - keep;
-    for (_, path) in reports.into_iter().take(excess) {
+    for (_, _, path) in reports.into_iter().take(excess) {
         let _ = std::fs::remove_file(path);
     }
 }
