@@ -216,3 +216,81 @@ fn who_joins_a_team_that_is_out_of_lives_plays_on_for_it() {
     // What he comes back with when all start the chapter again is each one's own.
     assert!(r.hs.player_info(PlayerSlot(3)).is_some_and(|p| p.alive));
 }
+
+// ---- a scene plays ------------------------------------------------------------------------------------------------
+
+/// A camera of a script (id 400) with a clip of two seconds, in the level of everybody.
+fn with_a_camera(r: &mut Rig) -> EntityId {
+    let clip = ss2_format_ans::Animation {
+        name: "Default".into(),
+        first_frame: 0,
+        last_frame: 60,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: Vec::new(),
+        rotations: Vec::new(),
+        scalars: Vec::new(),
+        events: Vec::new(),
+    };
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, -20.0])),
+        ..Record::new(400, "SCameraEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(400));
+    let games = r.peers.iter_mut().map(|p| &mut p.s);
+    let mut cameras = games.chain([&mut r.hs]).map(|s| {
+        let world = s.gameplay_mut();
+        let made = world.spawn_records(std::slice::from_ref(&record)).entities;
+        let camera = made[0].1.expect("a camera");
+        world.set_camera_animations(camera, vec![clip.clone()]);
+        camera
+    });
+    let camera = cameras.next().expect("a guest");
+    assert!(cameras.all(|c| c == camera));
+    camera
+}
+
+/// T09-869: the scene the host's script plays is the view of every guest, with his own body in it, and when it is over or
+/// one of them has skipped it everybody looks out of his own eyes again, where the host has him. (That he stands still
+/// meanwhile is the work of each machine's `CutsceneLock`.)
+#[test]
+fn a_scene_is_everybodys_and_gives_everybody_his_own_view_back() {
+    for skipped in [false, true] {
+        let mut r = two_guests();
+        let camera = with_a_camera(&mut r);
+        if skipped {
+            r.peers[1].script = Box::new(|f| NetInput {
+                pressed: if f % 60 == 0 {
+                    ss2_game::coop::pressed::SKIP_CAMERA
+                } else {
+                    0
+                },
+                ..NetInput::default()
+            });
+        }
+        r.seconds(0.5);
+        assert!(r.peers.iter().all(|p| !p.s.shows_own_body()));
+        assert!(r.hs.gameplay_mut().play_camera(camera, "Default"));
+        r.run(15);
+        for p in &r.peers {
+            let shown = p.s.gameplay().current_camera().expect("shown");
+            assert_eq!(shown.entity, camera, "{}", p.name);
+            assert!(p.s.shows_own_body(), "{}", p.name);
+        }
+        let mut frames = 15;
+        while r.hs.gameplay().current_camera().is_some() {
+            r.run(1);
+            frames += 1;
+            assert!(frames < 200, "it ends");
+        }
+        assert_eq!(frames < 90, skipped, "{frames} frames");
+        r.seconds(0.5);
+        for p in &r.peers {
+            assert!(p.s.gameplay().current_camera().is_none(), "{}", p.name);
+            assert!(!p.s.shows_own_body(), "{}", p.name);
+            let on_the_host = ss2_core::math::Vec3::from_array(r.feet(p.seat().expect("seated")));
+            let apart = on_the_host.distance(p.s.feet());
+            assert!(apart < 0.05, "{} is {apart} m from where he was", p.name);
+        }
+    }
+}

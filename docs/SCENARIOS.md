@@ -194,3 +194,34 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
+
+## The scenes
+
+`crates/ss2-app/src/campaign_scenes_tests.rs` (T09-869) finds every camera a level's scripts play, reads from the scripts
+what has to happen first, makes that happen (the player is put into the area or onto the item, the enemies are killed,
+and what cannot be done that way is given as the event it is), and follows the scene frame by frame as the app shows it,
+with no window. It tells who starts the scene, where the camera and the player are, which characters are in the picture
+and where, the events, and what the player has afterwards. With a folder to put them in it writes a sheet of small
+pictures of each scene, HUD and all, with the second under each. It judges nothing and fails only on a panic: look at the
+sheets. What it writes is game content: keep it out of the repository. The sheets need a graphics card.
+
+```sh
+SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%,-0.5 \
+  cargo test --release -p ss2-app --lib every_camera_scene -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_SCENES_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_SCENES_CAMERA` | parts of the cameras' names, comma separated | every scene |
+| `SS2_SCENES_LIST` | `1`: only tell which scenes there are, what starts them, and which cameras no script plays | off |
+| `SS2_SCENES_OUT` | an existing folder for the sheets, its whole path | none: no pictures |
+| `SS2_SCENES_EVERY` | seconds between two pictures | 1 |
+| `SS2_SCENES_STILLS` | seconds of a scene that are also kept as pictures of 960 by 540, comma separated | none |
+| `SS2_SCENES_SKIP` | play each scene again and skip it then: seconds into it, seconds before its end (`-0.5`) or a share of it (`50%`), comma separated | none |
+| `SS2_SCENES_AFTER` | seconds the level is followed after a scene | 4 |
+| `SS2_SCENES_PART` | `i/n`: every n-th level from number `i` on, counted from 0 | all of them |
+
+`NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
+and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
+each also skipped at three moments, took an hour beside other work.
