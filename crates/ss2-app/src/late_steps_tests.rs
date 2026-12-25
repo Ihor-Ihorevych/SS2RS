@@ -194,7 +194,9 @@ fn a_gun_in_a_body_s_hands_reads_nothing_when_it_is_seen() {
         assert!(plan > 0, "by a thread");
         let mut held =
             || crate::puppet_render::preload_held(&mut renderer, &vfs, &mut cache, weapon);
-        let read = reads(|| drop(prepared.scope(&mut held)));
+        let read = reads(|| {
+            prepared.scope(&mut held);
+        });
         assert_eq!(read, 0, "the step that uploads {weapon}");
         assert_eq!(reads(held), 0, "the frame that shows {weapon}");
     }
