@@ -411,6 +411,10 @@ pub enum ServerEvent {
     },
 }
 
+/// A peer that has been silent for this long (microseconds) no longer keeps its name from somebody who comes with it:
+/// two keepalives are missing by then ([`SessionServer::give_up_silent`]).
+pub const NAME_KEPT_US: u64 = 4_000_000;
+
 /// What a server needs to know.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -779,6 +783,21 @@ impl SessionServer {
             }
             None => false,
         }
+    }
+
+    /// Somebody says hello with `name`: a peer of that name that has been silent for [`NAME_KEPT_US`] is dropped now, as
+    /// it would be at the end of the idle timeout. A player whose game crashed is back before that end, and would be told
+    /// that his own name is taken. `true` if one was dropped.
+    pub fn give_up_silent(&mut self, name: &str, now_us: u64) -> bool {
+        let name = name.to_lowercase();
+        let silent = self.peers.iter().find(|(_, p)| {
+            p.name.to_lowercase() == name && now_us.saturating_sub(p.last_heard) >= NAME_KEPT_US
+        });
+        let Some(peer) = silent.map(|(id, _)| *id) else {
+            return false;
+        };
+        self.remove(peer, LeaveReason::TimedOut);
+        true
     }
 
     /// Advance time: drop peers that have been silent too long and send keepalives to quiet ones.
@@ -1585,6 +1604,40 @@ mod tests {
             matches!(w.state(e), ClientState::Refused(RefuseReason::NameTaken)),
             "names are compared without case: {:?}",
             w.state(e)
+        );
+    }
+
+    /// T08-115: a name is kept for whoever talks, not for a connection nothing is heard of.
+    #[test]
+    fn a_silent_peer_does_not_keep_its_name() {
+        let mut server = SessionServer::new(server_config());
+        let hello = |name: &str| Message::Hello {
+            handshake: hs(),
+            mod_hash: 0,
+            name: name.to_owned(),
+            password: vec![],
+            token: vec![],
+        };
+        server.handle(PeerId(1), hello("Sam"), 0);
+        assert!(server.heard_from(PeerId(1), SECOND));
+        let _ = server.take_events();
+        assert!(!server.give_up_silent("sam", SECOND + NAME_KEPT_US - 1));
+        assert!(!server.give_up_silent("Ann", SECOND + NAME_KEPT_US));
+        assert_eq!(server.connected(), 1);
+        assert!(server.give_up_silent("sam", SECOND + NAME_KEPT_US));
+        assert!(matches!(
+            server.take_events()[..],
+            [ServerEvent::Left {
+                slot: 0,
+                reason: LeaveReason::TimedOut,
+                ..
+            }]
+        ));
+        let out = server.handle(PeerId(2), hello("sam"), SECOND + NAME_KEPT_US);
+        assert!(
+            matches!(out[0].message, Message::Welcome { .. }),
+            "{:?}",
+            out[0].message
         );
     }
 

@@ -54,19 +54,38 @@ fn a_host_who_stood_still_does_not_make_the_others_late() {
 // ---- a player comes back ------------------------------------------------------------------------------------------
 
 /// Ann's game crashed and she started it again: the seat that is held for her is hers, though the new program has
-/// another token, and her old body does not stand about for a minute.
+/// another token, and her old body does not stand about for a minute. She is not told that her own name is taken when she
+/// is back before the host has given up the old connection (T08-115).
 #[test]
 fn a_guest_who_started_his_game_again_gets_the_seat_that_is_held_for_him() {
+    for secs in [5.0, 20.0] {
+        let mut r = two_guests();
+        r.peers[0].running = false;
+        r.seconds(secs);
+        assert_eq!(r.hs.player_name(PlayerSlot(1)), Some("Ann"), "held");
+        r.add_peer("ann", link(20, 0, false, false), 603, acting());
+        r.seconds(4.0);
+        assert_eq!(
+            r.peers[2].seat(),
+            Some(1),
+            "{secs} s: {:?}",
+            r.peers[2].rt.state()
+        );
+        assert_eq!(r.hs.player_name(PlayerSlot(1)), Some("ann"));
+        assert_eq!(r.hs.player_name(PlayerSlot(3)), None, "one Ann is enough");
+        settle(&mut r, 8.0);
+    }
+}
+
+/// Somebody who plays keeps his name.
+#[test]
+fn a_guest_with_the_name_of_one_who_plays_is_not_let_in() {
     let mut r = two_guests();
-    r.peers[0].running = false;
-    r.seconds(20.0);
-    assert_eq!(r.hs.player_name(PlayerSlot(1)), Some("Ann"), "held");
+    r.seconds(6.0);
     r.add_peer("ann", link(20, 0, false, false), 603, acting());
     r.seconds(4.0);
-    assert_eq!(r.peers[2].seat(), Some(1), "{:?}", r.peers[2].rt.state());
-    assert_eq!(r.hs.player_name(PlayerSlot(1)), Some("ann"));
-    assert_eq!(r.hs.player_name(PlayerSlot(3)), None, "one Ann is enough");
-    settle(&mut r, 8.0);
+    assert_eq!(r.peers[2].seat(), None, "{:?}", r.peers[2].rt.state());
+    assert_eq!(r.peers[0].seat(), Some(1));
 }
 
 /// In a full game he is not turned away because of himself.
