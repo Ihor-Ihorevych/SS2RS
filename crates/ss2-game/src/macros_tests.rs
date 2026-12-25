@@ -2185,3 +2185,39 @@ fn a_count_begins_its_seconds_again_each_time() {
     pass(&mut rt, &mut log, 60);
     assert_eq!(sent(&log, "Wave"), 1, "two times, once");
 }
+
+/// T09-867: what a script waits for behind another wait is not listened for yet, but named.
+#[test]
+fn every_event_a_script_names_is_told_before_it_is_waited_for() {
+    let handler = MacroHandler {
+        id: 65,
+        condition: event_on("Later", "Destroyed"),
+        body: block(vec![MacroStatement::Wait(event_on("Last", "Used"))]),
+    };
+    let program = main_fn(
+        vec![
+            MacroStatement::Wait(event_on("First", "Activated")),
+            MacroStatement::Wait(event_on("Second", "Started")),
+        ],
+        vec![handler],
+    );
+    let objects = vars(&[
+        ("First", MacroValue::Entity(eid(1))),
+        ("Second", MacroValue::Entity(eid(2))),
+        ("Later", MacroValue::Entity(eid(3))),
+        ("Last", MacroValue::Entity(eid(4))),
+    ]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(9), program, "Main", objects);
+    rt.boot(&mut Log::default());
+    let named: Vec<(EntityId, EntityId, String)> = [
+        (1, "Activated"),
+        (2, "Started"),
+        (3, "Destroyed"),
+        (4, "Used"),
+    ]
+    .map(|(object, name)| (eid(9), eid(object), name.to_owned()))
+    .to_vec();
+    assert_eq!(rt.events_named(), named);
+    assert!(!rt.awaited_events().contains(&(eid(2), "Started".into())));
+}
