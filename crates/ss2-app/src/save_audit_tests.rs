@@ -531,7 +531,7 @@ fn moment(
     ));
     totals.compared += 1;
     let any = std::cell::Cell::new(false);
-    let mut report = |when: &str, name: &str, one: &mut Driver, two: &mut Driver| {
+    let report = |when: &str, name: &str, one: &mut Driver, two: &mut Driver| {
         let lines = differences(one, two, when == "after the load");
         let info = std::env::var_os("SS2_AUDIT_INFO").is_some();
         let lines: Vec<String> = lines
