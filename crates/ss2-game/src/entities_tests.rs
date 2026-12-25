@@ -7123,6 +7123,23 @@ fn a_corpse_that_can_burst_still_bursts_after_a_load() {
     assert_eq!(loaded.corpses().count(), 0);
 }
 
+/// T09-875: how fast a puppet was moving, which a shooter leads it by, and the foe it was told to
+/// take at once, come back from a save, not as rest and as nothing.
+#[test]
+fn a_puppets_speed_and_pending_retarget_come_back_from_a_save() {
+    let (mut world, id) = puppet_with_death(200, true);
+    {
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.velocity = Vec3::new(3.0, 0.0, -2.0);
+        puppet.foes.retarget = true;
+    }
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    let puppet = loaded.puppet(id).unwrap();
+    assert_eq!(puppet.velocity, Vec3::new(3.0, 0.0, -2.0));
+    assert!(puppet.foes.retarget);
+}
+
 /// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single
 /// shots far enough apart falls whole.
 #[test]
