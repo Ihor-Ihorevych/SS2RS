@@ -40,7 +40,11 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev pkg-config
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+      # Warnings are errors here, and Apple's linker warns about a debug test program that has grown large ("__eh_frame section
+      # too large", only slower to unwind): what the linker has to say is no error on macOS (T00-045). A failed link still is.
       - run: cargo test --workspace --locked
+        env:
+          RUSTFLAGS: ${{ runner.os == 'macOS' && '-Alinker_messages' || env.RUSTFLAGS }}
 
   # The golden-image tests (docs/GOLDEN_IMAGES.md) on a software adapter, so a rendering change is caught on a machine without a GPU
   # (T04-021b): Mesa's lavapipe (a Vulkan driver that runs on the CPU) on Linux and WARP (Direct3D 12 on the CPU) on Windows.

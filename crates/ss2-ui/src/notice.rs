@@ -30,7 +30,7 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
 fn places() -> (Rect, Rect) {
     (
         stretched(151.0, 112.0, 338.0, 256.0),
-        stretched(270.0, 317.0, 100.0, 32.0),
+        crate::finger::taller(stretched(270.0, 317.0, 100.0, 32.0)),
     )
 }
 

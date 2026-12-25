@@ -36,6 +36,10 @@ pub struct MenuContext {
     /// The screen has a use for the right mouse button, so a long press clicks it (and a finger's left press waits for
     /// its lift). Read when the finger lands.
     pub right_click: bool,
+    /// The screen presses at once where the finger lands (a slider, a row of an options page) and has rows to scroll: the
+    /// press waits for the lift, or for a move across, so that a drag along the page presses nothing on its way
+    /// (T03-106). Read when the finger lands.
+    pub defer_press: bool,
 }
 
 /// What the finger comes to; the app turns each into input events.
@@ -188,7 +192,7 @@ impl MenuTouch {
                     self.release(old.mode, &mut out);
                 }
                 let stops = self.coast.take().is_some();
-                let deferred = ctx.right_click && self.config.mouse;
+                let deferred = (ctx.right_click || ctx.defer_press) && self.config.mouse;
                 let mode = match (stops, deferred) {
                     (true, _) => Mode::Stopper,
                     (false, true) => Mode::Deferred,
@@ -235,7 +239,14 @@ impl MenuTouch {
                         }
                     }
                     Mode::Deferred => {
-                        if far {
+                        let vertical = dy.abs() >= dx.abs();
+                        if far && ctx.scrollable && !ctx.bar_grabbed && vertical {
+                            // Nothing was pressed: the finger scrolls.
+                            finger.mode = Mode::Scrolling;
+                            finger.velocity = 0.0;
+                            finger.moved_at = now;
+                            out.push(MenuAction::Scroll(dy));
+                        } else if far {
                             // A drag: the press that was held back goes out now, from where the finger landed.
                             finger.mode = Mode::Mouse;
                             self.out(MenuAction::Cursor(finger.start), &mut out);
@@ -365,11 +376,13 @@ mod tests {
         scrollable: true,
         bar_grabbed: false,
         right_click: false,
+        defer_press: false,
     };
     const PLAIN: MenuContext = MenuContext {
         scrollable: false,
         bar_grabbed: false,
         right_click: false,
+        defer_press: false,
     };
 
     fn p(x: f32, y: f32) -> Point {
@@ -706,5 +719,67 @@ mod tests {
         assert_eq!(t.cancel_all(), vec![MenuAction::Cancel]);
         assert!(t.is_empty());
         assert!(t.cancel_all().is_empty());
+    }
+
+    /// A page of sliders and rows that scrolls (T03-106): the press waits, so that a drag along the page presses nothing.
+    #[test]
+    fn a_page_that_presses_where_the_finger_lands_waits_and_a_drag_along_it_scrolls() {
+        let page = MenuContext {
+            defer_press: true,
+            ..LIST
+        };
+        // Down the page: nothing was pressed, nothing is taken back, the page follows the finger.
+        let mut t = MenuTouch::default();
+        assert!(
+            t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page)
+                .is_empty(),
+            "no press yet"
+        );
+        let moved = t.event(1, TouchPhase::Moved, p(502.0, 500.0), 0.1, page);
+        assert!(!moved.contains(&MenuAction::Cancel), "{moved:?}");
+        assert!(!moved.contains(&MenuAction::LeftDown), "{moved:?}");
+        assert!((scrolled(&moved) + 100.0).abs() < 1e-3, "{moved:?}");
+        assert!(
+            t.event(1, TouchPhase::Ended, p(502.0, 500.0), 0.5, page)
+                .iter()
+                .all(|a| !matches!(a, MenuAction::LeftDown | MenuAction::LeftUp)),
+            "the lift presses nothing"
+        );
+        // Along a slider: the press goes out from where the finger landed, and the finger drags.
+        let mut t = MenuTouch::default();
+        t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page);
+        let moved = t.event(1, TouchPhase::Moved, p(600.0, 603.0), 0.1, page);
+        assert_eq!(
+            moved,
+            vec![
+                MenuAction::Cursor(p(500.0, 600.0)),
+                MenuAction::LeftDown,
+                MenuAction::Cursor(p(600.0, 603.0)),
+            ]
+        );
+        // A tap: the whole click at the lift.
+        let mut t = MenuTouch::default();
+        t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page);
+        assert_eq!(
+            t.event(1, TouchPhase::Ended, p(500.0, 600.0), 0.1, page),
+            vec![
+                MenuAction::Cursor(p(500.0, 600.0)),
+                MenuAction::LeftDown,
+                MenuAction::LeftUp
+            ]
+        );
+        // Not a long press: the right button is for the screens that ask for it.
+        let mut t = MenuTouch::default();
+        t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page);
+        assert!(t.tick(2.0, page).is_empty());
+        // Without rows to scroll a vertical drag is still a mouse drag from where it landed.
+        let flat = MenuContext {
+            scrollable: false,
+            ..page
+        };
+        let mut t = MenuTouch::default();
+        t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, flat);
+        let moved = t.event(1, TouchPhase::Moved, p(502.0, 500.0), 0.1, flat);
+        assert!(moved.contains(&MenuAction::LeftDown), "{moved:?}");
     }
 }

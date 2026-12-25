@@ -23,12 +23,13 @@ impl Side {
             Self::First => (165.0, 130.0),
             Self::Second => (345.0, 140.0),
         };
-        Rect {
+        // With a finger the area is as tall as a thumb needs (T03-106); the words stay where they are.
+        crate::finger::taller(Rect {
             x: x * CANVAS_W / 640.0,
             y: 408.5 * CANVAS_H / 480.0,
             w: w * CANVAS_W / 640.0,
             h: 32.0 * CANVAS_H / 480.0,
-        }
+        })
     }
 
     /// The action at `p`.

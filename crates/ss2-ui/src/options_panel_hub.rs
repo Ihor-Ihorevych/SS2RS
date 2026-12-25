@@ -8,6 +8,7 @@ use super::{
     Answer, Asked, OptionsHub, OptionsPanel, PanelOutcome, Quad, QuestionView, Rect, SX, SY, Slot,
     TextAlign, TextRun, Vec2, ViewButton, theme,
 };
+use crate::finger::Stack;
 use crate::menu::UiInput;
 use crate::question::Question;
 use ss2_core::input::NavInput;
@@ -137,26 +138,36 @@ impl OptionsPanel {
     }
 
     /// Where a link of the hub is, in canvas units.
-    pub(super) fn hub_rect(i: usize) -> Rect {
+    pub(super) fn hub_rect(i: usize, count: usize) -> Rect {
         let top = HUB_TOPS.get(i).copied().unwrap_or_else(|| {
             HUB_TOPS[HUB_TOPS.len() - 1] + HUB_STEP * (i + 1 - HUB_TOPS.len()) as f32
         });
-        Rect {
+        let rect = Rect {
             x: (320.0 - HUB_W / 2.0) * SX,
             y: (top - 16.0) * SY,
             w: HUB_W * SX,
             h: HUB_H * SY,
+        };
+        // With a finger the links are as tall as it needs, in a stack that stands where the room is (T03-106).
+        let first = (HUB_TOPS[0] - 16.0) * SY;
+        match Stack::for_finger(count, first, HUB_STEP * SY, 222.0, 822.0, 1) {
+            Some(stack) => Rect {
+                y: stack.top + i as f32 * stack.pitch,
+                h: stack.pitch,
+                ..rect
+            },
+            None => rect,
         }
     }
 
     /// The "back" of the original's button bar (the Esc key and its word), which the pointer can click.
     pub(super) fn back_rect() -> Rect {
-        Rect {
+        crate::finger::taller(Rect {
             x: 48.5 * SX,
             y: 408.5 * SY,
             w: 90.0 * SX,
             h: 32.0 * SY,
-        }
+        })
     }
 
     /// The links of the hub's page, for [`OptionsPanel::view`].
@@ -168,7 +179,7 @@ impl OptionsPanel {
             .iter()
             .enumerate()
             .map(|(i, &page)| ViewButton {
-                rect: Self::hub_rect(i),
+                rect: Self::hub_rect(i, hub.entries.len()),
                 label: hub.pages[page].title.clone(),
                 focused: i == focus,
             })
