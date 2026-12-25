@@ -145,6 +145,15 @@ pub(crate) struct PuppetLoops {
 }
 
 impl PuppetLoops {
+    /// Another game in the same level (T02-049): what was read is kept, nothing sounds.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            book: self.book,
+            kinds: self.kinds,
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             book: SchemeBook::default(),

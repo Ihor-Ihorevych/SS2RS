@@ -518,6 +518,22 @@ impl SpawnedLevel {
     pub fn set_nav_mesh(&mut self, mesh: Option<NavMesh>) {
         self.gameplay.set_nav_graph(mesh.map(NavGraph::new));
     }
+
+    /// The navigation mesh of a game played before in the same level ([`LevelGround::nav`]).
+    pub fn set_nav_graph(&mut self, nav: Option<NavGraph>) {
+        self.gameplay.set_nav_graph(nav);
+    }
+}
+
+/// What of a level stays the same however it is played, for the next game in it (T02-049,
+/// [`PlaySession::into_ground`]).
+pub struct LevelGround {
+    /// The scene; nothing in play changes it.
+    pub scene: Arc<LevelScene>,
+    /// The static collision world, as `ss2_world::collision::build_static` made it.
+    pub physics: QueryWorld,
+    /// The navigation mesh; play only reads it.
+    pub nav: Option<NavGraph>,
 }
 
 fn read_nav_graph(gameplay: &mut GameplayWorld, wld_bytes: &[u8]) {
@@ -641,6 +657,25 @@ impl PlaySession {
         session.gameplay.set_gravity(session.scene.gravity);
         session.respawn();
         session
+    }
+
+    /// The game is over and another one begins in the same level (T02-049): what is left of this one is the level's own,
+    /// as it was before anybody played in it. Everything else goes.
+    ///
+    /// # Errors
+    /// The scene's collision data is broken (it was not when the world was built from it).
+    pub fn into_ground(mut self) -> ss2_core::Result<LevelGround> {
+        ss2_world::collision::as_built(&self.scene, &mut self.physics)?;
+        // A saved game brings the mesh of the build that wrote it: the level's own is in the copy taken before.
+        let nav = match &mut self.level_boot {
+            Some(level) => level.take_nav_graph(),
+            None => self.gameplay.take_nav_graph(),
+        };
+        Ok(LevelGround {
+            nav,
+            scene: self.scene,
+            physics: self.physics,
+        })
     }
 
     /// Spawn the level's own gameplay entities (T09-001: player start markers, static models,
@@ -4232,7 +4267,7 @@ pub use seats::{DeathCause, PlayerInfo, PlayerStats};
 
 #[path = "play_save.rs"]
 mod save;
-pub use save::{FrozenState, StateError};
+pub use save::{FrozenState, ReadState, StateError};
 
 #[path = "play_grenade.rs"]
 mod grenade;

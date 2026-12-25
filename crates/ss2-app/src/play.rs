@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use ss2_core::crew::{Crew, both, stop_if_given_up};
 use ss2_game::difficulty::Difficulty;
@@ -310,6 +311,70 @@ impl Levels {
         Ok(level)
     }
 
+    /// Another game in the level `id`, which was being played (T02-049): its scene, its collision world, its navigation
+    /// mesh and the effect files it had read are those of the game before, and its session is made of the level's file
+    /// by the same steps as [`Self::load_to_play`]'s, so that nothing of that game is in it.
+    fn load_again(
+        &self,
+        id: &str,
+        difficulty: Difficulty,
+        played: Played,
+        progress: &mut dyn FnMut(LoadProgress),
+    ) -> LoadResult {
+        let world_stage = |done| LoadProgress {
+            stage: LoadStage::World,
+            done,
+            total: 1,
+        };
+        progress(world_stage(0));
+        let Played { session, particles } = played;
+        let ground = session
+            .into_ground()
+            .map_err(|e| format!("collision of {id}: {e}"))?;
+        let vfs = self.vfs();
+        let (wld_bytes, spawned) = if id == TEST_ROOM_ID {
+            (Vec::new(), None)
+        } else {
+            let game = self.game.as_ref().ok_or("there is no game data")?;
+            let level = game
+                .find(id)
+                .ok_or_else(|| format!("no level named '{id}'"))?;
+            let (bytes, spawned) = game.spawn_again(level, ground.nav)?;
+            (bytes, Some(Ok(spawned)))
+        };
+        stop_if_given_up();
+        progress(world_stage(1));
+        let scene = ground.scene;
+        let session = build_session(
+            scene.clone(),
+            ground.physics,
+            &wld_bytes,
+            spawned,
+            vfs,
+            id,
+            difficulty,
+        );
+        stop_if_given_up();
+        let particles = particles
+            .zip(vfs)
+            .map(|(particles, vfs)| particles.begun_anew(&scene, session.gameplay(), vfs));
+        stop_if_given_up();
+        Ok(LoadedLevel {
+            physics: build_static(&LevelScene::test_room()).map_err(|e| e.to_string())?,
+            scene,
+            textures: Vec::new(),
+            wld_bytes,
+            prepared: Some(Box::new(Prepared { session, particles })),
+        })
+    }
+
+    /// Whether the last level was loaded with the crumbs level `level` ([`Self::set_crumbs_level`]).
+    pub(crate) fn crumbs_level_is(&self, level: Option<u8>) -> bool {
+        self.game
+            .as_ref()
+            .is_none_or(|game| game.crumbs_level() == level)
+    }
+
     /// The options screen's crumbs level, for the levels loaded from now on.
     pub(crate) fn set_crumbs_level(&self, level: Option<u8>) {
         if let Some(game) = self.game.as_ref() {
@@ -500,6 +565,12 @@ pub(crate) fn display_name(name: &str) -> &str {
     }
 }
 
+/// What a game that ended gives the loading thread for the next one in the same level (T02-049).
+pub(crate) struct Played {
+    pub(crate) session: PlaySession,
+    pub(crate) particles: Option<LevelParticles>,
+}
+
 enum Message {
     Progress(LoadProgress),
     Done(Box<LoadResult>),
@@ -520,11 +591,38 @@ pub(crate) struct Loading {
     result: Option<Box<LoadResult>>,
     /// The threads of the load, to give it up (T02-048).
     crew: Crew,
+    /// The rest of the game before, when it was in this same level and only a new session is made for it (T02-049).
+    pub(crate) kept: Option<Box<crate::app::again::Kept>>,
+    /// Until when the loading screen stands, whatever is there before ([`Self::show_for`]).
+    shown_until: Option<Instant>,
 }
 
 impl Loading {
     /// Start loading `id` from `levels` on a new thread.
     pub(crate) fn start(levels: Arc<Levels>, id: &str, difficulty: Difficulty) -> Self {
+        Self::start_with(levels, id, difficulty, None)
+    }
+
+    /// Start another game in the level `id`, which has just been played (T02-049): `played` is the loading thread's,
+    /// `kept` waits here for the level to be entered. When it fails, the level is still to be loaded ([`Self::start`]).
+    pub(crate) fn start_again(
+        levels: Arc<Levels>,
+        id: &str,
+        difficulty: Difficulty,
+        played: Played,
+        kept: Box<crate::app::again::Kept>,
+    ) -> Self {
+        let mut loading = Self::start_with(levels, id, difficulty, Some(played));
+        loading.kept = Some(kept);
+        loading
+    }
+
+    fn start_with(
+        levels: Arc<Levels>,
+        id: &str,
+        difficulty: Difficulty,
+        played: Option<Played>,
+    ) -> Self {
         let (tx, rx) = channel();
         let name = levels.name_of(id);
         let worker_id = id.to_string();
@@ -536,9 +634,15 @@ impl Loading {
             .spawn(move || {
                 let progress_tx = tx.clone();
                 let result = loader.run(|| {
-                    levels.load_to_play(&worker_id, difficulty, &mut |p| {
+                    let mut progress = |p| {
                         let _ = progress_tx.send(Message::Progress(p));
-                    })
+                    };
+                    match played {
+                        Some(played) => {
+                            levels.load_again(&worker_id, difficulty, played, &mut progress)
+                        }
+                        None => levels.load_to_play(&worker_id, difficulty, &mut progress),
+                    }
                 });
                 // Given up: nobody waits for it.
                 if let Ok(result) = result {
@@ -568,7 +672,15 @@ impl Loading {
             reported: [0; 4],
             result: None,
             crew,
+            kept: None,
+            shown_until: None,
         }
+    }
+
+    /// Hold a level that is there sooner than `least` from now until then: a loading screen that is gone at once is a
+    /// flash and not a picture.
+    pub(crate) fn show_for(&mut self, least: Duration) {
+        self.shown_until = Some(Instant::now() + least);
     }
 
     fn index(s: LoadStage) -> usize {
@@ -585,6 +697,9 @@ impl Loading {
     /// screen while the level is entered.
     pub(crate) fn poll(&mut self, dt: f32) -> Option<LoadResult> {
         if self.result.is_some() {
+            if self.shown_until.is_some_and(|until| Instant::now() < until) {
+                return None;
+            }
             return self.result.take().map(|r| *r);
         }
         while self.result.is_none() {

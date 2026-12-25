@@ -183,6 +183,30 @@ impl GameData {
             .store(level.unwrap_or(CRUMBS_AS_INSTALLED), Ordering::Relaxed);
     }
 
+    /// The crumbs level of the last load ([`Self::set_crumbs_level`]).
+    pub(crate) fn crumbs_level(&self) -> Option<u8> {
+        Some(self.crumbs_level.load(Ordering::Relaxed))
+            .filter(|level| *level != CRUMBS_AS_INSTALLED)
+    }
+
+    /// The gameplay entities of `level` made again for another game in it (T02-049), by the code and from the file
+    /// [`Self::load_world`] makes them, with the file's bytes; `nav` is the navigation mesh of the game before.
+    pub(crate) fn spawn_again(
+        &self,
+        level: &LevelInfo,
+        nav: Option<ss2_world::nav::NavGraph>,
+    ) -> Result<(Vec<u8>, SpawnedLevel), String> {
+        let failed = |e: &dyn std::fmt::Display| format!("cannot load {}: {e}", level.id);
+        let wld_bytes = self.vfs.read(&level.wld).map_err(|e| failed(&e))?;
+        let parsed = ParsedWld::parse(&wld_bytes).map_err(|e| failed(&e))?;
+        stop_if_given_up();
+        let mut spawned = SpawnedLevel::from_parsed(&parsed).map_err(|e| failed(&e))?;
+        drop(parsed);
+        spawned.set_nav_graph(nav);
+        spawned.read_ahead(self.vfs.as_ref());
+        Ok((wld_bytes, spawned))
+    }
+
     /// The description text of the level `id` (its `.dsc` next to its `.nfo`, T10-052), empty without one.
     pub(crate) fn description_of(&self, id: &str) -> String {
         let read = || {
@@ -263,8 +287,7 @@ impl GameData {
     ) -> Result<LoadedWorld, String> {
         let failed = |e: &dyn std::fmt::Display| format!("cannot load {}: {e}", level.id);
         let options = LoadOptions {
-            crumbs_level: Some(self.crumbs_level.load(Ordering::Relaxed))
-                .filter(|level| *level != CRUMBS_AS_INSTALLED),
+            crumbs_level: self.crumbs_level(),
             ..LoadOptions::default()
         };
         let world_stage = |done| LoadProgress {
@@ -1210,6 +1233,80 @@ impl TextureUpload {
     }
 }
 
+/// T04-145: the vis groups, which are gone past their box's cull distance. In play the items and doors are added to
+/// them (`Renderer::add_vis_placements`).
+fn set_vis_groups(renderer: &mut Renderer, scene: &LevelScene) {
+    let group = |entity: Option<u32>| entity.and_then(|e| scene.vis_members.get(&e).copied());
+    let placed: Vec<(Mat4, Option<usize>)> = scene
+        .instances
+        .iter()
+        .chain(&scene.movable.instances)
+        .map(|i| (i.transform.matrix(), group(i.entity)))
+        .chain(
+            scene
+                .skinned_instances
+                .iter()
+                .chain(&scene.movable.skinned_instances)
+                .map(|i| (i.transform.matrix(), group(i.entity))),
+        )
+        .collect();
+    let flares: Vec<_> = scene
+        .vis_flares
+        .iter()
+        .map(|&(p, g)| (p, Some(g)))
+        .collect();
+    renderer.set_vis_boxes(&scene.vis_boxes, &placed, &flares);
+}
+
+impl WorldUpload {
+    /// What the renderer was sent of the level, in words.
+    #[cfg(test)]
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", self.static_batches)?;
+        write!(out, "{:?}", self.base_skinned)?;
+        write!(out, "{:?} {:?}", self.flares, self.flares_shown)?;
+        self.scenery.fingerprint(out)
+    }
+
+    /// The renderer's world as [`upload`] left it, after a game was played in it (T02-049): what broke is whole, what
+    /// moved stands where the level has it, and nothing the game drew over the level is left. The meshes, the textures,
+    /// the lights, the sky, the crumbs and the cull distances of the level are set by the upload alone and stay.
+    ///
+    /// # Errors
+    /// The renderer refused some of it: its world is not this one any more. Upload the level then.
+    pub(crate) fn begin_again(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &LevelScene,
+    ) -> Result<(), String> {
+        let said = |e: ss2_render::RenderError| e.to_string();
+        renderer.set_viewmodel(None).map_err(said)?;
+        renderer
+            .set_viewmodel_particles(&Default::default())
+            .map_err(said)?;
+        renderer.set_particles(&Default::default()).map_err(said)?;
+        renderer.set_moving_refraction(&[]).map_err(said)?;
+        set_vis_groups(renderer, scene);
+        crate::scenery_render::mend(renderer, self)?;
+        set_world_with_attachments(
+            renderer,
+            scene,
+            &self.static_batches,
+            &self.attachments,
+            &BTreeSet::new(),
+            &[],
+            0.0,
+        )?;
+        renderer
+            .set_skinned(self.base_skinned.clone())
+            .map_err(said)?;
+        // The water and the ground a mover carries are where the last game took them, whatever was sent above.
+        self.movers.resent();
+        self.flares_shown = self.flares.clone();
+        renderer.set_flares(&self.flares).map_err(said)
+    }
+}
+
 /// The rest of [`upload_with`], once every texture is up.
 ///
 /// # Errors
@@ -1272,27 +1369,7 @@ pub(crate) fn upload_world(
         .filter(|(_, c)| c.is_set())
         .collect();
     renderer.set_placement_culls(&own_culls);
-    // T04-145: the vis groups, which are gone past their box's cull distance.
-    let group = |entity: Option<u32>| entity.and_then(|e| scene.vis_members.get(&e).copied());
-    let placed: Vec<(Mat4, Option<usize>)> = scene
-        .instances
-        .iter()
-        .chain(&scene.movable.instances)
-        .map(|i| (i.transform.matrix(), group(i.entity)))
-        .chain(
-            scene
-                .skinned_instances
-                .iter()
-                .chain(&scene.movable.skinned_instances)
-                .map(|i| (i.transform.matrix(), group(i.entity))),
-        )
-        .collect();
-    let flares: Vec<_> = scene
-        .vis_flares
-        .iter()
-        .map(|&(p, g)| (p, Some(g)))
-        .collect();
-    renderer.set_vis_boxes(&scene.vis_boxes, &placed, &flares);
+    set_vis_groups(renderer, scene);
     renderer.set_vis_effects(scene.vis_effects.iter().map(|(&e, &g)| (e, g)));
     for (b, breakable) in scene.breakables.iter().enumerate() {
         let Some((transform, _, _)) = scene.placement(breakable.placement) else {

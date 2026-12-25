@@ -80,6 +80,16 @@ pub(crate) struct EnemyAudio {
 }
 
 impl EnemyAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nobody speaks.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            schemes: self.schemes,
+            events: self.events,
+            ranges: self.ranges,
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             schemes: BTreeMap::new(),

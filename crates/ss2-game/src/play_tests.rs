@@ -642,6 +642,33 @@ fn a_loaded_game_knows_what_its_props_are_made_of() {
     assert_eq!(met.bounce, 0.9);
 }
 
+/// T02-049: the navigation mesh is in a saved game, as the build that wrote it read the level. Another game in the level
+/// begins with the level's own, whatever was loaded in between.
+#[test]
+fn the_next_game_in_a_level_has_its_mesh_and_not_a_saved_games() {
+    let mesh = |width| {
+        let mesh = crate::navigation::tests::mesh_of(&[(0, 0, width, 4)]);
+        ss2_world::nav::NavGraph::new(mesh)
+    };
+    let level = |width| {
+        let mut s = session();
+        s.gameplay.set_nav_graph(Some(mesh(width)));
+        s
+    };
+    let old = level(8).save_state().expect("encodes");
+    let mut played = level(4);
+    played.load_state(&old).expect("loads");
+    let nav = |s: PlaySession| s.into_ground().expect("the collision is sound").nav;
+    assert_eq!(nav(played), Some(mesh(4)));
+    // A game nothing was loaded in, before its first step and after.
+    assert_eq!(nav(level(4)), Some(mesh(4)));
+    let mut played = level(4);
+    for _ in 0..3 {
+        played.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(nav(played), Some(mesh(4)));
+}
+
 /// The enemies look at the player and wait out their reaction delay (T09-096): the next update
 /// takes him as the foe and acts on it.
 fn let_enemies_react(s: &mut PlaySession) {
