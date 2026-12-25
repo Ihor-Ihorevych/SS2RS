@@ -252,6 +252,15 @@ session_state! {
     }
 }
 
+/// A state of [`PlaySession::save_state`] that was read and fits this build ([`PlaySession::read_state`]).
+pub struct ReadState(Box<State>);
+
+impl std::fmt::Debug for ReadState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadState").finish_non_exhaustive()
+    }
+}
+
 impl PlaySession {
     /// Every seated player's lives and board, and those a save brought that nobody took yet.
     fn saved_seats(&self) -> Vec<SavedSeat> {
@@ -344,17 +353,18 @@ impl PlaySession {
         Ok(rmp_serde::to_vec_named(&self.state_ref())?)
     }
 
-    /// Whether `bytes` read as a state of this build, before a level is given up for them.
+    /// Read `bytes` as a state of this build, before a level is given up for them. Reading takes most of the time of a
+    /// load, so what was read is what [`Self::lay_state`] then puts over the level (T02-049).
     ///
     /// # Errors
-    /// When they do not.
-    pub fn check_state(bytes: &[u8]) -> Result<(), StateError> {
+    /// When they are not one.
+    pub fn read_state(bytes: &[u8]) -> Result<ReadState, StateError> {
         let state = rmp_serde::from_slice::<State>(bytes)?;
         // Every level registers the same classes, so a fresh world stands for the save's level.
         if state.schema != crate::entities::GameplayWorld::new().class_schema_hash() {
             return Err(StateError::Schema);
         }
-        Ok(())
+        Ok(ReadState(Box::new(state)))
     }
 
     /// Put a state of [`Self::save_state`] over this session, which has to be a session of the same
@@ -363,9 +373,17 @@ impl PlaySession {
     /// # Errors
     /// When the bytes are damaged or were written by a build with other types.
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.lay_state(ReadState(Box::new(rmp_serde::from_slice(bytes)?)))
+    }
+
+    /// [`Self::load_state`] of a state that was read before ([`Self::read_state`]).
+    ///
+    /// # Errors
+    /// When it was written by a build with other types.
+    pub fn lay_state(&mut self, state: ReadState) -> Result<(), StateError> {
         // The copy a chapter reset boots from has to be taken while the scripts have not run.
         self.keep_level_boot();
-        let mut state: State = rmp_serde::from_slice(bytes)?;
+        let mut state = *state.0;
         if state.schema != self.gameplay.class_schema_hash() {
             return Err(StateError::Schema);
         }

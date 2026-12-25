@@ -294,6 +294,26 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
     Ok(world)
 }
 
+/// Put `world`, made by [`build_static`] from this `scene` and played in since, back to how it was made (T02-049):
+/// all that breaks stands whole again and no moving collider is left. Play takes triangles out of the static world and
+/// puts them back ([`QueryWorld::set_static_solid`]) and changes nothing else in it, so the tree over them, which is
+/// what takes the time of a build, is the same.
+///
+/// # Errors
+/// As [`build_static`].
+pub fn as_built(scene: &LevelScene, world: &mut QueryWorld) -> Result<()> {
+    let later = breakable_triangles(scene)?
+        .into_iter()
+        .flat_map(|phases| phases.into_iter().skip(1))
+        .filter(|triangles| !triangles.is_empty())
+        .map(|triangles| (triangles, false));
+    let changes: Vec<(Range<u32>, bool)> =
+        std::iter::once((0..u32::MAX, true)).chain(later).collect();
+    world.set_static_solid(&changes);
+    world.set_dynamic(Vec::new());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,5 +534,47 @@ mod tests {
         world.set_static_solid(&[(ranges[0][1].clone(), false)]);
         let gone = down_from(3.0, -3.0, &world).unwrap();
         assert!(gone.abs() < 1e-4, "{gone}");
+    }
+
+    /// T02-049: the collision world of a played level, whatever broke in it and stood about in it, answers as a new one.
+    #[test]
+    fn a_played_collision_world_is_put_back_as_it_was_built() {
+        use crate::scene::{Breakable, PlacementRef};
+        use ss2_physics::query::{ColliderId, DynamicCollider};
+        use ss2_physics::spatial::Layers;
+        let mut room = LevelScene::test_room();
+        let mut taller = room.models[room.instances[5].model as usize].clone();
+        for p in &mut taller.collision.as_mut().unwrap().positions {
+            p.y *= 2.0;
+        }
+        room.models.push(taller);
+        room.breakables = vec![Breakable {
+            placement: PlacementRef::Static(5),
+            phases: vec![room.models.len() as u32 - 1],
+        }];
+        let ranges = breakable_triangles(&room).unwrap();
+        let mut world = build_static(&room).unwrap();
+        // A grid of rays over the whole room.
+        let heights = |world: &QueryWorld| -> Vec<Option<f32>> {
+            (-40..=40)
+                .flat_map(|x| (-40..=40).map(move |z| (x, z)))
+                .map(|(x, z)| down_from(x as f32 * 0.25, z as f32 * 0.25, world))
+                .collect()
+        };
+        let new = heights(&world);
+        world.set_static_solid(&[(ranges[0][0].clone(), false), (ranges[0][1].clone(), true)]);
+        world.set_dynamic(vec![DynamicCollider {
+            id: ColliderId(1),
+            layers: Layers::ALL,
+            shape: Shape::Sphere { radius: 1.0 },
+            position: Vec3::new(0.0, 1.0, 6.0),
+            material: PhysMaterialId(0),
+        }]);
+        assert_ne!(heights(&world), new, "it was played in");
+        as_built(&room, &mut world).unwrap();
+        assert_eq!(heights(&world), new);
+        // Twice is the same as once, and so is one nothing broke in.
+        as_built(&room, &mut world).unwrap();
+        assert_eq!(heights(&world), new);
     }
 }

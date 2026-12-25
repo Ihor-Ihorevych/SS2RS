@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::level_records::LevelRecords;
 use ss2_game::campaign::PlayerCarry;
-use ss2_game::play::PlaySession;
+use ss2_game::play::{PlaySession, ReadState};
 use ss2_game::rules::GameMode as _;
 use ss2_game::save_game::{SaveDraft, SaveGame, SaveInfo, SaveProgress, SaveTotals};
 use ss2_game::weapon_switch::PlayerWeapons;
@@ -65,12 +65,13 @@ fn can_save(playing: &Playing) -> bool {
 /// Lay `save` over the level just started: its session and, if it has them, its weapons.
 pub(super) fn apply_save(
     save: SaveGame,
+    state: ReadState,
     session: &mut PlaySession,
     weapons: &mut Option<PlayerWeapons>,
     combo_weapons: bool,
 ) -> Result<(), String> {
     session
-        .load_state(&save.state)
+        .lay_state(state)
         .map_err(|e| save.explain(e).to_string())?;
     if weapons.is_some()
         && let Some(mut saved) = save.weapons
@@ -324,7 +325,7 @@ impl App {
         let path = path
             .filter(|path| path.is_file())
             .ok_or_else(|| "there is no saved game".to_string())?;
-        let (save, from_backup) = SaveGame::read_or_backup(&path).map_err(|e| e.to_string())?;
+        let (mut save, from_backup) = SaveGame::read_or_backup(&path).map_err(|e| e.to_string())?;
         let id = save.info.level_id.clone();
         // T08-022c: a level this game does not have (a mod that is gone) must not end the game being played for a
         // picker that says nothing.
@@ -351,11 +352,13 @@ impl App {
             }
             return Ok(());
         }
-        save.check_state().map_err(|e| e.to_string())?;
+        let state = save.read_state().map_err(|e| e.to_string())?;
         self.pending_carry = None;
         self.start_loading(&id);
+        // It is read: the level loads with that much less in memory.
+        save.state = Vec::new();
         // After `start_loading`, which forgets a load that was given up.
-        self.pending_load = Some(save);
+        self.pending_load = Some((save, state));
         if from_backup {
             tell_of_backup(&path);
         }

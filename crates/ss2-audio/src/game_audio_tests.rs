@@ -329,6 +329,27 @@ fn ending_a_level_stops_the_voices_and_drops_the_sounds() {
     assert!(r.audio.is_playing(voice));
 }
 
+/// T02-049: the same level begins again: it is as silent as at a level's end, and what it had read plays at once.
+#[test]
+fn a_level_that_begins_again_is_silent_and_keeps_its_sounds() {
+    let mut r = rig(
+        &[("loop.wav", tone(RATE, 4_800, 0.5))],
+        BankConfig::default(),
+    );
+    let id = r.audio.resources().sound("loop.wav");
+    assert!(r.audio.wait_loaded(WAIT));
+    let voice = r.audio.play(id, &PlayParams::sfx().looped()).unwrap();
+    r.audio.play_music(id, Duration::ZERO);
+    r.run(5_000);
+    r.audio.stop_level(Duration::from_millis(20));
+    r.run(10_000);
+    assert!(!r.audio.is_playing(voice));
+    assert_eq!(r.audio.current_music(), None);
+    assert_eq!(r.audio.resources().sound("loop.wav"), id);
+    let voice = r.audio.play(id, &PlayParams::sfx()).unwrap();
+    assert!(r.audio.is_playing(voice), "nothing to wait for");
+}
+
 /// A real sound of the install through `GameAudio` to the captured device output (data-gated): present, the right length, and the
 /// shape of the decoded source (the engine resamples 44.1 kHz to the device's 48 kHz).
 #[test]

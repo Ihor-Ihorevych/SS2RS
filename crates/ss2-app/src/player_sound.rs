@@ -88,6 +88,15 @@ pub(crate) struct PlayerAudio {
 }
 
 impl PlayerAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing sounds.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            book: self.book,
+            steps: self.steps.begun_anew(),
+            ..Self::new(Vec::new())
+        }
+    }
+
     /// For a level whose static materials are `materials`.
     pub(crate) fn new(materials: Vec<String>) -> Self {
         Self {

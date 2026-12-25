@@ -508,7 +508,8 @@ of the 1,028 slots other than 1). `ss2_world::scene::Attachment` gains `stretch:
 it with its materials and textures to the scene's tables and places it in `LevelScene::movable.instances`. The game
 adds in this way what a model a script destroys turns into, at the same place and for the same entity serial, and
 draws and collides only the one of the two that is there (`ss2_game::play::add_destruction_substitutes`). Nothing
-existing changes.
+existing changes. (T02-049: the placements that turn into one model share it in the scene, `add_movable_substitute`;
+the renderer has always drawn placements that share a model, so nothing changes there either.)
 
 ### Amendment 14: ground crumbs (T04-064)
 

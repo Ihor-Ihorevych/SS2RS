@@ -439,6 +439,20 @@ impl ItemModelCache {
         Self::default()
     }
 
+    /// The models for another game in the same level (T02-049): no item has turned yet.
+    pub(crate) fn begun_anew(self) -> Self {
+        let Self {
+            models,
+            parted,
+            born: _,
+        } = self;
+        Self {
+            models,
+            parted,
+            born: BTreeMap::new(),
+        }
+    }
+
     /// Add to `batches` the model at `model_path` at every one of `instances` (T09-160's debris), and to `glass` its
     /// glass parts (T04-087); nothing for a model that cannot be loaded.
     pub(crate) fn push(

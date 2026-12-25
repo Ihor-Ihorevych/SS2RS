@@ -54,11 +54,12 @@ fn parts(levels: &Levels, mut level: LoadedLevel) -> Vec<(&'static str, u64)> {
         particles,
     } = *prepared;
     if let Some((particles, vfs)) = particles.zip(levels.vfs()) {
-        let effects = digest(|d| particles.fingerprint(d).unwrap());
+        let read = |p: &LevelParticles| digest(|d| p.fingerprint(true, d).unwrap());
+        let effects = read(&particles);
         out.push(("effects", effects));
         // Those a saved game has, whose state is laid over the level's: here it is the level's own.
         let anew = particles.begun_anew(session.scene(), session.gameplay(), vfs);
-        assert_eq!(digest(|d| anew.fingerprint(d).unwrap()), effects);
+        assert_eq!(read(&anew), effects);
     }
     let state = |session: &PlaySession| digest(|d| d.0.write(&session.save_state().unwrap()));
     out.push(("session", state(&session)));

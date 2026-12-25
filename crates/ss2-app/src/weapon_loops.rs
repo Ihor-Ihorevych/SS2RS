@@ -138,6 +138,14 @@ pub(crate) struct SawAudio {
 }
 
 impl SawAudio {
+    /// Another game in the same level (T02-049): what was read is kept, the saw is not up.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sounds: self.sounds,
+            ..Self::default()
+        }
+    }
+
     /// Read the saw's sounds and ask the bank for them, so they are there by the first press.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         if self.sounds.is_some() {
@@ -291,6 +299,14 @@ fn beam_choices(audio: &mut dyn Audio, vfs: &dyn Vfs) -> Result<BeamChoices, Str
 }
 
 impl BeamAudio {
+    /// Another game in the same level (T02-049): what was read is kept, the beam is off.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sounds: self.sounds,
+            ..Self::default()
+        }
+    }
+
     /// Read the gun's sounds and ask the bank for them.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         if self.sounds.is_none() {
@@ -392,6 +408,14 @@ impl Default for ChargeAudio {
 }
 
 impl ChargeAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing charges.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sounds: self.sounds,
+            ..Self::default()
+        }
+    }
+
     /// Ask the bank for the charge sounds, so they are there by the first press.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         for weapon in CHARGING_WEAPONS {
@@ -494,6 +518,16 @@ pub(crate) struct ContactAudio {
 }
 
 impl ContactAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing touches anything.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            choices: self.choices,
+            puppets: self.puppets,
+            models: self.models,
+            ..Self::with_range(self.materials, self.range)
+        }
+    }
+
     /// For a level whose static materials are `materials`.
     pub(crate) fn new(materials: Vec<String>) -> Self {
         Self::with_range(materials, CONTACT_RANGE)
