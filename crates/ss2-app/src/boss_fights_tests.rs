@@ -1125,8 +1125,21 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                     }
                 }
                 Action::Leave => {
+                    // Out of the arena, and left alone there for 40 s while the fight goes on without him.
                     let feet = d.session().feet();
                     d.teleport(feet + Vec3::new(3000.0, 200.0, 0.0));
+                    d.set_firing(false);
+                    let until = d.time() + 40.0;
+                    while d.time() < until && d.on_level() {
+                        let before = d.refill;
+                        if !d.frame() {
+                            break;
+                        }
+                        if d.playing().is_some() {
+                            w.observe(&d, before);
+                        }
+                    }
+                    w.say(&d, &format!("the player has been away for 40 s: {}", snapshot(&d)));
                 }
                 Action::SaveLoad => {
                     let folder = tempfile::tempdir().expect("a folder");
