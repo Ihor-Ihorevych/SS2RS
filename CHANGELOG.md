@@ -290,6 +290,7 @@ mod author.
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
+- Options: "Maximum decals" and the three connection rows of the Network page (connection type, Max BPS) are gone from the screens, because nothing in the game reads them; F12 (the screenshot key) can no longer be given to an action, where it would never have worked; a window size saved on a bigger screen no longer opens a window larger than yours; and one value in `settings.toml` or one action in `bindings.toml` that cannot be read now costs that setting only, not all your options (T10-168).
 - Models change to their coarser shapes at the distances your original game uses: the `ren_fLODBias` of its `Sam2.ini` (a quarter at the highest quality, so detail stays four times as far) is now followed.
 - The mental fighters no longer brake or back up for a goal behind them: they fly on at full speed and come round, as in the original. The dropship and the bomber, turning as hard as they can for long, slow down sooner for a point they cannot turn to.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).

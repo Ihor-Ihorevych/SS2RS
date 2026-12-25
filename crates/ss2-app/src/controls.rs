@@ -314,6 +314,12 @@ pub(crate) fn pad_name_of(binding: Binding) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// Whether the game keeps `binding` for itself, so that it never reaches an action (T10-168): F12 takes a screenshot wherever the player is, in a level
+/// too, where everything else goes to the controls. A key bound to an action would do nothing when pressed.
+pub(crate) fn is_reserved(binding: Binding) -> bool {
+    matches!(binding, Binding::Key(KeyCode::F12))
+}
+
 /// What an input means to a key row that waits for something to bind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Capture {
@@ -332,6 +338,10 @@ pub(crate) enum Capture {
 pub(crate) fn capture_of(input: &InputEvent, pad: bool) -> Capture {
     let named = |name: Option<String>| name.map_or(Capture::Wait, |n| Capture::Take(Some(n)));
     match *input {
+        // The key of the screenshot stays the game's: the row goes on waiting and the screenshot is taken (T10-168).
+        InputEvent::Key {
+            key, pressed: true, ..
+        } if is_reserved(Binding::Key(key)) => Capture::Pass,
         InputEvent::Key {
             key: KeyCode::Escape,
             pressed: true,
@@ -440,6 +450,36 @@ fn is_pad(binding: Binding) -> bool {
 }
 
 // ------------------------------------------------------------------------ the map
+
+/// The actions of the text of a `bindings.toml`. An action whose line is not understood (a key of a newer build, a typing mistake) is left out and keeps its
+/// standard keys, the others are read as they stand (T10-168); only text that is no TOML at all, or has no `actions`, is refused.
+fn read_bindings(text: &str) -> Result<ActionMap, String> {
+    let whole = toml::from_str::<ActionMap>(text);
+    let Err(first) = whole else {
+        return whole.map_err(|e| e.to_string());
+    };
+    let table: toml::Table = text.parse().map_err(|_| first.to_string())?;
+    let Some(toml::Value::Table(actions)) = table.get("actions") else {
+        return Err(first.to_string());
+    };
+    let mut kept = toml::Table::new();
+    for (name, value) in actions {
+        let mut one = toml::Table::new();
+        one.insert(name.clone(), value.clone());
+        let mut file = toml::Table::new();
+        file.insert("actions".to_owned(), toml::Value::Table(one));
+        if file.try_into::<ActionMap>().is_ok() {
+            kept.insert(name.clone(), value.clone());
+        } else {
+            tracing::warn!(
+                "the bindings of {name:?} are not understood; it keeps its standard keys"
+            );
+        }
+    }
+    let mut file = toml::Table::new();
+    file.insert("actions".to_owned(), toml::Value::Table(kept));
+    file.try_into::<ActionMap>().map_err(|e| e.to_string())
+}
 
 /// The bindings of every action.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -617,7 +657,12 @@ impl KeyMap {
             .filter(|b| is_pad(*b))
             .collect();
         self.map.clear(action);
-        for b in keys.iter().copied().chain(pads) {
+        for b in keys
+            .iter()
+            .copied()
+            .filter(|b| !is_reserved(*b))
+            .chain(pads)
+        {
             self.map.bind(action, b);
         }
     }
@@ -655,7 +700,7 @@ impl KeyMap {
         for name in named {
             if ACTIONS.iter().any(|a| a.id == name) {
                 self.map.clear(&name);
-                for &b in file.bindings(&name) {
+                for &b in file.bindings(&name).iter().filter(|b| !is_reserved(**b)) {
                     self.map.bind(name.as_str(), b);
                 }
             }
@@ -698,7 +743,7 @@ impl KeyMap {
                 .get("revision")?
                 .as_integer()
         };
-        match toml::from_str::<ActionMap>(&text) {
+        match read_bindings(&text) {
             Ok(file) => self
                 .with_file(&file)
                 .with_added(revision(&text).unwrap_or(0)),
