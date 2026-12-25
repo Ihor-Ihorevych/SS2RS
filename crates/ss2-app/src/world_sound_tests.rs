@@ -43,7 +43,7 @@ fn a_model_prepared_ahead_is_heard_breaking_without_its_file() {
     let vfs = ss2_vfs::MemoryVfs::new();
     let mut audio = NullAudio::new();
     let mut fight = FightAudio::new(Vec::new());
-    fight.prepare_break(&mut audio, "Models/Crate.mdl", Some(&config));
+    fight.prepare_break(&mut audio, &vfs, "Models/Crate.mdl", Some(&config));
     for (model, heard) in [("models/other.mdl", 0), ("models/crate.mdl", 1)] {
         let broke = WorldSound::Broke {
             model: model.into(),
@@ -223,4 +223,113 @@ fn a_dust_projectile_raises_the_materials_dust_on_the_world_only() {
     assert!(dust_of(&burst(None), "Dust").is_none(), "open air");
     // `msr_fDustHotSpot`, `msr_fDustFallOff`: not the bullet's 30 m.
     assert_eq!(DUST_RANGE, (1.0, 20.0));
+}
+
+fn taught(path: &str, looped: bool) -> [Alternative; 1] {
+    [Alternative {
+        path: path.to_owned(),
+        weight: 1,
+        volume: 1.0,
+        pitch: 1.0,
+        variation: 0.0,
+        looped,
+        front_blend: false,
+    }]
+}
+
+/// T06-069: a rocket sounds until it bursts (its file is 0.9 s long), as its scheme says; a grenade's launch is heard once.
+#[test]
+fn a_flying_sound_loops_when_the_scheme_says_so() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    let mut table = BTreeMap::new();
+    for (model, looped) in [("rocket.mdl", true), ("grenade.mdl", false)] {
+        fight
+            .book
+            .teach(&mut audio, model, TRAIL_EVENT, &taught("fly.wav", looped));
+        let range = SPAWN_RANGE;
+        table.insert(
+            ProjectileSource::of(model),
+            ProjectileSounds {
+                model: model.to_owned(),
+                flying: range,
+                explosion: range,
+                surface_event: String::new(),
+            },
+        );
+    }
+    fight.projectiles = Some(table);
+    let view = |id, model| ProjectileView {
+        id: ProjectileId(id),
+        source: ProjectileSource::of(model),
+        position: Vec3::ZERO,
+        velocity: Vec3::X,
+        fire_power: 0.0,
+        facing: Vec3::X,
+        age: 0.0,
+        homing: false,
+        turned: ss2_core::math::Quat::IDENTITY,
+        touched_at: None,
+    };
+    let live = [view(1, "rocket.mdl"), view(2, "grenade.mdl")];
+    fight.fight(&mut audio, &vfs, &[], &live);
+    let looped = |fight: &FightAudio, id| {
+        let voice = fight.flying[&ProjectileId(id)].unwrap();
+        audio.voice(voice).unwrap().1.looped
+    };
+    assert_eq!((looped(&fight, 1), looped(&fight, 2)), (true, false));
+}
+
+/// T06-069: a barrel has no sound in its destruction configuration: what is heard of its break is its scheme's.
+#[test]
+fn a_break_plays_what_the_models_scheme_has_for_it() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    let blast = taught("blast.wav", false);
+    fight
+        .book
+        .teach(&mut audio, "barrel.mdl", DESTRUCTION_EVENT, &blast);
+    fight
+        .book
+        .teach(&mut audio, "pot.mdl", DESTRUCTION_EVENT, &[]);
+    for model in ["barrel.mdl", "pot.mdl"] {
+        fight.destruction.insert(model.to_owned(), Vec::new());
+    }
+    let broke = |model: &str| WorldSound::Broke {
+        model: model.to_owned(),
+        position: Vec3::X,
+    };
+    fight.world(&mut audio, &vfs, &[broke("pot.mdl")]);
+    assert_eq!(audio.playing_count(), 0);
+    fight.world(&mut audio, &vfs, &[broke("barrel.mdl")]);
+    let voice = fight.breaks.playing[0];
+    let at = audio.voice(voice).unwrap().1.spatial.unwrap();
+    assert_eq!(
+        (at.position, at.min_distance, at.max_distance),
+        (Vec3::X, 5.0, 75.0)
+    );
+}
+
+/// T06-069: a sound that has ended takes no place, so nothing that still plays is cut for the next one.
+#[test]
+fn only_a_full_pool_cuts_the_oldest_that_plays() {
+    let mut audio = NullAudio::new();
+    let sound = audio.resources().sound("a.wav");
+    let mut voices = Voices::new(2);
+    let mut play = |audio: &mut NullAudio| {
+        voices.play(audio, sound, &PlayParams::sfx());
+        *voices.playing.last().unwrap()
+    };
+    let long = play(&mut audio);
+    for _ in 0..5 {
+        let short = play(&mut audio);
+        assert!(audio.end_voice(short));
+        assert!(audio.is_playing(long));
+    }
+    let second = play(&mut audio);
+    let third = play(&mut audio);
+    assert!(!audio.is_playing(long), "no room: the oldest goes");
+    assert!(audio.is_playing(second) && audio.is_playing(third));
 }

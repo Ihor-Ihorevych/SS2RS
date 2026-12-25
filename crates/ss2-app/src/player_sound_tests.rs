@@ -75,3 +75,21 @@ fn who_has_no_voice_of_its_own_speaks_as_sam() {
     assert_eq!(player.speakers[&other].0, "yollanda");
     assert_eq!(player.voice_model(Some(PlayerSlot(2))), PLAYER_MODEL);
 }
+
+/// T06-069: a life more is heard, and one that came by score with a second sound.
+#[test]
+fn an_extra_life_is_heard() {
+    let mut audio = ss2_audio_api::NullAudio::new();
+    let mut player = PlayerAudio::new(Vec::new());
+    player.extra_life(&mut audio, true);
+    assert_eq!(audio.playing_count(), 0, "no file names them");
+    let (life, score) = (
+        audio.resources().sound("life.wav"),
+        audio.resources().sound("score.wav"),
+    );
+    player.lives = [Some(life), Some(score)];
+    player.extra_life(&mut audio, false);
+    assert_eq!(audio.playing_count(), 1);
+    player.extra_life(&mut audio, true);
+    assert_eq!(audio.playing_count(), 3);
+}

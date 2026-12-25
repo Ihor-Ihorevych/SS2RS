@@ -1346,6 +1346,30 @@ impl GameplayWorld {
         Some((model, *self.anims.static_ranges.get(&id)?))
     }
 
+    /// Every static model entity with the model files it may show: the one placed, then those its broken phases put in
+    /// its place (T06-069).
+    pub fn static_model_files(&self) -> impl Iterator<Item = (EntityId, Vec<&str>)> + '_ {
+        self.anims.static_models.iter().map(|(&id, placed)| {
+            let mut files: Vec<&str> = placed.as_deref().into_iter().collect();
+            if let Some(breakable) = self.static_breakable(id) {
+                files.extend(breakable.models().filter(|m| Some(*m) != placed.as_deref()));
+            }
+            (id, files)
+        })
+    }
+
+    /// The model file static model `id` shows now: the placed one or that of its broken phase; `None` when nothing is
+    /// left of it, when it was taken away, and for any other entity. One that a script hides still counts (T06-069).
+    #[must_use]
+    pub fn static_model_now(&self, id: EntityId) -> Option<&str> {
+        let placed = self.anims.static_models.get(&id)?.as_deref();
+        self.model.world_transform(id).ok()?;
+        match self.static_breakable(id) {
+            Some(breakable) => breakable.model(),
+            None => placed,
+        }
+    }
+
     /// The static model entity whose serial in the level file is `serial` (`CEntity.1`), the link
     /// from a baked placement ([`ss2_world::scene::SkinnedInstance::entity`]) to its entity.
     #[must_use]

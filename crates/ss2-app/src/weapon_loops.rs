@@ -47,13 +47,15 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::SoundRng;
 use crate::model_sounds::{Alternative, event_alternatives, model_scheme};
+use crate::world_sound::Voices;
 
 /// `msr_fSawHotSpot` and `msr_fSawFallOff` of the global parameters' material sound ranges
 /// (`docs/re/helper-classes-params.md`): full volume to the first, silent past the second.
 const CONTACT_RANGE: (f32, f32) = (1.0, 35.0);
 /// The most contact sounds at once. **Chosen:** the original gives every contact its own effect
-/// entity, up to twenty a second.
-const CONTACT_VOICES: usize = 8;
+/// entity, up to twenty a second. The mixer chooses which of them are heard, by loudness (T06-069; it was 8, taken in turn:
+/// the steps of a horde far away cut those of the enemy beside the player).
+const CONTACT_VOICES: usize = 32;
 
 /// How long a sound that is cut off by the next one on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
@@ -488,8 +490,7 @@ pub(crate) struct ContactAudio {
     models: BTreeMap<String, Option<String>>,
     /// Hot spot and fall-off of what is played, metres.
     range: (f32, f32),
-    voices: [Option<VoiceId>; CONTACT_VOICES],
-    next: usize,
+    voices: Voices,
     rng: SoundRng,
 }
 
@@ -507,8 +508,7 @@ impl ContactAudio {
             choices: BTreeMap::new(),
             puppets: BTreeMap::new(),
             models: BTreeMap::new(),
-            voices: [None; CONTACT_VOICES],
-            next: 0,
+            voices: Voices::new(CONTACT_VOICES),
             rng: SoundRng::new(0x5A11_5A11),
         }
     }
@@ -666,25 +666,13 @@ impl ContactAudio {
         let chosen = chosen.clone();
         let mut params = contact_params(&chosen, point, range, u);
         params.volume *= gain;
-        let slot = self.next;
-        self.next = (slot + 1) % CONTACT_VOICES;
-        if let Some(old) = self.voices[slot].take() {
-            audio.stop(old, CUT);
-        }
-        match audio.play(sound, &params) {
-            Ok(voice) => self.voices[slot] = Some(voice),
-            Err(why) => tracing::warn!("contact sound not played: {why}"),
-        }
+        self.voices.play(audio, sound, &params);
     }
 
     /// How many contact sounds are playing.
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
-        self.voices
-            .iter()
-            .flatten()
-            .filter(|v| audio.is_playing(**v))
-            .count()
+        self.voices.playing(audio)
     }
 }
 

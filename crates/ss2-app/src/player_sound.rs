@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ss2_audio_api::{Audio, PlayParams, Priority, VoiceId};
+use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, VoiceId};
 use ss2_game::combat_fx::{Surface, SurfaceImpact};
 use ss2_game::coop::PlayerSlot;
 use ss2_game::weapon_contact::WeaponContact;
@@ -29,7 +29,7 @@ use crate::world_sound::{SchemeBook, Voices, choose};
 /// The player's model; its sound scheme holds the voice.
 pub(crate) const PLAYER_MODEL: &str = "Content/SeriousSam2/Models/Player/SeriousSam/SeriousSam.mdl";
 /// The events asked of the bank when a level starts.
-const VOICE_EVENTS: [&str; 18] = [
+pub(crate) const VOICE_EVENTS: [&str; 18] = [
     "ObjectGrab",
     "ObjectThrowPrepare",
     "ObjectThrow",
@@ -82,6 +82,8 @@ pub(crate) struct PlayerAudio {
     listener: ss2_core::math::Vec3,
     /// The diving loop while it plays.
     diving: Option<VoiceId>,
+    /// What a life added sounds like, and what a life by score sounds like with it (T06-069).
+    lives: [Option<SoundId>; 2],
     /// Who each player looks like and the model whose voice that is; `None` is the listener.
     speakers: BTreeMap<Option<PlayerSlot>, (String, String)>,
     rng: SoundRng,
@@ -98,6 +100,7 @@ impl PlayerAudio {
             others: Voices::new(6),
             listener: ss2_core::math::Vec3::ZERO,
             diving: None,
+            lives: [None; 2],
             speakers: BTreeMap::new(),
             rng: SoundRng::new(0x9A7_0030),
         }
@@ -118,6 +121,17 @@ impl PlayerAudio {
             self.book.choices(audio, vfs, &model, PICKUP_EVENT);
         }
         self.steps.prepare(audio, vfs, STEP_EVENT);
+        self.lives = ss2_game::world_sounds::read_extra_life_sounds(vfs)
+            .map(|path| Some(audio.resources().sound(&path?)));
+    }
+
+    /// The listener has a life more, `by_score` or found.
+    pub(crate) fn extra_life(&mut self, audio: &mut dyn Audio, by_score: bool) {
+        let sounds = self.lives.iter().take(1 + usize::from(by_score));
+        for sound in sounds.flatten() {
+            let params = PlayParams::sfx().with_priority(Priority::HIGH);
+            self.pickups.play(audio, *sound, &params);
+        }
     }
 
     /// Who the players look like now (`None`: the listener), by the choice of [`ss2_game::player_look`]. A

@@ -518,7 +518,7 @@ impl Entry {
         if let Some(particles) = playing.particles.as_mut() {
             particles.prepare_break(vfs, model, config.as_ref());
         }
-        sound.prepare_break(&mut playing.sounds, model, config.as_ref());
+        sound.prepare_break(&mut playing.sounds, vfs, model, config.as_ref());
         let pieces = playing.debris.prepare_break(model, config);
         let pieces: Vec<Step> = pieces.into_iter().map(Step::Piece).collect();
         self.read_ahead(pieces.iter());

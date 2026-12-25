@@ -2,12 +2,14 @@
 //! what a flying projectile and its burst sound like, what a pellet's hit sounds like, and what breaks.
 //!
 //! * A **projectile** plays two events of its **model's sound scheme**, the same names as its particle effects:
-//!   `Flying` as a sound that follows it (looped when the scheme says so) and `Explosion` where it bursts, each heard as far as the projectile's
+//!   `Flying` as a sound that follows it (looped when the scheme says so, as nearly all do: T06-069) and `Explosion` where it bursts, each heard as far as the projectile's
 //!   parameter file says (`ss2_game::combat_fx_data::projectile_sounds`).
 //! * A **pellet** plays `BulletHit` of the sound scheme of the material it meets ([`ContactAudio`]), at most
 //!   [`IMPACTS_PER_FRAME`] of one frame's.
 //! * A **puppet that explodes** plays `Explode` of its model's scheme and the sounds of its model's destruction
-//!   configuration; a **prop phase that breaks** plays its destruction sounds.
+//!   configuration; a **prop phase that breaks** plays its destruction sounds and, of its model's scheme, [`DESTRUCTION_EVENT`]: all
+//!   that is heard of a barrel (T06-069). The original cuts the second short on a prop that a spawner made, as it is taken away at
+//!   once; here it is heard (a **stand-in**).
 //! * A **spawn effect** plays its sound where the enemy is about to appear; one that a projectile carries
 //!   (an egg, a blob of vomit) is heard bursting where the enemy appears, as its flight is not modelled.
 //!
@@ -54,14 +56,24 @@ const PUPPET_RANGE: SoundRange = SoundRange {
 };
 /// The most pellet impacts heard of one frame (a shotgun's pellets land together). **Chosen.**
 const IMPACTS_PER_FRAME: usize = 3;
-/// The most flying loops at once. **Chosen.**
-const MAX_FLYING: usize = 12;
-/// The most explosions, and the most breaking sounds, at once; a further one cuts the oldest. **Chosen.**
-const BURST_VOICES: usize = 10;
+/// The most flying loops at once: a bound, as [`BURST_VOICES`] (it was 12, and the thirteenth rocket flew without a sound however
+/// near it was). **Chosen.**
+const MAX_FLYING: usize = 48;
+/// The most explosions, and the most breaking sounds, at once; a further one cuts the oldest. Only a bound: which of them are
+/// heard in a big fight is the mixer's choice, by loudness (T06-069; it was 10, taken in turn, so that a row of far explosions cut
+/// a near one). **Chosen.**
+const BURST_VOICES: usize = 48;
 /// How long a sound that is cut off fades out.
 const CUT: Duration = Duration::from_millis(15);
 /// The event of a puppet model's scheme played as it explodes (`DoExplode`).
 const EXPLODE_EVENT: &str = "Explode";
+/// The event of a prop's or a placed model's scheme played as it breaks (`ExecuteDestruction`).
+pub(crate) const DESTRUCTION_EVENT: &str = "Destruction";
+/// `ggp_fDestructionSoundHotSpot` and `ggp_fDestructionSoundFallOff` of the global parameters: how far that is heard.
+const DESTRUCTION_RANGE: SoundRange = SoundRange {
+    hot_spot: 5.0,
+    fall_off: 75.0,
+};
 
 /// What one event may play, with the sounds asked of the bank.
 pub(crate) type Choices = Vec<(SoundId, Alternative)>;
@@ -104,6 +116,43 @@ impl SchemeBook {
     ) -> Option<(SoundId, PlayParams)> {
         let silent = self.silence(vfs, model, event);
         choose_or_silence(self.choices(audio, vfs, model, event), silent, rng)
+            .map(|(sound, _, params)| (sound, params))
+    }
+
+    /// [`Self::draw`] for a source whose owner keeps its voice and ends it: the sound loops when the scheme says so.
+    pub(crate) fn draw_source(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        model: &str,
+        event: &str,
+        rng: &mut SoundRng,
+    ) -> Option<(SoundId, PlayParams)> {
+        let silent = self.silence(vfs, model, event);
+        choose_or_silence(self.choices(audio, vfs, model, event), silent, rng).map(
+            |(sound, looped, mut params)| {
+                params.looped = looped;
+                (sound, params)
+            },
+        )
+    }
+
+    /// A test says what `event` of `model` plays, instead of a file.
+    #[cfg(test)]
+    pub(crate) fn teach(
+        &mut self,
+        audio: &mut dyn Audio,
+        model: &str,
+        event: &str,
+        alternatives: &[Alternative],
+    ) {
+        let key = (model.to_ascii_lowercase(), event.to_owned());
+        self.silences.insert(key.clone(), 0);
+        let choices = alternatives
+            .iter()
+            .map(|a| (audio.resources().sound(&a.path), a.clone()))
+            .collect();
+        self.events.insert(key, choices);
     }
 
     /// Whether the model file `model` has a sound scheme that is there: one inside the file, or a file that
@@ -120,6 +169,15 @@ impl SchemeBook {
             }
             Some(SchemeRef::None) | None => false,
         }
+    }
+
+    /// Whether the sound scheme of the model file `model` has a sound for `event`; asks the bank for nothing.
+    pub(crate) fn has(&mut self, vfs: &dyn Vfs, model: &str, event: &str) -> bool {
+        self.schemes
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| read_scheme(vfs, model))
+            .as_ref()
+            .is_some_and(|scheme| !event_alternatives(vfs, scheme, event).is_empty())
     }
 
     /// The alternatives of `event` in the sound scheme of the model file `model`.
@@ -159,15 +217,16 @@ fn read_scheme(vfs: &dyn Vfs, model: &str) -> Option<SchemeRef<SoundScheme>> {
 
 /// One of `choices` by weight as what to play, with the alternative's volume and varied pitch.
 pub(crate) fn choose(choices: &Choices, rng: &mut SoundRng) -> Option<(SoundId, PlayParams)> {
-    choose_or_silence(choices, 0, rng)
+    choose_or_silence(choices, 0, rng).map(|(sound, _, params)| (sound, params))
 }
 
-/// [`choose`] with `silent` as the weight of playing nothing.
+/// [`choose`] with `silent` as the weight of playing nothing, and whether the scheme says that the sound loops (how to play it
+/// does not: most who ask do not end what they start).
 fn choose_or_silence(
     choices: &Choices,
     silent: u32,
     rng: &mut SoundRng,
-) -> Option<(SoundId, PlayParams)> {
+) -> Option<(SoundId, bool, PlayParams)> {
     let roll = rng.next_f32();
     let u = rng.next_f32();
     let voiced: u32 = choices.iter().map(|(_, a)| a.weight).sum();
@@ -176,7 +235,7 @@ fn choose_or_silence(
         return None;
     }
     let (sound, alt) = pick(choices, at / voiced as f32)?;
-    Some((*sound, alt.params(u)))
+    Some((*sound, alt.looped, alt.params(u)))
 }
 
 /// What a burst raises of the surface it met: its projectile's `surface_event` of the level's material
@@ -222,28 +281,29 @@ pub(crate) fn placed(mut params: PlayParams, position: Vec3, range: SoundRange) 
     params
 }
 
-/// A fixed number of voices taken in turn: a further sound cuts the oldest.
+/// So many voices at once: a further sound cuts the oldest of those still playing.
 pub(crate) struct Voices {
-    slots: Vec<Option<VoiceId>>,
-    next: usize,
+    /// Oldest first.
+    playing: Vec<VoiceId>,
+    most: usize,
 }
 
 impl Voices {
     pub(crate) fn new(count: usize) -> Self {
         Self {
-            slots: vec![None; count.max(1)],
-            next: 0,
+            playing: Vec::new(),
+            most: count.max(1),
         }
     }
 
     pub(crate) fn play(&mut self, audio: &mut dyn Audio, sound: SoundId, params: &PlayParams) {
-        let slot = self.next;
-        self.next = (slot + 1) % self.slots.len();
-        if let Some(old) = self.slots[slot].take() {
-            audio.stop(old, CUT);
+        // What has ended, or was too quiet to be mixed, takes no place.
+        self.playing.retain(|voice| audio.is_playing(*voice));
+        while self.playing.len() >= self.most {
+            audio.stop(self.playing.remove(0), CUT);
         }
         match audio.play(sound, params) {
-            Ok(voice) => self.slots[slot] = Some(voice),
+            Ok(voice) => self.playing.push(voice),
             Err(why) => tracing::warn!("sound not played: {why}"),
         }
     }
@@ -251,9 +311,8 @@ impl Voices {
     /// How many voices are playing.
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
-        self.slots
+        self.playing
             .iter()
-            .flatten()
             .filter(|v| audio.is_playing(**v))
             .count()
     }
@@ -340,7 +399,18 @@ impl FightAudio {
         let models: BTreeSet<String> = models.into_iter().collect();
         for model in models {
             self.destruction_of(audio, vfs, &model);
+            self.prepare_destruction(audio, vfs, &model);
         }
+    }
+
+    /// Ask the bank for what the scheme of `model` has for its break.
+    pub(crate) fn prepare_destruction(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        model: &str,
+    ) {
+        self.book.choices(audio, vfs, model, DESTRUCTION_EVENT);
     }
 
     /// [`Self::prepare_breakables`] for one model whose destruction configuration is read already (`None`: it has
@@ -348,6 +418,7 @@ impl FightAudio {
     pub(crate) fn prepare_break(
         &mut self,
         audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
         model: &str,
         config: Option<&DestructionConfig>,
     ) {
@@ -356,6 +427,7 @@ impl FightAudio {
             .or_insert_with(|| {
                 config.map_or_else(Vec::new, |c| destruction_sounds(audio, c.sounds.clone()))
             });
+        self.prepare_destruction(audio, vfs, model);
     }
 
     /// Ask the bank for what the puppets of the parameter file `params` sound like when a bullet meets them and when
@@ -476,6 +548,13 @@ impl FightAudio {
             match event {
                 WorldSound::Broke { model, position } => {
                     self.broke(audio, vfs, model, *position);
+                    let drawn = self
+                        .book
+                        .draw(audio, vfs, model, DESTRUCTION_EVENT, &mut self.rng);
+                    if let Some((sound, params)) = drawn {
+                        let params = placed(params, *position, DESTRUCTION_RANGE);
+                        self.breaks.play(audio, sound, &params);
+                    }
                 }
                 // T09-246: the click of a shot with no shots left plays where the puppet stands.
                 WorldSound::Spawned { sound, position } | WorldSound::Click { sound, position } => {
@@ -611,9 +690,11 @@ impl FightAudio {
             if let Some(sounds) = sounds
                 && playing < MAX_FLYING
             {
-                let choices = self.book.choices(audio, vfs, &sounds.model, TRAIL_EVENT);
-                // Looped when the scheme says so: a grenade's is the one sound of its launch.
-                if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                // Looped when the scheme says so: a rocket's is, a grenade's is the one sound of its launch.
+                let drawn =
+                    self.book
+                        .draw_source(audio, vfs, &sounds.model, TRAIL_EVENT, &mut self.rng);
+                if let Some((sound, params)) = drawn {
                     let params = placed(params, projectile.position, sounds.flying);
                     started = audio
                         .play(sound, &params)
