@@ -658,6 +658,8 @@ impl Role {
             "4_4_bossarena" => Self::Kleerofski,
             "5_7_bossarena" => Self::Dragon,
             "6_5_bossarena" if env("SS2_BOSSES_PILOT").is_some() => Self::Pilot,
+            // `SS2_BOSSES_ONFOOT` (T09-877): the Transformer fought from the ground with what the player carries.
+            "6_5_bossarena" if env("SS2_BOSSES_ONFOOT").is_some() => Self::Generic,
             "6_5_bossarena" => Self::Transformer,
             "7_7_mental" => Self::Pyramid,
             "1_8_bossarena" if env("SS2_BOSSES_GUNS").is_some() => Self::Guns,
