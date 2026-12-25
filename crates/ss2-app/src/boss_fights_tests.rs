@@ -11,9 +11,12 @@
 //! | Variable | Meaning | Default |
 //! |---|---|---|
 //! | `SS2_BOSSES` | parts of the bosses' names (`kwongo`, `zumzum`, `chan`, `kleer`, `dragon`, `transformer`, `pyramid`), comma separated, or `all` | none: does nothing |
-//! | `SS2_BOSSES_STAGE` | `fight` (full health, start to the next level), `ammo` (what the arena gives), `death` (the player dies in each phase), `save` (quick save and load in each phase), `scene` (the boss is killed during a scene or a change of state), `leave` (the player leaves the arena), `coop` (two players), or `list` | `fight` |
+//! | `SS2_BOSSES_STAGE` | `fight` (full health, start to the next level), `death` (the player is killed at each change of the fight), `wound` (the boss is left with a sliver of health at each change and the fight goes on: killed during a phase change), `hit` (a huge single hit at each change), `leave` (the player is put out of the arena for 40 s at each change), `save` (quick save and load into a fresh app at each change, and the fight goes on from the load), `join` (a second player is seated at each change), or `list` | `fight` |
+//! | `SS2_BOSSES_PLAYERS` | how many players the fight starts with (the others are guests carried in) | 1 |
+//! | `SS2_BOSSES_DIFFICULTY` | `Tourist`, `Easy`, `Normal`, `Hard`, `Serious` | the profile's |
 //! | `SS2_BOSSES_MAX` | the game-time cap of one fight, in seconds | 1500 |
-//! | `SS2_BOSSES_LOADOUT` | `minigun` (the minigun, refilled when a place is taken) or `arena` (what the arena gives, nothing is refilled) | `minigun` |
+//! | `SS2_BOSSES_LOADOUT` | `minigun` (the minigun, refilled when a place is taken), `arena` (what the arena gives, nothing is refilled) or `full` (every weapon, ammunition at the cap, once) | `minigun` |
+//! | `SS2_BOSSES_CHAPTER` | the chapter to start the level at | the arena's first (the Pyramid: `Boss_Fight_Chapter`) |
 //!
 //! What the bot does that a player does not: it is put at a place with a clear line to the boss (a teleport) when
 //! its shots do not land, and its health is kept at the most (what is hurt is counted, not lived through).
