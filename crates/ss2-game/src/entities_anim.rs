@@ -239,6 +239,9 @@ pub(super) struct MacroAnims {
     static_clips: BTreeMap<EntityId, Arc<ModelClips>>,
     /// Each character kind's model clips and default lerp time, by parameter file.
     pub(super) puppet_clips: BTreeMap<String, (Arc<ModelClips>, f32)>,
+    /// How each character kind's upper body bends, by parameter file (T09-871); read again with the files, not saved.
+    #[serde(skip)]
+    pub(super) puppet_spines: BTreeMap<String, Arc<crate::spine_look::LookParams>>,
     playing: BTreeMap<EntityId, Vec<MacroAnimation>>,
     /// `en_idLatentAnim`: the clip the pending think removes when it fires.
     latent_clip: BTreeMap<EntityId, String>,
@@ -288,6 +291,7 @@ impl MacroAnims {
         for (params, clips) in &fresh.puppet_clips {
             self.puppet_clips.insert(params.clone(), clips.clone());
         }
+        self.puppet_spines.clone_from(&fresh.puppet_spines);
         for (id, clips) in &fresh.static_clips {
             self.static_clips.insert(*id, Arc::clone(clips));
         }
@@ -1061,9 +1065,9 @@ impl GameplayWorld {
             let record = p.brain.as_ref()?.attacks.swing_named(attack)?.clone();
             let (picked, lerp) = p.actions.swing_clip(&record.animation)?;
             p.actions.set_last_melee(attack);
-            Some((record, picked, lerp))
+            Some((record, picked, lerp, p.actions.table().cloned()))
         });
-        let Some((record, picked, lerp)) = swing else {
+        let Some((record, picked, lerp, table)) = swing else {
             return self.finish_wait_at_once(id, true);
         };
         // T09-020f: the clip's macro events are sent as those of a clip a script plays (the
@@ -1084,7 +1088,8 @@ impl GameplayWorld {
         self.owe_clip_events(id, events);
         self.anims.playing.remove(&id);
         let remaining = picked.seconds - lerp;
-        for planned in crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0), None)
+        for planned in
+            crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0), table.as_deref())
         {
             self.owe_blow(
                 planned.at,
@@ -1093,6 +1098,7 @@ impl GameplayWorld {
                     damage: planned.damage,
                     blow: planned.blow,
                 },
+                planned.joints,
             );
         }
         self.start_clip(
@@ -1608,6 +1614,39 @@ fn clip_moments(
 }
 
 impl GameplayWorld {
+    /// How many parts of `puppet`'s mechanism carry hulls, how many of them hang on a bone its upper body bends,
+    /// and how far the middle of a hull moves, metres, when the upper body is bent to its limit sideways and
+    /// upwards (T09-871); `None` for one without a spine file or hulls on bones. What the scenario tool tells.
+    #[cfg(test)]
+    pub(crate) fn spine_hulls(
+        &self,
+        puppet: &crate::entities::PuppetRuntime,
+    ) -> Option<(usize, usize, f32, f32)> {
+        use crate::spine_look::Aiming;
+        let params = puppet.params_path.as_deref()?;
+        let rig = self.anims.puppet_clips.get(params)?.0.bone_rig()?;
+        let spine = self.anims.puppet_spines.get(params)?;
+        let shift = |bend: (f32, f32)| {
+            let parts = rig.parts(&[], Some((spine, Aiming { model: 0.0, bend })));
+            puppet
+                .solids
+                .iter()
+                .filter_map(|s| {
+                    let moved = parts.iter().find(|m| m.part == s.part)?;
+                    let to = moved.moved.transform_point3(s.centre);
+                    Some(to.distance(s.centre) * puppet.puppet_stretch())
+                })
+                .fold(0.0, f32::max)
+        };
+        let (h, v) = (spine.limits.max_heading, spine.limits.max_pitch);
+        Some((
+            rig.hulled_count(),
+            rig.parts_on_spine(spine),
+            shift((h, 0.0)),
+            shift((0.0, v)),
+        ))
+    }
+
     /// T09-450: every living puppet whose hulls follow its bones takes the pose its own clips
     /// give ([`PuppetRuntime::follow_bones`]); called once a tick after the puppets have
     /// thought.
@@ -1630,7 +1669,11 @@ impl GameplayWorld {
                 .playing
                 .get(&puppet.entity)
                 .map_or(&[][..], Vec::as_slice);
-            puppet.follow_bones(rig, dt, scripts, macro_now);
+            let spine = puppet
+                .params_path
+                .as_deref()
+                .and_then(|p| anims.puppet_spines.get(p));
+            puppet.follow_bones(rig, spine.map(|s| &**s), dt, scripts, macro_now);
         }
     }
 }

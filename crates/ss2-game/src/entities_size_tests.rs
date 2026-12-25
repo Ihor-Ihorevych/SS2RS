@@ -618,3 +618,134 @@ fn a_bone_driven_puppet_takes_its_pose_from_its_own_clip_in_the_simulation() {
     assert_eq!(n, 0);
     assert!(close(centre, AT + Vec3::new(0.0, 2.0, 0.0) * s), "{centre}");
 }
+
+/// T09-871: what a shot meets of a bone-driven puppet is where its upper body is turned, as the picture and the
+/// barrels have it: the part of the arm that hangs on the bent bone.
+#[test]
+fn a_bone_driven_puppet_is_met_where_its_upper_body_is_turned() {
+    use crate::bone_pose::tests::rig;
+    use crate::spine_look::{Look, LookLimits, LookParams, SpineBone};
+    let arm = crate::hull::part_id("Arm");
+    let sphere = Primitive {
+        kind: 0,
+        centre: Vec3::new(1.0, 2.0, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [0.5, 0.0, 0.0],
+        part: arm,
+    };
+    let limits = LookLimits {
+        max_heading: 2.0,
+        max_pitch: 1.0,
+        speed: 2.0,
+    };
+    let s = FILE_STRETCH * PLACED_STRETCH;
+    let centre_after = |turn: Option<f32>| {
+        let (mut world, id) = world(
+            PLACED_STRETCH,
+            PuppetBody {
+                health_bar: Default::default(),
+                bones_move_hulls: true,
+                look: Some(limits),
+                ..body()
+            },
+        );
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.solids = vec![sphere].into();
+        puppet.params_path = Some("Neanderthal.ep".to_string());
+        world.anims.puppet_clips.insert(
+            "Neanderthal.ep".to_string(),
+            (
+                Arc::new(crate::model_clips::ModelClips::default().with_bone_rig(rig())),
+                0.2,
+            ),
+        );
+        world.anims.puppet_spines.insert(
+            "Neanderthal.ep".to_string(),
+            Arc::new(LookParams {
+                limits,
+                axes: [Vec3::X, Vec3::Y, Vec3::ZERO],
+                bones: vec![SpineBone {
+                    name: "Root".into(),
+                    ratio: 1.0,
+                }],
+            }),
+        );
+        // It looks a quarter turn to the left of where its body faces, as fast as it may.
+        if let Some(heading) = turn {
+            let mut look = Look::ahead(0.0, 0.0);
+            look.step(&limits, 0.0, Some((heading, 0.0)), 0.25);
+            assert!((look.bend(&limits).0 - heading).abs() < 1e-4);
+            world.puppet_mut(id).unwrap().look = Some(look);
+        }
+        world.follow_bones(0.1);
+        let [(centre, _)] = world.puppet(id).unwrap().hit_volumes()[..] else {
+            panic!("one volume");
+        };
+        centre
+    };
+    // Looking straight ahead it stands as it rests.
+    assert!(close(centre_after(None), AT + Vec3::new(1.0, 2.0, 0.0) * s));
+    // A half radian, turned at a half radian a quarter second: the arm swings about the bone.
+    let at = centre_after(Some(0.5));
+    let (sin, cos) = 0.5f32.sin_cos();
+    let want = AT + Vec3::new(cos, 2.0, -sin) * s;
+    assert!(close(at, want), "{at} against {want}");
+}
+
+/// T09-871: a swing a script orders lands from the arm as the upper body has it when the blow falls (the Transformer
+/// of `6_5_bossarena`), not from the arm of the clip alone; one that cannot turn lands from the clip's.
+#[test]
+fn a_scripted_swing_lands_from_the_arm_turned_with_the_upper_body() {
+    use super::boss::ScriptBlow;
+    use crate::spine_look::{Joint, Look, LookLimits};
+    let limits = LookLimits {
+        max_heading: 2.0,
+        max_pitch: 1.0,
+        speed: 2.0,
+    };
+    let arm = Placement::new(Vec3::new(1.0, 2.0, 0.0), Quat::IDENTITY);
+    // One spine bone at the middle of the body, which turns about the up axis.
+    let joint = Joint {
+        at: Placement::new(Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY),
+        axes: [Vec3::X, Vec3::Y, Vec3::ZERO],
+    };
+    let origin_after = |bend: Option<f32>| {
+        let (mut world, id) = world(
+            PLACED_STRETCH,
+            PuppetBody {
+                look: Some(limits),
+                ..body()
+            },
+        );
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+        if let Some(heading) = bend {
+            let mut look = Look::ahead(0.0, 0.0);
+            look.step(&limits, 0.0, Some((heading, 0.0)), 0.25);
+            puppet.look = Some(look);
+        }
+        world.owe_blow(
+            0.0,
+            ScriptBlow {
+                attacker: id,
+                damage: 10.0,
+                blow: crate::enemy_attacks::Blow {
+                    origin: Some(arm),
+                    ..crate::enemy_attacks::Blow::STAND_IN
+                },
+            },
+            vec![joint],
+        );
+        world.boss_advance(world.anims.clock + 1);
+        let blows = world.take_script_blows();
+        assert_eq!(blows.len(), 1);
+        blows[0].blow.origin.unwrap().position
+    };
+    assert!(close(origin_after(None), arm.position));
+    let (sin, cos) = 0.5f32.sin_cos();
+    let turned = origin_after(Some(0.5));
+    assert!(
+        close(turned, Vec3::new(cos, 2.0, -sin)),
+        "swung about the bone: {turned}"
+    );
+}

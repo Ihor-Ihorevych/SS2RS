@@ -34,46 +34,46 @@ const PISTOL: u16 = 12;
 const ROCKETS: u16 = 6;
 
 /// A character as the levels use it.
-struct Kind {
+pub(crate) struct Kind {
     /// What it is called here: its files, its class and its riders.
-    name: String,
+    pub(crate) name: String,
     /// The level whose stage it is made on.
-    level: String,
-    record: Record,
+    pub(crate) level: String,
+    pub(crate) record: Record,
     /// How it finds a foe, of all the records of this kind.
     senses: BTreeSet<String>,
     /// It is made in the air.
-    flies: bool,
+    pub(crate) flies: bool,
     /// How often the campaign's levels hold it.
-    count: usize,
-    levels: BTreeSet<String>,
+    pub(crate) count: usize,
+    pub(crate) levels: BTreeSet<String>,
 }
 
-fn file_name(path: &str) -> String {
+pub(crate) fn file_name(path: &str) -> String {
     let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
     file.trim_end_matches(".ep")
         .trim_end_matches(".cb")
         .to_owned()
 }
 
-fn text(record: &Record, name: &str) -> Option<String> {
+pub(crate) fn text(record: &Record, name: &str) -> Option<String> {
     match record.find(&MemberKey::named("SPuppetEntity", name)) {
         Some(RecordValue::Text(s) | RecordValue::File(s)) if !s.is_empty() => Some(s.clone()),
         _ => None,
     }
 }
 
-fn env(name: &str) -> Option<String> {
+pub(crate) fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-fn number(name: &str, or: f32) -> f32 {
+pub(crate) fn number(name: &str, or: f32) -> f32 {
     env(name).and_then(|v| v.parse().ok()).unwrap_or(or)
 }
 
 /// What stands on the flat floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ground {
+pub(crate) enum Ground {
     Open,
     /// A wall across the middle.
     Wall,
@@ -85,7 +85,7 @@ enum Ground {
 const TOWER: f32 = 12.0;
 
 /// The flat floor and what stands on it.
-fn floor(ground: Ground) -> Arc<LevelScene> {
+pub(crate) fn floor(ground: Ground) -> Arc<LevelScene> {
     let mut scene = LevelScene::test_room();
     let mut slab = scene.instances[0];
     slab.transform.translation = Vec3::new(0.0, -1.0, 0.0);
@@ -398,7 +398,7 @@ fn deep(def: &CompiledBehavior, index: u32) -> String {
 }
 
 /// How well somebody with these senses finds a foe, and may go after him.
-fn keen(senses: &Senses) -> (i32, bool) {
+pub(crate) fn keen(senses: &Senses) -> (i32, bool) {
     let sight = match senses.sensitivity {
         Sensitivity::DeadHorse => 0,
         Sensitivity::DamageOnly => 1,
@@ -413,8 +413,15 @@ fn keen(senses: &Senses) -> (i32, bool) {
 }
 
 /// What the files of `p` say.
-fn tell_files(vfs: &dyn Vfs, p: &PuppetRuntime) {
+fn tell_files(vfs: &dyn Vfs, world: &GameplayWorld, p: &PuppetRuntime) {
     eprintln!("  {:?} {:?}", p.params_path, p.alignment);
+    // T09-871: whether its hit volumes can follow its upper body.
+    if let Some((hulls, on_spine, sideways, upwards)) = world.spine_hulls(p) {
+        eprintln!(
+            "  HULLS {hulls} parts with hulls, {on_spine} on the spine; bones move hulls {}; a hull moves up to {sideways:.2} m with the upper body turned to its side limit, {upwards:.2} m up to its upward limit",
+            p.body.is_some_and(|b| b.bones_move_hulls)
+        );
+    }
     let Some(brain) = &p.brain else {
         let why = p.behavior_path.as_deref().map(|path| {
             crate::behavior::load(vfs, path)
@@ -571,7 +578,7 @@ fn tell_files(vfs: &dyn Vfs, p: &PuppetRuntime) {
 }
 
 /// One stage: a level's characters, their files read.
-fn stage(vfs: &dyn Vfs, bytes: &[u8]) -> (GameplayWorld, Vec<Record>) {
+pub(crate) fn stage(vfs: &dyn Vfs, bytes: &[u8]) -> (GameplayWorld, Vec<Record>) {
     let wld = ParsedWld::parse(bytes).expect("a world");
     let (mut world, records) = GameplayWorld::stage(&wld);
     world.resolve_enemy_attacks(vfs, &AiProfile::default());
@@ -582,7 +589,7 @@ fn stage(vfs: &dyn Vfs, bytes: &[u8]) -> (GameplayWorld, Vec<Record>) {
 }
 
 /// A session on `ground` with nobody on it but the player, `far` in front of the middle.
-fn session(
+pub(crate) fn session(
     ground: &Arc<LevelScene>,
     world: &GameplayWorld,
     difficulty: Difficulty,
@@ -879,26 +886,12 @@ fn fight(
     }
 }
 
-/// `SS2_FIGHTS` names characters (parts of their names, commas) or `all`; `SS2_FIGHTS_PART=i/n`
-/// takes every n-th; `SS2_FIGHTS_ONLY=list` tells only who there is, `files` what their files say,
-/// `fights` and `ends` are the two halves of what they are put through;
-/// `SS2_FIGHTS_SECONDS`, `SS2_FIGHTS_METRES` (commas) and `SS2_FIGHTS_TRACE` say how each is
-/// followed.
-#[test]
-fn every_enemy_fights() {
-    let Ok(dir) = ss2_testkit::game_data_dir() else {
-        eprintln!("skipped: no game data");
-        return;
-    };
-    let Some(asked) = env("SS2_FIGHTS") else {
-        eprintln!("skipped: SS2_FIGHTS is not set");
-        return;
-    };
-    let only = env("SS2_FIGHTS_ONLY").unwrap_or_default();
-    let vfs = ss2_vfs::mount_install(&dir).expect("the install mounts");
+/// Every character the 42 campaign levels place or spawn, by what makes it different (its files,
+/// class, start state, riders), and the bytes of each level.
+pub(crate) fn campaign_kinds(vfs: &dyn Vfs) -> (BTreeMap<String, Kind>, BTreeMap<String, Vec<u8>>) {
     let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
     let mut bytes_of: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    for level in ss2_vfs::levels::discover_levels(&vfs).expect("levels") {
+    for level in ss2_vfs::levels::discover_levels(vfs).expect("levels") {
         if !level.id.starts_with(|c: char| c.is_ascii_digit()) {
             continue;
         }
@@ -963,6 +956,27 @@ fn every_enemy_fights() {
         }
         bytes_of.insert(level.id.clone(), bytes);
     }
+    (kinds, bytes_of)
+}
+
+/// `SS2_FIGHTS` names characters (parts of their names, commas) or `all`; `SS2_FIGHTS_PART=i/n`
+/// takes every n-th; `SS2_FIGHTS_ONLY=list` tells only who there is, `files` what their files say,
+/// `fights` and `ends` are the two halves of what they are put through;
+/// `SS2_FIGHTS_SECONDS`, `SS2_FIGHTS_METRES` (commas) and `SS2_FIGHTS_TRACE` say how each is
+/// followed.
+#[test]
+fn every_enemy_fights() {
+    let Ok(dir) = ss2_testkit::game_data_dir() else {
+        eprintln!("skipped: no game data");
+        return;
+    };
+    let Some(asked) = env("SS2_FIGHTS") else {
+        eprintln!("skipped: SS2_FIGHTS is not set");
+        return;
+    };
+    let only = env("SS2_FIGHTS_ONLY").unwrap_or_default();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the install mounts");
+    let (kinds, bytes_of) = campaign_kinds(&vfs);
     let mut chosen: Vec<Kind> = kinds
         .into_values()
         .filter(|k| asked == "all" || asked.split(',').any(|a| k.name.contains(a)))
@@ -1010,7 +1024,7 @@ fn every_enemy_fights() {
                 } else {
                     eprintln!("  WITH {:?} {:?}", p.params_path, p.behavior_path);
                 }
-                tell_files(&vfs, p);
+                tell_files(&vfs, s.gameplay(), p);
             }
         }
         if only == "files" {

@@ -394,3 +394,64 @@ fn a_shot_takes_the_shooters_speed_along_its_direction() {
         assert!((with_shooter_velocity(ahead, 30.0, shooter) - speed).abs() < 1e-5);
     }
 }
+
+/// T09-871: the thrown bomb of `SciFi_Commander` (decline 10 and 10, scatter distance 10, an up/down miss of
+/// -5 metres, a pitch graph of 10 degrees at 0 m and 30 at 80 m, a window of speeds that holds 26 m/s), checked
+/// against the original's rules. The data aims the bomb 26 degrees below the foe and the solver answers with a flat
+/// throw; the barrel clamp, not the reckoning, decides how high it flies, and the barrel is the hand on the model
+/// as drawn at the throw. With the hand raised 28 degrees (the clip at its release) the bomb leaves 18 degrees up
+/// and passes about a metre over the head; with the hand level it falls on the foe's feet.
+#[test]
+fn a_bomb_thrown_from_a_raised_hand_flies_where_the_window_around_the_hand_lets_it_and_not_where_it_was_aimed()
+ {
+    let g = 30.0;
+    let spec = AimSpec {
+        decline_heading: 10.0,
+        decline_pitch: 10.0,
+        up_down_graph: Some(AimGraph::constant(-5.0)),
+        pitch_graph: Some(AimGraph::linear(&[(0.0, 10.0), (80.0, 30.0)])),
+        min_throw_velocity: 5.0,
+        max_throw_velocity: 60.0,
+        ..spec()
+    };
+    let from = Vec3::new(0.0, 2.74, 0.0);
+    let eye = Vec3::new(0.0, 1.75, -14.0);
+    let throw = |hand: f32| {
+        let input = AimInput {
+            origin: from,
+            forward: Vec3::new(0.0, hand.to_radians().sin(), -hand.to_radians().cos()),
+            foe: Some(foe_at(eye, Vec3::ZERO)),
+        };
+        let (dir, speed) = fired(solve(&spec, 0.0, Payload::Lob { g }, &input));
+        // The height of the bomb where the foe stands.
+        let (vx, vy) = (
+            dir.z.hypot(dir.x).abs() * speed.unwrap(),
+            dir.y * speed.unwrap(),
+        );
+        let t = (from.z - eye.z) / vx;
+        let height = from.y + vy * t - 0.5 * g * t * t;
+        (dir.y.asin().to_degrees(), height)
+    };
+    // The reckoning alone (a barrel that may turn any way) is a flat throw down at the floor.
+    let (free, _) = {
+        let wide = AimSpec {
+            decline_pitch: 180.0,
+            decline_heading: 180.0,
+            ..spec
+        };
+        let input = AimInput {
+            origin: from,
+            forward: Vec3::NEG_Z,
+            foe: Some(foe_at(eye, Vec3::ZERO)),
+        };
+        let (dir, speed) = fired(solve(&wide, 0.0, Payload::Lob { g }, &input));
+        (dir.y.asin().to_degrees(), speed)
+    };
+    assert!(free < -10.0, "{free}");
+    let (up, high) = throw(28.0);
+    assert!((up - 18.0).abs() < 0.1, "{up}");
+    assert!(high > eye.y + 0.5, "over his head: {high}");
+    let (flat, low) = throw(0.0);
+    assert!((flat + 10.0).abs() < 0.1, "{flat}");
+    assert!(low < eye.y - 1.0, "on the floor in front of him: {low}");
+}
