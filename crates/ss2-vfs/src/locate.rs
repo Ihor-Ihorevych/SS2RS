@@ -151,6 +151,8 @@ impl Environment for SystemEnvironment {
         // came out as `????`: the console it is given is set to UTF-8 first (T10-169).
         let output = std::process::Command::new("cmd")
             .raw_arg(reg_query_command(key, value)?)
+            // `cmd` looks for `reg` in the current folder first, which may be one full of downloads: only where Windows keeps it.
+            .env("NoDefaultCurrentDirectoryInExePath", "1")
             .creation_flags(0x0800_0000)
             .output()
             .ok()?;
