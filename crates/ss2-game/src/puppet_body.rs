@@ -128,6 +128,9 @@ pub struct PuppetBody {
     /// shot meets them where the clip now shown puts them (T09-440, [`drawn_parts`]).
     #[serde(default)]
     pub bones_move_hulls: bool,
+    /// How a walking character looks about ([`crate::spine_look`], T09-868).
+    #[serde(default)]
+    pub look: Option<crate::spine_look::LookLimits>,
 }
 
 /// `pbp_fViewHeightCrouch`/`Swim`/`Dive` of a legged body record, model units: the eye's height
@@ -323,6 +326,7 @@ impl PuppetBody {
             view_sitting: vector(body, "11"),
             pose_heights,
             bones_move_hulls,
+            look: crate::spine_look::LookLimits::of(params),
             forces_piercing_to_explode,
             piercing_resilience,
             healing,
@@ -522,7 +526,8 @@ impl PuppetRuntime {
         self.nearest_part(centre).map(|(_, part)| part)
     }
 
-    fn nearest_part(&self, point: Vec3) -> Option<(f32, u64)> {
+    /// How far `point` is outside the nearest part of the body, metres, and the part.
+    pub(crate) fn nearest_part(&self, point: Vec3) -> Option<(f32, u64)> {
         let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
         let stretch = self.puppet_stretch();
         let mut best: Option<(f32, u64)> = None;
