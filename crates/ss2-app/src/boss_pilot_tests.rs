@@ -82,6 +82,8 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
+    vel_ref: Option<(f32, Vec3)>,
+    vel_est: Vec3,
     fly_stuck: Option<f32>,
     unstick_until: f32,
     unstick_way: Vec3,
@@ -161,6 +163,8 @@ impl Pilot {
             last_use: -10.0,
             next_say: 0.0,
             dumped: false,
+            vel_ref: None,
+            vel_est: Vec3::ZERO,
             fly_stuck: None,
             unstick_until: 0.0,
             unstick_way: Vec3::ZERO,
@@ -434,7 +438,18 @@ impl Pilot {
         if let Some((id, at, ..)) = &boss
             && let Some(p) = d.session().gameplay().puppet(*id)
         {
-            self.seen.push_back((now, p.aim_point(), p.velocity));
+            // What a person sees: where he is and how he moves; a flier's own velocity field is not what he flies by.
+            let aim = p.aim_point();
+            match self.vel_ref {
+                Some((t0, p0)) if now - t0 >= 0.15 => {
+                    self.vel_est = (aim - p0) / (now - t0);
+                    self.vel_ref = Some((now, aim));
+                }
+                Some(_) => {}
+                None => self.vel_ref = Some((now, aim)),
+            }
+            let moved = self.vel_est;
+            self.seen.push_back((now, aim, moved));
             let _ = at;
         }
         while self.seen.len() > 2 && self.seen[1].0 <= now - self.delay() {
@@ -907,6 +922,13 @@ impl Pilot {
             } else {
                 self.lift
             };
+        }
+        // Not down into the ground: the arena's floor is at about 8 m, the craft's centre rides 4 m over its feet.
+        if up < 0.0 && position.y < 22.0 && !(goal == Goal::Resupply && self.target.is_some()) {
+            up = 0.0;
+        }
+        if up < 0.0 && position.y < 13.0 {
+            up = 0.0;
         }
         // Held against a wall or a roof by what it flies into: up and over, as a person would.
         if self.velocity.length() < 4.0 && (goto.length() > 0.1 || up != 0.0) && goal != Goal::Board
