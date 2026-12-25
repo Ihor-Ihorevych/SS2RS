@@ -188,7 +188,7 @@ fn pieces_of(vfs: &dyn Vfs, s: &PlaySession, death: &crate::combat_fx::DeathBurs
             if (t - mark).abs() < DT * 0.5 {
                 let list = debris.pieces();
                 let air = list.iter().filter(|p| p.position.y > position.y + 0.6).count();
-                let under = list.iter().filter(|p| p.position.y < position.y - 0.15).count();
+                let under = list.iter().filter(|p| p.position.y < position.y - 0.6).count();
                 let far = list
                     .iter()
                     .map(|p| ((p.position - position) * Vec3::new(1.0, 0.0, 1.0)).length())
@@ -206,6 +206,21 @@ fn pieces_of(vfs: &dyn Vfs, s: &PlaySession, death: &crate::combat_fx::DeathBurs
     }
     let _ = write!(out, "; all gone {}", gone.map_or("NOT within 40 s".to_owned(), |t| format!("at {t:.1}s")));
     out
+}
+
+/// Where the player points the crosshair: the point the files give for a shot to steer at
+/// ([`PuppetRuntime::shoot_target`]) when it lies on the body, else the middle of the hull nearest
+/// to it (the Worm's lies 1.6 m beside its body; a player aims at what he sees).
+fn aim_point(p: &PuppetRuntime) -> Vec3 {
+    let target = p.shoot_target();
+    if p.nearest_part(target).is_none_or(|(d, _)| d <= 0.05) {
+        return target;
+    }
+    p.hit_volumes()
+        .into_iter()
+        .map(|(centre, _)| centre)
+        .min_by(|a, b| a.distance(target).total_cmp(&b.distance(target)))
+        .unwrap_or(target)
 }
 
 /// One fight: `weapon` in `how` against `kind`'s record from `far` metres.
@@ -265,7 +280,7 @@ fn shoot(
     for tick in 0..ticks {
         let t = tick as f32 * DT;
         s.set_vitals(100.0, 0.0);
-        let aim = s.gameplay().puppet(main).map(PuppetRuntime::shoot_target);
+        let aim = s.gameplay().puppet(main).map(aim_point);
         let alive = aim.is_some();
         if let Some(at) = aim {
             s.look_at(at);
@@ -881,4 +896,18 @@ fn what_weapons_do_to_props() {
             }
         }
     }
+}
+
+/// What `SS2_KILL_WEAPONS` asks for is read by parts of the names, a weapon that has two ways to be
+/// used gives both, and the hand grenade is its own.
+#[test]
+fn the_weapons_are_asked_for_by_parts_of_their_names() {
+    let all = weapons_named("all");
+    assert!(all.iter().any(|(n, _, u)| n == "Sniper/zoomed" && matches!(u, Use::Zoomed)));
+    assert!(all.iter().any(|(n, _, _)| n == "Cannon/charged"));
+    assert!(all.iter().any(|(_, i, u)| *i == u16::MAX && matches!(u, Use::HandGrenade)));
+    let some = weapons_named("uzi,shotgun");
+    let names: Vec<&str> = some.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert_eq!(names, ["AutoShotgun", "DoubleShotgun", "Uzi"]);
+    assert!(weapons_named("nothing like it").is_empty());
 }
