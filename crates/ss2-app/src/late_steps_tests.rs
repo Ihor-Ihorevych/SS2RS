@@ -178,6 +178,28 @@ fn a_weapon_s_first_shot_reads_no_picture() {
     assert_eq!(read, 0, "the step that uploads it");
 }
 
+/// The gun of a body before the camera, with its flashes and the beam: the sniper in a cut-scene was read in the frame
+/// it was first seen, and a beam in the frame it first shone.
+#[test]
+fn a_gun_in_a_body_s_hands_reads_nothing_when_it_is_seen() {
+    let _guard = crate::test_frames::gpu_guard();
+    let Ok(mut renderer) = Renderer::new_offscreen((64, 64)) else {
+        return;
+    };
+    let vfs = empty();
+    let mut cache = PuppetModelCache::new();
+    for weapon in [SNIPER, ss2_game::beam_gun::BEAM_GUN] {
+        let mut prepared = crate::load_ahead::Prepared::default();
+        let plan = reads(|| crate::puppet_render::plan_held(&vfs, weapon, &mut prepared));
+        assert!(plan > 0, "by a thread");
+        let mut held =
+            || crate::puppet_render::preload_held(&mut renderer, &vfs, &mut cache, weapon);
+        let read = reads(|| drop(prepared.scope(&mut held)));
+        assert_eq!(read, 0, "the step that uploads {weapon}");
+        assert_eq!(reads(held), 0, "the frame that shows {weapon}");
+    }
+}
+
 /// A platform's slab was read, in the two parts it is then drawn in, in the frame it first swung.
 #[test]
 fn a_platform_s_parts_are_read_by_a_thread() {
