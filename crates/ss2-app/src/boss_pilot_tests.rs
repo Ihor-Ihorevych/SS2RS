@@ -87,7 +87,9 @@ pub(super) struct Pilot {
     unstick_way: Vec3,
     dodge_down: bool,
     craft_dumped: bool,
-    near_lines: u32,
+    trail: std::collections::VecDeque<String>,
+    prev_boss: Option<Vec3>,
+    trail_tick: u32,
     last_parts: Option<(Vec3, Vec<(Vec3, ss2_physics::query::Shape)>)>,
     dodges_boss: bool,
     pub(super) boss_dodges: u32,
@@ -164,7 +166,9 @@ impl Pilot {
             unstick_way: Vec3::ZERO,
             dodge_down: false,
             craft_dumped: false,
-            near_lines: 0,
+            trail: std::collections::VecDeque::new(),
+            prev_boss: None,
+            trail_tick: 0,
             last_parts: None,
             dodges_boss: env("SS2_BOSSES_NODODGE").is_none(),
             boss_dodges: 0,
@@ -373,6 +377,10 @@ impl Pilot {
                         .map(|p| (p.hull.radius, p.hull.bottom, p.hull.top, p.position))
                 ),
             );
+            let lines: Vec<String> = self.trail.drain(..).collect();
+            for line in &lines {
+                Self::say(d, w, &format!("PILOT trail {line}"));
+            }
             // Which part of the boss was near the craft (as it was before the death put the world back).
             if let Some((craft, _)) = self.last_craft
                 && let Some((at, parts)) = self.last_parts.as_ref()
@@ -700,28 +708,31 @@ impl Pilot {
         self.last_craft = Some((position, health));
         self.last_boss =
             boss.map(|b| (b.1, b.7.clone().unwrap_or_default(), b.1.distance(position)));
-        if let Some(b) = boss
-            && b.1.distance(position) < 45.0
-            && self.near_lines < 40
-        {
-            self.near_lines += 1;
-            let hull = d.session().gameplay().players().next().map(|(id, rec)| {
-                (
-                    rec.position,
-                    d.session()
-                        .gameplay()
-                        .player_hull(id)
-                        .map(|h| (h.feet, h.height)),
-                )
-            });
-            Self::say(
-                d,
-                w,
-                &format!(
-                    "PILOT near: craft {position:.1?} health {health:.0} velocity {:.1?}; boss {:.1?} anim {:?}; player record {hull:.1?}",
-                    self.velocity, b.1, b.7
-                ),
-            );
+        if let Some(b) = boss {
+            let boss_speed = self
+                .prev_boss
+                .map_or(Vec3::ZERO, |p| (b.1 - p) / dt.max(1e-3));
+            self.prev_boss = Some(b.1);
+            if b.1.distance(position) < 120.0 {
+                let line = format!(
+                    "t {now:.2} craft {position:.0?} v {:.0?} dodge {} down {} keys {:?}; boss {:.0?} v {boss_speed:.0?} {:?} rel {:.0?} dist {:.0}",
+                    self.velocity,
+                    self.dodge.is_some(),
+                    self.dodge_down,
+                    self.held,
+                    b.1,
+                    b.7,
+                    position - b.1,
+                    b.1.distance(position)
+                );
+                self.trail_tick += 1;
+                if self.trail_tick % 6 == 0 {
+                    if self.trail.len() >= 30 {
+                        self.trail.pop_front();
+                    }
+                    self.trail.push_back(line);
+                }
+            }
         }
         if let Some(b) = boss
             && let Some(p) = d.session().gameplay().puppet(b.0)
