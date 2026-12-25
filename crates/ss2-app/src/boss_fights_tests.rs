@@ -775,7 +775,6 @@ impl Bot {
     /// pieces or the boss is dead; then the next.
     fn step_guns(&mut self, d: &mut Driver) {
         let now = d.time();
-        let g = d.session().gameplay();
         let Some((_, at, _, _, alive, ..)) = boss_view(d) else {
             d.set_firing(false);
             return;
@@ -784,11 +783,29 @@ impl Bot {
             d.set_firing(false);
             return;
         }
-        let aim = g
-            .boss()
-            .and_then(|(id, _)| g.puppet(id))
-            .map(|p| p.aim_point())
-            .unwrap_or(at);
+        let feet = d.session().feet();
+        let (aim, gun) = {
+            let g = d.session().gameplay();
+            let aim = g
+                .boss()
+                .and_then(|(id, _)| g.puppet(id))
+                .map_or(at, |p| p.aim_point());
+            let gun = g
+                .alive_puppets()
+                .filter(|p| {
+                    p.alive
+                        && p.params_path
+                            .as_deref()
+                            .is_some_and(|s| s.ends_with("Kwongo_MachineGun.ep"))
+                })
+                .min_by(|a, b| {
+                    a.position
+                        .distance(feet)
+                        .total_cmp(&b.position.distance(feet))
+                })
+                .map(|p| (p.entity, p.position));
+            (aim, gun)
+        };
         if let Some(ride) = d.session().riding() {
             let left = d.session().gameplay().ride_ammo(ride, 0);
             d.playing_mut().session.look_at(aim);
@@ -808,21 +825,6 @@ impl Bot {
         if now - self.since_use < 1.0 {
             return;
         }
-        let feet = d.session().feet();
-        let gun = g
-            .alive_puppets()
-            .filter(|p| {
-                p.alive
-                    && p.params_path
-                        .as_deref()
-                        .is_some_and(|s| s.ends_with("Kwongo_MachineGun.ep"))
-            })
-            .min_by(|a, b| {
-                a.position
-                    .distance(feet)
-                    .total_cmp(&b.position.distance(feet))
-            })
-            .map(|p| (p.entity, p.position));
         if let Some((gun, gun_at)) = gun {
             d.teleport(gun_at + Vec3::new(0.0, 0.5, -2.5));
             d.playing_mut().session.enter_ride(gun, 0);
@@ -1093,6 +1095,65 @@ fn start_driver(level: &str) -> Option<Driver> {
             })
             .collect();
     })
+}
+
+/// T09-873 (`probe`): is a boss with a hull of its own in the way of the ground puppets around it? Every few seconds, the
+/// puppets that walk on the ground and stand inside the hull's circle of the widest body of the level.
+fn probe(level: &str) {
+    let Some(mut d) = start_driver(level) else {
+        return;
+    };
+    d.refill_to_the_most();
+    let cap = max_seconds().min(120.0);
+    let mut next = 0.0;
+    while d.time() < cap && d.on_level() {
+        if d.time() >= next {
+            next = d.time() + 5.0;
+            let g = d.session().gameplay();
+            let widest = g
+                .alive_puppets()
+                .filter(|p| p.present() && p.walks_on_ground())
+                .max_by(|a, b| a.hull.radius.total_cmp(&b.hull.radius));
+            if let Some(w) = widest {
+                let inside: Vec<String> = g
+                    .alive_puppets()
+                    .filter(|p| p.entity != w.entity && p.present() && p.walks_on_ground())
+                    .filter(|p| {
+                        let (dx, dz) = (p.position.x - w.position.x, p.position.z - w.position.z);
+                        (dx * dx + dz * dz).sqrt() < w.hull.radius + p.hull.radius + 20.0
+                    })
+                    .map(|p| {
+                        let (dx, dz) = (p.position.x - w.position.x, p.position.z - w.position.z);
+                        format!(
+                            "{} at {:.0} m",
+                            p.params_path.as_deref().map_or("?", short),
+                            (dx * dx + dz * dz).sqrt()
+                        )
+                    })
+                    .collect();
+                let count = g
+                    .alive_puppets()
+                    .filter(|p| p.present() && p.walks_on_ground())
+                    .count();
+                println!(
+                    "PROBE t={:.0}: widest ground body {} radius {:.0} (top {:.0}, bottom {:.0}) at {:.0?}, registered boss {}; {} ground puppets, {} inside its reach: {:?}",
+                    d.time(),
+                    w.params_path.as_deref().map_or("?", short),
+                    w.hull.radius,
+                    w.hull.top,
+                    w.hull.bottom,
+                    w.position,
+                    g.boss().is_some_and(|(id, _)| id == w.entity),
+                    count,
+                    inside.len(),
+                    &inside[..inside.len().min(8)]
+                );
+            }
+        }
+        if !d.frame() {
+            break;
+        }
+    }
 }
 
 /// The level until the boss is registered; the bot and watch of its fight.
@@ -1509,6 +1570,7 @@ fn every_boss_fight() {
             "wound" => at_every_change(level, Action::Wound),
             "save" => at_every_change(level, Action::SaveLoad),
             "join" => at_every_change(level, Action::Join),
+            "probe" => probe(level),
             other => eprintln!("no stage {other}"),
         }
     }
