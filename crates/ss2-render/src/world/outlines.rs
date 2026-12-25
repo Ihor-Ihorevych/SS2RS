@@ -13,6 +13,7 @@ use ss2_render_api::skinning::SkinnedVertex;
 use super::{GpuTexture, TextureHandle, WorldGpu};
 use crate::context::RenderError;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// One outline to draw.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +53,7 @@ pub(super) struct OutlinesGpu {
 
 impl OutlinesGpu {
     pub(super) fn new(device: &wgpu::Device, palette_layout: &wgpu::BindGroupLayout) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("outlines"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/outlines.wgsl",
@@ -72,7 +73,7 @@ impl OutlinesGpu {
                 count: None,
             }],
         });
-        let matrices = device.create_buffer(&wgpu::BufferDescriptor {
+        let matrices = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("outline matrices"),
             size: u64::from(MAX_OUTLINES * STRIDE),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,

@@ -368,6 +368,12 @@ impl PropRuntime {
         (h.swing.angle() > 0.0).then(|| (h.bone.as_str(), h.swing.motion() * self.model_transform))
     }
 
+    /// The bone [`Self::swung_part`] will name once the slab of this platform swings; `None` for any other prop.
+    #[must_use]
+    pub fn hinged_bone(&self) -> Option<&str> {
+        Some(self.hanging.as_ref()?.bone.as_str())
+    }
+
     /// Whether `hit` meets the hanging slab rather than the fixed bracket: a blast does, any
     /// other hit by the part its point is nearer to.
     fn meets_slab(&self, hit: &DamageHit) -> bool {

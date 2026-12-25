@@ -20,10 +20,11 @@ use ss2_render_api::scene_data::TextureData;
 use ss2_ui::{Rect, Vec2};
 use ss2_vfs::Vfs;
 
-use super::{Playing, Scene, combo_option};
+use super::{Playing, Scene};
 use crate::door_render::{DoorDraws, DoorModelCache};
 use crate::game_sound::AppAudio;
 use crate::item_render::{ItemDraws, ItemModelCache};
+use crate::late_steps::LateSteps;
 use crate::level_preload::{self, PlayStep};
 use crate::level_session::{TextureUpload, upload_world};
 use crate::load_ahead::{self, LoadAhead, Plan, Prepared, STALL, Take};
@@ -81,7 +82,11 @@ enum Step {
     /// The same for the model of a kind of enemy, by its parameter file, and what it sounds like.
     BreakingKind(String),
     Piece(String),
+    /// What a hit on the model at a path looks and sounds like (T03-109).
+    Surface(String),
     Item(String),
+    /// A platform whose slab swings, by its model and the slab's bone (T03-109).
+    Hinged(String, String),
     Play(PlayStep),
     /// List the pictures of the effects read so far: they become steps of their own.
     Pictures,
@@ -104,7 +109,9 @@ impl Step {
             Self::Breaking(model) => Some(plans::breaking_plan(model.clone())),
             Self::BreakingKind(params) => Some(plans::breaking_kind_plan(params.clone())),
             Self::Piece(model) => Some(plans::piece_plan(model.clone())),
+            Self::Surface(model) => Some(plans::surface_plan(model.clone())),
             Self::Item(model) => Some(plans::item_plan(model.clone())),
+            Self::Hinged(model, bone) => Some(plans::hinged_plan(model.clone(), bone.clone())),
             Self::Play(step) => plans::play_plan(step),
             Self::Pictures | Self::Picture(_) | Self::Pipeline => None,
         }
@@ -273,7 +280,6 @@ impl Entry {
         vfs: Option<&dyn Vfs>,
         playing: &mut Playing,
         sound: &mut AppAudio,
-        combo: bool,
         bodies: bool,
     ) -> Result<bool, String> {
         let began = Instant::now();
@@ -281,7 +287,7 @@ impl Entry {
         while began.elapsed() < FRAME_BUDGET {
             let step = Instant::now();
             let what = if std::mem::take(&mut self.again) {
-                if !self.world_again(renderer, vfs, playing, combo, bodies) {
+                if !self.world_again(renderer, vfs, playing, bodies) {
                     return Ok(false);
                 }
                 "world"
@@ -289,7 +295,7 @@ impl Entry {
                 if upload.step(renderer, playing.session.scene(), &self.textures) {
                     "texture"
                 } else {
-                    self.finish_world(renderer, vfs, playing, combo, bodies)?;
+                    self.finish_world(renderer, vfs, playing, bodies)?;
                     "world"
                 }
             } else if let Some(key) = self.steps.front().map(|s| s.plan().map(|(key, _)| key)) {
@@ -342,7 +348,6 @@ impl Entry {
         renderer: &mut Renderer,
         vfs: Option<&dyn Vfs>,
         playing: &mut Playing,
-        combo: bool,
         bodies: bool,
     ) -> Result<(), String> {
         let Some(upload) = self.upload.take() else {
@@ -372,7 +377,7 @@ impl Entry {
                 .item_cache
                 .load_in_world(renderer, vfs, &level.wld, &in_world);
         }
-        self.take_steps(renderer, vfs, playing, combo, bodies);
+        self.take_steps(renderer, vfs, playing, bodies);
         Ok(())
     }
 
@@ -383,7 +388,6 @@ impl Entry {
         renderer: &mut Renderer,
         vfs: Option<&dyn Vfs>,
         playing: &mut Playing,
-        combo: bool,
         bodies: bool,
     ) -> bool {
         let scene = playing.session.scene();
@@ -405,7 +409,7 @@ impl Entry {
             }
         }
         if let Some(vfs) = vfs {
-            self.take_steps(renderer, vfs, playing, combo, bodies);
+            self.take_steps(renderer, vfs, playing, bodies);
         }
         true
     }
@@ -416,12 +420,11 @@ impl Entry {
         renderer: &Renderer,
         vfs: &dyn Vfs,
         playing: &mut Playing,
-        combo: bool,
         bodies: bool,
     ) {
         // T02-047: listed at the start of the entry, so that the reading was under way during the upload.
         if self.listed.is_none() {
-            self.list_steps(renderer, vfs, playing, combo, bodies);
+            self.list_steps(renderer, vfs, playing, bodies);
         }
         let listed = self.listed.take().unwrap_or_default();
         self.steps.extend(listed);
@@ -435,7 +438,6 @@ impl Entry {
         renderer: &Renderer,
         vfs: &dyn Vfs,
         playing: &mut Playing,
-        combo: bool,
         bodies: bool,
     ) {
         // T09-282: what can fly is read now, not in the frame it appears.
@@ -451,19 +453,24 @@ impl Entry {
         steps.extend(flying.pieces.iter().cloned().map(Step::Piece));
         steps.extend(flying.breaking.iter().cloned().map(Step::Breaking));
         steps.extend(kinds.iter().map(|(p, _)| Step::BreakingKind(p.clone())));
+        let mut hit = gameplay.surface_models();
+        hit.extend(flying.substitutes.iter().cloned());
+        steps.extend(hit.into_iter().map(Step::Surface));
         steps.extend(flying.items.iter().cloned().map(Step::Item));
         steps.push_back(Step::Pipeline);
         // The models the placed items and props show, and a broken prop's next phase.
         steps.extend(
-            crate::item_render::warm_paths(gameplay, &flying.substitutes)
+            crate::item_render::warm_paths(gameplay, &(&flying.substitutes | &flying.props))
                 .into_iter()
                 .map(Step::Item),
         );
+        let hinged = crate::item_render::hinged_models(gameplay).into_iter();
+        steps.extend(hinged.map(|(model, bone)| Step::Hinged(model, bone)));
         // T03-047: and what a spawner or a weapon switch would read in play.
         // T03-098: and the bodies of the characters the players chose.
         let looks = level_preload::look_models(vfs, &playing.session);
         steps.extend(
-            level_preload::steps(gameplay, playing.weapons.as_ref(), combo, bodies, &looks)
+            level_preload::steps(gameplay, playing.weapons.as_ref(), bodies, &looks)
                 .into_iter()
                 .map(Step::Play),
         );
@@ -576,8 +583,21 @@ impl Entry {
                 self.breaks(&model, vfs, playing, sound);
                 "piece"
             }
+            Step::Surface(model) => {
+                let material = plans::surface_of(vfs, &model);
+                let of = material.as_deref();
+                sound.prepare_surface(&mut playing.sounds, vfs, &model, of);
+                if let Some(particles) = playing.particles.as_mut() {
+                    particles.prepare_surface(vfs, &model, material);
+                }
+                "surface"
+            }
             Step::Item(model) => {
                 playing.item_cache.load(renderer, vfs, &model);
+                "item"
+            }
+            Step::Hinged(model, bone) => {
+                playing.item_cache.load_parted(renderer, vfs, &model, &bone);
                 "item"
             }
             Step::Pipeline => {
@@ -617,9 +637,19 @@ impl Entry {
         sound.prepare_break(&mut playing.sounds, vfs, model, config.as_ref());
         let pieces = playing.debris.prepare_break(model, config);
         let pieces: Vec<Step> = pieces.into_iter().map(Step::Piece).collect();
-        self.read_ahead(pieces.iter());
-        self.steps.extend(pieces);
+        if !pieces.is_empty() {
+            self.read_ahead(pieces.iter());
+            add_before_pictures(&mut self.steps, pieces);
+        }
     }
+}
+
+/// Add `more` to `steps`, and look for the effects' pictures after them (T03-109): a piece breaks into effects of its
+/// own, whose pictures were read in play when they were looked for before it.
+fn add_before_pictures(steps: &mut VecDeque<Step>, more: Vec<Step>) {
+    steps.retain(|step| *step != Step::Pictures);
+    steps.extend(more);
+    steps.push_back(Step::Pictures);
 }
 
 impl Playing {
@@ -740,7 +770,6 @@ impl super::App {
             ),
             _ => return Ok(false),
         };
-        let combo = combo_option(self.combo_weapons, &self.state.settings);
         // T03-046: the view key shows his own body at any time, and each weapon he then took up held a frame for 40 to
         // 100 ms. A phone keeps its memory: there only a body that is seen from the start is read.
         let bodies = !cfg!(target_os = "android")
@@ -753,7 +782,7 @@ impl super::App {
         if turn == Turn::Made
             && let Some(vfs) = vfs
         {
-            entry.list_steps(renderer, vfs, playing, combo, bodies);
+            entry.list_steps(renderer, vfs, playing, bodies);
         }
         // T03-046: the HUD's pictures are read here, not in the first picture that shows them.
         if turn == Turn::Hud
@@ -764,7 +793,7 @@ impl super::App {
         if turn == Turn::Work
             && !asked
             && entry
-                .frame(renderer, vfs, playing, &mut self.sound, combo, bodies)
+                .frame(renderer, vfs, playing, &mut self.sound, bodies)
                 .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
         {
             if self.start_key == StartKey::Off {
@@ -790,9 +819,29 @@ impl super::App {
         );
         // T03-098: a character a player takes after this is read by a thread, not in a frame of play.
         if let Some(shared) = self.levels.shared_vfs() {
-            playing.puppet_cache.read_in_background(shared);
+            playing.puppet_cache.read_in_background(shared.clone());
+            // T03-109: nor is a weapon he is given that the level does not have.
+            playing.late_steps = LateSteps::new(shared, bodies);
         }
         playing.entry = Some(entry);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T03-109: smoke, teeth and splinters of a piece were read from the archives in the frame it first broke, for the
+    /// pictures had been looked for before the piece was read.
+    #[test]
+    fn pictures_are_looked_for_after_the_last_thing_that_can_break() {
+        let mut steps: VecDeque<Step> = [Step::Pipeline, Step::Pictures].into();
+        add_before_pictures(&mut steps, vec![Step::Piece("tooth.mdl".into())]);
+        // The piece breaks into another one, once the pictures are the only step left.
+        steps.drain(..2);
+        add_before_pictures(&mut steps, vec![Step::Piece("splinter.mdl".into())]);
+        let left: Vec<Step> = steps.into();
+        assert!(left == [Step::Piece("splinter.mdl".into()), Step::Pictures]);
     }
 }

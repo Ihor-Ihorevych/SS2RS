@@ -1439,6 +1439,20 @@ impl GameplayWorld {
         (camera.state == CameraState::Playing).then_some(camera.asked.as_str())
     }
 
+    /// Every camera of the level and the clip it plays when a script names none, or its first (T03-109: for a tool
+    /// that plays them).
+    pub fn cameras(&self) -> impl Iterator<Item = (EntityId, &str)> + '_ {
+        self.anims.cameras.iter().map(|(id, camera)| {
+            let own = |name: &str| camera.animations.iter().any(|a| a.name == name);
+            let first = camera.animations.first().map(|a| a.name.as_str());
+            let clip = match first {
+                Some(first) if !own(&camera.default_clip) => first,
+                _ => camera.default_clip.as_str(),
+            };
+            (*id, clip)
+        })
+    }
+
     /// T08-075: a client shows the host's camera: camera `id` plays `clip` from its own data, from the world's
     /// macro clock now, and becomes the current camera. No script, event or end time comes with it: the host's end
     /// message stops it ([`Self::replica_camera_stop`]). `false` (and nothing shown) when this world has no such

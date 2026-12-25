@@ -531,12 +531,8 @@ impl WeaponAudio {
             }
             return;
         }
-        let sounds = self.zoom.sounds.get_or_insert_with(|| {
-            crate::model_sounds::weapon_scheme_sound(vfs, ss2_game::sniper_zoom::SNIPER, "Zoom")
-                .into_iter()
-                .map(|alt| (audio.resources().sound(&alt.path), alt))
-                .collect()
-        });
+        self.prepare_zoom(audio, vfs);
+        let sounds = self.zoom.sounds.get_or_insert_default();
         let total: u32 = sounds.iter().map(|(_, a)| a.weight).sum();
         let mut roll = self.rng.next_f32() * total as f32;
         let Some(mut chosen) = sounds.first() else {
@@ -560,10 +556,23 @@ impl WeaponAudio {
         }
     }
 
+    /// The sound of the sniper's zoom, asked of the bank.
+    fn prepare_zoom(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
+        self.zoom.sounds.get_or_insert_with(|| {
+            crate::model_sounds::weapon_scheme_sound(vfs, ss2_game::sniper_zoom::SNIPER, "Zoom")
+                .into_iter()
+                .map(|alt| (audio.resources().sound(&alt.path), alt))
+                .collect()
+        });
+    }
+
     /// Load `weapon`'s animation sounds and ask the bank for them, so they are ready by the first shot (call when the weapon comes up).
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, weapon: u16) {
         if self.weapons.contains_key(&(weapon, WeaponClip::Fire)) {
             return;
+        }
+        if weapon == ss2_game::sniper_zoom::SNIPER {
+            self.prepare_zoom(audio, vfs);
         }
         for which in [
             WeaponClip::Fire,
@@ -1132,6 +1141,23 @@ impl AppAudio {
     ) {
         if let Some(audio) = &mut self.audio {
             sounds.fight.prepare_break(audio, vfs, model, config);
+        }
+    }
+
+    /// Ask for what a hit on the model at `model`, which is of `material`, sounds like (T03-109).
+    pub(crate) fn prepare_surface(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        model: &str,
+        material: Option<&str>,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            let of = (model, material);
+            sounds.fight.prepare_surface(audio, vfs, of);
+            sounds
+                .contacts
+                .prepare_model(audio, vfs, of, &[SAW_EVENT, BEAM_EVENT]);
         }
     }
 

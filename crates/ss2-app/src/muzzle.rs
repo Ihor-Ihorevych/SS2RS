@@ -38,7 +38,7 @@
 //!
 //! **Presentation only**: it is told of shots and reads the view model's pose; nothing reaches the game.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
@@ -54,7 +54,7 @@ use ss2_render_api::{Camera, Projection};
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::beam_view::BeamModel;
-use crate::particles_view::{EffectFiles, load_file, read_texture};
+use crate::particles_view::{EffectFiles, load_file};
 
 /// The animation event that flashes a slot.
 const FLASH_EVENT: &str = "CRenderMuzzleFlashAnimEvent";
@@ -150,9 +150,42 @@ pub(crate) struct WeaponShots {
     pub(crate) barrel: Option<ShotSlot>,
     /// The beam of the beam gun, drawn while it is on at the barrel (T09-156, [`crate::beam_view`]).
     pub(crate) beam: Option<Arc<BeamModel>>,
+    /// The pictures of all these on the GPU, as [`Muzzle`] names them: with the weapon, not at its first shot (T03-109).
+    pub(crate) pictures: Arc<BTreeMap<String, Option<TextureHandle>>>,
+}
+
+/// The name [`Muzzle`] keeps picture `i` of a beam under.
+fn beam_picture(i: usize) -> String {
+    format!("<beam {i}>")
 }
 
 impl WeaponShots {
+    /// The pictures of the flares and the effects, by path.
+    pub(crate) fn named_pictures(&self) -> BTreeSet<String> {
+        let flares = self.slots.iter().filter_map(|s| s.flare.as_ref());
+        let flares = flares.filter_map(|flare| flare.texture.as_deref());
+        let effects = self.effects.values().flatten();
+        let effects = effects.flat_map(|effect| effect.referenced_files());
+        flares.chain(effects).map(str::to_ascii_lowercase).collect()
+    }
+
+    /// The pictures of the beam put on the GPU, with the names [`Muzzle`] keeps them under.
+    pub(crate) fn beam_pictures(
+        &self,
+        renderer: &mut Renderer,
+    ) -> Vec<(String, Option<TextureHandle>)> {
+        let textures = self.beam.iter().flat_map(|beam| &beam.textures).enumerate();
+        textures
+            .map(|(i, data)| {
+                let texture = renderer
+                    .supports(data.format)
+                    .then(|| renderer.create_texture(data).ok())
+                    .flatten();
+                (beam_picture(i), texture)
+            })
+            .collect()
+    }
+
     /// The flashes of a shot: when (seconds after it) and the name of the slot each flashes. The view behind the
     /// player shows them on the weapon in his hand, at its slot of the same name (T09-223, `crate::puppet_render::
     /// PlayerBody`).
@@ -498,6 +531,8 @@ pub(crate) struct Muzzle {
     /// The effects' textures by path (`None`: it could not be loaded), for one world generation.
     textures: BTreeMap<String, Option<TextureHandle>>,
     textures_for: Option<u64>,
+    /// Those of the weapon last held ([`WeaponShots::pictures`]), which are among them.
+    given: Arc<BTreeMap<String, Option<TextureHandle>>>,
     quads: ParticleFrame<u32>,
     /// The beam gun's beam while it is on.
     beam: Option<BeamRun>,
@@ -532,6 +567,7 @@ impl Default for Muzzle {
             rolls: 0,
             textures: BTreeMap::new(),
             textures_for: None,
+            given: Arc::default(),
             quads: ParticleFrame::default(),
             beam: None,
         }
@@ -751,18 +787,7 @@ impl Muzzle {
         vfs: Option<&dyn Vfs>,
         path: &str,
     ) -> Option<TextureHandle> {
-        *self
-            .textures
-            .entry(path.to_ascii_lowercase())
-            .or_insert_with(|| {
-                vfs.ok_or_else(|| "no game data".to_string())
-                    .and_then(|vfs| read_texture(vfs, path))
-                    .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
-                    .map_err(|e| {
-                        tracing::warn!(texture = %path, error = %e, "muzzle texture not loaded");
-                    })
-                    .ok()
-            })
+        crate::particles_view::picture(&mut self.textures, renderer, vfs, path)
     }
 
     /// Hand this frame's flashes and particles to the viewmodel pass of `renderer`.
@@ -792,10 +817,18 @@ impl Muzzle {
         if self.textures_for != Some(generation) {
             self.textures.clear();
             self.textures_for = Some(generation);
+            self.given = Arc::default();
         }
         // Read on the level's first frame, not at the first shot.
         self.texture(renderer, vfs, CASING_TEXTURE);
         if let Some(model) = model {
+            // T03-109: those that came with the weapon.
+            let given = &model.shots().pictures;
+            if !Arc::ptr_eq(given, &self.given) {
+                self.given = Arc::clone(given);
+                let given = given.iter().map(|(path, texture)| (path.clone(), *texture));
+                self.textures.extend(given);
+            }
             self.append_casings(renderer, vfs, out);
             // The pass's own camera space: an eye at the origin looking down -Z.
             self.system.build_frame(&Camera::default(), &mut self.quads);
@@ -853,7 +886,7 @@ impl Muzzle {
                 let data = beam.textures.get(i as usize)?;
                 *self
                     .textures
-                    .entry(format!("<beam {i}>"))
+                    .entry(beam_picture(i as usize))
                     .or_insert_with(|| {
                         renderer
                             .supports(data.format)

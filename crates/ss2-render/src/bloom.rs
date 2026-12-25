@@ -19,9 +19,9 @@
 //!    times its factor 4); the frame's alpha is not touched.
 
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 use ss2_render_api::scene_data::Bloom;
-use wgpu::util::DeviceExt;
 
 /// The engine's default of the video option scaling every bloom (`efx_fBloomBias`; the menu sets 0, 0.8, 1, 1.1 or
 /// 1.2).
@@ -141,7 +141,7 @@ struct Group {
 
 impl BloomGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("bloom"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "bloom.wgsl",
@@ -457,7 +457,7 @@ impl Groups {
             }
             return kept.group.clone();
         }
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("bloom params"),
             contents: bytemuck::cast_slice(&params),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
