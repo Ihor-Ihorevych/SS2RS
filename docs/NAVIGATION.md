@@ -21,7 +21,9 @@ screen goes into that walk.
 |---|---|---|---|
 | Move the focus, held: again and again | D-pad or left stick | arrows or WASD | point |
 | Choose | A | Enter or Space | left button |
-| Go back, in every screen, while a level loads and while a co-op client waits | B or Start | Esc or Backspace | right button, the Back side button, or "back" in the button bar |
+| Go back, in every screen | B or Start | Esc or Backspace | right button, the Back side button, or "back" in the button bar |
+| Leave a level that loads (B and the right button are those of play there, pressed by a player who is still at it) | Start | Esc | the Back side button |
+| Leave the co-op game while its statistics wait for the host | B or Start | Esc | "leave the game" in the button bar, the Back side button |
 | Change a value | left and right | left and right | the arrows or the bar of the row |
 | Scroll a list | the focus takes it along; left and right a page in the level list | the same | wheel |
 | The other actions of a screen, shown in its button bar: new and delete (profiles), specify IP and create match (games), the set-up (difficulty) | X, Y | Ins, Del, F2, F1 | click them in the bar; "delete" then asks for the profile to click |

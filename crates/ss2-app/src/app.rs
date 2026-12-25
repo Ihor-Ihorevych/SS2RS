@@ -2184,6 +2184,18 @@ impl App {
         }
     }
 
+    /// Whether the loading screen of a level that is being read is up.
+    fn level_loads(&self) -> bool {
+        self.state.scene == Scene::Playing
+            && self.level_end.is_none()
+            && matches!(self.phase, Some(Phase::Loading(_)))
+    }
+
+    /// Whether the statistics are up and wait for the host of the co-op game to go on.
+    fn waits_for_host(&self) -> bool {
+        (self.level_end.as_ref()).is_some_and(|end| end.screen.waiting())
+    }
+
     /// Whether this is a co-op game somebody else hosts.
     pub(crate) fn is_coop_client(&self) -> bool {
         self.coop.as_ref().is_some_and(|c| c.is_client())
@@ -6003,8 +6015,20 @@ impl AppHandler for App {
                 button: MouseButton::Left,
                 pressed,
             }) => self.left_button(pressed),
-            // The original's menus take the right button as Back; so do the statistics, a level that loads and the first
-            // start, or the mouse alone would not get out of them (T10-166).
+            // T10-166: these come up by themselves out of play, where the right mouse button is the secondary fire and the
+            // pad's B the crouch, and going back from them costs the player the level or the co-op game: Escape, Start and
+            // the mouse's Back button leave them. The statistics' button bar has a place to click, and names B.
+            PlatformEvent::Input(InputEvent::MouseButton {
+                button: MouseButton::Right,
+                pressed: true,
+            }) if self.level_loads() || self.waits_for_host() => {}
+            PlatformEvent::Input(InputEvent::GamepadButton {
+                button: GamepadButton::East,
+                pressed: true,
+                ..
+            }) if self.level_loads() => {}
+            // The original's menus take the right button as Back; so do the statistics and the first start, or the mouse
+            // alone would not get out of them (T10-166).
             PlatformEvent::Input(InputEvent::MouseButton {
                 button: MouseButton::Right | MouseButton::Back,
                 pressed: true,

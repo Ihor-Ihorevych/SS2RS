@@ -842,6 +842,52 @@ fn no_press_falls_through_to_the_next_screen() {
     assert!(!input.jump && !input.fire && !input.use_object);
 }
 
+/// What comes up by itself out of play is not left by a button of play: the right mouse button is the secondary fire of a
+/// player who is still shooting as the level ends, the pad's B is his crouch. A guest would be out of the co-op game.
+#[test]
+fn a_button_of_play_leaves_neither_a_loading_level_nor_the_host() {
+    let pad = |button| InputEvent::GamepadButton {
+        pad: GamepadId(0),
+        button,
+        pressed: true,
+    };
+    let mouse = |button| InputEvent::MouseButton {
+        button,
+        pressed: true,
+    };
+    let leaves = [pad(GamepadButton::Start), mouse(MouseButton::Back)];
+    for leave in leaves {
+        for guest in [false, true] {
+            let mut a = app();
+            a.start_loading(TEST_ROOM_ID);
+            a.state.scene = Scene::Playing;
+            a.coop = guest.then(client);
+            for input in [mouse(MouseButton::Right), pad(GamepadButton::East)] {
+                a.event(PlatformEvent::Input(input.clone()));
+                assert!(matches!(a.phase, Some(Phase::Loading(_))));
+                assert!(a.coop_leave.is_none(), "{input:?}");
+            }
+            a.event(PlatformEvent::Input(leave.clone()));
+            assert_eq!(a.coop_leave.is_some(), guest, "{leave:?}");
+            assert_eq!(matches!(a.phase, Some(Phase::Loading(_))), guest);
+        }
+    }
+    // The statistics of a guest: the first press goes on, and then it waits for the host.
+    let mut p = in_the_test_room();
+    p.a.coop = Some(client());
+    let Some(Phase::Playing(playing)) = &p.a.phase else {
+        panic!("not in the room");
+    };
+    let end = LevelEnd::new(&playing.session, 60, Some("next".to_owned()));
+    p.a.level_end = Some(end);
+    for _ in 0..4 {
+        p.a.event(PlatformEvent::Input(mouse(MouseButton::Right)));
+        assert!(p.a.waits_for_host() && p.a.coop_leave.is_none());
+    }
+    p.a.event(PlatformEvent::Input(pad(GamepadButton::East)));
+    assert!(p.a.coop_leave.is_some(), "its bar says B");
+}
+
 /// The quick-load key works from the pause menu, but not where the player bound it to a key the menus go by.
 #[test]
 fn a_quick_load_key_among_the_menus_keys_leaves_the_menus_theirs() {
