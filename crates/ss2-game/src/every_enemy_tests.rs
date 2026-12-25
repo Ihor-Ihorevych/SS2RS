@@ -49,31 +49,31 @@ struct Kind {
     levels: BTreeSet<String>,
 }
 
-fn file_name(path: &str) -> String {
+pub(crate) fn file_name(path: &str) -> String {
     let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
     file.trim_end_matches(".ep")
         .trim_end_matches(".cb")
         .to_owned()
 }
 
-fn text(record: &Record, name: &str) -> Option<String> {
+pub(crate) fn text(record: &Record, name: &str) -> Option<String> {
     match record.find(&MemberKey::named("SPuppetEntity", name)) {
         Some(RecordValue::Text(s) | RecordValue::File(s)) if !s.is_empty() => Some(s.clone()),
         _ => None,
     }
 }
 
-fn env(name: &str) -> Option<String> {
+pub(crate) fn env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-fn number(name: &str, or: f32) -> f32 {
+pub(crate) fn number(name: &str, or: f32) -> f32 {
     env(name).and_then(|v| v.parse().ok()).unwrap_or(or)
 }
 
 /// What stands on the flat floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ground {
+pub(crate) enum Ground {
     Open,
     /// A wall across the middle.
     Wall,
@@ -85,7 +85,7 @@ enum Ground {
 const TOWER: f32 = 12.0;
 
 /// The flat floor and what stands on it.
-fn floor(ground: Ground) -> Arc<LevelScene> {
+pub(crate) fn floor(ground: Ground) -> Arc<LevelScene> {
     let mut scene = LevelScene::test_room();
     let mut slab = scene.instances[0];
     slab.transform.translation = Vec3::new(0.0, -1.0, 0.0);
@@ -571,7 +571,7 @@ fn tell_files(vfs: &dyn Vfs, p: &PuppetRuntime) {
 }
 
 /// One stage: a level's characters, their files read.
-fn stage(vfs: &dyn Vfs, bytes: &[u8]) -> (GameplayWorld, Vec<Record>) {
+pub(crate) fn stage(vfs: &dyn Vfs, bytes: &[u8]) -> (GameplayWorld, Vec<Record>) {
     let wld = ParsedWld::parse(bytes).expect("a world");
     let (mut world, records) = GameplayWorld::stage(&wld);
     world.resolve_enemy_attacks(vfs, &AiProfile::default());
@@ -582,7 +582,7 @@ fn stage(vfs: &dyn Vfs, bytes: &[u8]) -> (GameplayWorld, Vec<Record>) {
 }
 
 /// A session on `ground` with nobody on it but the player, `far` in front of the middle.
-fn session(
+pub(crate) fn session(
     ground: &Arc<LevelScene>,
     world: &GameplayWorld,
     difficulty: Difficulty,
