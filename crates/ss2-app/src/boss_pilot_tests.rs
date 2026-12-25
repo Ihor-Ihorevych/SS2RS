@@ -82,6 +82,7 @@ pub(super) struct Pilot {
     last_use: f32,
     next_say: f32,
     dumped: bool,
+    last_parts: Option<(Vec3, Vec<(Vec3, ss2_physics::query::Shape)>)>,
     dodges_boss: bool,
     pub(super) boss_dodges: u32,
     /// Where the craft and the boss last were, and the craft's health: for the line of its death.
@@ -152,6 +153,7 @@ impl Pilot {
             last_use: -10.0,
             next_say: 0.0,
             dumped: false,
+            last_parts: None,
             dodges_boss: env("SS2_BOSSES_NODODGE").is_none(),
             boss_dodges: 0,
             last_craft: None,
@@ -359,39 +361,30 @@ impl Pilot {
                         .map(|p| (p.hull.radius, p.hull.bottom, p.hull.top, p.position))
                 ),
             );
-            // Which part of the boss was near the craft: the shapes of his body and how far each is from the craft.
+            // Which part of the boss was near the craft (as it was before the death put the world back).
             if let Some((craft, _)) = self.last_craft
-                && let Some(boss) = d
-                    .session()
-                    .gameplay()
-                    .alive_puppets()
-                    .filter(|p| p.max_health >= 50_000.0)
-                    .min_by(|a, b| {
-                        a.position
-                            .distance(craft)
-                            .total_cmp(&b.position.distance(craft))
-                    })
+                && let Some((at, parts)) = self.last_parts.as_ref()
             {
-                let mut parts: Vec<(f32, String)> = boss
-                    .hit_volumes()
-                    .into_iter()
+                let mut near: Vec<(f32, String)> = parts
+                    .iter()
                     .map(|(c, shape)| {
-                        (
-                            c.distance(craft),
-                            format!("{:.0?} {shape:?}", c - boss.position),
-                        )
+                        let text = format!("{shape:?}");
+                        let text = text
+                            .split(", rotation")
+                            .next()
+                            .unwrap_or_default()
+                            .to_string();
+                        (c.distance(craft), format!("{:.0?} {text}", *c - *at))
                     })
                     .collect();
-                parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                near.sort_by(|a, b| a.0.total_cmp(&b.0));
                 Self::say(
                     d,
                     w,
                     &format!(
-                        "PILOT boss at {:.0?} ({} parts), nearest to the craft: {:?}",
-                        boss.position,
-                        parts.len(),
-                        parts
-                            .iter()
+                        "PILOT boss at {at:.0?} ({} parts), nearest to the craft: {:?}",
+                        near.len(),
+                        near.iter()
                             .take(4)
                             .map(|(dist, t)| format!("{dist:.1} m: {t}"))
                             .collect::<Vec<_>>()
@@ -674,6 +667,11 @@ impl Pilot {
         self.last_craft = Some((position, health));
         self.last_boss =
             boss.map(|b| (b.1, b.7.clone().unwrap_or_default(), b.1.distance(position)));
+        if let Some(b) = boss
+            && let Some(p) = d.session().gameplay().puppet(b.0)
+        {
+            self.last_parts = Some((p.position, p.hit_volumes()));
+        }
         if d.session().gameplay().puppet(ride).is_none() {
             return;
         }
