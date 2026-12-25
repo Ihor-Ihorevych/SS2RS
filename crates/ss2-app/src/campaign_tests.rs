@@ -60,6 +60,9 @@ pub(super) use sweep::asked_levels;
 #[path = "save_audit_tests.rs"]
 mod audit;
 
+#[path = "pace_tests.rs"]
+mod pace;
+
 #[path = "campaign_rides_tests.rs"]
 mod rides;
 

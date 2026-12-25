@@ -50,6 +50,39 @@ fn the_view_key_puts_the_camera_four_metres_behind_and_back() {
     assert!((s.rendered_camera(4.0 / 3.0).position - eye).length() < 0.05);
 }
 
+/// T03-107: at 144 frames a second a frame in six runs no substep of the walker. The view behind him moves on evenly all the same,
+/// and his body with it: neither shakes against the other.
+#[test]
+fn behind_the_player_the_view_and_his_body_move_evenly_at_any_frame_rate() {
+    let mut s = session_at(Vec3::new(0.0, 0.0, 6.0));
+    toggle(&mut s);
+    let walk = PlayInput {
+        movement: Vec3::new(0.0, 0.0, 1.0),
+        ..PlayInput::default()
+    };
+    for _ in 0..30 {
+        s.update(&walk, DT);
+    }
+    let place = |s: &PlaySession| (s.rendered_camera(4.0 / 3.0).position, s.body_placement().0);
+    let (mut view, mut body) = place(&s);
+    let (mut steps, apart) = (Vec::new(), view - body);
+    for _ in 0..48 {
+        s.update(&walk, 1.0 / 144.0);
+        let now = place(&s);
+        steps.push((now.0 - view).length());
+        assert!(
+            ((now.0 - now.1) - apart).length() < 2.0e-3,
+            "the body stays where it is in the picture"
+        );
+        (view, body) = now;
+    }
+    let (least, most) = steps
+        .iter()
+        .fold((f32::MAX, 0.0_f32), |(a, b), s| (a.min(*s), b.max(*s)));
+    assert!(least > 0.0 && most < least * 1.02, "{steps:?}");
+    assert!((body - s.feet()).length() < 0.08, "less than a substep on");
+}
+
 #[test]
 fn a_wall_behind_pulls_the_camera_in_and_it_eases_back_out() {
     let mut s = session_at(Vec3::new(0.0, 0.0, 8.0));

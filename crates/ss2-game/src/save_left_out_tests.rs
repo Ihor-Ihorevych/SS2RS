@@ -301,8 +301,18 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-physics/src/controller.rs",
+        "jump_pending",
+        "a jump wish of a frame that ran no substep, spent by the next frame's (T03-107)",
+    ),
+    (
+        "ss2-physics/src/controller.rs",
         "lying",
         "set and cleared inside one step",
+    ),
+    (
+        "ss2-physics/src/controller.rs",
+        "moved",
+        "how far the last substep moved the feet, for drawing only (T03-107)",
     ),
     ("ss2-sim/src/bus.rs", "subscribers", "code, not state"),
     ("ss2-sim/src/model.rs", "behavior", "code, not state"),
