@@ -221,3 +221,43 @@ fn r_debug_net_is_switched_on_in_a_game_whose_cheats_are_locked() {
     dev.apply_debug(&mut debug);
     assert!(debug.overlays().is_enabled(DebugCategory::Net));
 }
+
+/// What the console shows of the line being typed.
+fn typed(dev: &DevConsole) -> String {
+    dev.overlay()
+        .map(|list| {
+            list.texts
+                .iter()
+                .map(|t| t.text.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// T10-169: the key that opens the console is a dead key on some layouts (German `^`): it makes no text, and the text left out after it must not be
+/// the first letter the player types.
+#[test]
+fn a_back_quote_key_that_makes_no_text_does_not_cost_the_first_letter() {
+    let mut dev = DevConsole::new();
+    assert_eq!(dev.event(&key(KeyCode::Backquote), false), Some(true));
+    // No text comes; the key goes up; the player types.
+    dev.event(
+        &InputEvent::Key {
+            key: KeyCode::Backquote,
+            pressed: false,
+            repeat: false,
+        },
+        false,
+    );
+    assert_eq!(
+        dev.event(&InputEvent::Text("zq".into()), false),
+        Some(false)
+    );
+    assert!(typed(&dev).contains("zq"), "{}", typed(&dev));
+    // The usual layout: the text of the key comes at once and is left out.
+    let mut usual = DevConsole::new();
+    open(&mut usual);
+    usual.event(&InputEvent::Text("zq".into()), false);
+    assert!(typed(&usual).contains("zq"));
+}

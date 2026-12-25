@@ -146,9 +146,11 @@ impl Environment for SystemEnvironment {
     #[cfg(windows)]
     fn registry_string(&self, key: &str, value: &str) -> Option<String> {
         use std::os::windows::process::CommandExt;
-        // `reg query` is part of every Windows; no window is opened for it (CREATE_NO_WINDOW).
-        let output = std::process::Command::new("reg")
-            .args(["query", key, "/v", value])
+        // `reg query` is part of every Windows; no window is opened for it (CREATE_NO_WINDOW). It writes in the code page of the
+        // console it runs in (the OEM one, of a language: 437, 866, 852), so a folder with a Cyrillic or an accented letter in it
+        // came out as `????`: the console it is given is set to UTF-8 first (T10-169).
+        let output = std::process::Command::new("cmd")
+            .raw_arg(reg_query_command(key, value)?)
             .creation_flags(0x0800_0000)
             .output()
             .ok()?;
@@ -163,6 +165,21 @@ impl Environment for SystemEnvironment {
     fn registry_string(&self, _key: &str, _value: &str) -> Option<String> {
         None
     }
+}
+
+/// What `cmd.exe` is given to run `reg query <key> /v <value>` with its answer in UTF-8: the console's code page is set first. Only
+/// plain names are taken (letters, digits, `\`, `_`, `-`, `.`): nothing here may be read by `cmd` as anything else; `None` for others.
+/// Note the space before `>`: `65001>nul` would redirect a handle.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn reg_query_command(key: &str, value: &str) -> Option<String> {
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '\\' | '_' | '-' | '.'))
+    };
+    (plain(key) && plain(value))
+        .then(|| format!("/d /s /c \"chcp 65001 >nul & reg query {key} /v {value}\""))
 }
 
 /// The value of `value` in the output of `reg query <key> /v <value>`
@@ -1102,5 +1119,71 @@ pub fn resolve_startup(env: &dyn Environment, explicit: Option<&Path>, store: &P
                 Startup::NeedsWizard(WizardReason::RememberedUnusable(summarize(&report)))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reg_tests {
+    use super::*;
+
+    #[test]
+    fn the_registry_is_asked_in_utf8_and_only_for_plain_names() {
+        assert_eq!(
+            reg_query_command(r"HKCU\Software\Valve\Steam", "SteamPath").as_deref(),
+            Some(
+                "/d /s /c \"chcp 65001 >nul & reg query HKCU\\Software\\Valve\\Steam /v SteamPath\""
+            )
+        );
+        // Whatever `cmd` could read as more than a name is not passed on.
+        for (key, value) in [
+            ("HKCU\\Software\\a & calc", "x"),
+            ("HKCU\\Software\\a", "x\" & calc"),
+            ("HKCU\\Software\\a|b", "x"),
+            ("", "x"),
+            ("HKCU\\Software\\a", ""),
+            ("HKCU\\Soft ware", "x"),
+        ] {
+            assert_eq!(reg_query_command(key, value), None, "{key} {value}");
+        }
+    }
+
+    #[test]
+    fn a_folder_in_another_alphabet_is_the_value() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    D:\\Игры\\Steam äöü Zażółć 字\r\n\r\n";
+        assert_eq!(
+            parse_reg_query(out, "SteamPath").as_deref(),
+            Some("D:\\Игры\\Steam äöü Zażółć 字")
+        );
+    }
+
+    /// The registry of this machine, end to end (Windows only): a value with Cyrillic, accented and Chinese letters under a key of our own,
+    /// which is removed again. Before the console was set to UTF-8 the letters came back as `?`.
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_value_in_another_alphabet_comes_back_whole() {
+        const KEY: &str = r"HKCU\Software\SS2RS-test-T10-169";
+        const DATA: &str = "D:\\Игры\\Steam äöü Zażółć 字";
+        let reg = |args: &[&str]| {
+            std::process::Command::new("reg")
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !reg(&[
+            "add",
+            KEY,
+            "/v",
+            "SteamPath",
+            "/t",
+            "REG_SZ",
+            "/d",
+            DATA,
+            "/f",
+        ]) {
+            return;
+        }
+        let read = SystemEnvironment.registry_string(KEY, "SteamPath");
+        let _ = reg(&["delete", KEY, "/f"]);
+        assert_eq!(read.as_deref(), Some(DATA));
     }
 }

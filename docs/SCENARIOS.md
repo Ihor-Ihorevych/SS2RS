@@ -225,3 +225,15 @@ SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%
 `NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
 and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
 each also skipped at three moments, took an hour beside other work.
+
+## The texts of an install (`ss2-vfs` `tests/languages.rs`, T10-169)
+
+A tool, not a test: it reads every text file of the install (`.dsc .crt .srt .nfo .ini .txt .tbl .mod .lst .preload`) and prints, per folder
+and kind, how the files are stored (UTF-8 with or without a mark, UTF-16, 8 bit) and which letters beyond ASCII they use. It needs a few
+seconds and no window.
+
+```
+SS2_LANG_SCAN=1 SS2_DATA_DIR="C:/path/Serious Sam 2" cargo test -p ss2-vfs --test languages -- --nocapture
+```
+
+`SS2_LANG_SHOW=<part of a path>` also prints those files as the game reads them. Without `SS2_LANG_SCAN` it passes and does nothing.
