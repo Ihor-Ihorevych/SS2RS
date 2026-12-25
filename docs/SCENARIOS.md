@@ -225,3 +225,30 @@ SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%
 `NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
 and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
 each also skipped at three moments, took an hour beside other work.
+
+## The boss fights
+
+`every_boss_fight` (`crates/ss2-app/src/boss_fights_tests.rs`, data-gated, `#[ignore]`, does nothing unless `SS2_BOSSES` is
+set) plays the end boss of every world (`1_8`, `2_6`, `3_5`, `4_4`, `5_7`, `6_5`, `7_7`) without a window, with a bot that
+shoots as a player can, and prints as the fight goes what a person would see: the bar (the script's title and the
+character's own name), the music, the boss's state, its attacks, what hurts the player, the helpers, the items the arena
+gives, the ammunition spent, and how the fight ends (the boss dies once, the level goes on, score and statistics).
+
+```sh
+SS2_DATA_DIR=... SS2_BOSSES=kwongo SS2_BOSSES_STAGE=fight cargo test --release -p ss2-app --lib every_boss_fight -- --ignored --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_BOSSES` | parts of the names (`kwongo`, `zumzum`, `chan`, `kleer`, `dragon`, `transformer`, `pyramid`), comma separated, or `all` | none: the test does nothing |
+| `SS2_BOSSES_STAGE` | `fight`, `death`, `wound`, `hit`, `leave`, `save`, `join`, `list` (see the file's header) | `fight` |
+| `SS2_BOSSES_MAX` | game seconds a fight may last | 1500 |
+| `SS2_BOSSES_LOADOUT` | `minigun` (refilled at each place), `arena` (what the arena gives, nothing refilled) or `full` | `minigun` |
+| `SS2_BOSSES_PLAYERS`, `SS2_BOSSES_DIFFICULTY` | players the fight starts with; `Tourist` to `Serious` | 1, the profile's |
+
+The stages after `fight` run the fight once to count its changes (a state, the boss turning vulnerable or not, a
+phase event), then once more for each change with the action done at that change. The bot is a stand-in where a person
+would dodge: it is put at a place with a clear line to the boss (a teleport), its health is kept at the most, the
+Kleerofski bot shoots the diamond hands shut, the Dragon bot sits in the crossbow turret, the Transformer bot flies the
+helicopter and the Pyramid bot flies the fighter, with the ride mended below half (counted). A fight takes a few
+seconds to some minutes of wall time (the Transformer longest).
