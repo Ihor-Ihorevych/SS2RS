@@ -490,6 +490,54 @@ fn a_sloped_field_is_a_floor_to_those_it_stops() {
     assert_eq!(set.floor_under(at, 1.5, &passes), None);
 }
 
+/// T09-870: a wide body walks up a ramp of a field and on over the flat field at its top, which its round side meets
+/// long before its feet do.
+#[test]
+fn a_wide_body_walks_up_a_ramp_field_and_on_over_the_roof() {
+    let quad = |(x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+        let (a, b) = (Vec3::new(x0, y0, -60.0), Vec3::new(x0, y0, 60.0));
+        let (c, d) = (Vec3::new(x1, y1, 60.0), Vec3::new(x1, y1, -60.0));
+        [[a, b, c], [a, c, d]]
+    };
+    // Up from x 0 to 40, flat to 100, and a wall there.
+    let faces = [
+        quad((0.0, 0.0), (40.0, 13.0)),
+        quad((40.0, 13.0), (100.0, 13.0)),
+        quad((100.0, 13.0), (100.0, 80.0)),
+    ];
+    let set = BarrierSet {
+        items: vec![Active {
+            custom: false,
+            triangles: faces.concat().into(),
+            matrix: Mat4::IDENTITY,
+            lo: Vec3::new(0.0, 0.0, -60.0),
+            hi: Vec3::new(100.0, 80.0, 60.0),
+        }],
+    };
+    let walk = |body: Body| {
+        let mut at = Vec3::new(1.0, 1.0, 0.0);
+        for _ in 0..2000 {
+            let to = set.constrain(at, at + Vec3::X * 0.1, &body);
+            let ceiling = at.y + crate::hull::RIDE + 0.1;
+            at = Vec3::new(to.x, at.y, to.z);
+            if let Some(top) = set.floor_under(at, ceiling, &body) {
+                at.y = at.y.max(top);
+            }
+        }
+        at
+    };
+    let body = Body::puppet_sized(BarrierCollision::BlockedByBarrier, 24.7, 24.9);
+    let there = walk(body.walking());
+    assert!((there.y - 13.0).abs() < 0.1, "on the roof: {there}");
+    assert!(there.x > 60.0, "over it: {there}");
+    assert!(there.x < 100.0 - 24.0, "up to the wall: {there}");
+    let held = walk(body);
+    assert!(
+        held.x < 60.0,
+        "taken for walls the same faces hold it: {held}"
+    );
+}
+
 /// T09-251: a thrown puppet meets the fields that stop it on its feet.
 #[test]
 fn a_barrier_stops_a_thrown_puppet_unless_it_passes_through() {

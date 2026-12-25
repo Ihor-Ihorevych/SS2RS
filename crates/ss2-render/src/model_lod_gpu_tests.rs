@@ -207,7 +207,7 @@ fn skinned_draw(mesh: crate::SkinnedMeshHandle, tint: [f32; 4], z: f32) -> Skinn
         tint,
         alpha_cutoff: None,
         transform: at(z),
-        palette: vec![Mat4::IDENTITY],
+        palette: vec![Mat4::IDENTITY].into(),
         bounds: Aabb::new(Vec3::splat(-10.0), Vec3::splat(10.0)),
         lightmap: None,
         shade: None,

@@ -195,6 +195,51 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
 
+## What the weapons do
+
+`crates/ss2-game/src/what_weapons_do_tests.rs` (T09-874) puts every weapon of the player against every character the
+campaign has and against every kind of breakable prop, without a window, and tells what happened. Two tests:
+
+- `what_weapons_do_to_characters`: each weapon (each of its uses: a tap and a charged shot, the sniper rifle zoomed, the
+  hand grenade, the Serious Bomb) is fired by a player who aims at the character, from 3, 15 and 60 metres, once at a
+  character who does not see the player (`still`) and once at one who fights back (`live`). A line tells the volleys
+  fired and the pellets that hit, when the first shot left and the first hit landed, when it died, what it lost against
+  what the files give a volley, how often it was hurt, knocked out or had an attack cut off, how far it was shoved, the
+  pain clips it played, the body it left (the clip, how high and how far it lies, when it is gone), whether it burst and
+  against what the files need for that, the score and the effects that played. Before them the tool prints the files'
+  numbers for each weapon, and for each character its health, armour, mass, hulls and the point a shot steers at.
+- `what_weapons_do_to_props`: each weapon against one placed prop of each model, at 5 and 30 metres: how many volleys and
+  how long each phase of the model's destruction takes, and when nothing of it is left. The statics the level places that
+  have destruction data are tried as props too (`SS2_KILL_STATICS`), though the player's own fire spares architecture
+  (T09-611).
+
+It judges nothing and fails only on a panic: read the lines beside what the files say. What it prints is game content:
+keep it out of the repository. The player is not moved and does not die; the aim is at the character's hull, the shot
+leaves the eye (no muzzle offset), and the bosses are not registered by their scripts (the Serious Bomb kills them).
+
+```sh
+SS2_KILL=BullSoldier,Kleer SS2_KILL_WEAPONS=uzi,shotgun SS2_KILL_METRES=3,15 \
+  cargo test --release -p ss2-game --lib what_weapons_do_to_characters -- --nocapture
+SS2_KILL_PROPS=top:20 cargo test --release -p ss2-game --lib what_weapons_do_to_props -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_KILL` | parts of the characters' names, comma separated, `top:N` (the N most placed) or `all` | none: the test does nothing |
+| `SS2_KILL_PROPS` | the same for props, by parts of the model path | none: the test does nothing |
+| `SS2_KILL_WEAPONS` | parts of the weapons' names, `grenade` for the hand grenade, or `all` | all |
+| `SS2_KILL_METRES` | the distances, comma separated | 3,15,60 (props 5,30) |
+| `SS2_KILL_SECONDS` | how long each fight is followed | 30 (props 20) |
+| `SS2_KILL_DIFFICULTY` | `tourist`, `easy`, `normal`, `hard` or `serious` | normal |
+| `SS2_KILL_MODE` | `still`, `live` or `both` | both |
+| `SS2_KILL_PAIRS` | also two characters in a row and side by side, to see what one shot does to both | not |
+| `SS2_KILL_PIECES` | also throw the pieces of a character that burst, with the blast the death gives, and tell how far they go and when they are gone | not |
+| `SS2_KILL_STATICS` | also try the destructible statics as props | not |
+| `SS2_KILL_TRACE` | every hurt, one by one | 0: not |
+
+A release build is needed (a debug one takes hours): the top fourteen characters take half a minute, all of them a
+quarter of an hour (the bosses are slow), the props two minutes.
+
 ## The scenes
 
 `crates/ss2-app/src/campaign_scenes_tests.rs` (T09-869) finds every camera a level's scripts play, reads from the scripts
@@ -225,6 +270,85 @@ SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%
 `NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
 and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
 each also skipped at three moments, took an hour beside other work.
+
+## Whether the enemies get to the player
+
+`crates/ss2-app/src/campaign_arrive_tests.rs` (T09-870) loads levels as the app does, with no window, and leads their
+scripts from one thing they wait for to the next: a player who cannot die and does not shoot is put into the area a
+script waits for, and stands there while the enemies come. Every enemy of every spawner, and every one the level placed,
+is followed for up to 40 seconds and then taken away, so that the script goes on. One line tells when it saw the player,
+how near it came, when it first attacked, how long it stood still and where, how long a shot from the player's eye could
+have met it, and whether it was gone by itself. The word after `ARRIVE` sums it up:
+
+| Word | Meaning |
+|---|---|
+| `ok`, `ok-died` | it came near him or attacked him, and he could have shot it |
+| `COMES` | on its way when its time was over |
+| `HANGS` | it has a foe, did nothing to him, and got nowhere for 12 seconds |
+| `BLIND` | it never noticed him, although he went to look for it |
+| `UNSEEN` | it came or attacked, but he could hardly have shot it |
+| `FEUD` | its foe is another enemy |
+| `ASLEEP`, `TIED` | the level's record has it wait for a script or a blow, or binds it to its spot |
+| `GONE`, `BRIEF` | dead or taken away before that; who hurt it last is told |
+
+`AWAITED` marks a wave whose end a script waits for: look at those first. For each one that did not arrive the lines below
+tell what it was doing, what refused its last step, and from how many places that the player can walk to a shot meets it:
+`SHOT FROM 0 places` beside `HANGS` or `BLIND` is an enemy that nobody can get rid of. It judges nothing else and fails only
+on a panic. What it prints is game content: keep it out of the repository.
+
+```sh
+SS2_ARRIVE_LEVEL=3_2_chifang_city \
+  cargo test --release -p ss2-app --lib every_enemy_arrives -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_ARRIVE_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_ARRIVE_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_ARRIVE_SECONDS` | how long an enemy has | 40 |
+| `SS2_ARRIVE_FURTHER` | metres the player goes on along his way once a wave has begun | 0 |
+| `SS2_ARRIVE_MOST` | seconds of play from one start | 900 |
+| `SS2_ARRIVE_TRACE` | tell the way of the enemies whose file or spawner has this in its name, twice a second | none |
+| `SS2_ARRIVE_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
+
+A level takes from a few seconds to four minutes in an optimised build. What it cannot judge: the player is put from place
+to place, so an enemy that had seen him goes to where he was last; he goes to where the scripts want him, not where a
+player would stand (in the thing he is to break, or where a wall of the level moves over him); doors, switches and items
+that need a key or a throw are told to the scripts as done.
+
+## The save audit
+
+`crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays
+the level with no window and looks, at every frame, for something a save might have left a part of out: a fight, a spawner at work, a
+camera scene, a door or a mover moving, a prop in the hands, a ride, the air, the water, enemies on fire, a power-up, a weapon being
+switched or half way through its cycle, a combo pair, shots under way, a corpse, a boss (hurt to under half when it is first seen), a script's
+timer, a line being said. At each one (and at the start, and at the end, which is also a death and a "Restart Level") it makes a
+quick save, loads it into **a fresh app** (the way "Continue" loads it) and into **an app that is playing** (the way F9 does), and plays
+the three games on with the same keys for 5 s. After the load and after 1, 2.5 and 5 s it compares the whole state, then member by member (the path of
+the first member that parts), the weapons and the numbers a player would notice, and what the app keeps beside the simulation: the
+HUD's conversation line, the objectives, the camera, the crosshair, the scope, the looping sounds, what the player carries to the next
+level. It prints how large each save was and how long it took on the frame, on the thread and to load. `SS2_AUDIT_BREAK=1` makes one
+of the loaded games one point healthier, to show that the compare sees a difference.
+It fails only on a panic or a save that cannot be loaded: read the `AUDIT` lines. Needs the game data and does nothing without `SS2_AUDIT_LEVEL`.
+
+```sh
+SS2_AUDIT_LEVEL=1_2_ApproachingVillage SS2_AUDIT_SECONDS=90 \
+  cargo test --release -p ss2-app --lib the_save_audit -- --nocapture --test-threads=1
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_AUDIT_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_AUDIT_SECONDS` | seconds a level is played looking for moments | 60 |
+| `SS2_AUDIT_MOMENTS` | the most moments per level | 6 |
+| `SS2_AUDIT_CHAPTERS` | `1`: also start each later chapter and take its start and 20 s | off |
+| `SS2_AUDIT_PICTURES` | an existing folder: also draw what the three games show (no HUD) after the load and 5 s later, and keep the pictures that differ there; needs a graphics card | none |
+| `SS2_AUDIT_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_AUDIT_LINES` | how many differing members are told for a moment | 14 |
+| `SS2_AUDIT_SEED`, `SS2_AUDIT_INFO`, `SS2_AUDIT_BREAK` | another stream of keys; also print the numbers that only say how it goes (particles alive, the clock of animated models); the proof above | |
+
+A difference in the first frame after a load that is only the app's own line ("Game loaded") or the crosshair that the first frame makes is not told. What is
+printed is game content: keep it out of the repository.
 
 ## The boss fights
 

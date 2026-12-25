@@ -295,6 +295,44 @@ fn two_puppets_do_not_end_up_inside_each_other() {
     assert!(me.x > 1.9, "it walked up to it: {me:?}");
 }
 
+/// T03-104: only cells with somebody in them are gone through, and what comes out is what going from cell to cell gave,
+/// in the same order (the slides depend on it).
+#[test]
+fn a_crowd_is_looked_through_cell_by_cell_without_the_empty_ones() {
+    let mut crowd = Crowd::new();
+    for id in 0..200u64 {
+        let (a, b) = ((id * 37 % 101) as f32, (id * 53 % 89) as f32);
+        crowd.add_puppet(id, body(Vec3::new(a * 0.7 - 35.0, 0.0, b * 0.7 - 31.0)));
+    }
+    let mut found = 0;
+    for (lo, hi) in [
+        ((-9, -9), (8, 8)),
+        ((-40, -1), (40, 0)),
+        ((5, 5), (5, 5)),
+        ((60, 60), (70, 70)),
+    ] {
+        let mut each_cell = Vec::new();
+        for x in lo.0..=hi.0 {
+            for z in lo.1..=hi.1 {
+                each_cell.extend(crowd.cells.get(&(x, z)).into_iter().flatten().copied());
+            }
+        }
+        assert_eq!(crowd.puppets_in(lo, hi), each_cell);
+        found += each_cell.len();
+    }
+    assert!(found > 20, "{found}");
+    // One as wide as a country far above: its reach is more cells than could be gone through one by one.
+    crowd.add_puppet(
+        999,
+        Body {
+            radius: 1.0e6,
+            ..body(Vec3::new(0.0, 5000.0, 0.0))
+        },
+    );
+    let (from, to) = (Vec3::new(100.0, 0.0, 0.0), Vec3::new(100.1, 0.0, 0.0));
+    assert_eq!(crowd.constrain(1000, &body(from), from, to), to);
+}
+
 #[test]
 fn a_puppet_slides_round_another_it_walks_at_off_centre() {
     let mut crowd = Crowd::new();

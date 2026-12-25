@@ -2,6 +2,8 @@
 //! the same steps the interactive app takes each frame (the play session, the fight's effects, the particle system,
 //! the puppets' poses), then a picture from a chosen camera, with the effects and without them.
 
+use std::sync::Arc;
+
 use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_game::combat_fx::BurningPuppet;
 use ss2_game::play::{PlayInput, PlaySession};
@@ -10,9 +12,7 @@ use ss2_render_api::Camera;
 use ss2_render_api::particles::ParticleFrame;
 use ss2_sim::{Record, RecordValue, Transform};
 
-use super::{
-    GameData, SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
-};
+use super::{GameData, SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::particles_view::LevelParticles;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::test_frames::differing_pixels;
@@ -103,7 +103,7 @@ impl Stage {
             self.game.vfs(),
             self.session.gameplay(),
             &mut self.cache,
-            &self.uploaded.base_skinned,
+            self.uploaded.base_skinned.len(),
             self.time,
         );
         self.body.add(
@@ -113,7 +113,7 @@ impl Stage {
             &mut draws,
         );
         self.draws = puppet_draws;
-        self.renderer.set_skinned(draws).unwrap();
+        draws.send(&mut self.renderer).unwrap();
         pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
         self.body
             .update(
@@ -159,15 +159,12 @@ impl Stage {
             self.time,
         ));
         self.particles.set_bodies(glow);
-        // As the app: with nothing to add, `pose_attachments` sends nothing.
-        if held.is_empty() {
-            send_static_world(&mut self.renderer, &self.uploaded).unwrap();
-        }
         pose_attachments(
             &mut self.renderer,
             self.session.scene(),
-            &self.uploaded,
-            &held,
+            &mut self.uploaded,
+            &Arc::default(),
+            held,
             self.time,
         )
         .unwrap();

@@ -1362,6 +1362,25 @@ New:
   `replaces_base`. It is drawn by its passes alone, after the part it lies on, which comes before it in the model. No new
   field: a consumer that draws no passes draws nothing of it.
 
+### Amendment 63: what stays is not sent again, and the frames of an offscreen renderer (T03-104)
+
+- `ss2_render::Renderer::set_world_after(known, rest)`: `set_world` with the first `known` batches that are drawn now and
+  `rest` after them, for what is given in every frame (what characters hold and wear, items) behind the level's own
+  batches. `Renderer::world_serial` is another number after every `set_world` and every new world, so its caller can tell
+  whether the list in front is still the one it means.
+- `Renderer::set_skinned_after(known, draws)`: the same of `set_skinned`. The first `known` draws stay where they were
+  moved to and as they were posed last; `draws[i]` becomes instance `known + i`. An error when fewer are drawn.
+- `SkinnedDraw::palette` is an `Arc<[Mat4]>`: the parts of a model share one pose, as `set_bone_palette_shared` has it.
+- `Renderer::draw_outlines` (amendment 39) no longer submits by itself: the next picture's commands begin with the
+  outlines, which are posed as that picture shows their draws. Asked for again before a picture, the earlier ones are
+  submitted first.
+- No change of the contract: the uniforms, instances and palettes of all draws are in one buffer that is written in runs,
+  and a bind or draw that repeats the one before it is left out or joined to it.
+- `ss2_render::Renderer::set_offscreen_frames`: the calls that draw a window's frame (`render_world_with_frame` and the
+  others) draw into an offscreen renderer's texture as they do into a window's picture, and submit it, instead of being
+  refused. Off at first. For a tool that measures what a frame costs the processor without a window. Nothing waits for
+  the GPU, so such a tool calls `finish_gpu_work` between its frames.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

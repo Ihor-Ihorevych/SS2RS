@@ -32,9 +32,7 @@ use crate::demo_view_model::{
 use crate::demo_view_sim::Loaded;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::item_render::{self, ItemModelCache};
-use crate::level_session::{
-    SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
-};
+use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::projectile_render::ProjectileModels;
 use crate::puppet_render::{self, GhostSlot, PuppetModelCache};
 use crate::viewmodel::{self, ViewModelCache};
@@ -70,8 +68,6 @@ pub(crate) struct Stage {
     items: ItemModelCache,
     projectiles: ProjectileModels,
     weapons: ViewModelCache,
-    /// Whether the last frame added batches of its own to the world.
-    added: bool,
     /// Door and item batches, sent with the world each frame (the attachments of the level's animated placements
     /// are re-posed each frame too, so the world is resent anyway).
     extra: Vec<WorldBatch>,
@@ -100,12 +96,13 @@ impl Stage {
         renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
         let mut door_cache = DoorModelCache::new();
         let mut vis_things = crate::vis_things::VisThings::new(scene.vis_things.clone());
-        let (mut draws, door_batches, doors, _report) = door_render::rebuild(
+        let mut draws = puppet_render::PoolDraws::after(world.base_skinned.len());
+        let (door_batches, doors, _report) = door_render::rebuild(
             renderer,
             vfs,
             loaded.session.gameplay_mut(),
             &mut door_cache,
-            &world.base_skinned,
+            &mut draws,
             &mut vis_things,
         );
         let door_ids = loaded
@@ -155,7 +152,7 @@ impl Stage {
             with_model += usize::from(slot.is_some());
             slots.push(slot);
         }
-        renderer.set_skinned(draws).map_err(|e| e.to_string())?;
+        draws.send(renderer).map_err(|e| e.to_string())?;
         tracing::info!(
             entities = slots.len(),
             with_model,
@@ -175,7 +172,6 @@ impl Stage {
             items: item_cache,
             projectiles: ProjectileModels::default(),
             weapons: ViewModelCache::default(),
-            added: false,
             extra,
             cache,
             slots,
@@ -442,13 +438,15 @@ impl Stage {
         renderer.set_fog(fog).map_err(|e| e.to_string())?;
         let blooms = self.scene.blooms_at(camera.position);
         renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
-        if self.added && moving.is_empty() && self.extra.is_empty() {
-            // nothing added this frame: the last one's shots must not stay
-            send_static_world(renderer, &self.world)?;
-        }
-        self.added = !moving.is_empty();
         moving.extend(self.extra.iter().cloned());
-        pose_attachments(renderer, &self.scene, &self.world, &moving, anim_clock)?;
+        pose_attachments(
+            renderer,
+            &self.scene,
+            &mut self.world,
+            &Arc::default(),
+            moving,
+            anim_clock,
+        )?;
 
         self.build_overlay(model, controls, &camera, size);
         Ok(camera)

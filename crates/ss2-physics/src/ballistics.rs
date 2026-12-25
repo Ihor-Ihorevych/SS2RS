@@ -152,6 +152,7 @@ pub fn splash_query(
                     dynamics: true,
                     mask: filter.mask,
                     front_only: filter.front_only,
+                    middle: None,
                 };
                 Ray::new(centre, position - centre)
                     .is_none_or(|ray| world.raycast(&ray, distance - 1e-3, &los_filter).is_none())

@@ -22,6 +22,7 @@ use super::{
     TextureHandle, WorldGpu, multisample,
 };
 use crate::context::RenderError;
+use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
 
 /// A refracting surface drawn at many places ([`crate::Renderer::set_refraction`]).
@@ -565,7 +566,7 @@ impl RefractionGpu {
             .filter(|_| target.usage().contains(wgpu::TextureUsages::COPY_SRC))
         else {
             if let Some(picture) = &self.none {
-                let mut pass = encoder.begin_render_pass(pass_desc);
+                let mut pass = Drawing::new(encoder.begin_render_pass(pass_desc));
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_bind_group(2, picture, &[]);
                 for draw in &self.draws {
@@ -650,7 +651,7 @@ impl RefractionGpu {
                     pass.draw(0..3, instance..instance + 1);
                 }
             }
-            let mut pass = encoder.begin_render_pass(pass_desc);
+            let mut pass = Drawing::new(encoder.begin_render_pass(pass_desc));
             pass.set_bind_group(0, camera, &[]);
             pass.set_bind_group(2, &scratch.group, &[]);
             self.encode_draw(&mut pass, draw, geometry);
@@ -658,7 +659,7 @@ impl RefractionGpu {
     }
 
     /// Draw one surface; the camera and the picture behind are bound.
-    fn encode_draw(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw, geometry: Geometry<'_>) {
+    fn encode_draw(&self, pass: &mut Drawing<'_>, draw: &Draw, geometry: Geometry<'_>) {
         match draw.surface {
             Surface::Batch { batch, instance } => {
                 let batch = &self.batches[batch];
@@ -671,8 +672,8 @@ impl RefractionGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, batch.instances.slice(..));
                 pass.set_vertex_buffer(2, mask_uvs.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+                pass.set_index_buffer(mesh.indices.slice(..));
+                pass.draw_indexed(0..mesh.index_count, instance..instance + 1);
             }
             Surface::Skinned(i) => {
                 let d = &geometry.skinned[i];
@@ -686,8 +687,8 @@ impl RefractionGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, r.instance.slice(..));
                 pass.set_vertex_buffer(2, mesh.second_uvs().slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                pass.set_index_buffer(mesh.indices.slice(..));
+                pass.draw_indexed(0..mesh.index_count, 0..1);
             }
         }
     }
