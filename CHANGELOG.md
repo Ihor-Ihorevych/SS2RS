@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
+- Other languages and alphabets: a Steam library in a folder with Cyrillic, Polish or Chinese letters is found, translation files and texts saved as UTF-16, with a byte-order mark or in Windows-1252 are read, a letter the menu font lacks is drawn as its plain letter instead of a gap, the console opens on German and other keyboards where the back-quote key is a dead key, and a long name of Chinese or Korean letters joins a co-op game (T10-169).
 - Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
 - Saves survive updates of the game: a save made by an older beta still loads, and one that a version cannot read (made by a newer or by a much older version) is refused with a plain sentence in the load list instead of crashing, and is never touched; the quick save and the automatic save also cost less time in the middle of play (T08-022c).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
@@ -151,6 +152,7 @@ mod author.
 - Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
 - The game does less work in every frame of play: the weapon in view and the level's scenery are no longer built anew each time, and the shadows of large enemies such as Kwongo cost less (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
+- Smoother fights on a slow processor: a frame of the busiest fights takes a quarter to a third less of the processor's time, the game no longer stutters each time an enemy appears or dies, and after you died the next enemies that burst apart no longer hold the picture for a moment. In the last level of the campaign, where every enemy cost the processor many times what it costs elsewhere, a crowd no longer slows the game down (T03-104).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
 - The game no longer uses up more and more memory while its window is minimised or hidden and the game goes on, as in co-op (T03-046).
@@ -186,6 +188,7 @@ mod author.
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
+- Enemies get to you: those a level makes inside a tent, a hut, a closet or a rock walk out of it instead of standing in it for good, those on a balcony or a roof jump down to you, and flying ones go round what is in their way instead of hanging at it. Far fewer waves wait for an enemy that nobody can reach, most of all in Chi Fang City, the military compound (`6_1`) and the third part of the city (`7_6`), where the big spiders of the last fight now climb over the houses to the street (T09-870).
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
@@ -292,6 +295,7 @@ mod author.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
 - Enemies on a mount (the Commander on a lizard, a rider on a hover fighter) now turn to face you and shoot at you from their seat, and the upper body of the Neanderthals and of the Transformer boss turns with the model in the hits you land on them; a boss's swing ordered by a level's script reaches from where its arm is turned (T09-871).
 - After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
+- A game saved while Netricsa or someone else is talking says the rest of the conversation when you load it; the line and everything after it used to be lost (T09-875).
 - "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.
 - Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
 - Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).

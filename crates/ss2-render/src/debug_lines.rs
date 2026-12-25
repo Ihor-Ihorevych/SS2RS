@@ -16,6 +16,7 @@ use ss2_render_api::{DebugLine, ScreenLabel};
 use wgpu::util::DeviceExt;
 
 use crate::UiFrame;
+use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
 use crate::world::{DEPTH_FORMAT, multisample};
 
@@ -188,7 +189,7 @@ impl DebugLinesGpu {
     /// Draw the lines set by [`DebugLinesGpu::set_lines`] into `pass`, depth-tested ones first (so a line
     /// hidden behind geometry never fights for the same pixel as an always-on-top one, though both draw in
     /// the colour of the last call to win in practice since depth write stays off for both).
-    pub(crate) fn encode(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(crate) fn encode(&self, pass: &mut Drawing<'_>) {
         if self.tested_vertices.is_none() && self.always_vertices.is_none() {
             return;
         }

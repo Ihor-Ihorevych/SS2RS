@@ -557,3 +557,22 @@ fn a_moving_body_between_the_eye_and_the_barrel_is_in_the_way() {
     let (_, saw) = placement_walled(eye(), barrel, &world, None, false);
     assert!(saw.is_none());
 }
+
+/// T03-104: a weapon's file is read for its first shot alone; what could not be read is tried again.
+#[test]
+fn a_shot_reads_its_weapons_file_once() {
+    let mut kept = BTreeMap::new();
+    let mut reads = 0;
+    let mut shot = |key: u16, file: Result<f32, String>| {
+        kept_or_read(&mut kept, key, || {
+            reads += 1;
+            file
+        })
+        .copied()
+    };
+    assert!(shot(3, Err("not there".into())).is_err());
+    assert_eq!(shot(3, Ok(10.0)), Ok(10.0));
+    assert_eq!(shot(3, Ok(99.0)), Ok(10.0), "kept from the first");
+    assert_eq!(shot(4, Ok(20.0)), Ok(20.0), "another weapon");
+    assert_eq!(reads, 3);
+}

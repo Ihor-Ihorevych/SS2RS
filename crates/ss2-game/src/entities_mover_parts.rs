@@ -507,7 +507,7 @@ impl GameplayWorld {
     }
 
     /// The part whose box `collider` is. The boxes of a part that breaks or tells of hits carry
-    /// its entity's collider instead of a part's ([`Self::mover_part_colliders`]).
+    /// its entity's collider instead of a part's ([`Self::push_mover_part_colliders`]).
     pub(super) fn part_of(&self, collider: ColliderId) -> Option<usize> {
         mover_part_of_collider(collider).or_else(|| {
             self.mover_parts.parts.iter().position(|part| {
@@ -619,48 +619,45 @@ impl GameplayWorld {
         })
     }
 
-    /// The boxes of every detached placement that collides, at its live placement (module docs, the
-    /// labelled simplification), for [`Self::colliders`].
-    pub(super) fn mover_part_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
-        self.mover_parts
-            .parts
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| !part.boxes.is_empty())
-            .filter(|(_, part)| !self.mover_part_gone(part))
-            .flat_map(|(index, part)| {
-                let matrix = self.mover_part_matrix(index);
+    /// How many boxes the detached placements have, those that are gone included.
+    pub(super) fn mover_part_boxes(&self) -> usize {
+        self.mover_parts.parts.iter().map(|p| p.boxes.len()).sum()
+    }
+
+    /// Add the boxes of every detached placement that collides, at its live placement (module docs, the
+    /// labelled simplification), to `all`, for [`Self::colliders`].
+    pub(super) fn push_mover_part_colliders(&self, all: &mut Vec<DynamicCollider>) {
+        for (index, part) in self.mover_parts.parts.iter().enumerate() {
+            if part.boxes.is_empty() || self.mover_part_gone(part) {
+                continue;
+            }
+            let matrix = self.mover_part_matrix(index);
+            let first = PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART;
+            let added = all.len();
+            // T09-277: a door's hulls, where the clip a script plays on it has them.
+            if let Some(hulls) = &part.hulls {
+                let clip = part.entity.and_then(|e| self.part_clip(e));
+                all.extend(hulls.colliders(matrix, clip, first));
+            } else {
                 let turn = turn_of(matrix);
-                // T09-163, T09-261: the boxes of scenery that breaks or tells of a hit are hit as the entity itself.
-                let own = part.entity.and_then(|e| self.static_collider(e));
-                let first = PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART;
-                // T09-277: a door's hulls, where the clip a script plays on it has them.
-                let mut colliders = match &part.hulls {
-                    Some(hulls) => {
-                        let clip = part.entity.and_then(|e| self.part_clip(e));
-                        hulls.colliders(matrix, clip, first)
+                all.extend(part.boxes.iter().enumerate().map(|(b, local)| {
+                    let (shape, position) = placed_box(local, matrix, turn);
+                    DynamicCollider {
+                        id: ColliderId(first + b as u64),
+                        layers: Layers::PLATFORM,
+                        shape,
+                        position,
+                        material: PhysMaterialId::default(),
                     }
-                    None => part
-                        .boxes
-                        .iter()
-                        .enumerate()
-                        .map(|(b, local)| {
-                            let (shape, position) = placed_box(local, matrix, turn);
-                            DynamicCollider {
-                                id: ColliderId(first + b as u64),
-                                layers: Layers::PLATFORM,
-                                shape,
-                                position,
-                                material: PhysMaterialId::default(),
-                            }
-                        })
-                        .collect(),
-                };
-                if let Some(id) = own {
-                    colliders.iter_mut().for_each(|c| c.id = id);
+                }));
+            }
+            // T09-163, T09-261: the boxes of scenery that breaks or tells of a hit are hit as the entity itself.
+            if let Some(id) = part.entity.and_then(|e| self.static_collider(e)) {
+                for collider in &mut all[added..] {
+                    collider.id = id;
                 }
-                colliders
-            })
+            }
+        }
     }
 }
 

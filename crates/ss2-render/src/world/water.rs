@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt;
 use super::lighting::{SH_FLOATS, Sh};
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
+use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
 
 /// A water surface drawn at many places ([`crate::Renderer::set_water`]).
@@ -297,7 +298,7 @@ impl WaterGpu {
     }
 
     /// Draw the batches. The camera bind group must be set on `pass` already.
-    pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &[GpuMesh]) {
+    pub(super) fn encode(&self, pass: &mut Drawing<'_>, meshes: &[GpuMesh]) {
         if self.batches.is_empty() {
             return;
         }
@@ -317,8 +318,8 @@ impl WaterGpu {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_vertex_buffer(1, b.instances.slice(..));
             pass.set_vertex_buffer(2, mask_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
+            pass.set_index_buffer(mesh.indices.slice(..));
+            pass.draw_indexed(0..mesh.index_count, 0..b.count);
         }
     }
 }

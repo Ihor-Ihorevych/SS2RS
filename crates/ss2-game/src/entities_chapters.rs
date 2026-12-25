@@ -145,7 +145,7 @@ pub(super) struct Chapters {
     /// The next level path of the last activated chapter that has one.
     pub(super) level_exit: Option<String>,
     /// `SBaseEntity.1` of every placed entity that names a chapter.
-    linked: BTreeMap<EntityId, EntityId>,
+    pub(super) linked: BTreeMap<EntityId, EntityId>,
     /// The weapons of the pickups placed in each chapter, a bit per index (T09-834). Kept apart
     /// from the items, which are gone once taken.
     placed_weapons: BTreeMap<EntityId, u32>,
