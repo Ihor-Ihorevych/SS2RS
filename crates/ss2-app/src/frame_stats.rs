@@ -92,6 +92,12 @@ pub(crate) struct FrameStats {
     slow_logged: Option<Instant>,
     /// Hitches since then that the rate limit kept out of the log.
     slow_unlogged: u32,
+    /// Every named step and stage of the frame in progress, for the measurement of the busiest moments (T03-104).
+    #[cfg(test)]
+    pub(crate) laps: Vec<(&'static str, Duration)>,
+    /// What the last frame of play read, for the same.
+    #[cfg(test)]
+    pub(crate) last_reads: FrameReads,
 }
 
 impl FrameStats {
@@ -171,11 +177,17 @@ impl FrameStats {
 
     /// What the frame in progress read from the archives.
     pub(crate) fn record_reads(&mut self, reads: FrameReads) {
+        #[cfg(test)]
+        {
+            self.last_reads = reads.clone();
+        }
         self.reads = reads;
     }
 
     /// A named step of the frame in progress took `time`.
     fn note_step(&mut self, name: &'static str, time: Duration) {
+        #[cfg(test)]
+        self.laps.push((name, time));
         if time > self.longest_step.0 {
             self.longest_step = (time, name);
         }
@@ -183,6 +195,8 @@ impl FrameStats {
 
     /// Add `time` to `stage` of the frame in progress.
     pub(crate) fn record(&mut self, stage: Stage, time: Duration) {
+        #[cfg(test)]
+        self.laps.push((stage.name(), time));
         self.current[stage as usize] += time;
     }
 
@@ -219,6 +233,8 @@ impl FrameStats {
 
     /// Forget the frame in progress: it was not one of play.
     pub(crate) fn discard_frame(&mut self) {
+        #[cfg(test)]
+        self.laps.clear();
         self.current = Default::default();
         self.longest_step = Default::default();
         self.reads = FrameReads::default();

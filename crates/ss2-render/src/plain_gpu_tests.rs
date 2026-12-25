@@ -195,7 +195,7 @@ fn pictures(samples: u32) -> Option<(ImageRgba8, ImageRgba8, usize)> {
         tint: [1.0; 4],
         alpha_cutoff,
         transform,
-        palette: vec![Mat4::IDENTITY],
+        palette: vec![Mat4::IDENTITY].into(),
         bounds: Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
         lightmap: None,
         shade: Some(look(one_sided, false)),

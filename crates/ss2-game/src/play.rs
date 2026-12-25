@@ -303,6 +303,8 @@ pub struct PlaySession {
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
+    /// What the shots so far read from the weapons' files.
+    shot_files: weapon_fire::ShotFiles,
     /// The ride the player is driving (module `rides`) and the scatter of its bullets.
     drive: Option<rides::RideDrive>,
     ride_rng: ActionRng,
@@ -590,6 +592,7 @@ impl PlaySession {
             world_epoch: 0,
             grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
+            shot_files: Default::default(),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
             rider_clips: None,
@@ -2012,6 +2015,12 @@ impl PlaySession {
         };
         // T09-116: the shooter's bullets pass its ride and its riders.
         let skip = self.gameplay.mount_colliders(attacker);
+        // T09-871: a rider's own shots pass its mount as they pass the rider, for the launcher-ignore period.
+        let mount = self
+            .gameplay
+            .ride_of(attacker)
+            .and_then(|(ride, _)| self.gameplay.puppet(ride))
+            .map(|ride| ride.target_id());
         let Some(puppet) = self.gameplay.puppet_mut(attacker) else {
             return;
         };
@@ -2123,7 +2132,7 @@ impl PlaySession {
                     w.point() - (origin - eye).normalize_or_zero() * enemy_bullets::WALL_BACK_OFF
                 });
                 for _ in 0..count.max(1) {
-                    self.projectiles.spawn(ProjectileSpawn {
+                    let id = self.projectiles.spawn(ProjectileSpawn {
                         class,
                         position: origin,
                         direction,
@@ -2135,6 +2144,9 @@ impl PlaySession {
                         homing_target: class.homing.then_some(foe_target),
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
+                    if let Some(mount) = mount {
+                        self.projectiles.set_launcher_mount(id, mount);
+                    }
                 }
             }
             EnemyShot::Bullets(b) if !b.kind.is_ray() && wall.is_none() => {
@@ -2151,7 +2163,7 @@ impl PlaySession {
                         u2,
                         0,
                     );
-                    self.projectiles.spawn(ProjectileSpawn {
+                    let id = self.projectiles.spawn(ProjectileSpawn {
                         class,
                         position: origin,
                         direction: frame * local,
@@ -2163,6 +2175,9 @@ impl PlaySession {
                         homing_target: None,
                         max_bounces: 0,
                     });
+                    if let Some(mount) = mount {
+                        self.projectiles.set_launcher_mount(id, mount);
+                    }
                 }
             }
             // A physical bullet whose muzzle is behind a wall hits it as a ray does.
@@ -4104,6 +4119,11 @@ impl PlaySession {
         )
     }
 
+    /// Read the weapons' files anew at their next shots: they may have changed (T02-011b, developer mode).
+    pub fn forget_shot_files(&mut self) {
+        self.shot_files = Default::default();
+    }
+
     /// [`Self::fire_weapon_shot`] with the weapon's muzzle given (T09-192): `muzzle` is where the barrel of the
     /// weapon in that hand is, from the eye in the view's own axes (x right, y up, -z ahead). Every shot of the
     /// weapon starts there: a projectile, the saw's cut and the beam ([`weapon_fire::muzzle_placement`]) and
@@ -4198,6 +4218,7 @@ impl PlaySession {
             deathmatch,
             &mut self.scatter_rng,
             vfs,
+            &mut self.shot_files,
             &sight,
             &bodies,
             &mut self.projectiles,

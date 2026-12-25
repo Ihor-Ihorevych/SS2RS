@@ -427,7 +427,7 @@ fn run(
 
 /// The levels `asked` names (commas, or `all` for the campaign), every n-th of them when the
 /// variable `part` says `i/n`.
-pub(super) fn asked_levels(dir: &std::path::Path, asked: &str, part: &str) -> Vec<String> {
+pub(in crate::app) fn asked_levels(dir: &std::path::Path, asked: &str, part: &str) -> Vec<String> {
     let mut levels: Vec<String> = asked.split(',').map(str::to_owned).collect();
     if asked == "all" {
         let game = crate::level_session::GameData::open(dir).expect("the real install mounts");

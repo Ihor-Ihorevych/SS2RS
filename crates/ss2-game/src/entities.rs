@@ -650,12 +650,12 @@ pub struct PuppetRuntime {
     #[serde(default)]
     pub position: Vec3,
     /// How fast the puppet moved over the last tick, metres per second (`GetVelocity` of the
-    /// original's puppet: what a shooter leads it by, T09-174); not saved, a loaded game starts
-    /// from rest.
-    #[serde(skip)]
+    /// original's puppet: what a shooter leads it by, T09-174); saved (T09-875), so that a shooter
+    /// leads a loaded puppet from its first tick as it does an unsaved one.
+    #[serde(default)]
     pub velocity: Vec3,
     /// Where the puppet stood when [`Self::velocity`] was last worked out.
-    #[serde(skip)]
+    #[serde(default)]
     velocity_from: Vec3,
     /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-040): a
     /// model draw needs the rotation too, which a bare point does not carry.
@@ -1027,6 +1027,9 @@ pub const ACCUMULATED_DAMAGE_SECONDS: f32 = 0.25;
 /// script's teleport and leaves it at rest.
 const MAX_TRACKED_SPEED: f32 = 80.0;
 
+/// About how many hulls a puppet's body has: the room its colliders are given ([`GameplayWorld::colliders`]).
+const PUPPET_HULLS: usize = 8;
+
 impl PuppetRuntime {
     /// Whether it is in the air: falling off a ledge or from a jump, or on a launch arc (T09-131).
     #[must_use]
@@ -1078,6 +1081,12 @@ impl PuppetRuntime {
     #[must_use]
     pub fn walks_on_ground(&self) -> bool {
         self.legged && !self.fixed_mount && self.medium() != Medium::Air
+    }
+
+    /// Who hurt it since it last looked for foes: for a dead one, its killer (diagnostics).
+    #[must_use]
+    pub fn last_hurt_by(&self) -> Option<TargetId> {
+        self.damaged_by
     }
 
     /// Whether the damage it has taken bursts it apart when it dies (`DoDying`'s test).
@@ -1383,6 +1392,8 @@ struct ResolveFiles {
     /// Each parameter file's model clips and default lerp time (T09-080: the clips a script's
     /// `PlayAnim*` on a character needs).
     puppet_models: BTreeMap<String, Option<(std::sync::Arc<crate::model_clips::ModelClips>, f32)>>,
+    /// How each parameter file's character bends its upper body (T09-871).
+    spines: BTreeMap<String, Option<std::sync::Arc<crate::spine_look::LookParams>>>,
     /// The parameter files that forbid auto-aim (T09-191).
     no_auto_aim: std::collections::BTreeSet<String>,
     /// The external animation sets those models share.
@@ -1437,6 +1448,7 @@ impl ResolveFiles {
             behaviors,
             models,
             puppet_models,
+            spines,
             mut no_auto_aim,
             sets,
             clip_tables,
@@ -1456,6 +1468,7 @@ impl ResolveFiles {
         add(&mut self.behaviors, behaviors);
         add(&mut self.models, models);
         add(&mut self.puppet_models, puppet_models);
+        add(&mut self.spines, spines);
         self.no_auto_aim.append(&mut no_auto_aim);
         self.sets.take_over(sets);
         add(&mut self.clip_tables, clip_tables);
@@ -1672,6 +1685,9 @@ impl ResolveFiles {
 
         let (models, sets) = (&mut self.models, &mut self.sets);
         let no_auto_aim = &mut self.no_auto_aim;
+        self.spines
+            .entry(params.to_string())
+            .or_insert_with(|| crate::spine_look::LookParams::read(vfs, params).map(Arc::new));
         self.puppet_models
             .entry(params.to_string())
             .or_insert_with(|| {
@@ -1714,16 +1730,18 @@ impl ResolveFiles {
         let table = if ids.is_empty() && plain.is_empty() {
             None
         } else {
-            let look = crate::spine_look::LookParams::read(vfs, params);
+            let model = self.puppet_model(vfs, params);
+            // Read with the model.
+            let look = self.spines.get(params).cloned().flatten();
             let shots = attacks.series.iter().flat_map(|(_, s)| &s.blasts);
             let blows = attacks.swings.iter().flat_map(|(_, s)| &s.blasts);
             let barrels =
                 (shots.map(|b| b.attachment.clone())).chain(blows.map(|b| b.attachment.clone()));
-            self.puppet_model(vfs, params).map(|(model, lerp)| {
+            model.map(|(model, lerp)| {
                 std::sync::Arc::new(
                     ClipTable::new(&model, ids.iter().map(String::as_str))
                         .with_plain(&model, plain.iter().map(String::as_str), lerp)
-                        .with_spine(&model, look.as_ref(), barrels),
+                        .with_spine(&model, look.as_deref(), barrels),
                 )
             })
         };
@@ -4609,10 +4627,17 @@ impl GameplayWorld {
     #[must_use]
     pub fn colliders(&self) -> Vec<DynamicCollider> {
         let ridden = self.player_ridden();
-        self.puppets
-            .values()
-            .filter(|p| p.present() && !ridden.contains(&p.entity))
-            .flat_map(|p| {
+        // There are hundreds, gathered a few times a tick: the list is made as long as it gets at once.
+        let room = self.puppets.len() * PUPPET_HULLS
+            + self.props.len() * 2
+            + self.mover_part_boxes()
+            + self.doors.len() * 2;
+        let mut all = Vec::with_capacity(room);
+        for p in self.puppets.values() {
+            if !p.present() || ridden.contains(&p.entity) {
+                continue;
+            }
+            all.extend(
                 p.hit_volumes()
                     .into_iter()
                     .map(|(position, shape)| DynamicCollider {
@@ -4621,21 +4646,22 @@ impl GameplayWorld {
                         shape,
                         position,
                         material: PhysMaterialId::default(),
-                    })
-            })
-            // T09-303: the bodies that can still burst.
-            .chain(self.corpse_colliders())
-            // T09-084: the props' own boxes, below.
-            .chain(self.prop_colliders())
-            // T07-012: a closed (or mid-swing) door's own hulls, module docs on
-            // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
-            // makes from this method clears a door's collision once it is fully open.
-            .chain(self.door_colliders())
-            // T07-059: a mover's children, at their live placement (module `mover_parts`).
-            .chain(self.mover_part_colliders())
-            // T09-020d: the diamond hands' hulls.
-            .chain(self.diamond_colliders())
-            .collect()
+                    }),
+            );
+        }
+        // T09-303: the bodies that can still burst.
+        all.extend(self.corpse_colliders());
+        // T09-084: the props' own boxes, below.
+        all.extend(self.prop_colliders());
+        // T07-012: a closed (or mid-swing) door's own hulls, module docs on
+        // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
+        // makes from this method clears a door's collision once it is fully open.
+        all.extend(self.door_colliders());
+        // T07-059: a mover's children, at their live placement (module `mover_parts`).
+        self.push_mover_part_colliders(&mut all);
+        // T09-020d: the diamond hands' hulls.
+        all.extend(self.diamond_colliders());
+        all
     }
 
     /// How many puppets are currently alive.
@@ -5996,6 +6022,11 @@ impl GameplayWorld {
                 self.anims.puppet_clips.insert(params, (clips, lerp));
             }
         }
+        for (params, spine) in files.spines {
+            if let Some(spine) = spine {
+                self.anims.puppet_spines.insert(params, spine);
+            }
+        }
         counts
     }
 
@@ -6546,12 +6577,7 @@ impl GameplayWorld {
                 foe_distance: foe_position.map(|p| distance_to_segment(p, puppet.position, eye)),
                 turn_time: 0.0,
                 look_speed: 0.0,
-                aiming: puppet
-                    .look
-                    .zip(puppet.body.and_then(|b| b.look))
-                    .map_or_else(Default::default, |(look, limits)| {
-                        look.aiming(&limits, facing::heading_of(puppet_forward(puppet)))
-                    }),
+                aiming: puppet.aiming(),
                 foe_angle_deg: foe_flat.map(|d| {
                     puppet_forward(puppet)
                         .dot(d)
@@ -7693,7 +7719,8 @@ impl GameplayWorld {
                     barrier_modes.mode_of(puppet.entity),
                     hull.radius,
                     hull.top,
-                );
+                )
+                .walking();
                 let target = if free || barrier_set.is_empty() {
                     target
                 } else {
@@ -7704,7 +7731,9 @@ impl GameplayWorld {
                 } else {
                     crowd.constrain(key, &me, from, target)
                 };
-                let ceiling = target.y.max(from.y) + crate::hull::RIDE;
+                // What it steps up on a sloped field: at most as much as it goes along.
+                let along = Vec3::new(target.x - from.x, 0.0, target.z - from.z).length();
+                let ceiling = target.y.max(from.y) + crate::hull::RIDE + along;
                 // T09-020f: nor does a prop (the Transformer walks into the 16-ton weight that
                 // hangs from the crane of `6_5_bossarena`'s hangar and would stand there for good).
                 let mut landed = puppet.ground.resolve_with(
@@ -7774,6 +7803,7 @@ impl GameplayWorld {
                         towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
                         altitude,
                         speed: speed.unwrap_or(engagement.chase_speed),
+                        period: move_period.unwrap_or(crate::air_flight::MOVE_PERIOD),
                         dt,
                     };
                     // T09-208: the flight accelerates and brakes as the air record says.
@@ -7791,6 +7821,33 @@ impl GameplayWorld {
                         aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
                         aim
                     });
+                    // T09-789: a scripted flight to a marker goes where it is sent.
+                    let sent = steering.movement_goal_override.is_some()
+                        && !tied
+                        && pass.is_none()
+                        && puppet.patrol.air.is_none();
+                    // T09-870: round what is in the way, as a walker.
+                    let aim = match aim {
+                        Some(aim) if pass.is_none() && !sent && !puppet.flies_free() => {
+                            let walk = crate::steer::Walk {
+                                at: from,
+                                wanted: Vec3::ZERO,
+                                dt,
+                                acceleration: thrust.0,
+                                touch: puppet.ground.last_touch(),
+                                turns_aside: !puppet.circles(),
+                            };
+                            let switches = puppet.steer_switches;
+                            Some(air::steer_round(
+                                &mut puppet.steer,
+                                switches,
+                                aim,
+                                walk,
+                                &mut |probe| crate::hull::feel(physics, from, probe),
+                            ))
+                        }
+                        other => other,
+                    };
                     // T09-250: one with nowhere to fly to keeps what a launcher gave it.
                     let coasting = puppet.vigour.is_coasting();
                     // T09-100: an aircraft flies by its three motors, and brakes when it may not
@@ -7843,12 +7900,7 @@ impl GameplayWorld {
                     };
                     let clear = crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown);
                     // T09-208: the standing breakable things stop an aircraft as they stop a
-                    // flying boss. T09-789: and as his, its scripted flight to a marker goes
-                    // where it is sent.
-                    let sent = steering.movement_goal_override.is_some()
-                        && !tied
-                        && pass.is_none()
-                        && puppet.patrol.air.is_none();
+                    // flying boss, but for its scripted flight to a marker.
                     let kept = if sent {
                         clear
                     } else {
@@ -7868,7 +7920,8 @@ impl GameplayWorld {
                     if sent || puppet.flies_free() {
                         kept
                     } else {
-                        let (at, wall) = air::meet_level(physics, from, kept, &puppet.hull);
+                        let (at, wall, touch) = air::meet_level(physics, from, kept, &puppet.hull);
+                        puppet.ground.note_touch(touch);
                         if let Some(wall) = wall {
                             if wall.triangle.is_some_and(|t| scenery.never_breaks(t))
                                 && puppet.dies_on(wall.normal, (flown - from) / dt, nominal)
@@ -7994,8 +8047,9 @@ impl GameplayWorld {
             }
         }
         // T09-450: the pose the puppets' own clips give their bones, for what a shot meets.
-        self.follow_bones(dt);
+        // T09-871: the upper body is turned first, so that what a shot meets is where it is seen.
         self.turn_looks(now);
+        self.follow_bones(dt);
         for (entity, animation) in moment_swings {
             self.land_moment_swing(entity, &animation);
         }
@@ -8238,7 +8292,7 @@ fn settle_in_place<S: SpatialQuery>(
 }
 
 /// The unit horizontal direction a puppet faces (its model's own forward, the negative Z axis).
-fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
+pub(crate) fn puppet_forward(puppet: &PuppetRuntime) -> Vec3 {
     let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
     let forward = rotation * Vec3::NEG_Z;
     Vec3::new(forward.x, 0.0, forward.z)

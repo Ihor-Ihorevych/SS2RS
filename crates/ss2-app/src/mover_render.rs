@@ -21,6 +21,7 @@
 //! `pose_skinned`'s `0..n` range.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ss2_core::math::Mat4;
 use ss2_game::entities::GameplayWorld;
@@ -274,6 +275,7 @@ pub(crate) fn build(
     (water, layered): (&CarriedWater, &CarriedLayered),
 ) -> Result<MoverDraws, String> {
     let mut out = MoverDraws::default();
+    let one_bone_pose: Arc<[Mat4]> = [Mat4::IDENTITY].into();
     // One upload per model part, however many placements use the model.
     let mut static_meshes: BTreeMap<u32, Vec<SkinnedMeshHandle>> = BTreeMap::new();
     for (placement, inst) in scene.movable.instances.iter().enumerate() {
@@ -332,7 +334,7 @@ pub(crate) fn build(
                     alpha_cutoff(material)
                 },
                 transform: inst.transform.matrix(),
-                palette: vec![Mat4::IDENTITY],
+                palette: Arc::clone(&one_bone_pose),
                 bounds: part
                     .mesh
                     .bounds()
@@ -386,7 +388,7 @@ pub(crate) fn build(
         let bounds = model
             .culling_bounds()
             .unwrap_or_else(|| Aabb::new(Default::default(), Default::default()));
-        let palette = model.palette_of(&inst.animation, 0.0);
+        let palette: Arc<[Mat4]> = model.palette_of(&inst.animation, 0.0).into();
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
         for (p, (part, mesh)) in model
@@ -470,10 +472,10 @@ pub(crate) fn pose(
             moved += 1;
         }
         if let Some((model, player)) = &part.animated {
-            let palette = scene.skinned_models[*model].palette_of(player, time);
+            let palette: Arc<[Mat4]> = scene.skinned_models[*model].palette_of(player, time).into();
             for draw in part.first..part.first + part.count {
                 renderer
-                    .set_bone_palette(draw, &palette)
+                    .set_bone_palette_shared(draw, &palette)
                     .map_err(|e| e.to_string())?;
             }
         }
