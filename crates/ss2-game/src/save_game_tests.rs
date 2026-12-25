@@ -339,8 +339,8 @@ fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    // The twelve fields of the header, the six of what a teammate carries and the four of the progress.
-    assert_eq!(tried, 22);
+    // The thirteen fields of the header, the six of what a teammate carries and the four of the progress.
+    assert_eq!(tried, 23);
     assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
 }
 

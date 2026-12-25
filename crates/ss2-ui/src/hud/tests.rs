@@ -2262,3 +2262,46 @@ fn the_health_bar_and_the_air_take_the_status_colours_and_the_default_keeps_its_
         assert_eq!(shown.phase2, bar.phase2);
     }
 }
+
+/// The uv rectangles of the glyphs `text` is drawn with by `font`, one per visible glyph.
+fn uvs_of(font: &BitmapFont, text: &str) -> Vec<[f32; 4]> {
+    let mut out = HudFrame::default();
+    font.draw_line(
+        &mut out,
+        text,
+        Vec2 { x: 0.0, y: 0.0 },
+        1.0,
+        HAlign::Left,
+        Color([1.0; 4]),
+    );
+    out.cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image { uv, .. } => Some(*uv),
+            _ => None,
+        })
+        .collect()
+}
+
+/// T10-169: a player's name in a script the font lacks is readable or at least shown as what it is not, not a row of holes.
+#[test]
+fn a_letter_the_font_lacks_is_drawn_as_its_plain_letter_or_a_question_mark() {
+    let f = font(HudImage::MessageFont, 6, 8, 7);
+    let one = |text: &str| uvs_of(&f, text);
+    let (s, q, z) = (one("S")[0], one("?")[0], one("z")[0]);
+    assert_ne!(s, q);
+    // An accent is dropped, a Greek letter is written in Latin ones, a quote and a space are plain ones.
+    assert_eq!(one("Ś"), [s]);
+    assert_eq!(one("ż"), [z]);
+    assert_eq!(one("Σ"), [s]);
+    assert_eq!(one("\u{2019}"), one("'"));
+    // A script with nothing for it is a question mark each: the name has as many places as letters.
+    assert_eq!(one("字字a").len(), 3);
+    assert_eq!(one("字"), [q]);
+    assert_eq!(f.width("Σ字"), f.width("S?"));
+    // A control character and a joiner show nothing of their own (glyph 0 here is a dot, blank in the real fonts).
+    assert_eq!(one("\u{7}")[0], one("\u{200D}")[0]);
+    assert_ne!(one("\u{7}")[0], q);
+    // A letter the font has is drawn as it is.
+    assert_eq!(one("S"), [s]);
+}

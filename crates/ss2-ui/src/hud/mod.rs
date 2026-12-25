@@ -14,6 +14,7 @@
 //! pixels, which the app turns into the renderer's own commands.
 
 pub mod damage;
+mod fold;
 mod frame;
 pub mod messages;
 mod metrics;

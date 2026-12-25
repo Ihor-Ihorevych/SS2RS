@@ -650,12 +650,12 @@ pub struct PuppetRuntime {
     #[serde(default)]
     pub position: Vec3,
     /// How fast the puppet moved over the last tick, metres per second (`GetVelocity` of the
-    /// original's puppet: what a shooter leads it by, T09-174); not saved, a loaded game starts
-    /// from rest.
-    #[serde(skip)]
+    /// original's puppet: what a shooter leads it by, T09-174); saved (T09-875), so that a shooter
+    /// leads a loaded puppet from its first tick as it does an unsaved one.
+    #[serde(default)]
     pub velocity: Vec3,
     /// Where the puppet stood when [`Self::velocity`] was last worked out.
-    #[serde(skip)]
+    #[serde(default)]
     velocity_from: Vec3,
     /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-040): a
     /// model draw needs the rotation too, which a bare point does not carry.
@@ -1081,6 +1081,12 @@ impl PuppetRuntime {
     #[must_use]
     pub fn walks_on_ground(&self) -> bool {
         self.legged && !self.fixed_mount && self.medium() != Medium::Air
+    }
+
+    /// Who hurt it since it last looked for foes: for a dead one, its killer (diagnostics).
+    #[must_use]
+    pub fn last_hurt_by(&self) -> Option<TargetId> {
+        self.damaged_by
     }
 
     /// Whether the damage it has taken bursts it apart when it dies (`DoDying`'s test).
@@ -1646,6 +1652,11 @@ fn small_enemy() -> u8 {
 /// (`entities_ride_kicks`, T09-262).
 const ORDINARY_BOSS_RADIUS: f32 = 3.5;
 
+/// T09-873: a hull wider than this (the Pyramid's is 252 m, Kwongo's 129 m) is no body of the crowd whether or not its
+/// script has registered it as the boss yet: the Pyramid stands in the level from its first chapter, and its cylinder
+/// would shove every character within 250 m and make every other one look that far for neighbours.
+const HUGE_BODY_RADIUS: f32 = 30.0;
+
 /// What a puppet model's default mechanism gives: the hull it collides with, every primitive
 /// hull of it and its mass.
 type ModelHulls = (
@@ -1815,7 +1826,8 @@ impl PuppetRuntime {
     /// Whether nothing stops this puppet on its way: a boss whose model hull is wider than
     /// [`ORDINARY_BOSS_RADIUS`] (T09-262; **stand-in**, the hull of such a boss catches on the scenery).
     fn walks_free(&self) -> bool {
-        self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS
+        self.hull.radius > HUGE_BODY_RADIUS
+            || (self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS)
     }
 
     /// Whether a closing door or mover puts this puppet out of its way (T09-132). Never one that
@@ -7714,7 +7726,8 @@ impl GameplayWorld {
                     barrier_modes.mode_of(puppet.entity),
                     hull.radius,
                     hull.top,
-                );
+                )
+                .walking();
                 let target = if free || barrier_set.is_empty() {
                     target
                 } else {
@@ -7725,7 +7738,9 @@ impl GameplayWorld {
                 } else {
                     crowd.constrain(key, &me, from, target)
                 };
-                let ceiling = target.y.max(from.y) + crate::hull::RIDE;
+                // What it steps up on a sloped field: at most as much as it goes along.
+                let along = Vec3::new(target.x - from.x, 0.0, target.z - from.z).length();
+                let ceiling = target.y.max(from.y) + crate::hull::RIDE + along;
                 // T09-020f: nor does a prop (the Transformer walks into the 16-ton weight that
                 // hangs from the crane of `6_5_bossarena`'s hangar and would stand there for good).
                 let mut landed = puppet.ground.resolve_with(
@@ -7795,6 +7810,7 @@ impl GameplayWorld {
                         towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
                         altitude,
                         speed: speed.unwrap_or(engagement.chase_speed),
+                        period: move_period.unwrap_or(crate::air_flight::MOVE_PERIOD),
                         dt,
                     };
                     // T09-208: the flight accelerates and brakes as the air record says.
@@ -7812,6 +7828,33 @@ impl GameplayWorld {
                         aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
                         aim
                     });
+                    // T09-789: a scripted flight to a marker goes where it is sent.
+                    let sent = steering.movement_goal_override.is_some()
+                        && !tied
+                        && pass.is_none()
+                        && puppet.patrol.air.is_none();
+                    // T09-870: round what is in the way, as a walker.
+                    let aim = match aim {
+                        Some(aim) if pass.is_none() && !sent && !puppet.flies_free() => {
+                            let walk = crate::steer::Walk {
+                                at: from,
+                                wanted: Vec3::ZERO,
+                                dt,
+                                acceleration: thrust.0,
+                                touch: puppet.ground.last_touch(),
+                                turns_aside: !puppet.circles(),
+                            };
+                            let switches = puppet.steer_switches;
+                            Some(air::steer_round(
+                                &mut puppet.steer,
+                                switches,
+                                aim,
+                                walk,
+                                &mut |probe| crate::hull::feel(physics, from, probe),
+                            ))
+                        }
+                        other => other,
+                    };
                     // T09-250: one with nowhere to fly to keeps what a launcher gave it.
                     let coasting = puppet.vigour.is_coasting();
                     // T09-100: an aircraft flies by its three motors, and brakes when it may not
@@ -7864,12 +7907,7 @@ impl GameplayWorld {
                     };
                     let clear = crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown);
                     // T09-208: the standing breakable things stop an aircraft as they stop a
-                    // flying boss. T09-789: and as his, its scripted flight to a marker goes
-                    // where it is sent.
-                    let sent = steering.movement_goal_override.is_some()
-                        && !tied
-                        && pass.is_none()
-                        && puppet.patrol.air.is_none();
+                    // flying boss, but for its scripted flight to a marker.
                     let kept = if sent {
                         clear
                     } else {
@@ -7889,7 +7927,8 @@ impl GameplayWorld {
                     if sent || puppet.flies_free() {
                         kept
                     } else {
-                        let (at, wall) = air::meet_level(physics, from, kept, &puppet.hull);
+                        let (at, wall, touch) = air::meet_level(physics, from, kept, &puppet.hull);
+                        puppet.ground.note_touch(touch);
                         if let Some(wall) = wall {
                             if wall.triangle.is_some_and(|t| scenery.never_breaks(t))
                                 && puppet.dies_on(wall.normal, (flown - from) / dt, nominal)

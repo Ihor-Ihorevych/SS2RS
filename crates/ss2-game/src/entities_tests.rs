@@ -7123,6 +7123,23 @@ fn a_corpse_that_can_burst_still_bursts_after_a_load() {
     assert_eq!(loaded.corpses().count(), 0);
 }
 
+/// T09-875: how fast a puppet was moving, which a shooter leads it by, and the foe it was told to
+/// take at once, come back from a save, not as rest and as nothing.
+#[test]
+fn a_puppets_speed_and_pending_retarget_come_back_from_a_save() {
+    let (mut world, id) = puppet_with_death(200, true);
+    {
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.velocity = Vec3::new(3.0, 0.0, -2.0);
+        puppet.foes.retarget = true;
+    }
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    let puppet = loaded.puppet(id).unwrap();
+    assert_eq!(puppet.velocity, Vec3::new(3.0, 0.0, -2.0));
+    assert!(puppet.foes.retarget);
+}
+
 /// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single
 /// shots far enough apart falls whole.
 #[test]
@@ -7244,6 +7261,42 @@ fn only_a_wide_boss_hull_walks_free() {
     assert!(!puppet.can_be_wedged());
     puppet.script.boss = false;
     assert!(!puppet.walks_free());
+}
+
+/// T09-873: the Pyramid stands in `7_7_mental` from its first chapter, long before its script registers it as the boss:
+/// a hull that wide is out of the crowd all the same, and nobody within its 252 m is pushed out or stopped.
+#[test]
+fn a_huge_hull_walks_free_before_it_is_registered() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        puppet_record(1, 100, 100, 0, 0),
+        puppet_record(2, 100, 100, 0, 0),
+    ]);
+    let (huge, near) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    {
+        let huge = world.puppet_mut(huge).unwrap();
+        assert!(!huge.script.boss);
+        huge.position = Vec3::ZERO;
+        huge.hull.radius = 252.0;
+        assert!(huge.walks_free());
+        huge.hull.radius = 20.0;
+        assert!(
+            !huge.walks_free(),
+            "an ordinary hull of 20 m that is no boss is a body of the crowd"
+        );
+        huge.hull.radius = 252.0;
+    }
+    world.puppet_mut(near).unwrap().position = Vec3::new(10.0, 0.0, 0.0);
+    for _ in 0..30 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let at = world.puppet(near).unwrap().position;
+    assert!(
+        (at.x - 10.0).abs() < 1e-3 && at.z.abs() < 1e-3,
+        "pushed to {at}"
+    );
 }
 
 /// T09-309: a corpse sinks with the timing of its puppet's own configuration, and its disappear

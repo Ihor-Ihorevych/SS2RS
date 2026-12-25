@@ -195,6 +195,57 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
 
+## How the rides drive
+
+Two tools (T09-872) take every ride the player can sit in (the 42 campaign levels' placed ones and what their spawners
+bring: turrets, hover craft, the saucer, the ball, the dinosaurs, the helicopter, the air fighter) and drive each one,
+without a window.
+
+`crates/ss2-game/src/every_ride_tests.rs` puts each kind on a flat floor with the real files and seats the player in it:
+
+- its **files**: speeds, turn rates, accelerations, the flight rules, each gun's period, blast and barrel decline;
+- its **drive**: full ahead, let go, back, the sides, the view turned, jump and crouch, then **against a wall**
+  (`wall`): speed and turn rate measured against the file, height, tilt;
+- its **guns** (`guns`): fired at a wall at 10, 50 and 150 m: where the shots land against the crosshair (the middle of
+  the view the game aims from and draws, the camera behind the ride, not the rider's eye), the rate, the scatter;
+- its **ends** (`ends`): hurt to half and to twice its health, what becomes of the rider;
+- **`dies`**: the world hurts him for more than he has while he sits in it (the ride takes the hit and is destroyed; where
+  the seat says so he dies with it or is hurt himself): the view, the body, the seat, the respawn with the weapon in
+  hand, getting in again;
+- **`saves`**: `save_state` and `load_state` while he sits in it, then driving on and getting out;
+- **`guest`**: a second player of a host (a replica on his own machine) gets in, steers, turns the view, shoots at a
+  wall, gets out, with the seat already taken for the host's own player;
+- **`scene`**: a camera scene begins while he sits in it and ends again.
+
+`crates/ss2-app/src/campaign_rides_tests.rs` does the same in the real level, in its own place (the app, no window): the
+use text and reach from twelve places round it, boarding, where the seat and the camera stand (a wall between them, the
+camera inside the ride's own hit shapes), the weapons put away, the drive, getting out. When the ride, or the rider with
+it, is moved by a scene, a respawn or a script, it says so and stops measuring (a jump of more than 20 m in a frame).
+
+```sh
+SS2_RIDES=HoverFighter,Dino SS2_RIDES_ONLY=drive \
+  cargo test -p ss2-game --lib every_ride_on_a_flat_floor -- --nocapture
+SS2_RIDES_LEVEL=5_2_seasidetownapproaching SS2_RIDES_PHASES=offer,drive \
+  cargo test -p ss2-app --lib every_ride_driven -- --nocapture
+```
+
+| Variable | Tool | Meaning | Default |
+|---|---|---|---|
+| `SS2_RIDES` | game | parts of the ride files' names, comma separated, or `all` | none: does nothing |
+| `SS2_RIDES_ONLY` | game | `list`, `drive`, `wall`, `guns`, `ends`, `dies`, `saves`, `guest` or `scene` | all of them |
+| `SS2_RIDES_METRES` | game | the distances of the wall the guns fire at | 10,50,150 |
+| `SS2_RIDES_SECONDS` | game, app | how long a gun fires (game), how long the last drive step, full ahead on, lasts (app) | 3 (game), 8 (app) |
+| `SS2_RIDES_TRACE` | game, app | every n-th frame, with `wall` only (game), or any value for every 6th frame (app): where the ride is and how it moves | 0: not |
+| `SS2_RIDES_LEVEL` | app | level names, comma separated, or `all` | none: does nothing |
+| `SS2_RIDES_PHASES` | app | `list`, `offer`, `drive`, `ends` | all of them |
+| `SS2_RIDES_ONLY` | app | parts of ride file names | all |
+| `SS2_RIDES_NUMBER` | app | only rides with these numbers of the level's list | all |
+| `SS2_RIDES_ALL` | app | drive every ride of a kind, not the first of each in a level | the first |
+| `SS2_RIDES_PART` | app | `i/n`: every n-th level from number `i` | all |
+
+The census of the 42 levels takes about 14 minutes; one ride in its level 30 seconds to a few minutes. It judges
+nothing and fails only on a panic. What it prints is game content: keep it out of the repository.
+
 ## What the weapons do
 
 `crates/ss2-game/src/what_weapons_do_tests.rs` (T09-874) puts every weapon of the player against every character the
@@ -270,3 +321,151 @@ SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%
 `NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
 and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
 each also skipped at three moments, took an hour beside other work.
+
+## Whether the enemies get to the player
+
+`crates/ss2-app/src/campaign_arrive_tests.rs` (T09-870) loads levels as the app does, with no window, and leads their
+scripts from one thing they wait for to the next: a player who cannot die and does not shoot is put into the area a
+script waits for, and stands there while the enemies come. Every enemy of every spawner, and every one the level placed,
+is followed for up to 40 seconds and then taken away, so that the script goes on. One line tells when it saw the player,
+how near it came, when it first attacked, how long it stood still and where, how long a shot from the player's eye could
+have met it, and whether it was gone by itself. The word after `ARRIVE` sums it up:
+
+| Word | Meaning |
+|---|---|
+| `ok`, `ok-died` | it came near him or attacked him, and he could have shot it |
+| `COMES` | on its way when its time was over |
+| `HANGS` | it has a foe, did nothing to him, and got nowhere for 12 seconds |
+| `BLIND` | it never noticed him, although he went to look for it |
+| `UNSEEN` | it came or attacked, but he could hardly have shot it |
+| `FEUD` | its foe is another enemy |
+| `ASLEEP`, `TIED` | the level's record has it wait for a script or a blow, or binds it to its spot |
+| `GONE`, `BRIEF` | dead or taken away before that; who hurt it last is told |
+
+`AWAITED` marks a wave whose end a script waits for: look at those first. For each one that did not arrive the lines below
+tell what it was doing, what refused its last step, and from how many places that the player can walk to a shot meets it:
+`SHOT FROM 0 places` beside `HANGS` or `BLIND` is an enemy that nobody can get rid of. It judges nothing else and fails only
+on a panic. What it prints is game content: keep it out of the repository.
+
+```sh
+SS2_ARRIVE_LEVEL=3_2_chifang_city \
+  cargo test --release -p ss2-app --lib every_enemy_arrives -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_ARRIVE_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_ARRIVE_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_ARRIVE_SECONDS` | how long an enemy has | 40 |
+| `SS2_ARRIVE_FURTHER` | metres the player goes on along his way once a wave has begun | 0 |
+| `SS2_ARRIVE_MOST` | seconds of play from one start | 900 |
+| `SS2_ARRIVE_TRACE` | tell the way of the enemies whose file or spawner has this in its name, twice a second | none |
+| `SS2_ARRIVE_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
+
+A level takes from a few seconds to four minutes in an optimised build. What it cannot judge: the player is put from place
+to place, so an enemy that had seen him goes to where he was last; he goes to where the scripts want him, not where a
+player would stand (in the thing he is to break, or where a wall of the level moves over him); doors, switches and items
+that need a key or a throw are told to the scripts as done.
+
+## The save audit
+
+`crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays
+the level with no window and looks, at every frame, for something a save might have left a part of out: a fight, a spawner at work, a
+camera scene, a door or a mover moving, a prop in the hands, a ride, the air, the water, enemies on fire, a power-up, a weapon being
+switched or half way through its cycle, a combo pair, shots under way, a corpse, a boss (hurt to under half when it is first seen), a script's
+timer, a line being said. At each one (and at the start, and at the end, which is also a death and a "Restart Level") it makes a
+quick save, loads it into **a fresh app** (the way "Continue" loads it) and into **an app that is playing** (the way F9 does), and plays
+the three games on with the same keys for 5 s. After the load and after 1, 2.5 and 5 s it compares the whole state, then member by member (the path of
+the first member that parts), the weapons and the numbers a player would notice, and what the app keeps beside the simulation: the
+HUD's conversation line, the objectives, the camera, the crosshair, the scope, the looping sounds, what the player carries to the next
+level. It prints how large each save was and how long it took on the frame, on the thread and to load. `SS2_AUDIT_BREAK=1` makes one
+of the loaded games one point healthier, to show that the compare sees a difference.
+It fails only on a panic or a save that cannot be loaded: read the `AUDIT` lines. Needs the game data and does nothing without `SS2_AUDIT_LEVEL`.
+
+```sh
+SS2_AUDIT_LEVEL=1_2_ApproachingVillage SS2_AUDIT_SECONDS=90 \
+  cargo test --release -p ss2-app --lib the_save_audit -- --nocapture --test-threads=1
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_AUDIT_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_AUDIT_SECONDS` | seconds a level is played looking for moments | 60 |
+| `SS2_AUDIT_MOMENTS` | the most moments per level | 6 |
+| `SS2_AUDIT_CHAPTERS` | `1`: also start each later chapter and take its start and 20 s | off |
+| `SS2_AUDIT_PICTURES` | an existing folder: also draw what the three games show (no HUD) after the load and 5 s later, and keep the pictures that differ there; needs a graphics card | none |
+| `SS2_AUDIT_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_AUDIT_LINES` | how many differing members are told for a moment | 14 |
+| `SS2_AUDIT_SEED`, `SS2_AUDIT_INFO`, `SS2_AUDIT_BREAK` | another stream of keys; also print the numbers that only say how it goes (particles alive, the clock of animated models); the proof above | |
+
+A difference in the first frame after a load that is only the app's own line ("Game loaded") or the crosshair that the first frame makes is not told. What is
+printed is game content: keep it out of the repository.
+
+## The texts of an install (`ss2-vfs` `tests/languages.rs`, T10-169)
+
+A tool, not a test: it reads every text file of the install (`.dsc .crt .srt .nfo .ini .txt .tbl .mod .lst .preload`) and prints, per folder
+and kind, how the files are stored (UTF-8 with or without a mark, UTF-16, 8 bit) and which letters beyond ASCII they use. It needs a few
+seconds and no window.
+
+```
+SS2_LANG_SCAN=1 SS2_DATA_DIR="C:/path/Serious Sam 2" cargo test -p ss2-vfs --test languages -- --nocapture
+```
+
+`SS2_LANG_SHOW=<part of a path>` also prints those files as the game reads them. Without `SS2_LANG_SCAN` it passes and does nothing.
+
+## The same game at every frame rate
+
+`crates/ss2-app/src/pace_tests.rs` (T03-107) plays one scripted stretch of `1_1_jungle` through the app with no window,
+once for each frame rate, with the real time of each frame (`App::frame` with a `FrameInfo` of that delta): a turn with
+the mouse (the same hand movement, so the same counts a second at any rate), a walk, a long jump and a jump tapped for
+8 ms, strafing, a walk round a bend, each of the 16 weapons for two seconds at a dummy (the sniper rifle zoomed), eight
+taps of 8 ms on weapon 3 and ten seconds beside the nearest enemy that has a brain (`1_1_jungle` has none near its start: that part stays empty). Beside each other it prints where the player was at
+each mark and how far he had turned, the heights of the jumps, what each weapon spent and did, the zoom, the health after
+the fight, and how evenly the **drawn** camera moved from frame to frame (the spread of its speed, and the worst frame, as
+a share of the mean). The paces are 15, 20, 30, 60, 75, 144, 240, 500 and 1000 frames a second, `u` (frames of 5 ms and
+30 ms in turn) and `h` (60 a second, with a frame of 200 ms every 3 s and one of 2 s every 15 s). It judges nothing: read
+the columns against the 60 one. One pace takes 40 s (60 frames a second) to 11 minutes (1000) in a debug build.
+
+```sh
+SS2_DATA_DIR="<the game folder>" SS2_PACE=15,60,144,u,h SS2_PACE_OUT=/some/file.txt \
+  cargo test -p ss2-app --lib the_same_stretch_at_every_frame_rate -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_PACE` | the paces, comma separated (`1` is all of them) | none: the test does nothing |
+| `SS2_PACE_OUT` | a file for the table | the table goes to the test's output only |
+| `SS2_PACE_ONLY` | only these parts: weapon numbers, `taps`, `fight`, `bend` (the walk to the bend), comma separated (`3,4`) | all |
+| `SS2_PACE_TRACE` | print every frame from the first weapon's: the fire key, the ammunition, the play time | off |
+| `SS2_PACE_PATH` | print the feet and the turn every 25 ms from 10 s to 12 s (the bend) | off |
+
+What a column that differs from the 60 one means is in the roadmap line of T03-107: the cause, what was fixed and what
+the original does by frame on purpose. The game's own time is the script's (a frame is simulated for its real length, up
+to the 0.1 s step cap, T03-101), so at `h` the game's clock runs behind the script's: the "play time" rows show it.
+
+## The boss fights
+
+`every_boss_fight` (`crates/ss2-app/src/boss_fights_tests.rs`, data-gated, `#[ignore]`, does nothing unless `SS2_BOSSES` is
+set) plays the end boss of every world (`1_8`, `2_6`, `3_5`, `4_4`, `5_7`, `6_5`, `7_7`) without a window, with a bot that
+shoots as a player can, and prints as the fight goes what a person would see: the bar (the script's title and the
+character's own name), the music, the boss's state, its attacks, what hurts the player, the helpers, the items the arena
+gives, the ammunition spent, and how the fight ends (the boss dies once, the level goes on, score and statistics).
+
+```sh
+SS2_DATA_DIR=... SS2_BOSSES=kwongo SS2_BOSSES_STAGE=fight cargo test --release -p ss2-app --lib every_boss_fight -- --ignored --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_BOSSES` | parts of the names (`kwongo`, `zumzum`, `chan`, `kleer`, `dragon`, `transformer`, `pyramid`), comma separated, or `all` | none: the test does nothing |
+| `SS2_BOSSES_STAGE` | `fight`, `death`, `wound`, `hit`, `leave`, `save`, `join`, `list` (see the file's header) | `fight` |
+| `SS2_BOSSES_MAX` | game seconds a fight may last | 1500 |
+| `SS2_BOSSES_LOADOUT` | `minigun` (refilled at each place), `arena` (what the arena gives, nothing refilled) or `full` | `minigun` |
+| `SS2_BOSSES_PLAYERS`, `SS2_BOSSES_DIFFICULTY` | players the fight starts with; `Tourist` to `Serious` | 1, the profile's |
+
+The stages after `fight` run the fight once to count its changes (a state, the boss turning vulnerable or not, a
+phase event), then once more for each change with the action done at that change. The bot is a stand-in where a person
+would dodge: it is put at a place with a clear line to the boss (a teleport), its health is kept at the most, the
+Kleerofski bot shoots the diamond hands shut, the Dragon bot sits in the crossbow turret, the Transformer bot flies the
+helicopter and the Pyramid bot flies the fighter, with the ride mended below half (counted). A fight takes a few
+seconds to some minutes of wall time (the Transformer longest).

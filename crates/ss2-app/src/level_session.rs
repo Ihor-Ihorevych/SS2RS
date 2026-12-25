@@ -214,8 +214,12 @@ impl GameData {
             let (stem, _) = level.nfo.as_str().rsplit_once('.')?;
             let path = ss2_vfs::VfsPath::new(&format!("{stem}.dsc")).ok()?;
             let bytes = self.vfs.read(&path).ok()?;
-            let text = String::from_utf8_lossy(&bytes);
-            Some(text.trim_start_matches('\u{feff}').replace('\r', ""))
+            // T10-169: a description of another language is UTF-16 or has an 8-bit code page, and a Macintosh file has lone CRs.
+            Some(
+                ss2_vfs::decode_text(&bytes)
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n"),
+            )
         };
         read().unwrap_or_default()
     }

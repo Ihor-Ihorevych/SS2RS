@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
+- Other languages and alphabets: a Steam library in a folder with Cyrillic, Polish or Chinese letters is found, translation files and texts saved as UTF-16, with a byte-order mark or in Windows-1252 are read, a letter the menu font lacks is drawn as its plain letter instead of a gap, the console opens on German and other keyboards where the back-quote key is a dead key, and a long name of Chinese or Korean letters joins a co-op game (T10-169).
 - Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
 - Saves survive updates of the game: a save made by an older beta still loads, and one that a version cannot read (made by a newer or by a much older version) is refused with a plain sentence in the load list instead of crashing, and is never touched; the quick save and the automatic save also cost less time in the middle of play (T08-022c).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
@@ -105,6 +106,7 @@ mod author.
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
 - Computers whose graphics card has only OpenGL (no Vulkan or DirectX 12) can play: the game stopped as soon as a level opened. Anti-aliasing there is FXAA (T04-149).
 - A mod or damaged file can no longer close or freeze the game from a few places: models that break into each other, a looped sound of a few frames played fast, a throw with its speed limits the wrong way round, a shot of a billion bullets; and the touch controls no longer stop the game in a window much taller than wide (T12-025).
+- The view no longer stutters on a screen that does not run at 60: at 75, 90, 100, 144, 165, 240 Hz and above, walking and running stood still for a frame now and then and jumped on the next (smooth only at exactly 60 and 120 a second); it moves evenly now at any rate, in the third person too. A click or a jump tap shorter than one frame is no longer lost, which happened on a slow computer (about 20 frames a second or fewer, a tap is some 40 ms) and for a jump above 120 frames a second; in a co-op game the use key, the grenade and the mark pressed in a frame that ran no step of the game are no longer lost either (T03-107).
 - A graphics driver that refuses one thing no longer blanks the picture: a shader it will not compile, a texture too large or of a format it does not take, a post effect (bloom, FXAA, the display ramp) it cannot make is left out or drawn plain, and the rest is drawn as before; what failed is named once in the log (T04-153).
 - Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
@@ -187,6 +189,7 @@ mod author.
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
+- Enemies get to you: those a level makes inside a tent, a hut, a closet or a rock walk out of it instead of standing in it for good, those on a balcony or a roof jump down to you, and flying ones go round what is in their way instead of hanging at it. Far fewer waves wait for an enemy that nobody can reach, most of all in Chi Fang City, the military compound (`6_1`) and the third part of the city (`7_6`), where the big spiders of the last fight now climb over the houses to the street (T09-870).
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
@@ -288,11 +291,13 @@ mod author.
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
+- Options: "Maximum decals" and the three connection rows of the Network page (connection type, Max BPS) are gone from the screens, because nothing in the game reads them; F12 (the screenshot key) can no longer be given to an action, where it would never have worked; a window size saved on a bigger screen no longer opens a window larger than yours; and one value in `settings.toml` or one action in `bindings.toml` that cannot be read now costs that setting only, not all your options (T10-168).
 - Models change to their coarser shapes at the distances your original game uses: the `ren_fLODBias` of its `Sam2.ini` (a quarter at the highest quality, so detail stays four times as far) is now followed.
 - The mental fighters no longer brake or back up for a goal behind them: they fly on at full speed and come round, as in the original. The dropship and the bomber, turning as hard as they can for long, slow down sooner for a point they cannot turn to.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
 - Enemies on a mount (the Commander on a lizard, a rider on a hover fighter) now turn to face you and shoot at you from their seat, and the upper body of the Neanderthals and of the Transformer boss turns with the model in the hits you land on them; a boss's swing ordered by a level's script reaches from where its arm is turned (T09-871).
 - After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
+- A game saved while Netricsa or someone else is talking says the rest of the conversation when you load it; the line and everything after it used to be lost (T09-875).
 - "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.
 - Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
 - Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).

@@ -44,7 +44,7 @@ struct Asks {
     kills: u32,
 }
 
-fn level_filter() -> QueryFilter {
+pub(super) fn level_filter() -> QueryFilter {
     QueryFilter {
         mask: Layers::PLATFORM,
         ..QueryFilter::default()
@@ -60,7 +60,7 @@ fn hull() -> Shape {
 
 /// Where a player let down from feet height `from` at `x`, `z` comes to stand, at most `down`
 /// lower; `None` if he does not fit there or finds no floor.
-fn stand_at(world: &QueryWorld, x: f32, z: f32, from: f32, down: f32) -> Option<Vec3> {
+pub(super) fn stand_at(world: &QueryWorld, x: f32, z: f32, from: f32, down: f32) -> Option<Vec3> {
     let middle = PLAYER_HULL_HEIGHT * 0.5;
     let start = Vec3::new(x, from + middle, z);
     let hit = world
@@ -175,7 +175,7 @@ fn ways_in(world: &QueryWorld, area: &TriggerArea, spot: Vec3) -> Vec<Vec3> {
 }
 
 /// Places a player can stand at about `far` metres from `at`, at a height from which he reaches it.
-fn places_round(world: &QueryWorld, at: Vec3, far: &[f32]) -> Vec<Vec3> {
+pub(super) fn places_round(world: &QueryWorld, at: Vec3, far: &[f32]) -> Vec<Vec3> {
     let mut out: Vec<Vec3> = Vec::new();
     for &r in far {
         for k in 0..12 {

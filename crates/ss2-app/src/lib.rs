@@ -98,6 +98,7 @@ mod projectile_render;
 mod puppet_effects;
 mod puppet_loops;
 mod puppet_render;
+mod said_lines;
 mod save_writer;
 mod scenery_render;
 mod scenery_sound;
