@@ -491,6 +491,10 @@ struct Totals {
 }
 
 /// One moment: `a`'s game is saved, loaded into a fresh app and into `running`, and all three are played on.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a test tool; every one is a different thing"
+)]
 fn moment(
     level: &str,
     what: &str,
@@ -911,7 +915,7 @@ fn the_save_audit() {
         );
     }
     let mut heaviest = totals.costs.clone();
-    heaviest.sort_by(|x, y| y.2.cmp(&x.2));
+    heaviest.sort_by_key(|x| std::cmp::Reverse(x.2));
     eprintln!(
         "AUDIT: {} moments compared, {} differed",
         totals.compared, totals.differed
