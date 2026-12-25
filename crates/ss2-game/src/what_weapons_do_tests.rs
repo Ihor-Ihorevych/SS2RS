@@ -71,7 +71,13 @@ fn nominal(vfs: &dyn Vfs, weapon: u16) -> (String, f32) {
         return (
             format!(
                 "{} x {} {:?}, spread {}..{} at {} m, range {}",
-                h.pellets, h.damage, h.damage_type, h.radius_min, h.radius_max, h.scatter_distance, h.range
+                h.pellets,
+                h.damage,
+                h.damage_type,
+                h.radius_min,
+                h.radius_max,
+                h.scatter_distance,
+                h.range
             ),
             h.pellets as f32 * h.damage,
         );
@@ -140,7 +146,9 @@ fn arm(weapon: u16, vfs: &dyn Vfs, cache: &mut WeaponDataCache) -> PlayerWeapons
     }
     let mut weapons = PlayerWeapons::new(owned, AutoChangeWeapon::Off, weapon, cache, vfs);
     weapons.ammo_mut().set_session_rules(1, true);
-    weapons.ammo_mut().set_count(crate::weapon_data::AmmoKind::HandGrenades, 99);
+    weapons
+        .ammo_mut()
+        .set_count(crate::weapon_data::AmmoKind::HandGrenades, 99);
     weapons
 }
 
@@ -160,9 +168,19 @@ fn pieces_of(vfs: &dyn Vfs, s: &PlaySession, death: &crate::combat_fx::DeathBurs
         .debris
         .iter()
         .flat_map(|e| e.alternatives.iter().map(|a| a.model.clone()))
-        .map(|m| (m.to_ascii_lowercase(), piece_body(vfs, &m).unwrap_or_default()))
+        .map(|m| {
+            (
+                m.to_ascii_lowercase(),
+                piece_body(vfs, &m).unwrap_or_default(),
+            )
+        })
         .collect();
-    let body = |m: &str| bodies.get(&m.to_ascii_lowercase()).copied().unwrap_or_default();
+    let body = |m: &str| {
+        bodies
+            .get(&m.to_ascii_lowercase())
+            .copied()
+            .unwrap_or_default()
+    };
     for effect in &config.debris {
         debris.spawn_weighing(effect, &at, &body);
     }
@@ -187,8 +205,14 @@ fn pieces_of(vfs: &dyn Vfs, s: &PlaySession, death: &crate::combat_fx::DeathBurs
         for mark in [1.0f32, 4.0, 12.0] {
             if (t - mark).abs() < DT * 0.5 {
                 let list = debris.pieces();
-                let air = list.iter().filter(|p| p.position.y > position.y + 0.6).count();
-                let under = list.iter().filter(|p| p.position.y < position.y - 0.6).count();
+                let air = list
+                    .iter()
+                    .filter(|p| p.position.y > position.y + 0.6)
+                    .count();
+                let under = list
+                    .iter()
+                    .filter(|p| p.position.y < position.y - 0.6)
+                    .count();
                 let far = list
                     .iter()
                     .map(|p| ((p.position - position) * Vec3::new(1.0, 0.0, 1.0)).length())
@@ -204,7 +228,11 @@ fn pieces_of(vfs: &dyn Vfs, s: &PlaySession, death: &crate::combat_fx::DeathBurs
             gone = Some(t);
         }
     }
-    let _ = write!(out, "; all gone {}", gone.map_or("NOT within 40 s".to_owned(), |t| format!("at {t:.1}s")));
+    let _ = write!(
+        out,
+        "; all gone {}",
+        gone.map_or("NOT within 40 s".to_owned(), |t| format!("at {t:.1}s"))
+    );
     out
 }
 
@@ -258,7 +286,11 @@ fn shoot(
         second.and_then(|by| s.gameplay_mut().stage_one(record, start + by, turned));
     let mut other_health = other.and_then(|o| s.gameplay().puppet(o).map(|p| p.health));
     let mut cache = WeaponDataCache::new(false);
-    let mut weapons = arm(if how == Use::HandGrenade { 12 } else { weapon }, vfs, &mut cache);
+    let mut weapons = arm(
+        if how == Use::HandGrenade { 12 } else { weapon },
+        vfs,
+        &mut cache,
+    );
     let mut r = Report::default();
     let mut burst_of: Option<crate::combat_fx::DeathBurst> = None;
     let score = s.game_mode().score();
@@ -338,14 +370,24 @@ fn shoot(
                         r.volleys += 1;
                     }
                     r.first_shot.get_or_insert(t);
-                    match s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut []) {
+                    match s.fire_weapon_shot_from(
+                        weapon,
+                        fire_power,
+                        count,
+                        None,
+                        false,
+                        vfs,
+                        &mut [],
+                    ) {
                         Ok(out) => {
                             r.pellets += out.hitscan.len();
-                            r.hit_pellets += out.hitscan.iter().filter(|h| h.target.is_some()).count();
+                            r.hit_pellets +=
+                                out.hitscan.iter().filter(|h| h.target.is_some()).count();
                             r.spawned += out.spawned.len();
                             r.pellets += out.cuts.len() + out.beams.len();
                             r.hit_pellets += out.cuts.iter().filter(|c| !c.hits.is_empty()).count();
-                            r.hit_pellets += out.beams.iter().filter(|b| !b.hits.is_empty()).count();
+                            r.hit_pellets +=
+                                out.beams.iter().filter(|b| !b.hits.is_empty()).count();
                         }
                         Err(e) => eprintln!("    could not fire: {e}"),
                     }
@@ -390,7 +432,10 @@ fn shoot(
                 r.first_hurt.get_or_insert(t);
                 pos_at_hit.get_or_insert(p.position);
                 if trace {
-                    eprintln!("    {t:.2} hurt {:.1} -> {:.1}, armour {:.1}", last_health, p.health, p.armor);
+                    eprintln!(
+                        "    {t:.2} hurt {:.1} -> {:.1}, armour {:.1}",
+                        last_health, p.health, p.armor
+                    );
                 }
             }
             let step = ((p.position - last_pos) * Vec3::new(1.0, 0.0, 1.0)).length();
@@ -414,7 +459,9 @@ fn shoot(
             last_health = p.health;
             r.accumulated = p.accumulated_damage.max(r.accumulated);
             if let Some(at) = pos_at_hit {
-                r.shove = r.shove.max(((p.position - at) * Vec3::new(1.0, 0.0, 1.0)).length());
+                r.shove = r
+                    .shove
+                    .max(((p.position - at) * Vec3::new(1.0, 0.0, 1.0)).length());
             }
             dead_at = Some(p.position);
         } else if r.died.is_none() {
@@ -428,7 +475,9 @@ fn shoot(
                     r.corpse = format!("{:?} {:.0}s", c.clip, c.remaining());
                 }
                 let from = dead_at.unwrap_or(before);
-                r.lay = r.lay.max(((c.position - from) * Vec3::new(1.0, 0.0, 1.0)).length());
+                r.lay = r
+                    .lay
+                    .max(((c.position - from) * Vec3::new(1.0, 0.0, 1.0)).length());
                 let since = t - r.died.unwrap_or(t);
                 if since >= 1.0 && r.rest_y.is_none() {
                     r.rest_y = Some(c.position.y);
@@ -457,7 +506,10 @@ fn shoot(
         }
     }
     let _ = sink_seen;
-    if let Some(d) = burst_of.as_ref().filter(|_| env("SS2_KILL_PIECES").is_some()) {
+    if let Some(d) = burst_of
+        .as_ref()
+        .filter(|_| env("SS2_KILL_PIECES").is_some())
+    {
         r.pieces = pieces_of(vfs, &s, d);
     }
     Some(r)
@@ -593,27 +645,46 @@ fn what_weapons_do_to_characters() {
                 .gameplay_mut()
                 .stage_one(&kind.record, Vec3::Y * 0.05, Quat::IDENTITY);
             probe.update(&PlayInput::default(), DT);
-            if let Some(p) = probe.gameplay().alive_puppets().find(|p| Some(p.entity) == one) {
-                kind.flies = p.medium() == ss2_format_cb::Medium::Air && !kind.name.starts_with("Worm");
+            if let Some(p) = probe
+                .gameplay()
+                .alive_puppets()
+                .find(|p| Some(p.entity) == one)
+            {
+                kind.flies =
+                    p.medium() == ss2_format_cb::Medium::Air && !kind.name.starts_with("Worm");
                 friendly = p.alignment != crate::entities::Alignment::Evil;
                 eprintln!(
                     "KIND {} x{} in {:?}: aim point {:.2} m off the body, hulls {} mass {:?} stretch {} health {} armour {} explodes at {:?} score {} sniper x{}",
                     kind.name,
                     kind.count,
                     kind.levels,
-                    p.nearest_part(p.shoot_target()).map_or(f32::NAN, |(d, _)| d),
+                    p.nearest_part(p.shoot_target())
+                        .map_or(f32::NAN, |(d, _)| d),
                     {
                         let v = p.hit_volumes();
-                        let (lo, hi) = v.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (c, shape)| {
-                            let half = match shape {
-                                ss2_physics::query::Shape::Box { half_extents } => half_extents.y,
-                                ss2_physics::query::Shape::Sphere { radius } => *radius,
-                                ss2_physics::query::Shape::Capsule { half_height, radius } => half_height + radius,
-                                _ => 0.0,
-                            };
-                            (lo.min(c.y - half - p.position.y), hi.max(c.y + half - p.position.y))
-                        });
-                        format!("{} spanning y {lo:.2}..{hi:.2} aim y {:.2}", v.len(), p.shoot_target().y - p.position.y)
+                        let (lo, hi) =
+                            v.iter().fold((f32::MAX, f32::MIN), |(lo, hi), (c, shape)| {
+                                let half = match shape {
+                                    ss2_physics::query::Shape::Box { half_extents } => {
+                                        half_extents.y
+                                    }
+                                    ss2_physics::query::Shape::Sphere { radius } => *radius,
+                                    ss2_physics::query::Shape::Capsule {
+                                        half_height,
+                                        radius,
+                                    } => half_height + radius,
+                                    _ => 0.0,
+                                };
+                                (
+                                    lo.min(c.y - half - p.position.y),
+                                    hi.max(c.y + half - p.position.y),
+                                )
+                            });
+                        format!(
+                            "{} spanning y {lo:.2}..{hi:.2} aim y {:.2}",
+                            v.len(),
+                            p.shoot_target().y - p.position.y
+                        )
                     },
                     p.mass,
                     p.stretch,
@@ -632,10 +703,24 @@ fn what_weapons_do_to_characters() {
         // One shot at two of them, one behind the other (2 m) and side by side (1.5 m).
         if env("SS2_KILL_PAIRS").is_some() {
             for (name, index, how) in &weapons {
-                for (what, by) in [("behind", Vec3::new(0.0, 0.0, -2.0)), ("beside", Vec3::new(1.5, 0.0, 0.0))] {
+                for (what, by) in [
+                    ("behind", Vec3::new(0.0, 0.0, -2.0)),
+                    ("beside", Vec3::new(1.5, 0.0, 0.0)),
+                ] {
                     let Some(r) = shoot(
-                        &vfs, &open, world, &kind.record, kind.flies, *index, *how, 10.0, difficulty,
-                        seconds.min(12.0), false, true, Some(by),
+                        &vfs,
+                        &open,
+                        world,
+                        &kind.record,
+                        kind.flies,
+                        *index,
+                        *how,
+                        10.0,
+                        difficulty,
+                        seconds.min(12.0),
+                        false,
+                        true,
+                        Some(by),
                     ) else {
                         continue;
                     };
@@ -645,34 +730,34 @@ fn what_weapons_do_to_characters() {
             continue;
         }
         for (name, index, how) in &weapons {
-          for still in modes.iter().copied() {
-            for &far in &metres {
-                let Some(r) = shoot(
-                    &vfs,
-                    &open,
-                    world,
-                    &kind.record,
-                    kind.flies,
-                    *index,
-                    *how,
-                    far,
-                    difficulty,
-                    seconds,
-                    trace,
-                    still,
-                    None,
-                ) else {
-                    eprintln!("  {name} {far} m: NOT MADE");
-                    continue;
-                };
-                let per = files.get(index).copied().unwrap_or(0.0);
-                eprintln!(
-                    "  {name:>20} {far:>4} m {}: {}",
-                    if still { "still" } else { "live " },
-                    tell(&r, per)
-                );
+            for still in modes.iter().copied() {
+                for &far in &metres {
+                    let Some(r) = shoot(
+                        &vfs,
+                        &open,
+                        world,
+                        &kind.record,
+                        kind.flies,
+                        *index,
+                        *how,
+                        far,
+                        difficulty,
+                        seconds,
+                        trace,
+                        still,
+                        None,
+                    ) else {
+                        eprintln!("  {name} {far} m: NOT MADE");
+                        continue;
+                    };
+                    let per = files.get(index).copied().unwrap_or(0.0);
+                    eprintln!(
+                        "  {name:>20} {far:>4} m {}: {}",
+                        if still { "still" } else { "live " },
+                        tell(&r, per)
+                    );
+                }
             }
-          }
         }
     }
 }
@@ -698,7 +783,11 @@ fn shoot_prop(
     world.resolve_enemy_attacks(vfs, &AiProfile::default());
     let mut s: PlaySession = session(ground, &world, Difficulty::Normal, far);
     let mut cache = WeaponDataCache::new(false);
-    let mut weapons = arm(if how == Use::HandGrenade { 12 } else { weapon }, vfs, &mut cache);
+    let mut weapons = arm(
+        if how == Use::HandGrenade { 12 } else { weapon },
+        vfs,
+        &mut cache,
+    );
     let phase_of = |s: &PlaySession| s.gameplay().prop(id).map(|p| p.model_path.clone());
     let mut last = phase_of(&s)?;
     let mut phases: Vec<(String, usize, f32)> = Vec::new();
@@ -733,7 +822,10 @@ fn shoot_prop(
         if how == Use::HandGrenade && aim.is_some() && t >= 0.5 {
             grenade_wait -= DT;
             if grenade_wait <= 0.0
-                && s.throw_hand_grenade(weapons.ammo_mut(), vfs).ok().flatten().is_some()
+                && s.throw_hand_grenade(weapons.ammo_mut(), vfs)
+                    .ok()
+                    .flatten()
+                    .is_some()
             {
                 grenade_wait = 0.1;
                 volleys += 1;
@@ -755,7 +847,15 @@ fn shoot_prop(
                 }
                 WeaponEvent::Fired { count, fire_power } => {
                     volleys += 1;
-                    let _ = s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut []);
+                    let _ = s.fire_weapon_shot_from(
+                        weapon,
+                        fire_power,
+                        count,
+                        None,
+                        false,
+                        vfs,
+                        &mut [],
+                    );
                 }
                 _ => {}
             }
@@ -817,7 +917,9 @@ fn what_weapons_do_to_props() {
             // A static model that breaks follows the props' rule (`entities_breakables`): tried as a prop.
             if record.class == "CStaticModelEntity" && env("SS2_KILL_STATICS").is_some() {
                 let model = record.members.iter().find_map(|m| match &m.value {
-                    ss2_sim::RecordValue::File(f) if f.to_ascii_lowercase().ends_with(".mdl") => Some(f.clone()),
+                    ss2_sim::RecordValue::File(f) if f.to_ascii_lowercase().ends_with(".mdl") => {
+                        Some(f.clone())
+                    }
                     _ => None,
                 });
                 if let Some(model) = model
@@ -825,8 +927,16 @@ fn what_weapons_do_to_props() {
                 {
                     let fake = ss2_sim::Record::new(1, "SPropEntity")
                         .member("CEntity", "1", ss2_sim::RecordValue::Int(1001))
-                        .member("SPropEntity", "200", ss2_sim::RecordValue::File(model.clone()))
-                        .member("SPropEntity", "en_fStretch", ss2_sim::RecordValue::Float(1.0))
+                        .member(
+                            "SPropEntity",
+                            "200",
+                            ss2_sim::RecordValue::File(model.clone()),
+                        )
+                        .member(
+                            "SPropEntity",
+                            "en_fStretch",
+                            ss2_sim::RecordValue::Float(1.0),
+                        )
                         .member("SPropEntity", "50", ss2_sim::RecordValue::Ref(None))
                         .member("SPropEntity", "52", ss2_sim::RecordValue::Int(0));
                     let entry = found
@@ -862,7 +972,11 @@ fn what_weapons_do_to_props() {
         chosen.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(a.0.cmp(&b.0)));
         chosen.truncate(n.parse().unwrap_or(10));
     } else if asked != "all" {
-        chosen.retain(|(m, _)| asked.split(',').any(|a| m.to_ascii_lowercase().contains(&a.to_ascii_lowercase())));
+        chosen.retain(|(m, _)| {
+            asked
+                .split(',')
+                .any(|a| m.to_ascii_lowercase().contains(&a.to_ascii_lowercase()))
+        });
     }
     let weapons = weapons_named(&env("SS2_KILL_WEAPONS").unwrap_or_else(|| "all".into()));
     let metres: Vec<f32> = env("SS2_KILL_METRES")
@@ -903,9 +1017,15 @@ fn what_weapons_do_to_props() {
 #[test]
 fn the_weapons_are_asked_for_by_parts_of_their_names() {
     let all = weapons_named("all");
-    assert!(all.iter().any(|(n, _, u)| n == "Sniper/zoomed" && matches!(u, Use::Zoomed)));
+    assert!(
+        all.iter()
+            .any(|(n, _, u)| n == "Sniper/zoomed" && matches!(u, Use::Zoomed))
+    );
     assert!(all.iter().any(|(n, _, _)| n == "Cannon/charged"));
-    assert!(all.iter().any(|(_, i, u)| *i == u16::MAX && matches!(u, Use::HandGrenade)));
+    assert!(
+        all.iter()
+            .any(|(_, i, u)| *i == u16::MAX && matches!(u, Use::HandGrenade))
+    );
     let some = weapons_named("uzi,shotgun");
     let names: Vec<&str> = some.iter().map(|(n, _, _)| n.as_str()).collect();
     assert_eq!(names, ["AutoShotgun", "DoubleShotgun", "Uzi"]);
