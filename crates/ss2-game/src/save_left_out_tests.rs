@@ -139,6 +139,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities_anim.rs",
+        "puppet_spines",
+        "read from the characters' files, taken again from the fresh level (`adopt_level_data`)",
+    ),
+    (
+        "ss2-game/src/entities_anim.rs",
         "replica_told",
         "co-op replica only",
     ),

@@ -292,7 +292,7 @@ mod author.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
 - Enemies on a mount (the Commander on a lizard, a rider on a hover fighter) now turn to face you and shoot at you from their seat, and the upper body of the Neanderthals and of the Transformer boss turns with the model in the hits you land on them; a boss's swing ordered by a level's script reaches from where its arm is turned (T09-871).
 - After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
-- A game saved while Netricsa or someone else was talking now says the rest of the conversation when you load it (before, the line and everything after it were lost); a save also keeps how fast each enemy was moving, so it is aimed at as before. All 42 levels were saved and loaded at about 300 moments and the loaded game played on exactly as the unsaved one, except one dropped item that came to rest differently (T09-875).
+- A game saved while Netricsa or someone else is talking says the rest of the conversation when you load it; the line and everything after it used to be lost (T09-875).
 - "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.
 - Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
 - Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).

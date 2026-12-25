@@ -211,6 +211,9 @@ fn level_sounds(
         );
         if written {
             hud.say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+        }
+        // With the subtitles off the voice alone is a line too.
+        if written || (heard && line.sound.is_some()) {
             playing.said.say(&line);
         }
         // T06-030: and heard.
