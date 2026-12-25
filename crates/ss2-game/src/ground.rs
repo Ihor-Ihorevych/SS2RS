@@ -63,7 +63,9 @@
 //!   nearest clear place round it before its move (a **stand-in** for the solver's push out: rings
 //!   of 5 cm, 16 directions, at most a metre); a floor step that would leave the hull in a wall
 //!   is not taken (the puppet stays where it was, a refused move; a step in the air that ends in one is pushed
-//!   out of it the same way). One that stands where it was left is not looked at.
+//!   out of it the same way). One that stands where it was left is not looked at. One that walks out
+//!   of closed scenery touches the wall behind it as soon as its middle is through
+//!   ([`crate::hull`] docs, T09-870) and is pushed on out of it at 3 m/s, never back through.
 //! - **A ledge.** A drop deeper than the stairs' allowance is a fall: the puppet goes on with its
 //!   move, gravity ([`crate::entities::GameplayWorld::set_gravity`], the level's own) pulls it and it
 //!   lands on the floor it reaches ([`Ground::last_fall`] keeps the height it fell). A puppet

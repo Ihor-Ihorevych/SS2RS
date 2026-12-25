@@ -7775,6 +7775,7 @@ impl GameplayWorld {
                         towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
                         altitude,
                         speed: speed.unwrap_or(engagement.chase_speed),
+                        period: move_period.unwrap_or(crate::air_flight::MOVE_PERIOD),
                         dt,
                     };
                     // T09-208: the flight accelerates and brakes as the air record says.

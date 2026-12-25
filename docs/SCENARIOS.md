@@ -152,3 +152,48 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
+
+## Whether the enemies get to the player
+
+`crates/ss2-app/src/campaign_arrive_tests.rs` (T09-870) loads levels as the app does, with no window, and leads their
+scripts from one thing they wait for to the next: a player who cannot die and does not shoot is put into the area a
+script waits for, and stands there while the enemies come. Every enemy of every spawner, and every one the level placed,
+is followed for up to 40 seconds and then taken away, so that the script goes on. One line tells when it saw the player,
+how near it came, when it first attacked, how long it stood still and where, how long a shot from the player's eye could
+have met it, and whether it was gone by itself. The word after `ARRIVE` sums it up:
+
+| Word | Meaning |
+|---|---|
+| `ok`, `ok-died` | it came near him or attacked him, and he could have shot it |
+| `COMES` | on its way when its time was over |
+| `HANGS` | it has a foe, did nothing to him, and got nowhere for 12 seconds |
+| `BLIND` | it never noticed him, although he went to look for it |
+| `UNSEEN` | it came or attacked, but he could hardly have shot it |
+| `FEUD` | its foe is another enemy |
+| `ASLEEP`, `TIED` | the level's record has it wait for a script or a blow, or binds it to its spot |
+| `GONE`, `BRIEF` | dead or taken away before that; who hurt it last is told |
+
+`AWAITED` marks a wave whose end a script waits for: look at those first. For each one that did not arrive the lines below
+tell what it was doing, what refused its last step, and from how many places that the player can walk to a shot meets it:
+`SHOT FROM 0 places` beside `HANGS` or `BLIND` is an enemy that nobody can get rid of. It judges nothing else and fails only
+on a panic. What it prints is game content: keep it out of the repository.
+
+```sh
+SS2_ARRIVE_LEVEL=3_2_chifang_city \
+  cargo test --release -p ss2-app --lib every_enemy_arrives -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_ARRIVE_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_ARRIVE_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_ARRIVE_SECONDS` | how long an enemy has | 40 |
+| `SS2_ARRIVE_FURTHER` | metres the player goes on along his way once a wave has begun | 0 |
+| `SS2_ARRIVE_MOST` | seconds of play from one start | 900 |
+| `SS2_ARRIVE_TRACE` | tell the way of the enemies whose file or spawner has this in its name, twice a second | none |
+| `SS2_ARRIVE_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
+
+A level takes from a few seconds to four minutes in an optimised build. What it cannot judge: the player is put from place
+to place, so an enemy that had seen him goes to where he was last; he goes to where the scripts want him, not where a
+player would stand (in the thing he is to break, or where a wall of the level moves over him); doors, switches and items
+that need a key or a throw are told to the scripts as done.

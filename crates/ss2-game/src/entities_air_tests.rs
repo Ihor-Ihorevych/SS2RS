@@ -865,6 +865,54 @@ fn a_flier_tied_to_a_place_still_takes_its_altitude() {
     assert!(at.y > 8.0, "over him: {at}");
 }
 
+/// T09-870: a flier that is made just over a deck, with its foe far away and far below, flies off the deck (in
+/// `2_4_woodstock` six of them lay on one and pressed down on it).
+#[test]
+fn a_flier_made_over_a_deck_flies_off_it_to_a_foe_far_below() {
+    use crate::motion::tests::{cb_band, walker, world_with};
+    use crate::motion::{MA_FLY, Motion};
+    let flyer = Motion {
+        abilities: MA_FLY,
+        ..walker()
+    };
+    let half = 8.0;
+    let deck = [(-half, -half), (-half, half), (half, half), (half, -half)];
+    let vertices = deck.map(|(x, z)| Vec3::new(x, 0.0, z));
+    let mesh = ss2_physics::spatial::TriMesh::new(&vertices, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let materials = vec![ss2_physics::query::PhysMaterialId(0); mesh.triangle_count()];
+    let mut physics = ss2_physics::query::QueryWorld::new();
+    physics.set_static(mesh, materials).unwrap();
+
+    let band = || vec![cb_band("Far", 500.0, 1.0, 1.0)];
+    let (mut world, id) = world_with(band(), band(), 1, Some(flyer));
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.position = Vec3::new(0.0, 1.0, 0.0);
+    let brain = puppet.brain.as_mut().unwrap();
+    std::sync::Arc::make_mut(&mut brain.def).altitude_min =
+        Some(ss2_format_cb::Graph::Constant(1.0));
+    let profile = crate::ai::AiProfile::default();
+    let foe = [Vec3::new(60.0, -20.0, 0.0)];
+    world.wait_out_reaction_delay(&ss2_physics::query::QueryWorld::new(), &foe, &profile);
+    let mut lowest_over_deck = f32::MAX;
+    for _ in 0..480 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        let at = world.puppet(id).unwrap().position;
+        if at.x < half - 1.0 {
+            lowest_over_deck = lowest_over_deck.min(at.y);
+        }
+    }
+    // The ball that stands for its body rests on the deck: its middle, not its feet.
+    assert!(
+        lowest_over_deck > -1.0,
+        "the deck holds it: {lowest_over_deck}"
+    );
+    let at = world.puppet(id).unwrap().position;
+    assert!(
+        at.x > half + 5.0 && at.y < -5.0,
+        "it is off the deck and on its way: {at}"
+    );
+}
+
 #[test]
 fn a_bomber_held_at_its_turn_limit_widens_its_steering_circle() {
     let axis = crate::ride_flight::Axis {
