@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
+- Other languages and alphabets: a Steam library in a folder with Cyrillic, Polish or Chinese letters is found, translation files and texts saved as UTF-16, with a byte-order mark or in Windows-1252 are read, a letter the menu font lacks is drawn as its plain letter instead of a gap, the console opens on German and other keyboards where the back-quote key is a dead key, and a long name of Chinese or Korean letters joins a co-op game (T10-169).
 - Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
 - Saves survive updates of the game: a save made by an older beta still loads, and one that a version cannot read (made by a newer or by a much older version) is refused with a plain sentence in the load list instead of crashing, and is never touched; the quick save and the automatic save also cost less time in the middle of play (T08-022c).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).

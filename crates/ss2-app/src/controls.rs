@@ -683,8 +683,8 @@ impl KeyMap {
         let Some(path) = path else {
             return self;
         };
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+        let text = match std::fs::read(path) {
+            Ok(bytes) => ss2_core::text::decode_text(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self,
             Err(e) => {
                 tracing::warn!("cannot read the bindings {}: {e}", path.display());
@@ -846,7 +846,7 @@ pub(crate) fn import_profile(vfs: &dyn Vfs) -> Imported {
     else {
         return out;
     };
-    let ini_text = String::from_utf8_lossy(&ini).into_owned();
+    let ini_text = ss2_vfs::decode_text(&ini);
     out.sensitivity = ini_value(&ini_text, "inp_fMouseSensitivity")
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v > 0.0);

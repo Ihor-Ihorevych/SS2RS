@@ -350,6 +350,18 @@ SS2_AUDIT_LEVEL=1_2_ApproachingVillage SS2_AUDIT_SECONDS=90 \
 A difference in the first frame after a load that is only the app's own line ("Game loaded") or the crosshair that the first frame makes is not told. What is
 printed is game content: keep it out of the repository.
 
+## The texts of an install (`ss2-vfs` `tests/languages.rs`, T10-169)
+
+A tool, not a test: it reads every text file of the install (`.dsc .crt .srt .nfo .ini .txt .tbl .mod .lst .preload`) and prints, per folder
+and kind, how the files are stored (UTF-8 with or without a mark, UTF-16, 8 bit) and which letters beyond ASCII they use. It needs a few
+seconds and no window.
+
+```
+SS2_LANG_SCAN=1 SS2_DATA_DIR="C:/path/Serious Sam 2" cargo test -p ss2-vfs --test languages -- --nocapture
+```
+
+`SS2_LANG_SHOW=<part of a path>` also prints those files as the game reads them. Without `SS2_LANG_SCAN` it passes and does nothing.
+
 ## The boss fights
 
 `every_boss_fight` (`crates/ss2-app/src/boss_fights_tests.rs`, data-gated, `#[ignore]`, does nothing unless `SS2_BOSSES` is
