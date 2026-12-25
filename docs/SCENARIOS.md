@@ -117,7 +117,7 @@ to the scripts and the level, not yet a fault.
 | Variable | Meaning | Default |
 |---|---|---|
 | `SS2_ANSWERS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
-| `SS2_ANSWERS_ONLY` | only the things with this in their name, or `#` and the number of one | everything |
+| `SS2_ANSWERS_ONLY` | only the things with one of these in their name, or `#` and the number of one, comma separated | everything |
 | `SS2_ANSWERS_SECONDS` | the most seconds of play in one chapter | 240 |
 | `SS2_ANSWERS_WATCH` | how long the scripts are watched after an answer | 3 |
 | `SS2_ANSWERS_KILLS` | how often a chapter goes on by the enemies' death | 2 |

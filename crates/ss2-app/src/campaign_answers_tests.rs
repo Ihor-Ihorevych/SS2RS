@@ -849,8 +849,9 @@ impl Try<'_> {
     /// Whether the tool was asked for `id`: by a part of its name, or by `#` and its number.
     fn wanted(&self, id: EntityId) -> bool {
         self.asks.only.as_ref().is_none_or(|only| {
-            let name = self.gameplay().entity_name(id);
-            format!("#{}", id.index()) == *only || name.is_some_and(|n| n.contains(only))
+            let (name, number) = (self.gameplay().entity_name(id), format!("#{}", id.index()));
+            only.split(',')
+                .any(|only| number == only || name.is_some_and(|n| n.contains(only)))
         })
     }
 
@@ -1090,7 +1091,7 @@ impl Try<'_> {
     /// that came are counted.
     fn changes(&self, before: &super::starts::States) {
         let now = super::starts::states(&self.d);
-        let (mut told, mut came) = (0, 0);
+        let (mut told, mut came, mut who) = (0, 0, Vec::new());
         let gone = |id: &EntityId| !now.contains_key(id) && self.gameplay().puppet(*id).is_none();
         let ends = before.keys().filter(|id| gone(id)).map(|id| (id, "-"));
         for (id, state) in now.iter().map(|(id, s)| (id, s.as_str())).chain(ends) {
@@ -1100,13 +1101,49 @@ impl Try<'_> {
             }
             if self.gameplay().puppet(*id).is_some() {
                 came += 1;
+                if came <= 3 && !gone(id) {
+                    who.push(self.what(*id));
+                }
             } else if told < 10 {
                 told += 1;
                 eprintln!("ANSWERS    {}: {old} -> {state}", self.what(*id));
             }
         }
         if came > 0 {
-            eprintln!("ANSWERS    {came} characters came");
+            eprintln!("ANSWERS    {came} characters came: {who:?}");
+        }
+    }
+
+    /// Kill whom a script waits to see dead though he is no enemy (a guard who sleeps, a Santa).
+    fn kill_awaited(&mut self) {
+        use ss2_game::projectile::{DamageHit, DamageType, TargetId};
+        let deaths = ["Died", "OneKilled", "GroupKilled", "AllKilled"];
+        let g = self.d.playing_mut().session.gameplay_mut();
+        let mut awaited: BTreeSet<EntityId> = g
+            .macros()
+            .awaited_events()
+            .into_iter()
+            .filter(|(_, event)| deaths.contains(&event.as_str()))
+            .map(|(id, _)| id)
+            .collect();
+        let there = g.replica_capture().puppets;
+        let made = there.iter().filter(|p| awaited.contains(&p.spawner));
+        let made: Vec<EntityId> = made.map(|p| p.id).collect();
+        awaited.extend(made);
+        awaited.retain(|&id| g.puppet(id).is_some());
+        for target in g.damage_targets_mut() {
+            let id = target.target_id().0.checked_sub(1).map(EntityId::from_u64);
+            if id.is_some_and(|id| awaited.contains(&id)) {
+                let point = target.position();
+                target.receive_damage(DamageHit {
+                    impulse: None,
+                    amount: 1.0e9,
+                    damage_type: DamageType::Piercing,
+                    dealer: TargetId(0),
+                    direction: Vec3::X,
+                    point,
+                });
+            }
         }
     }
 
@@ -1128,6 +1165,8 @@ struct Found {
     secrets: BTreeSet<EntityId>,
     /// What leaves the chapter or kills him.
     ends: BTreeSet<Asked>,
+    /// What brings the next chapter.
+    turns: BTreeSet<Asked>,
 }
 
 /// Where the player was and where he looked as the event came.
@@ -1182,6 +1221,11 @@ impl Try<'_> {
             carry.weapons.entry(weapon.to_string()).or_insert(1);
             carry.preferred_weapon = Some(weapon.to_string());
         }
+        if how == How::Pick {
+            // What the lone player took may have filled his; one who needs nothing takes nothing.
+            (carry.health, carry.armor) = (50, 0);
+            carry.ammo.clear();
+        }
         let mut hands = crate::seat_weapons::SeatWeapons::with_team(vec![("guest".into(), carry)]);
         let weapon = weapons.as_ref().and_then(PlayerWeapons::current);
         if !session.seat_player(GUEST, "guest") {
@@ -1196,6 +1240,13 @@ impl Try<'_> {
         }
         let _ = session.as_seat(GUEST, |s| s.teleport(at.feet));
         let _ = session.gameplay_mut().take_event_log();
+        let net = session.gameplay().replica_capture();
+        let mut lying: Vec<Vec3> = net
+            .items
+            .iter()
+            .filter(|i| how == How::Pick && (i.id == asked.0 || i.spawner == asked.0))
+            .map(|i| i.position)
+            .collect();
         let mut came = Vec::new();
         // A second press would put him out of his seat.
         let presses = |step: i32| match how {
@@ -1212,6 +1263,11 @@ impl Try<'_> {
             if step < 10 && how == How::Pick {
                 let feet = if step < 5 { at.feet } else { at.then };
                 let _ = session.as_seat(GUEST, |s| s.teleport(feet));
+            } else if step % 10 == 0
+                && let Some(next) = lying.pop()
+            {
+                // The others of a group.
+                let _ = session.as_seat(GUEST, |s| s.teleport(next));
             }
             let (mut yaw, mut pitch) = (at.yaw, at.pitch);
             // It may walk.
@@ -1380,7 +1436,7 @@ fn chapter(t: &mut Try, all: &mut Found) {
             all.secrets.extend(now);
             if t.chapter_now() != chapter {
                 eprintln!("ANSWERS    and the chapter is {}", t.chapter_now());
-                all.ends.insert(asked.clone());
+                all.turns.insert(asked.clone());
             }
             if t.d.session().deaths() != deaths {
                 eprintln!("ANSWERS    and he DIED");
@@ -1478,14 +1534,23 @@ fn one_after_another(t: &mut Try, all: &mut Found) {
     t.wait(2.0);
     let here = format!("{}/{}", t.level, t.chapter.as_deref().unwrap_or("-"));
     let mut done: BTreeSet<Asked> = BTreeSet::new();
-    let end = t.d.time() + t.asks.seconds.min(120.0);
-    let mut quiet = 0;
-    while t.d.on_level() && t.d.time() < end && quiet < 12 {
+    let mut end = t.d.time() + t.asks.seconds.min(120.0);
+    let (mut quiet, mut again) = (0, false);
+    while t.d.on_level() && t.d.time() < end {
+        if quiet == 12 && !again {
+            // What was silent may answer now that all the rest is done, and the next chapter come.
+            again = true;
+            quiet = 0;
+            end = t.d.time() + t.asks.seconds.min(60.0);
+            done.retain(|a| all.answered.contains(a));
+        } else if quiet == 12 {
+            break;
+        }
         let next = t.asked_now().into_iter().find_map(|a| {
             let how = t.how(&a).ok()?;
-            let again = !all.ends.contains(&a) && !done.contains(&a);
-            let hopeless = !all.answered.contains(&a) && all.tries.get(&a).is_some_and(|n| *n > 1);
-            (again && !hopeless).then_some((a, how))
+            let open = !all.ends.contains(&a) && !done.contains(&a);
+            let tried = !all.answered.contains(&a) && all.tries.get(&a).is_some_and(|n| *n > 1);
+            (open && (again || !tried && !all.turns.contains(&a))).then_some((a, how))
         });
         if let Some((asked, how)) = next {
             quiet = 0;
@@ -1508,6 +1573,7 @@ fn one_after_another(t: &mut Try, all: &mut Found) {
                 0
             };
             t.d.playing_mut().session.cheat_kill_all();
+            t.kill_awaited();
             t.wait(0.5);
         }
         if !t.d.on_level() {
@@ -1683,7 +1749,9 @@ fn level(name: &str, asks: &Asks) {
         chapter(&mut t, &mut all);
     }
     for next in std::iter::once(None).chain(chapters.into_iter().map(Some)) {
-        if asks.only.is_none() && waits_for_more(&all, &secrets) {
+        // Several names may belong together.
+        let several = asks.only.as_ref().is_none_or(|only| only.contains(','));
+        if several && waits_for_more(&all, &secrets) {
             t = start(next);
             one_after_another(&mut t, &mut all);
         }
@@ -1725,7 +1793,7 @@ fn level(name: &str, asks: &Asks) {
 }
 
 /// `SS2_ANSWERS_LEVEL` names levels (commas) or `all`; `SS2_ANSWERS_PART=i/n` takes every n-th of
-/// them; `SS2_ANSWERS_ONLY` a part of the names of the things to try, or `#` and a number; `SS2_ANSWERS_SECONDS` (of
+/// them; `SS2_ANSWERS_ONLY` parts of the names of the things to try, or `#` and a number, comma separated; `SS2_ANSWERS_SECONDS` (of
 /// play for a chapter), `SS2_ANSWERS_WATCH` and `SS2_ANSWERS_KILLS` say how far to go.
 #[test]
 fn what_a_player_does_is_answered() {
