@@ -12,6 +12,7 @@
 //! feature) that gives `None` and the pass descriptor carries no timestamps, as before.
 
 use std::cell::RefCell;
+use crate::made::NotedDevice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -110,7 +111,7 @@ impl GpuTimer {
             count: MAX_PASSES * 2,
         });
         let buffer = |label, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
+            device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: BYTES,
                 usage,

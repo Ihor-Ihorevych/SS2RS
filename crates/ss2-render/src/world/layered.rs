@@ -13,12 +13,12 @@ use std::sync::Arc;
 
 use ss2_core::math::Mat4;
 use ss2_render_api::material_animation::LayeredAnimation;
-use wgpu::util::DeviceExt;
 
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// One texture of a [`LayeredBatch`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +128,7 @@ impl LayeredGpu {
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("layered"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/layered.wgsl",
@@ -342,7 +342,7 @@ impl WorldGpu {
             return Err(RenderError::World("a mask coordinate is not finite".into()));
         }
         let handle = self.create_mesh(device, mesh)?;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("layered mesh mask UVs"),
             contents: bytemuck::cast_slice(mask_uvs),
             usage: wgpu::BufferUsages::VERTEX,
@@ -465,7 +465,7 @@ impl WorldGpu {
                 continue;
             }
             let uniform = uniform_of(&ordered, self.srgb);
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let params = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("layered material"),
                 contents: bytemuck::cast_slice(&uniform),
                 usage: if b.animation.is_some() {
@@ -514,7 +514,7 @@ impl WorldGpu {
                 entries: &entries,
             });
             let matrices: Vec<f32> = b.instances.iter().flat_map(Mat4::to_cols_array).collect();
-            let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let instances = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("layered instances"),
                 contents: bytemuck::cast_slice(&matrices),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,

@@ -1509,6 +1509,7 @@ impl App {
     fn end_stats_frame(&mut self, was_playing: bool, redraw: Duration, frame: Duration) {
         let counted = was_playing && self.is_playing();
         let reads = crate::frame_reads::take();
+        let made = ss2_render::made::take();
         let Some(stats) = self.stats.as_mut() else {
             return;
         };
@@ -1517,6 +1518,7 @@ impl App {
             return;
         }
         stats.record_reads(reads);
+        stats.record_made(made);
         stats.record_redraw(redraw);
         stats.record(Stage::Frame, frame);
         if let Some(line) = stats.slow_frame(Instant::now()) {
@@ -6072,6 +6074,7 @@ impl AppHandler for App {
         let was_playing = self.is_playing() && !self.entering() && self.covered == 0;
         // T03-098: what this thread reads from the archives from here on is a read in play.
         crate::frame_reads::arm(was_playing);
+        ss2_render::made::take();
         // T10-123: the options' controller dead zone reaches the pad reader at once, in menus and in play.
         ss2_platform::gamepad::shared_stick_dead_zone().set(
             ss2_platform::gamepad::stick_dead_zone_of_slider(

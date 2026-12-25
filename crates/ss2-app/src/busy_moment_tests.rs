@@ -17,10 +17,16 @@ use ss2_audio::{AudioEngine, EngineConfig, NullDevice};
 use ss2_core::math::Vec3;
 use ss2_game::entities::Alignment;
 use ss2_platform_api::{FrameInfo, ScriptStep, run_script};
+use ss2_render::made::Made;
 use ss2_sim::EntityId;
 
 use super::*;
+use crate::frame_reads::FrameReads;
 use crate::level_session::GameData;
+
+/// Everything a level does for the first time (T03-109).
+#[path = "first_use_tests.rs"]
+mod first_use;
 
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The picture: what is drawn does not depend on it, how detailed a model is does.
@@ -79,9 +85,11 @@ struct Work {
     voices: usize,
     /// Files opened or read from the archives.
     reads: usize,
+    /// Textures, meshes, large buffers, pipelines and shaders made for the graphics card.
+    made: usize,
 }
 
-const WORK: [&str; 8] = [
+const WORK: [&str; 9] = [
     "enemies",
     "with a foe",
     "corpses",
@@ -90,10 +98,11 @@ const WORK: [&str; 8] = [
     "particles",
     "voices",
     "reads",
+    "made",
 ];
 
 impl Work {
-    fn counts(&self) -> [usize; 8] {
+    fn counts(&self) -> [usize; 9] {
         [
             self.enemies,
             self.with_foe,
@@ -103,6 +112,7 @@ impl Work {
             self.particles,
             self.voices,
             self.reads,
+            self.made,
         ]
     }
 }
@@ -111,6 +121,8 @@ struct Frame {
     whole: Duration,
     laps: Vec<(&'static str, Duration)>,
     work: Work,
+    reads: FrameReads,
+    made: Made,
 }
 
 /// One frame of play, on its own in a profiler's view.
@@ -129,6 +141,8 @@ struct Bench {
     enemies: usize,
     seconds: usize,
     out: Option<PathBuf>,
+    /// The cutscenes are watched, not skipped.
+    scenes: bool,
 }
 
 impl Bench {
@@ -163,6 +177,7 @@ impl Bench {
             enemies: number("SS2_BUSY_ENEMIES", 60),
             seconds: number("SS2_BUSY_SECONDS", 5),
             out: std::env::var_os("SS2_BUSY_OUT").map(PathBuf::from),
+            scenes: false,
         })
     }
 
@@ -211,7 +226,9 @@ impl Bench {
     /// One frame; `None` once the level is left.
     fn frame(&mut self) -> Option<Frame> {
         // No cutscene stands between the player and the fight.
-        if self
+        let watched = self.scenes;
+        if !watched
+            && self
             .playing()?
             .session
             .gameplay()
@@ -226,6 +243,7 @@ impl Bench {
         let stats = self.app.stats.as_mut()?;
         let laps = std::mem::take(&mut stats.laps);
         let reads = std::mem::take(&mut stats.last_reads);
+        let made = std::mem::take(&mut stats.last_made);
         if self.app.is_playing() && reads.total >= TOLD_READ {
             let (longest, file) = &reads.longest;
             println!(
@@ -256,6 +274,7 @@ impl Bench {
             voices,
             heard: heard.0,
             reads: reads.count as usize,
+            made: made.count() as usize,
             ..Work::default()
         };
         for p in session.gameplay().alive_puppets() {
@@ -277,7 +296,13 @@ impl Bench {
         }
         digest.bytes(&work.particles.to_le_bytes());
         work.digest = digest.0;
-        Some(Frame { whole, laps, work })
+        Some(Frame {
+            whole,
+            laps,
+            work,
+            reads,
+            made,
+        })
     }
 
     /// The spawners of the current chapter that are started, and the middle of their places.

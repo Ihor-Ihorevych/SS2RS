@@ -16,6 +16,7 @@
 //! Nothing here is per draw or per frame: the scopes surround a creation, which costs milliseconds anyway.
 
 use crate::gpu_errors::describe;
+use crate::made::NotedDevice;
 
 /// Run `make` with the device's validation, out-of-memory and internal errors caught: what it made, or the first
 /// error. A driver that refuses a shader reports an internal error, not a validation one. On the native back ends the
@@ -149,6 +150,7 @@ pub(crate) fn try_render_pipeline(
     } else {
         desc
     };
+    crate::made::pipeline();
     match attempt(device, || device.create_render_pipeline(desc)) {
         Ok(pipeline) => Some(pipeline),
         Err(error) => {
@@ -190,7 +192,7 @@ fn null_pipeline(
         }
         source.push_str("  return o;\n}\n");
     }
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let module = device.noted_shader(wgpu::ShaderModuleDescriptor {
         label: Some("null"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
@@ -253,7 +255,7 @@ pub(crate) fn texture(
     device: &wgpu::Device,
     desc: &wgpu::TextureDescriptor<'_>,
 ) -> Option<wgpu::Texture> {
-    made_texture(device, desc, |desc| device.create_texture(desc))
+    made_texture(device, desc, 0, |desc| device.create_texture(desc))
 }
 
 /// [`texture`] with `data` written into it (the levels of each layer together, as
@@ -265,7 +267,7 @@ pub(crate) fn texture_with_data(
     data: &[u8],
 ) -> Option<wgpu::Texture> {
     use wgpu::util::DeviceExt;
-    made_texture(device, desc, |desc| {
+    made_texture(device, desc, data.len() as u64, |desc| {
         device.create_texture_with_data(queue, desc, wgpu::util::TextureDataOrder::LayerMajor, data)
     })
 }
@@ -273,8 +275,10 @@ pub(crate) fn texture_with_data(
 fn made_texture(
     device: &wgpu::Device,
     desc: &wgpu::TextureDescriptor<'_>,
+    bytes: u64,
     make: impl FnOnce(&wgpu::TextureDescriptor<'_>) -> wgpu::Texture,
 ) -> Option<wgpu::Texture> {
+    crate::made::texture(bytes);
     let label = desc.label.unwrap_or("unnamed");
     let refused;
     let desc = if refused_on_purpose(label) {

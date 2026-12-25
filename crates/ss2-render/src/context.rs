@@ -14,6 +14,7 @@ use crate::fxaa::FxaaGpu;
 use crate::gamma::{GammaGpu, GammaRamp};
 use crate::gpu_timer::GpuTimer;
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
@@ -101,7 +102,7 @@ fn ui_pipelines(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
         label: Some("ui"),
         source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
             "shader.wgsl",
@@ -313,7 +314,7 @@ impl Renderer {
             alpha_mode: _,
             surface_usage: _,
         } = gpu;
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let uniform = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("viewport"),
             contents: bytemuck::cast_slice(&[size.0.max(1) as f32, size.1.max(1) as f32, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -412,7 +413,7 @@ impl Renderer {
         );
         let white = texture_group(&device, &texture_layout, &white_texture, "white texel");
         let vertex_capacity = 6 * 256;
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+        let vertices = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("quad vertices"),
             size: vertex_capacity * std::mem::size_of::<Vertex>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -423,7 +424,7 @@ impl Renderer {
         let bloom = BloomGpu::new(&device, format);
         let gamma = GammaGpu::new(&device, format);
         let timer = GpuTimer::new(&device, &queue);
-        let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+        let blit_vertices = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("render-scale upscale quad"),
             size: 6 * std::mem::size_of::<Vertex>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -1417,7 +1418,7 @@ impl Renderer {
                 "capture readback buffer is too large for {w}x{h}"
             )));
         }
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let readback = self.device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: readback_size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -1588,7 +1589,7 @@ impl Renderer {
             .as_ref()
             .is_none_or(|(_, _, _, s)| *s != size)
         {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            let texture = self.device.noted_texture(&wgpu::TextureDescriptor {
                 label: Some("render-scale target"),
                 size: wgpu::Extent3d {
                     width: size.0,
@@ -1728,7 +1729,7 @@ impl Renderer {
         let needed = plan.vertices.len() as u64;
         if needed > self.vertex_capacity {
             self.vertex_capacity = needed.next_power_of_two();
-            self.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.vertices = self.device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("quad vertices"),
                 size: self.vertex_capacity * std::mem::size_of::<Vertex>() as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -2870,7 +2871,7 @@ pub(crate) fn capture_texture(
             "capture size {width}x{height} exceeds the texture limit of {limit}"
         )));
     }
-    Ok(device.create_texture(&wgpu::TextureDescriptor {
+    Ok(device.noted_texture(&wgpu::TextureDescriptor {
         label: Some("capture texture"),
         size: wgpu::Extent3d {
             width,

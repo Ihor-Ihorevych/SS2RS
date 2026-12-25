@@ -28,6 +28,7 @@ use ss2_render_api::{Aabb, Camera, DebugLine, Frustum, Visibility};
 use wgpu::util::DeviceExt;
 
 use crate::blend_order::{PlacedBox, blend_order};
+use crate::made::NotedDevice;
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
 use crate::drawing::Drawing;
@@ -607,7 +608,7 @@ impl WorldGpu {
         let Some(uvs) = uvs else {
             return self.blank_uvs.clone();
         };
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world mesh lightmap UVs"),
             contents: bytemuck::cast_slice(uvs),
             usage: wgpu::BufferUsages::VERTEX,
@@ -796,14 +797,14 @@ impl WorldGpu {
         sampling: ss2_render_api::texture_sampling::WorldSampling,
     ) -> Self {
         let samples = samples.max(1);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("world"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world.wgsl",
                 include_str!("world.wgsl"),
             )),
         });
-        let camera = device.create_buffer(&wgpu::BufferDescriptor {
+        let camera = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("world camera"),
             size: 128,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -830,7 +831,7 @@ impl WorldGpu {
                 resource: camera.as_entire_binding(),
             }],
         });
-        let viewmodel_camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let viewmodel_camera_buffer = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("viewmodel camera"),
             size: 128,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -1028,7 +1029,7 @@ impl WorldGpu {
             .collect();
         let blank_uvs = blank_uv_buffer(device, BLANK_UV_VERTICES);
         let sky_mesh = sky_cube(device, &blank_uvs, 1.0, 1.0);
-        let sky_instance = device.create_buffer(&wgpu::BufferDescriptor {
+        let sky_instance = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("sky instance"),
             size: (INSTANCE_FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -1284,12 +1285,12 @@ impl WorldGpu {
         }
         let index_count = u32::try_from(mesh.indices.len())
             .map_err(|_| RenderError::World("too many indices".into()))?;
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let vertices = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world mesh vertices"),
             contents: bytemuck::cast_slice(&mesh.vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let indices = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world mesh indices"),
             contents: bytemuck::cast_slice(&mesh.indices),
             usage: wgpu::BufferUsages::INDEX,
@@ -1298,6 +1299,7 @@ impl WorldGpu {
             self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
         let index = u32::try_from(self.meshes.len())
             .map_err(|_| RenderError::World("too many meshes".into()))?;
+        crate::made::mesh();
         self.meshes.push(GpuMesh {
             fade_distance: 0.0,
             vertices,
@@ -1307,7 +1309,7 @@ impl WorldGpu {
             mask_uvs: None,
             wide_uvs: None,
             tangents: mesh.tangents.as_ref().map(|tangents| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("world mesh tangents"),
                     contents: bytemuck::cast_slice(tangents),
                     usage: wgpu::BufferUsages::VERTEX,
@@ -1752,7 +1754,7 @@ impl WorldGpu {
         } else if !fits {
             // Some room for what comes and goes with the frames, so that the start can stay.
             let room = instance_count + (instance_count / 4).max(64);
-            self.instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.instances = Some(device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("world instances"),
                 size: instance_bytes(room),
                 // COPY_DST: a list that starts the same writes its rest here, and a placement that fades out is written
@@ -2085,9 +2087,10 @@ impl WorldGpu {
             .map_err(|_| RenderError::World("too many skinned meshes".into()))?;
         let lightmap_uvs =
             self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
+        crate::made::mesh();
         self.skinned_meshes.push(GpuSkinnedMesh {
             fade_distance: 0.0,
-            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            vertices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("skinned mesh vertices"),
                 contents: bytemuck::cast_slice(&mesh.vertices),
                 usage: wgpu::BufferUsages::VERTEX,
@@ -2095,7 +2098,7 @@ impl WorldGpu {
             lightmap_uvs,
             second_uvs: None,
             wide_uvs: None,
-            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            indices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("skinned mesh indices"),
                 contents: bytemuck::cast_slice(&mesh.indices),
                 usage: wgpu::BufferUsages::INDEX,
@@ -2136,7 +2139,7 @@ impl WorldGpu {
             }
         }
         let handle = self.create_skinned_mesh(device, mesh)?;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("skinned mesh second UVs"),
             contents: bytemuck::cast_slice(second_uvs),
             usage: wgpu::BufferUsages::VERTEX,
@@ -2746,7 +2749,7 @@ impl WorldGpu {
         clear: wgpu::Color,
     ) {
         if self.depth.as_ref().is_none_or(|(_, s)| *s != size) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+            let texture = device.noted_texture(&wgpu::TextureDescriptor {
                 label: Some("world depth"),
                 size: wgpu::Extent3d {
                     width: size.0,
@@ -3124,7 +3127,7 @@ impl WorldGpu {
         {
             return;
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.noted_texture(&wgpu::TextureDescriptor {
             label: Some("world multisampled colour"),
             size: wgpu::Extent3d {
                 width: size.0,
@@ -3242,7 +3245,7 @@ impl WorldGpu {
             .as_ref()
             .is_none_or(|(_, s)| *s != size)
         {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
+            let texture = device.noted_texture(&wgpu::TextureDescriptor {
                 label: Some("viewmodel depth"),
                 size: wgpu::Extent3d {
                     width: size.0,
@@ -3729,12 +3732,12 @@ fn sky_cube(
         fade_distance: 0.0,
         bounds: Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5)),
         lightmap_uvs: blank_uvs.clone(),
-        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        vertices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sky cube vertices"),
             contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         }),
-        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        indices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sky cube indices"),
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
@@ -3773,7 +3776,7 @@ fn wide_uv_buffer(
         .map(|(a, b)| [a[0], a[1], b[0], b[1]])
         .collect();
     WideUvs {
-        buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        buffer: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh second and third UVs"),
             contents: bytemuck::cast_slice(&wide),
             usage: wgpu::BufferUsages::VERTEX,
@@ -3784,7 +3787,7 @@ fn wide_uv_buffer(
 
 /// A zeroed buffer of `vertices` entries of second and third coordinates.
 fn blank_uv_buffer(device: &wgpu::Device, vertices: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+    device.noted_buffer(&wgpu::BufferDescriptor {
         label: Some("world blank second UVs"),
         size: vertices as u64 * WIDE_UV_STRIDE,
         usage: wgpu::BufferUsages::VERTEX,

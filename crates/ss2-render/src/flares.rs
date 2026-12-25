@@ -4,6 +4,7 @@
 //! vertex shader's, so it costs no read-back and no frame of delay.
 
 use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -72,11 +73,11 @@ impl FlaresGpu {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let multisampled = samples > 1;
         let source = wgsl(multisampled);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("flares"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let screen = device.create_buffer(&wgpu::BufferDescriptor {
+        let screen = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("flares screen"),
             size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -343,7 +344,7 @@ impl FlaresGpu {
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         let length = bytes.len() as u64;
         if self.instances.as_ref().is_none_or(|b| b.size() < length) {
-            self.instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.instances = Some(device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("flare instances"),
                 size: length.next_power_of_two().max(4096),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
