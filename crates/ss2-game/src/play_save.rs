@@ -229,6 +229,7 @@ session_state! {
         difficulty_table,
         auto_aim_angle,
         fx,
+        shot_files,
         weapon_contacts,
         body_terms,
         last_explosions,
