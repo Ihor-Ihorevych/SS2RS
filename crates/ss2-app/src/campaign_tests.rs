@@ -38,6 +38,9 @@ mod auto;
 #[path = "campaign_starts_tests.rs"]
 mod starts;
 
+#[path = "campaign_arrive_tests.rs"]
+mod arrive;
+
 #[path = "campaign_sweep_tests.rs"]
 mod sweep;
 

@@ -183,7 +183,8 @@ pub struct WorldNet {
 }
 
 impl GameplayWorld {
-    fn spawner_of(&self, id: EntityId) -> EntityId {
+    #[must_use]
+    pub fn spawner_of(&self, id: EntityId) -> EntityId {
         self.spawned_by.get(&id).copied().unwrap_or(EntityId::NULL)
     }
 

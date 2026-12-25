@@ -1080,6 +1080,12 @@ impl PuppetRuntime {
         self.legged && !self.fixed_mount && self.medium() != Medium::Air
     }
 
+    /// Who hurt it since it last looked for foes: for a dead one, its killer (diagnostics).
+    #[must_use]
+    pub fn last_hurt_by(&self) -> Option<TargetId> {
+        self.damaged_by
+    }
+
     /// Whether the damage it has taken bursts it apart when it dies (`DoDying`'s test).
     fn explodes(&self) -> bool {
         self.death
