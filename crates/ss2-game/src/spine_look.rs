@@ -112,8 +112,7 @@ impl LookParams {
     /// Read those of the parameter file at `path`; `None` when it is no walking character's or names no spine.
     #[must_use]
     pub fn read(vfs: &dyn Vfs, path: &str) -> Option<Self> {
-        let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-        let params = EntityParams::from_bytes(&bytes).ok()?;
+        let params = crate::level_files::params(vfs, path).ok()?;
         let limits = LookLimits::of(&params)?;
         let spine = body_of(&params)?
             .get(BODY, "lpbp_psdPuppetSpineData")?

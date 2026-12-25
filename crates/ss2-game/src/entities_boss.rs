@@ -198,8 +198,10 @@ enum Due {
     /// A clip's macro event, with where the model's attachments are (world space) then.
     ClipEvent(EntityId, String, Vec<(String, Vec3)>),
     Throw(Box<ToolThrow>),
-    /// A blow of a swing a script ordered (T09-198), with the spine bones its arm hangs on (T09-871).
-    Swing(ScriptBlow, Vec<crate::spine_look::Joint>),
+    /// A blow of a swing a script ordered (T09-198), as a save from before T09-871 has it.
+    Swing(ScriptBlow),
+    /// The same with the spine bones its arm hangs on (T09-871).
+    ArmSwing(ScriptBlow, Vec<crate::spine_look::Joint>),
 }
 
 /// A blow of a scripted swing whose time has come (`crate::play`, T09-198).
@@ -792,7 +794,7 @@ impl GameplayWorld {
     pub(super) fn owe_clip_events(&mut self, id: EntityId, events: Vec<ClipMoment>) {
         self.boss.due.retain(|(_, d)| {
             !matches!(d, Due::ClipEvent(e, ..) if *e == id)
-                && !matches!(d, Due::Swing(b, _) if b.attacker == id)
+                && !matches!(d, Due::Swing(b) | Due::ArmSwing(b, _) if b.attacker == id)
         });
         let Some(world_from_model) = self.puppets.get(&id).map(|p| p.world_from_model()) else {
             return;
@@ -814,6 +816,19 @@ impl GameplayWorld {
             .retain(|(_, d)| !matches!(d, Due::ClipEvent(e, ..) if *e == id));
     }
 
+    /// The time of `blow` has come: it is given to the session, from where the upper body has its arm (`joints`) now.
+    fn land_swing(&mut self, mut blow: ScriptBlow, joints: &[crate::spine_look::Joint]) {
+        if let Some(puppet) = self
+            .puppets
+            .get(&blow.attacker)
+            .filter(|p| p.alive && p.look_target().is_some())
+        {
+            let aiming = puppet.aiming();
+            blow.blow.origin = blow.blow.origin.map(|place| aiming.turned(&place, joints));
+            self.boss.blows.push(blow);
+        }
+    }
+
     /// A script's swing owes the blow `blow` of `damage` in `seconds`; what the puppet plays
     /// next ([`Self::owe_clip_events`]) takes it back.
     pub(super) fn owe_blow(
@@ -822,7 +837,7 @@ impl GameplayWorld {
         blow: ScriptBlow,
         joints: Vec<crate::spine_look::Joint>,
     ) {
-        self.owe(seconds, Due::Swing(blow, joints));
+        self.owe(seconds, Due::ArmSwing(blow, joints));
     }
 
     /// T09-020c: the clip a script's `ExecuteAIMoment` started as a plain animation (Prince
@@ -894,18 +909,8 @@ impl GameplayWorld {
                 // character that looks at nothing swings at nothing.
                 // T09-871: the arm is where the upper body has it when the blow lands, as for the swings the brain
                 // chooses.
-                Due::Swing(mut blow, joints) => {
-                    if let Some(puppet) = self
-                        .puppets
-                        .get(&blow.attacker)
-                        .filter(|p| p.alive && p.look_target().is_some())
-                    {
-                        let aiming = puppet.aiming();
-                        blow.blow.origin =
-                            blow.blow.origin.map(|place| aiming.turned(&place, &joints));
-                        self.boss.blows.push(blow);
-                    }
-                }
+                Due::ArmSwing(blow, joints) => self.land_swing(blow, &joints),
+                Due::Swing(blow) => self.land_swing(blow, &[]),
                 Due::Throw(throw) => {
                     if self.puppets.get(&throw.from).is_some_and(|p| p.alive) {
                         let from = throw.from;

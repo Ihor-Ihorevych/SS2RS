@@ -1721,16 +1721,18 @@ impl ResolveFiles {
         let table = if ids.is_empty() && plain.is_empty() {
             None
         } else {
-            let look = crate::spine_look::LookParams::read(vfs, params);
+            let model = self.puppet_model(vfs, params);
+            // Read with the model.
+            let look = self.spines.get(params).cloned().flatten();
             let shots = attacks.series.iter().flat_map(|(_, s)| &s.blasts);
             let blows = attacks.swings.iter().flat_map(|(_, s)| &s.blasts);
             let barrels =
                 (shots.map(|b| b.attachment.clone())).chain(blows.map(|b| b.attachment.clone()));
-            self.puppet_model(vfs, params).map(|(model, lerp)| {
+            model.map(|(model, lerp)| {
                 std::sync::Arc::new(
                     ClipTable::new(&model, ids.iter().map(String::as_str))
                         .with_plain(&model, plain.iter().map(String::as_str), lerp)
-                        .with_spine(&model, look.as_ref(), barrels),
+                        .with_spine(&model, look.as_deref(), barrels),
                 )
             })
         };
