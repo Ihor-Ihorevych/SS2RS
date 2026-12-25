@@ -53,6 +53,9 @@ mod arrive;
 #[path = "campaign_behind_tests.rs"]
 mod behind;
 
+#[path = "campaign_guest_tests.rs"]
+mod guest;
+
 #[path = "campaign_stuck_tests.rs"]
 mod stuck;
 

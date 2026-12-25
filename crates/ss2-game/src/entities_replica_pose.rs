@@ -15,10 +15,8 @@ impl GameplayWorld {
     /// puppets keep the host's id).
     #[must_use]
     pub fn replica_puppet_id(&self, host: EntityId) -> Option<EntityId> {
-        if let Some(&local) = self.replica_ids.get(&host.to_u64()) {
-            return Some(local);
-        }
-        self.puppets.contains_key(&host).then_some(host)
+        let local = self.replica_resolve(host.to_u64())?;
+        self.puppets.contains_key(&local).then_some(local)
     }
 
     /// Put the replica's puppet `host` at `position` with `transform` (the interpolated pose of
@@ -68,11 +66,9 @@ impl GameplayWorld {
     /// collision stays where the newest snapshot has it. One a player holds, and one that has come to
     /// rest there, is drawn where it is.
     pub fn replica_show_prop(&mut self, host: EntityId, transform: Mat4) {
-        let local = self
-            .replica_ids
-            .get(&host.to_u64())
-            .copied()
-            .unwrap_or(host);
+        let Some(local) = self.replica_resolve(host.to_u64()) else {
+            return;
+        };
         let Some(p) = self.props.get_mut(&local) else {
             return;
         };

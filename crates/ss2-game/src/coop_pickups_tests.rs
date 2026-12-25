@@ -254,3 +254,123 @@ fn a_loaded_game_gives_a_newcomer_the_pickups_of_the_one_who_is_gone() {
         }
     }
 }
+
+/// A spawner and the health pack it copies.
+fn pack_spawner() -> [ss2_sim::Record; 2] {
+    use ss2_sim::{Record, RecordValue, Transform};
+    let spawner = Record {
+        placement: Some(Transform::from_translation([6.0, 0.0, -9.0])),
+        ..Record::new(300, "SSpawnerEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(String::new()))
+    .member("CEntity", "1", RecordValue::Int(300))
+    .member("SSpawnerEntity", "1", RecordValue::Int(1))
+    .member("SSpawnerEntity", "2", RecordValue::Int(100_000))
+    .member("SSpawnerEntity", "3", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "4", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "5", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "23", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "120", RecordValue::Ref(Some(301)))
+    .member("SSpawnerEntity", "200", RecordValue::Int(3));
+    [spawner, item_record(301, [-20.0, 0.5, -20.0])]
+}
+
+/// T08-116: a pack a spawner made and one seat took stays for the others, and a player who joins later still gets it.
+#[test]
+fn a_spawned_pack_that_stays_is_still_the_spawners_for_a_late_joiner() {
+    let records = pack_spawner();
+    let (mut host, _) = pair();
+    let (_, mut late) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(A, "A"));
+    assert!(host.seat_player(B, "B"));
+    host.step_seats(&[], DT);
+    late.become_replica(B);
+    for s in [&mut host, &mut late] {
+        s.gameplay_mut().spawn_records(&records);
+    }
+    let id = host.gameplay().spawner_ids().next().expect("a spawner");
+    let made = host.gameplay_mut().trigger_spawner_spawn_one(id);
+    assert!(made.is_some(), "the spawner makes a pack");
+    run(&mut host, 30);
+    let at = host
+        .gameplay()
+        .replica_capture()
+        .items
+        .iter()
+        .find(|i| !i.spawner.is_null())
+        .map(|i| i.position)
+        .expect("the spawned pack");
+    let took = host.as_player(A, |s| {
+        s.teleport(at);
+        s.vitals = PlayerVitals::spawn(50.0, 0.0);
+        s.collect_pickups(None).len()
+    });
+    assert_eq!(took, Some(1), "A takes it");
+    let packs = host.gameplay().item_count();
+    // The pack is still there for B, and the host still says whose copy it is.
+    let capture = host.gameplay().replica_capture();
+    let net = capture
+        .items
+        .iter()
+        .find(|i| i.position == at)
+        .expect("the pack stays");
+    assert!(!net.spawner.is_null(), "a pick does not make it nobody's");
+    send(&host, &mut late, 10, B);
+    assert_eq!(
+        late.gameplay().item_count(),
+        packs,
+        "a late joiner gets the pack too"
+    );
+}
+
+/// T08-116: the host says that something is gone which the client never had; the client numbers what it makes itself, so
+/// that the host's number may be the one of another thing the client made. That one stays.
+#[test]
+fn a_gone_id_the_client_never_had_takes_nothing_else_with_it() {
+    let records = pack_spawner();
+    let (mut host, _) = pair();
+    let (_, mut client) = pair();
+    for s in [&mut host, &mut client] {
+        s.gameplay_mut().spawn_records(&records);
+    }
+    let spawner = host.gameplay().spawner_ids().next().expect("a spawner");
+    let first = host
+        .gameplay_mut()
+        .trigger_spawner_spawn_one(spawner)
+        .expect("a first pack");
+    let second = host
+        .gameplay_mut()
+        .trigger_spawner_spawn_one(spawner)
+        .expect("a second pack");
+    // The client hears of the second pack only; it numbers it as the first one is numbered on the host.
+    let mut told = host.gameplay().replica_capture();
+    told.items.retain(|b| b.id == second);
+    told.puppets.clear();
+    told.partial = true;
+    assert_eq!(told.items.len(), 1);
+    let before = client.gameplay().item_count();
+    client.gameplay_mut().replica_apply(&told);
+    assert_eq!(client.gameplay().item_count(), before + 1);
+    let there = client.gameplay().replica_local_id(second.to_u64());
+    assert_eq!(
+        there.index(),
+        first.index(),
+        "the two worlds number the pack alike, which is what this is about"
+    );
+    assert!(
+        client.gameplay().replica_local_id(first.to_u64()).is_null(),
+        "the first pack has no counterpart here"
+    );
+    let gone = WorldNet {
+        partial: true,
+        destroyed: vec![first],
+        ..WorldNet::default()
+    };
+    client.gameplay_mut().replica_apply(&gone);
+    assert_eq!(
+        client.gameplay().item_count(),
+        before + 1,
+        "the second pack is still there"
+    );
+}

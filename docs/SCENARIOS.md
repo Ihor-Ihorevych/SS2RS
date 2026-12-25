@@ -409,6 +409,46 @@ SS2_BEHIND_LEVEL=3_3_chaolin_chambers \
 
 A level takes from half a minute to five minutes in an optimised build.
 
+## Whether a second player meets what the host meets
+
+`crates/ss2-app/src/campaign_guest_tests.rs` (T08-116) plays a level with a real host (the whole app, a hosted game on a
+manual clock) and one or more guests (replicas that take its snapshots and events through the real client path) in one
+process, with no window, over an in-memory link: first a clean one, then `SS2_GUEST_LINK=bad` (100 ms and 20 ms jitter each
+way, 2 % loss). The host is led chapter by chapter as in the arrive tool above. Every half second it lists, thing by thing
+and by identity, what a player can meet or see on the host and on each guest (players and their vitals, enemies, items, props,
+breakables, doors and movers with their collision, portals, effects, switches, barriers, force fields, script clips, music,
+mission lines, camera scene, boss bar, counters, secrets, end of level) and keeps a difference open until it is gone.
+A guest "Late" joins `SS2_GUEST_LATE` seconds into each chapter and is taken away after 14 s; one called "Ann" is there from
+the start. `SS2_GUEST_DOES=guest` makes the guest's seat the one that goes to the scripts' places, and `SS2_GUEST_DIES` kills
+him at that second of a chapter (he is revived as a seat is). One line per guest and chapter tells how long he took to be in
+the game, which differences lasted 3 s or more, how many were brief, the largest jump of a thing near him that the host had
+not moved, the bytes a second he was sent at most, how many milliseconds behind he saw things, and how many enemies the host
+had alive at most (the waves of `7_4`, `7_7`, `2_4`). `GUEST DIFF` lines name each lasting difference, `GUEST BRIEF`
+counts the brief ones, `GUEST KIND` sums them by kind. It judges nothing and fails only on a panic. What it prints is game
+content: keep it out of the repository.
+
+```sh
+SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
+  cargo test --release -p ss2-app --lib the_guest_meets_what_the_host_meets -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_GUEST_LEVEL` | level ids, comma separated, or `all` | none: the test does nothing |
+| `SS2_GUEST_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_GUEST_LINK` | `clean`, or `bad` | `clean` |
+| `SS2_GUEST_DOES` | `host`, or `guest` (whose seat is led) | `host` |
+| `SS2_GUEST_MOST` | seconds of play from one start | 600 |
+| `SS2_GUEST_LATE` | second of a chapter at which "Late" joins | 12 |
+| `SS2_GUEST_DIES` | second of a chapter at which the guest is killed | 0: never |
+| `SS2_GUEST_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_GUEST_LIVES` | seconds an enemy lives before the tool takes it away (raise it to let a wave stand) | 6 |
+| `SS2_GUEST_ALL` | tell every difference, not one of each kind | off |
+
+Every guest holds the level as well as the host does: run one level at a time in one process. What it cannot judge: the
+host's player is put from place to place, so a guest who is not led is left where he stands at each chapter (as he is when
+he does not touch the portal); a difference that lasts less than a second can be the half second between two looks.
+
 ## Where the player can get to, and whether he can leave
 
 `crates/ss2-app/src/campaign_stuck_tests.rs` (T07-097) loads a level as the app does (from its start and from each chapter's
