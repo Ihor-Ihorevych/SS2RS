@@ -936,7 +936,7 @@ fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
     let mut d = start_driver(level)?;
     d.refill_to_the_most();
     let mut w = Watch::new(level);
-    let mut bot = Bot::new(level);
+    let bot = Bot::new(level);
     // What the arena puts into the player's hands.
     if let Some(p) = d.playing()
         && let Some(weapons) = p.weapons.as_ref()
@@ -1139,7 +1139,7 @@ fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
                             break;
                         }
                         if d.playing().is_some() {
-                            w.observe(&d, before);
+                            w.observe(&mut d, before);
                         }
                     }
                     w.say(&d, &format!("the player has been away for 40 s: {}", snapshot(&d)));
