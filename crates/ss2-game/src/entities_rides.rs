@@ -455,6 +455,12 @@ impl GameplayWorld {
         self.rides.profiles.get(path).cloned()
     }
 
+    /// Whether `ride` is an aircraft.
+    pub(crate) fn ride_flies(&self, ride: EntityId) -> bool {
+        self.ride_profile(ride)
+            .is_some_and(|profile| matches!(profile.kind, rides::RideKind::Air(_)))
+    }
+
     /// Everyone who sits on a ride (T09-523).
     pub(crate) fn seated_riders(&self) -> BTreeSet<EntityId> {
         self.rides.riders.keys().copied().collect()

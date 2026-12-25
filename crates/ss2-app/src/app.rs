@@ -320,6 +320,11 @@ fn client_events(
     if std::mem::replace(&mut playing.seen_dead, dead) && !dead {
         playing.team_out = false;
     }
+    // T08-114: nor is a team out that somebody with lives has joined: he is watched now, like any teammate.
+    let over = playing.session.game_over();
+    if std::mem::replace(&mut playing.seen_over, over) && !over {
+        playing.team_out = false;
+    }
     end
 }
 
@@ -422,6 +427,8 @@ struct Playing {
     team_out: bool,
     /// T08-113: whether this co-op client's player was dead when it last looked.
     seen_dead: bool,
+    /// T08-114: whether the team was out of lives when it last looked.
+    seen_over: bool,
     /// T09-775: the team's deaths as this player is told them.
     team_notes: crate::team_notes::TeamNotes,
     /// T09-012: the places the team marked.
@@ -1931,6 +1938,8 @@ impl App {
         }
         if let Some(coop) = &mut self.coop {
             coop.level_started(&mut session, &level_id);
+        } else {
+            self.plain_title();
         }
         // T10-164: here, after the co-op game of a hosted level has been made.
         self.keep_last_level(&level_id);
@@ -1965,6 +1974,7 @@ impl App {
             bomb_glare: None,
             team_out: false,
             seen_dead: false,
+            seen_over: false,
             team_notes: Default::default(),
             ping_marks: Default::default(),
             debug_draw,
@@ -2185,6 +2195,13 @@ impl App {
         }
     }
 
+    /// The window's own title again, not what the last co-op game said there (T08-114).
+    fn plain_title(&self) {
+        if let Some(window) = &self.window {
+            window.set_title("SS2RS");
+        }
+    }
+
     fn leave_game(&mut self) {
         // T08-073: a co-op game (from the screen or the flags) ends with the visit to the menu; dropping the `CoopApp`
         // says goodbye (a host: stopping; a client: leaving).
@@ -2192,7 +2209,11 @@ impl App {
             self.coop = None;
             self.coop_done = true;
             self.coop_wait = false;
+            self.coop_status.clear();
         }
+        // T08-114: a game to host whose first level was backed out of or could not be read: the next game is not it.
+        self.coop_menu_args = None;
+        self.plain_title();
         self.stop_demo();
         self.stop_movies();
         self.hud.close_netricsa();
@@ -3320,6 +3341,15 @@ impl App {
             self.autosave();
         }
         self.tell_save_problems();
+        // T08-114: somebody with lives joined a host whose team had run out of them: the game goes on, and what the
+        // game-over screen offers would throw it back to its chapter.
+        if self.coop.is_some()
+            && self.state.scene == Scene::Menu
+            && self.menu.screen() == ss2_ui::ScreenId::GameOver
+            && matches!(&self.phase, Some(Phase::Playing(p)) if !p.session.game_over())
+        {
+            self.menu.open_pause();
+        }
         // T10-158: a single-player game also stands behind the console, as in the original.
         let console = self.console_holds_the_world();
         let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
