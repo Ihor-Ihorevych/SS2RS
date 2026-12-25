@@ -66,6 +66,19 @@ pub struct RenderStats {
     pub frames_skipped: u32,
 }
 
+/// What the GPU memory holds ([`Renderer::gpu_memory`], T03-108).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuMemory {
+    /// Live allocations.
+    pub allocations: usize,
+    /// Their bytes.
+    pub allocated_bytes: u64,
+    /// The bytes of the memory blocks they live in, free parts included.
+    pub reserved_bytes: u64,
+    /// Allocations by label: the label, how many, their bytes; the largest first.
+    pub by_label: Vec<(String, usize, u64)>,
+}
+
 /// An RGBA8 image (row-major, tightly packed, 4 bytes per pixel).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageRgba8 {
@@ -513,6 +526,29 @@ impl Renderer {
     /// What recovery has done so far.
     pub fn stats(&self) -> RenderStats {
         self.stats
+    }
+
+    /// What the GPU memory is holding now, from the allocator's own report (T03-108): the number of live allocations and their
+    /// bytes, the bytes reserved in blocks, and the allocations by label (count and bytes), the largest first. Waits for the
+    /// GPU's work to finish first, so that what was let go of is gone. `None` for a backend that does not report its memory.
+    pub fn gpu_memory(&self) -> Option<GpuMemory> {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let report = self.device.generate_allocator_report()?;
+        let mut by_label: std::collections::BTreeMap<String, (usize, u64)> = Default::default();
+        for a in &report.allocations {
+            let label = if a.name.is_empty() { "--" } else { &a.name };
+            let e = by_label.entry(label.to_owned()).or_default();
+            e.0 += 1;
+            e.1 += a.size;
+        }
+        let mut by_label: Vec<_> = by_label.into_iter().map(|(l, (n, b))| (l, n, b)).collect();
+        by_label.sort_by(|a, b| b.2.cmp(&a.2));
+        Some(GpuMemory {
+            allocations: report.allocations.len(),
+            allocated_bytes: report.total_allocated_bytes,
+            reserved_bytes: report.total_reserved_bytes,
+            by_label,
+        })
     }
 
     fn now_ms(&self) -> u64 {

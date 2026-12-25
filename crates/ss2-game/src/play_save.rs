@@ -249,6 +249,7 @@ session_state! {
         killer_hits,
         cheat_god,
         cheat_notarget,
+        play_clock,
     }
 }
 

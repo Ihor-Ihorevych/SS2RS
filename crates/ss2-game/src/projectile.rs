@@ -1157,6 +1157,20 @@ impl ProjectileWorld {
         self.launch_predicted = predicted;
     }
 
+    /// The length of every list the world keeps, for a measurement of what only grows (T03-108).
+    #[must_use]
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("projectiles", self.live.len()),
+            ("projectile bursts", self.bursts.len()),
+            ("projectile burst velocities", self.burst_velocities.len()),
+            ("projectile deliveries", self.deliveries.len()),
+            ("projectile touches", self.touches.len()),
+            ("projectile other players", self.others.len()),
+            ("projectile bodies", self.bodies.len()),
+        ]
+    }
+
     /// How many predicted missiles fly (T08-067).
     #[must_use]
     pub fn predicted_len(&self) -> usize {
