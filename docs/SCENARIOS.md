@@ -271,6 +271,85 @@ SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%
 and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
 each also skipped at three moments, took an hour beside other work.
 
+## Whether the enemies get to the player
+
+`crates/ss2-app/src/campaign_arrive_tests.rs` (T09-870) loads levels as the app does, with no window, and leads their
+scripts from one thing they wait for to the next: a player who cannot die and does not shoot is put into the area a
+script waits for, and stands there while the enemies come. Every enemy of every spawner, and every one the level placed,
+is followed for up to 40 seconds and then taken away, so that the script goes on. One line tells when it saw the player,
+how near it came, when it first attacked, how long it stood still and where, how long a shot from the player's eye could
+have met it, and whether it was gone by itself. The word after `ARRIVE` sums it up:
+
+| Word | Meaning |
+|---|---|
+| `ok`, `ok-died` | it came near him or attacked him, and he could have shot it |
+| `COMES` | on its way when its time was over |
+| `HANGS` | it has a foe, did nothing to him, and got nowhere for 12 seconds |
+| `BLIND` | it never noticed him, although he went to look for it |
+| `UNSEEN` | it came or attacked, but he could hardly have shot it |
+| `FEUD` | its foe is another enemy |
+| `ASLEEP`, `TIED` | the level's record has it wait for a script or a blow, or binds it to its spot |
+| `GONE`, `BRIEF` | dead or taken away before that; who hurt it last is told |
+
+`AWAITED` marks a wave whose end a script waits for: look at those first. For each one that did not arrive the lines below
+tell what it was doing, what refused its last step, and from how many places that the player can walk to a shot meets it:
+`SHOT FROM 0 places` beside `HANGS` or `BLIND` is an enemy that nobody can get rid of. It judges nothing else and fails only
+on a panic. What it prints is game content: keep it out of the repository.
+
+```sh
+SS2_ARRIVE_LEVEL=3_2_chifang_city \
+  cargo test --release -p ss2-app --lib every_enemy_arrives -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_ARRIVE_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_ARRIVE_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_ARRIVE_SECONDS` | how long an enemy has | 40 |
+| `SS2_ARRIVE_FURTHER` | metres the player goes on along his way once a wave has begun | 0 |
+| `SS2_ARRIVE_MOST` | seconds of play from one start | 900 |
+| `SS2_ARRIVE_TRACE` | tell the way of the enemies whose file or spawner has this in its name, twice a second | none |
+| `SS2_ARRIVE_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
+
+A level takes from a few seconds to four minutes in an optimised build. What it cannot judge: the player is put from place
+to place, so an enemy that had seen him goes to where he was last; he goes to where the scripts want him, not where a
+player would stand (in the thing he is to break, or where a wall of the level moves over him); doors, switches and items
+that need a key or a throw are told to the scripts as done.
+
+## The save audit
+
+`crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays
+the level with no window and looks, at every frame, for something a save might have left a part of out: a fight, a spawner at work, a
+camera scene, a door or a mover moving, a prop in the hands, a ride, the air, the water, enemies on fire, a power-up, a weapon being
+switched or half way through its cycle, a combo pair, shots under way, a corpse, a boss (hurt to under half when it is first seen), a script's
+timer, a line being said. At each one (and at the start, and at the end, which is also a death and a "Restart Level") it makes a
+quick save, loads it into **a fresh app** (the way "Continue" loads it) and into **an app that is playing** (the way F9 does), and plays
+the three games on with the same keys for 5 s. After the load and after 1, 2.5 and 5 s it compares the whole state, then member by member (the path of
+the first member that parts), the weapons and the numbers a player would notice, and what the app keeps beside the simulation: the
+HUD's conversation line, the objectives, the camera, the crosshair, the scope, the looping sounds, what the player carries to the next
+level. It prints how large each save was and how long it took on the frame, on the thread and to load. `SS2_AUDIT_BREAK=1` makes one
+of the loaded games one point healthier, to show that the compare sees a difference.
+It fails only on a panic or a save that cannot be loaded: read the `AUDIT` lines. Needs the game data and does nothing without `SS2_AUDIT_LEVEL`.
+
+```sh
+SS2_AUDIT_LEVEL=1_2_ApproachingVillage SS2_AUDIT_SECONDS=90 \
+  cargo test --release -p ss2-app --lib the_save_audit -- --nocapture --test-threads=1
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_AUDIT_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_AUDIT_SECONDS` | seconds a level is played looking for moments | 60 |
+| `SS2_AUDIT_MOMENTS` | the most moments per level | 6 |
+| `SS2_AUDIT_CHAPTERS` | `1`: also start each later chapter and take its start and 20 s | off |
+| `SS2_AUDIT_PICTURES` | an existing folder: also draw what the three games show (no HUD) after the load and 5 s later, and keep the pictures that differ there; needs a graphics card | none |
+| `SS2_AUDIT_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_AUDIT_LINES` | how many differing members are told for a moment | 14 |
+| `SS2_AUDIT_SEED`, `SS2_AUDIT_INFO`, `SS2_AUDIT_BREAK` | another stream of keys; also print the numbers that only say how it goes (particles alive, the clock of animated models); the proof above | |
+
+A difference in the first frame after a load that is only the app's own line ("Game loaded") or the crosshair that the first frame makes is not told. What is
+printed is game content: keep it out of the repository.
+
 ## The texts of an install (`ss2-vfs` `tests/languages.rs`, T10-169)
 
 A tool, not a test: it reads every text file of the install (`.dsc .crt .srt .nfo .ini .txt .tbl .mod .lst .preload`) and prints, per folder

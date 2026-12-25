@@ -188,6 +188,7 @@ mod author.
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
+- Enemies get to you: those a level makes inside a tent, a hut, a closet or a rock walk out of it instead of standing in it for good, those on a balcony or a roof jump down to you, and flying ones go round what is in their way instead of hanging at it. Far fewer waves wait for an enemy that nobody can reach, most of all in Chi Fang City, the military compound (`6_1`) and the third part of the city (`7_6`), where the big spiders of the last fight now climb over the houses to the street (T09-870).
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
@@ -294,6 +295,7 @@ mod author.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
 - Enemies on a mount (the Commander on a lizard, a rider on a hover fighter) now turn to face you and shoot at you from their seat, and the upper body of the Neanderthals and of the Transformer boss turns with the model in the hits you land on them; a boss's swing ordered by a level's script reaches from where its arm is turned (T09-871).
 - After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
+- A game saved while Netricsa or someone else is talking says the rest of the conversation when you load it; the line and everything after it used to be lost (T09-875).
 - "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.
 - Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
 - Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).
