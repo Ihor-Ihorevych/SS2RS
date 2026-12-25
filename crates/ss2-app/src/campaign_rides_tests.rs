@@ -289,8 +289,9 @@ impl Rig {
             if self.d.session().gameplay().puppet(self.ride).is_none() && !gone {
                 gone = true;
                 eprintln!(
-                    "RIDES note: the ride is gone from the world at t={:.2}: {}",
+                    "RIDES note: the ride is gone from the world at t={:.2} (hidden by a script or a patrol: {}): {}",
                     now.t,
+                    self.d.session().gameplay().is_hidden(self.ride),
                     self.what(),
                 );
             }
