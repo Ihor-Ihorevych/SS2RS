@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use ss2_core::input::NavInput;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_W, Rect, Vec2};
 use crate::l10n::StringTable;
 use crate::menu::UiInput;
@@ -54,6 +55,8 @@ const BUTTON_GAP: f32 = 12.0;
 const FIELD_W: f32 = 1500.0;
 const FIELD_H: f32 = 72.0;
 const FIELD_TOP: f32 = 300.0;
+/// Where the rows of the list end for a finger: the hint under them stays clear (T03-106).
+const FINGER_LIST_END: f32 = 990.0;
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Text field
@@ -538,9 +541,21 @@ impl DataWizard {
         self.follow_focus();
     }
 
+    /// How many found folders show at once: [`VISIBLE_CANDIDATES`], or fewer when a finger needs taller rows (T03-106).
+    fn visible() -> usize {
+        match finger::press() {
+            Some(press) if press > ROW_H + ROW_GAP => {
+                let room = ((FINGER_LIST_END - LIST_TOP) / press).floor() as usize;
+                room.saturating_sub(ACTION_ROWS.len())
+                    .clamp(1, VISIBLE_CANDIDATES)
+            }
+            _ => VISIBLE_CANDIDATES,
+        }
+    }
+
     /// Whether the list of found folders is longer than what shows.
     pub fn scrollable(&self) -> bool {
-        self.view == WizardView::Candidates && self.candidates.len() > VISIBLE_CANDIDATES
+        self.view == WizardView::Candidates && self.candidates.len() > Self::visible()
     }
 
     /// Scroll the found folders by a mouse wheel or trackpad: `lines` notches, positive up the list.
@@ -551,13 +566,13 @@ impl DataWizard {
         self.wheel_rest -= lines * ROWS_PER_NOTCH;
         let rows = self.wheel_rest.trunc();
         self.wheel_rest -= rows;
-        let max = self.candidates.len() - VISIBLE_CANDIDATES;
+        let max = self.candidates.len() - Self::visible();
         self.scroll = (self.scroll as isize + rows as isize).clamp(0, max as isize) as usize;
     }
 
     /// Scroll by a finger dragging the list: the rows follow it, `canvas_dy` canvas units down when positive.
     pub fn pan(&mut self, canvas_dy: f32) {
-        self.wheel(canvas_dy / ((ROW_H + ROW_GAP) * ROWS_PER_NOTCH));
+        self.wheel(canvas_dy / (finger::pitch(ROW_H + ROW_GAP) * ROWS_PER_NOTCH));
     }
 
     fn follow_focus(&mut self) {
@@ -566,8 +581,8 @@ impl DataWizard {
         }
         if self.focus < self.scroll {
             self.scroll = self.focus;
-        } else if self.focus >= self.scroll + VISIBLE_CANDIDATES {
-            self.scroll = self.focus + 1 - VISIBLE_CANDIDATES;
+        } else if self.focus >= self.scroll + Self::visible() {
+            self.scroll = self.focus + 1 - Self::visible();
         }
     }
 
@@ -803,7 +818,7 @@ impl DataWizard {
             WizardView::Candidates => {
                 let n = self.candidates.len();
                 // `scroll` never passes the first full window from the end, so the window is always full when there is enough to fill it.
-                let shown = n.min(VISIBLE_CANDIDATES);
+                let shown = n.min(Self::visible());
                 // With nothing found, one slot says so.
                 let slots = shown.max(1);
                 let mut out = Vec::new();
@@ -817,18 +832,18 @@ impl DataWizard {
             }
             WizardView::Manual => {
                 let bx = (CANVAS_W - BUTTON_W) / 2.0;
+                // A finger's field is taller, the hint under it moves down and so do the buttons.
+                let buttons = Self::manual_buttons_top();
+                let field = Rect {
+                    x: (CANVAS_W - FIELD_W) / 2.0,
+                    y: FIELD_TOP,
+                    w: FIELD_W,
+                    h: FIELD_H,
+                };
                 vec![
-                    (
-                        MANUAL_FIELD,
-                        Rect {
-                            x: (CANVAS_W - FIELD_W) / 2.0,
-                            y: FIELD_TOP,
-                            w: FIELD_W,
-                            h: FIELD_H,
-                        },
-                    ),
-                    (MANUAL_CHECK, Self::button_rect(bx, 470.0, 0)),
-                    (MANUAL_BACK, Self::button_rect(bx, 470.0, 1)),
+                    (MANUAL_FIELD, finger::taller_toward(field, 1.0)),
+                    (MANUAL_CHECK, Self::button_rect(bx, buttons, 0)),
+                    (MANUAL_BACK, Self::button_rect(bx, buttons, 1)),
                 ]
             }
             WizardView::Result => {
@@ -844,19 +859,29 @@ impl DataWizard {
     fn slot_rect(x: f32, slot: usize) -> Rect {
         Rect {
             x,
-            y: LIST_TOP + slot as f32 * (ROW_H + ROW_GAP),
+            y: LIST_TOP + slot as f32 * finger::pitch(ROW_H + ROW_GAP),
             w: ROW_W,
-            h: ROW_H,
+            h: finger::row_height(ROW_H + ROW_GAP, ROW_H),
         }
     }
 
     fn button_rect(x: f32, top: f32, i: usize) -> Rect {
         Rect {
             x,
-            y: top + i as f32 * (BUTTON_H + BUTTON_GAP),
+            y: top + i as f32 * finger::pitch(BUTTON_H + BUTTON_GAP),
             w: BUTTON_W,
-            h: BUTTON_H,
+            h: finger::row_height(BUTTON_H + BUTTON_GAP, BUTTON_H),
         }
+    }
+
+    /// Where the two buttons of the manual page start.
+    fn manual_buttons_top() -> f32 {
+        if finger::on() { 500.0 } else { 470.0 }
+    }
+
+    /// How far down a taller rectangle puts what stands in it (nothing without a finger).
+    fn inset(rect: Rect, base_height: f32) -> f32 {
+        ((rect.h - base_height) / 2.0).max(0.0)
     }
 
     fn hit(&self, p: Vec2) -> Option<usize> {
@@ -916,7 +941,13 @@ impl DataWizard {
                 theme::IDLE
             },
         });
-        Self::centered(list, rect.y + 13.0, 34.0, theme::TEXT, label);
+        Self::centered(
+            list,
+            rect.y + 13.0 + Self::inset(rect, BUTTON_H),
+            34.0,
+            theme::TEXT,
+            label,
+        );
     }
 
     /// Replace the contents of `list` with the screen. (The paths and lines are built at run time, so this allocates a few short strings.)
@@ -1000,9 +1031,9 @@ impl DataWizard {
             Self::centered(list, 212.0, 28.0, DIM, none);
         } else {
             let count = n.to_string();
-            let text = if n > VISIBLE_CANDIDATES {
+            let text = if n > Self::visible() {
                 let first = (self.scroll + 1).to_string();
-                let last = (self.scroll + VISIBLE_CANDIDATES).to_string();
+                let last = (self.scroll + Self::visible()).to_string();
                 self.say_with(
                     "SS2RSWizard.FoundSome=Found {n} folders (showing {first}-{last}). Choose one:",
                     &[("n", &count), ("first", &first), ("last", &last)],
@@ -1045,10 +1076,11 @@ impl DataWizard {
             });
             if row < n {
                 let c = &self.candidates[row];
+                let inset = Self::inset(rect, ROW_H);
                 Self::text(
                     list,
                     rect.x + 24.0,
-                    rect.y + 6.0,
+                    rect.y + 6.0 + inset,
                     30.0,
                     theme::TEXT,
                     TextAlign::Left,
@@ -1057,7 +1089,7 @@ impl DataWizard {
                 Self::text(
                     list,
                     rect.x + 24.0,
-                    rect.y + 42.0,
+                    rect.y + 42.0 + inset,
                     24.0,
                     if focused { theme::TEXT } else { DIM },
                     TextAlign::Left,
@@ -1068,7 +1100,13 @@ impl DataWizard {
                     k if k + 1 == ACTION_ROWS.len() => self.quit_text(),
                     k => self.say(ACTION_ROWS[k]),
                 };
-                Self::centered(list, rect.y + 16.0, 34.0, theme::TEXT, label);
+                Self::centered(
+                    list,
+                    rect.y + 16.0 + Self::inset(rect, ROW_H),
+                    34.0,
+                    theme::TEXT,
+                    label,
+                );
             }
         }
     }
@@ -1104,7 +1142,7 @@ impl DataWizard {
         Self::text(
             list,
             field.x + 20.0,
-            field.y + 17.0,
+            field.y + 17.0 + Self::inset(field, FIELD_H),
             34.0,
             theme::TEXT,
             TextAlign::Left,
@@ -1113,7 +1151,7 @@ impl DataWizard {
         Self::text(
             list,
             210.0,
-            392.0,
+            field.y + field.h + 20.0,
             24.0,
             DIM,
             TextAlign::Left,
