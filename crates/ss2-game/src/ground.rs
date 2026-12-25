@@ -77,7 +77,9 @@
 //!   out of the level and dies there (T09-876; [`crate::entities::GameplayWorld::remove_lost_enemies`],
 //!   [`crate::entities::GameplayWorld::kill_fallen_puppets`]): one blown onto a roof outside the level
 //!   must not live on it for ever while a script waits for its death. A gap no wider than [`CRACK`] is
-//!   crossed at the height the puppet has (a **stand-in** for the round bottom that rides over it).
+//!   crossed at the height the puppet has (a **stand-in** for the round bottom that rides over it), and
+//!   one that waded in under the open edge of a floor as high as it climbs (the giants of `1_8`, under
+//!   the arena's) is put on that floor (a **stand-in** for the solver, which pushes it up on its way in).
 //! - **A slope that rises under a fall** (T09-180). A puppet in the air (a jump, a leap, a fall)
 //!   that moves along a ramp rises less than the ramp does and would end its step under the
 //!   surface; on a single sheet of the level's collision (the `1_5` corridor is built of them)
@@ -1575,6 +1577,15 @@ impl Ground {
                     .is_some()
                 {
                     return Vec3::new(target.x, from.y, target.z);
+                }
+                let legs = Window {
+                    top: from.y + limits.climb(env.gravity),
+                    depth: limits.climb(env.gravity),
+                    ..ahead
+                };
+                if let Some(floor) = env.floor(target.x, target.z, &legs) {
+                    self.stand_on(&floor);
+                    return Vec3::new(target.x, floor.y, target.z);
                 }
             }
             // One with no known floor goes on at its height.

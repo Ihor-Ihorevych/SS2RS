@@ -1269,6 +1269,10 @@ impl Runner<'_> {
         let from = self.d.time();
         lost.retain(|(_, cut)| cut.contains(&part));
         while !lost.is_empty() && self.d.time() - from < self.asks.seconds {
+            let stood: BTreeMap<EntityId, Vec3> = lost
+                .iter()
+                .filter_map(|(id, _)| Some((*id, self.g().puppet(*id)?.position)))
+                .collect();
             if !self.play(2.0) {
                 return true;
             }
@@ -1281,7 +1285,12 @@ impl Runner<'_> {
                 let gone = format!("after {:.0} s", self.d.time() - from);
                 let Some(p) = self.g().puppet(id).filter(|p| p.alive) else {
                     *self.sums.entry("died by itself".into()).or_default() += 1;
-                    eprintln!("BEHIND died by itself #{} {gone}", id.index());
+                    eprintln!(
+                        "BEHIND died by itself #{} {gone}, from {:.1?} to {:.1?}",
+                        id.index(),
+                        stood.get(&id).map(Vec3::to_array),
+                        self.g().puppet(id).map(|p| p.position.to_array())
+                    );
                     continue;
                 };
                 let (shots, _) = self.shots(&land, p);

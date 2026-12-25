@@ -613,6 +613,32 @@ fn a_puppet_falls_out_of_the_level_where_that_has_no_floor_at_all() {
     assert_eq!(ground.refused(), 0);
 }
 
+/// The giants of `1_8_bossarena` wade in under the open edge of the arena's floor, where the ground outside ends:
+/// they come up through that floor and are not lost under it.
+#[test]
+fn a_puppet_that_waded_under_a_floor_comes_up_on_it_where_the_ground_below_ends() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 3.0), (-50.0, 50.0));
+    level.floor(1.4, (1.0, 50.0), (-50.0, 50.0));
+    let world = level.world();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+        doors: &[],
+        owned: &[],
+    };
+    let mut ground = Ground::default();
+    let mut at = Vec3::new(-2.0, 0.0, 0.0);
+    for _ in 0..(2.0 / DT) as usize {
+        // No walls: a wide body's lower band lets it in under the edge.
+        at = ground.resolve_with(&env, &LIMITS, None, at, at + Vec3::X * 4.0 * DT, DT);
+        assert!(at.x > 2.9 || at.y.abs() < 1e-4, "{at:?}");
+    }
+    assert!(at.x > 5.0 && (at.y - 1.4).abs() < 1e-4, "{at:?}");
+}
+
 /// A crack between two pieces of the floor holds up nobody and drops nobody.
 #[test]
 fn a_puppet_walks_over_a_crack_in_the_floor() {
