@@ -5870,10 +5870,7 @@ impl GameplayWorld {
             templates.extend(self.mount_kinds());
             self.read_rides(vfs, &templates, &mut read.rides);
             let mut kinds: std::collections::BTreeSet<_> = templates.into_iter().collect();
-            kinds.extend(self.puppets.values().filter_map(|p| {
-                let params = p.params_path.clone()?;
-                Some((params, p.behavior_path.clone()))
-            }));
+            kinds.extend(self.puppet_kinds());
             let kinds: Vec<_> = kinds.into_iter().collect();
             read.files.read_ahead(vfs, &kinds);
         }

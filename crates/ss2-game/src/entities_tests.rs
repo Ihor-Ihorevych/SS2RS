@@ -6116,6 +6116,60 @@ fn start_function_with_an_object_and_run_on_a_puppet_set_this_to_that_object() {
     );
 }
 
+/// T02-048: what a load reads of the enemies ahead is what resolving them would read, and is not read again.
+#[test]
+fn enemies_resolved_from_files_read_ahead_are_those_resolved_from_the_files() {
+    use ss2_core::crew::Crew;
+    use ss2_vfs::{DirEntry, MemoryVfs, ReadSeek, Stat, VfsPath};
+
+    struct Reads(MemoryVfs, std::sync::Mutex<Vec<String>>);
+
+    impl Vfs for Reads {
+        fn stat(&self, path: &VfsPath) -> ss2_core::Result<Stat> {
+            self.0.stat(path)
+        }
+
+        fn open(&self, path: &VfsPath) -> ss2_core::Result<Box<dyn ReadSeek>> {
+            let kind = path.as_str().rsplit_once('.').map(|(_, kind)| kind);
+            if matches!(kind, Some("ep" | "cb")) {
+                self.1.lock().unwrap().push(path.as_str().to_owned());
+            }
+            self.0.open(path)
+        }
+
+        fn list(&self, dir: &VfsPath) -> ss2_core::Result<Vec<DirEntry>> {
+            self.0.list(dir)
+        }
+    }
+
+    let puppet = |serial: u32, kind: u32| {
+        let file = |ending| RecordValue::File(format!("content/test/{kind}.{ending}"));
+        puppet_record(serial, 100, 100, 0, 0)
+            .member("SPuppetEntity", "en_pppPuppetParams", file("ep"))
+            .member("SPuppetEntity", "en_pcbCharacterBehavior", file("cb"))
+    };
+    let records: Vec<_> = (0..12).map(|n| puppet(41 + n, n % 5)).collect();
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&records);
+    let vfs = Reads(MemoryVfs::new(), std::sync::Mutex::default());
+    let profile = AiProfile::default();
+
+    let mut alone = world.clone();
+    let counts = alone.resolve_enemy_attacks(&vfs, &profile);
+    assert_eq!(counts.fallback, 12);
+    vfs.1.lock().unwrap().clear();
+    let ahead = Crew::new(3).scope(|| {
+        let files = world.enemy_files(&vfs);
+        let read = std::mem::take(&mut *vfs.1.lock().unwrap());
+        assert_eq!(read.len(), 10, "each file of the five kinds once: {read:?}");
+        world.resolve_enemies_with(&vfs, &profile, files)
+    });
+    assert_eq!(*vfs.1.lock().unwrap(), [""; 0], "and none again");
+    assert_eq!(ahead, counts);
+    let bytes = |world: &GameplayWorld| rmp_serde::to_vec_named(world).unwrap();
+    assert!(bytes(&world) == bytes(&alone));
+}
+
 /// T09-063: a puppet made after `resolve_enemy_attacks` ran (a spawner's copy goes through the
 /// same `build_puppet_runtime`) gets what that call resolved for its files: an own nominal speed
 /// from the same range, the same attack profile, and the same `.cb` brain in its default state.

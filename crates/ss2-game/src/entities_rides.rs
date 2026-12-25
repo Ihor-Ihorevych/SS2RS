@@ -366,7 +366,7 @@ impl GameplayWorld {
     ) {
         let paths = self.read_rides(vfs, templates, &mut read);
         for (path, profile) in &mut read {
-            if let Ok(params) = level_files::params(vfs, &path) {
+            if let Ok(params) = level_files::params(vfs, path) {
                 self.note_ball_params(path, &params);
                 self.note_air_params(path, &params);
                 if self.rides.ball_speeds.contains_key(path)

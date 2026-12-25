@@ -74,7 +74,7 @@ impl Crew {
         self.given_up.store(true, Ordering::Relaxed);
     }
 
-    /// Run `load` with this crew, to its end or until it is given up.
+    /// Run `load` with this crew, to its end or until it is given up; what [`once`] kept for it goes then.
     ///
     /// # Errors
     /// [`GivenUp`] when it was, before its end.
@@ -82,7 +82,11 @@ impl Crew {
     /// # Panics
     /// When `load` does.
     pub fn run<R>(&self, load: impl FnOnce() -> R) -> Result<R, GivenUp> {
-        catch_unwind(AssertUnwindSafe(|| self.scope(load))).or_else(|panic| {
+        let result = catch_unwind(AssertUnwindSafe(|| self.scope(load)));
+        let shared =
+            std::mem::take(&mut *self.shared.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(shared);
+        result.or_else(|panic| {
             if panic.is::<GivenUp>() {
                 return Err(GivenUp);
             }
@@ -188,7 +192,7 @@ pub fn both<A: Send, B>(aside: impl FnOnce() -> A + Send, here: impl FnOnce() ->
     std::thread::scope(|scope| {
         let started = std::thread::Builder::new()
             .name("load helper".to_owned())
-            .spawn_scoped(scope, &run);
+            .spawn_scoped(scope, run);
         let rest = Crew {
             helpers: rest,
             ..crew

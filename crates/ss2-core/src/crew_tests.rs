@@ -220,6 +220,15 @@ fn a_load_that_is_given_up_stops_after_the_items_in_hand() {
 }
 
 #[test]
+fn what_a_load_shared_goes_with_its_end_though_its_crew_is_still_held() {
+    let crew = Crew::new(1);
+    let shared = crew.run(|| Arc::downgrade(&once("number", "one", || 1)));
+    assert!(shared.unwrap().upgrade().is_none());
+    let shared = crew.scope(|| Arc::downgrade(&once("number", "one", || 1)));
+    assert!(shared.upgrade().is_some(), "a part of a load ends no load");
+}
+
+#[test]
 fn a_thing_many_ask_for_is_made_once_for_a_load() {
     let made = AtomicUsize::new(0);
     let ask = |key: &str| {

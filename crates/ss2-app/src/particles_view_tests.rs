@@ -93,11 +93,13 @@ fn effects_begun_anew_keep_the_files_that_were_read() {
     let mut level = super::LevelParticles::load(&world, &vfs);
     super::load_files(&mut level.files, &vfs, &paths);
     assert_eq!(vfs.1.load(Ordering::Relaxed), 2, "each file once");
+    level.load_fight(&scene, &world, &vfs);
+    let read = vfs.1.load(Ordering::Relaxed);
 
     let anew = level.begun_anew(&scene, &world, &vfs);
     assert!(anew.files.contains_key("content/broken.pfx"));
     assert!(anew.files.contains_key("content/no.pfx"));
-    assert_eq!(vfs.1.load(Ordering::Relaxed), 2, "none again");
+    assert_eq!(vfs.1.load(Ordering::Relaxed), read, "none again");
 }
 
 #[test]
