@@ -12,11 +12,12 @@ use std::borrow::Cow;
 
 use crate::draw::{Color, DrawList, TextAlign, TextRun};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
-use crate::hud::{BitmapFont, HAlign, HudFrame, HudImage};
+use crate::hud::{BitmapFont, HAlign, HudFrame, HudImage, PadPicture};
 use crate::l10n::StringTable;
 use crate::menu::{Item, Menu, ScreenId, items};
 use crate::menu_strings::menu_text;
 use crate::options_panel::OptionsView;
+use crate::side_actions::Side;
 use crate::statistics_screen::Medal;
 use crate::theme;
 
@@ -55,6 +56,8 @@ pub enum MenuImage {
     Enter,
     /// The Escape key of the button bar (`Menu/PC_Esc`).
     Esc,
+    /// A button of the pad, in the button bar while a pad is in use (`Menu/A_button` and the others).
+    Pad(PadPicture),
     /// A medal of the statistics screen (`Menu/serious_medal`, `gold_medal`, `silver_medal`, `bronze_medal`).
     Medal(Medal),
     /// The picture of the level of the save under the focus, set by the host (T10-033).
@@ -186,18 +189,17 @@ pub(crate) fn item_rects(screen: ScreenId) -> Option<Vec<Rect>> {
     )
 }
 
-/// The "back" entry of the button bar, for the pointer: the screens below the main menu have one.
+/// The "back" entry of the button bar, for the pointer: the screens below the main menu have one, and the boxes of the
+/// in-game menu where Back leads anywhere.
 pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
-    matches!(
-        screen,
-        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty | ScreenId::About
-    )
-    .then_some(Rect {
-        x: 48.5 * SX,
-        y: 408.5 * SY,
-        w: 90.0 * SX,
-        h: 32.0 * SY,
-    })
+    let x = match screen {
+        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty | ScreenId::About => {
+            48.5
+        }
+        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Cheats => 169.0,
+        _ => return None,
+    };
+    Some(stretched(x, 408.5, 90.0, 32.0))
 }
 
 /// A rectangle of the original screen, stretched to the canvas.
@@ -373,6 +375,8 @@ pub struct MenuSkin {
     area: std::cell::Cell<Rect>,
     /// The translations the menus' texts are looked up in ([`MenuSkin::set_strings`]).
     strings: StringTable,
+    /// The player has a pad in his hands: the button bar shows its buttons ([`MenuSkin::set_pad`]).
+    pad: std::cell::Cell<bool>,
 }
 
 impl MenuSkin {
@@ -381,6 +385,7 @@ impl MenuSkin {
     pub fn new(zurich: BitmapFont, verdana: BitmapFont) -> MenuSkin {
         MenuSkin {
             strings: StringTable::new(),
+            pad: std::cell::Cell::new(false),
             zurich,
             verdana,
             area: std::cell::Cell::new(Rect {
@@ -530,6 +535,11 @@ impl MenuSkin {
 
     /// A text of the screen `page` in the language in force.
     fn say<'a>(&self, page: &str, text: &'a str) -> Cow<'a, str> {
+        let text = if self.pad.get() {
+            bar::pad_words(text)
+        } else {
+            text
+        };
         menu_text(&self.strings, page, text)
     }
 
@@ -625,7 +635,7 @@ impl MenuSkin {
         );
         let right = if boxed { 465.0 } else { 591.5 };
         let enter = shaped(right - key, bar_y, key, key);
-        image(out, MenuImage::Enter, enter, WHITE);
+        image(out, self.choose_key(), enter, WHITE);
         let at = right - key - 4.0;
         let (end, start) = (HAlign::Right, HAlign::Left);
         Self::text(
@@ -641,7 +651,7 @@ impl MenuSkin {
         // The game-over menu is the bottom of its stack: Escape has nowhere to go back to.
         if !matches!(screen, ScreenId::Title | ScreenId::GameOver) {
             let left = if boxed { 175.0 } else { 54.5 };
-            image(out, MenuImage::Esc, shaped(left, bar_y, key, key), WHITE);
+            image(out, self.back_key(), shaped(left, bar_y, key, key), WHITE);
             let at = left + key + 4.0;
             Self::text(
                 out,
@@ -653,6 +663,9 @@ impl MenuSkin {
                 start,
                 PALE_BLUE,
             );
+        }
+        if screen == ScreenId::Difficulty {
+            self.draw_side(page_of(screen), Side::First, "F1 settings", out);
         }
         if let Some(question) = menu.question() {
             self.draw_question(&question, time, out);
@@ -891,7 +904,7 @@ impl MenuSkin {
         let right = 591.5;
         image(
             out,
-            MenuImage::Enter,
+            self.choose_key(),
             shaped(right - key, bar_y, key, key),
             WHITE,
         );
@@ -906,7 +919,7 @@ impl MenuSkin {
             end,
             PALE_BLUE,
         );
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
+        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
         Self::text(
             out,
             verdana,
@@ -1132,6 +1145,8 @@ impl MenuSkin {
 
 #[path = "menu_skin_about.rs"]
 mod about;
+#[path = "menu_skin_bar.rs"]
+mod bar;
 #[path = "menu_skin_coop.rs"]
 mod coop;
 #[path = "menu_skin_mods.rs"]

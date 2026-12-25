@@ -3,7 +3,7 @@
 //! the data folder and the chat. What it types goes in as the events of a real keyboard, so the fields know nothing of it.
 //!
 //! With the pad: the D-pad and the stick move the focus, A types the key, B drops the text as Esc does, X deletes, Y is
-//! Shift and Start finishes. The chat does not open it for a pad: the pad is playing then.
+//! Shift and Start finishes. The sticks, the triggers and the shoulder buttons go on playing while the chat is typed in.
 
 use ss2_core::input::NavInput;
 use ss2_platform_api::{
@@ -39,8 +39,7 @@ pub(crate) fn key_events(typed: Typed) -> Vec<InputEvent> {
 impl App {
     /// The screen in canvas units while the keyboard is up.
     fn keyboard_screen(&self) -> Option<Rect> {
-        let chatting = self.is_playing() && self.coop.is_some() && self.chat.is_open();
-        let fingers = self.touch_prefs.enabled && (self.naming_a_field() || chatting);
+        let fingers = self.touch_prefs.enabled && (self.naming_a_field() || self.chatting());
         if !fingers && !self.pad_typing() {
             return None;
         }
@@ -57,9 +56,19 @@ impl App {
             || self.menu.options_typing()
     }
 
+    /// Whether the chat's line takes text.
+    fn chatting(&self) -> bool {
+        self.is_playing() && self.coop.is_some() && self.chat.is_open()
+    }
+
+    /// Whether the chat is typed with a gamepad (T10-166).
+    pub(super) fn pad_chatting(&self) -> bool {
+        self.pad_in_use && self.chatting()
+    }
+
     /// Whether a text field is edited with a gamepad.
     fn pad_typing(&self) -> bool {
-        self.pad_in_use && self.naming_a_field()
+        self.pad_in_use && (self.naming_a_field() || self.chatting())
     }
 
     /// A menu input while the pad types: it works the keyboard and the screen behind hears nothing. `true` when it did.
@@ -95,7 +104,21 @@ impl App {
         if !self.pad_typing() {
             return false;
         }
+        // In the menus these come by way of the menu's own inputs.
+        let chatting = self.chatting();
         match button {
+            GamepadButton::DPadUp
+            | GamepadButton::DPadDown
+            | GamepadButton::DPadLeft
+            | GamepadButton::DPadRight
+                if chatting =>
+            {
+                self.step_dpad();
+            }
+            GamepadButton::South if chatting => {
+                self.keyboard_nav(UiInput::Nav(NavInput::Activate));
+            }
+            GamepadButton::East if chatting => self.type_on(Typed::Close),
             GamepadButton::West => self.type_on(Typed::Backspace),
             GamepadButton::North => self.keyboard.toggle_shift(),
             GamepadButton::Start => self.type_on(Typed::Enter),
@@ -146,12 +169,12 @@ impl App {
     }
 
     fn type_on(&mut self, typed: Typed) {
-        let pad = self.pad_in_use;
+        // These keys are the keyboard's own: they do not say the player put the pad down.
+        let was = std::mem::replace(&mut self.typing_on_screen, true);
         for event in key_events(typed) {
             self.event(PlatformEvent::Input(event));
         }
-        // These keys are the keyboard's own: they do not say the player put the pad down.
-        self.pad_in_use = pad;
+        self.typing_on_screen = was;
     }
 
     /// Once a frame: a held Backspace goes on.

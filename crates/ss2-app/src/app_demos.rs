@@ -8,7 +8,9 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use ss2_core::input::NavInput;
 use ss2_game::play::PlayInput;
-use ss2_platform_api::{InputEvent, KeyCode, LifecycleEvent, MouseButton, PlatformEvent};
+use ss2_platform_api::{
+    GamepadButton, InputEvent, KeyCode, LifecycleEvent, MouseButton, PlatformEvent,
+};
 use ss2_render::Renderer;
 use ss2_render_api::Camera;
 use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
@@ -157,6 +159,7 @@ impl App {
                 Err(TryRecvError::Empty) => {}
             },
             Some(Demo::Playing(player)) => {
+                player.controls.pad = self.pad_in_use;
                 if !player.controls.dragging {
                     player.controls.playback.advance(dt);
                 }
@@ -188,6 +191,15 @@ impl App {
         ) {
             return false;
         }
+        // T10-166: the pad's buttons are the keys that do the same.
+        let as_key;
+        let input = match pad_key(input) {
+            Some(key) => {
+                as_key = key;
+                &as_key
+            }
+            None => input,
+        };
         let back = match *input {
             InputEvent::Key {
                 key: KeyCode::Escape,
@@ -199,6 +211,10 @@ impl App {
                 pressed: true,
                 ..
             } => nav_for_button(button) == Some(NavInput::Back),
+            InputEvent::MouseButton {
+                button: MouseButton::Right | MouseButton::Back,
+                pressed,
+            } => pressed,
             _ => false,
         };
         if back {
@@ -206,6 +222,14 @@ impl App {
             return true;
         }
         let canvas = self.canvas();
+        if let InputEvent::GamepadButton {
+            button: GamepadButton::DPadLeft | GamepadButton::DPadRight,
+            ..
+        } = input
+        {
+            self.step_dpad();
+            return true;
+        }
         let Some(Demo::Playing(player)) = &mut self.demo else {
             return true;
         };
@@ -244,6 +268,18 @@ impl App {
         true
     }
 
+    /// A step of the D-pad, repeated while held: it scrubs as the arrows do.
+    pub(super) fn demo_step(&mut self, nav: NavInput) {
+        let key = match nav {
+            NavInput::Left => KeyCode::ArrowLeft,
+            NavInput::Right => KeyCode::ArrowRight,
+            _ => return,
+        };
+        if let Some(Demo::Playing(player)) = &mut self.demo {
+            player.controls.key(key, true);
+        }
+    }
+
     /// The picture while a demo has the screen.
     pub(super) fn redraw_demo(&mut self) {
         let size = self.window.as_ref().map_or((1280, 720), |w| w.size());
@@ -254,7 +290,7 @@ impl App {
             Some(Demo::Playing(player)) => draw_player(player, renderer, size),
             _ => {
                 let mut list = DrawList::default();
-                list.texts.push(loading_line());
+                list.texts.push(loading_line(self.pad_in_use));
                 renderer
                     .render(&list, theme::BACKGROUND)
                     .map(drop)
@@ -289,13 +325,39 @@ impl App {
     }
 }
 
-fn loading_line() -> TextRun {
+/// The key that does what a pad's button does here.
+fn pad_key(input: &InputEvent) -> Option<InputEvent> {
+    let InputEvent::GamepadButton {
+        button, pressed, ..
+    } = *input
+    else {
+        return None;
+    };
+    let key = match button {
+        GamepadButton::South => KeyCode::Space,
+        GamepadButton::North => KeyCode::F,
+        GamepadButton::LeftBumper => KeyCode::BracketLeft,
+        GamepadButton::RightBumper => KeyCode::BracketRight,
+        _ => return None,
+    };
+    Some(InputEvent::Key {
+        key,
+        pressed,
+        repeat: false,
+    })
+}
+
+fn loading_line(pad: bool) -> TextRun {
     TextRun {
         pos: ss2_ui::Vec2 {
             x: CANVAS_W / 2.0,
             y: 520.0,
         },
-        text: "Loading the demo...  (Esc: back)".into(),
+        text: if pad {
+            "Loading the demo...  (B: back)".into()
+        } else {
+            "Loading the demo...  (Esc: back)".into()
+        },
         size: 36.0,
         color: theme::TEXT,
         align: TextAlign::Center,
@@ -374,6 +436,46 @@ mod tests {
         assert!(a.demo.is_none());
         let view = a.slots.as_ref().map(SlotScreen::view);
         assert_eq!(view.and_then(|v| v.message), Some("Cannot play: broken"));
+    }
+
+    /// T10-166: a pad and a mouse get out of a demo too, and the pad works it by the keys' own ways.
+    #[test]
+    fn a_pad_and_a_mouse_leave_a_demo_and_the_pads_buttons_are_its_keys() {
+        let press = |button| InputEvent::GamepadButton {
+            pad: ss2_platform_api::GamepadId(0),
+            button,
+            pressed: true,
+        };
+        let right = InputEvent::MouseButton {
+            button: MouseButton::Right,
+            pressed: true,
+        };
+        for back in [press(GamepadButton::East), right] {
+            let mut a = crate::app::tests::app();
+            let (_send, receive) = channel();
+            a.demo = Some(Demo::Loading(receive));
+            assert!(a.demo_event(&PlatformEvent::Input(press(GamepadButton::South))));
+            assert!(a.demo.is_some());
+            assert!(a.demo_event(&PlatformEvent::Input(back)));
+            assert!(a.demo.is_none());
+        }
+        let mut controls = Controls::new(60.0);
+        let mut push = |button| match pad_key(&press(button)) {
+            Some(InputEvent::Key { key, pressed, .. }) => {
+                assert!(controls.key(key, pressed), "{button:?}");
+                (
+                    controls.playback.paused,
+                    controls.playback.speed(),
+                    controls.camera == CameraMode::Free,
+                )
+            }
+            _ => panic!("{button:?} does nothing"),
+        };
+        let (paused, speed, _) = push(GamepadButton::South);
+        assert!(push(GamepadButton::RightBumper).1 > speed);
+        assert_eq!(push(GamepadButton::LeftBumper).1, speed);
+        assert!(push(GamepadButton::North).2);
+        assert_ne!(push(GamepadButton::South).0, paused);
     }
 
     #[test]

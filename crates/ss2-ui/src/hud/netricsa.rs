@@ -808,7 +808,7 @@ impl NetricsaPage {
             out,
             res.messages,
             if self.pad.is_some() {
-                "D-PAD UP / DOWN: objectives"
+                "D-PAD UP / DOWN: objectives    LEFT / RIGHT: description"
             } else {
                 "UP / DOWN: objectives    PAGE UP / PAGE DOWN: description"
             },

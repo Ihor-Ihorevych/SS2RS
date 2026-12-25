@@ -58,9 +58,9 @@ pub(crate) fn device_of(event: &InputEvent) -> Option<bool> {
     match *event {
         InputEvent::GamepadButton { pressed: true, .. } => Some(true),
         InputEvent::GamepadAxis { value, .. } if value.abs() >= TRIGGER_PRESS => Some(true),
-        InputEvent::GamepadDisconnected(_)
-        | InputEvent::Key { pressed: true, .. }
+        InputEvent::Key { pressed: true, .. }
         | InputEvent::MouseButton { pressed: true, .. }
+        | InputEvent::Scroll { .. }
         | InputEvent::Touch { .. } => Some(false),
         _ => None,
     }
@@ -198,6 +198,26 @@ impl PlayControls {
         }
     }
 
+    /// Follow a stick of the pad. The app does so in menus too: a pad says where a stick is only when it moves, so one
+    /// held through a pause would stand still after it.
+    pub(crate) fn follow_stick(&mut self, event: &InputEvent) {
+        let InputEvent::GamepadAxis { axis, value, .. } = *event else {
+            return;
+        };
+        let value = if value.is_finite() {
+            value.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        match axis {
+            GamepadAxis::LeftStickX => self.left_stick.x = value,
+            GamepadAxis::LeftStickY => self.left_stick.y = value,
+            GamepadAxis::RightStickX => self.right_stick.x = value,
+            GamepadAxis::RightStickY => self.right_stick.y = value,
+            _ => {}
+        }
+    }
+
     /// Take one input event.
     pub(crate) fn on_event(&mut self, event: &InputEvent) {
         if let Some((binding, pressed, repeat)) = binding_of(event) {
@@ -223,11 +243,8 @@ impl PlayControls {
                 } else {
                     0.0
                 };
+                self.follow_stick(event);
                 match axis {
-                    GamepadAxis::LeftStickX => self.left_stick.x = value,
-                    GamepadAxis::LeftStickY => self.left_stick.y = value,
-                    GamepadAxis::RightStickX => self.right_stick.x = value,
-                    GamepadAxis::RightStickY => self.right_stick.y = value,
                     GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => {
                         // T10-115: a trigger is a button that is down while it is pulled far enough
                         // (with a gap so it does not chatter at the edge).
@@ -324,7 +341,7 @@ impl PlayControls {
         self.weapons.release_all();
     }
 
-    /// Forget everything held (pausing, losing focus).
+    /// Forget everything held (pausing, losing focus). The sticks stay where they are: they are not pressed again.
     pub(crate) fn release_all(&mut self) {
         let mut weapons = std::mem::take(&mut self.weapons);
         weapons.release_all();
@@ -342,6 +359,8 @@ impl PlayControls {
             smoothing,
             crouch_latch,
             sprint_latch,
+            left_stick: self.left_stick,
+            right_stick: self.right_stick,
             ..Self::default()
         };
     }
@@ -793,10 +812,8 @@ next_weapon = [{ Key = \"N\" }]
             device_of(&InputEvent::MouseMotion { dx: 3.0, dy: 0.0 }),
             None
         );
-        assert_eq!(
-            device_of(&InputEvent::GamepadDisconnected(pad)),
-            Some(false)
-        );
+        let wheel = InputEvent::Scroll { dx: 0.0, dy: 1.0 };
+        assert_eq!(device_of(&wheel), Some(false));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::level_select::PickerEntry;
 use crate::menu::UiInput;
 use crate::name_entry::{NameAnswer, NameEntry, NameView};
 use crate::notice::{Notice, NoticeView};
+use crate::side_actions::Side;
 use crate::slot_screen::RowView;
 use crate::theme;
 
@@ -291,15 +292,6 @@ fn level_number(id: &str) -> String {
 /// The "back" entry of the button bar, for the pointer.
 fn back_rect() -> Rect {
     stretched(48.5, 408.5, 90.0, 32.0)
-}
-
-/// The two side actions of the server list's button bar.
-fn specify_rect() -> Rect {
-    stretched(165.0, 408.5, 130.0, 32.0)
-}
-
-fn create_rect() -> Rect {
-    stretched(345.0, 408.5, 140.0, 32.0)
 }
 
 /// The multiplayer screens. See the module documentation.
@@ -595,11 +587,10 @@ impl CoopMenu {
             return Some(Hit::Back);
         }
         if self.page == Page::Hosts {
-            if specify_rect().contains(p) {
-                return Some(Hit::SpecifyIp);
-            }
-            if create_rect().contains(p) {
-                return Some(Hit::CreateMatch);
+            match Side::at(p) {
+                Some(Side::First) => return Some(Hit::SpecifyIp),
+                Some(Side::Second) => return Some(Hit::CreateMatch),
+                None => {}
             }
         }
         let first = self.scroll;
@@ -824,6 +815,17 @@ impl CoopMenu {
             Entry::SelectLevel => self.open(Page::Levels),
         }
         None
+    }
+
+    /// A side action of the server list ([`Side`]), by the pad's button; `false` where there is none.
+    pub fn side(&mut self, side: Side) -> bool {
+        if self.page != Page::Hosts {
+            return false;
+        }
+        match side {
+            Side::First => self.specify_ip(),
+            Side::Second => self.create_from_list(),
+        }
     }
 
     /// The key of the server list's "specify IP"; `false` where there is no such action.
@@ -1097,12 +1099,12 @@ impl CoopMenu {
                     view.hints
                         .push("Looking for games on your network...".to_owned());
                 }
-                for (rect, label) in [
-                    (specify_rect(), "F2 specify IP"),
-                    (create_rect(), "INS create match"),
-                ] {
+                for (side, label) in Side::ALL
+                    .into_iter()
+                    .zip(["F2 specify IP", "INS create match"])
+                {
                     view.actions.push(LinkView {
-                        rect,
+                        rect: side.rect(),
                         label: label.to_owned(),
                         focused: false,
                     });

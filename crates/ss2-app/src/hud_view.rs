@@ -67,6 +67,8 @@ pub(crate) struct HudView {
     strings: StringTable,
     /// Whether the player with no lives left reads "Game over" (T10-044).
     game_over: bool,
+    /// A pad is in the player's hands: a line that names a key names its button.
+    pad: bool,
     /// What the respawn prompt says (it names the fire key).
     respawn_text: String,
     the_end: bool,
@@ -301,6 +303,7 @@ impl HudView {
             respawn: false,
             strings: StringTable::new(),
             game_over: false,
+            pad: false,
             respawn_text: respawn_prompt(&StringTable::new(), "Mouse Button 1"),
             the_end: false,
             power_ups: Vec::new(),
@@ -398,6 +401,11 @@ impl HudView {
         if let Some(page) = &mut self.page {
             page.toggle_left();
         }
+    }
+
+    /// Whether the open page's left box shows the description.
+    pub(crate) fn netricsa_description(&self) -> bool {
+        (self.page.as_ref()).is_some_and(ss2_ui::hud::NetricsaPage::shows_description)
     }
 
     /// Scroll the open page's description by `lines` (negative: up).
@@ -523,6 +531,11 @@ impl HudView {
     /// Whether the "Game over" message was up last frame.
     pub(crate) fn shows_game_over(&self) -> bool {
         self.game_over
+    }
+
+    /// Whether the lines that name a key name the pad's button instead.
+    pub(crate) fn set_pad(&mut self, pad: bool) {
+        self.pad = pad;
     }
 
     /// Whether the player who has no lives left reads "Game over" (T10-044).
@@ -771,12 +784,13 @@ impl HudView {
                 overlays::respawn_prompt(m, &res, &mut self.frame, &self.respawn_text);
             }
             if self.game_over {
+                let hint = game_over_hint(&self.strings, self.pad);
                 overlays::game_over(
                     m,
                     &res,
                     &mut self.frame,
                     &self.strings.translate(GAME_OVER),
-                    &self.strings.translate(GAME_OVER_HINT),
+                    &hint,
                 );
             }
             if self.the_end {
@@ -889,6 +903,17 @@ pub(crate) const EXTRA_LIFE_MESSAGE: &str = "ETRSExtraLifeHudElement.Message=EXT
 /// What the player with no lives left reads (`ETRSGameGameOver`) and the line under it (`ETRSGameOver.PressEsc`), as strings of the original's own form.
 pub(crate) const GAME_OVER: &str = "ETRSGameGameOver=Game over";
 pub(crate) const GAME_OVER_HINT: &str = "ETRSGameOver.PressEsc=Please press 'Esc'";
+
+/// The line under "Game over", which names the key that goes on, or the pad's button.
+fn game_over_hint(strings: &StringTable, pad: bool) -> String {
+    let hint = strings.translate(GAME_OVER_HINT);
+    if pad {
+        hint.replace("Esc", "Start")
+    } else {
+        hint.into_owned()
+    }
+}
+
 /// T09-020g: what shows while the campaign's end sequence runs.
 pub(crate) const THE_END: &str = "THE END";
 
@@ -1295,6 +1320,15 @@ mod tests {
             respawn_prompt(&german, "Space"),
             "Drücke Space zum Wiederbeleben"
         );
+    }
+
+    /// T10-166: the pause menu that follows "Game over" is Start's on a pad, in the install's own words.
+    #[test]
+    fn game_over_names_the_button_of_a_pad() {
+        let mut german = StringTable::new();
+        german.add_table("GameOver.PressEsc=Bitte 'Esc' druecken\n");
+        assert_eq!(game_over_hint(&german, false), "Bitte 'Esc' druecken");
+        assert_eq!(game_over_hint(&german, true), "Bitte 'Start' druecken");
     }
 
     #[test]

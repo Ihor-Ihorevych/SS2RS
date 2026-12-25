@@ -283,3 +283,46 @@ fn every_weapon_action_has_a_row_of_keys_and_one_of_pad_buttons() {
         assert!(rows.contains(&pad_row_id(action)), "{action} on the pad");
     }
 }
+
+/// T10-166: what a player with a keyboard alone or a pad alone cannot do before he binds something himself; and no key or
+/// button does two things.
+#[test]
+fn the_standard_bindings_leave_neither_the_keyboard_nor_the_pad_without_a_way() {
+    let map = KeyMap::standard();
+    let without = |has: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        (ACTIONS.iter().map(|a| a.id))
+            .filter(|id| !has(id))
+            .collect()
+    };
+    let keys = without(&|id| (map.bindings(id).iter()).any(|b| matches!(b, Binding::Key(_))));
+    assert_eq!(keys, ["toggle_last_weapon"]);
+    let pad = without(&|id| !map.pad_names(id).is_empty());
+    let mut known = vec![
+        // The sticks move and look.
+        MOVE_FORWARD,
+        MOVE_BACKWARD,
+        MOVE_LEFT,
+        MOVE_RIGHT,
+        LOOK_LEFT,
+        LOOK_RIGHT,
+        LOOK_UP,
+        LOOK_DOWN,
+        // The pause menu saves and loads.
+        QUICK_SAVE,
+        QUICK_LOAD,
+        FLY,
+        // The shoulder buttons step through the weapons.
+        "toggle_last_weapon",
+        CHOOSE_LEFT,
+    ];
+    known.extend(SLOT_ACTIONS);
+    for id in &pad {
+        assert!(known.contains(id), "a pad has no button for {id}");
+    }
+    assert_eq!(pad.len(), known.len());
+    for a in &ACTIONS {
+        for b in map.bindings(a.id) {
+            assert_eq!(map.action_map().actions_using(*b).len(), 1, "{b:?}");
+        }
+    }
+}
