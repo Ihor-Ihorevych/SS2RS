@@ -882,12 +882,43 @@ impl Pilot {
                     pickups
                         .iter()
                         .copied()
-                        .min_by(|a, b| a.distance(position).total_cmp(&b.distance(position)))
+                        .min_by(|a, b| {
+                            // The nearest, but not one the boss hangs over.
+                            let cost = |p: &Vec3| {
+                                let near = if boss_alive && p.distance(boss_at) < 150.0 {
+                                    400.0
+                                } else {
+                                    0.0
+                                };
+                                p.distance(position) + near
+                            };
+                            cost(a).total_cmp(&cost(b))
+                        })
                         .unwrap_or(position)
                 });
                 self.target = Some(nearest);
                 let to = nearest - position;
                 goto = Vec3::new(to.x, 0.0, to.z);
+                // Not through the boss: where the straight way passes within 100 m of him (flat), the craft bends
+                // away from him as a person flies round (T09-877).
+                if boss_alive {
+                    let line = Vec3::new(to.x, 0.0, to.z);
+                    let length = line.length().max(1.0);
+                    let heading = line / length;
+                    let from_me = Vec3::new(boss_at.x - position.x, 0.0, boss_at.z - position.z);
+                    let along = from_me.dot(heading).clamp(0.0, length);
+                    let closest = position + heading * along;
+                    let off = Vec3::new(closest.x - boss_at.x, 0.0, closest.z - boss_at.z);
+                    if off.length() < 100.0 {
+                        let side = Vec3::new(-heading.z, 0.0, heading.x);
+                        let away = if off.length() > 1.0 {
+                            off.normalize()
+                        } else {
+                            side
+                        };
+                        goto = heading + away * 2.5;
+                    }
+                }
                 up = if to.y > 4.0 {
                     1.0
                 } else if to.y < -4.0 {
