@@ -7792,6 +7792,33 @@ impl GameplayWorld {
                         aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
                         aim
                     });
+                    // T09-789: a scripted flight to a marker goes where it is sent.
+                    let sent = steering.movement_goal_override.is_some()
+                        && !tied
+                        && pass.is_none()
+                        && puppet.patrol.air.is_none();
+                    // T09-870: round what is in the way, as a walker.
+                    let aim = match aim {
+                        Some(aim) if pass.is_none() && !sent && !puppet.flies_free() => {
+                            let walk = crate::steer::Walk {
+                                at: from,
+                                wanted: Vec3::ZERO,
+                                dt,
+                                acceleration: thrust.0,
+                                touch: puppet.ground.last_touch(),
+                                turns_aside: !puppet.circles(),
+                            };
+                            let switches = puppet.steer_switches;
+                            Some(air::steer_round(
+                                &mut puppet.steer,
+                                switches,
+                                aim,
+                                walk,
+                                &mut |probe| crate::hull::feel(physics, from, probe),
+                            ))
+                        }
+                        other => other,
+                    };
                     // T09-250: one with nowhere to fly to keeps what a launcher gave it.
                     let coasting = puppet.vigour.is_coasting();
                     // T09-100: an aircraft flies by its three motors, and brakes when it may not
@@ -7844,12 +7871,7 @@ impl GameplayWorld {
                     };
                     let clear = crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown);
                     // T09-208: the standing breakable things stop an aircraft as they stop a
-                    // flying boss. T09-789: and as his, its scripted flight to a marker goes
-                    // where it is sent.
-                    let sent = steering.movement_goal_override.is_some()
-                        && !tied
-                        && pass.is_none()
-                        && puppet.patrol.air.is_none();
+                    // flying boss, but for its scripted flight to a marker.
                     let kept = if sent {
                         clear
                     } else {
@@ -7869,7 +7891,8 @@ impl GameplayWorld {
                     if sent || puppet.flies_free() {
                         kept
                     } else {
-                        let (at, wall) = air::meet_level(physics, from, kept, &puppet.hull);
+                        let (at, wall, touch) = air::meet_level(physics, from, kept, &puppet.hull);
+                        puppet.ground.note_touch(touch);
                         if let Some(wall) = wall {
                             if wall.triangle.is_some_and(|t| scenery.never_breaks(t))
                                 && puppet.dies_on(wall.normal, (flown - from) / dt, nominal)

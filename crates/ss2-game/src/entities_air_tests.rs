@@ -602,7 +602,7 @@ fn an_aircraft_stops_at_a_wall_and_slides_along_it() {
     let physics = wall_across(10.0);
     let from = Vec3::new(7.0, 5.0, 0.0);
     // The ball of its hull is 2 m in radius: half the height, less than the width.
-    let (at, wall) = meet_level(&physics, from, from + Vec3::new(3.0, 0.0, 1.0), &hull);
+    let (at, wall, _) = meet_level(&physics, from, from + Vec3::new(3.0, 0.0, 1.0), &hull);
     assert!((at.x - 8.0).abs() < 0.05, "stopped at the wall: {at}");
     assert!((at.z - 1.0).abs() < 1e-3, "and went on along it: {at}");
     let wall = wall.unwrap();
@@ -616,12 +616,15 @@ fn an_aircraft_stops_at_a_wall_and_slides_along_it() {
 
     // Nothing in the way.
     let clear = from + Vec3::new(0.5, 1.0, 0.0);
-    assert_eq!(meet_level(&physics, from, clear, &hull), (clear, None));
+    assert_eq!(
+        meet_level(&physics, from, clear, &hull),
+        (clear, None, None)
+    );
     // It is in the wall already: it can go away from it, but its middle cannot pass it.
     let stuck = Vec3::new(9.0, 5.0, 0.0);
     let away = stuck + Vec3::new(-0.5, 0.0, 0.5);
-    assert_eq!(meet_level(&physics, stuck, away, &hull), (away, None));
-    let (at, wall) = meet_level(&physics, stuck, stuck + Vec3::X * 3.0, &hull);
+    assert_eq!(meet_level(&physics, stuck, away, &hull), (away, None, None));
+    let (at, wall, _) = meet_level(&physics, stuck, stuck + Vec3::X * 3.0, &hull);
     assert!((9.5..10.0).contains(&at.x) && wall.is_some(), "{at}");
 }
 
@@ -690,6 +693,53 @@ fn a_fighter_dies_on_what_never_breaks_and_on_nothing_else() {
     assert!(!flown(true, true));
     assert!(flown(true, false));
     assert!(flown(false, true));
+}
+
+/// T09-870: a flier whose foe is behind a tower goes round it, by the feelers a walker has: the
+/// jet-pack enemies of `2_4_woodstock` hung at the trunk of a tree for good.
+#[test]
+fn a_flier_goes_round_a_tower_that_is_in_its_way() {
+    use crate::motion::tests::{cb_band, walker, world_with};
+    use crate::motion::{MA_FLY, Motion};
+    let flyer = Motion {
+        abilities: MA_FLY,
+        ..walker()
+    };
+    let (x0, x1, z0, z1) = (10.0, 16.0, -5.0, 6.0);
+    let corners = [(x0, z0), (x1, z0), (x1, z1), (x0, z1)];
+    let mut vertices = Vec::new();
+    for (x, z) in corners {
+        vertices.extend([Vec3::new(x, -50.0, z), Vec3::new(x, 50.0, z)]);
+    }
+    let mut indices = Vec::new();
+    for side in 0..4 {
+        let (a, b) = (side * 2, (side * 2 + 2) % 8);
+        indices.extend([a, a + 1, b + 1, a, b + 1, b]);
+    }
+    let mesh = ss2_physics::spatial::TriMesh::new(&vertices, &indices).unwrap();
+    let materials = vec![ss2_physics::query::PhysMaterialId(0); mesh.triangle_count()];
+    let mut physics = ss2_physics::query::QueryWorld::new();
+    physics.set_static(mesh, materials).unwrap();
+    let fly = |feelers: bool| {
+        let bands = vec![cb_band("Far", 500.0, 1.0, 1.0)];
+        let (mut world, id) = world_with(Vec::new(), bands, 1, Some(flyer));
+        world.puppet_mut(id).unwrap().steer_switches = crate::steer::Switches {
+            feelers,
+            deblocking: feelers,
+        };
+        let profile = crate::ai::AiProfile::default();
+        let foe = [Vec3::new(60.0, 0.0, 0.0)];
+        world.wait_out_reaction_delay(&ss2_physics::query::QueryWorld::new(), &foe, &profile);
+        for _ in 0..1200 {
+            world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        }
+        world.puppet(id).unwrap().position
+    };
+    let round = fly(true);
+    assert!(round.x > x1 + 5.0, "it is past the tower: {round}");
+    // Its record may switch them off: it stays at the wall.
+    let stays = fly(false);
+    assert!(stays.x < x0, "{stays}");
 }
 
 /// An aircraft that brakes and speeds up by 5 m/s every second, with a brain and no foe yet.

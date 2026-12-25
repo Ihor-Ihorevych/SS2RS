@@ -51,6 +51,12 @@
 //!   wall, [`crate::navigation`], T09-141).
 //! - A hit whose normal is vertical (a floor, a ceiling seen edge-on) does not stop a move: the
 //!   floor is [`crate::ground`]'s.
+//! - **A model's face stops a body from its front only** (T09-870): a triangle touches a body while the
+//!   middle of the body is in front of it, as in the original, whose every primitive hull meets every
+//!   model hull so (read in the engine's code; [`crate::entities::BarrierSet`] has the same rule). An
+//!   enemy that a level makes inside a tent, a hut or a rock walks out of it through the wall and
+//!   cannot go back. A surface flagged double-sided stops from both sides. The floor, the player's
+//!   walker and what movers carry do not know the rule (T07-062).
 //! - Dead puppets, items and fliers are not obstacles; the other puppets are handled by
 //!   [`Crowd`], not by the sweep. The other half, the player's walker meeting the puppets, is
 //!   [`crate::solid_bodies`] (T09-205).
@@ -731,10 +737,13 @@ enum Band {
     Lower,
 }
 
-fn filter(statics: bool) -> QueryFilter {
+/// What the body of `hull` at `feet` is stopped by: a model's faces only from their front, the middle of the body
+/// decides (module docs, T09-870).
+pub(crate) fn filter_of(hull: &Hull, feet: Vec3, statics: bool) -> QueryFilter {
     QueryFilter {
         mask: Layers(!PUPPET_LAYER.0),
         statics,
+        middle: Some(feet + Vec3::Y * (0.5 * (hull.bottom + hull.top))),
         ..QueryFilter::default()
     }
 }
@@ -746,7 +755,12 @@ pub fn feel<S: SpatialQuery + ?Sized>(
     feet: Vec3,
     probe: crate::steer::Probe,
 ) -> Option<f32> {
-    let filter = filter(true);
+    // As the original's rays: through a face from behind.
+    let filter = QueryFilter {
+        mask: Layers(!PUPPET_LAYER.0),
+        front_only: true,
+        ..QueryFilter::default()
+    };
     let from = feet + Vec3::Y * probe.height;
     if probe.radius > 0.0 {
         let ball = Shape::Sphere {
@@ -815,7 +829,6 @@ fn sweep<S: SpatialQuery + ?Sized>(
     if flat.length() < MIN_MOVE || !flat.is_finite() || !feet.is_finite() {
         return free;
     }
-    let filter = filter(statics);
     let mut at = feet;
     let mut rest = flat;
     let mut first: Option<(Vec3, Vec3, bool, Option<u64>)> = None;
@@ -825,6 +838,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
             break;
         }
         let direction = rest / length;
+        let filter = filter_of(hull, at, statics);
         let found = match part {
             Band::Upper => {
                 // A floor or a ceiling is no wall: the hull's upper part under a ceiling lower
@@ -953,6 +967,20 @@ pub fn overlaps<S: SpatialQuery + ?Sized>(
     feet: Vec3,
     shrink: f32,
 ) -> Option<bool> {
+    overlaps_from(physics, hull, step_up, band, feet, feet, shrink)
+}
+
+/// [`overlaps`] at `feet` for a body whose middle is on the sides of the faces it was on at `from`
+/// (T09-870): what [`overlaps`] says and this does not is a face the step has brought it out through.
+pub fn overlaps_from<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    step_up: f32,
+    band: f32,
+    from: Vec3,
+    feet: Vec3,
+    shrink: f32,
+) -> Option<bool> {
     let (centre, half_height, radius) = hull.probe(feet, step_up, band);
     let mut out = Vec::new();
     physics
@@ -962,7 +990,7 @@ pub fn overlaps<S: SpatialQuery + ?Sized>(
                 radius: (radius - shrink).max(0.0),
             },
             centre,
-            &filter(true),
+            &filter_of(hull, from, true),
             &mut out,
         )
         .ok()?;

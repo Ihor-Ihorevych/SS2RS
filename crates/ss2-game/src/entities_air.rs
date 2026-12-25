@@ -34,6 +34,9 @@
 //!   kick (`ka_bExplodeWhenCantKick`: the mental fighters) dies when it runs into a static model
 //!   whose record says "Disable destruction", by the rules of any other kick: fast enough towards
 //!   it, and not within the period of the last one.
+//! * **What is in a flier's way** (T09-870): the feelers and the de-blocking of [`crate::steer`] turn
+//!   the level part of its flight as they turn a walk. The original's puppet has them in every
+//!   medium; it asks only that something was touched.
 //!
 //! **Stand-ins**: an aircraft meets the level as a ball about its hull's middle, and one that is
 //! in a wall already is held by its middle only; doors, lifts and props do not hold it. A
@@ -48,10 +51,12 @@ use ss2_core::math::Vec3;
 use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
 
 use super::{GameplayWorld, PuppetRuntime, player_slot_of};
+use crate::air_flight::Aim;
 use crate::hull::Hull;
 use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::puppet_body::Kick;
 use crate::solid_bodies::PLAYER_MASS;
+use crate::steer::{Mode, Probe, Steering, Switches, Walk};
 use crate::triggers::GameEvent;
 
 /// The radius the player is kicked at, metres.
@@ -407,8 +412,39 @@ pub(super) struct Wall {
     pub triangle: Option<u32>,
 }
 
+/// No wall but a floor or a ceiling, for the feelers: the vertical part of its normal is more than this.
+const LEVEL_NORMAL: f32 = 0.7;
+
+/// `aim`, the flight that the flier's mover asks for, turned round what is in its way: the level part
+/// of it by the feelers and the de-blocking (`steer`), the climb as it is.
+pub(super) fn steer_round(
+    steer: &mut Steering,
+    switches: Switches,
+    aim: Aim,
+    walk: Walk,
+    probe: &mut dyn FnMut(Probe) -> Option<f32>,
+) -> Aim {
+    let from = walk.at;
+    let way = (aim.point - from).normalize_or_zero() * aim.speed;
+    let walk = Walk {
+        wanted: Vec3::new(way.x, 0.0, way.z) * walk.dt,
+        ..walk
+    };
+    let turned = steer.adjust(switches, &walk, probe);
+    if steer.mode() == Mode::Straight {
+        return aim;
+    }
+    // A second ahead: it flies on through that point.
+    Aim {
+        point: from + turned / walk.dt + Vec3::Y * way.y,
+        pass: true,
+        speed: aim.speed,
+    }
+}
+
 /// Move a flier's body (a ball about the middle of `hull`) from `from` to `to` through the static
-/// world: where it gets to, sliding along what it meets, and the first thing that stopped it. A
+/// world: where it gets to, sliding along what it meets, the first thing that stopped it, and where it
+/// touched the first upright one (for its feelers). A
 /// body that is in something already is held by its middle only (it could never leave otherwise).
 ///
 /// (**Stand-in**, T09-814: the ball, not the craft's hull. Only a sphere sweep passes a back face,
@@ -418,11 +454,11 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
     from: Vec3,
     to: Vec3,
     hull: &Hull,
-) -> (Vec3, Option<Wall>) {
+) -> (Vec3, Option<Wall>, Option<Vec3>) {
     let centre = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
     let radius = hull.radius.min((hull.top - hull.bottom) * 0.5);
     if radius <= 0.0 || !radius.is_finite() {
-        return (to, None);
+        return (to, None, None);
     }
     let mut ball = Shape::Sphere { radius };
     let filter = QueryFilter {
@@ -430,7 +466,7 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
         front_only: true,
         ..QueryFilter::default()
     };
-    let (mut at, mut rest, mut wall) = (from, to - from, None);
+    let (mut at, mut rest, mut wall, mut touch) = (from, to - from, None, None);
     let mut whole = true;
     // The floor, a wall and a corner, and once more for a body that is in one.
     for _ in 0..4 {
@@ -460,8 +496,11 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
             normal: hit.normal,
             triangle: hit.triangle,
         });
+        if hit.normal.y.abs() < LEVEL_NORMAL {
+            touch.get_or_insert(hit.point);
+        }
     }
-    (at, wall)
+    (at, wall, touch)
 }
 
 /// Where a flier at `from` is after `dt` seconds. Its velocity turns towards the way to `goal`
