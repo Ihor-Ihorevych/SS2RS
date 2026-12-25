@@ -444,6 +444,262 @@ fn ends(kind: &Kind, world: &GameplayWorld, flies: bool) {
     }
 }
 
+/// What a ride shows of a rider and itself, to tell before from after.
+fn state(s: &PlaySession, ride: ss2_sim::EntityId) -> String {
+    let puppet = s.gameplay().puppet(ride);
+    let speed = puppet.map_or(0.0, |p| flat(p.velocity).length());
+    format!(
+        "riding {} at {:.1} speed {speed:.1} ammo {:?}/{:?} ride health {:?} camera {:.1} player {:.0} weapons down {}",
+        s.riding().is_some(),
+        puppet.map_or(Vec3::ZERO, |p| p.position),
+        s.gameplay().ride_ammo(ride, 0),
+        s.gameplay().ride_ammo(ride, 1),
+        puppet.map(|p| p.health),
+        s.camera().position,
+        s.health(),
+        s.weapons_put_down(),
+    )
+}
+
+fn use_key() -> PlayInput {
+    PlayInput {
+        use_object: true,
+        ..PlayInput::default()
+    }
+}
+
+/// The rider dies in the ride: where he is, the camera, the ride free again, back on his feet with the weapon in hand,
+/// able to get in again.
+fn dies(kind: &Kind, world: &GameplayWorld, flies: bool) {
+    let open = floor(Ground::Open);
+    let tag = format!("RIDE dies {}", kind.file);
+    let Some((mut s, ride)) = seated(&open, world, kind, flies) else {
+        eprintln!("{tag}: NOT SAT IN");
+        return;
+    };
+    s.set_respawn_on_fire(true);
+    let seat = s.gameplay().ride_of(crate::entities::player_entity_id(0)).map(|(_, i)| i).unwrap_or(0);
+    eprintln!("{tag}: sitting: {}", state(&s, ride));
+    s.hurt_by_world(1.0e6);
+    for second in 1..=3 {
+        for _ in 0..60 {
+            s.update(&PlayInput::default(), DT);
+        }
+        eprintln!(
+            "{tag}: {second} s after: {} waiting to respawn {} seat free {} feet {:.1}",
+            state(&s, ride),
+            s.waiting_to_respawn(),
+            s.gameplay().open_seat(ride).is_some(),
+            s.feet()
+        );
+    }
+    let fire = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    for second in 1..=3 {
+        for _ in 0..60 {
+            s.update(&fire, DT);
+        }
+        eprintln!(
+            "{tag}: fire pressed, {second} s: {} waiting to respawn {} feet {:.1}",
+            state(&s, ride),
+            s.waiting_to_respawn(),
+            s.feet()
+        );
+        if !s.waiting_to_respawn() {
+            break;
+        }
+    }
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let again = s.gameplay().open_seat(ride);
+    let got_in = again.is_some_and(|open| {
+        s.gameplay()
+            .seat_point(ride, open)
+            .is_some_and(|at| {
+                s.teleport(at - Vec3::Y);
+                s.enter_ride(ride, open)
+            })
+    });
+    let _ = seat;
+    eprintln!(
+        "{tag}: respawned: {}; gets in again {got_in}",
+        state(&s, ride)
+    );
+}
+
+/// A save and a load while he sits in it: the same seat, speed, ammunition, health; he drives on and gets out.
+fn saves(kind: &Kind, world: &GameplayWorld, flies: bool) {
+    let open = floor(Ground::Open);
+    let tag = format!("RIDE save {}", kind.file);
+    let Some((mut s, ride)) = seated(&open, world, kind, flies) else {
+        eprintln!("{tag}: NOT SAT IN");
+        return;
+    };
+    let (_, heading, _) = pose(&s, ride);
+    let ahead = Vec3::new(-heading.sin(), 0.0, -heading.cos());
+    hold(&mut s, ride, Vec3::Z, Some(ahead), 1.5);
+    let firing = PlayInput {
+        fire: true,
+        alt_fire: true,
+        ..PlayInput::default()
+    };
+    for _ in 0..30 {
+        s.set_vitals(100.0, 0.0);
+        s.update(&firing, DT);
+    }
+    let before = state(&s, ride);
+    let bytes = match s.save_state() {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("{tag}: SAVE FAILED {e:?}");
+            return;
+        }
+    };
+    // Loaded into a level made the way a load makes it: the ride is not staged, the save brings it.
+    let mut loaded = session(&open, world, Difficulty::Normal, 500.0);
+    if let Err(e) = loaded.load_state(&bytes) {
+        eprintln!("{tag}: LOAD FAILED {e:?}");
+        return;
+    }
+    let after = state(&loaded, ride);
+    eprintln!(
+        "{tag}: before {before}\n{tag}: after  {after}\n{tag}: {}",
+        if before == after { "same" } else { "DIFFERENT" }
+    );
+    let run = hold(&mut loaded, ride, Vec3::Z, Some(ahead), 2.0);
+    eprintln!("{tag}: driven on 2 s: {}", motion(&run, 0.0));
+    for _ in 0..30 {
+        loaded.update(&PlayInput::default(), DT);
+    }
+    loaded.update(&use_key(), DT);
+    for _ in 0..120 {
+        loaded.update(&PlayInput::default(), DT);
+    }
+    eprintln!(
+        "{tag}: use pressed: riding {} weapons down {} feet {:.1}",
+        loaded.riding().is_some(),
+        loaded.weapons_put_down(),
+        loaded.feet()
+    );
+}
+
+/// Hand the host's world to the replica.
+fn tell(host: &mut PlaySession, client: &mut PlaySession, tick: u32, slot: crate::coop::PlayerSlot) {
+    use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+    apply_snapshot(client, tick, tick, &encode_snapshot(host, slot));
+}
+
+/// A second player (a guest on the host, a replica on his own machine): gets in, sees it move, steers, shoots, gets
+/// out; and the seat already taken.
+fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
+    use crate::coop::{CoopReplica, NetInput, PlayerSlot, held, pressed};
+    let open = floor(Ground::Open);
+    let tag = format!("RIDE guest {}", kind.file);
+    let slot = PlayerSlot(1);
+    let start = Vec3::new(0.0, if flies { 8.0 } else { 0.05 }, 0.0);
+    let make = || {
+        let mut s = session(&open, world, Difficulty::Normal, 500.0);
+        let ride = s.gameplay_mut().stage_one(&kind.record, start, Quat::IDENTITY);
+        s.update(&PlayInput::default(), DT);
+        (s, ride)
+    };
+    let ((mut host, ride), (mut client, own)) = (make(), make());
+    let (Some(ride), Some(own)) = (ride, own) else {
+        eprintln!("{tag}: NOT MADE");
+        return;
+    };
+    client.become_replica(slot);
+    host.seat_player(slot, "Second");
+    let Some(seat) = host.gameplay().open_seat(ride) else {
+        eprintln!("{tag}: NO OPEN SEAT");
+        return;
+    };
+    let at = host.gameplay().seat_point(ride, seat).unwrap_or(start);
+    let got_in = host
+        .as_seat(slot, |s| {
+            s.teleport(at - Vec3::Y);
+            s.enter_ride(ride, seat)
+        })
+        .unwrap_or(false);
+    host.step_seats(&[(slot, NetInput::default())], DT);
+    tell(&mut host, &mut client, 1, slot);
+    eprintln!(
+        "{tag}: got in {got_in}; host: guest rides {}; replica: knows he rides {} drawn on seat {}",
+        host.seat_rides(slot),
+        client.riding() == Some(own),
+        client.rider_pose().is_some(),
+    );
+    // The host's own player cannot take the seat now.
+    let taken = host.gameplay().open_seat(ride).is_none()
+        || !host.enter_ride(ride, host.gameplay().open_seat(ride).unwrap_or(seat));
+    eprintln!("{tag}: the seat is taken for the host's player: {taken}");
+    let mut tick = 2;
+    let mut run = |host: &mut PlaySession, client: &mut PlaySession, input: NetInput, ticks: u32| {
+        for _ in 0..ticks {
+            client.predict(tick, &input, DT);
+            host.step_seats(&[(slot, input)], DT);
+            tell(host, client, tick, slot);
+            tick += 1;
+        }
+    };
+    let ammo0 = host.gameplay().ride_ammo(ride, 0);
+    let from = host.gameplay().puppet(ride).map_or(Vec3::ZERO, |p| p.position);
+    run(
+        &mut host,
+        &mut client,
+        NetInput {
+            movement: [0, 0, 127],
+            ..NetInput::default()
+        },
+        120,
+    );
+    let there = host.gameplay().puppet(ride).map_or(Vec3::ZERO, |p| p.position);
+    let here = client.gameplay().puppet(own).map_or(Vec3::ZERO, |p| p.position);
+    eprintln!(
+        "{tag}: steered 2 s: host's ride moved {:.1} m, replica's ride {:.1} m from it; replica's eye {:.1} from the ride",
+        (there - from).length(),
+        (there - here).length(),
+        client.camera().position.distance(here)
+    );
+    run(
+        &mut host,
+        &mut client,
+        NetInput {
+            buttons: held::FIRE | held::ALT_FIRE,
+            ..NetInput::default()
+        },
+        60,
+    );
+    eprintln!(
+        "{tag}: fired 1 s: host ammo {ammo0:?} -> {:?}/{:?}, replica's {:?}/{:?}",
+        host.gameplay().ride_ammo(ride, 0),
+        host.gameplay().ride_ammo(ride, 1),
+        client.gameplay().ride_ammo(own, 0),
+        client.gameplay().ride_ammo(own, 1)
+    );
+    run(&mut host, &mut client, NetInput::default(), 30);
+    run(
+        &mut host,
+        &mut client,
+        NetInput {
+            pressed: pressed::USE,
+            ..NetInput::default()
+        },
+        1,
+    );
+    run(&mut host, &mut client, NetInput::default(), 120);
+    eprintln!(
+        "{tag}: use pressed: host: guest rides {} (seat free {}); replica: riding {} weapons down {}",
+        host.seat_rides(slot),
+        host.gameplay().open_seat(ride).is_some(),
+        client.riding().is_some(),
+        client.weapons_put_down()
+    );
+}
+
 /// `SS2_RIDES` names rides (parts of their file names, commas) or `all`; `SS2_RIDES_ONLY` is `list`, `drive`, `guns` or
 /// `ends` (several, commas; none: all); `SS2_RIDES_METRES` the wall distances (10,50,150); `SS2_RIDES_SECONDS` how long
 /// a gun fires (3).
@@ -535,7 +791,10 @@ fn every_ride_on_a_flat_floor() {
             kind.level,
             files(kind)
         );
-        if !wanted("drive") && !wanted("guns") && !wanted("ends") && !wanted("wall") {
+        if ["drive", "guns", "ends", "wall", "dies", "saves", "guest"]
+            .iter()
+            .all(|w| !wanted(w))
+        {
             continue;
         }
         let (world, _) = stage(&vfs, &bytes_of[&kind.level]);
@@ -551,6 +810,15 @@ fn every_ride_on_a_flat_floor() {
         }
         if wanted("ends") {
             ends(kind, &world, flies);
+        }
+        if wanted("dies") {
+            dies(kind, &world, flies);
+        }
+        if wanted("saves") {
+            saves(kind, &world, flies);
+        }
+        if wanted("guest") {
+            guest(kind, &world, flies);
         }
     }
     let _ = build_static;
