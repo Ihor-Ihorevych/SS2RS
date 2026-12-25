@@ -2218,6 +2218,11 @@ pub struct ItemRuntime {
     /// `en_ulVisible` seen the other way round. The item is hidden for those seats.
     #[serde(default)]
     pub taken: u8,
+    /// The spawner that made it, kept after a pick has let it go (`spawned_by` forgets the item then) (T08-116): a co-op
+    /// pickup that stays for the others is still the spawner's copy to a player who joins later. Null for one the level
+    /// placed.
+    #[serde(default)]
+    pub(crate) made_by: EntityId,
     /// On a co-op replica: where it is drawn, between two snapshots (T08-088); `None` where it is.
     #[serde(skip)]
     pub(crate) shown: Option<Mat4>,
@@ -3126,6 +3131,9 @@ pub struct GameplayWorld {
     /// (T08-036, module `replica`); empty on a host.
     #[serde(skip)]
     replica_ids: BTreeMap<u64, EntityId>,
+    /// The entities of [`Self::replica_ids`] (the values), to tell one made here from one the level placed (T08-116).
+    #[serde(skip)]
+    replica_made: BTreeSet<EntityId>,
     /// The (spawner, kind) pairs a replica could find no template for and has said so (T08-110).
     #[serde(skip)]
     replica_unmade: BTreeSet<(u64, u32)>,
@@ -3420,6 +3428,7 @@ impl GameplayWorld {
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
+            replica_made: BTreeSet::new(),
             replica_unmade: BTreeSet::new(),
             replica_burning: BTreeMap::new(),
             replica_looks: BTreeMap::new(),
@@ -3772,6 +3781,7 @@ impl GameplayWorld {
             thrown: false,
             made_as: None,
             taken: 0,
+            made_by: EntityId::NULL,
             shown: None,
             stretch: 1.0,
         })

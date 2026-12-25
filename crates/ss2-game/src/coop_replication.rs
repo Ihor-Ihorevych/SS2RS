@@ -1336,6 +1336,16 @@ impl PlaySession {
             .parts(slot.0)
     }
 
+    /// For tools (T08-116): in which snapshot `slot`'s client was last sent `id`, whether it confirmed it, and the number
+    /// of the latest snapshot made for it.
+    #[must_use]
+    pub fn coop_sent_in(&self, slot: PlayerSlot, id: EntityId) -> Option<(Option<u32>, bool, u32)> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent_in(slot.0, id)
+    }
+
     /// What the last snapshot for `slot` cost and left out (T08-051).
     #[must_use]
     pub fn coop_budget_stats(&self, slot: PlayerSlot) -> Option<relevancy::BudgetStats> {

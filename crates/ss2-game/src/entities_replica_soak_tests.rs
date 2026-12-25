@@ -192,6 +192,7 @@ fn census(s: &PlaySession) -> Vec<(&'static str, usize)> {
         ("props", g.props.len()),
         ("corpses", g.corpses.len()),
         ("replica_ids", g.replica_ids.len()),
+        ("replica_made", g.replica_made.len()),
         ("replica_unmade", g.replica_unmade.len()),
         ("replica_burning", g.replica_burning.len()),
         ("replica_looks", g.replica_looks.len()),

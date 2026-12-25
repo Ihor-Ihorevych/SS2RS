@@ -646,6 +646,41 @@ impl CoopApp {
     }
 }
 
+#[cfg(test)]
+impl CoopApp {
+    /// T08-116: a host over a link of the test's own, on the clock the test keeps (no socket, no search beacon, no
+    /// router): the app plays the level as a hosted game does.
+    pub(crate) fn host_for_test(
+        transport: Box<dyn ss2_transport::Transport>,
+        clock: AppClock,
+        name: &str,
+    ) -> Self {
+        Self {
+            beacon: None,
+            clock,
+            live: Live::Host {
+                port: 0,
+                rt: coop_net::host_with(AppTransport::Test(transport), ""),
+            },
+            level: String::new(),
+            following: None,
+            idle_at: 0,
+            keys: Default::default(),
+            stats_log: 0.0,
+            ended_for: 0.0,
+            host_on_stats: false,
+            host_note: None,
+            mapper: None,
+            router_line: None,
+            name: coop_runtime::sanitize_player_name(name, 0),
+            dedicated: false,
+            left: false,
+            look: String::new(),
+            look_in: 0.0,
+        }
+    }
+}
+
 impl Drop for CoopApp {
     fn drop(&mut self) {
         self.leave();

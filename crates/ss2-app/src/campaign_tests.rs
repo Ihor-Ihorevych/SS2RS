@@ -47,6 +47,9 @@ mod starts;
 #[path = "campaign_arrive_tests.rs"]
 mod arrive;
 
+#[path = "campaign_guest_tests.rs"]
+mod guest;
+
 #[path = "campaign_scenes_tests.rs"]
 mod scenes;
 

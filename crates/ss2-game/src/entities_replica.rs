@@ -229,7 +229,10 @@ impl GameplayWorld {
             .iter()
             .map(|(&id, i)| BodyNet {
                 id,
-                spawner: self.spawner_of(id),
+                // A pick lets the spawner go, but an item that stays for the others is still its copy (T08-116).
+                spawner: Some(self.spawner_of(id))
+                    .filter(|s| !s.is_null())
+                    .unwrap_or(i.made_by),
                 position: i.position,
                 transform: i.model_transform,
                 destroyed: false,
@@ -346,7 +349,7 @@ impl GameplayWorld {
         let (_, rotation, _) = transform.to_scale_rotation_translation();
         let local = self.spawn_copy(&template, position, rotation.to_array())?;
         self.spawned_by.insert(local, spawner);
-        self.replica_ids.insert(host.to_u64(), local);
+        self.replica_tie(host.to_u64(), local);
         Some(local)
     }
 
@@ -416,10 +419,32 @@ impl GameplayWorld {
     /// level placed.
     #[must_use]
     pub fn replica_local_id(&self, host: u64) -> EntityId {
-        self.replica_ids
-            .get(&host)
-            .copied()
-            .unwrap_or_else(|| EntityId::from_u64(host))
+        self.replica_resolve(host).unwrap_or(EntityId::NULL)
+    }
+
+    /// The local entity of the host's `host`, when there is one: the one made for it, or, for what the level placed, the
+    /// same id. A host id that nothing here was made for is **not** its own number here: a replica numbers what it
+    /// makes by itself, so that number may well be another entity's (T08-116).
+    pub(super) fn replica_resolve(&self, host: u64) -> Option<EntityId> {
+        if let Some(&local) = self.replica_ids.get(&host) {
+            return Some(local);
+        }
+        let same = EntityId::from_u64(host);
+        (!self.replica_made.contains(&same)).then_some(same)
+    }
+
+    /// `local` was made here for the host's entity `host`.
+    fn replica_tie(&mut self, host: u64, local: EntityId) {
+        self.replica_ids.insert(host, local);
+        self.replica_made.insert(local);
+    }
+
+    /// The entities `gone` are no more.
+    fn replica_untie(&mut self, gone: &[EntityId]) {
+        self.replica_ids.retain(|_, local| !gone.contains(local));
+        for id in gone {
+            self.replica_made.remove(id);
+        }
     }
 
     /// Seat a player of a replica (`None`: he sits nowhere) as the host says (T08-091).
@@ -564,7 +589,7 @@ impl GameplayWorld {
                 let _ = self.model.destroy(*id);
             }
             self.roster_serial += 1;
-            self.replica_ids.retain(|_, local| !gone.contains(local));
+            self.replica_untie(&gone);
         }
         missed
     }
@@ -587,7 +612,7 @@ impl GameplayWorld {
                 // A thrown tool: nothing placed it and no spawner made it.
                 match self.throw_item(class, model.as_deref(), n.position, Vec3::ZERO) {
                     Some(local) => {
-                        self.replica_ids.insert(n.id.to_u64(), local);
+                        self.replica_tie(n.id.to_u64(), local);
                     }
                     None => {
                         missed += 1;
@@ -637,7 +662,7 @@ impl GameplayWorld {
             changed = true;
         }
         if !gone.is_empty() {
-            self.replica_ids.retain(|_, local| !gone.contains(local));
+            self.replica_untie(&gone);
         }
         if changed {
             self.items_revision += 1;
