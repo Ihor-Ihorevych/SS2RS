@@ -443,6 +443,24 @@ What a column that differs from the 60 one means is in the roadmap line of T03-1
 the original does by frame on purpose. The game's own time is the script's (a frame is simulated for its real length, up
 to the 0.1 s step cap, T03-101), so at `h` the game's clock runs behind the script's: the "play time" rows show it.
 
+## A whole evening of play (`evening_tests`, T03-108)
+
+A tool, not a test: it plays in minutes what a run of the program does in hours, without a window, and prints what grows. It does
+nothing unless `SS2_EVENING` is set, needs the game data and a graphics card, and runs through `cargo test --release -p ss2-app
+--lib evening -- --ignored --nocapture` (the executable of the build may be started by itself with `evening --ignored --nocapture
+--test-threads=1`). It prints the memory of the process (working set, private bytes, threads, handles), what the graphics card holds
+(the allocator's own report: allocations, bytes used, bytes reserved) and, in `hour`, the length of about 130 lists of the session
+(`PlaySession::sizes`: entities, corpses, projectiles, particles, debris, sounds, script threads, events queued, the lists of the
+co-op host and so on), and which of them grew.
+
+| `SS2_EVENING` | What it does |
+|---|---|
+| `hour` | One level for `SS2_EVENING_MINUTES` (60) minutes of game time in steps of `SS2_EVENING_STEP_MS` (100) ms: a wave of enemies every 20 s that the player shoots at while walking about at random, deaths (by a blow of the world every 150 s) and respawns, the level started again when the lives are out, a quick save every 240 s. Every `SS2_EVENING_EVERY` (5) minutes: memory, GPU, frame time, size of a save, the lists. At the end the lists that grew and the GPU labels that gained allocations. `SS2_EVENING_LEVEL` names the level. 60 minutes take about 20 minutes. |
+| `levels` | Every level of the install (or the `SS2_EVENING_LEVELS` named, comma separated) one after another through the loading screen, `SS2_EVENING_ROUNDS` (2) rounds, `SS2_EVENING_SECONDS` (20) seconds of play in each, memory and GPU after each. What is higher in round 2 than in round 1 is a leak; what rises and then stays is the heap getting used to the work. |
+| `again` | One level `SS2_EVENING_TIMES` (20) times over by each way of starting it again: Restart Level, a quick load, and the main menu and back. |
+
+`SS2_EVENING_ALL=1` also prints the lists that went up and down. Memory is asked of PowerShell, so the tool is for Windows.
+
 ## The boss fights
 
 `every_boss_fight` (`crates/ss2-app/src/boss_fights_tests.rs`, data-gated, `#[ignore]`, does nothing unless `SS2_BOSSES` is
