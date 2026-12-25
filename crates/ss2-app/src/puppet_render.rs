@@ -2225,7 +2225,6 @@ mod tests {
                 blended: None,
                 posed: None,
                 seated: false,
-                look: None,
             },
         );
         let world = GameplayWorld::new();
