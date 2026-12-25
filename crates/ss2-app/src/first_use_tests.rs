@@ -34,12 +34,23 @@ struct Uses {
     rows: Vec<Row>,
     /// The level was left: nothing more can happen.
     over: bool,
+    /// Everything is given this many times less time: the guard's minute.
+    brisk: usize,
 }
 
 impl Uses {
+    fn new(bench: Bench, brisk: usize) -> Self {
+        Self {
+            bench,
+            rows: Vec::new(),
+            over: false,
+            brisk,
+        }
+    }
+
     /// `frames` frames under the name `what`.
     fn run(&mut self, what: &str, frames: usize) {
-        for _ in 0..frames {
+        for _ in 0..frames.div_ceil(self.brisk) {
             if self.over {
                 return;
             }
@@ -495,6 +506,48 @@ impl Uses {
     }
 }
 
+/// Files that play may read in a frame, by a part of their name, and why.
+const MAY_BE_READ: [(&str, &str); 0] = [];
+
+/// The guard of T03-109: once a level is loaded, about a minute in which every weapon is taken out and fired, those too
+/// that it does not have, and every kind of its enemies comes, dies and bursts, reads no file in a frame. Of the campaign's
+/// first level, or of `SS2_BUSY_LEVEL`. What it finds belongs behind the loading screen (`level_preload.rs`,
+/// `app_entry.rs`) or, when no level can foresee it, to the threads of `late_steps.rs`.
+#[test]
+fn a_minute_with_every_weapon_and_every_enemy_reads_no_file() {
+    let dir = ss2_testkit::require_game_data!();
+    let _gpu = crate::test_frames::gpu_guard();
+    let asked = std::env::var("SS2_BUSY_LEVEL").unwrap_or_else(|_| "1_1_jungle".to_owned());
+    for level in campaign_tests::asked_levels(&dir, &asked, "SS2_BUSY_PART") {
+        let Some(mut bench) = Bench::new(&dir) else {
+            return;
+        };
+        bench.enter(&level, None);
+        let mut uses = Uses::new(bench, 2);
+        uses.run("begins", 30);
+        uses.weapons();
+        uses.enemies();
+        let frames = uses.rows.len();
+        let kinds: BTreeSet<&str> = uses.rows.iter().map(|r| r.what.as_str()).collect();
+        println!(
+            "FIRST {level}: {frames} frames, {} things done",
+            kinds.len()
+        );
+        assert!(!uses.over && frames > 1500, "{level}: {frames} frames");
+        let read = uses.rows.iter().flat_map(|r| {
+            let files = r.frame.reads.files.iter();
+            files.map(|file| (r.what.as_str(), file.to_ascii_lowercase()))
+        });
+        let unforeseen: Vec<_> = read
+            .filter(|(_, file)| !MAY_BE_READ.iter().any(|(part, _)| file.contains(part)))
+            .collect();
+        assert!(
+            unforeseen.is_empty(),
+            "{level}: read in play: {unforeseen:#?}"
+        );
+    }
+}
+
 /// `SS2_BUSY_LEVEL` names levels (commas) or `all`, `SS2_FIRST_PARTS` some of the parts below (commas).
 #[test]
 #[ignore = "a measurement, run by name"]
@@ -513,11 +566,7 @@ fn what_a_level_does_for_the_first_time() {
         };
         bench.app.save_dir = Some(saves.clone());
         bench.enter(&level, None);
-        let mut uses = Uses {
-            bench,
-            rows: Vec::new(),
-            over: false,
-        };
+        let mut uses = Uses::new(bench, 1);
         uses.run("begins", 90);
         let parts: [(&str, fn(&mut Uses)); 8] = [
             ("weapons", Uses::weapons),
@@ -526,8 +575,9 @@ fn what_a_level_does_for_the_first_time() {
             ("rides", Uses::rides),
             ("breaking", Uses::breaking),
             ("cameras", Uses::cameras),
-            ("chapters", Uses::chapters),
             ("death", Uses::death),
+            // Last: the last chapter of most levels leads out of them.
+            ("chapters", Uses::chapters),
         ];
         let chosen = std::env::var("SS2_FIRST_PARTS").ok();
         for (name, part) in parts {
