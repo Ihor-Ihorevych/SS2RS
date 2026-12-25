@@ -32,6 +32,7 @@
 //! puppet's stretch comes in with the matrix a placement is taken through
 //! ([`crate::entities::PuppetRuntime::world_from_model`], T09-147).
 
+use crate::level_files;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ans::{AnimSet, Animation, LoopMode, Pose};
 use ss2_format_mdl::{
@@ -142,10 +143,7 @@ fn model_clip(vfs: &dyn Vfs, model: &Model, clip: &str) -> Option<Animation> {
     let find = |set: &AnimSet| set.animation(clip).cloned();
     model.anim_sets.iter().find_map(|source| match source {
         AnimSetSource::Embedded(set) => find(set),
-        AnimSetSource::External(path) => {
-            let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-            find(&AnimSet::from_bytes(&bytes).ok()?)
-        }
+        AnimSetSource::External(path) => find(&*level_files::anim_set(vfs, path).ok()?),
         AnimSetSource::Unreadable(_) | AnimSetSource::None => None,
     })
 }

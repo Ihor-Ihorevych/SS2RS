@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use ss2_core::crew::{both, stop_if_given_up};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_wld::World;
 use ss2_game::entities::GameplayError;
@@ -284,17 +285,14 @@ impl GameData {
                         .ok()
                 })
                 .flatten();
-            let mut world =
-                World::from_decoded(&parsed.container, &parsed.decoded).map_err(|e| failed(&e))?;
-            let nav_mesh = world.nav_mesh.take();
             // T07-059: what a mover carries is drawn and collided at its live placement, so it leaves the baked
             // batches and the static collision. A world that cannot be read for its records keeps everything baked.
             // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
             // drawn and collided only while they are there.
             // T09-277: so are the doors a script opens by a clip, whose hulls then move with it.
-            let (carried, animated) = world_records_in(&parsed)
-                .ok()
-                .map(|records| {
+            let carried = || {
+                let records = world_records_in(&parsed).ok();
+                records.map(|records| {
                     let macros = macro_world_in(&parsed);
                     let vfs = Some(self.vfs.as_ref() as &dyn Vfs);
                     let mut carried = ss2_game::entities::mover_child_serials(&records);
@@ -307,9 +305,16 @@ impl GameData {
                     animated.extend(ss2_game::entities::posed_hull_candidates(&records));
                     (carried, animated)
                 })
-                .unwrap_or_default();
+            };
+            let (carried, world) = both(carried, || {
+                World::from_decoded(&parsed.container, &parsed.decoded)
+            });
+            let mut world = world.map_err(|e| failed(&e))?;
+            let nav_mesh = world.nav_mesh.take();
+            let (carried, animated) = carried.unwrap_or_default();
             // The spawner holds the other reference: the decoded file goes when both are done with it.
             drop(parsed);
+            stop_if_given_up();
             progress(world_stage(1));
             let scene =
                 load_level_from_world(self.vfs.as_ref(), &level.wld, &world, &options, progress);
@@ -322,6 +327,7 @@ impl GameData {
             });
             Ok::<_, String>((scene, carried, animated, spawned))
         })?;
+        stop_if_given_up();
         let mut carried = carried;
         carried.extend(ss2_game::entities::animated_hull_serials(
             self.vfs.as_ref(),
@@ -508,30 +514,22 @@ fn drawn_blended(blend: ParticleBlend) -> bool {
 }
 
 /// Whether a part's mesh is to carry its second coordinates for `material`'s shade textures (RFC 0013 amendment 29):
-/// the part has them and the material reads a shade or add texture there, in its own look or in a shade pass's
-/// (T04-084).
+/// the part has them and the material reads a texture there, in its own look or in a pass's (T04-084; T04-154: of any
+/// program).
 pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> bool {
-    use ss2_render_api::scene_data::PassProgram;
     let reads = ss2_render_api::scene_data::ShadeMaterial::reads_second_uvs;
     part_has_them
         && (material.shade.as_ref().is_some_and(reads)
-            || material.passes.iter().any(|p| match &p.program {
-                PassProgram::Shade(s) => reads(s),
-                _ => false,
-            }))
+            || material.passes.iter().any(|p| p.program.reads_second_uvs()))
 }
 
 /// Whether a part's material reads a shade or add texture on the part's third coordinates (T04-086), as
 /// [`reads_second_uvs`]; the part has them only together with its second ones.
 pub(crate) fn reads_third_uvs(material: &MaterialData, part_has_them: bool) -> bool {
-    use ss2_render_api::scene_data::PassProgram;
     let reads = ss2_render_api::scene_data::ShadeMaterial::reads_third_uvs;
     part_has_them
         && (material.shade.as_ref().is_some_and(reads)
-            || material.passes.iter().any(|p| match &p.program {
-                PassProgram::Shade(s) => reads(s),
-                _ => false,
-            }))
+            || material.passes.iter().any(|p| p.program.reads_third_uvs()))
 }
 
 /// Which extra texture coordinates a part's mesh was made with, for [`shade_look`] and [`pass_looks`]: a layer on a set
@@ -663,6 +661,37 @@ pub(crate) fn skinned_part_uvs(part: &SkinnedPart) -> MeshUvs {
     }
 }
 
+/// A layered material's look for the renderer (RFC 0013 amendment 15, T04-065) on `mesh` (made with the mask
+/// coordinates), drawn at `instances`.
+pub(crate) fn layered_batch(
+    mesh: MeshHandle,
+    look: &ss2_render_api::scene_data::LayeredMaterial,
+    textures: &[TextureHandle],
+    instances: Vec<Mat4>,
+    lightmap: Option<TextureHandle>,
+) -> LayeredBatch {
+    let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
+        texture: textures[l.texture as usize],
+        colour: l.colour,
+        uv: l.uv,
+    };
+    LayeredBatch {
+        mesh,
+        mask: LayerTexture {
+            texture: textures[look.mask as usize],
+            colour: [0.5; 4],
+            uv: look.mask_uv,
+        },
+        layers: look.layers.map(|l| l.map(texture)),
+        turns: look.turns,
+        shades: look.shades.map(|l| l.map(texture)),
+        instances,
+        lightmap,
+        // T04-076: the layers' scrolling (lava, the fire place).
+        animation: look.animation.clone(),
+    }
+}
+
 /// A water material's look for the renderer (RFC 0013 amendment 16, T04-066, T04-076) on `mesh` (made with the mask
 /// coordinates, `has_mask_uvs`: a mask without its own coordinates would be read at one texel), drawn at `instances`.
 pub(crate) fn water_batch(
@@ -776,9 +805,10 @@ pub(crate) fn skinned_refraction(
 
 /// A material's later configs for the renderer (RFC 0013 amendment 26, T04-071), its textures looked up by `texture`:
 /// each drawn over the one before with its own blend type, as the original draws a preset. A texture that is missing
-/// is drawn as the program's stand-in (a shade pass without its base texture is left out). A shade pass's textures on
+/// is drawn as the program's stand-in (a shade pass without its base texture is left out). A pass's textures on
 /// the part's second and third coordinates are kept when the mesh is made with them (`uvs`, as [`shade_look`]'s; T04-084,
-/// T04-086).
+/// T04-086, T04-154). A lightmapped specular or reflection pass on a mesh with third coordinates loses its texture on
+/// the second ones: the renderer has no room for the lightmap's beside them.
 pub(crate) fn pass_looks(
     material: &MaterialData,
     uvs: impl Into<MeshUvs>,
@@ -786,11 +816,12 @@ pub(crate) fn pass_looks(
 ) -> Vec<PassLook> {
     use ss2_render_api::scene_data::{PassProgram, TiledTexture};
     let uvs = uvs.into();
-    let tiled = |t: Option<TiledTexture>| {
-        let t = t?;
+    let tiled = |t: Option<TiledTexture>, lightmapped: bool| {
+        let t = t.filter(|t| !t.second_uv || (uvs.second && !(lightmapped && uvs.third)))?;
         Some(TiledTexture {
             texture: texture(t.texture)?,
             uv: t.uv,
+            second_uv: t.second_uv,
         })
     };
     material
@@ -819,8 +850,9 @@ pub(crate) fn pass_looks(
                         full_bright: s.full_bright,
                         blend: s.blend,
                         base_uv: s.base_uv,
-                        detail: tiled(s.detail),
-                        shade: tiled(s.shade),
+                        detail: tiled(s.detail, p.lightmapped),
+                        shade: tiled(s.shade, p.lightmapped),
+                        animation: s.animation.clone(),
                     })
                 }
                 PassProgram::Reflection(r) => {
@@ -828,9 +860,9 @@ pub(crate) fn pass_looks(
                         colour: r.colour,
                         cube: r.cube.and_then(&texture),
                         fresnel: r.fresnel,
-                        bump: tiled(r.bump),
+                        bump: tiled(r.bump, p.lightmapped),
                         bump_power: r.bump_power,
-                        shade: tiled(r.shade),
+                        shade: tiled(r.shade, p.lightmapped),
                         shade_strength: r.shade_strength,
                         height: r.height.and_then(|h| {
                             Some(ss2_render_api::scene_data::HeightMap {
@@ -841,13 +873,14 @@ pub(crate) fn pass_looks(
                         }),
                         full_bright: r.full_bright,
                         blend: r.blend,
+                        animation: r.animation.clone(),
                     })
                 }
                 PassProgram::NormalMapped(n) => PassLookProgram::NormalMapped(
                     ss2_render_api::scene_data::NormalMappedMaterial {
                         colour: n.colour,
                         base_uv: n.base_uv,
-                        normal: tiled(n.normal),
+                        normal: tiled(n.normal, p.lightmapped),
                         bump_strength: n.bump_strength,
                         specular_colour: n.specular_colour,
                         power: n.power,
@@ -1368,27 +1401,14 @@ pub(crate) fn upload_world(
                             *masked.insert(m)
                         }
                     };
-                    let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
-                        texture: textures[l.texture as usize],
-                        colour: l.colour,
-                        uv: l.uv,
-                    };
                     report.instances += count;
-                    layered.push(LayeredBatch {
+                    layered.push(layered_batch(
                         mesh,
-                        mask: LayerTexture {
-                            texture: textures[look.mask as usize],
-                            colour: [0.5; 4],
-                            uv: look.mask_uv,
-                        },
-                        layers: look.layers.map(|l| l.map(texture)),
-                        turns: look.turns,
-                        shades: look.shades.map(|l| l.map(texture)),
-                        instances: placed.iter().map(|s| s.0).collect(),
+                        look,
+                        &textures,
+                        placed.iter().map(|s| s.0).collect(),
                         lightmap,
-                        // T04-076: the layers' scrolling (lava, the fire place).
-                        animation: look.animation.clone(),
-                    });
+                    ));
                     layered_tags.push(placed.iter().map(|s| s.1).collect());
                     // T04-133: the configs after the ground's (the `1_x` caves' rock and stones, blended over it) are
                     // a surface of their own.
@@ -1539,6 +1559,12 @@ pub(crate) fn upload_world(
     water_tags.extend(carried_water.iter().map(|_| vec![None]));
     report.water += carried_water.len();
     water.extend(carried_water);
+    // T04-154: so does their layered ground.
+    let (carried_layered, carried_layered_numbers) =
+        crate::mover_render::build_layered(renderer, scene, &textures, layered.len())?;
+    layered_tags.extend(carried_layered.iter().map(|_| vec![None]));
+    report.layered += carried_layered.len();
+    layered.extend(carried_layered);
     let scenery = SceneryDraws::new(
         scene,
         (&mut batches, &batch_tags),
@@ -1563,7 +1589,7 @@ pub(crate) fn upload_world(
         scene,
         &textures,
         &mut base_skinned,
-        &carried_water_numbers,
+        (&carried_water_numbers, &carried_layered_numbers),
     )?;
     report.mover_parts = scene.movable.len();
     renderer
@@ -3065,6 +3091,69 @@ mod tests {
             (cam.forward() - Vec3::NEG_Z).length() < 1e-5,
             "yaw 0 looks down -Z"
         );
+    }
+
+    /// T04-154: a specular pass's map on the second coordinates is kept where the mesh has them, and its modifiers go
+    /// with it.
+    #[test]
+    fn a_pass_keeps_its_map_on_the_second_coordinates_and_its_modifiers() {
+        use ss2_render_api::material_animation::ShadeAnimation;
+        use ss2_render_api::scene_data::{
+            MaterialPass, PassProgram, ShadeMaterial, SpecularMaterial, TiledTexture,
+        };
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match Renderer::new_offscreen((16, 16)) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let white = renderer
+            .create_texture(&ss2_render_api::scene_data::TextureData::solid([255; 4]))
+            .unwrap();
+        let mut material = MaterialData::FALLBACK;
+        material.passes = vec![MaterialPass {
+            texture: Some(0),
+            alpha: AlphaMode::Opaque,
+            program: PassProgram::Specular(SpecularMaterial {
+                colour: [0.5; 4],
+                specular_colour: [0.5; 3],
+                power: 8.0,
+                gloss: 1.0,
+                full_bright: false,
+                blend: ParticleBlend::Opaque,
+                base_uv: ShadeMaterial::IDENTITY_UV,
+                detail: None,
+                shade: Some(TiledTexture {
+                    texture: 0,
+                    uv: [1.0, 1.0, 0.0, 0.0],
+                    second_uv: true,
+                }),
+                animation: Some(Arc::new(ShadeAnimation {
+                    tracks: Vec::new(),
+                    base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+                })),
+            }),
+            replaces_base: false,
+            double_sided: false,
+            lightmapped: true,
+        }];
+        assert!(reads_second_uvs(&material, true));
+        assert!(!reads_second_uvs(&material, false));
+        assert!(!reads_third_uvs(&material, true));
+        let shade_kept = |second, third| {
+            let looks = pass_looks(&material, MeshUvs { second, third }, |_| Some(white));
+            let PassLookProgram::Specular(s) = &looks[0].program else {
+                panic!("a specular pass");
+            };
+            assert!(s.animation.is_some());
+            s.shade.is_some_and(|t| t.second_uv)
+        };
+        assert!(shade_kept(true, false));
+        assert!(!shade_kept(false, false), "no such coordinates");
+        assert!(!shade_kept(true, true), "no room beside the lightmap's");
     }
 
     #[test]

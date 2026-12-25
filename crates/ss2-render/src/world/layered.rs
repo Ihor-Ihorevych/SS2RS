@@ -99,6 +99,8 @@ impl AnimatedLayered {
 }
 
 struct GpuLayered {
+    /// Its number in the list given to `set_layered` (a batch without instances is not kept).
+    source: usize,
     mesh: u32,
     material: wgpu::BindGroup,
     params: wgpu::Buffer,
@@ -374,9 +376,44 @@ impl WorldGpu {
             }
         }
         let handle = self.create_mesh(device, mesh)?;
-        self.meshes[handle.index as usize].wide_uvs =
-            Some(super::wide_uv_buffer(device, second, third));
+        self.meshes[handle.index as usize].wide_uvs = Some(super::wide_uv_buffer(
+            device,
+            second,
+            third,
+            mesh.lightmap_uvs.as_deref(),
+        ));
         Ok(handle)
+    }
+
+    /// Move instance `instance` of layered batch `batch` to `transform` (T04-154: a door or bridge a mover carries).
+    pub(crate) fn set_layered_transform(
+        &mut self,
+        queue: &wgpu::Queue,
+        batch: usize,
+        instance: usize,
+        transform: Mat4,
+    ) -> Result<(), RenderError> {
+        if !transform.is_finite() {
+            return Err(RenderError::World(
+                "a layered instance has a non-finite transform".into(),
+            ));
+        }
+        let b = self
+            .layered
+            .batches
+            .iter()
+            .find(|b| b.source == batch)
+            .filter(|b| instance < b.count as usize)
+            .ok_or_else(|| {
+                RenderError::World(format!("layered batch {batch} has no instance {instance}"))
+            })?;
+        let matrix = transform.to_cols_array();
+        queue.write_buffer(
+            &b.instances,
+            (instance * size_of_val(&matrix)) as u64,
+            bytemuck::cast_slice(&matrix),
+        );
+        Ok(())
     }
 
     /// Replace the layered batches drawn. Nothing changes if it returns an error.
@@ -479,9 +516,10 @@ impl WorldGpu {
             let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("layered instances"),
                 contents: bytemuck::cast_slice(&matrices),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
             built.push(GpuLayered {
+                source: i,
                 mesh,
                 material,
                 params,

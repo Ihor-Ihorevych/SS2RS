@@ -159,6 +159,10 @@ pub trait CoopHost {
     /// and must not be hurt before the player can even see it.
     fn protect_joiner(&mut self, _slot: u8) {}
 
+    /// Nothing has been heard of the client in `slot` for ten seconds (T08-114): what he holds and rides is for the
+    /// others to use; his body stays until his seat is given up. May be called again while he is silent.
+    fn let_go(&mut self, _slot: PlayerSlot) {}
+
     /// The player in `slot` said `text` (T10-014b): everybody is told.
     fn say(&mut self, _slot: PlayerSlot, _text: &str) {}
 

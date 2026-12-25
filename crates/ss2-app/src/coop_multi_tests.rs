@@ -29,6 +29,10 @@ use crate::coop_runtime::{ClientRuntime, ConnState, HostRuntime};
 #[path = "coop_onward_tests.rs"]
 mod onward;
 
+/// T08-114: joining, leaving and coming back at a bad moment.
+#[path = "coop_moments_tests.rs"]
+mod moments;
+
 const DT: f32 = 1.0 / 60.0;
 const FRAME_US: u64 = 16_667;
 
@@ -192,6 +196,8 @@ struct Peer {
     load_frames: u64,
     /// The frame at which the level it is loading is ready; `None`: not loading.
     loading_until: Option<u64>,
+    /// How many levels it has loaded because the host announced them (not the one it starts in).
+    loaded: u32,
 }
 
 impl Peer {
@@ -212,6 +218,8 @@ struct Rig {
     now: u64,
     frame: u64,
     host_script: Script,
+    /// When the host's program was started: its clock begins there.
+    host_since: u64,
 }
 
 /// A player who moves for a second (so that he is no longer in the protection of a booted player), then stands.
@@ -250,6 +258,7 @@ impl Rig {
             now: 0,
             frame: 0,
             host_script: Box::new(idle_input),
+            host_since: 0,
         }
     }
 
@@ -276,6 +285,7 @@ impl Rig {
             frame: 0,
             load_frames: 30,
             loading_until: None,
+            loaded: 0,
         });
         self.peers.len() - 1
     }
@@ -284,7 +294,8 @@ impl Rig {
         self.now += FRAME_US;
         self.frame += 1;
         let hin = (self.host_script)(self.frame);
-        self.host.frame(&mut self.hs, &hin, DT, self.now);
+        let host_now = self.now - self.host_since;
+        self.host.frame(&mut self.hs, &hin, DT, host_now);
         self.step_peers();
     }
 
@@ -303,6 +314,7 @@ impl Rig {
                 Some(_) => {
                     // The new level is built: a fresh game of it, which follows the host from here.
                     p.loading_until = None;
+                    p.loaded += 1;
                     p.s = replica_session();
                     p.rt.rebind(&mut p.s);
                     let input = (p.script)(p.frame);

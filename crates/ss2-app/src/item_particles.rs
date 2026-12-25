@@ -30,6 +30,14 @@ pub(crate) struct ItemParticles {
     live: BTreeMap<EntityId, EffectHandle>,
 }
 
+#[cfg(test)]
+impl ItemParticles {
+    /// What was read of the items, written out (T02-048).
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", self.effects)
+    }
+}
+
 /// The effect the item model at `model_path` shows while it lies there.
 fn alive_effect(files: &mut EffectFiles, vfs: &dyn Vfs, model_path: &str) -> Option<Arc<Effect>> {
     let bytes = vfs.read(&VfsPath::new(model_path).ok()?).ok()?;

@@ -260,6 +260,10 @@ fn broken_and_replayed_datagrams_stop_neither_the_host_nor_the_client() {
                 now += 16_667;
                 host.frame(hg, &NetInput::default(), dt, now);
                 client.frame(cg, &input, dt, now);
+                // Broken answers to its pings can make the host look like another one, whose level it loads.
+                if client.pending_level().is_some() {
+                    client.rebind(cg);
+                }
             }
         };
         frames(&mut host, &mut hg, &mut client, &mut cg, 120);
