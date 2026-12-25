@@ -500,7 +500,11 @@ impl GameplayWorld {
     }
 
     /// A host's script line, shown here (T08-037).
-    pub fn inject_message(&mut self, message: super::ScriptMessage) {
+    pub fn inject_message(&mut self, mut message: super::ScriptMessage) {
+        // The host's character is this machine's own one here.
+        message.puppet = message
+            .puppet
+            .map(|host| self.replica_local_id(host.to_u64()));
         self.flow_push_message(message);
     }
 

@@ -35,6 +35,9 @@ mod city;
 #[path = "campaign_auto_tests.rs"]
 mod auto;
 
+#[path = "campaign_heard_tests.rs"]
+mod heard;
+
 #[path = "campaign_starts_tests.rs"]
 mod starts;
 
@@ -72,8 +75,18 @@ impl Driver {
     /// An app on the real install playing `level` from its chapter called `chapter` (the app's
     /// `--chapter`), or from its first; `None` without game data.
     fn start_at(level: &str, chapter: Option<&str>) -> Option<Self> {
+        Self::start_with(level, chapter, |_, _| {})
+    }
+
+    /// [`Self::start_at`], the app made ready by `with` before it loads the level.
+    fn start_with(
+        level: &str,
+        chapter: Option<&str>,
+        with: impl FnOnce(&mut App, std::sync::Arc<dyn ss2_vfs::Vfs>),
+    ) -> Option<Self> {
         let dir = ss2_testkit::game_data_dir().ok()?;
         let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+        let files = game.shared_vfs();
         let mut a = App::new(
             Settings::for_platform(ss2_core::settings::PlatformClass::current()),
             None,
@@ -81,6 +94,7 @@ impl Driver {
             None,
             Levels::new(Some(game)),
         );
+        with(&mut a, files);
         a.start_level = Some(level.to_string());
         a.start_chapter = chapter.map(str::to_string);
         let mut driver = Self {

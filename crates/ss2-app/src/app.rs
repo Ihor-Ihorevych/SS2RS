@@ -209,7 +209,14 @@ fn level_sounds(
         if let Some(spoken) = &line.sound
             && heard
         {
-            sound.say(&mut playing.sounds, line.speaker, spoken);
+            // T06-069: a character's line comes from where he stands, in his own voice.
+            match line.puppet {
+                Some(who) => {
+                    let world = playing.session.gameplay();
+                    sound.say_as(&mut playing.sounds, vfs, world, who, spoken);
+                }
+                None => sound.say(&mut playing.sounds, line.speaker, spoken),
+            }
         }
         // T09-286: a found secret's jingle.
         if let Some(jingle) = &line.jingle {
@@ -3950,13 +3957,14 @@ impl App {
                         };
                         if let Some((hand, weapon, count, fire_power)) = shot {
                             tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
-                            self.sound
-                                .weapon_fired(&mut playing.sounds, vfs, hand, weapon, count);
                             // T09-480: the shot's clip is stretched to its recoil duration.
                             let recoil = playing
                                 .weapon_cache
                                 .get(vfs, weapon)
                                 .map_or(0.0, |d| recoil_duration(&d.timing, fire_power));
+                            let sounds = &mut playing.sounds;
+                            self.sound
+                                .weapon_fired(sounds, vfs, hand, weapon, count, recoil);
                             let (vm, muzzle) = match hand {
                                 Hand::Right => (playing.viewmodel.as_mut(), &mut playing.muzzle),
                                 Hand::Left => {
@@ -4057,6 +4065,7 @@ impl App {
                 if mode.take_lives_added() > 0 && mode.lives_left().is_some() {
                     let by_score = mode.last_life_by_score();
                     self.hud.extra_life(by_score);
+                    self.sound.extra_life(&mut playing.sounds, by_score);
                 }
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.
@@ -4147,6 +4156,7 @@ impl App {
                     let lives = session.game_mode().lives_left();
                     if playing.team_notes.extra_life(lives) && coop.is_client() {
                         self.hud.extra_life(false);
+                        self.sound.extra_life(&mut playing.sounds, false);
                     }
                 }
                 // T08-061 begin: whom a dead co-op player watches, and the keys that switch.

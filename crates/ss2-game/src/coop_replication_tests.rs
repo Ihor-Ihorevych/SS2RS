@@ -441,6 +441,7 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             stay: 2.0,
             jingle: None,
             clear: false,
+            puppet: None,
         }),
     ]
 }

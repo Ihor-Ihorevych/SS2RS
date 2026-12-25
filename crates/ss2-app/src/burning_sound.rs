@@ -27,7 +27,7 @@ const BURNING_RANGE: SoundRange = SoundRange {
     fall_off: 40.0,
 };
 /// The most burning loops at once. **Chosen.**
-const MAX_LOOPS: usize = 8;
+const MAX_LOOPS: usize = 32;
 /// How long a loop takes to stop.
 const STOP: Duration = Duration::from_millis(150);
 
