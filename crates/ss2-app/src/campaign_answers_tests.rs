@@ -1027,9 +1027,12 @@ impl Try<'_> {
         {
             return Ok(format!("carried {what} in"));
         }
-        for k in 0..8 {
+        // How far before him it hangs is its own; a hoop is smaller than the error.
+        let mut nearest = (f32::MAX, Vec3::ZERO);
+        for k in 0..40 {
             let angle = k as f32 * std::f32::consts::TAU / 8.0;
-            let away = Vec3::new(angle.cos(), 0.0, angle.sin()) * 2.0;
+            let far = [2.0, 1.5, 1.0, 2.5, 3.0][k / 8];
+            let away = Vec3::new(angle.cos(), 0.0, angle.sin()) * far;
             self.d.teleport(area.position + away - Vec3::Y * 1.3);
             for _ in 0..12 {
                 self.d.playing_mut().session.look_at(area.position);
@@ -1037,15 +1040,81 @@ impl Try<'_> {
                 if self.came(asked) > 0 {
                     return Ok(format!("HELD {what} into it"));
                 }
+                let now = self.prop_at(prop);
+                if now.distance(area.position) < nearest.0 {
+                    nearest = (now.distance(area.position), now);
+                }
             }
         }
         let held = self.gameplay().carried_prop() == Some(prop);
+        if held {
+            match self.throw_in(asked, area.position, prop) {
+                Ok(how) => return Ok(format!("{what} {how}")),
+                Err(best) if best.0 < nearest.0 => nearest = best,
+                Err(_) => {}
+            }
+        }
         Err(format!(
-            "carried {what} (still held: {held}), now at {:.1}; half size {:.1}, {} places",
-            self.prop_at(prop),
+            "carried {what} (still held: {held}), at best {:.2} m from its middle, at {:.2}; {:.2?}, half size {:.1}, {} places",
+            nearest.0,
+            nearest.1,
+            area.shape,
             half_size(area),
             spots.len()
         ))
+    }
+
+    /// Throw what he holds at `goal` from several sides, distances and heights of aim; how it
+    /// went in, or how near its middle came to `goal` and where that was.
+    fn throw_in(
+        &mut self,
+        asked: &Asked,
+        goal: Vec3,
+        prop: EntityId,
+    ) -> Result<String, (f32, Vec3)> {
+        let before = self.state();
+        let mut nearest = (f32::MAX, goal);
+        for k in 0..8 * 4 * 14 {
+            let angle = (k / 56) as f32 * std::f32::consts::TAU / 8.0;
+            let far = [4.0, 3.0, 5.5, 7.0][k / 14 % 4];
+            let up = (k % 14) as f32 * 5.0 + 15.0;
+            let away = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let spot = goal + away * far;
+            let Some(feet) = stand_at(self.world(), spot.x, spot.z, goal.y, 8.0) else {
+                continue;
+            };
+            self.put(&before);
+            self.d.teleport(feet);
+            let (sin, cos) = up.to_radians().sin_cos();
+            let look = |t: &mut Self| {
+                let session = &mut t.d.playing_mut().session;
+                let eye = session.feet() + Vec3::Y * 1.6;
+                session.look_at(eye + (Vec3::Y * sin - away * cos) * 20.0);
+            };
+            // It has to come after him first.
+            for _ in 0..40 {
+                look(self);
+                self.frame();
+            }
+            self.d.set_firing(true);
+            for step in 0..150 {
+                if step == 12 {
+                    self.d.set_firing(false);
+                }
+                look(self);
+                self.frame();
+                if self.came(asked) > 0 {
+                    return Ok(format!("THROWN in from {far:.1} m at {up:.0} degrees"));
+                }
+                let now = self.prop_at(prop);
+                if now.distance(goal) < nearest.0 {
+                    nearest = (now.distance(goal), now);
+                }
+            }
+            self.d.set_firing(false);
+        }
+        self.put(&before);
+        Err(nearest)
     }
 
     /// Push `prop` towards `goal` for some seconds, from behind it.
@@ -1130,7 +1199,12 @@ impl Try<'_> {
         let made = there.iter().filter(|p| awaited.contains(&p.spawner));
         let made: Vec<EntityId> = made.map(|p| p.id).collect();
         awaited.extend(made);
-        awaited.retain(|&id| g.puppet(id).is_some());
+        awaited.retain(|&id| g.puppet(id).is_some_and(|p| p.present()));
+        let whom: Vec<String> = awaited.iter().map(|&id| self.what(id)).collect();
+        if !whom.is_empty() {
+            eprintln!("ANSWERS    he kills, for a script: {whom:?}");
+        }
+        let g = self.d.playing_mut().session.gameplay_mut();
         for target in g.damage_targets_mut() {
             let id = target.target_id().0.checked_sub(1).map(EntityId::from_u64);
             if id.is_some_and(|id| awaited.contains(&id)) {
@@ -1176,6 +1250,8 @@ struct Stand {
     then: Vec3,
     yaw: f32,
     pitch: f32,
+    /// What he held.
+    weapon: Option<u16>,
 }
 
 /// The second player of a team.
@@ -1184,13 +1260,16 @@ const GUEST: PlayerSlot = PlayerSlot(1);
 impl Try<'_> {
     fn stand(&mut self) -> Stand {
         // Where he is now if nothing came of it yet.
-        let session = &mut self.d.playing_mut().session;
+        let playing = self.d.playing_mut();
+        let weapon = playing.weapons.as_ref().and_then(PlayerWeapons::current);
+        let session = &mut playing.session;
         let (yaw, pitch) = session.turn_view(ss2_core::math::Vec2::ZERO);
         Stand {
             feet: self.stood.map_or(session.feet(), |s| s.0),
             then: self.stood.map_or(session.feet(), |s| s.1),
             yaw,
             pitch,
+            weapon,
         }
     }
 
@@ -1216,7 +1295,8 @@ impl Try<'_> {
         } = &mut **playing;
         // He holds what the lone player held.
         let mut carry = ss2_game::chapter_start::carry_of(weapons.as_ref(), 300.0, 300.0);
-        if let Some(weapon) = weapons.as_ref().and_then(PlayerWeapons::current) {
+        let weapon = (at.weapon).or_else(|| weapons.as_ref().and_then(PlayerWeapons::current));
+        if let Some(weapon) = weapon {
             // The tool may have put it in his hands; it is not his.
             carry.weapons.entry(weapon.to_string()).or_insert(1);
             carry.preferred_weapon = Some(weapon.to_string());
@@ -1227,7 +1307,6 @@ impl Try<'_> {
             carry.ammo.clear();
         }
         let mut hands = crate::seat_weapons::SeatWeapons::with_team(vec![("guest".into(), carry)]);
-        let weapon = weapons.as_ref().and_then(PlayerWeapons::current);
         if !session.seat_player(GUEST, "guest") {
             return "SILENT: no seat".into();
         }
@@ -1258,7 +1337,7 @@ impl Try<'_> {
         let mut moved = 0.0_f32;
         // By weapon.
         let mut shots = std::collections::BTreeMap::new();
-        for step in 0..if how == How::Shoot { 900 } else { 240 } {
+        for step in 0..if how == How::Shoot { 1020 } else { 240 } {
             // An item can hang where only a jump reaches it.
             if step < 10 && how == How::Pick {
                 let feet = if step < 5 { at.feet } else { at.then };
@@ -1284,13 +1363,25 @@ impl Try<'_> {
                 yaw,
                 pitch,
                 pressed: if presses(step) { press } else { 0 },
-                buttons: if how == How::Shoot { held::FIRE } else { 0 },
+                // A pulled trigger keeps the weapon he came in with.
+                buttons: if how == How::Shoot && step > 120 {
+                    held::FIRE
+                } else {
+                    0
+                },
                 weapon: weapon.map_or(0, |w| w as u8 + 1),
                 ..NetInput::default()
             };
             let inputs = [(PlayerSlot::HOST, NetInput::default()), (GUEST, input)];
             CoopHost::step(session, &inputs, dt);
             hands.step(session, weapon_cache, vfs, dt);
+            if step == 0
+                && how == How::Shoot
+                && let Some(weapons) = hands.of_mut(GUEST)
+            {
+                // Many a chapter takes away what a player comes in with.
+                super::sweep::every_weapon(weapons);
+            }
             for (_, weapon, count) in hands.take_fired() {
                 *shots.entry(weapon).or_insert(0) += count;
             }
@@ -1556,6 +1647,15 @@ fn one_after_another(t: &mut Try, all: &mut Found) {
             quiet = 0;
             done.insert(asked.clone());
             let result = t.bring(how, &asked);
+            if let Err(why) = &result
+                && !all.answered.contains(&asked)
+            {
+                let what = t.what(asked.0);
+                eprintln!(
+                    "ANSWERS    not yet {here} {how:?} {}@{what}: {why}",
+                    asked.1
+                );
+            }
             if result.is_ok() && all.answered.insert(asked.clone()) {
                 all.silent.remove(&asked);
                 let what = t.what(asked.0);

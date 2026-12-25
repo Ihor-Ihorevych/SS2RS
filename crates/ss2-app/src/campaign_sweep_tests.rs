@@ -76,11 +76,15 @@ fn hold(d: &mut Driver, action: &str, pressed: bool) {
     }
 }
 
-/// Every weapon, and ammunition of every kind to its cap.
+/// Give the player [`every_weapon`].
 pub(super) fn give_everything(d: &mut Driver) {
-    let Some(weapons) = d.playing_mut().weapons.as_mut() else {
-        return;
-    };
+    if let Some(weapons) = d.playing_mut().weapons.as_mut() {
+        every_weapon(weapons);
+    }
+}
+
+/// Every weapon, and ammunition of every kind to its cap.
+pub(super) fn every_weapon(weapons: &mut PlayerWeapons) {
     for index in 1..WEAPONS {
         weapons.receive_weapon(index);
     }
