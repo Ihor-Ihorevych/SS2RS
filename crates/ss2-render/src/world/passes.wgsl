@@ -34,7 +34,8 @@ struct Pass {
     // The shade map's tiling.
     shade_uv: vec4<f32>,
     // Reflection's and the normal-mapped program's height map (the parallax variant; read through the detail texture's binding): x the factor on its
-    // channels, y what is added, z 1 = present.
+    // channels, y what is added, z 1 = present. Every program's w: which maps are on the mesh's second coordinates, 1 =
+    // the detail (bump, normal) map, 2 = the shade map, 3 = both (RFC 0013 amendment 62).
     height: vec4<f32>,
 };
 
@@ -113,11 +114,12 @@ struct VertexOut {
     @location(6) to_world_0: vec3<f32>,
     @location(7) to_world_1: vec3<f32>,
     @location(8) to_world_2: vec3<f32>,
-    // The mesh's tangent in the world and the bitangent's sign; w = 0: the mesh has none.
+    // The mesh's tangent in the world and the bitangent's sign; w = 0: the mesh has none. Read by `mesh_tangent` only.
     @location(9) tangent: vec4<f32>,
     // Below 0 for a mirrored placement.
     @location(10) @interpolate(flat) turned: f32,
-    @location(11) lightmap_uv: vec2<f32>,
+    // The lightmap's coordinates, then the mesh's second ones, where the pass reads them.
+    @location(11) other_uv: vec4<f32>,
     // As `world.wgsl`'s: how much of the placement is faded away at its cull distance.
     @location(12) @interpolate(flat) faded: f32,
 };
@@ -128,9 +130,20 @@ fn hidden(front: bool, turned: f32) -> bool {
     return front == (turned < 0.0);
 }
 
-// The shade map's coordinates: its tiling of the mesh's own, or the lightmap's.
+// The coordinates the detail (bump, normal) map is tiled over: the mesh's own or its second ones.
+fn detail_set(f: VertexOut) -> vec2<f32> {
+    return select(f.uv, f.other_uv.zw, abs(params.height.w - 2.0) > 0.5 && params.height.w > 0.5);
+}
+
+// The shade map's coordinates: its tiling of the mesh's own or second ones, or the lightmap's.
 fn shade_uv(f: VertexOut) -> vec2<f32> {
-    return select(tile(f.uv, params.shade_uv), f.lightmap_uv, params.c.w > 0.5);
+    let own = select(f.uv, f.other_uv.zw, params.height.w > 1.5);
+    return select(tile(own, params.shade_uv), f.other_uv.xy, params.c.w > 0.5);
+}
+
+// The mesh's tangent; none for a pass that reads the second coordinates, which come in its place.
+fn mesh_tangent(f: VertexOut) -> vec4<f32> {
+    return select(f.tangent, vec4<f32>(0.0), params.height.w > 0.5);
 }
 
 fn placed(v: VertexIn) -> VertexOut {
@@ -150,7 +163,8 @@ fn placed(v: VertexIn) -> VertexOut {
     out.to_world_1 = vec3<f32>(0.0, 1.0, 0.0);
     out.to_world_2 = vec3<f32>(0.0, 0.0, 1.0);
     out.tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
-    out.lightmap_uv = vec2<f32>(0.0);
+    // For a pass that reads the second coordinates: they come in the tangent's place, the lightmap's after them.
+    out.other_uv = v.tangent.zwxy;
     out.faded = v.sh_6.w;
     return out;
 }
@@ -166,7 +180,7 @@ fn vs_lightmapped(v: VertexIn) -> VertexOut {
     var plain = v;
     plain.tangent = vec4<f32>(0.0);
     var out = placed(plain);
-    out.lightmap_uv = v.tangent.xy;
+    out.other_uv = vec4<f32>(v.tangent.xy, 0.0, 0.0);
     return out;
 }
 
@@ -182,6 +196,8 @@ struct SkinnedIn {
     @location(9) weights: vec4<f32>,
     @location(10) tangent: vec4<f32>,
     @location(11) lightmap_uv: vec2<f32>,
+    // The second coordinates, then the third (not read).
+    @location(12) wide_uv: vec4<f32>,
 };
 
 @vertex
@@ -214,7 +230,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.to_world_1 = skinned_lighting.to_world[1].xyz;
     out.to_world_2 = skinned_lighting.to_world[2].xyz;
     out.tangent = vec4<f32>((model * (skin * vec4<f32>(v.tangent.xyz, 0.0))).xyz, v.tangent.w);
-    out.lightmap_uv = v.lightmap_uv;
+    out.other_uv = vec4<f32>(v.lightmap_uv, v.wide_uv.xy);
     out.faded = skinned_lighting.c[6].w;
     return out;
 }
@@ -247,7 +263,7 @@ fn specular(f: VertexOut) -> vec4<f32> {
     let p = vec3<f32>(f.uv, 1.0);
     let uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
     let diffuse = texel(base_texture, base_sampler, uv, params.b.z);
-    let detail = texel(detail_texture, detail_sampler, tile(f.uv, params.detail_uv), params.b.w);
+    let detail = texel(detail_texture, detail_sampler, tile(detail_set(f), params.detail_uv), params.b.w);
     let shade = texel(shade_texture, shade_sampler, shade_uv(f), params.c.x);
     let lit = camera.fog_range.w > 0.5 && params.b.y < 0.5;
     let light = select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb;
@@ -307,8 +323,8 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     let tint = clamp(select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let facing = max(dot(n, towards_eye), 0.0);
     let opacity = clamp(params.colour.a * (facing * facing * params.a.x + params.a.y), 0.0, 1.0);
-    let frame = uv_frame(f.world, f.uv, n, f.tangent);
-    let bump_uv = tile(f.uv, params.detail_uv);
+    let frame = uv_frame(f.world, detail_set(f), n, mesh_tangent(f));
+    let bump_uv = tile(detail_set(f), params.detail_uv);
     var offset = vec2<f32>(0.0);
     if params.b.x > 0.5 && params.height.z > 0.5 {
         let height = stored(textureSample(detail_texture, detail_sampler, bump_uv).rgb).xy;
@@ -355,8 +371,8 @@ fn distant(n: vec3<f32>, towards: vec3<f32>) -> f32 {
 fn normal_mapped(f: VertexOut) -> vec4<f32> {
     let n = unit(f.normal);
     let towards_eye = unit(camera.eye.xyz - f.world);
-    let frame = uv_frame(f.world, f.uv, n, f.tangent);
-    let normal_uv = tile(f.uv, params.detail_uv);
+    let frame = uv_frame(f.world, detail_set(f), n, mesh_tangent(f));
+    let normal_uv = tile(detail_set(f), params.detail_uv);
     let p = vec3<f32>(f.uv, 1.0);
     let base_uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
     let height = stored(textureSample(detail_texture, detail_sampler, normal_uv).rgb).xy;

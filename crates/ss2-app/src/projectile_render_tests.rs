@@ -37,6 +37,44 @@ fn view(facing: Vec3, velocity: Vec3) -> ProjectileView {
     }
 }
 
+/// T04-154: a part laid over another is drawn by its passes, not as a grey glow; a blended part still glows.
+#[test]
+fn a_part_laid_over_another_is_not_a_glow() {
+    use ss2_render_api::scene_data::{MaterialPass, PassProgram, SpecularMaterial};
+    let pass = MaterialPass {
+        texture: None,
+        alpha: AlphaMode::Opaque,
+        program: PassProgram::Specular(SpecularMaterial {
+            colour: [0.5; 4],
+            specular_colour: [0.5; 3],
+            power: 1.0,
+            gloss: 0.0,
+            full_bright: false,
+            blend: ParticleBlend::Additive,
+            base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+            detail: None,
+            shade: None,
+            animation: None,
+        }),
+        replaces_base: true,
+        double_sided: false,
+        lightmapped: false,
+    };
+    let over = MaterialData {
+        base_color: [1.0, 1.0, 1.0, 0.0],
+        alpha: AlphaMode::Blend,
+        passes: vec![pass],
+        ..MaterialData::FALLBACK
+    };
+    assert!(!glows(&over));
+    let flame = MaterialData {
+        passes: Vec::new(),
+        ..over
+    };
+    assert!(glows(&flame));
+    assert!(!glows(&MaterialData::FALLBACK));
+}
+
 fn forward(visual: &ProjectileVisual, view: &ProjectileView) -> Vec3 {
     rotation_of(visual, view) * Vec3::NEG_Z
 }
