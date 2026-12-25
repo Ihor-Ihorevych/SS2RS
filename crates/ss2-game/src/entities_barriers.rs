@@ -415,6 +415,22 @@ impl BarrierSet {
         self.items.len()
     }
 
+    /// Every face, in world space, of the fields whose box meets the box `lo`..`hi`, and whether the field is a custom
+    /// barrier: what a tool draws or replays (T07-098).
+    #[must_use]
+    pub fn faces_near(&self, lo: Vec3, hi: Vec3) -> Vec<(bool, [Vec3; 3])> {
+        let mut out = Vec::new();
+        for field in &self.items {
+            if field.hi.cmplt(lo).any() || field.lo.cmpgt(hi).any() {
+                continue;
+            }
+            for t in field.triangles.iter() {
+                out.push((field.custom, t.map(|v| field.matrix.transform_point3(v))));
+            }
+        }
+        out
+    }
+
     /// The height of the highest walkable face, no higher than `ceiling`, that a field stopping
     /// `body` has under (or over) the point `at` seen from above: what such a body stands on
     /// when it has walked up a sloped field.

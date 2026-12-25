@@ -130,6 +130,8 @@ struct Arena<'a> {
     level: QueryFilter,
     /// Tell every step of the tries.
     trace: std::cell::Cell<bool>,
+    /// Whether the level's force fields push him (`SS2_STUCK_FIELDS=0` leaves them out).
+    fields: bool,
 }
 
 impl<'a> Arena<'a> {
@@ -163,6 +165,7 @@ impl<'a> Arena<'a> {
             highest,
             level,
             trace: std::cell::Cell::new(false),
+            fields: std::env::var("SS2_STUCK_FIELDS").map_or(true, |v| v != "0"),
         }
     }
 
@@ -208,6 +211,45 @@ impl<'a> Arena<'a> {
         let ray = Ray::new(at, Vec3::NEG_Y)?;
         let hit = self.world.raycast(&ray, down, &self.level)?;
         (!hit.started_overlapping && hit.normal.y > 0.3).then_some(at.y - hit.distance)
+    }
+
+    /// What the body at `feet` touches or is a hair from, in the directions it can move: for the creases (`SS2_STUCK_TRACE`).
+    fn contacts(&self, feet: Vec3) -> String {
+        let r = self.cfg.radius;
+        let top = (self.cfg.height - r).max(r);
+        let shape = Shape::Capsule {
+            half_height: (top - r) * 0.5,
+            radius: r,
+        };
+        let middle = feet + Vec3::Y * ((r + top) * 0.5);
+        let mut out = String::new();
+        let mut dirs = vec![Vec3::NEG_Y, Vec3::Y];
+        for k in 0..8 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            dirs.push(Vec3::new(a.cos(), 0.0, a.sin()));
+            dirs.push(Vec3::new(a.cos(), -0.7, a.sin()).normalize());
+        }
+        for d in dirs {
+            if let Ok(Some(hit)) = self.world.shapecast(&shape, middle, d * 0.06, &self.level) {
+                out += &format!(
+                    "\n    toward ({:.2},{:.2},{:.2}): {}{:.3} m, normal ({:.2},{:.2},{:.2}), material {}",
+                    d.x,
+                    d.y,
+                    d.z,
+                    if hit.started_overlapping {
+                        "OVERLAPS, "
+                    } else {
+                        ""
+                    },
+                    hit.distance,
+                    hit.normal.x,
+                    hit.normal.y,
+                    hit.normal.z,
+                    hit.material.0
+                );
+            }
+        }
+        out
     }
 
     /// The water over `feet`, if any, as the player's walk is given it.
@@ -285,8 +327,30 @@ impl<'a> Arena<'a> {
             }
             let before = walker.position;
             walker.step(self.world, &self.cfg, self.gravity, &input, STEP);
+            // A force field (an updraught, a current) pushes him as it does in the game (`push_by_force_fields`).
+            if self.fields
+                && let Some(velocity) = self.gameplay.step_force_fields(
+                    Some((
+                        PlayerHull::posed(walker.position, walker.crouched()),
+                        walker.velocity,
+                    )),
+                    STEP,
+                )
+            {
+                if velocity.y > walker.velocity.y + 1.0e-3 {
+                    walker.grounded = false;
+                }
+                walker.velocity = velocity;
+            }
             if step % 3 == 0 {
                 seen(walker.position);
+            }
+            if self.trace.get() && step % 60 == 59 {
+                eprintln!(
+                    "STUCK CONTACTS at {}:{}",
+                    at(walker.position),
+                    self.contacts(walker.position)
+                );
             }
             if self.trace.get() {
                 eprintln!(
@@ -422,6 +486,8 @@ struct Params<'a> {
     goal: Option<&'a dyn Fn(Vec3) -> bool>,
     /// Whether the places in the air count for the goal, or only where a try came down.
     goal_in_air: bool,
+    /// Take the cell nearest to this point next (a search for a way there), not the oldest.
+    toward: Option<Vec3>,
 }
 
 struct Asks {
@@ -432,6 +498,8 @@ struct Asks {
     blast: bool,
     /// How many things to be touched are looked for with a fine flood, per start.
     refine: usize,
+    /// The most cells of the search for the way to the next chapter's place.
+    next_cap: usize,
 }
 
 fn key_of(at: Vec3, cell: f32) -> Key {
@@ -470,9 +538,27 @@ fn flood(arena: &Arena<'_>, seeds: &[Vec3], p: &Params<'_>) -> Flood {
         }
     }
     let mut next = 0;
-    while next < f.nodes.len() {
-        let from = next as u32;
-        next += 1;
+    let mut done: Vec<bool> = Vec::new();
+    loop {
+        let from = if let Some(target) = p.toward {
+            let nearest = f
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !done.get(*i).copied().unwrap_or(false))
+                .map(|(i, n)| (i, flat(n.at, target) + 0.5 * (n.at.y - target.y).abs()))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((i, _)) = nearest else { break };
+            i as u32
+        } else {
+            if next >= f.nodes.len() {
+                break;
+            }
+            next += 1;
+            (next - 1) as u32
+        };
+        done.resize(f.nodes.len(), false);
+        done[from as usize] = true;
         let at = f.nodes[from as usize].at;
         let crouched = f.nodes[from as usize].crouched;
         // How far each direction's walk went across, metres.
@@ -767,6 +853,7 @@ fn nowhere_to_be_stuck() {
         power: asked("SS2_STUCK_POWER", 1) != 0,
         blast: asked("SS2_STUCK_BLAST", 1) != 0,
         refine: asked("SS2_STUCK_REFINE", 60),
+        next_cap: asked("SS2_STUCK_NEXT_CAP", 6000),
     };
     let only = std::env::var("SS2_STUCK_CHAPTER").ok();
     let most_starts = asked("SS2_STUCK_STARTS", usize::MAX);
@@ -812,6 +899,141 @@ fn nowhere_to_be_stuck() {
                 ..QueryFilter::default()
             };
             let arena = Arena::new(&world, g, session.scene().gravity, level_filter);
+            if let Ok(spec) = std::env::var("SS2_STUCK_LOOK") {
+                // `x,y,z[,radius]`: what stands round a place: the level's named things, the killers, the heights of the
+                // surfaces round it (which are barrier fields, which are the level's own), and what the body touches there.
+                let v: Vec<f32> = spec
+                    .split(',')
+                    .filter_map(|s| s.trim().parse().ok())
+                    .collect();
+                let p = Vec3::new(v[0], v[1], v[2]);
+                let r = v.get(3).copied().unwrap_or(10.0);
+                eprintln!("STUCK LOOK from {current} at {}, {r} m round", at(p));
+                // The collision models round it, and whether each has its own collision mesh.
+                {
+                    let scene = session.scene();
+                    let mut told: BTreeSet<String> = BTreeSet::new();
+                    for inst in scene.instances.iter().filter(|i| i.collidable) {
+                        let m = &scene.models[inst.model as usize];
+                        let Some(c) = &m.collision else { continue };
+                        let t = &inst.transform;
+                        let mat = Mat4::from_scale_rotation_translation(
+                            t.scale,
+                            t.rotation,
+                            t.translation,
+                        );
+                        if c.positions
+                            .iter()
+                            .any(|v| mat.transform_point3(*v).distance(p) < r)
+                            && told.insert(format!("{} {}", m.name, at(t.translation)))
+                        {
+                            eprintln!(
+                                "STUCK LOOK model {} at {}: {} ({} triangles)",
+                                m.name,
+                                at(t.translation),
+                                if c.from_collision_mesh {
+                                    "its collision mesh"
+                                } else {
+                                    "NO collision mesh: the coarsest render level"
+                                },
+                                c.indices.len() / 3
+                            );
+                        }
+                    }
+                }
+                for (id, field, on, matrix) in g.force_fields() {
+                    let centre = matrix.transform_point3((field.lo + field.hi) * 0.5);
+                    if centre.distance(p) < r + 12.0 {
+                        eprintln!(
+                            "STUCK LOOK force field {} {} at {}: {:.0} N, {:.0} m/s, drag {}, size {:?}, direction {:?}",
+                            g.entity_name(id).unwrap_or("?"),
+                            if on { "on" } else { "off" },
+                            at(centre),
+                            field.force,
+                            field.speed,
+                            field.drag,
+                            field.hi - field.lo,
+                            field.direction,
+                        );
+                    }
+                }
+                for (id, name) in g.named_entities() {
+                    if let Some(pos) = g.entity_position(id)
+                        && pos.distance(p) < r
+                    {
+                        eprintln!(
+                            "STUCK LOOK thing {name} ({}) at {} ({:.1} m)",
+                            g.entity_class_name(id).unwrap_or_else(|| "?".to_owned()),
+                            at(pos),
+                            pos.distance(p)
+                        );
+                    }
+                }
+                for (name, placement, _, reach) in &arena.killers {
+                    let c = placement.w_axis.truncate();
+                    if c.distance(p) < r + reach {
+                        eprintln!("STUCK LOOK killer {name} at {} reach {reach:.1}", at(c));
+                    }
+                }
+                eprintln!("STUCK LOOK fields in the set: {}", fields.len());
+                eprintln!("STUCK LOOK contacts at the place:{}", arena.contacts(p));
+                for ring in [0.5f32, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0] {
+                    let mut row = String::new();
+                    for k in 0..16 {
+                        let a = k as f32 * std::f32::consts::TAU / 16.0;
+                        let o = Vec3::new(p.x + ring * a.cos(), p.y + 6.0, p.z + ring * a.sin());
+                        let ray = Ray::new(o, Vec3::NEG_Y);
+                        let with = ray
+                            .as_ref()
+                            .and_then(|r| arena.world.raycast(r, 14.0, &arena.level));
+                        let bare = ray
+                            .as_ref()
+                            .and_then(|r| session.physics().raycast(r, 14.0, &arena.level));
+                        row += &match with {
+                            Some(h) => format!(
+                                "{:+.1}{}{} ",
+                                6.0 - h.distance,
+                                if h.normal.y < 0.5 { "s" } else { "" },
+                                if bare.is_none_or(|b| (b.distance - h.distance).abs() > 0.05) {
+                                    "B"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            None => "-- ".to_owned(),
+                        };
+                    }
+                    eprintln!(
+                        "STUCK LOOK ring {ring:.1} m (height over the place; s steep, B a barrier field): {row}"
+                    );
+                }
+                // The level's own triangles round it, for a test that is not committed (the file is game content).
+                if let Ok(file) = std::env::var("SS2_STUCK_DUMP_FILE") {
+                    let region =
+                        ss2_physics::geometry::Aabb::new(p - Vec3::splat(r), p + Vec3::splat(r));
+                    let mut text = String::new();
+                    session
+                        .physics()
+                        .static_triangles(&region, Layers::PLATFORM, &mut |t| {
+                            for c in t {
+                                text += &format!("{} {} {} ", c.x, c.y, c.z);
+                            }
+                            text += "\n";
+                        });
+                    std::fs::write(&file, text).expect("the dump file");
+                    let mut walls = String::new();
+                    for (custom, t) in fields.faces_near(p - Vec3::splat(r), p + Vec3::splat(r)) {
+                        walls += &format!("{} ", u8::from(custom));
+                        for c in t {
+                            walls += &format!("{} {} {} ", c.x, c.y, c.z);
+                        }
+                        walls += "\n";
+                    }
+                    std::fs::write(format!("{file}.barriers"), walls).expect("the dump file");
+                    eprintln!("STUCK LOOK triangles written to {file}");
+                }
+                return;
+            }
             if let Ok(spec) = std::env::var("SS2_STUCK_TRACE") {
                 // `x,y,z,direction,how` (how: walk, crouch, jump, run): tell every step of that one try.
                 let v: Vec<&str> = spec.split(',').collect();
@@ -824,15 +1046,20 @@ fn nowhere_to_be_stuck() {
                     "crouch" => How::Crouch,
                     "jump" => How::Jump,
                     "run" => How::RunJump,
+                    "pad" => How::PadStill,
+                    "padforward" => How::PadForward,
                     _ => How::Walk,
                 };
+                // A pad's throw: `x,y,z,direction,pad,vx,vy,vz`.
+                let throw = matches!(how, How::PadStill | How::PadForward)
+                    .then(|| (Vec3::new(num(5), num(6), num(7)), AirControl::default()));
                 let yaw = num(3) * std::f32::consts::TAU / f32::from(asks.dirs);
                 arena.trace.set(true);
                 let o = arena.trial(
                     (Vec3::new(num(0), num(1), num(2)), false),
                     yaw,
                     how,
-                    None,
+                    throw,
                     &mut |_| {},
                 );
                 eprintln!("STUCK TRACE ended {:?} at {}", o.fate, at(o.at));
@@ -877,7 +1104,10 @@ fn nowhere_to_be_stuck() {
             if asks.power && has_speed && has_jump {
                 hows.push(How::Power);
             }
-            if asks.blast {
+            if std::env::var("SS2_STUCK_HOWS").is_ok_and(|h| h == "walk") {
+                // Only what a player does without trying: the walk (the walker jumps up a step of itself).
+                hows = vec![How::Walk, How::Crouch];
+            } else if asks.blast {
                 hows.push(How::Blast);
             }
             let cap = if n_starts == 1 {
@@ -885,6 +1115,79 @@ fn nowhere_to_be_stuck() {
             } else {
                 asks.cap / 3
             };
+            // The way on: can he get from here to the next chapter's place?
+            if let Some(i) = chain.iter().position(|(n, _)| *n == current)
+                && let Some((next_name, place)) = chain.get(i + 1)
+            {
+                let place = *place;
+                let goal = |feet: Vec3| {
+                    flat(feet, place) < GOAL_ACROSS && (feet.y - place.y).abs() < GOAL_UP
+                };
+                let way = flood(
+                    &arena,
+                    &[start],
+                    &Params {
+                        cell: asks.cell,
+                        dirs: asks.dirs,
+                        cap: asks.next_cap,
+                        hows: &[How::Walk, How::Crouch, How::Jump, How::RunJump],
+                        region: None,
+                        goal: Some(&goal),
+                        goal_in_air: false,
+                        toward: Some(place),
+                    },
+                );
+                if way.met {
+                    eprintln!(
+                        "STUCK NEXT ok {level} {current} to {next_name}: {} cells",
+                        way.nodes.len()
+                    );
+                } else {
+                    let closest = way
+                        .nodes
+                        .iter()
+                        .map(|n| n.at)
+                        .min_by(|a, b| a.distance(place).total_cmp(&b.distance(place)))
+                        .map_or(f32::NAN, |n| n.distance(place));
+                    // With every barrier field off (what a script's switching them off would give)?
+                    let mut without = String::new();
+                    if !way.capped {
+                        let bare =
+                            Arena::new(session.physics(), g, session.scene().gravity, level_filter);
+                        let again = flood(
+                            &bare,
+                            &[start],
+                            &Params {
+                                cell: asks.cell,
+                                dirs: asks.dirs,
+                                cap: asks.next_cap,
+                                hows: &[How::Walk, How::Crouch, How::Jump, How::RunJump],
+                                region: None,
+                                goal: Some(&goal),
+                                goal_in_air: false,
+                                toward: Some(place),
+                            },
+                        );
+                        without = format!(
+                            "; with no barrier field: {} ({} cells{})",
+                            if again.met { "REACHED" } else { "still not" },
+                            again.nodes.len(),
+                            if again.capped { ", CAP" } else { "" }
+                        );
+                    }
+                    eprintln!(
+                        "STUCK NEXT {} {level} {current} to {next_name} at {}: {} cells{}, closest {closest:.0} m{without}",
+                        if way.capped {
+                            "NOT COVERED"
+                        } else {
+                            "NOT REACHED"
+                        },
+                        at(place),
+                        way.nodes.len(),
+                        if way.capped { " (CAP)" } else { "" }
+                    );
+                }
+            }
             let flood_began = Instant::now();
             let f = flood(
                 &arena,
@@ -897,6 +1200,7 @@ fn nowhere_to_be_stuck() {
                     region: None,
                     goal: None,
                     goal_in_air: false,
+                    toward: None,
                 },
             );
             capped |= f.capped;
@@ -958,6 +1262,35 @@ fn nowhere_to_be_stuck() {
                         )
                     },
                 );
+                // The way there from the start: how many tries of each kind, and the jumps among them.
+                let mut tries = 0;
+                let mut jumps: Vec<String> = Vec::new();
+                let mut at_node = first;
+                while let Some((from, how, _)) = f.nodes[at_node as usize].via {
+                    tries += 1;
+                    if !matches!(how, How::Walk | How::Crouch) {
+                        let a = f.nodes[from as usize].at;
+                        let b2 = f.nodes[at_node as usize].at;
+                        jumps.push(format!(
+                            "{} {:+.1} m {:.1} across at {}",
+                            how.letter(),
+                            b2.y - a.y,
+                            flat(a, b2),
+                            at(a)
+                        ));
+                    }
+                    at_node = from;
+                }
+                jumps.reverse();
+                let way = format!(
+                    "{way}; {tries} tries from the start, {} not walks{}",
+                    jumps.len(),
+                    if jumps.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{}]", jumps.join("; "))
+                    }
+                );
                 let word = match (goal, size > SMALL_TRAP) {
                     (Some(_), _) => "GOAL",
                     (None, true) => "BIG",
@@ -986,6 +1319,7 @@ fn nowhere_to_be_stuck() {
                             region: None,
                             goal: None,
                             goal_in_air: false,
+                            toward: None,
                         },
                     );
                     let (group2, all2) = groups(&g2.edges);
@@ -1009,8 +1343,26 @@ fn nowhere_to_be_stuck() {
                 if word == "CLOSED" && told > TRAPS_TOLD {
                     continue;
                 }
+                // A force field over it pushes whoever stands in it (the flood does not model that).
+                let pushing = g
+                    .force_fields()
+                    .filter(|(_, field, on, _)| *on && field.force > 0.0)
+                    .filter_map(|(id, field, _, m)| {
+                        let corners = [field.lo, field.hi].map(|c| m.transform_point3(c));
+                        let (flo, fhi) = (corners[0].min(corners[1]), corners[0].max(corners[1]));
+                        let near = Vec3::splat(1.0);
+                        (flo.cmple(hi + near).all() && fhi.cmpge(lo - near).all()).then(|| {
+                            format!(
+                                " FORCE FIELD {} ({:.0} N, {:.0} m/s)",
+                                g.entity_name(id).unwrap_or("?"),
+                                field.force,
+                                field.speed
+                            )
+                        })
+                    })
+                    .collect::<String>();
                 eprintln!(
-                    "STUCK {word} {size} cells {} to {}, reached {way}{}{}{fine}",
+                    "STUCK {word} {size} cells {} to {}, reached {way}{}{pushing}{}{fine}",
                     at(lo),
                     at(hi),
                     goal.map_or(String::new(), |(n, _)| format!(", where {n} begins")),
@@ -1118,6 +1470,7 @@ fn nowhere_to_be_stuck() {
                     b.speed
                 });
                 let yaw = (-dir.x).atan2(-dir.z);
+                let mut dies = false;
                 for how in [How::PadStill, How::PadForward] {
                     let o = arena.trial(
                         (Vec3::new(centre.x, floor, centre.z), false),
@@ -1126,6 +1479,7 @@ fn nowhere_to_be_stuck() {
                         Some((dir * speed, b.air_control)),
                         &mut |_| {},
                     );
+                    dies |= matches!(o.fate, Fate::Dies(_));
                     let word = match &o.fate {
                         Fate::Lands if f.knows(o.at, asks.cell) => {
                             "lands in the flooded area".to_owned()
@@ -1142,8 +1496,14 @@ fn nowhere_to_be_stuck() {
                         Fate::Adrift => "still in the air after the time".to_owned(),
                     };
                     eprintln!(
-                        "STUCK PAD {} at {} {:.0} m/s dir ({:.2}, {:.2}, {:.2}), {}: {} at {} ({:.0} m across, {:+.0} m up)",
+                        "STUCK PAD {}{}{} at {} {:.0} m/s dir ({:.2}, {:.2}, {:.2}), {}: {} at {} ({:.0} m across, {:+.0} m up)",
                         g.entity_name(id).unwrap_or("?"),
+                        if b.active { "" } else { " (not active)" },
+                        if f.knows(Vec3::new(centre.x, floor, centre.z), asks.cell) {
+                            " (he can walk to it)"
+                        } else {
+                            " (not in his flood)"
+                        },
                         at(centre),
                         speed,
                         dir.x,
@@ -1154,6 +1514,39 @@ fn nowhere_to_be_stuck() {
                         at(o.at),
                         flat(o.at, centre),
                         o.at.y - floor
+                    );
+                }
+                if dies {
+                    // Can he walk to it from here at all?
+                    let place = Vec3::new(centre.x, floor, centre.z);
+                    let goal = |feet: Vec3| {
+                        flat(feet, place) < GOAL_ACROSS && (feet.y - place.y).abs() < GOAL_UP
+                    };
+                    let way = flood(
+                        &arena,
+                        &[start],
+                        &Params {
+                            cell: asks.cell,
+                            dirs: asks.dirs,
+                            cap: asks.next_cap,
+                            hows: &[How::Walk, How::Crouch, How::Jump, How::RunJump],
+                            region: None,
+                            goal: Some(&goal),
+                            goal_in_air: false,
+                            toward: Some(place),
+                        },
+                    );
+                    eprintln!(
+                        "STUCK PADWAY {} at {} from {current}: {} ({} cells{})",
+                        g.entity_name(id).unwrap_or("?"),
+                        at(place),
+                        if way.met {
+                            "he can walk to it"
+                        } else {
+                            "NOT REACHED"
+                        },
+                        way.nodes.len(),
+                        if way.capped { ", CAP" } else { "" }
                     );
                 }
             }
@@ -1189,6 +1582,7 @@ fn nowhere_to_be_stuck() {
                             region: None,
                             goal: Some(&out),
                             goal_in_air: false,
+                            toward: None,
                         },
                     );
                     if !g2.met && !g2.deaths.is_empty() {
@@ -1227,8 +1621,27 @@ fn nowhere_to_be_stuck() {
             // What there is to touch: the cells and the jumps' air first, then a fine flood near it.
             let mut budget = asks.refine;
             let mut list = targets(g);
+            // The next chapter's place: the way on, the first thing to ask of every start.
+            if let Some(i) = chain.iter().position(|(n, _)| *n == current)
+                && let Some((next, place)) = chain.get(i + 1)
+            {
+                let place = *place;
+                list.push(Target {
+                    kind: "next chapter",
+                    name: format!("{next} from {current}"),
+                    at: place,
+                    across: GOAL_ACROSS,
+                    touches: Box::new(move |feet| {
+                        flat(feet, place) < GOAL_ACROSS && (feet.y - place.y).abs() < GOAL_UP
+                    }),
+                });
+            }
             // Likely things first.
-            list.sort_by_key(|t| usize::from(t.kind == "area"));
+            list.sort_by_key(|t| match t.kind {
+                "next chapter" => 0,
+                "area" => 2,
+                _ => 1,
+            });
             for t in list {
                 let id = format!("{} {} {}", t.kind, t.name, at(t.at));
                 let entry =
@@ -1272,6 +1685,7 @@ fn nowhere_to_be_stuck() {
                         region: Some((t.at, t.across + 6.0)),
                         goal: Some(&goal),
                         goal_in_air: true,
+                        toward: None,
                     },
                 );
                 if g2.met {

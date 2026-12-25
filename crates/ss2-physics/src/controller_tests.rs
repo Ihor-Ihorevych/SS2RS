@@ -3,6 +3,7 @@
 use super::*;
 use crate::query::QueryWorld;
 use crate::spatial::TriMesh;
+use ss2_core::math::Quat;
 
 const GRAVITY: Vec3 = Vec3::new(0.0, -30.0, 0.0);
 const DT: f32 = 1.0 / 60.0;
@@ -2279,4 +2280,85 @@ fn the_floor_s_grip_scales_starting_and_stopping() {
     assert!((left - 5.29).abs() < 0.1, "{left}");
     assert_eq!(ramps(f32::NAN), ramps(1.0));
     assert_eq!(ramps(-1.0), ramps(1.0));
+}
+
+fn rotated_boxes(boxes: &[(Vec3, Vec3, Quat)]) -> QueryWorld {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for (center, half, rot) in boxes {
+        let base = u32::try_from(vertices.len()).unwrap();
+        for i in 0..8u32 {
+            let local = Vec3::new(
+                if i & 1 == 0 { -half.x } else { half.x },
+                if i & 2 == 0 { -half.y } else { half.y },
+                if i & 4 == 0 { -half.z } else { half.z },
+            );
+            vertices.push(*center + *rot * local);
+        }
+        let faces: [[u32; 4]; 6] = [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ];
+        for [a, b, c, d] in faces {
+            indices.extend([a, b, c, a, c, d].map(|i| base + i));
+        }
+    }
+    let mesh = TriMesh::new(&vertices, &indices).unwrap();
+    let mut w = QueryWorld::new();
+    let n = mesh.triangle_count();
+    w.set_static(mesh, vec![crate::query::PhysMaterialId(0); n])
+        .unwrap();
+    w
+}
+
+/// T07-098: a body that falls while it presses into an inside corner of two walls falls as fast as one beside it. A trace of
+/// two live hangs blamed the crease logic of the slide; on plain geometry it holds, so this keeps it so: every heading of the
+/// wish, the corner turned to four headings, four frame rates. (The two live hangs are bodies pressed between a one-sided
+/// field hull and a wall closer than their own width: no crease, and `docs/SCENARIOS.md` says what they are.)
+#[test]
+fn a_body_that_presses_into_a_corner_falls_as_fast_as_one_beside_it() {
+    let cfg = WalkConfig::PROVISIONAL;
+    let fall = |corner: Option<f32>, heading: f32, rate: f32| {
+        // Two walls whose faces stand at x = 0 and z = 0 (solid over x > 0 and z > 0 apart), turned about the upright axis by
+        // `corner`: an inside corner whose crease is the vertical line through the origin. None: no wall at all.
+        let w = if let Some(corner) = corner {
+            let turn = Quat::from_rotation_y(corner);
+            rotated_boxes(&[
+                (turn * Vec3::new(5.0, 0.0, -5.0), Vec3::new(5.0, 200.0, 10.0), turn),
+                (turn * Vec3::new(-5.0, 0.0, 5.0), Vec3::new(10.0, 200.0, 5.0), turn),
+            ])
+        } else {
+            rotated_boxes(&[(Vec3::new(1000.0, 0.0, 0.0), Vec3::ONE, Quat::IDENTITY)])
+        };
+        let start = Vec3::new(-0.6, 50.0, -0.6);
+        let mut walker = Walker::new(corner.map_or(start, |c| Quat::from_rotation_y(c) * start));
+        let input = WalkInput {
+            wish: Vec2::Y,
+            yaw: heading,
+            ..WalkInput::default()
+        };
+        let dt = 1.0 / rate;
+        for _ in 0..(1.0 * rate) as usize {
+            walker.step(&w, &cfg, GRAVITY, &input, dt);
+        }
+        walker.position.y
+    };
+    for rate in [30.0f32, 60.0, 144.0, 240.0] {
+        for k in 0..16 {
+            let heading = k as f32 * std::f32::consts::TAU / 16.0;
+            let free = fall(None, heading, rate);
+            for c in 0..4 {
+                let corner = c as f32 * std::f32::consts::FRAC_PI_2;
+                let pressed = fall(Some(corner), heading, rate);
+                assert!(
+                    (pressed - free).abs() < 0.3,
+                    "corner {corner} heading {heading} at {rate} Hz: {pressed} against {free}"
+                );
+            }
+        }
+    }
 }
