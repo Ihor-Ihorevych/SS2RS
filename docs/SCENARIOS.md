@@ -367,6 +367,54 @@ to place, so an enemy that had seen him goes to where he was last; he goes to wh
 player would stand (in the thing he is to break, or where a wall of the level moves over him); doors, switches and items
 that need a key or a throw are told to the scripts as done.
 
+## Where the player can get to, and whether he can leave
+
+`crates/ss2-app/src/campaign_stuck_tests.rs` (T07-097) loads a level as the app does (from its start and from each chapter's
+place, with that chapter's doors and barrier fields as they stand then) and floods it with the player's own walker
+(`ss2_physics::controller::Walker`, the level's gravity, its water): from every new cell of a coarse grid it tries 16
+headings walking, crouched, jumping from where he stands and jumping out of a run (and with the serious speed and the serious
+jump when the level has both power-ups). Where a try comes down is a new cell, a death (a killer or the level's heights), a
+place under the floor he started over, or a place inside a wall. A blast (40 m/s, down, up and slanting) is thrown from every
+fifth cell as a probe of the floors only. It tells, per start:
+
+| Line | Meaning |
+|---|---|
+| `STUCK ==== level from chapter at place: N cells` | the flood; `(CAP)` means it stopped at the cap, so the level is only partly flooded |
+| `STUCK CLOSED n cells ... FINE m cells = TRAP` | a group of cells that nothing leads out of, and a finer walk (0.4 m cells) from it also finds no way out and no death: a pit, a notch, a roof; `not a trap` when the fine walk escapes |
+| `STUCK GOAL`, `STUCK BIG` | a closed group where a chapter begins, or one too big to be a notch: where the flood ends |
+| `STUCK THROUGH a floor`, `STUCK INSIDE a wall` | a try whose feet's track went from over a floor to under it and stayed there, or that ended with the body in a wall |
+| `STUCK START chapter: floor x m under his feet` | whether he starts on a floor and not in a wall |
+| `STUCK PAD name ...` | where each launch pad throws him, with the keys let go and with forward held |
+| `STUCK POOL name ...` | a pool (a water box) he cannot leave from the bottom, from five places |
+| `STUCK UNREACHED`, `STUCK NOT COVERED` | an item, a key, a weapon, a secret or a detector area that no cell and no fine walk near it touches, and one that the flood did not come near (cap or budget) |
+| `STUCK REACH level kind: a of b` | the sum |
+
+```sh
+SS2_STUCK_LEVEL=1_2_ApproachingVillage SS2_STUCK_STARTS=1 \
+  cargo test --release -p ss2-app --lib nowhere_to_be_stuck -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_STUCK_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_STUCK_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_STUCK_STARTS` | the most starts per level | all |
+| `SS2_STUCK_CAP` | the most cells of the first start (a later start gets a third) | 15000 |
+| `SS2_STUCK_CELL_CM` | the cell across, centimetres (a cell is half a metre high) | 200 |
+| `SS2_STUCK_DIRS` | headings (8 to 64) | 16 |
+| `SS2_STUCK_REFINE` | the most things per start looked for with a fine walk near them | 60 |
+| `SS2_STUCK_POWER`, `SS2_STUCK_BLAST` | `0` leaves the power-up tries or the blast probes out | on |
+| `SS2_STUCK_TRACE` | `x,y,z,heading,how` (`walk`, `crouch`, `jump`, `run`): tell every step of that one try and the surfaces round it, and stop | none |
+| `SS2_STUCK_PART` | `i/n`: every n-th level from number `i` on | all of them |
+
+A flood of 6000 cells takes four to eight minutes in an optimised build, so most levels are only partly flooded: read the
+`(CAP)` and `NOT COVERED` lines as "not looked at", not as "unreachable". What it cannot judge: a door or a barrier that a
+script opens later is as it stands at that chapter's start; a try starts at rest at the cell's first place; the characters'
+bodies are not in the way; a thing that a script gives or that stands behind something that breaks is `UNREACHED` here.
+Half of the first oddities were the tool's own (a place only a crouch gets to must be started crouched, a walk down a steep
+slope is not a fall through it): look at one with `SS2_STUCK_TRACE` before believing it. What it prints is game content: keep
+it out of the repository.
+
 ## The save audit
 
 `crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays

@@ -130,6 +130,10 @@ macro_rules! exchange_fields {
     };
 }
 
+/// How far above or below the place a player is put from a second player's spot may be, metres: the step
+/// he walks without a fall (T07-097).
+const SPOT_STEP: f32 = 0.6;
+
 /// The original's offset (right, back) in metres of a player from the chapter's start place, by
 /// slot: two rings around it, and (2, 2) for the slots past the table (`docs/re/door-mover-rules.md`
 /// section 10). The table's slot 0 is the first player; here that is the host, who stands on the
@@ -613,14 +617,31 @@ impl PlaySession {
         let right = Vec3::new(cos, 0.0, -sin);
         let back = Vec3::new(sin, 0.0, cos);
         let offset = right * a + back * b;
-        // A spot inside a wall: half the way, else where the chapter puts the body.
+        // A spot inside a wall or over nothing: half the way, else where the chapter puts the body.
+        // (A chapter that starts in the air, as one that drops him in does, has no floor to ask for.)
+        let on_floor = self.floor_near(self.walker.position);
         for scale in [1.0, 0.5] {
             let to = self.walker.position + offset * scale;
-            if self.physics_free_at(to) {
+            if self.physics_free_at(to) && (!on_floor || self.floor_near(to)) {
                 self.teleport(to);
                 break;
             }
         }
+    }
+
+    /// Whether there is a floor to stand on at `feet`, the height of the place he is put from
+    /// give or take [`SPOT_STEP`]: not over a drop or a pit (T07-097).
+    fn floor_near(&self, feet: Vec3) -> bool {
+        let from = self.walker.position.y;
+        let up = Vec3::new(feet.x, from + SPOT_STEP, feet.z);
+        let hit = ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            up,
+            Vec3::NEG_Y,
+            2.0 * SPOT_STEP,
+            &ss2_physics::query::QueryFilter::default(),
+        );
+        hit.is_some_and(|h| !h.started_overlapping && h.normal.y > 0.5)
     }
 
     /// A teammate of the player who put the level back to the chapter: he starts it again where
