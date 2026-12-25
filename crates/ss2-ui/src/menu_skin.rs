@@ -608,6 +608,22 @@ impl MenuSkin {
         Self::line(out, font, text, at, height, align, color, CANVAS_W);
     }
 
+    /// The mark that says a list goes on above ("^") or below ("v") what is in view, at the place of a small text whose top
+    /// is `y`. For a finger it is large (`finger::mark`), around the same middle.
+    pub(crate) fn more_mark(
+        out: &mut HudFrame,
+        verdana: &BitmapFont,
+        mark: &str,
+        x: f32,
+        y: f32,
+        align: HAlign,
+    ) {
+        let small = DESCRIPTION_SCALE * 0.8;
+        let scale = finger::mark(small);
+        let y = y - verdana.line_height() as f32 * (scale - small) / 2.0;
+        Self::text(out, verdana, scale, mark, x, y, align, PALE_BLUE);
+    }
+
     /// The focused row's strip: white at half strength, fading out over the quarter at each end.
     fn highlight(out: &mut HudFrame, rect: Rect) {
         const STEPS: u8 = 32;
@@ -754,25 +770,16 @@ impl MenuSkin {
             && let Some(stack) = finger_stack(screen)
         {
             let first = stack.first(menu.scroll());
-            let arrow = |text: &str, y: f32, out: &mut HudFrame| {
-                let at = Vec2 { x: 595.0 * SX, y };
-                let height = verdana.line_height() as f32 * DESCRIPTION_SCALE * 0.8 * SY;
-                Self::line(
-                    out,
-                    verdana,
-                    text,
-                    at,
-                    height,
-                    HAlign::Right,
-                    PALE_BLUE,
-                    CANVAS_W,
-                );
+            // Right of the first and the last line in view, where nothing else is.
+            let mark = |text: &str, row: usize, out: &mut HudFrame| {
+                let middle = stack.top + (row as f32 + 0.5) * stack.pitch;
+                Self::more_mark(out, verdana, text, 603.0, middle / SY - 10.0, HAlign::Left);
             };
             if first > 0 {
-                arrow("^", stack.top - 40.0, out);
+                mark("^", 0, out);
             }
             if first + rows < count {
-                arrow("v", stack.top + rows as f32 * stack.pitch + 4.0, out);
+                mark("v", rows - 1, out);
             }
         }
 
@@ -1003,30 +1010,20 @@ impl MenuSkin {
         let (arrow_x, small) = (587.0, DESCRIPTION_SCALE * 0.8);
         // (At the first and the last row shown: the original's rows are 22 units apart from 124.)
         if view.more_above {
-            let y = view.rows.first().map_or(124.0 * SY, |r| r.rect.y) / SY;
-            Self::text(
-                out,
-                verdana,
-                small,
-                "^",
-                arrow_x,
-                y,
-                HAlign::Left,
-                PALE_BLUE,
-            );
+            let y = view
+                .rows
+                .first()
+                .map_or(124.0 * SY, |r| finger::mark_top(r.rect, 10.0 * SY))
+                / SY;
+            Self::more_mark(out, verdana, "^", arrow_x, y, HAlign::Left);
         }
         if view.more_below {
-            let y = view.rows.last().map_or(124.0 * SY, |r| r.rect.y) / SY;
-            Self::text(
-                out,
-                verdana,
-                small,
-                "v",
-                arrow_x,
-                y,
-                HAlign::Left,
-                PALE_BLUE,
-            );
+            let y = view
+                .rows
+                .last()
+                .map_or(124.0 * SY, |r| finger::mark_top(r.rect, 10.0 * SY))
+                / SY;
+            Self::more_mark(out, verdana, "v", arrow_x, y, HAlign::Left);
         }
 
         for button in &view.buttons {

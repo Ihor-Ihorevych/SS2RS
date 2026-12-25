@@ -67,11 +67,11 @@ impl MenuSkin {
         // The arrows at the ends of the list (the original's two arrow buttons, centred over and under it).
         if view.more_above {
             let up = HAlign::Center;
-            Self::text(out, verdana, small, "^", 320.0, 97.0, up, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", 320.0, 97.0, up);
         }
         if view.more_below {
             let down = HAlign::Center;
-            Self::text(out, verdana, small, "v", 320.0, 384.0, down, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", 320.0, 384.0, down);
         }
 
         // The button bar: back at the left, the choice at the right, what else the keys do between them.

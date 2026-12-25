@@ -86,10 +86,10 @@ impl MenuSkin {
             }
         }
         if view.more_above {
-            Self::text(out, verdana, small, "^", 320.0, 97.0, middle, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", 320.0, 97.0, middle);
         }
         if view.more_below {
-            Self::text(out, verdana, small, "v", 320.0, 384.0, middle, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", 320.0, 384.0, middle);
         }
         let height = verdana.line_height() as f32 * small * SY;
         for (i, line) in view.hints.iter().enumerate() {

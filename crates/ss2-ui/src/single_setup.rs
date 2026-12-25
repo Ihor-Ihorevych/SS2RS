@@ -355,13 +355,16 @@ impl SetupScreen {
                 self.rect(self.first),
                 self.rect(self.first + Self::visible() - 1),
             );
+            let size = finger::mark(32.0);
+            let mut mark = |s: &'static str, r: Rect| {
+                let (x, y) = (r.x + r.w + 24.0, r.y + (r.h - size) / 2.0);
+                text(x, y, s.into(), size, theme::TEXT, TextAlign::Left);
+            };
             if self.first > 0 {
-                let at = first.x + first.w + 24.0;
-                text(at, first.y, "^".into(), 32.0, theme::TEXT, TextAlign::Left);
+                mark("^", first);
             }
             if self.first + Self::visible() < START {
-                let at = last.x + last.w + 24.0;
-                text(at, last.y, "v".into(), 32.0, theme::TEXT, TextAlign::Left);
+                mark("v", last);
             }
         }
         if self.warns() {

@@ -117,6 +117,25 @@ pub fn taller_toward(rect: Rect, toward: f32) -> Rect {
     }
 }
 
+/// How many times larger the mark that says "the list goes on" is drawn for a finger: on a phone it is the only sign that a
+/// list has to be dragged, and at the size of the original's it is a speck.
+pub const MARK_SCALE: f32 = 2.4;
+
+/// The size of that mark: `base`, or [`MARK_SCALE`] times that for a finger.
+pub fn mark(base: f32) -> f32 {
+    if on() { base * MARK_SCALE } else { base }
+}
+
+/// The top of the small text that marks a row (`rect`) as the last in view, `half` being half its height: the row's own top,
+/// as the original's low rows have it, and the middle of a finger's tall one.
+pub fn mark_top(rect: Rect, half: f32) -> f32 {
+    if on() {
+        rect.y + rect.h / 2.0 - half
+    } else {
+        rect.y
+    }
+}
+
 /// The middle of `rect`.
 pub fn centre(rect: Rect) -> Vec2 {
     Vec2 {
