@@ -458,3 +458,89 @@ fn a_replica_makes_the_rider_the_host_reports() {
     assert_eq!(client.puppet_count(), count, "told again, made once");
     assert_eq!(client.replica_local_id(rider.to_u64()), local);
 }
+
+/// T08-116: a rider whose seat does not take it along falls off when its ride dies and fights on, on foot. A guest
+/// who saw it seated has it off the ride, and one who joins after that has it too: for a ride the level placed and for
+/// one a spawner made.
+#[test]
+fn a_replica_has_the_rider_that_fell_off_its_ride() {
+    const RIDER: &str = "Content/Test/NPCs/Rider.ep";
+    let record = |id: u32| {
+        ride_record(id).member(
+            "SPuppetEntity",
+            "en_hcpInstanceMounts",
+            RecordValue::Ref(Some(7)),
+        )
+    };
+    let spawner = Record {
+        placement: Some(Transform::from_translation([5.0, 0.0, 0.0])),
+        ..Record::new(100, "SSpawnerEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(100))
+    .member("SSpawnerEntity", "1", RecordValue::Int(1))
+    .member("SSpawnerEntity", "2", RecordValue::Int(1))
+    .member("SSpawnerEntity", "120", RecordValue::Ref(Some(200)));
+    let setup = |world: &mut GameplayWorld, spawned: bool| {
+        world.set_ride_profile(RIDE, profile(0));
+        let list = Record::new(7, "CCharacterMounts").member(
+            "CCharacterMounts",
+            "cm_acmMounts",
+            RecordValue::List(vec![RecordValue::Ref(Some(8))]),
+        );
+        let mount = Record::new(8, "CCharacterMount").member(
+            "CCharacterMount",
+            "cm_pppPuppetParams",
+            RecordValue::File(RIDER.into()),
+        );
+        world.set_mount_objects(&[(7, list), (8, mount)].into_iter().collect());
+        let records = if spawned {
+            vec![spawner.clone(), record(200)]
+        } else {
+            vec![record(1)]
+        };
+        world.spawn_records(&records).entities[0].1.unwrap()
+    };
+    for spawned in [false, true] {
+        let mut host = GameplayWorld::new();
+        let first = setup(&mut host, spawned);
+        let ride = if spawned {
+            host.trigger_spawner_spawn_one(first)
+                .expect("the spawner makes the ride")
+        } else {
+            first
+        };
+        host.think_rides(&QueryWorld::new(), DT);
+        let rider = host.rider_on_seat(ride, "Seat").expect("mounted");
+        let mut guest = GameplayWorld::new();
+        guest.set_replica_mode(true);
+        setup(&mut guest, spawned);
+        assert_eq!(guest.replica_apply(&host.replica_capture()), 0);
+        let seated = guest.replica_local_id(rider.to_u64());
+        assert!(guest.ride_of(seated).is_some(), "spawned {spawned}");
+
+        kill_ride(&mut host, ride);
+        let _ = host.sync_deaths();
+        assert!(host.puppet(rider).is_some() && host.puppet(ride).is_none());
+        assert_eq!(host.ride_of(rider), None);
+        let told = host.replica_capture();
+        let sent = told.puppets.iter().find(|p| p.id == rider).expect("sent");
+        assert_eq!(sent.spawner, first, "spawned {spawned}");
+
+        assert_eq!(guest.replica_apply(&told), 0);
+        assert_eq!(guest.replica_local_id(rider.to_u64()), seated);
+        assert!(guest.puppet(seated).is_some());
+        assert_eq!(guest.ride_of(seated), None, "off it, spawned {spawned}");
+
+        let mut late = GameplayWorld::new();
+        late.set_replica_mode(true);
+        setup(&mut late, spawned);
+        for _ in 0..2 {
+            assert_eq!(late.replica_apply(&told), 0, "spawned {spawned}");
+            let local = late.replica_local_id(rider.to_u64());
+            let there = late.puppet(local).expect("the late one has it");
+            assert_eq!(there.params_path.as_deref(), Some(RIDER));
+            assert_eq!(late.ride_of(local), None, "spawned {spawned}");
+            assert_eq!(late.puppet_count(), told.puppets.len(), "nobody twice");
+        }
+    }
+}

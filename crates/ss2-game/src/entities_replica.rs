@@ -189,11 +189,15 @@ impl GameplayWorld {
     }
 
     /// The spawner of `id`; for a rider no spawner made (a ride's rider is made by the ride's own
-    /// think), the ride it sits in, so that a replica can make it too (T08-116).
+    /// think), the ride it sits in, or once it has fallen off what the ride came from, so that a
+    /// replica can make it too (T08-116).
     fn spawner_or_ride_of(&self, id: EntityId) -> EntityId {
         let spawner = self.spawner_of(id);
         if spawner.is_null() {
-            self.ride_of(id).map_or(EntityId::NULL, |(ride, _)| ride)
+            self.ride_of(id)
+                .map(|(ride, _)| ride)
+                .or_else(|| self.placed_with(id))
+                .unwrap_or(EntityId::NULL)
         } else {
             spawner
         }
@@ -328,7 +332,7 @@ impl GameplayWorld {
         let Some(setup) = self.spawner_setups.get(&spawner) else {
             // T08-116: no spawner: the host's own think seated it in a ride (`spawner` is that ride).
             let ride = self.replica_resolve(spawner.to_u64())?;
-            let local = self.replica_make_rider(ride, kind)?;
+            let local = self.replica_make_rider(ride, kind, position)?;
             self.replica_tie(host.to_u64(), local);
             return Some(local);
         };
@@ -351,6 +355,29 @@ impl GameplayWorld {
                 .cloned(),
             None => Some(std::sync::Arc::clone(&setup.template)),
         };
+        if template.as_ref().is_none_or(|t| template_kind(t) != kind) {
+            // T08-116: a rider that has fallen off is no spawnee: the spawner made its ride.
+            let ride = match setup
+                .extras
+                .multi
+                .as_ref()
+                .filter(|m| !m.templates.is_empty())
+            {
+                Some(multi) => multi
+                    .templates
+                    .iter()
+                    .map(|(r, _)| r)
+                    .find(|r| self.has_rider_of(r, kind))
+                    .cloned(),
+                None => Some(std::sync::Arc::clone(&setup.template)),
+            };
+            if let Some(ride) = ride
+                && let Some(local) = self.replica_make_fallen_rider(&ride, kind, position)
+            {
+                self.replica_tie(host.to_u64(), local);
+                return Some(local);
+            }
+        }
         let Some(template) = template else {
             // The snapshot lists the entity again, so this is tried again at every snapshot: say
             // so once per spawner and kind, not at every one.
@@ -448,6 +475,11 @@ impl GameplayWorld {
         }
         let same = EntityId::from_u64(host);
         (!self.replica_made.contains(&same)).then_some(same)
+    }
+
+    /// Whether `local` was made here for an entity of the host's, and not placed by the level.
+    pub(super) fn replica_made_here(&self, local: EntityId) -> bool {
+        self.replica_made.contains(&local)
     }
 
     /// `local` was made here for the host's entity `host`.
@@ -572,6 +604,7 @@ impl GameplayWorld {
             };
             seen.insert(local);
             apply_puppet(p, n);
+            self.replica_keep_seated(local, n.spawner);
             self.tools_follow(local, &n.tools);
             match n.burning {
                 0 => self.replica_burning.remove(&local),
@@ -606,6 +639,7 @@ impl GameplayWorld {
                 let _ = self.model.destroy(*id);
             }
             self.roster_serial += 1;
+            self.replica_rides_gone(&gone);
             self.replica_untie(&gone);
         }
         missed
