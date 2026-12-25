@@ -24,10 +24,15 @@ use std::collections::{BTreeMap, BTreeSet};
 const SETTLES: f32 = 10.0;
 /// How far a player shoots, metres.
 const SHOOTS: f32 = 100.0;
+/// Seconds somebody may take to where a script waits for him.
+const ARRIVES: f32 = 120.0;
+/// Seconds after which a chapter that ends by itself has done so.
+const SAFETY: f32 = 700.0;
 /// His eyes over his feet, metres.
 const EYES: f32 = 1.7;
-/// A part of the level smaller than this is no place he stays in, square metres.
-const PART: f32 = 25.0;
+/// A part of the level smaller than this is no place he stays in, square metres. The mesh, made for
+/// the enemies, has pockets that only a jump leads out of.
+const PART: f32 = 120.0;
 /// How far apart the places looked from in one node of the mesh are, metres.
 const SPOTS: f32 = 6.0;
 /// A drop deeper than this is no way, metres.
@@ -56,6 +61,10 @@ struct Ways {
 
 /// Where he can get to now.
 struct Land {
+    /// The place before each on that way.
+    before: Vec<Option<usize>>,
+    /// Over which point he gets into each, where the mesh knows no way.
+    leap: Vec<Option<Vec3>>,
     /// Metres of walking to each node.
     way: Vec<Option<f32>>,
     /// The part each node belongs to: within one he can go from anywhere to anywhere.
@@ -91,7 +100,13 @@ struct Runner<'a> {
     chapters: BTreeSet<String>,
     /// Where each friend stood a second ago.
     friends: BTreeMap<EntityId, Vec<f32>>,
+    /// Since when a script has waited for somebody to get to a place of his.
+    arrivals: BTreeMap<(EntityId, String), f32>,
     sums: BTreeMap<String, usize>,
+    /// The chapter in which he was last put to a place he could not get to.
+    jumped: String,
+    /// The leaps he has tried on his own legs, from node to node, and whether he got over.
+    leaps: BTreeMap<(usize, usize), bool>,
 }
 
 impl Ways {
@@ -262,10 +277,11 @@ impl Runner<'_> {
         let broken = g
             .static_breakables()
             .any(|b| b.entity.to_u64() == collider.0 && b.damageable());
-        if broken {
+        let id = EntityId::from_u64(collider.0);
+        // Crates and barrels break, and what does not is pushed or jumped over.
+        if broken || g.prop(id).is_some() {
             return None;
         }
-        let id = EntityId::from_u64(collider.0);
         let class = g
             .model()
             .world()
@@ -283,6 +299,8 @@ impl Runner<'_> {
     fn land(&self) -> Land {
         let nodes = &self.nav.mesh().nodes;
         let mut land = Land {
+            before: vec![None; nodes.len()],
+            leap: vec![None; nodes.len()],
             way: vec![None; nodes.len()],
             part: vec![None; nodes.len()],
             parts: Vec::new(),
@@ -326,6 +344,23 @@ impl Runner<'_> {
             }
             None
         };
+        // The same past what stands alone on the floor: a rock, a pillar.
+        let round = |from: Vec3, to: Vec3| -> Option<(String, Vec3)> {
+            let (what, at) = leg(from, to, &moving)?;
+            if !what.starts_with("door") && !what.starts_with("a barrier") {
+                let line = to - from;
+                let side = line.cross(Vec3::Y).normalize_or_zero();
+                let along = (at - from).dot(line) / line.length_squared().max(0.01);
+                for aside in [1.5, -1.5, 3.0, -3.0] {
+                    let via = from + line * along + side * aside;
+                    let free = |a: Vec3, b: Vec3| leg(a, b, &level_filter()).is_none();
+                    if free(from, via) && free(via, to) {
+                        return None;
+                    }
+                }
+            }
+            Some((what, at))
+        };
         let mut to: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
         land.way[start] = Some(0.0);
         let mut queue = std::collections::VecDeque::from([start]);
@@ -339,12 +374,16 @@ impl Runner<'_> {
             for (b, point, drop) in links.chain(drops) {
                 let (x, z) = (point.x, point.z);
                 let (up, down) = (nodes[at].height_at(x, z), nodes[b].height_at(x, z));
-                if down - up >= HE_CLIMBS {
+                if down - up >= HE_CLIMBS || (drop && self.leaps.get(&(at, b)) == Some(&false)) {
                     continue;
                 }
                 let (here, there) = (Vec3::new(x, up, z), Vec3::new(x, down, z));
-                let mut stop = leg(nodes[at].center(), here, &moving)
-                    .or_else(|| leg(there, nodes[b].center(), &moving));
+                // Each a little past the edge: a shut door may stand right on it.
+                let past = |from: Vec3, to: Vec3| {
+                    to + (to - from).normalize_or_zero() * from.distance(to).min(0.6)
+                };
+                let (a, c) = (nodes[at].center(), nodes[b].center());
+                let mut stop = round(a, past(a, here)).or_else(|| round(past(c, there), c));
                 if stop.is_none() && drop {
                     // No link says that nothing of the level stands between the two.
                     let over = Vec3::Y * (up.max(down) - up);
@@ -366,6 +405,8 @@ impl Runner<'_> {
                 if land.way[b].is_none() {
                     let long = nodes[at].center().distance(nodes[b].center());
                     land.way[b] = Some(so_far + long);
+                    land.before[b] = Some(at);
+                    land.leap[b] = drop.then_some(point);
                     queue.push_back(b);
                 }
             }
@@ -377,14 +418,14 @@ impl Runner<'_> {
     }
 
     /// The parts of `land` from which a shot meets `p`, and the way to the nearest such place.
-    fn shots(&self, land: &Land, p: &PuppetRuntime) -> (BTreeSet<usize>, f32) {
+    fn shots(&self, land: &Land, p: &PuppetRuntime) -> (BTreeSet<usize>, Option<usize>) {
         let world = self.d.session().collision_world();
         let slack = p.hull.radius.max(0.5);
         let aims = [
             p.shoot_target(),
             p.position + Vec3::Y * (p.hull.top - 0.2).max(0.2),
         ];
-        let (mut parts, mut nearest) = (BTreeSet::new(), f32::MAX);
+        let (mut parts, mut nearest, mut from) = (BTreeSet::new(), f32::MAX, None);
         for (i, spots) in self.ways.spots.iter().enumerate() {
             let (Some(way), Some(part)) = (land.way[i], land.part[i]) else {
                 continue;
@@ -399,10 +440,12 @@ impl Runner<'_> {
             });
             if hit {
                 parts.insert(part);
-                nearest = nearest.min(way);
+                if way < nearest {
+                    (nearest, from) = (way, Some(i));
+                }
             }
         }
-        (parts, nearest)
+        (parts, from)
     }
 
     /// The parts he may be in and from which he can never shoot who is shot from `shots`.
@@ -412,7 +455,8 @@ impl Runner<'_> {
             .collect()
     }
 
-    /// The enemies alive that a script waits for the death of.
+    /// The enemies alive that a script waits for the death of, bosses left out: their fights have
+    /// scripts of their own that bring them on.
     fn awaited(&self) -> Vec<EntityId> {
         let g = self.g();
         let mut spawners = BTreeSet::new();
@@ -427,6 +471,7 @@ impl Runner<'_> {
         }
         g.alive_puppets()
             .filter(|p| p.present() && p.alignment == Alignment::Evil && !p.passive)
+            .filter(|p| g.boss().is_none_or(|(boss, _)| boss != p.entity))
             .filter(|p| own.contains(&p.entity) || spawners.contains(&g.spawner_of(p.entity)))
             .map(|p| p.entity)
             .collect()
@@ -434,6 +479,7 @@ impl Runner<'_> {
 
     /// Look at who is there: who is new, who is one too many, which friend fell.
     fn look(&mut self) {
+        self.late();
         let chapter = self.chapter();
         self.chapters.insert(chapter);
         let now = self.d.time();
@@ -477,7 +523,17 @@ impl Runner<'_> {
                 self.friends.remove(&p.entity);
                 continue;
             }
+            // One that comes down on a rope or a glider has not stood yet.
+            let does = doing(p);
+            let stands = does.contains("ground Standing");
             let was = self.friends.entry(p.entity).or_default();
+            // A lift takes him down.
+            if does.contains("Standing(Platform") {
+                was.clear();
+            }
+            if was.is_empty() && !stands {
+                continue;
+            }
             was.push(p.position.y);
             if was.len() > 10 {
                 was.remove(0);
@@ -488,11 +544,63 @@ impl Runner<'_> {
             }
         }
         for (id, from, at) in fell {
+            let g = self.g();
+            let awaited: Vec<String> = g
+                .macros()
+                .awaited_events()
+                .into_iter()
+                .filter(|(who, _)| *who == id)
+                .map(|(_, event)| event)
+                .collect();
+            let Some(p) = g.puppet(id) else {
+                continue;
+            };
             eprintln!(
-                "BEHIND FRIEND FALLS {}/{} {} from {from:.1} to {at:.1}",
+                "BEHIND FRIEND FALLS {}/{} {} {} from {from:.1} to {at:.1}, awaited {awaited:?}\n    {}",
                 self.level,
                 self.chapter(),
-                self.name(id)
+                self.name(id),
+                file_name(p.params_path.as_deref()),
+                doing(p)
+            );
+        }
+    }
+
+    /// Say who has not got in [`ARRIVES`] to where a script waits for him.
+    fn late(&mut self) {
+        let (now, g) = (self.d.time(), self.g());
+        let waited: Vec<(EntityId, String)> = g
+            .macros()
+            .awaited_events()
+            .into_iter()
+            .filter(|(id, event)| event.ends_with("Reached") && g.puppet(*id).is_some())
+            .collect();
+        self.arrivals.retain(|a, _| waited.contains(a));
+        for a in waited {
+            let since = *self.arrivals.entry(a.clone()).or_insert(now);
+            if now - since < ARRIVES {
+                continue;
+            }
+            self.arrivals.insert(a.clone(), f32::MAX);
+            // A script that waits for it every time waits on after the last.
+            let mut told = self.d.events.iter().zip(&self.d.objects);
+            if told.any(|((_, e), &o)| o == Some(a.0) && e.starts_with(&format!("{}@", a.1))) {
+                continue;
+            }
+            let g = self.g();
+            let Some(p) = g.puppet(a.0).filter(|p| p.alive) else {
+                continue;
+            };
+            eprintln!(
+                "BEHIND LATE {}/{} {}@{} {:?} {} at {:.1}\n    {}",
+                self.level,
+                self.chapter(),
+                a.1,
+                self.name(a.0),
+                p.alignment,
+                file_name(p.params_path.as_deref()),
+                p.position,
+                doing(p)
             );
         }
     }
@@ -665,25 +773,35 @@ impl Runner<'_> {
     /// Do the next thing the scripts wait for, the nearest first; with `anyhow` also one he cannot
     /// get to. `false` if there is none.
     fn go_on(&mut self, anyhow: bool) -> bool {
-        let land = self.land();
         let feet = self.d.session().feet();
-        let mut best: Option<(f32, EntityId, String, Result<Vec3, String>)> = None;
-        for (id, event) in self.goals() {
-            let place = self.place(&land, id, &event);
-            if place.is_err() != anyhow {
-                continue;
+        let (land, (far, id, event, place)) = loop {
+            let land = self.land();
+            let mut best: Option<(f32, EntityId, String, Result<Vec3, String>)> = None;
+            for (id, event) in self.goals() {
+                let place = self.place(&land, id, &event);
+                // What was lying there is picked up already.
+                if place.is_err() != anyhow || place.as_ref().is_err_and(|e| e == "no item") {
+                    continue;
+                }
+                let to = place.clone().ok();
+                let far = to
+                    .or_else(|| self.g().entity_position(id))
+                    .map_or(f32::MAX, |at| at.distance(feet));
+                if best.as_ref().is_none_or(|(b, ..)| far < *b) {
+                    best = Some((far, id, event, place));
+                }
             }
-            let to = place.clone().ok();
-            let far = to
-                .or_else(|| self.g().entity_position(id))
-                .map_or(f32::MAX, |at| at.distance(feet));
-            if best.as_ref().is_none_or(|(b, ..)| far < *b) {
-                best = Some((far, id, event, place));
+            let Some(best) = best else {
+                return false;
+            };
+            let node = best.3.as_ref().ok().and_then(|&to| self.nav.node_at(to));
+            if node.is_none_or(|node| self.gets_there(&land, node)) {
+                break (land, best);
             }
-        }
-        let Some((far, id, event, place)) = best else {
-            return false;
         };
+        if anyhow {
+            self.jumped = self.chapter();
+        }
         if anyhow || self.asks.all {
             let shut: Vec<String> = land
                 .shut
@@ -704,6 +822,18 @@ impl Runner<'_> {
                     String::new()
                 }
             );
+        }
+        if anyhow && let Some(to) = self.g().entity_position(id) {
+            // How near he gets to it.
+            let reached: Vec<usize> = (0..land.way.len())
+                .filter(|&i| land.way[i].is_some())
+                .collect();
+            let near = self.nearest_of(&reached, to);
+            eprintln!("BEHIND   at most {}", self.told(&land, near));
+        }
+        let node = place.as_ref().ok().and_then(|&to| self.nav.node_at(to));
+        if let Some(node) = node.filter(|_| self.asks.all) {
+            eprintln!("BEHIND   way {}", self.told(&land, node));
         }
         self.tried.insert((id, event.clone()));
         let seen = format!("{event}@{}", self.g().entity_name(id).unwrap_or("?"));
@@ -731,17 +861,131 @@ impl Runner<'_> {
         true
     }
 
+    /// The one of `these` nodes whose middle is nearest to `to`.
+    fn nearest_of(&self, these: &[usize], to: Vec3) -> usize {
+        let far = |i: &usize| self.nav.mesh().nodes[*i].center().distance(to);
+        let nearest = these.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+        *nearest.expect("a part has nodes")
+    }
+
+    /// The way to `node`, a place every ten metres.
+    fn told(&self, land: &Land, node: usize) -> String {
+        let nodes = &self.nav.mesh().nodes;
+        let mut way = vec![nodes[node].center()];
+        let mut at = node;
+        while let Some(before) = land.before[at] {
+            at = before;
+            let here = nodes[at].center();
+            if here.distance(way[way.len() - 1]) > 10.0 || land.before[at].is_none() {
+                way.push(here);
+            }
+        }
+        way.reverse();
+        let way: Vec<String> = way.iter().map(|p| format!("{p:.0}")).collect();
+        way.join(" ")
+    }
+
     /// As far from here as he gets.
     fn go_far(&mut self) {
-        let land = self.land();
-        let far = |i: &usize| land.way[*i].filter(|w| *w < 400.0);
-        let last = (0..land.way.len())
-            .filter(|i| far(i).is_some())
-            .max_by(|a, b| far(a).partial_cmp(&far(b)).expect("finite"));
-        if let Some(node) = last {
+        loop {
+            let land = self.land();
+            let far = |i: &usize| land.way[*i].filter(|w| *w < 400.0);
+            let last = (0..land.way.len())
+                .filter(|i| far(i).is_some())
+                .max_by(|a, b| far(a).partial_cmp(&far(b)).expect("finite"));
+            let Some(node) = last else {
+                return;
+            };
+            if !self.gets_there(&land, node) {
+                continue;
+            }
             let to = self.nav.mesh().nodes[node].center();
+            if self.asks.all {
+                eprintln!("BEHIND way {}", self.told(&land, node));
+            }
             self.d.teleport(to + Vec3::Y * 0.05);
+            return;
         }
+    }
+
+    /// Whether every leap on the way to `node` is one he can make: each is tried once with his own
+    /// legs, and `land` is out of date when one turns out to be none.
+    fn gets_there(&mut self, land: &Land, node: usize) -> bool {
+        let mut at = node;
+        while let Some(before) = land.before[at] {
+            if let Some(over) = land.leap[at] {
+                let made = match self.leaps.get(&(before, at)) {
+                    Some(&made) => made,
+                    None => {
+                        let made = self.leaps_over(before, at, over);
+                        self.leaps.insert((before, at), made);
+                        made
+                    }
+                };
+                if !made {
+                    return false;
+                }
+            }
+            at = before;
+        }
+        true
+    }
+
+    /// Walk, and jump, from node `a` over the edge at `over` into node `b`.
+    fn leaps_over(&mut self, a: usize, b: usize, over: Vec3) -> bool {
+        let nodes = &self.nav.mesh().nodes;
+        let sides = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
+        let into = |s: &&Vec3| nodes[b].contains_xz(over.x + 0.7 * s.x, over.z + 0.7 * s.z);
+        let Some(&out) = sides.iter().find(into) else {
+            return true;
+        };
+        let back = self.d.session().feet();
+        // A run-up of two metres, as far as the node has them.
+        let run = (0..=8)
+            .map(|i| over - out * (i as f32 * 0.25))
+            .take_while(|p| nodes[a].contains_xz(p.x, p.z))
+            .last();
+        let run = run.unwrap_or(over);
+        let from = Vec3::new(run.x, nodes[a].height_at(run.x, run.z), run.z);
+        let land_at = nodes[b].height_at(over.x + 0.7 * out.x, over.z + 0.7 * out.z);
+        self.d.teleport(from + Vec3::Y * 0.05);
+        let jump = self
+            .d
+            .a
+            .controls
+            .keys()
+            .bindings(crate::controls::JUMP)
+            .iter()
+            .find_map(|b| match b {
+                ss2_platform_api::Binding::Key(key) => Some(*key),
+                _ => None,
+            });
+        let mut made = false;
+        for i in 0..12 {
+            // Up a step he has to jump, and over a rail.
+            if let Some(key) = jump.filter(|_| i > 0 || land_at > over.y + 0.3) {
+                self.d.key(key, i % 2 == 0);
+            }
+            made = self.d.walk_to(over + out * 1.6, 0.4, 0.4);
+            if made || !self.d.on_level() {
+                break;
+            }
+        }
+        if let Some(key) = jump.filter(|_| self.d.playing().is_some()) {
+            self.d.key(key, false);
+        }
+        if !self.d.on_level() {
+            return true;
+        }
+        let feet = self.d.session().feet();
+        made = made && feet.y > land_at - 1.0;
+        if !made {
+            eprintln!(
+                "BEHIND   no leap from {from:.1} over {over:.1} to {land_at:.1}: he came to {feet:.1}"
+            );
+        }
+        self.d.teleport(back);
+        made
     }
 
     fn tell(&mut self, verdict: &str, id: EntityId, more: &str) {
@@ -776,44 +1020,54 @@ impl Runner<'_> {
         if !self.play(SETTLES) {
             return true;
         }
-        let land = self.land();
-        let mut lost: Vec<(EntityId, Vec<usize>)> = Vec::new();
-        for id in there(self) {
-            let p = self.g().puppet(id).expect("alive");
-            let (shots, _) = self.shots(&land, p);
-            let cut = self.cut_off(&land, &shots);
-            if cut.is_empty() {
+        // Again whenever a leap on the way he would take turns out to be none.
+        let (land, mut lost, part) = 'again: loop {
+            let land = self.land();
+            let mut lost: Vec<(EntityId, Vec<usize>)> = Vec::new();
+            for id in there(self) {
+                let p = self.g().puppet(id).expect("alive");
+                let (shots, from) = self.shots(&land, p);
+                let cut = self.cut_off(&land, &shots);
+                if !cut.is_empty() {
+                    lost.push((id, cut));
+                    continue;
+                }
+                if from.is_some_and(|from| !self.gets_there(&land, from)) {
+                    continue 'again;
+                }
                 *self.sums.entry("reached".into()).or_default() += 1;
                 self.seen.get_mut(&id).expect("followed").judged = true;
                 kill(&mut self.d, id);
-            } else {
-                lost.push((id, cut));
             }
-        }
-        // Into the part most of them are out of reach from.
-        let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
-        for part in lost.iter().flat_map(|(_, cut)| cut) {
-            *votes.entry(*part).or_default() += 1;
-        }
-        let worst = votes
-            .iter()
-            .max_by(|a, b| {
-                let area = |p: &usize| land.parts[*p].area;
-                a.1.cmp(b.1).then(area(a.0).total_cmp(&area(b.0)))
-            })
-            .map(|(&p, _)| p);
-        let Some(part) = worst else {
-            return true;
+            // Into the part most of them are out of reach from.
+            let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
+            for part in lost.iter().flat_map(|(_, cut)| cut) {
+                *votes.entry(*part).or_default() += 1;
+            }
+            let worst = votes
+                .iter()
+                .max_by(|a, b| {
+                    let area = |p: &usize| land.parts[*p].area;
+                    a.1.cmp(b.1).then(area(a.0).total_cmp(&area(b.0)))
+                })
+                .map(|(&p, _)| p);
+            let Some(part) = worst else {
+                return true;
+            };
+            let some = land.parts[part].nodes[0];
+            if self.gets_there(&land, some) {
+                break (land, lost, part);
+            }
         };
         let nodes = &self.nav.mesh().nodes;
         let inside = &land.parts[part].nodes;
         let middle = inside.iter().map(|&n| nodes[n].center()).sum::<Vec3>() / inside.len() as f32;
-        let to = inside
-            .iter()
-            .map(|&n| nodes[n].center())
-            .min_by(|a, b| a.distance(middle).total_cmp(&b.distance(middle)))
-            .expect("a part has nodes");
+        let to = nodes[self.nearest_of(inside, middle)].center();
         let shut: Vec<&String> = land.shut.keys().collect();
+        eprintln!(
+            "BEHIND way {}",
+            self.told(&land, self.nearest_of(inside, middle))
+        );
         eprintln!(
             "BEHIND part of {:.0} m2 at {to:.0} of {} parts, {:.0} m2 in all, shut {shut:?}",
             land.parts[part].area,
@@ -846,10 +1100,51 @@ impl Runner<'_> {
                 }
             }
         }
+        // Many a chapter ends by a script of its own when it has gone on for too long.
+        let (chapter, began) = (self.chapter(), self.d.events.len());
+        let late = |r: &Self| r.d.time() - from;
+        while !lost.is_empty() && late(self) < SAFETY {
+            if !self.play(5.0) {
+                eprintln!("BEHIND THE LEVEL ENDS IT after {:.0} s, left", late(self));
+                return true;
+            }
+            lost.retain(|(id, _)| self.g().puppet(*id).is_some_and(|p| p.alive));
+            if self.chapter() != chapter {
+                let recent: Vec<&String> = self.d.events[began..].iter().map(|(_, e)| e).collect();
+                eprintln!(
+                    "BEHIND THE LEVEL ENDS IT after {:.0} s, {chapter} to {}, {} left behind, {:?}",
+                    late(self),
+                    self.chapter(),
+                    lost.len(),
+                    &recent[recent.len().saturating_sub(12)..]
+                );
+                for (id, _) in &lost {
+                    self.seen.get_mut(id).expect("followed").judged = true;
+                }
+                return true;
+            }
+        }
+        // One by one, and what the death of each sets off: a count that calls up more of them holds
+        // nothing, a chapter that ends does.
         for (id, _) in lost {
-            self.tell("HELD", id, "holds the level");
+            if self.g().puppet(id).is_none_or(|p| !p.alive) {
+                continue;
+            }
+            let more = if self.jumped == self.chapter() {
+                "in a place he was put to"
+            } else {
+                "in a place he walked to"
+            };
+            self.tell("HELD", id, more);
             self.seen.get_mut(&id).expect("followed").judged = true;
+            let told = self.d.events.len();
             kill(&mut self.d, id);
+            if !self.play(4.0) {
+                eprintln!("BEHIND   then the level was left");
+                return true;
+            }
+            let then: BTreeSet<&String> = self.d.events[told..].iter().map(|(_, e)| e).collect();
+            eprintln!("BEHIND   then {then:?}");
         }
         true
     }
@@ -892,19 +1187,21 @@ impl Runner<'_> {
                 self.play(2.0);
             } else {
                 // A script may only be counting seconds, or a wave be on its way.
-                let events = self.d.events.len();
-                self.play(8.0);
-                if !self.d.on_level() {
-                    return;
-                }
-                let news = self.d.events.len() > events && !self.awaited().is_empty();
-                if !news && self.goals().is_empty() {
-                    self.play(20.0);
-                    if self.goals().is_empty() && self.awaited().is_empty() {
+                let mut news = false;
+                for _ in 0..5 {
+                    self.play(8.0);
+                    if !self.d.on_level() {
                         return;
                     }
-                } else if !news && !self.go_on(false) {
-                    self.go_on(true);
+                    let mut living = self.awaited().into_iter();
+                    news = living.any(|id| self.seen.get(&id).is_none_or(|f| !f.judged))
+                        || self.go_on(false);
+                    if news {
+                        break;
+                    }
+                }
+                if !news && !self.go_on(true) {
+                    return;
                 }
             }
         }
@@ -963,8 +1260,11 @@ fn nothing_awaited_is_left_behind() {
                 seen: BTreeMap::new(),
                 of: BTreeMap::new(),
                 tried: BTreeSet::new(),
+                jumped: String::new(),
+                leaps: BTreeMap::new(),
                 chapters: BTreeSet::new(),
                 friends: BTreeMap::new(),
+                arrivals: BTreeMap::new(),
                 sums: std::mem::take(&mut sums),
             };
             if chapter.is_none() {
