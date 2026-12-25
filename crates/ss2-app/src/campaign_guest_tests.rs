@@ -834,6 +834,8 @@ fn differences(
     }
     let clips = |g: &GameplayWorld| -> BTreeMap<EntityId, String> {
         g.script_animated()
+            // What a character plays is compared with the characters (their animation), by their own ids.
+            .filter(|id| g.puppet(*id).is_none())
             .filter_map(|id| {
                 let showing = g.script_clips_showing(id);
                 if showing.is_empty() {

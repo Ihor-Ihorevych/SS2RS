@@ -400,6 +400,7 @@ SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
 | `SS2_GUEST_LATE` | second of a chapter at which "Late" joins | 12 |
 | `SS2_GUEST_DIES` | second of a chapter at which the guest is killed | 0: never |
 | `SS2_GUEST_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_GUEST_LIVES` | seconds an enemy lives before the tool takes it away (raise it to let a wave stand) | 6 |
 | `SS2_GUEST_ALL` | tell every difference, not one of each kind | off |
 
 Every guest holds the level as well as the host does: run one level at a time in one process. What it cannot judge: the
