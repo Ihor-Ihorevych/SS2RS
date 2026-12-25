@@ -201,6 +201,8 @@ struct Rig {
     file: String,
     #[allow(dead_code)]
     profile: std::sync::Arc<RideProfile>,
+    /// He has got out on purpose: what `hold` measures is his walk, not the ride's.
+    on_foot: bool,
 }
 
 fn flat(v: Vec3) -> Vec3 {
@@ -272,7 +274,7 @@ impl Rig {
             if !self.d.frame() {
                 break;
             }
-            if !self.riding() {
+            if !self.on_foot && !self.riding() {
                 // Not the ride's doing to measure further: whoever sits in it was thrown out,
                 // killed, or the level moved him (a respawn would read as a runaway).
                 eprintln!(
@@ -652,6 +654,7 @@ fn get_out(level: &str, index: usize, rig: &mut Rig) {
         return;
     }
     let ride = rig.ride_at();
+    rig.on_foot = true;
     rig.press_use();
     let end = rig.d.time() + 4.0;
     while rig.d.time() < end && rig.d.frame() {
@@ -787,6 +790,7 @@ fn rides_of_level(level: &str, asked: &Asked) {
             ride,
             file,
             profile,
+            on_foot: false,
         };
         eprintln!(
             "RIDES ==== {level} #{index} {how}: {}",
