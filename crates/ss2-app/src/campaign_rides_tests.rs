@@ -419,6 +419,13 @@ fn offer(level: &str, index: usize, d: &mut Driver, ride: EntityId) {
         let f = r * Vec3::NEG_Z;
         (-f.x).atan2(-f.z)
     });
+    let below = ss2_physics::geometry::Ray::new(at, Vec3::NEG_Y).and_then(|ray| {
+        d.session()
+            .collision_world()
+            .raycast(&ray, 400.0, &level_filter())
+            .map(|hit| hit.distance)
+    });
+    eprintln!("RIDES offer {level} #{index}: floor below the seat {below:?} m (None: no floor within 400 m)");
     let mut report = Vec::new();
     for far in [1.5_f32, 3.0, 5.0, 7.0] {
         let places = places_round(d.session().collision_world(), at, &[far]);

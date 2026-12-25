@@ -294,7 +294,11 @@ fn wall(kind: &Kind, world: &GameplayWorld, flies: bool) {
         ("back", Vec3::NEG_Z, 3.0),
     ] {
         let run = hold(&mut s, ride, movement, Some(ahead), seconds);
-        eprintln!("{tag}: {what} {seconds} s: {}", motion(&run, 0.0));
+        eprintln!(
+            "{tag}: {what} {seconds} s: {}; {}",
+            motion(&run, 0.0),
+            state(&s, ride)
+        );
         if every > 0 {
             for r in run.iter().step_by(every) {
                 eprintln!(
@@ -602,7 +606,7 @@ fn tell(host: &mut PlaySession, client: &mut PlaySession, tick: u32, slot: crate
 /// out; and the seat already taken.
 fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
     use crate::coop::{CoopReplica, NetInput, PlayerSlot, held, pressed};
-    let open = floor(Ground::Open);
+    let open = walled(25.0);
     let tag = format!("RIDE guest {}", kind.file);
     let slot = PlayerSlot(1);
     let start = Vec3::new(0.0, if flies { 8.0 } else { 0.05 }, 0.0);
@@ -652,6 +656,24 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
         }
     };
     let ammo0 = host.gameplay().ride_ammo(ride, 0);
+    let _ = host.take_combat_fx();
+    run(
+        &mut host,
+        &mut client,
+        NetInput {
+            buttons: held::FIRE | held::ALT_FIRE,
+            ..NetInput::default()
+        },
+        60,
+    );
+    let shots = host.take_combat_fx().len();
+    eprintln!(
+        "{tag}: fired 1 s: {shots} effects on the host, host ammo {ammo0:?} -> {:?}/{:?}, replica's {:?}/{:?}",
+        host.gameplay().ride_ammo(ride, 0),
+        host.gameplay().ride_ammo(ride, 1),
+        client.gameplay().ride_ammo(own, 0),
+        client.gameplay().ride_ammo(own, 1)
+    );
     let from = host.gameplay().puppet(ride).map_or(Vec3::ZERO, |p| p.position);
     run(
         &mut host,
@@ -686,24 +708,6 @@ fn guest(kind: &Kind, world: &GameplayWorld, flies: bool) {
         "{tag}: view turned 86 deg right: host's ride turned {:+.0} deg, replica's {:+.0} deg",
         heading(&host, ride) - host_was,
         heading(&client, own) - client_was
-    );
-    let _ = host.take_combat_fx();
-    run(
-        &mut host,
-        &mut client,
-        NetInput {
-            buttons: held::FIRE | held::ALT_FIRE,
-            ..NetInput::default()
-        },
-        60,
-    );
-    let shots = host.take_combat_fx().len();
-    eprintln!(
-        "{tag}: fired 1 s: {shots} effects on the host, host ammo {ammo0:?} -> {:?}/{:?}, replica's {:?}/{:?}",
-        host.gameplay().ride_ammo(ride, 0),
-        host.gameplay().ride_ammo(ride, 1),
-        client.gameplay().ride_ammo(own, 0),
-        client.gameplay().ride_ammo(own, 1)
     );
     run(&mut host, &mut client, NetInput::default(), 30);
     run(
