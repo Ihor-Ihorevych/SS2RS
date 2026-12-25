@@ -225,3 +225,33 @@ SS2_SCENES_LEVEL=1_3_village SS2_SCENES_OUT=/some/folder SS2_SCENES_SKIP=0.5,50%
 `NOT SEEN` means that the tool did not bring the scene about, not that the game would not. An area can reach over a chasm,
 and the player it puts there falls (`6_2`). `SCENES HOLES` would name the frames of a scene that had no shot. All 59 scenes,
 each also skipped at three moments, took an hour beside other work.
+
+## The same game at every frame rate
+
+`crates/ss2-app/src/pace_tests.rs` (T03-107) plays one scripted stretch of `1_1_jungle` through the app with no window,
+once for each frame rate, with the real time of each frame (`App::frame` with a `FrameInfo` of that delta): a turn with
+the mouse (the same hand movement, so the same counts a second at any rate), a walk, a long jump and a jump tapped for
+8 ms, strafing, a walk round a bend, each of the 16 weapons for two seconds at a dummy (the sniper rifle zoomed), eight
+taps of 8 ms on weapon 3 and ten seconds beside the nearest enemy that has a brain (`1_1_jungle` has none near its start: that part stays empty). Beside each other it prints where the player was at
+each mark and how far he had turned, the heights of the jumps, what each weapon spent and did, the zoom, the health after
+the fight, and how evenly the **drawn** camera moved from frame to frame (the spread of its speed, and the worst frame, as
+a share of the mean). The paces are 15, 20, 30, 60, 75, 144, 240, 500 and 1000 frames a second, `u` (frames of 5 ms and
+30 ms in turn) and `h` (60 a second, with a frame of 200 ms every 3 s and one of 2 s every 15 s). It judges nothing: read
+the columns against the 60 one. One pace takes 40 s (60 frames a second) to 11 minutes (1000) in a debug build.
+
+```sh
+SS2_DATA_DIR="<the game folder>" SS2_PACE=15,60,144,u,h SS2_PACE_OUT=/some/file.txt \
+  cargo test -p ss2-app --lib the_same_stretch_at_every_frame_rate -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_PACE` | the paces, comma separated (`1` is all of them) | none: the test does nothing |
+| `SS2_PACE_OUT` | a file for the table | the table goes to the test's output only |
+| `SS2_PACE_ONLY` | only these parts: weapon numbers, `taps`, `fight`, `bend` (the walk to the bend), comma separated (`3,4`) | all |
+| `SS2_PACE_TRACE` | print every frame from the first weapon's: the fire key, the ammunition, the play time | off |
+| `SS2_PACE_PATH` | print the feet and the turn every 25 ms from 10 s to 12 s (the bend) | off |
+
+What a column that differs from the 60 one means is in the roadmap line of T03-107: the cause, what was fixed and what
+the original does by frame on purpose. The game's own time is the script's (a frame is simulated for its real length, up
+to the 0.1 s step cap, T03-101), so at `h` the game's clock runs behind the script's: the "play time" rows show it.

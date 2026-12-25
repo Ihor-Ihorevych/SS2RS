@@ -50,6 +50,9 @@ mod scenes;
 #[path = "campaign_sweep_tests.rs"]
 mod sweep;
 
+#[path = "pace_tests.rs"]
+mod pace;
+
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
 const MINIGUN: u16 = 5;

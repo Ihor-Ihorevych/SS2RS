@@ -208,6 +208,7 @@ session_state! {
     kept: {
         fell,
         shake_strength,
+        view_ahead,
         replica,
         net_tick,
         lag_history,

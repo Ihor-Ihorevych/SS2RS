@@ -270,6 +270,8 @@ pub struct PlaySession {
     zoom_fov_multiplier: f32,
     /// How strongly shakers move this player's view, 0 to 1 ([`Self::set_shake_strength`]).
     shake_strength: f32,
+    /// Seconds the frame being drawn is past the time the game was stepped to ([`Self::set_view_ahead`]).
+    view_ahead: f32,
     zoom_damage_scale: f32,
     /// The fire key last tick, how long a throw has been wound up, and whether the key that
     /// threw is still held (T09-158).
@@ -575,6 +577,7 @@ impl PlaySession {
             body_terms: Vec::new(),
             zoom_fov_multiplier: 1.0,
             shake_strength: 1.0,
+            view_ahead: 0.0,
             zoom_damage_scale: 1.0,
             fire_before: false,
             throw_wound: None,
@@ -3397,6 +3400,18 @@ impl PlaySession {
         camera
     }
 
+    /// Say how far past the time the game was stepped to the frame about to be drawn is (T03-107): a co-op game is stepped in
+    /// ticks of 1/60 s, and a frame at 144 a second ends part way into the next. The view is drawn that far on along the way the
+    /// body was going ([`ss2_physics::controller::Walker::lead_after`]); `0` where each frame steps the game to its own end, as a
+    /// single-player game does. A number outside 0 to 1/10 is held to it.
+    pub fn set_view_ahead(&mut self, seconds: f32) {
+        self.view_ahead = if seconds.is_finite() {
+            seconds.clamp(0.0, 0.1)
+        } else {
+            0.0
+        };
+    }
+
     /// How strongly shakers move the view of [`Self::rendered_camera`]: 1 as the game made them, 0 not at all
     /// (the "Reduce motion" option, T10-107). A number outside 0 to 1 is clamped.
     pub fn set_shake_strength(&mut self, strength: f32) {
@@ -3435,6 +3450,10 @@ impl PlaySession {
             };
         }
         camera.position += camera.up() * self.view.camera_damping_offset();
+        // T03-107: where the walker is by now, between two of its substeps (drawing only).
+        if self.mode == Mode::Walk && self.drive.is_none() {
+            camera.position += self.walker.lead_after(self.view_ahead);
+        }
         // T09-015g: the circular saw shakes the eye while it cuts.
         let shake = self.saw_shake.offset(f64::from(self.play_time));
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
