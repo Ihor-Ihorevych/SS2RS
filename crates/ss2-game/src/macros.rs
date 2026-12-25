@@ -475,6 +475,35 @@ struct InnerHandler {
     depth: usize,
 }
 
+/// Every condition written in `block`, its nested blocks and their handlers.
+fn conditions_of<'a>(block: &'a MacroBlock, out: &mut Vec<&'a BoolExpr>) {
+    for statement in &block.statements {
+        match statement {
+            MacroStatement::Wait(condition) => out.push(condition),
+            MacroStatement::If { clauses, otherwise } => {
+                for (condition, body) in clauses {
+                    out.push(condition);
+                    conditions_of(body, out);
+                }
+                if let Some(body) = otherwise {
+                    conditions_of(body, out);
+                }
+            }
+            MacroStatement::Foreach { body, .. }
+            | MacroStatement::For { body, .. }
+            | MacroStatement::Block(body) => conditions_of(body, out),
+            MacroStatement::HandledBlock { body, handlers } => {
+                conditions_of(body, out);
+                for handler in handlers {
+                    out.push(&handler.condition);
+                    conditions_of(&handler.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Whether a block waits: a `Wait`, or a `Run` or `StartFunction` that the caller waits for,
 /// anywhere in it.
 fn block_waits(block: &MacroBlock) -> bool {
@@ -784,6 +813,38 @@ impl MacroRuntime {
         let mut out = Vec::new();
         for (scope, expr) in waits.chain(handlers) {
             self.awaited(expr, scope, &mut out);
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Every event any function of any script waits for anywhere in its code, as `(script, object,
+    /// event name)`, whether or not it is listened for now (tests and tools). Only objects that
+    /// are a variable the script starts with, or the script itself, are known before it runs.
+    #[must_use]
+    pub fn events_named(&self) -> Vec<(EntityId, EntityId, String)> {
+        let mut out = Vec::new();
+        for (instance, i) in self.instances.iter().enumerate() {
+            let scope = Scope {
+                instance,
+                // No thread has this number: only the script's own variables are seen.
+                thread: u32::MAX,
+                this: i.entity,
+            };
+            let mut conditions = Vec::new();
+            for function in &i.program.functions {
+                conditions_of(&function.body, &mut conditions);
+                for handler in &function.handlers {
+                    conditions.push(&handler.condition);
+                    conditions_of(&handler.body, &mut conditions);
+                }
+            }
+            let mut events = Vec::new();
+            for condition in conditions {
+                self.awaited(condition, scope, &mut events);
+            }
+            out.extend(events.into_iter().map(|(o, name)| (i.entity, o, name)));
         }
         out.sort();
         out.dedup();

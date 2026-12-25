@@ -114,6 +114,8 @@ pub enum MenuCommand {
     OptionsApplied,
     /// The Video page's Auto detect quality button: the host tests the machine and calls [`Menu::options_auto_detect`].
     AutoDetectQuality,
+    /// The Controls page's button that opens the screen on which the touch controls are arranged (T03-105).
+    ArrangeTouch,
     /// A button of the cheat panel (T10-157): the host runs the console's command for it.
     Cheat(CheatButton),
 }
@@ -1027,6 +1029,9 @@ impl Menu {
         }
         if outcome.auto_detect {
             commands.push(MenuCommand::AutoDetectQuality);
+        }
+        if outcome.host_button {
+            commands.push(MenuCommand::ArrangeTouch);
         }
         if outcome.close {
             commands.extend(self.go_back());

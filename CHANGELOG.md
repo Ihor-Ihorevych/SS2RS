@@ -51,7 +51,7 @@ mod author.
 - The character choice page shows each character's picture (T09-783).
 - Menus: F1 in the pause menu opens the cheat panel when `sv_cheats` is on; Extras lists the movies by episode; up to 64 profiles. "Restart Chapter" left the pause menu, as the PC original has none (T10-157).
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
-- **Play with what you hold:** every menu and screen now works with a gamepad alone, the keyboard alone or the mouse alone. The bar at the bottom shows the pad's buttons as soon as you touch it and the mouse pointer goes away; X and Y make and delete profiles and find or create a match; the right mouse button goes back everywhere. New on the pad: Y looks from behind, D-pad left toggles combo weapons, D-pad right opens the chat, the right stick's click shows the scoreboard (if you changed your controls before, press Defaults to get them). Pulling the pad out pauses the game, and choosing a demo in PLAY DEMOS plays it (T10-166).
+- **Play with what you hold:** every menu and screen now works with a gamepad alone, the keyboard alone or the mouse alone. The bar at the bottom shows the pad's buttons as soon as you touch it and the mouse pointer goes away; X and Y make and delete profiles and find or create a match; the right mouse button goes back everywhere. New on the pad: Y looks from behind, D-pad left toggles combo weapons, D-pad right opens the chat, the right stick's click shows the scoreboard (controls you have changed stay; the new buttons join them where they are free). Pulling the pad out pauses the game, and choosing a demo in PLAY DEMOS plays it (T10-166, T10-167).
 - Items that enemies and friends throw are as big as in the original (the double shotgun a Simba throws you is 1.75 times its size) (T09-818).
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
 - Levels load faster: the models of the enemies, weapons, items and pieces a fight needs are read and prepared on several threads of your processor while the loading screen runs, not one after another. On a 4-core PC the second half of the wait is about half as long (the jungle 2.9 s to 1.2 s, the village 3.3 s to 1.5 s); the picture, the sound and the game are the same (T02-047).
@@ -91,6 +91,11 @@ mod author.
   the cold, his own blast, another player).
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
+- Touch screens: drag every button and the move stick to where you like them (Options, Game options, Controls, MOVE TOUCH BUTTONS;
+  RESET puts them all back). RUN is a switch now: one tap to sprint, another to stop; it sits beside FIRE, where the second fire
+  button was, and that one shows up only when it does something (the sniper rifle's scope, a second gun). With "Combo weapons" on
+  there is a button for them between the weapon arrows: tap it for a second weapon, choose that one with the arrows, tap it again
+  to put it away (T03-105).
 - The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
 - Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 
@@ -137,6 +142,7 @@ mod author.
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
 - `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
 - The dropships of `1_1` and `1_4` open their doors before the troops come out, ZumZum of `2_6` no longer stays away from his healing flower for ever when something is in his way, and the phone booth of `7_6` counts as a secret (T09-863).
+- Things you do in a level now answer where they did not: the trumpets that hide secrets in `2_1` and `2_2` and the shotgun of `3_1` count when you pick them up, every key of the big piano in `2_5` plays when you stand or land on it (one of them needs a jump), and the arm in `5_1` can be taken. A trigger that stands turned no longer goes off before you, or the ball you throw at the hoops of `1_1` and `1_7`, are really in it, and nothing goes off for a player who is dead (T09-867).
 - The secret lift of `2_3 Branchester` goes up and down as often as you use it (it stopped for good after one trip each way), the stall of `5_6` where you throw balls at cans gives its reward in every round and not only the first, the press of `6_3` works each time, and the tank general of `7_2` comes 220 seconds after you enter his area and not at once (T09-866).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).

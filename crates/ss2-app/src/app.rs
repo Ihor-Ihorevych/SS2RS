@@ -134,6 +134,8 @@ mod setup_screen;
 mod slots_screen;
 #[path = "app_touch.rs"]
 mod touch;
+#[path = "app_touch_edit.rs"]
+mod touch_edit;
 #[path = "app_trouble.rs"]
 mod trouble;
 use crate::touch_overlay::TouchPrefs;
@@ -936,6 +938,8 @@ struct App {
     /// `touch.toml`, where the touch settings are kept (beside the settings file).
     touch_path: Option<PathBuf>,
     touch_controls: Option<TouchControls>,
+    /// The screen on which the player drags the controls about, while it is open (T03-105, `app_touch_edit`).
+    touch_editor: Option<ss2_platform::touch_edit::TouchEditor>,
     /// The frame the controls are drawn into each frame.
     touch_frame: ss2_ui::hud::HudFrame,
     /// Their pictures (T03-094).
@@ -1387,6 +1391,7 @@ impl App {
                 cfg!(target_os = "android"),
             ),
             touch_controls: None,
+            touch_editor: None,
             touch_frame: ss2_ui::hud::HudFrame::default(),
             touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
@@ -2548,6 +2553,10 @@ impl App {
                     self.auto_detect_quality();
                     continue;
                 }
+                MenuCommand::ArrangeTouch => {
+                    self.open_touch_editor();
+                    continue;
+                }
                 // The built-in rows (no panel attached): T09-192's combo weapons row takes effect at once.
                 MenuCommand::SettingsChanged(_) => self.settings_in_force(),
                 _ => {}
@@ -2787,9 +2796,18 @@ impl App {
         if let Some(controls) = &mut self.touch_controls {
             controls.set_settings(settings);
         }
+        self.save_touch_prefs();
+    }
+
+    /// Write what the player chose of the touch controls to `touch.toml`.
+    fn save_touch_prefs(&self) {
         let Some(path) = &self.touch_path else { return };
         let existing = std::fs::read_to_string(path).ok();
-        let text = crate::touch_options::file_text(existing.as_deref(), settings);
+        let text = crate::touch_options::file_text(
+            existing.as_deref(),
+            self.touch_prefs.settings,
+            &self.touch_prefs.layout,
+        );
         crate::write_trouble::report(
             crate::write_trouble::Kind::Settings,
             path,
@@ -3868,6 +3886,10 @@ impl App {
                         playing.sniper_zoom.as_ref(),
                     ));
                     weapons.hold_choose_left(self.controls.choose_left_held());
+                    // T03-105: refused (a busy hand, one weapon only): the switch does not stay on for nothing.
+                    if !weapons.choosing_left() {
+                        self.controls.set_touch_choose_left(false);
+                    }
                     self.hud.set_choosing_left(weapons.choosing_left());
                     weapons.set_alt_trigger(
                         self.controls.alt_fire_held()
@@ -5579,6 +5601,8 @@ impl App {
         frame_stats::step(&mut self.stats, "HUD", &mut step);
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
+        // T03-105: or, over the options, the screen on which they are arranged.
+        let arranging = self.draw_touch_editor(window_px, insets);
         // T07-096: a file of the player's that could not be written, said once, over whatever is on the screen.
         if let Some(text) = crate::write_trouble::take_notice() {
             self.write_notice = Some((text, Instant::now() + crate::write_trouble::NOTICE_SHOWN));
@@ -5700,6 +5724,7 @@ impl App {
             let screen = match () {
                 () if movie_shown => self.movie.as_ref().map(|movie| movie.frame()),
                 () if loading_shown => Some(self.loading_screen.frame()),
+                () if arranging => Some(self.hud.frame()),
                 () if skinned => Some(self.menu_view.frame()),
                 () => None,
             };
@@ -5819,6 +5844,10 @@ impl AppHandler for App {
             }
         }
         if self.start_event(&event) {
+            return self.control();
+        }
+        // T03-105: the screen on which the touch controls are arranged takes everything.
+        if self.touch_editor.is_some() && self.touch_editor_event(&event) {
             return self.control();
         }
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).

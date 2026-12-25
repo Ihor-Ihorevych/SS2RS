@@ -721,13 +721,10 @@ impl GameplayWorld {
         };
         prop.mass = mass;
         if prop.slider.is_none() {
-            prop.slider = slider.map(|s| {
-                Slider::new(
-                    prop.rotation * s.axis,
-                    s.min * prop.stretch,
-                    s.max * prop.stretch,
-                )
-            });
+            // T09-867: how far it goes is not stretched with the prop: the joints stored in the
+            // worlds have the template's limits whatever the size (the half-size piano keys of
+            // `2_5` go down as far as whole ones, or they never reach their detectors).
+            prop.slider = slider.map(|s| Slider::new(prop.rotation * s.axis, s.min, s.max));
         }
         prop.rest_hulls = match self.mechanism_of(prop) {
             Some(Ok(m)) => m

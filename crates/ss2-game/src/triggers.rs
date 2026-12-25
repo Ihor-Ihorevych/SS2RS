@@ -64,6 +64,10 @@
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Quat, Vec3};
+use ss2_physics::query::{
+    ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, Shape, SpatialQuery,
+};
+use ss2_physics::spatial::Layers;
 use ss2_sim::{Audience, BusConfig, EntityId, EventBus, due_tick_after};
 
 use crate::player_hull::{PLAYER_HULL_RADIUS, PlayerHull};
@@ -378,6 +382,67 @@ impl TriggerArea {
             }
         }
         self.distance_to(a.lerp(b, (low + high) * 0.5)) <= toucher.radius
+    }
+
+    /// Whether the hull `shape` at `at` touches the volume, both turned as they are (T09-867: a
+    /// prop in a detector). Two cylinders are taken by their boxes (**stand-in**).
+    #[must_use]
+    pub fn touches_shape(&self, shape: &Shape, at: Vec3) -> bool {
+        let bounds = shape.bounds_at(at);
+        if !self.touches_box(bounds.min, bounds.max) {
+            return false;
+        }
+        let volume = match self.shape {
+            AreaShape::Sphere => Shape::Sphere {
+                radius: self.radius,
+            },
+            AreaShape::Box {
+                half_extents,
+                rotation,
+            } => Shape::TurnedBox {
+                half_extents,
+                rotation,
+            },
+            AreaShape::Cylinder {
+                radius,
+                half_height,
+                capsule: true,
+                rotation,
+            } => Shape::TurnedCapsule {
+                half_height,
+                radius,
+                rotation,
+            },
+            AreaShape::Cylinder {
+                radius,
+                half_height,
+                capsule: false,
+                rotation,
+            } => Shape::Cylinder {
+                half_height,
+                radius,
+                rotation,
+            },
+        };
+        // A cylinder is met by another shape, it does not probe.
+        let ((probe, from), (met, there)) = if matches!(shape, Shape::Cylinder { .. }) {
+            ((volume, self.position), (*shape, at))
+        } else {
+            ((*shape, at), (volume, self.position))
+        };
+        let mut world = QueryWorld::new();
+        world.set_dynamic(vec![DynamicCollider {
+            id: ColliderId(0),
+            layers: Layers::ALL,
+            shape: met,
+            position: there,
+            material: PhysMaterialId::default(),
+        }]);
+        let mut touched = Vec::new();
+        world
+            .overlap(&probe, from, &QueryFilter::default(), &mut touched)
+            .is_err()
+            || !touched.is_empty()
     }
 
     /// Whether a box of the world's axes from `low` to `high` meets the volume's own such box
@@ -872,6 +937,38 @@ mod tests {
         };
         area = TriggerArea::new(Vec3::new(2.3, 1.0, 0.0), 1.0);
         assert!(area.touches(&Toucher::puppet(eid(1), &wide, Vec3::ZERO)));
+    }
+
+    #[test]
+    fn a_hull_touches_a_turned_volume_and_not_the_box_round_it() {
+        // A slab 4 m long and 0.4 m thick, turned by an eighth: from (-1.4, 1.4) to (1.4, -1.4).
+        let mut slab = TriggerArea::new(Vec3::ZERO, 3.0);
+        slab.shape = AreaShape::Box {
+            half_extents: Vec3::new(2.0, 1.0, 0.2),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+        };
+        let along = Vec3::new(1.2, 0.0, -1.2);
+        let beside = Vec3::new(1.2, 0.0, 1.2);
+        let turned = Quat::from_rotation_z(0.3);
+        let half_extents = Vec3::splat(0.3);
+        for shape in [
+            Shape::Sphere { radius: 0.3 },
+            Shape::Box { half_extents },
+            Shape::TurnedBox {
+                half_extents,
+                rotation: turned,
+            },
+            Shape::Cylinder {
+                half_height: 0.3,
+                radius: 0.3,
+                rotation: turned,
+            },
+        ] {
+            let bounds = shape.bounds_at(beside);
+            assert!(slab.touches_box(bounds.min, bounds.max));
+            assert!(!slab.touches_shape(&shape, beside), "{shape:?}");
+            assert!(slab.touches_shape(&shape, along), "{shape:?}");
+        }
     }
 
     // ---- pure trigger-area logic -----------------------------------------------------------
