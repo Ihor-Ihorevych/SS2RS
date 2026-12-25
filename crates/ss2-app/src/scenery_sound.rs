@@ -62,6 +62,14 @@ impl SceneryAudio {
         }
     }
 
+    /// Another game in the same level (T02-049): what was read is kept, nothing sounds.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            book: self.book,
+            ..Self::new()
+        }
+    }
+
     /// Find the placed models of the level that sound and ask the bank for it. Gives back the models whose scheme has a sound
     /// for their break ([`DESTRUCTION_EVENT`]), for who plays that.
     pub(crate) fn prepare(

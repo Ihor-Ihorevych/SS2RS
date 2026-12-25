@@ -239,6 +239,17 @@ impl GameAudio {
         }
     }
 
+    /// The same level begins again (T02-049): every voice fades out over `fade` and the music is forgotten, as at
+    /// [`Self::end_level`], but the sounds that were read stay, and the ids resolved before go on standing for them.
+    pub fn stop_level(&mut self, fade: Duration) {
+        self.engine.stop_all(ms(fade));
+        self.held.clear();
+        self.music = None;
+        if let Some(player) = &mut self.player {
+            player.stop_all(&self.engine, ms(fade));
+        }
+    }
+
     /// The listener is in the `SfxEnvironment` `preset` (0 for none, `ss2_game::sound_environment`): the effects and speech take its reverb.
     pub fn set_environment(&mut self, preset: u8) {
         self.engine.set_environment(preset);

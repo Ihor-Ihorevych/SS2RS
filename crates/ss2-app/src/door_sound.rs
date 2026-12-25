@@ -65,6 +65,15 @@ pub(crate) struct DoorAudio {
 }
 
 impl DoorAudio {
+    /// Another game in the same level (T02-049): what was read is kept, no door moves.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            book: self.book,
+            clips: self.clips,
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             book: SchemeBook::default(),

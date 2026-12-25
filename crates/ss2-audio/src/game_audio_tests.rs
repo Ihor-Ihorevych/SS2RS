@@ -329,6 +329,27 @@ fn ending_a_level_stops_the_voices_and_drops_the_sounds() {
     assert!(r.audio.is_playing(voice));
 }
 
+/// T02-049: the same level begins again: it is as silent as at a level's end, and what it had read plays at once.
+#[test]
+fn a_level_that_begins_again_is_silent_and_keeps_its_sounds() {
+    let mut r = rig(
+        &[("loop.wav", tone(RATE, 4_800, 0.5))],
+        BankConfig::default(),
+    );
+    let id = r.audio.resources().sound("loop.wav");
+    assert!(r.audio.wait_loaded(WAIT));
+    let voice = r.audio.play(id, &PlayParams::sfx().looped()).unwrap();
+    r.audio.play_music(id, Duration::ZERO);
+    r.run(5_000);
+    r.audio.stop_level(Duration::from_millis(20));
+    r.run(10_000);
+    assert!(!r.audio.is_playing(voice));
+    assert_eq!(r.audio.current_music(), None);
+    assert_eq!(r.audio.resources().sound("loop.wav"), id);
+    let voice = r.audio.play(id, &PlayParams::sfx()).unwrap();
+    assert!(r.audio.is_playing(voice), "nothing to wait for");
+}
+
 /// A real sound of the install through `GameAudio` to the captured device output (data-gated): present, the right length, and the
 /// shape of the decoded source (the engine resamples 44.1 kHz to the device's 48 kHz).
 #[test]
@@ -504,6 +525,27 @@ fn a_sound_still_being_read_plays_when_it_is_there() {
     r.audio.stop(kept, Duration::ZERO);
     r.run(20_000);
     assert!(!r.audio.is_playing(kept) && !r.audio.is_playing(once));
+}
+
+/// T06-069: what the game before still waited for does not start in the next one, whether that is in the same level or not.
+#[test]
+fn what_waits_for_its_file_ends_with_the_level() {
+    for again in [true, false] {
+        let (mut r, gate) = slow_rig();
+        let hum = r.audio.resources().sound("hum.wav");
+        let voice = r.audio.play(hum, &PlayParams::sfx().looped()).unwrap();
+        assert!(r.audio.is_playing(voice));
+        if again {
+            r.audio.stop_level(Duration::ZERO);
+        } else {
+            r.audio.end_level(Duration::ZERO);
+        }
+        assert!(!r.audio.is_playing(voice));
+        gate.open();
+        assert!(r.audio.wait_loaded(WAIT));
+        r.audio.set_listener(&Listener::default()).unwrap();
+        assert_eq!(r.audio.sounding(), []);
+    }
 }
 
 /// T06-069: a tool hears what is asked for, played or not.

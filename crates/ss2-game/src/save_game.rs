@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::campaign::PlayerCarry;
 use crate::difficulty::Difficulty;
-use crate::play::{FrozenState, PlaySession, StateError};
+use crate::play::{FrozenState, PlaySession, ReadState, StateError};
 use crate::weapon_switch::PlayerWeapons;
 
 const MAGIC: &[u8; 8] = b"SS2RSAVE";
@@ -399,7 +399,7 @@ impl SaveGame {
         })
     }
 
-    /// What to tell the player of a state that [`PlaySession::check_state`] or [`PlaySession::load_state`] refused:
+    /// What to tell the player of a state that [`PlaySession::read_state`] or [`PlaySession::lay_state`] refused:
     /// a state that does not read, or has other entity classes, is of another version of the game, and the stamp says
     /// whether a newer or an older one.
     #[must_use]
@@ -412,12 +412,12 @@ impl SaveGame {
         }
     }
 
-    /// Whether the state of this save reads as one of this build, before a level is given up for it.
+    /// Read the state of this save, before a level is given up for it.
     ///
     /// # Errors
     /// What [`Self::explain`] says.
-    pub fn check_state(&self) -> Result<(), SaveGameError> {
-        PlaySession::check_state(&self.state).map_err(|e| self.explain(e))
+    pub fn read_state(&self) -> Result<ReadState, SaveGameError> {
+        PlaySession::read_state(&self.state).map_err(|e| self.explain(e))
     }
 
     /// The bytes of the file.

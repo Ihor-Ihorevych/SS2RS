@@ -68,3 +68,24 @@ fn a_placed_model_sounds_until_it_breaks() {
     assert_eq!(step(&mut audio, None, 4.0), None);
     assert_eq!(audio.playing_count(), 0);
 }
+
+/// T02-049: the same level begins again: what was read of its models is there, and every one of them starts anew.
+#[test]
+fn another_game_in_the_level_starts_every_sound_again() {
+    let mut audio = NullAudio::new();
+    let mut scenery = SceneryAudio::new();
+    scenery
+        .book
+        .teach(&mut audio, TREE, ALIVE_EVENT, &[sound("wind.wav")]);
+    let sounding = Source {
+        model: Some(TREE.to_owned()),
+        ..Source::default()
+    };
+    scenery.sources.insert(EntityId::from_u64(1), sounding);
+    let mut scenery = scenery.begun_anew();
+    assert!(scenery.sources.is_empty());
+    let read = scenery
+        .book
+        .choices(&mut audio, &MemoryVfs::new(), TREE, ALIVE_EVENT);
+    assert_eq!(read.len(), 1);
+}

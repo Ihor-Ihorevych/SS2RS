@@ -40,6 +40,14 @@ pub(crate) struct BurningAudio {
 }
 
 impl BurningAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nobody burns.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sound: self.sound,
+            ..Self::default()
+        }
+    }
+
     /// Read the sound's name and ask the bank for it, so it is there at the first fire.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         if self.sound.is_none() {

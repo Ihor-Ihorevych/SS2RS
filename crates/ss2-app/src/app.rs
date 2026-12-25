@@ -23,7 +23,7 @@ use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
 use ss2_game::difficulty::Difficulty;
 use ss2_game::entities::level_id_from_next_level_path;
-use ss2_game::play::{Mode, PlaySession};
+use ss2_game::play::{Mode, PlaySession, ReadState};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
@@ -97,6 +97,8 @@ use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::statistics_screen::StatisticsSound;
 
+#[path = "app_again.rs"]
+pub(crate) mod again;
 #[path = "app_cheats.rs"]
 mod cheats;
 #[path = "app_console_audio.rs"]
@@ -391,8 +393,16 @@ struct Playing {
     /// The renderer's world generation right after this level was uploaded; another value means it must be
     /// uploaded again (a GPU device rebuild dropped it).
     uploaded: Option<u64>,
+    /// The player's anti-aliasing option as the level was uploaded with it.
+    anti_aliasing: Option<u8>,
+    /// The install and mods the level was loaded from.
+    levels: Arc<Levels>,
     /// The upload and the reading of models still going on (T03-095): the world stands until it is done.
     entry: Option<entry::Entry>,
+    /// The level is on the GPU as the game before left it, and is to be put back to how it begins (T02-049).
+    again: bool,
+    /// What the entry has read, for another game in the level.
+    read: entry::Read,
     /// What [`upload_with`] put on the GPU, kept to re-pose attachments every frame ([`pose_attachments`]) without
     /// recreating any mesh; `None` before the first upload.
     world: Option<WorldUpload>,
@@ -1061,7 +1071,7 @@ struct App {
     /// T09-577: a chapter has begun, and the automatic save is to be made of it.
     autosave_due: bool,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
-    pending_load: Option<SaveGame>,
+    pending_load: Option<(SaveGame, ReadState)>,
     /// T10-094: the player profiles; `None` in a run that has no configuration folder to keep them in.
     profiles: Option<crate::profiles::ProfileStore>,
     /// The profile list, while it is up over the main menu.
@@ -1713,7 +1723,9 @@ impl App {
     fn start_loading(&mut self, id: &str) {
         self.entry_movies = false;
         self.stop_movies();
-        self.sound.end_level();
+        // T02-049: another game in the level he is in goes on from what is there of it.
+        let again = self.begins_again(id);
+        self.sound.end_level(again);
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
@@ -1724,11 +1736,18 @@ impl App {
         self.stop_demo();
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
-        self.phase = Some(Phase::Loading(Loading::start(
-            self.levels.clone(),
-            id,
-            self.game.gameplay.difficulty,
-        )));
+        let played = if again { self.end_for_another() } else { None };
+        let (levels, difficulty) = (self.levels.clone(), self.game.gameplay.difficulty);
+        self.phase = Some(Phase::Loading(match played {
+            Some((played, kept)) => {
+                let mut loading = Loading::start_again(levels, id, difficulty, played, kept);
+                if self.renderer.is_some() {
+                    loading.show_for(again::SHOWN_AT_LEAST);
+                }
+                loading
+            }
+            None => Loading::start(levels, id, difficulty),
+        }));
     }
 
     /// A level that is not coming takes what was carried to it along (T09-855): another one must not start with it.
@@ -1748,7 +1767,15 @@ impl App {
         }
     }
 
-    fn enter_play(&mut self, level: LoadedLevel, level_id: String, name: String) {
+    /// The level is loaded: the game in it begins. `kept` is what is there of it from the game before, when that was in
+    /// the same level (T02-049).
+    fn enter_play(
+        &mut self,
+        level: LoadedLevel,
+        level_id: String,
+        name: String,
+        kept: Option<Box<again::Kept>>,
+    ) {
         let LoadedLevel {
             scene,
             textures,
@@ -1762,9 +1789,26 @@ impl App {
         let mut lap = |name: &'static str| laps.push((name, entered.elapsed().as_millis()));
         self.controls.release_all();
         self.hud.reset();
-        // Deathmatch sessions are not modeled yet, so this is always the single-player table
-        // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
-        let mut weapon_cache = WeaponDataCache::new(false);
+        let again::Kept {
+            textures: kept_textures,
+            uploaded,
+            anti_aliasing,
+            world,
+            read,
+            sounds: sounds_before,
+            mut weapon_cache,
+            viewmodels,
+            puppet_cache,
+            item_cache,
+            door_cache,
+            projectile_models,
+            mut debris,
+        } = kept.map_or_else(again::Kept::nothing, |kept| *kept);
+        let textures = if textures.is_empty() {
+            kept_textures
+        } else {
+            textures
+        };
         // T09-039: which overlays are on is `r_debug`'s (the gameplay one unless switched off).
         let mut debug_draw = DebugDraw::new(16_384, 128);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
@@ -1853,17 +1897,16 @@ impl App {
         let saved = self
             .pending_load
             .take()
-            .filter(|save| save.info.level_id == level_id);
+            .filter(|(save, _)| save.info.level_id == level_id);
         let resumed = saved.is_some();
         if resumed {
             // As with a chapter: they are those of the state the save leaves.
             state_changed = true;
         }
-        let mut debris = crate::debris_view::DebrisView::default();
-        if let Some(mut save) = saved {
+        if let Some((mut save, state)) = saved {
             team = std::mem::take(&mut save.info.team);
             let pieces = std::mem::take(&mut save.info.debris);
-            match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
+            match saves::apply_save(save, state, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
@@ -1899,6 +1942,7 @@ impl App {
             &session,
             self.levels.vfs(),
             weapons.as_ref().and_then(PlayerWeapons::current),
+            sounds_before,
         );
         // T04-013: the level's effect entities and their `.pfx` files, read once here, with those of its fights
         // (T04-054).
@@ -1963,9 +2007,14 @@ impl App {
             name,
             level_id,
             textures,
-            uploaded: None,
+            again: world.is_some(),
+            // Without the draws kept with it, the renderer's world is of no use.
+            uploaded: uploaded.filter(|_| world.is_some()),
+            anti_aliasing,
+            levels: self.levels.clone(),
             entry: None,
-            world: None,
+            read,
+            world,
             animation_time: 0.0,
             weapons,
             weapon_cache,
@@ -1975,7 +2024,7 @@ impl App {
             viewmodel_loaded_for: None,
             left_viewmodel: None,
             left_loaded_for: None,
-            viewmodels: ViewModelCache::default(),
+            viewmodels,
             left_muzzle: muzzle(),
             sniper_zoom: None,
             bomb_glare: None,
@@ -1985,14 +2034,14 @@ impl App {
             team_notes: Default::default(),
             ping_marks: Default::default(),
             debug_draw,
-            puppet_cache: PuppetModelCache::new(),
+            puppet_cache,
             puppet_draws: PuppetDraws::default(),
             puppet_alive_at_build: None,
-            item_cache: ItemModelCache::new(),
+            item_cache,
             item_batches: Vec::new(),
             item_draws: ItemDraws::default(),
             item_count_at_build: None,
-            door_cache: DoorModelCache::new(),
+            door_cache,
             door_batches: Vec::new(),
             door_draws: DoorDraws::default(),
             door_built: false,
@@ -2006,7 +2055,7 @@ impl App {
             exit_taken: false,
             the_end: 0.0,
             particles,
-            projectile_models: ProjectileModels::default(),
+            projectile_models,
             diamond_glow: Default::default(),
             bodies_sent: false,
             muzzle: muzzle(),
@@ -2224,7 +2273,7 @@ impl App {
         self.stop_demo();
         self.stop_movies();
         self.hud.close_netricsa();
-        self.sound.end_level();
+        self.sound.end_level(false);
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
@@ -2798,9 +2847,8 @@ impl App {
     /// "Restart Level" from the game-over screen (T09-054, boot type 5,
     /// `docs/re/chapter-restore-players.md` §2.2): the level is loaded again, behind the loading screen, as a fresh
     /// pick of it is, and so goes through [`App::enter_play`] exactly as a fresh pick would: every reset (health,
-    /// armour, ammunition, weapons, lives, kills) is the same one a new session already gets. It used to keep the
-    /// outgoing session's scene and `.wld` bytes; since T02-021 a level keeps no CPU copy of its textures once they
-    /// are on the GPU, and loading it again on the worker thread also takes the collision build off the frame.
+    /// armour, ammunition, weapons, lives, kills) is the same one a new session already gets. What play does not change
+    /// of the level is not read and uploaded again (T02-049, [`again`]).
     fn restart_level(&mut self) {
         // T08-022c: the level is the host's to start again.
         if self.is_coop_client() {
@@ -3370,8 +3418,19 @@ impl App {
                 if let Some(result) = loading.poll(dt) {
                     let name = loading.name.clone();
                     let id = loading.id.clone();
+                    let kept = loading.kept.take();
                     match result {
-                        Ok(level) => self.enter_play(level, id, name),
+                        Ok(level) => self.enter_play(level, id, name, kept),
+                        // T02-049: what the game before left could not be used: the level is loaded whole.
+                        Err(e) if kept.is_some() => {
+                            tracing::warn!("{name} does not begin again, it is loaded: {e}");
+                            self.sound.end_level(false);
+                            self.phase = Some(Phase::Loading(Loading::start(
+                                self.levels.clone(),
+                                &id,
+                                self.game.gameplay.difficulty,
+                            )));
+                        }
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
                             if self.coop.as_ref().is_some_and(|c| c.is_client()) {

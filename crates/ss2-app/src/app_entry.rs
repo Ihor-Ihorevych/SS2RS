@@ -72,6 +72,7 @@ fn is_press(input: &InputEvent) -> bool {
 }
 
 /// One thing to read and upload.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
     /// A projectile's body, by its source and its parameter file.
     Projectile(ProjectileSource, String),
@@ -91,6 +92,11 @@ enum Step {
 }
 
 impl Step {
+    /// Whether it is done for good once it was: the others look at what there is to do each time.
+    fn fills_a_cache(&self) -> bool {
+        !matches!(self, Self::Pictures | Self::Picture(_) | Self::Pipeline)
+    }
+
     /// What a worker thread can read for this step ahead of time, and the name it is asked for by (T02-047).
     fn plan(&self) -> Option<(String, Plan)> {
         match self {
@@ -103,6 +109,16 @@ impl Step {
             Self::Pictures | Self::Picture(_) | Self::Pipeline => None,
         }
     }
+}
+
+/// What an entry has read into the caches of the level being played (T02-049): another game in the same level has those
+/// caches, and reads only what is not in here.
+#[derive(Default)]
+pub(super) struct Read {
+    /// The steps that were done, each good for as long as the caches it filled.
+    steps: BTreeSet<Step>,
+    /// The models, in lower case, whose breaking has been read: a piece may break into itself.
+    broken: BTreeSet<String>,
 }
 
 /// What reading ahead did for an entry, for its log line.
@@ -160,8 +176,9 @@ pub(super) struct Entry {
     /// Since when the step at the front waits for a worker.
     pending_since: Option<Instant>,
     ahead_stats: AheadStats,
-    /// The models, in lower case, whose breaking has been read: a piece may break into itself.
-    broken: BTreeSet<String>,
+    read: Read,
+    /// The level is on the GPU as the game before left it: it is put back to how it begins, not uploaded (T02-049).
+    again: bool,
     done: usize,
     /// Since when only the sounds are waited for.
     waiting: Option<Instant>,
@@ -180,23 +197,46 @@ impl Entry {
     ) -> Result<Self, String> {
         let upload = TextureUpload::begin(renderer, playing.session.scene())?;
         Ok(Self {
-            turns: 0,
-            generation: renderer.world_generation(),
             textures,
             upload: Some(upload),
+            ..Self::empty(renderer, shared)
+        })
+    }
+
+    /// Start it for another game in the level (T02-049): the world of `renderer` is the level's, played in, and `read` is
+    /// in the caches.
+    pub(super) fn start_again(
+        renderer: &Renderer,
+        read: Read,
+        shared: Option<Arc<dyn Vfs>>,
+    ) -> Self {
+        Self {
+            read,
+            again: true,
+            ..Self::empty(renderer, shared)
+        }
+    }
+
+    fn empty(renderer: &Renderer, shared: Option<Arc<dyn Vfs>>) -> Self {
+        Self {
+            turns: 0,
+            generation: renderer.world_generation(),
+            textures: Vec::new(),
+            upload: None,
             steps: VecDeque::new(),
             listed: None,
             shared,
             ahead: None,
             pending_since: None,
             ahead_stats: AheadStats::default(),
-            broken: BTreeSet::new(),
+            read: Read::default(),
+            again: false,
             done: 0,
             waiting: None,
             started: Instant::now(),
             frames: 0,
             longest: (Duration::ZERO, ""),
-        })
+        }
     }
 
     /// Whether its uploads are still there (a GPU device rebuild drops them).
@@ -211,7 +251,7 @@ impl Entry {
 
     /// Whether nothing is left to read or upload.
     fn finished(&self) -> bool {
-        self.upload.is_none() && self.steps.is_empty()
+        self.upload.is_none() && !self.again && self.steps.is_empty()
     }
 
     /// The loading bar, 0 to 1.
@@ -240,7 +280,12 @@ impl Entry {
         self.frames += 1;
         while began.elapsed() < FRAME_BUDGET {
             let step = Instant::now();
-            let what = if let Some(upload) = self.upload.as_mut() {
+            let what = if std::mem::take(&mut self.again) {
+                if !self.world_again(renderer, vfs, playing, combo, bodies) {
+                    return Ok(false);
+                }
+                "world"
+            } else if let Some(upload) = self.upload.as_mut() {
                 if upload.step(renderer, playing.session.scene(), &self.textures) {
                     "texture"
                 } else {
@@ -327,13 +372,59 @@ impl Entry {
                 .item_cache
                 .load_in_world(renderer, vfs, &level.wld, &in_world);
         }
+        self.take_steps(renderer, vfs, playing, combo, bodies);
+        Ok(())
+    }
+
+    /// The level that is on the GPU begins again (T02-049). `false`: the renderer would not have it; the level is
+    /// uploaded anew then, for its world is gone.
+    fn world_again(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        playing: &mut Playing,
+        combo: bool,
+        bodies: bool,
+    ) -> bool {
+        let scene = playing.session.scene();
+        let done = playing.world.as_mut().map(|world| {
+            renderer.checked("beginning the level again", |renderer| {
+                world.begin_again(renderer, scene)
+            })
+        });
+        match done {
+            Some(Ok(())) => {}
+            Some(Err(e)) => {
+                tracing::warn!("{} does not begin again, it is uploaded: {e}", playing.name);
+                renderer.clear_world();
+                return false;
+            }
+            None => {
+                renderer.clear_world();
+                return false;
+            }
+        }
+        if let Some(vfs) = vfs {
+            self.take_steps(renderer, vfs, playing, combo, bodies);
+        }
+        true
+    }
+
+    /// The world is on the GPU: the steps are next.
+    fn take_steps(
+        &mut self,
+        renderer: &Renderer,
+        vfs: &dyn Vfs,
+        playing: &mut Playing,
+        combo: bool,
+        bodies: bool,
+    ) {
         // T02-047: listed at the start of the entry, so that the reading was under way during the upload.
         if self.listed.is_none() {
             self.list_steps(renderer, vfs, playing, combo, bodies);
         }
         let listed = self.listed.take().unwrap_or_default();
         self.steps.extend(listed);
-        Ok(())
     }
 
     /// The steps that read what play will need, in the order they run in, and the reading of what they need under way
@@ -378,6 +469,8 @@ impl Entry {
         );
         // T03-046: last, for the steps above read effects too.
         steps.push_back(Step::Pictures);
+        // T02-049: what the game before in this level had read is there.
+        steps.retain(|step| !self.read.steps.contains(step));
         self.read_ahead(steps.iter());
         self.listed = Some(steps);
     }
@@ -442,6 +535,9 @@ impl Entry {
         playing: &mut Playing,
         sound: &mut AppAudio,
     ) -> &'static str {
+        if step.fills_a_cache() {
+            self.read.steps.insert(step.clone());
+        }
         match step {
             Step::Projectile(source, _) => {
                 if let Some(model) = playing.projectile_models.load(renderer, vfs, source) {
@@ -508,7 +604,7 @@ impl Entry {
     /// Read what the model at `model` plays and throws as it breaks (T03-099): its file is opened once for all of it,
     /// and in play not at all. The models of its pieces become steps.
     fn breaks(&mut self, model: &str, vfs: &dyn Vfs, playing: &mut Playing, sound: &mut AppAudio) {
-        if !self.broken.insert(model.to_ascii_lowercase()) {
+        if !self.read.broken.insert(model.to_ascii_lowercase()) {
             return;
         }
         let config =
@@ -606,6 +702,7 @@ impl super::App {
         };
         let vfs = self.levels.vfs();
         let fresh = playing.uploaded != Some(renderer.world_generation());
+        let again = std::mem::take(&mut playing.again);
         let mut entry = match playing.entry.take() {
             Some(entry) if entry.belongs_to(renderer) => entry,
             old if fresh => {
@@ -627,6 +724,7 @@ impl super::App {
                         self.game.video.anti_aliasing,
                     );
                 }
+                playing.anti_aliasing = self.game.video.anti_aliasing;
                 let shared = self.levels.shared_vfs();
                 // T04-001b: a GPU out-of-memory or validation error of the upload is caught and said in the log.
                 renderer
@@ -635,6 +733,11 @@ impl super::App {
                     })
                     .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
             }
+            _ if again => Entry::start_again(
+                renderer,
+                std::mem::take(&mut playing.read),
+                self.levels.shared_vfs(),
+            ),
             _ => return Ok(false),
         };
         let combo = combo_option(self.combo_weapons, &self.state.settings);
@@ -665,6 +768,7 @@ impl super::App {
                 .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
         {
             if self.start_key == StartKey::Off {
+                playing.read = entry.read;
                 self.covered = COVERED_FRAMES;
                 self.forget_dropped_input();
                 // T09-855: what was moved and pressed at the loading screen does not act in the level.

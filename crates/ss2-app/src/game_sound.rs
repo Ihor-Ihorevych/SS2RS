@@ -496,6 +496,18 @@ struct ZoomSound {
 }
 
 impl WeaponAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing sounds.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            weapons: self.weapons,
+            zoom: ZoomSound {
+                sounds: self.zoom.sounds,
+                ..ZoomSound::default()
+            },
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             weapons: BTreeMap::new(),
@@ -796,6 +808,16 @@ struct LeftHandAudio {
 }
 
 impl LeftHandAudio {
+    /// [`LevelAudio::begun_anew`] for this hand.
+    fn begun_anew(self) -> Self {
+        Self {
+            saw: self.saw.begun_anew(),
+            minigun: self.minigun.begun_anew(),
+            beam: self.beam.begun_anew(),
+            charge: self.charge.begun_anew(),
+        }
+    }
+
     /// An event of the left hand's machine, as an event of any hand's (`InventoryEvent::Weapon`).
     fn observe(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, event: &InventoryEvent) {
         self.saw.observe(audio, vfs, event);
@@ -848,6 +870,80 @@ pub(crate) struct LevelAudio {
 }
 
 impl LevelAudio {
+    /// The sounds of a level nobody has played in; `materials` are its physical ones.
+    fn new(materials: &[String]) -> Self {
+        Self {
+            level: LevelSounds::empty(),
+            weapons: WeaponAudio::new(),
+            saw: SawAudio::default(),
+            minigun: MinigunAudio::default(),
+            beam: BeamAudio::default(),
+            charge: ChargeAudio::default(),
+            left: LeftHandAudio::default(),
+            contacts: ContactAudio::new(materials.to_vec()),
+            enemies: EnemyAudio::new(),
+            fight: FightAudio::new(materials.to_vec()),
+            player: PlayerAudio::new(materials.to_vec()),
+            feels: BTreeMap::new(),
+            speech: SpeechAudio::default(),
+            doors: DoorAudio::new(),
+            burning: BurningAudio::default(),
+            anims: AnimAudio::new(materials.to_vec()),
+            puppets: PuppetLoops::new(),
+            scenery: SceneryAudio::new(),
+            ears: Vec3::ZERO,
+        }
+    }
+
+    /// Another game in the same level (T02-049): what was read of the game's files is kept, and with it the ids of the
+    /// sounds ([`AppAudio::end_level`] with `again` keeps those in the bank); everything that sounds, waits to or was
+    /// heard is gone, and the dice are those of a new level.
+    fn begun_anew(self) -> Self {
+        let Self {
+            // The next game's own.
+            level: _,
+            feels: _,
+            speech: _,
+            ears: _,
+            weapons,
+            saw,
+            minigun,
+            beam,
+            charge,
+            left,
+            contacts,
+            enemies,
+            fight,
+            player,
+            doors,
+            burning,
+            anims,
+            puppets,
+            scenery,
+        } = self;
+        Self {
+            level: LevelSounds::empty(),
+            feels: BTreeMap::new(),
+            speech: SpeechAudio::default(),
+            ears: Vec3::ZERO,
+            weapons: weapons.begun_anew(),
+            saw: saw.begun_anew(),
+            minigun: minigun.begun_anew(),
+            beam: beam.begun_anew(),
+            charge: charge.begun_anew(),
+            left: left.begun_anew(),
+            contacts: contacts.begun_anew(),
+            enemies: enemies.begun_anew(),
+            fight: fight.begun_anew(),
+            player: player.begun_anew(),
+            doors: doors.begun_anew(),
+            burning: burning.begun_anew(),
+            anims: anims.begun_anew(),
+            puppets: puppets.begun_anew(),
+            scenery: scenery.begun_anew(),
+        }
+    }
+
     /// How many of the level's sound entities have a voice playing now.
     #[cfg(test)]
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
@@ -1184,32 +1280,48 @@ impl AppAudio {
     }
 
     /// A level's gameplay entities are spawned: register its sound entities and the weapon's and start loading them
-    /// ([`Self::level_loaded`] waits for them).
+    /// ([`Self::level_loaded`] waits for them). `before` is the sound state of a game in this same level that ended with
+    /// `again` ([`Self::end_level`]): what it had read is not read again (T02-049).
     pub(crate) fn begin_level(
         &mut self,
         session: &PlaySession,
         vfs: Option<&dyn Vfs>,
         weapon: Option<u16>,
+        before: Option<LevelAudio>,
     ) -> LevelAudio {
-        let mut weapons = WeaponAudio::new();
-        let mut saw = SawAudio::default();
-        let mut minigun = MinigunAudio::default();
-        let mut beam = BeamAudio::default();
-        let mut charge = ChargeAudio::default();
-        let mut contacts =
-            ContactAudio::new(ss2_world::collision::physical_materials(session.scene()));
-        let mut enemies = EnemyAudio::new();
-        let mut doors = DoorAudio::new();
-        let mut burning = BurningAudio::default();
-        let mut anims = AnimAudio::new(ss2_world::collision::physical_materials(session.scene()));
-        let mut puppets = PuppetLoops::new();
-        let mut scenery = SceneryAudio::new();
-        let mut fight = FightAudio::new(ss2_world::collision::physical_materials(session.scene()));
-        let mut player =
-            PlayerAudio::new(ss2_world::collision::physical_materials(session.scene()));
+        let again = before.is_some();
+        let mut sounds = before.map_or_else(
+            || LevelAudio::new(&ss2_world::collision::physical_materials(session.scene())),
+            LevelAudio::begun_anew,
+        );
+        let LevelAudio {
+            weapons,
+            saw,
+            minigun,
+            beam,
+            charge,
+            contacts,
+            enemies,
+            fight,
+            player,
+            doors,
+            burning,
+            anims,
+            puppets,
+            scenery,
+            level: _,
+            left: _,
+            feels: _,
+            speech: _,
+            ears: _,
+        } = &mut sounds;
         let level = match &mut self.audio {
             Some(audio) => {
-                audio.end_level(Duration::ZERO);
+                if again {
+                    audio.stop_level(Duration::ZERO);
+                } else {
+                    audio.end_level(Duration::ZERO);
+                }
                 audio.set_environment(0);
                 self.environment = 0;
                 let level = LevelSounds::register(audio, session.gameplay().static_sounds());
@@ -1280,27 +1392,7 @@ impl AppAudio {
         };
         // The music's first state line comes a second into the level (what plays at spawn, and at which volumes), not ten.
         self.music_log = MUSIC_LOG_EVERY - 1.0;
-        let mut sounds = LevelAudio {
-            level,
-            weapons,
-            saw,
-            minigun,
-            beam,
-            charge,
-            left: LeftHandAudio::default(),
-            contacts,
-            enemies,
-            fight,
-            player,
-            feels: BTreeMap::new(),
-            speech: SpeechAudio::default(),
-            doors,
-            burning,
-            anims,
-            puppets,
-            scenery,
-            ears: Vec3::ZERO,
-        };
+        sounds.level = level;
         // A level that starts with the saw in hand has its engine running.
         if let (Some(vfs), Some(to)) = (vfs, weapon) {
             self.weapon_event(
@@ -1312,10 +1404,13 @@ impl AppAudio {
         sounds
     }
 
-    /// A level ended (left, restarted, or another one is loading): its voices fade out and its sounds are dropped.
-    pub(crate) fn end_level(&mut self) {
-        if let Some(audio) = &mut self.audio {
-            audio.end_level(LEVEL_END_FADE);
+    /// A level ended (left, restarted, or another one is loading): its voices fade out and its sounds are dropped; not
+    /// the sounds when the same level begins `again` with the state it had ([`Self::begin_level`], T02-049).
+    pub(crate) fn end_level(&mut self, again: bool) {
+        match &mut self.audio {
+            Some(audio) if again => audio.stop_level(LEVEL_END_FADE),
+            Some(audio) => audio.end_level(LEVEL_END_FADE),
+            None => {}
         }
     }
 

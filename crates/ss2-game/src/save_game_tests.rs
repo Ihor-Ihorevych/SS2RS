@@ -88,7 +88,7 @@ fn a_damaged_or_foreign_file_is_refused() {
     let middle = flipped.len() / 2;
     flipped[middle] ^= 0x55;
     assert!(SaveGame::from_bytes(&flipped).is_err());
-    assert!(PlaySession::check_state(&save.state[..save.state.len() - 1]).is_err());
+    assert!(PlaySession::read_state(&save.state[..save.state.len() - 1]).is_err());
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn a_state_that_is_not_one_is_still_refused() {
     let mut packed = Vec::new();
     rmpv::encode::write_value(&mut packed, &cut).expect("encodes");
     assert!(session().load_state(&packed).is_err());
-    assert!(PlaySession::check_state(&packed).is_err());
+    assert!(PlaySession::read_state(&packed).is_err());
 }
 
 fn save_named(name: &str, state: Vec<u8>) -> SaveGame {
@@ -507,7 +507,7 @@ fn a_save_of_another_build_is_called_that_and_not_damaged() {
 #[test]
 fn a_state_with_other_entity_classes_is_refused_before_the_level_loads() {
     let state = session().save_state().expect("encodes");
-    assert!(PlaySession::check_state(&state).is_ok());
+    assert!(PlaySession::read_state(&state).is_ok());
     let mut other: rmpv::Value = rmpv::decode::read_value(&mut state.as_slice()).expect("reads");
     if let rmpv::Value::Map(pairs) = &mut other {
         let schema = pairs
@@ -519,7 +519,7 @@ fn a_state_with_other_entity_classes_is_refused_before_the_level_loads() {
     let mut packed = Vec::new();
     rmpv::encode::write_value(&mut packed, &other).expect("encodes");
     assert!(matches!(
-        PlaySession::check_state(&packed),
+        PlaySession::read_state(&packed),
         Err(StateError::Schema)
     ));
 }
@@ -679,13 +679,13 @@ fn a_save_whose_header_or_state_is_not_understood_says_which_way_it_differs() {
     rmpv::encode::write_value(&mut other_classes, &wrong_schema).expect("encodes");
     let mut save = save_named("x", other_classes);
     save.info.build = "99.0.0".to_string();
-    assert_eq!(save.check_state().expect_err("refused").to_string(), newer);
+    assert_eq!(save.read_state().expect_err("refused").to_string(), newer);
     save.info.build = "0.0.1".to_string();
-    assert_eq!(save.check_state().expect_err("refused").to_string(), older);
+    assert_eq!(save.read_state().expect_err("refused").to_string(), older);
     save.state = vec![0xc1];
-    assert!(save.check_state().is_err());
+    assert!(save.read_state().is_err());
     save.state = state;
-    assert!(save.check_state().is_ok());
+    assert!(save.read_state().is_ok());
 }
 
 #[test]
@@ -838,7 +838,7 @@ fn an_earlier_build_s_save_of_a_synthetic_level_still_loads() {
     });
     assert_eq!(save.info.name, "Before the bridge");
     assert!(save.info.format <= FORMAT);
-    save.check_state()
+    save.read_state()
         .unwrap_or_else(|e| panic!("the committed save is refused: {e}\n{WHAT_TO_DO}"));
     let mut loaded = session();
     assert_ne!(loaded.feet(), fixture_session().feet());
