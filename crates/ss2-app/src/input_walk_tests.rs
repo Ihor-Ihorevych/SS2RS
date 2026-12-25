@@ -198,7 +198,7 @@ impl Player {
             (list.quads.iter())
                 .map(|q| {
                     let label = (list.texts.iter())
-                        .find(|t| q.rect.h < 100.0 && q.rect.contains(t.pos))
+                        .find(|t| q.rect.h < 200.0 && q.rect.contains(t.pos))
                         .map_or("", |t| t.text.as_ref());
                     spot(q.rect, label, q.color == ss2_ui::theme::FOCUSED)
                 })
@@ -918,6 +918,291 @@ fn a_prompt_names_the_button_of_the_device_in_hand() {
     assert_eq!(keys.prompt_name(controls::USE, false, "E"), "E");
     // An action the pad has no button for is named by its key.
     assert_eq!(keys.prompt_name(controls::FLY, true, "L"), "L");
+}
+
+// -----------------------------------------------------------------------------------------------------------------------------
+// T03-106: every menu with a finger
+
+/// Units of the canvas to the millimetre on the phone of the task: 395 pixels to the inch, a canvas at scale 1.
+const UNITS_PER_MM: f32 = 395.0 / 25.4;
+
+/// What a thumb needs, in millimetres.
+const LEAST_MM: f32 = 7.0;
+
+/// A player with the touch controls on, on a phone.
+fn with_a_finger(tmp: &std::path::Path) -> Player {
+    let mut p = Player::new(with_profiles(tmp), Device::Mouse);
+    p.a.touch_prefs.enabled = true;
+    p.a.ppi = Some(395.0);
+    p.frame();
+    assert!(
+        ss2_ui::finger::press()
+            .is_some_and(|u| (u / UNITS_PER_MM - ss2_ui::finger::AIM_MM).abs() < 0.01),
+        "the menus are laid out for a finger: {:?}",
+        ss2_ui::finger::press()
+    );
+    p
+}
+
+/// What a screen offers a thumb: (screen, label, height and width in millimetres).
+type Table = Vec<(String, String, f32, f32)>;
+
+impl Player {
+    /// Write down what can be pressed on the screen on top, and make sure no two things are under one thumb.
+    fn measure(&self, screen: &str, table: &mut Table) -> Vec<Spot> {
+        let spots: Vec<Spot> = self
+            .spots()
+            .into_iter()
+            .filter(|s| s.rect.h > 0.5)
+            .collect();
+        for s in &spots {
+            table.push((
+                screen.to_owned(),
+                s.label.clone(),
+                s.rect.h / UNITS_PER_MM,
+                s.rect.w / UNITS_PER_MM,
+            ));
+        }
+        for (i, a) in spots.iter().enumerate() {
+            for b in &spots[i + 1..] {
+                let (x, y) = (
+                    (a.rect.x + a.rect.w).min(b.rect.x + b.rect.w) - a.rect.x.max(b.rect.x),
+                    (a.rect.y + a.rect.h).min(b.rect.y + b.rect.h) - a.rect.y.max(b.rect.y),
+                );
+                assert!(
+                    x <= 0.5 || y <= 0.5,
+                    "{screen}: {:?} and {:?} are under one thumb ({:?} {:?})",
+                    a.label,
+                    b.label,
+                    a.rect,
+                    b.rect
+                );
+            }
+        }
+        spots
+    }
+
+    /// The bar's buttons of a screen.
+    fn bar(&self, screen: &str, table: &mut Table) {
+        for (what, r) in [
+            ("bar: first", Side::First.rect()),
+            ("bar: second", Side::Second.rect()),
+        ] {
+            table.push((
+                screen.to_owned(),
+                what.to_owned(),
+                r.h / UNITS_PER_MM,
+                r.w / UNITS_PER_MM,
+            ));
+        }
+    }
+
+    /// Press `label` with a finger: when it is out of sight the page is first dragged to it.
+    fn tap(&mut self, label: &str) {
+        for tries in 0..80 {
+            if let Some(s) = self
+                .spots()
+                .iter()
+                .find(|s| s.label == label && s.rect.h > 0.5)
+            {
+                let rect = s.rect;
+                self.click(rect);
+                return;
+            }
+            self.drag(if tries < 40 { -90.0 } else { 90.0 });
+        }
+        panic!("a finger does not reach {label:?} among {:?}", self.spots());
+    }
+
+    /// Drag the page the finger is on by `dy` canvas units (negative: up, the rows go up) as the touch input does.
+    fn drag(&mut self, dy: f32) {
+        self.a.pan_menu_list(dy);
+        self.frame();
+    }
+
+    /// Every label the screen shows at some point while it is dragged from its top to its end.
+    fn all_seen(&mut self, screen: &str, table: &mut Table) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..60 {
+            self.drag(60.0);
+        }
+        for _ in 0..120 {
+            for s in self.measure(screen, table) {
+                if !seen.contains(&s.label) {
+                    seen.push(s.label);
+                }
+            }
+            self.drag(-60.0);
+        }
+        for _ in 0..60 {
+            self.drag(60.0);
+        }
+        seen
+    }
+}
+
+#[test]
+fn with_a_finger_every_menu_has_things_a_thumb_can_press() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = with_a_finger(tmp.path());
+    let mut table = Table::new();
+
+    // The title: ten lines, some of them out of sight but all of them reached by a drag.
+    let all: Vec<String> =
+        p.a.menu
+            .item_labels()
+            .iter()
+            .map(|l| (*l).to_owned())
+            .collect();
+    let seen = p.all_seen("title", &mut table);
+    for label in &all {
+        assert!(
+            seen.contains(label),
+            "the title's {label:?} is never in reach: {seen:?}"
+        );
+    }
+    p.bar("title", &mut table);
+
+    // The profiles, the single player screen, the difficulty and the settings behind it.
+    p.tap("SINGLE PLAYER");
+    assert!(p.a.profile_screen.is_some());
+    p.measure("profiles", &mut table);
+    p.bar("profiles", &mut table);
+    let first = p.a.profile_screen.as_ref().unwrap().names()[0].clone();
+    p.tap(&first);
+    assert_eq!(p.a.menu.screen(), ScreenId::SingleNew);
+    p.measure("single player", &mut table);
+    p.tap("NEW GAME");
+    assert_eq!(p.a.menu.screen(), ScreenId::Difficulty);
+    p.measure("difficulty", &mut table);
+    p.click(Side::First.rect());
+    assert!(p.a.setup.is_some(), "the bar's F1 opens the set-up");
+    let seen = p.all_seen("set-up", &mut table);
+    for label in [
+        "DIFFICULTY",
+        "ENEMY MULTIPLIER",
+        "START GAME",
+        "SELECT LEVEL",
+    ] {
+        assert!(seen.iter().any(|l| l == label), "{label:?} not in {seen:?}");
+    }
+    p.tap("SELECT LEVEL");
+    assert!(matches!(p.a.phase, Some(Phase::Picking(_))));
+    let seen = p.all_seen("level list", &mut table);
+    assert!(seen.iter().any(|l| l == "Test room"), "{seen:?}");
+    p.tap("Test room");
+    assert!(p.a.setup.is_some());
+    p.back();
+    p.back();
+    assert!(p.at_title());
+
+    // The questions.
+    p.tap("QUIT");
+    p.measure("question", &mut table);
+    p.tap("no");
+
+    // The options: the hub, and every page of it to its end.
+    p.tap("OPTIONS");
+    let pages: Vec<String> = p
+        .measure("options", &mut table)
+        .into_iter()
+        .map(|s| s.label)
+        .collect();
+    assert!(pages.len() > 3, "{pages:?}");
+    for page in &pages {
+        p.tap(page);
+        let name = format!("options: {page}");
+        let seen = p.all_seen(&name, &mut table);
+        assert!(!seen.is_empty(), "{name}");
+        p.back();
+        if p.a.menu.question().is_some() {
+            p.tap("no");
+        }
+    }
+    p.back();
+    assert!(p.at_title());
+
+    // The multiplayer screens.
+    p.tap("MULTIPLAYER");
+    let links: Vec<String> = p
+        .measure("multiplayer", &mut table)
+        .into_iter()
+        .map(|s| s.label)
+        .collect();
+    p.bar("multiplayer", &mut table);
+    for link in &links {
+        p.tap(link);
+        if p.a.coop_screen.is_none() {
+            p.tap("MULTIPLAYER");
+            continue;
+        }
+        let name = format!("multiplayer: {link}");
+        p.all_seen(&name, &mut table);
+        p.bar(&name, &mut table);
+        for _ in 0..3 {
+            if p.spots().into_iter().map(|s| s.label).eq(links.clone()) {
+                break;
+            }
+            p.back();
+        }
+    }
+    p.back();
+    assert!(p.at_title());
+
+    // The menus of a level in play.
+    p.a.menu.open_pause();
+    p.frame();
+    p.all_seen("pause", &mut table);
+    p.a.menu.open_game_over();
+    p.frame();
+    p.all_seen("game over", &mut table);
+    p.a.menu.open_main();
+
+    // Each thing once, with the least and the most it was seen at.
+    let mut once: Vec<(String, String, f32, f32)> = Vec::new();
+    for (screen, label, h, w) in table {
+        match once
+            .iter_mut()
+            .find(|(s, l, ..)| *s == screen && *l == label)
+        {
+            Some(e) => {
+                e.2 = e.2.min(h);
+                e.3 = e.3.min(w);
+            }
+            None => once.push((screen, label, h, w)),
+        }
+    }
+    println!(
+        "{:<34} {:<30} {:>7} {:>7}",
+        "screen", "pressed", "h mm", "w mm"
+    );
+    for (screen, label, h, w) in &once {
+        println!("{screen:<34} {label:<30} {h:>7.1} {w:>7.1}");
+    }
+    let small: Vec<_> = once
+        .iter()
+        .filter(|(_, _, h, _)| *h < LEAST_MM - 0.05)
+        .collect();
+    assert!(small.is_empty(), "under {LEAST_MM} mm: {small:?}");
+}
+
+/// Without a finger the menus are as they were.
+#[test]
+fn without_a_finger_the_title_and_the_options_are_as_they_were() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut p = Player::new(with_profiles(tmp.path()), Device::Mouse);
+    p.frame();
+    assert_eq!(ss2_ui::finger::press(), None);
+    let rects = p.a.menu.item_rects();
+    assert_eq!(rects.len(), 10);
+    for pair in rects.windows(2) {
+        assert_eq!(
+            pair[1].y - pair[0].y,
+            25.0 * 2.25,
+            "the title's rows are as far apart as before"
+        );
+    }
+    assert!(!p.a.menu.scrollable());
 }
 
 /// T03-105: from the options of a paused game the player opens the screen of the touch controls, drags one, and is back on the

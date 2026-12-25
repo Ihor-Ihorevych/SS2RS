@@ -9,6 +9,7 @@ pub mod data_wizard;
 mod data_wizard_tests;
 pub mod devconsole;
 pub mod draw;
+pub mod finger;
 pub mod geometry;
 pub mod high_contrast;
 pub mod hud;

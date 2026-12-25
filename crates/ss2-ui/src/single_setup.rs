@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use ss2_core::input::NavInput;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::theme;
@@ -49,6 +50,10 @@ const ROW_W: f32 = 1100.0;
 const ROW_H: f32 = 48.0;
 const ROW_PITCH: f32 = 58.0;
 const ROWS_TOP: f32 = 210.0;
+/// With a finger the seven boxes scroll above two buttons side by side: the buttons' top and where the boxes end
+/// (T03-106).
+const TOUCH_BUTTONS_TOP: f32 = 750.0;
+const TOUCH_ROWS_END: f32 = 735.0;
 /// The line that says what the keys do, where the level list has it.
 const HINT_Y: f32 = 944.0;
 
@@ -105,6 +110,9 @@ pub struct SetupScreen {
     pressed: Option<usize>,
     /// The player has a pad in his hands: the last line names its buttons ([`SetupScreen::set_pad`]).
     pad: bool,
+    /// With a finger, the first box in view and what a drag left of a row.
+    first: usize,
+    pan_rest: f32,
 }
 
 impl SetupScreen {
@@ -116,6 +124,8 @@ impl SetupScreen {
             focus: START,
             pressed: None,
             pad: false,
+            first: 0,
+            pan_rest: 0.0,
         }
     }
 
@@ -138,30 +148,90 @@ impl SetupScreen {
     pub fn handle(&mut self, input: UiInput) -> Option<SetupCommand> {
         match input {
             UiInput::Nav(NavInput::Back) => return Some(SetupCommand::Back),
-            UiInput::Nav(NavInput::Up) => self.focus = (self.focus + SELECT) % (SELECT + 1),
-            UiInput::Nav(NavInput::Down) => self.focus = (self.focus + 1) % (SELECT + 1),
+            UiInput::Nav(NavInput::Up) => {
+                self.focus = (self.focus + SELECT) % (SELECT + 1);
+                self.follow_focus();
+            }
+            UiInput::Nav(NavInput::Down) => {
+                self.focus = (self.focus + 1) % (SELECT + 1);
+                self.follow_focus();
+            }
             UiInput::Nav(NavInput::Left) => self.turn(self.focus, -1),
             UiInput::Nav(NavInput::Right) => self.turn(self.focus, 1),
             UiInput::Nav(NavInput::Activate) => return self.activate(self.focus),
             UiInput::PointerMoved(p) => {
-                if let Some(row) = row_at(p) {
+                if let Some(row) = self.row_at(p) {
                     self.focus = row;
                 }
             }
             UiInput::PointerPressed(p) => {
-                self.pressed = row_at(p);
+                self.pressed = self.row_at(p);
                 if let Some(row) = self.pressed {
                     self.focus = row;
                 }
             }
             UiInput::PointerReleased(p) => {
                 let pressed = self.pressed.take();
-                if let Some(row) = pressed.filter(|&r| row_at(p) == Some(r)) {
+                if let Some(row) = pressed.filter(|&r| self.row_at(p) == Some(r)) {
                     return self.activate(row);
                 }
             }
         }
         None
+    }
+
+    /// How many of the seven boxes are in view: all of them, or fewer for a finger, whose rows are taller.
+    fn visible() -> usize {
+        match finger::press() {
+            Some(press) if press > ROW_PITCH => {
+                (((TOUCH_ROWS_END - ROWS_TOP) / press).floor() as usize).clamp(2, START)
+            }
+            _ => START,
+        }
+    }
+
+    /// Whether a finger can drag the boxes: not all of them are in view.
+    pub fn scrollable(&self) -> bool {
+        Self::visible() < START
+    }
+
+    /// Scroll by a finger dragging the boxes: they follow it, `canvas_dy` canvas units down when positive.
+    pub fn pan(&mut self, canvas_dy: f32) {
+        if !self.scrollable() || !canvas_dy.is_finite() {
+            return;
+        }
+        self.pan_rest -= canvas_dy / finger::pitch(ROW_PITCH);
+        let rows = self.pan_rest.trunc();
+        self.pan_rest -= rows;
+        let most = START - Self::visible();
+        self.first = (self.first as isize + rows as isize).clamp(0, most as isize) as usize;
+        if self.focus < START {
+            self.focus = self
+                .focus
+                .clamp(self.first, self.first + Self::visible() - 1);
+        }
+    }
+
+    /// Keep the focused box in view.
+    fn follow_focus(&mut self) {
+        let visible = Self::visible();
+        if self.focus < START {
+            if self.focus < self.first {
+                self.first = self.focus;
+            } else if self.focus >= self.first + visible {
+                self.first = self.focus + 1 - visible;
+            }
+        }
+        self.first = self.first.min(START - visible);
+    }
+
+    /// Where row `row` is now.
+    fn rect(&self, row: usize) -> Rect {
+        place(row, self.first)
+    }
+
+    fn row_at(&self, p: Vec2) -> Option<usize> {
+        (0..=SELECT).find(|&row| self.rect(row).contains(p))
     }
 
     fn activate(&mut self, row: usize) -> Option<SetupCommand> {
@@ -242,7 +312,10 @@ impl SetupScreen {
         let level = Cow::Owned(self.level.clone());
         text(middle, 150.0, level, 32.0, theme::TEXT, centre);
         for row in 0..=SELECT {
-            let r = row_rect(row);
+            let r = self.rect(row);
+            if r.h <= 0.0 {
+                continue;
+            }
             out.quads.push(Quad {
                 rect: r,
                 color: if row == self.focus {
@@ -252,19 +325,54 @@ impl SetupScreen {
                 },
             });
         }
-        let y = |row: usize| row_rect(row).y + 8.0;
+        // The words keep their size and stand in the middle of a taller row.
+        let y = |row: usize| {
+            let r = self.rect(row);
+            r.y + 8.0 + (r.h - ROW_H) / 2.0
+        };
         for (row, label) in LABELS.iter().enumerate() {
-            let r = row_rect(row);
+            let r = self.rect(row);
+            if r.h <= 0.0 {
+                continue;
+            }
             let (left, right) = (TextAlign::Left, TextAlign::Right);
             text(r.x + 24.0, y(row), (*label).into(), 32.0, theme::TEXT, left);
             let value = Cow::Owned(self.value(row));
             text(r.x + r.w - 24.0, y(row), value, 32.0, theme::TEXT, right);
         }
         for (row, label) in [(START, "START GAME"), (SELECT, "SELECT LEVEL")] {
-            text(middle, y(row), label.into(), 32.0, theme::TEXT, centre);
+            let r = self.rect(row);
+            let x = if finger::on() {
+                r.x + r.w / 2.0
+            } else {
+                middle
+            };
+            text(x, y(row), label.into(), 32.0, theme::TEXT, centre);
+        }
+        // Boxes above or below the ones in view.
+        if finger::on() {
+            let (first, last) = (
+                self.rect(self.first),
+                self.rect(self.first + Self::visible() - 1),
+            );
+            let size = finger::mark(32.0);
+            let mut mark = |s: &'static str, r: Rect| {
+                let (x, y) = (r.x + r.w + 24.0, r.y + (r.h - size) / 2.0);
+                text(x, y, s.into(), size, theme::TEXT, TextAlign::Left);
+            };
+            if self.first > 0 {
+                mark("^", first);
+            }
+            if self.first + Self::visible() < START {
+                mark("v", last);
+            }
         }
         if self.warns() {
-            let below = row_rect(SELECT).y + ROW_PITCH + 24.0;
+            let below = if finger::on() {
+                TOUCH_BUTTONS_TOP - 52.0
+            } else {
+                row_rect(SELECT).y + ROW_PITCH + 24.0
+            };
             let warning = "Warning: These options may have detrimental effects on performance and \
                            gameplay. Use at your own risk.";
             let amber = Color([0.95, 0.75, 0.25, 1.0]);
@@ -297,19 +405,49 @@ fn max_index(percent: i32) -> usize {
         .unwrap_or(2)
 }
 
-fn row_rect(row: usize) -> Rect {
-    // The two buttons stand a little apart from the boxes.
-    let gap = if row >= START { 30.0 } else { 0.0 };
-    Rect {
-        x: (CANVAS_W - ROW_W) / 2.0,
-        y: ROWS_TOP + row as f32 * ROW_PITCH + gap,
-        w: ROW_W,
-        h: ROW_H,
+/// Where row `row` is with `first` boxes scrolled off the top (only a finger scrolls).
+fn place(row: usize, first: usize) -> Rect {
+    let x = (CANVAS_W - ROW_W) / 2.0;
+    let Some(press) = finger::press().filter(|p| *p > ROW_PITCH) else {
+        // The two buttons stand a little apart from the boxes.
+        let gap = if row >= START { 30.0 } else { 0.0 };
+        return Rect {
+            x,
+            y: ROWS_TOP + row as f32 * ROW_PITCH + gap,
+            w: ROW_W,
+            h: ROW_H,
+        };
+    };
+    if row >= START {
+        // Side by side under the boxes: start on the left, the level list on the right.
+        let w = (ROW_W - 20.0) / 2.0;
+        return Rect {
+            x: x + (row - START) as f32 * (w + 20.0),
+            y: TOUCH_BUTTONS_TOP,
+            w,
+            h: press,
+        };
+    }
+    let visible = SetupScreen::visible();
+    match row.checked_sub(first).filter(|slot| *slot < visible) {
+        Some(slot) => Rect {
+            x,
+            y: ROWS_TOP + slot as f32 * press,
+            w: ROW_W,
+            h: finger::row_height(ROW_PITCH, ROW_H),
+        },
+        // Out of view: nothing to press.
+        None => Rect {
+            x,
+            y: ROWS_TOP,
+            w: ROW_W,
+            h: 0.0,
+        },
     }
 }
 
-fn row_at(p: Vec2) -> Option<usize> {
-    (0..=SELECT).find(|&row| row_rect(row).contains(p))
+fn row_rect(row: usize) -> Rect {
+    place(row, 0)
 }
 
 #[cfg(test)]

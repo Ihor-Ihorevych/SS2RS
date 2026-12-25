@@ -222,12 +222,12 @@ fn page_rect([x, y, w, h]: [f32; 4]) -> Rect {
 }
 
 fn button() -> Rect {
-    page_rect(CONTINUE)
+    crate::finger::taller(page_rect(CONTINUE))
 }
 
 /// The "back" entry of the bar, which leaves like "continue".
 fn back() -> Rect {
-    page_rect(BACK)
+    crate::finger::taller(page_rect(BACK))
 }
 
 impl StatisticsScreen {

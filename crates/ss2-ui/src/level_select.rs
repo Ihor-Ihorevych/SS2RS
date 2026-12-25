@@ -24,6 +24,7 @@ use std::borrow::Cow;
 use ss2_core::input::NavInput;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::theme;
@@ -245,7 +246,7 @@ impl LevelPicker {
 
     /// Scroll by a finger dragging the list (T03-051): the rows follow it, `canvas_dy` canvas units down when positive.
     pub fn pan(&mut self, canvas_dy: f32) {
-        self.wheel(canvas_dy / ((ROW_H + ROW_GAP) * ROWS_PER_NOTCH));
+        self.wheel(canvas_dy / (pitch() * ROWS_PER_NOTCH));
     }
 
     /// Whether the last press took the scroll bar's thumb (a finger on it drags the bar, it does not pan the list).
@@ -255,7 +256,7 @@ impl LevelPicker {
 
     /// The largest first visible row.
     fn max_scroll(&self) -> usize {
-        self.rows.len().saturating_sub(VISIBLE_ROWS)
+        self.rows.len().saturating_sub(visible())
     }
 
     fn scroll_to(&mut self, row: isize) {
@@ -264,7 +265,7 @@ impl LevelPicker {
 
     /// The scroll bar's track, when the list does not fit.
     fn track(&self) -> Option<Rect> {
-        (self.rows.len() > VISIBLE_ROWS).then(|| Rect {
+        (self.rows.len() > visible()).then(|| Rect {
             x: (CANVAS_W - LIST_W) / 2.0 + LIST_W + 16.0,
             y: LIST_TOP,
             w: 8.0,
@@ -278,21 +279,23 @@ impl LevelPicker {
         let n = self.rows.len() as f32;
         Some(Rect {
             y: track.y + track.h * self.scroll as f32 / n,
-            h: track.h * VISIBLE_ROWS as f32 / n,
+            h: track.h * visible() as f32 / n,
             ..track
         })
     }
 
     /// Whether `p` presses the scroll bar: the thin track widened to an easy target.
     fn track_hit(&self, p: Vec2) -> bool {
-        self.track().is_some_and(|t| {
-            Rect {
-                x: t.x - 16.0,
-                w: t.w + 32.0,
-                ..t
-            }
-            .contains(p)
-        })
+        // A finger drags the rows themselves; the bar only shows where they are.
+        !finger::on()
+            && self.track().is_some_and(|t| {
+                Rect {
+                    x: t.x - 16.0,
+                    w: t.w + 32.0,
+                    ..t
+                }
+                .contains(p)
+            })
     }
 
     /// Scroll so the thumb's top is at canvas height `top`.
@@ -351,14 +354,16 @@ impl LevelPicker {
             .iter()
             .enumerate()
             .skip(self.scroll)
-            .take(VISIBLE_ROWS)
+            .take(visible())
         {
             let rect = row_rect(slot - self.scroll);
+            // The words stay as they were, in the middle of a taller row.
+            let inset = (rect.h - ROW_H) / 2.0;
             match row {
                 Row::Header(name) => out.texts.push(TextRun {
                     pos: Vec2 {
                         x: rect.x,
-                        y: rect.y + 10.0,
+                        y: rect.y + 10.0 + inset,
                     },
                     text: Cow::Owned(name.clone()),
                     size: 30.0,
@@ -378,7 +383,7 @@ impl LevelPicker {
                     out.texts.push(TextRun {
                         pos: Vec2 {
                             x: rect.x + 24.0,
-                            y: rect.y + 8.0,
+                            y: rect.y + 8.0 + inset,
                         },
                         text: Cow::Owned(label.clone()),
                         size: 32.0,
@@ -450,7 +455,7 @@ impl LevelPicker {
 
     /// Move about one screen of levels in direction `dir`, stopping at the ends.
     fn page(&mut self, dir: isize) {
-        for _ in 0..VISIBLE_ROWS - 1 {
+        for _ in 0..visible() - 1 {
             self.step(dir, false);
         }
     }
@@ -465,8 +470,8 @@ impl LevelPicker {
         };
         if top < self.scroll {
             self.scroll = top;
-        } else if f >= self.scroll + VISIBLE_ROWS {
-            self.scroll = f + 1 - VISIBLE_ROWS;
+        } else if f >= self.scroll + visible() {
+            self.scroll = f + 1 - visible();
         }
     }
 
@@ -476,7 +481,7 @@ impl LevelPicker {
         if self.dragging.is_some() || self.track_hit(p) {
             return p;
         }
-        let rows = (self.scroll..self.rows.len().min(self.scroll + VISIBLE_ROWS))
+        let rows = (self.scroll..self.rows.len().min(self.scroll + visible()))
             .filter(|&i| matches!(self.rows[i], Row::Level(_)))
             .map(|i| row_rect(i - self.scroll));
         crate::tap_snap::snap(p, reach, rows, &[])
@@ -484,7 +489,7 @@ impl LevelPicker {
 
     /// The level row drawn under canvas point `p`.
     fn level_row_at(&self, p: Vec2) -> Option<usize> {
-        (self.scroll..self.rows.len().min(self.scroll + VISIBLE_ROWS)).find(|&i| {
+        (self.scroll..self.rows.len().min(self.scroll + visible())).find(|&i| {
             matches!(self.rows[i], Row::Level(_)) && row_rect(i - self.scroll).contains(p)
         })
     }
@@ -494,15 +499,25 @@ impl LevelPicker {
 fn row_rect(slot: usize) -> Rect {
     Rect {
         x: (CANVAS_W - LIST_W) / 2.0,
-        y: LIST_TOP + slot as f32 * (ROW_H + ROW_GAP),
+        y: LIST_TOP + slot as f32 * pitch(),
         w: LIST_W,
-        h: ROW_H,
+        h: finger::row_height(ROW_H + ROW_GAP, ROW_H),
     }
+}
+
+/// From one row to the next: a finger needs taller rows (T03-106).
+fn pitch() -> f32 {
+    finger::pitch(ROW_H + ROW_GAP)
+}
+
+/// How many rows are in view: fewer for a finger, whose rows are taller.
+fn visible() -> usize {
+    finger::rows(VISIBLE_ROWS, ROW_H + ROW_GAP, 3)
 }
 
 /// Height of all visible slots.
 fn list_height() -> f32 {
-    VISIBLE_ROWS as f32 * (ROW_H + ROW_GAP) - ROW_GAP
+    visible() as f32 * pitch() - ROW_GAP
 }
 
 #[cfg(test)]

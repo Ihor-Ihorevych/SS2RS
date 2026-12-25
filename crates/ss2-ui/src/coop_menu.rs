@@ -17,6 +17,7 @@ use ss2_core::input::NavInput;
 use crate::coop_addr;
 use crate::data_wizard::WizardInput;
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::level_select::PickerEntry;
 use crate::menu::UiInput;
@@ -210,6 +211,9 @@ pub struct LinkView {
     pub label: String,
     /// Whether it has the focus.
     pub focused: bool,
+    /// How far under the top of `rect` the words stand: nothing in the original's layout, half of what a finger's taller link has
+    /// more (T03-106).
+    pub lift: f32,
 }
 
 /// A setting: a label with its value.
@@ -291,7 +295,7 @@ fn level_number(id: &str) -> String {
 
 /// The "back" entry of the button bar, for the pointer.
 fn back_rect() -> Rect {
-    stretched(48.5, 408.5, 90.0, 32.0)
+    crate::finger::taller(stretched(48.5, 408.5, 90.0, 32.0))
 }
 
 /// The multiplayer screens. See the module documentation.
@@ -546,13 +550,63 @@ impl CoopMenu {
         }
     }
 
-    /// How many rows of the page's list are in view (the gadgets of the original are 257 and 256 units high).
+    /// How many rows of the page's list are in view (the gadgets of the original are 257 and 256 units high). A finger's rows
+    /// are taller, so fewer fit, and the pages that show all of their rows then scroll too (T03-106).
     fn visible(&self) -> usize {
-        match self.page {
+        let base = match self.page {
             Page::Hosts => 12,
             Page::Levels | Page::Characters => 10,
             Page::Hub | Page::Session | Page::Rules | Page::ItemRules => usize::MAX,
+        };
+        let (top, pitch, bottom) = self.grid();
+        match finger::press() {
+            Some(press) if press > pitch => {
+                (((bottom - top) / press).floor() as usize).clamp(2, base)
+            }
+            _ => base,
         }
+    }
+
+    /// Where the page's rows start, how far apart they are in the original's layout and the lowest a row may reach with a
+    /// finger (canvas units): the session page leaves room for the lines under it.
+    fn grid(&self) -> (f32, f32, f32) {
+        let (top, pitch, bottom) = match self.page {
+            Page::Hub => (143.0 * SY, 30.0 * SY, 890.0),
+            Page::Hosts => (132.0 * SY, 20.0 * SY, 890.0),
+            Page::Session => (148.0 * SY, 27.0 * SY, 800.0),
+            Page::Rules | Page::ItemRules => (152.0 * SY, 30.0 * SY, 890.0),
+            Page::Levels | Page::Characters => (122.0 * SY, 25.0 * SY, 890.0),
+        };
+        (top, pitch, bottom)
+    }
+
+    /// `rect`, the original's place of the row in view slot `slot`, as a finger needs it: as tall, on a taller pitch.
+    fn for_finger(&self, rect: Rect, slot: usize) -> Rect {
+        let (_, pitch, _) = self.grid();
+        match finger::press() {
+            Some(press) if press > pitch => Rect {
+                y: rect.y - slot as f32 * pitch + slot as f32 * press,
+                h: finger::row_height(pitch, rect.h),
+                ..rect
+            },
+            _ => rect,
+        }
+    }
+
+    /// Where a tap at `p` goes (T03-072, T03-106): a near miss of a row counts for the row, up to `reach` canvas units, as in
+    /// the lists of the other screens. Not while a popup is up, and never across the bar's buttons.
+    pub fn snap_tap(&self, p: Vec2, reach: f32) -> Vec2 {
+        if self.popup.is_some() {
+            return p;
+        }
+        let first = self.scroll;
+        let last = self.count().min(first.saturating_add(self.visible()));
+        let rows = (first..last).filter_map(|i| self.rect_of(i));
+        let mut buttons = vec![back_rect()];
+        if self.page == Page::Hosts {
+            buttons.extend(Side::ALL.map(Side::rect));
+        }
+        crate::tap_snap::snap(p, reach, rows, &buttons)
     }
 
     /// Where item `index` is; `None` when it is scrolled out of view.
@@ -562,7 +616,7 @@ impl CoopMenu {
             return None;
         }
         let y = slot as f32;
-        Some(match self.page {
+        let rect = match self.page {
             // The links of `cmsgamespy` are 30 apart from 159; the text starts 16 above a link's middle.
             Page::Hub
                 if matches!(
@@ -579,7 +633,8 @@ impl CoopMenu {
             Page::Rules | Page::ItemRules => stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0),
             Page::Levels => stretched(51.0, 122.0 + 25.0 * y, 539.0, 24.0),
             Page::Characters => stretched(51.0, 122.0 + 25.0 * y, 165.0, 24.0),
-        })
+        };
+        Some(self.for_finger(rect, slot))
     }
 
     fn hit_at(&self, p: Vec2) -> Option<Hit> {
@@ -646,7 +701,7 @@ impl CoopMenu {
         if !self.scrollable() || !canvas_dy.is_finite() {
             return;
         }
-        let pitch = if self.page == Page::Hosts { 20.0 } else { 25.0 } * SY;
+        let pitch = finger::pitch(if self.page == Page::Hosts { 20.0 } else { 25.0 } * SY);
         self.pan_rest -= canvas_dy / pitch;
         let rows = self.pan_rest.trunc();
         self.pan_rest -= rows;
@@ -1016,11 +1071,16 @@ impl CoopMenu {
                 continue;
             };
             let focused = i == self.focus;
+            // The words keep their place in the middle of a taller link.
+            let lift = (rect.h
+                - finger::with_press(None, || self.rect_of(i)).map_or(rect.h, |r| r.h))
+                / 2.0;
             let mut link = |label: &str| {
                 view.links.push(LinkView {
                     rect,
                     label: label.to_owned(),
                     focused,
+                    lift,
                 });
             };
             let (label, value) = match entry {
@@ -1107,6 +1167,7 @@ impl CoopMenu {
                         rect: side.rect(),
                         label: label.to_owned(),
                         focused: false,
+                        lift: 0.0,
                     });
                 }
             }
