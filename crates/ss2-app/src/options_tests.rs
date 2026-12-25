@@ -296,11 +296,14 @@ fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
     assert!(out.auto_detect && !out.applied);
     assert!(p.apply_auto_detect("low").applied);
     assert_eq!(p.screen().applied("quality_preset"), Some("low"));
+    // (the decals row is not offered: a preset leaves its value be)
+    let mut low = ss2_render_api::quality::QualitySettings::preset(QualityTier::Low);
+    low.max_decals = GameSettings::default().quality.max_decals;
     assert_eq!(
         ss2_game::settings::applied_settings(p.screen())
             .unwrap()
             .quality,
-        ss2_render_api::quality::QualitySettings::preset(QualityTier::Low)
+        low
     );
     // without a renderer's report there is no button
     let mut p = build(false);
@@ -436,4 +439,40 @@ fn the_cutscene_white_flash_is_softened_and_a_fade_to_black_is_not() {
         Some([0.0, 0.0, 0.0, 1.0])
     );
     assert_eq!(frame(2.0).soften_flash(1.0), frame(2.0));
+}
+
+/// T10-168: a window size kept from a bigger screen is brought down to this one, and one that fits is left as it was.
+#[test]
+fn a_saved_window_size_is_no_larger_than_the_monitor() {
+    let small = MonitorInfo {
+        size: (1366, 768),
+        ..monitor(&[(1366, 768), (1280, 720)], true)
+    };
+    let other = MonitorInfo {
+        size: (3840, 2160),
+        ..monitor(&[(3840, 2160)], false)
+    };
+    let both = [other, small];
+    assert_eq!(
+        fit_saved_size((2560, 1440), &both),
+        (1366, 768),
+        "the primary decides"
+    );
+    assert_eq!(fit_saved_size((3840, 1080), &both), (1366, 768));
+    assert_eq!(
+        fit_saved_size((1280, 720), &both),
+        (1280, 720),
+        "what fits stays"
+    );
+    assert_eq!(fit_saved_size((1366, 768), &both), (1366, 768));
+    assert_eq!(
+        fit_saved_size((2560, 1440), &[]),
+        (2560, 1440),
+        "no monitor, no change"
+    );
+    let unknown = MonitorInfo {
+        size: (0, 0),
+        ..monitor(&[], true)
+    };
+    assert_eq!(fit_saved_size((2560, 1440), &[unknown]), (2560, 1440));
 }
