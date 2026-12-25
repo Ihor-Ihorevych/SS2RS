@@ -6,6 +6,7 @@
 //! The positions are those of the original's layout (640 by 480 units): the links stand in the middle, 256 wide and 25 apart from 195, the button of the
 //! characters 479 wide under them, the caption and the logo as on the other list screens.
 
+use crate::finger::Stack;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect};
 
 const SX: f32 = CANVAS_W / 640.0;
@@ -65,11 +66,20 @@ impl HubLink {
 pub fn link_rect(i: usize) -> Rect {
     let width = LINKS.get(i).map_or(256.0, |l| l.width());
     let middle = 195.0 + 25.0 * i as f32;
-    Rect {
+    let rect = Rect {
         x: (320.0 - width / 2.0) * SX,
         y: (middle - 16.0) * SY,
         w: width * SX,
         h: 25.0 * SY,
+    };
+    // With a finger the links are as tall as it needs, in a stack that stands where the room is (T03-106).
+    match Stack::for_finger(LINKS.len(), (195.0 - 16.0) * SY, 25.0 * SY, 222.0, 822.0, 1) {
+        Some(stack) => Rect {
+            y: stack.top + i as f32 * stack.pitch,
+            h: stack.pitch,
+            ..rect
+        },
+        None => rect,
     }
 }
 

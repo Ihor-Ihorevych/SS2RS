@@ -311,3 +311,28 @@ fn a_demo_is_chosen_from_its_list() {
         Some(SlotCommand::Load("save_0000.ss2save".to_string()))
     );
 }
+
+/// What a thumb needs, in canvas units, on the phone of T03-106 (7.5 mm at 395 pixels to the inch).
+const THUMB: f32 = 116.6;
+
+#[test]
+fn with_a_finger_the_saves_are_rows_a_thumb_presses_and_a_drag_scrolls_them() {
+    crate::finger::with_press(Some(THUMB), || {
+        let mut screen = SlotScreen::new(SlotMode::Load, entries(12));
+        let view = screen.view();
+        let shown = view.rows.len();
+        assert!((3..VISIBLE_ROWS).contains(&shown), "{shown}");
+        for row in &view.rows {
+            assert!(row.rect.h >= THUMB * 0.96, "{:?}", row.rect);
+            assert!(row.rect.y + row.rect.h <= 900.0, "{:?}", row.rect);
+        }
+        let before = screen.view().rows[0].label.clone();
+        screen.pan(-3.0 * THUMB);
+        assert_ne!(
+            screen.view().rows[0].label,
+            before,
+            "the rows follow the finger"
+        );
+        assert!(SlotScreen::back_rect().h >= THUMB);
+    });
+}

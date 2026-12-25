@@ -14,7 +14,7 @@ const TEXT_TOP: f32 = 14.0;
 impl Menu {
     /// One rectangle per item of the current screen (spacers included), in canvas units.
     pub fn item_rects(&self) -> Vec<Rect> {
-        crate::menu_skin::item_rects(self.screen())
+        crate::menu_skin::item_rects(self.screen(), self.scroll())
             .unwrap_or_else(|| item_rects(items(self.screen())))
     }
 

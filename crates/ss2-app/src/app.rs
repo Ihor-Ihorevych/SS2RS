@@ -931,6 +931,8 @@ struct App {
     page_scroll: touch::PageScroll,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
+    /// Pixels to the inch of the display when the player says (`SS2_PPI`), for a look at a phone's menus on a PC (T03-106).
+    ppi: Option<f32>,
     /// A notice that a file could not be written (`crate::write_trouble`) and until when it stays up.
     write_notice: Option<(&'static str, Instant)>,
     /// Who plays the co-op game, to tell who joins and leaves (T10-041).
@@ -1383,6 +1385,9 @@ impl App {
             team_roll: Default::default(),
             keyboard: Default::default(),
             write_notice: None,
+            ppi: std::env::var("SS2_PPI")
+                .ok()
+                .and_then(|v| v.trim().parse().ok()),
             touch_prefs: TouchPrefs::from(
                 settings_path
                     .as_deref()
@@ -4421,6 +4426,7 @@ impl App {
             renderer.set_ui_insets(covered);
         }
         self.menu_view.set_window(window_now);
+        self.sync_finger();
         self.show_device();
         self.menu_view.set_accessibility(&self.game.accessibility);
         // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
@@ -5805,6 +5811,8 @@ const MAX_WORLD_STEP: f32 = 0.1;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        // T03-106: the menus are laid out for the finger the display needs, before anything is pressed on them.
+        self.sync_finger();
         // T10-037: a file or folder dropped on the window is the game's folder for the wizard; nothing else takes it.
         if let PlatformEvent::Input(InputEvent::FileDropped(path)) = &event {
             if let Some(wizard) = &mut self.wizard {
