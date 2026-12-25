@@ -411,7 +411,7 @@ impl Ghost<'_> {
                 if let Some(trace) = &self.asks.trace
                     && (track.source.contains(trace.as_str())
                         || track.kind.contains(trace.as_str()))
-                    && (track.age / LOOK).round() as u32 % 5 == 0
+                    && ((track.age / LOOK).round() as u32).is_multiple_of(5)
                 {
                     eprintln!(
                         "  TRACE {:.1} {} #{} {:.2} player {:.1} far {far:.1} v {:.1} way {:?} {}",
@@ -504,13 +504,11 @@ impl Ghost<'_> {
             let killer = killer.map(|p| (file_name(p.params_path.as_deref()), p.alignment));
             text += &format!(" killed by {by:?} {killer:?}");
         }
-        if !ok {
-            if let Some(p) = self.g().puppet(id) {
-                text += &format!("\n    rights {}", rights(p));
-                text += &format!("\n    stood {}", track.longest.2);
-                text += &format!("\n    now {}", doing(p));
-                text += &format!("\n    {}", self.reached_from(p));
-            }
+        if !ok && let Some(p) = self.g().puppet(id) {
+            text += &format!("\n    rights {}", rights(p));
+            text += &format!("\n    stood {}", track.longest.2);
+            text += &format!("\n    now {}", doing(p));
+            text += &format!("\n    {}", self.reached_from(p));
         }
         eprintln!("{text}");
         if let Some(track) = self.tracks.get_mut(&id) {
