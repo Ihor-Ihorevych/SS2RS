@@ -1835,6 +1835,31 @@ fn a_joiner_stands_on_the_chapters_table_spot() {
     assert!((d - 2.0_f32.sqrt()).abs() < 0.05, "distance {d}");
 }
 
+/// T07-097: a joiner is not put over a drop: a start at the corner of a pillar has a table spot in the air beside it, and
+/// he stands where the chapter puts the body then (before, he appeared in the air and fell off the pillar).
+#[test]
+fn a_joiner_is_not_put_over_a_drop() {
+    let mut room = LevelScene::test_room();
+    // A pillar 4 m high and 2 m across, with the start near its corner: slot 1's spot is 1 m aside and 1 m back.
+    let mut pillar = room.instances[5];
+    pillar.transform.translation = Vec3::new(6.0, 2.0, -6.0);
+    pillar.transform.scale = Vec3::new(2.0, 4.0, 2.0);
+    room.instances.push(pillar);
+    let start = Vec3::new(5.3, 4.0, -5.3);
+    room.spawns = vec![ss2_world::scene::SpawnPoint {
+        position: start,
+        yaw: 0.0,
+    }];
+    let physics = build_static(&room).unwrap();
+    let mut host = PlaySession::new(Arc::new(room), physics);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    let guest = host.player_info(PlayerSlot(1)).unwrap().feet;
+    assert!(
+        guest.x >= 5.0 && guest.z <= -5.0,
+        "the joiner stands on the pillar, not beside it: {guest:?}"
+    );
+}
+
 /// T08-077: many entities' clips are split so that each event fits.
 #[test]
 fn script_clips_are_packed_into_events_that_fit() {

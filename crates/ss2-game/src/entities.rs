@@ -2240,6 +2240,12 @@ fn plain_stretch() -> f32 {
 }
 
 impl ItemRuntime {
+    /// What touching it gives the player.
+    #[must_use]
+    pub const fn effect(&self) -> items::ItemEffect {
+        self.effect
+    }
+
     /// Model-to-world to draw it with: [`Self::model_transform`], but on a co-op replica an item that falls or flies is
     /// drawn between two snapshots (T08-088). Its pickup hull stays at the newest.
     #[must_use]
