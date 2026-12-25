@@ -76,6 +76,17 @@ impl PlaySession {
             && self.zoom_fov_multiplier == 1.0
     }
 
+    /// Whether the player's own body is in the picture his machine draws now: the view is behind him, on his dead
+    /// body, or a script's camera is the view (T09-869). A picture leaves out only the body whose eyes it is seen
+    /// with, and during a scene those are the camera's.
+    #[must_use]
+    pub fn shows_own_body(&self) -> bool {
+        let scene = self.gameplay.current_camera();
+        self.renders_in_third_person()
+            || self.shows_dead_body()
+            || scene.is_some_and(|camera| camera.clip_known)
+    }
+
     /// The point the third-person camera looks from and where it would be with nothing in the way.
     fn third_person_rig(&self) -> (Vec3, Vec3) {
         let eye = self.camera.camera();

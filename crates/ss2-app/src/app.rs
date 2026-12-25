@@ -3188,6 +3188,18 @@ impl App {
         }
     }
 
+    /// The places the team marked and the other players' names (T08-044), over the picture that fills `area`. They
+    /// are where the player's own view has them, so a scene, which is seen from elsewhere, has none (T09-869).
+    fn draw_team_marks(&mut self, area: ss2_ui::Rect) {
+        if self.cutscene_is_view() {
+            return;
+        }
+        if let Some(Phase::Playing(playing)) = &self.phase {
+            playing.ping_marks.draw(&mut self.draw_list, area);
+        }
+        crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
+    }
+
     /// Whether a cutscene camera is the view of the level being played.
     fn cutscene_is_view(&self) -> bool {
         matches!(&self.phase, Some(Phase::Playing(playing))
@@ -5243,19 +5255,6 @@ impl App {
                     }),
                     DebugColor::BLUE,
                 );
-                // T07-057: a debug box at every spawned mover's own live, envelope-sampled
-                // position — the model-less mover has no mesh of its own to draw, so this is the
-                // one visible sign a lift or moving platform actually moves (reachable from the
-                // running app, `GameplayWorld::think_mechanisms` already runs every frame below).
-                debug_viz::draw_movers(
-                    &mut playing.debug_draw,
-                    playing
-                        .session
-                        .gameplay()
-                        .movers()
-                        .filter_map(|(id, _)| playing.session.gameplay().mover_position(id)),
-                    DebugColor::MAGENTA,
-                );
                 if developer {
                     crate::dev_layers::draw(&mut playing.debug_draw, &playing.session);
                 }
@@ -5633,18 +5632,8 @@ impl App {
             playing
                 .team_notes
                 .draw(&mut self.draw_list, metrics.visible_area());
-            playing
-                .ping_marks
-                .draw(&mut self.draw_list, metrics.visible_area());
+            self.draw_team_marks(metrics.visible_area());
             self.chat.draw(&mut self.draw_list);
-        }
-        // T08-044: the other players' names, over the picture.
-        if self.state.scene == Scene::Playing
-            && !self.name_tags.is_empty()
-            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
-        {
-            let area = metrics.visible_area();
-            crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
         }
         // T08-061 begin: the watched teammate's name and the switch keys.
         if self.state.scene == Scene::Playing

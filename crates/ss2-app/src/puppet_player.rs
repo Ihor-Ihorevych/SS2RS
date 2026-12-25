@@ -624,11 +624,7 @@ impl PlayerBody {
         // T08-065, T09-783: another player's dead body falls as a puppet's does, with the clip of his
         // model for the way the blow came, and stays until the respawn. **Stand-in:** he lies as the
         // clip leaves him, where the original's body goes limp on the way and rolls with the ground.
-        let behind = if self.other_player {
-            true
-        } else {
-            session.renders_in_third_person() || session.shows_dead_body()
-        };
+        let behind = self.other_player || session.shows_own_body();
         // A dead body has dropped its weapons.
         let hands = if self.other_player && !alive {
             (None, None)

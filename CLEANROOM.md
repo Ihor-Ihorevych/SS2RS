@@ -31,7 +31,7 @@ SS2RS must be an **independent** implementation. We replicate *behavior*, never 
 ## Forbidden
 
 - Copying or mechanically translating SS1 source or decompiler output.
-- Committing game files: `Serious Sam 2/`, `*.gro`, `*.dll`, `*.exe`, original textures/models/worlds, or Ghidra projects. `cargo xtask guard` (pre-commit hook and CI) enforces this.
+- Committing game files: `Serious Sam 2/`, `*.gro`, `*.dll`, `*.exe`, original textures/models/worlds, captures of the game outside the few in `docs/images/`, or Ghidra projects. `cargo xtask guard` (pre-commit hook and CI) enforces this.
 - Redistributing the game's data, binaries, or Croteam's help files verbatim.
 
 ## In every pull request
