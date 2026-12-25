@@ -49,6 +49,8 @@ const ROW_W: f32 = 1100.0;
 const ROW_H: f32 = 48.0;
 const ROW_PITCH: f32 = 58.0;
 const ROWS_TOP: f32 = 210.0;
+/// The line that says what the keys do, where the level list has it.
+const HINT_Y: f32 = 944.0;
 
 /// What the seven boxes hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +103,8 @@ pub struct SetupScreen {
     level: String,
     focus: usize,
     pressed: Option<usize>,
+    /// The player has a pad in his hands: the last line names its buttons ([`SetupScreen::set_pad`]).
+    pad: bool,
 }
 
 impl SetupScreen {
@@ -111,7 +115,13 @@ impl SetupScreen {
             level: level.to_string(),
             focus: START,
             pressed: None,
+            pad: false,
         }
+    }
+
+    /// Whether the line at the bottom names the buttons of a pad instead of the keys.
+    pub fn set_pad(&mut self, pad: bool) {
+        self.pad = pad;
     }
 
     /// The values of the boxes now.
@@ -260,6 +270,13 @@ impl SetupScreen {
             let amber = Color([0.95, 0.75, 0.25, 1.0]);
             text(middle, below, warning.into(), 24.0, amber, centre);
         }
+        let hint = if self.pad {
+            "A: choose    Left/Right: change    B: back"
+        } else {
+            "Enter: choose    Left/Right: change    Esc or right button: back"
+        };
+        let grey = Color([0.55, 0.55, 0.60, 1.0]);
+        text(middle, HINT_Y, hint.into(), 28.0, grey, centre);
     }
 }
 

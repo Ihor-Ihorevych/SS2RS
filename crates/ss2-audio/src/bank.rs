@@ -204,6 +204,15 @@ impl SoundBank {
             .map(|e| e.path.clone())
     }
 
+    /// Every sound asked for and what became of it, by path (a tool's view of what a level has ready).
+    pub fn asked(&self) -> BTreeMap<String, SoundStatus> {
+        let state = lock(&self.shared);
+        let entries = state.entries.values();
+        entries
+            .map(|e| (e.path.clone(), e.status.clone()))
+            .collect()
+    }
+
     /// How many sounds are in each state.
     pub fn stats(&self) -> BankStats {
         let state = lock(&self.shared);

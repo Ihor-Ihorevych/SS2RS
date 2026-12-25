@@ -14,7 +14,8 @@
 //! cries, so either cuts the other. The voice moves with the puppet ([`EnemyAudio::follow`]) and stops when the puppet dies or is taken away; the
 //! death cry plays to its end.
 //!
-//! **Labelled stand-ins**: at most [`MAX_VOICES`] voices cry at once, the rest are dropped (a script's line never is); a death cry stays where
+//! **Labelled stand-ins**: at most [`MAX_VOICES`] voices cry at once, the rest are dropped (a script's line never is; the mixer chooses which are
+//! heard, by loudness); a death cry stays where
 //! the puppet died once its body is gone from the game. Footsteps, the sounds of animation events and the rest of the enemy audio are T06-016.
 
 use std::collections::BTreeMap;
@@ -34,11 +35,14 @@ use crate::game_sound::SoundRng;
 use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme};
 use crate::puppet_render::resolve_model_path;
 
-/// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry and the panic a level script asks of
-/// the villagers; loaded ahead for the puppets of a level.
-pub(crate) const SCHEME_EVENTS: [&str; 6] = ["Sight", "War", "Wound", "Taunt", "Death", "Panic"];
-/// How many enemy voices may play at once.
-pub(crate) const MAX_VOICES: usize = 16;
+/// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry, the groan of who is knocked out and what
+/// level scripts ask of the villagers; loaded ahead for the puppets of a level.
+pub(crate) const SCHEME_EVENTS: [&str; 9] = [
+    "Sight", "War", "Wound", "Taunt", "Death", "KnockOut", "Panic", "Call", "happy",
+];
+/// How many enemy voices may play at once: a bound, not a choice of who is heard (T06-069; it was 16, and in a big fight the
+/// cries of the enemies beside the player were the ones dropped). **Chosen.**
+pub(crate) const MAX_VOICES: usize = 64;
 /// How fast a puppet's voice fades out when it starts a new one.
 const CUT_FADE: Duration = Duration::from_millis(30);
 

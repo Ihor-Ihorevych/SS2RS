@@ -32,6 +32,7 @@ use crate::name_entry::{NameAnswer, NameEntry, NameView};
 use crate::notice::{Notice, NoticeView};
 use crate::profile_hub::{self, HubLink, HubRow};
 use crate::question::{Answer, Asked, Question, QuestionView};
+use crate::side_actions::Side;
 use crate::slot_screen::RowView;
 use crate::theme;
 
@@ -183,6 +184,7 @@ enum Popup {
 enum Pressed {
     Back,
     Row(usize),
+    Side(Side),
 }
 
 /// A rectangle of the original's screen, stretched to the canvas.
@@ -224,6 +226,8 @@ pub struct ProfileScreen {
     hub: Option<usize>,
     /// The page of settings was opened by itself (from the in-game menu): Back leaves the screen.
     hub_only: bool,
+    /// "Delete" was clicked in the bar: the next profile clicked is the one to delete.
+    deleting: bool,
 }
 
 /// Everything a skin needs to draw the screen.
@@ -243,6 +247,8 @@ pub struct ProfileView {
     pub notice: Option<NoticeView>,
     /// The page of the player's settings (T10-095): when there is one it is drawn in place of the list.
     pub hub: Option<Vec<HubRow>>,
+    /// The screen waits for a click on the profile to delete, which its caption asks for.
+    pub deleting: bool,
 }
 
 impl ProfileScreen {
@@ -260,6 +266,7 @@ impl ProfileScreen {
             for_settings: false,
             hub: None,
             hub_only: false,
+            deleting: false,
         };
         screen.set_focus(active);
         screen
@@ -280,6 +287,7 @@ impl ProfileScreen {
 
     /// Show the page of the player's settings over the list, the focus on its first link.
     pub fn open_settings(&mut self) {
+        self.deleting = false;
         self.pressed = None;
         self.hub = Some(0);
     }
@@ -323,6 +331,7 @@ impl ProfileScreen {
         self.names = names;
         self.active = active;
         self.popup = None;
+        self.deleting = false;
         self.set_focus(focus);
     }
 
@@ -410,6 +419,23 @@ impl ProfileScreen {
         });
     }
 
+    /// A side action of the list's button bar by the pad's button: new, or delete the focused profile.
+    pub fn side(&mut self, side: Side) {
+        match side {
+            Side::First => self.begin_new(),
+            Side::Second => self.begin_delete(),
+        }
+    }
+
+    /// The same by a click in the bar. On its way there the pointer has crossed other rows and moved the focus, so
+    /// "delete" asks for the profile to click next.
+    fn click_side(&mut self, side: Side) {
+        match side {
+            Side::First => self.begin_new(),
+            Side::Second => self.deleting = !self.deleting,
+        }
+    }
+
     /// Ask for the name of a new profile (the "new profile" key and row).
     pub fn begin_new(&mut self) {
         if self.popup.is_some() || self.hub.is_some() {
@@ -465,6 +491,11 @@ impl ProfileScreen {
     }
 
     fn activate(&mut self, row: usize) -> Option<ProfileCommand> {
+        if std::mem::take(&mut self.deleting) && row < self.names.len() {
+            self.set_focus(row);
+            self.begin_delete();
+            return None;
+        }
         if row < self.names.len() {
             Some(ProfileCommand::Choose(row))
         } else {
@@ -591,6 +622,7 @@ impl ProfileScreen {
             return self.handle_settings(focus, input);
         }
         match input {
+            UiInput::Nav(NavInput::Back) if self.deleting => self.deleting = false,
             UiInput::Nav(NavInput::Back) => return Some(ProfileCommand::Back),
             UiInput::Nav(NavInput::Activate) => return self.activate(self.focus),
             UiInput::Nav(NavInput::Down) => self.step(1),
@@ -606,7 +638,7 @@ impl ProfileScreen {
                 self.pressed = if back_rect().contains(p) {
                     Some(Pressed::Back)
                 } else {
-                    self.row_at(p).map(Pressed::Row)
+                    (self.row_at(p).map(Pressed::Row)).or(Side::at(p).map(Pressed::Side))
                 };
                 if let Some(Pressed::Row(row)) = self.pressed {
                     self.focus = row;
@@ -619,6 +651,7 @@ impl ProfileScreen {
                 Some(Pressed::Back) if back_rect().contains(p) => {
                     return Some(ProfileCommand::Back);
                 }
+                Some(Pressed::Side(side)) if Side::at(p) == Some(side) => self.click_side(side),
                 _ => {}
             },
         }
@@ -657,6 +690,7 @@ impl ProfileScreen {
             question,
             notice,
             hub: self.hub.map(profile_hub::rows),
+            deleting: self.deleting,
         }
     }
 

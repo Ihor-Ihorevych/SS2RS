@@ -6,8 +6,10 @@ use super::*;
 use crate::notice::NoticeView;
 use crate::profile_screen::ProfileView;
 
-/// What the keys of the list do besides Enter and Esc (the original binds the same two to buttons of a pad).
-const KEY_HINT: &str = "INS new     DEL delete";
+/// What the list does besides choosing and going back, by the keys (the original binds the same two to buttons of a pad).
+const SIDES: [&str; 2] = ["INS new", "DEL delete"];
+/// The caption while a click chooses the profile to delete.
+const DELETE_WHICH: &str = "DELETE WHICH PROFILE?";
 
 impl MenuSkin {
     /// Draw the profile list `view` into `out` (canvas units, appended).
@@ -23,6 +25,8 @@ impl MenuSkin {
         let left = HAlign::Left;
         let caption = if view.hub.is_some() {
             crate::profile_hub::CAPTION
+        } else if view.deleting {
+            DELETE_WHICH
         } else {
             "PROFILE SELECTION"
         };
@@ -70,24 +74,24 @@ impl MenuSkin {
 
         // The button bar: back at the left, the choice at the right, what else the keys do between them.
         let (bar_y, key, right) = (414.0, 20.0, 591.5);
-        let (end, start, middle) = (HAlign::Right, HAlign::Left, HAlign::Center);
+        let (end, start) = (HAlign::Right, HAlign::Left);
         image(
             out,
-            MenuImage::Enter,
+            self.choose_key(),
             shaped(right - key, bar_y, key, key),
             WHITE,
         );
         let at = right - key - 4.0;
         let text = &self.say("ProfileSelection", "select");
         Self::text(out, verdana, small, text, at, bar_y + 2.0, end, PALE_BLUE);
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
+        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
         let at = 54.5 + key + 4.0;
         let text = &self.say("ProfileSelection", "back");
         Self::text(out, verdana, small, text, at, bar_y + 2.0, start, PALE_BLUE);
         if view.hub.is_none() {
-            let hint = KEY_HINT;
-            let at = bar_y + 2.0;
-            Self::text(out, verdana, small, hint, 320.0, at, middle, PALE_BLUE);
+            for (side, text) in Side::ALL.into_iter().zip(SIDES) {
+                self.draw_side("ProfileSelection", side, text, out);
+            }
         }
 
         if let Some(question) = &view.question {

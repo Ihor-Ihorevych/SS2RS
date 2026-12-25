@@ -856,6 +856,10 @@ impl GameplayWorld {
                 );
             }
         }
+        // `chapter-restore.md` section 3, step 15: the music starts over before the scripts run
+        // (step 18), so what the first line of one forces is what the level plays (T06-069; the
+        // other way round the last level and the arenas had none).
+        self.boot_music();
         // `self.macros` is moved out so `host` can borrow the rest of `self` (module docs on
         // `WorldHost`); every spawner/trigger field it touches is disjoint from this one.
         self.with_macros(|macros, host| macros.boot(host));

@@ -64,6 +64,7 @@ the barrel too).
   action's default bindings, an empty list unbinds it. The actions are `weapon_slot_1` to `weapon_slot_9`,
   `next_weapon`, `previous_weapon` and `toggle_last_weapon`; a binding is `{ Key = "Q" }`, `{ Mouse = "Forward" }` or
   `{ GamepadButton = "RightBumper" }` (the names of `ss2_platform_api::KeyCode`, `MouseButton`, `GamepadButton`).
+  `revision` over the table says which standard bindings the file knows; one without it gets the later ones where they are free.
   There is no screen for it yet.
 - **The weapon list** comes up for two seconds at a change. The profile option "weapons list" picks its form:
   **horizontal** (default; nine columns across the top) or **vertical** (one frame per owned weapon at the right

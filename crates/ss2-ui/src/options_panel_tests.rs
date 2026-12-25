@@ -1280,3 +1280,18 @@ fn a_page_opened_straight_returns_to_its_parent_page_first() {
     assert!(p.open_direct("EXTRA", None));
     assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::CLOSE);
 }
+
+/// T10-166: a pad takes the bindings of a row away with one button; nothing else on the screen loses anything by it.
+#[test]
+fn the_focused_key_row_is_cleared_without_waiting_for_a_key() {
+    let mut p = keys_panel();
+    assert!(!p.clear_focused().applied, "the focus is not on a row");
+    into_rows(&mut p);
+    assert!(p.clear_focused().applied);
+    assert_eq!(p.screen().applied("key_0"), Some(""));
+    assert_eq!(p.capturing(), None);
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert!(!p.clear_focused().applied, "the row waits for a key");
+    assert!(p.capturing().is_some());
+}

@@ -128,6 +128,8 @@ pub struct PlatformWindow {
     /// Shared with the loop, which must know whether the cursor is captured (to stop reporting
     /// absolute positions) and releases the capture when the window loses focus.
     captured: Arc<AtomicBool>,
+    /// Whether the free cursor shows ([`Self::set_cursor_shown`]).
+    shown: Arc<AtomicBool>,
 }
 
 impl PlatformWindow {
@@ -224,10 +226,20 @@ impl PlatformWindow {
         } else {
             // Releasing cannot meaningfully fail; the cursor must come back regardless.
             let _ = self.window.set_cursor_grab(CursorGrabMode::None);
-            self.window.set_cursor_visible(true);
+            self.window
+                .set_cursor_visible(self.shown.load(Ordering::Relaxed));
         }
         self.captured.store(captured, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Show or hide the cursor while it is free (T10-166: it goes away while a pad is used). A captured one is hidden
+    /// whatever this says, and what was said last holds when it is let go.
+    pub fn set_cursor_shown(&self, shown: bool) {
+        self.shown.store(shown, Ordering::Relaxed);
+        if !self.is_cursor_captured() {
+            self.window.set_cursor_visible(shown);
+        }
     }
 
     /// Whether the cursor is currently captured.
@@ -501,6 +513,7 @@ impl Driver<'_> {
             window: Arc::new(window),
             display: event_loop.owned_display_handle(),
             captured: Arc::new(AtomicBool::new(false)),
+            shown: Arc::new(AtomicBool::new(true)),
         });
         Ok(())
     }

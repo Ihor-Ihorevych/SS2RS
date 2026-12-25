@@ -114,6 +114,43 @@ fn saved_bindings_load_back_and_an_unbound_action_stays_unbound() {
     );
 }
 
+/// T10-167: a file from before a standard binding existed is given it, but nothing the player chose is changed for it, and
+/// what they take away afterwards stays away.
+#[test]
+fn an_older_file_gets_the_buttons_that_are_new_where_they_are_free() {
+    let standard = KeyMap::standard();
+    for (revision, action, binding) in ADDED {
+        assert!((1..=REVISION).contains(&revision));
+        assert!(
+            standard.map.bindings(action).contains(&binding),
+            "{action} {binding:?}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    // As a build of before wrote it: jump on another key, the pad's Y for the weapon before, no chat at all.
+    let old =
+        "[actions]\njump = [{ Key = \"R\" }]\nview_from_behind = [{ Key = \"H\" }]\nchat = []\n\
+               fire = [{ Mouse = \"Left\" }, { Key = \"M\" }]\nscoreboard = [{ Key = \"F2\" }]\n\
+               toggle_last_weapon = [{ GamepadButton = \"North\" }]\n"
+            .replace("view_from_behind", THIRD_PERSON)
+            .replace("chat", CHAT)
+            .replace("fire =", &format!("{FIRE} ="))
+            .replace("scoreboard", SCOREBOARD);
+    std::fs::write(&path, old).unwrap();
+    let read = standard.clone().load_over(Some(&path));
+    assert_eq!(read.names(JUMP), ["R"]);
+    let pads = |keys: &KeyMap, action| keys.pad_names(action);
+    assert_eq!(pads(&read, SCOREBOARD).len(), 1, "new, and free");
+    assert!(pads(&read, THIRD_PERSON).is_empty(), "the weapon has it");
+    assert!(pads(&read, CHAT).is_empty(), "no chat was wanted");
+    assert_eq!(read.names(FIRE).len(), 2, "its row is full");
+    // Saved by this build and with the new button taken away: it does not come back.
+    let without = read.with_rows(|id| (id == pad_row_id(SCOREBOARD)).then(String::new));
+    without.save(&path).unwrap();
+    assert_eq!(standard.load_over(Some(&path)), without);
+}
+
 #[test]
 fn the_ini_gives_the_mouse() {
     let text = "inp_bMouseSmoothing = 1;\ninp_fMouseSensitivity = 1.5;\ninp_bInvertMouseY = 1;\n";
@@ -281,5 +318,48 @@ fn every_weapon_action_has_a_row_of_keys_and_one_of_pad_buttons() {
     {
         assert!(rows.contains(&row_id(action)), "{action}");
         assert!(rows.contains(&pad_row_id(action)), "{action} on the pad");
+    }
+}
+
+/// T10-166: what a player with a keyboard alone or a pad alone cannot do before he binds something himself; and no key or
+/// button does two things.
+#[test]
+fn the_standard_bindings_leave_neither_the_keyboard_nor_the_pad_without_a_way() {
+    let map = KeyMap::standard();
+    let without = |has: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        (ACTIONS.iter().map(|a| a.id))
+            .filter(|id| !has(id))
+            .collect()
+    };
+    let keys = without(&|id| (map.bindings(id).iter()).any(|b| matches!(b, Binding::Key(_))));
+    assert_eq!(keys, ["toggle_last_weapon"]);
+    let pad = without(&|id| !map.pad_names(id).is_empty());
+    let mut known = vec![
+        // The sticks move and look.
+        MOVE_FORWARD,
+        MOVE_BACKWARD,
+        MOVE_LEFT,
+        MOVE_RIGHT,
+        LOOK_LEFT,
+        LOOK_RIGHT,
+        LOOK_UP,
+        LOOK_DOWN,
+        // The pause menu saves and loads.
+        QUICK_SAVE,
+        QUICK_LOAD,
+        FLY,
+        // The shoulder buttons step through the weapons.
+        "toggle_last_weapon",
+        CHOOSE_LEFT,
+    ];
+    known.extend(SLOT_ACTIONS);
+    for id in &pad {
+        assert!(known.contains(id), "a pad has no button for {id}");
+    }
+    assert_eq!(pad.len(), known.len());
+    for a in &ACTIONS {
+        for b in map.bindings(a.id) {
+            assert_eq!(map.action_map().actions_using(*b).len(), 1, "{b:?}");
+        }
     }
 }

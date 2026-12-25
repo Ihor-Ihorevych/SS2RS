@@ -577,7 +577,7 @@ fn only_the_background_and_on_a_phone_a_lost_focus_hold_the_game() {
 /// (`SinglePlayerCampaign::on_player_death`, `ss2_game::rules::GameMode`) — the same path a fatal
 /// hit takes (`ss2_game::play::PlaySession::update`) — without needing a real enemy attack, and
 /// returns the number of lives that were spent.
-fn force_game_over(a: &mut App) -> u32 {
+pub(super) fn force_game_over(a: &mut App) -> u32 {
     let Some(Phase::Playing(playing)) = &mut a.phase else {
         panic!("not playing");
     };
@@ -961,7 +961,7 @@ fn settle_wizard(a: &mut App) {
 }
 
 /// An app whose "Choose Game Folder..." opens a canned wizard that finds `dir`.
-fn app_choosing(dir: &Path, opened: &Arc<std::sync::Mutex<Vec<PathBuf>>>) -> App {
+pub(super) fn app_choosing(dir: &Path, opened: &Arc<std::sync::Mutex<Vec<PathBuf>>>) -> App {
     let mut a = app();
     let (dir, opened) = (dir.to_path_buf(), opened.clone());
     a.choose_folder = Some(Box::new(move || {
