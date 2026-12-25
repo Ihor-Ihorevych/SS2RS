@@ -55,7 +55,7 @@ Counts are over the instances reachable from each file's parameter object (scrip
 | attack choice | `*_pfPlayerFire` | which fire button the attack answers: the button index of the player is turned into a `PlayerFire` value by `GetPlayerFireType`: button 0 gives 1, button 1 gives 2, any other 0. The first record of each list (shoot, melee, leap, run-over, in this order) with the value wins (section 3) |
 | shooting chain | `sp_fStartAttackDistance`, `sp_fMaxWaitStartAttackPeriod`, `sp_fStopAttackAngle`, `sp_fWaitBeforeShooting`, `sp_fAimTime`, `sp_fWaitAfterShooting`, the animation identifiers, the flags | sections 3 and 4 |
 | blast | `sb_idBlast`, `sb_idBarellAttachment` | the id the animation event names, and the model attachment (the "barrel", default `Barrel01`) the shot starts from |
-| blast | `sb_fBarrelShootoutDeclineH` / `P` | how far the shot may turn from the owner's forward direction (section 5.6) |
+| blast | `sb_fBarrelShootoutDeclineH` / `P` | how far the shot may turn from where its barrel points (section 5.6) |
 | blast | `sb_bfcBulletFireing` | `bf_ctBullets` (0 = no hitscan), `bf_dtDamageType`, `bf_btBulletType`, `bf_slBulletDamage`, `bf_fBulletVelocity` and `bf_fBulletReach` (both: zero or less = the global default) |
 | blast | `sb_pgppProjectileParams` | the projectile parameter file |
 | blast | the five graphs and `sb_fMin/MaxPredictionRatio`, `sb_fMin/MaxThrowingVelocity` | section 5 |
@@ -104,7 +104,7 @@ Notation: "think X after t" means the puppet's next-think call with the delay t 
 
 `OnContinueCGS` (think `AdjustPoseForCGS` after the min delay) lets a caller restart a series at step 3.
 
-**`GetMatchDesiredLookTime`** (read): the time the puppet needs to turn from its current look direction (heading and pitch, in radians, each difference **wrapped into [-pi, pi)**) to the desired one: with the look rotation velocity `w` (a puppet function, `GetLookRotationVelocity`, rad/s): **w <= 0 gives 1e-5**, otherwise **max(|dheading|, |dpitch|) / w**. (The rotation velocity itself belongs to the movement spec, T01-141.)
+**`GetMatchDesiredLookTime`** (read): the time the puppet needs to turn from its current look direction (heading and pitch, in radians, each difference **wrapped into [-pi, pi)**) to the desired one: with the look rotation velocity `w` (a puppet function, `GetLookRotationVelocity`, rad/s): **w <= 0 gives 1e-5**, otherwise **max(|dheading|, |dpitch|) / w**. (The rotation velocity itself belongs to the movement spec, T01-141.) The desired look already has the added pitch of step 3 in it, so a lob's raise of 45 degrees takes half a second at 90 degrees a second, and as much to come down again (T09-868).
 
 **One shot (`DoConsecutiveGenericShooting`).** In this order:
 
@@ -149,7 +149,9 @@ On a client nothing. On the host: the shooter's placement is turned into a matri
 
 ### 5.6 `ClampShootOriginAngles(blast, owner placement)`
 
-Both the aim orientation and the owner's orientation are turned into Euler angles; the **heading difference and the pitch difference are wrapped into [-pi, pi) and clamped to +-`sb_fBarrelShootoutDeclineH` and +-`sb_fBarrelShootoutDeclineP` degrees**; the result is the owner's heading and pitch plus the clamped differences (roll from the aim). So a barrel can turn at most 45 degrees (the value of 145 blasts) from where the puppet looks, whatever the foe's position. **Medium** (the placement argument was matched by its use in the caller; **medium-low**).
+Both the aim orientation and the owner's orientation are turned into Euler angles; the **heading difference and the pitch difference are wrapped into [-pi, pi) and clamped to +-`sb_fBarrelShootoutDeclineH` and +-`sb_fBarrelShootoutDeclineP` degrees**; the result is the owner's heading and pitch plus the clamped differences (roll from the aim). **"The owner placement" is the very placement the shot starts from** (read again, T09-868, **high**): with a barrel attachment, that attachment's place and orientation on the model as it is drawn, so with its clip, and with the upper body twisted to what the puppet looks at (the spine file, `misc-types.md`); without one, the puppet's current look direction. It is **not** the front of the body. So a shot can turn at most 45 degrees (the value of 145 blasts) from where the barrel points, and a tank that drives past hits what its turret looks at.
+
+**Ours (T09-868):** the same, with the spine posed as at the clip's event (`ss2_game::spine_look`, `Aiming`). Stand-ins: a rider's upper body does not twist, and a swing that a level script orders is measured from the untwisted arm.
 
 ## 6. Projectile spawning
 

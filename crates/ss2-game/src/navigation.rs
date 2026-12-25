@@ -200,6 +200,13 @@ pub fn move_period(distance: f32) -> f32 {
         })
 }
 
+/// [`move_period`] of a behaviour with its own graph `own` over the distance, if it has one.
+#[must_use]
+pub fn move_period_of(own: Option<&ss2_format_cb::Graph>, distance: f32) -> f32 {
+    own.and_then(|g| g.value(distance))
+        .unwrap_or_else(|| move_period(distance))
+}
+
 /// What the path service needs of the puppet: how high it steps up and how far it drops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StepLimits {
@@ -544,8 +551,7 @@ impl Navigator {
         let due = i.now >= self.next_move;
         if due {
             let distance = i.position.distance(i.destination);
-            let own = i.period.and_then(|g| g.value(distance));
-            self.next_move = i.now + own.unwrap_or_else(|| move_period(distance));
+            self.next_move = i.now + move_period_of(i.period, distance);
         }
         due
     }

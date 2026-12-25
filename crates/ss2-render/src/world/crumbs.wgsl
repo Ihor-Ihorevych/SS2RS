@@ -49,8 +49,13 @@ struct CrumbOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
-    @location(2) world: vec3<f32>,
+    // From the eye to the point.
+    @location(2) from_eye: vec3<f32>,
     @location(3) colour: vec3<f32>,
+    // The same for every crumb of the field in a view: x the draw distance, y one over the fade length.
+    @location(4) @interpolate(flat) reach: vec2<f32>,
+    // The point's place in the fog's range: 0 where it begins, 1 where it is full (not clamped: linear in the point).
+    @location(5) fog: f32,
 };
 
 // The original scales the draw distance and the fade length by the view's 1 / tan(horizontal fov / 2), which is the
@@ -68,14 +73,18 @@ fn vs_crumb(v: CrumbIn) -> CrumbOut {
     let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
     var out: CrumbOut;
     let world = model * vec4<f32>(v.position, 1.0);
+    let scale = view_scale();
     // A crumb whose origin is past the draw distance is not drawn at all: every vertex lands on one point outside the
     // clip volume.
-    if distance(v.model_3.xyz, camera.eye.xyz) > field.range.x * view_scale() {
+    if distance(v.model_3.xyz, camera.eye.xyz) > field.range.x * scale {
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
     } else {
         out.clip = camera.view_proj * world;
     }
-    out.world = world.xyz;
+    out.from_eye = world.xyz - camera.eye.xyz;
+    out.reach = vec2<f32>(field.range.x * scale, 1.0 / max(field.range.y * scale, 1e-4));
+    out.fog = (dot(out.from_eye, camera.light_dir.xyz) - camera.fog_range.x)
+        / max(camera.fog_range.y - camera.fog_range.x, 1e-4);
     out.normal = (model * vec4<f32>(v.normal, 0.0)).xyz;
     out.uv = v.uv;
     out.colour = v.colour.rgb;
@@ -86,16 +95,18 @@ fn vs_crumb(v: CrumbIn) -> CrumbOut {
 // being cut at the material's alpha reference.
 override A2C: bool = false;
 
+// Set by the pipeline of the crumbs that are not lit (a field without a light, a full-bright material), as all grass is:
+// the light is not worked out for them. Grass covers a meadow several times over, so its pixels do as little as they can
+// (T04-155).
+override UNLIT: bool = false;
+
 @fragment
 fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
     let texel = textureSample(base_texture, base_sampler, f.uv) * material.tint;
     // Fading out: over the last `fade` metres the cutoff rises from the material's to above 1, so the crumb thins
     // out instead of popping.
-    let d = distance(f.world, camera.eye.xyz);
-    let scale = view_scale();
-    let fade = clamp((field.range.x * scale - d) / max(field.range.y * scale, 1e-4), 0.0, 1.0);
+    let fade = clamp((f.reach.x - length(f.from_eye)) * f.reach.y, 0.0, 1.0);
     let cutoff = mix(1.001, material.params.x, fade);
-    let edge = fwidth(texel.a);
     if !A2C && texel.a < cutoff {
         discard;
     }
@@ -104,7 +115,7 @@ fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
     // to one directional light is a softened cosine that never goes negative. Both are worked in the stored
     // (sRGB-encoded) values, then made linear.
     var light = vec3<f32>(2.0);
-    if field.light_colour.a > 0.5 && material.params.y < 0.5 {
+    if !UNLIT && field.light_colour.a > 0.5 && material.params.y < 0.5 {
         let c = dot(normalize(f.normal), -field.light_dir.xyz);
         let sun = max(0.25 + 0.5 * c + 0.15625 * (3.0 * c * c - 1.0), 0.0);
         light = 4.0 * (field.ambient.rgb + field.light_colour.rgb * sun);
@@ -113,10 +124,12 @@ fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
         light = pow(max(light, vec3<f32>(0.0)), vec3<f32>(2.2));
     }
     let lit = texel.rgb * f.colour * light;
-    let depth = dot(f.world - camera.eye.xyz, camera.light_dir.xyz);
-    let span = max(camera.fog_range.y - camera.fog_range.x, 1e-4);
-    let fog = camera.fog_colour.a * clamp((depth - camera.fog_range.x) / span, 0.0, 1.0);
+    let fog = camera.fog_colour.a * clamp(f.fog, 0.0, 1.0);
     // The alpha sharpened to about one pixel around the cutoff is the coverage; a crumb faded out past 1 is none.
-    let coverage = select(clamp((texel.a - cutoff) / max(edge, 1e-4) + 0.5, 0.0, 1.0), 0.0, cutoff > 1.0);
-    return vec4<f32>(mix(lit, camera.fog_colour.rgb, fog), select(1.0, coverage, A2C));
+    var coverage = 1.0;
+    if A2C {
+        let edge = fwidth(texel.a);
+        coverage = select(clamp((texel.a - cutoff) / max(edge, 1e-4) + 0.5, 0.0, 1.0), 0.0, cutoff > 1.0);
+    }
+    return vec4<f32>(mix(lit, camera.fog_colour.rgb, fog), coverage);
 }

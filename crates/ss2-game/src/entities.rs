@@ -205,6 +205,10 @@ mod boss;
 #[path = "entities_cheat_spawn.rs"]
 mod cheat_spawn;
 
+#[cfg(test)]
+#[path = "entities_stage.rs"]
+pub(crate) mod stage;
+
 #[path = "entities_inspect.rs"]
 mod inspect;
 pub(crate) use boss::ScriptBlow;
@@ -977,6 +981,10 @@ pub struct PuppetRuntime {
     /// [`GameplayWorld::resolve_enemy_attacks`] reads it.
     #[serde(default)]
     pub body: Option<crate::puppet_body::PuppetBody>,
+    /// Where it looks now ([`crate::spine_look`], T09-868): what turns the barrel it shoots from. `None` for one that
+    /// does not look about, and on a ride.
+    #[serde(default)]
+    pub look: Option<crate::spine_look::Look>,
     /// Every primitive hull of its model's default mechanism, at stretch 1: what a shot meets
     /// ([`PuppetRuntime::hit_volumes`], T09-147). Empty until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads the model.
@@ -1706,13 +1714,16 @@ impl ResolveFiles {
         let table = if ids.is_empty() && plain.is_empty() {
             None
         } else {
+            let look = crate::spine_look::LookParams::read(vfs, params);
+            let shots = attacks.series.iter().flat_map(|(_, s)| &s.blasts);
+            let blows = attacks.swings.iter().flat_map(|(_, s)| &s.blasts);
+            let barrels =
+                (shots.map(|b| b.attachment.clone())).chain(blows.map(|b| b.attachment.clone()));
             self.puppet_model(vfs, params).map(|(model, lerp)| {
                 std::sync::Arc::new(
-                    ClipTable::new(&model, ids.iter().map(String::as_str)).with_plain(
-                        &model,
-                        plain.iter().map(String::as_str),
-                        lerp,
-                    ),
+                    ClipTable::new(&model, ids.iter().map(String::as_str))
+                        .with_plain(&model, plain.iter().map(String::as_str), lerp)
+                        .with_spine(&model, look.as_ref(), barrels),
                 )
             })
         };
@@ -3621,6 +3632,7 @@ impl GameplayWorld {
             steer_switches: crate::steer::Switches::default(),
             stretch: 1.0,
             body: None,
+            look: None,
             solids: Default::default(),
             mass: None,
             tools: crate::puppet_tools::HeldTools::default(),
@@ -6528,6 +6540,13 @@ impl GameplayWorld {
                 // big puppet's eyes are many metres up (T09-147).
                 foe_distance: foe_position.map(|p| distance_to_segment(p, puppet.position, eye)),
                 turn_time: 0.0,
+                look_speed: 0.0,
+                aiming: puppet
+                    .look
+                    .zip(puppet.body.and_then(|b| b.look))
+                    .map_or_else(Default::default, |(look, limits)| {
+                        look.aiming(&limits, facing::heading_of(puppet_forward(puppet)))
+                    }),
                 foe_angle_deg: foe_flat.map(|d| {
                     puppet_forward(puppet)
                         .dot(d)
@@ -6568,6 +6587,7 @@ impl GameplayWorld {
                 } else {
                     0.0
                 },
+                flies: puppet.flies(),
                 foe_direction: measured
                     .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
                     .and_then(Vec3::try_normalize),
@@ -6627,11 +6647,27 @@ impl GameplayWorld {
             }
             // T09-063: a puppet with a real `.cb` behaviour looks its bands up in the behaviour's
             // own state and medium (`crate::brain::plan`); the stand-in below is for the rest.
+            // T09-868: at the pace of the mover's calls, not each tick.
+            let move_period = puppet.brain.as_ref().map(|b| {
+                let apart = measured.map_or(0.0, |foe| puppet.position.distance(foe));
+                crate::navigation::move_period_of(b.def.think_period.as_ref(), apart)
+            });
+            let band_distance = move_period.and_then(|period| {
+                let (state, medium) = (puppet.blackboard.state, puppet.medium() as u8);
+                puppet.blackboard.band_clock.distance(
+                    horizontal_distance,
+                    puppet.blackboard.foe.map(|foe| (foe, state, medium)),
+                    now,
+                    period,
+                    // An action may end in this tick, and the brain thinks at once then.
+                    puppet.actions.is_busy() || puppet.ai.attack_cooldown <= dt,
+                )
+            });
             let brain_plan = puppet.brain.as_ref().map(|b| {
                 brain::plan(
                     b,
                     puppet.blackboard.state,
-                    horizontal_distance,
+                    band_distance,
                     nominal,
                     profile.attack_cooldown,
                     puppet_rnd,
@@ -6708,7 +6744,10 @@ impl GameplayWorld {
             // mover (`crate::movers::default_mover_for_band`'s `circle_right` draw).
             puppet.blackboard.observe_band_with(
                 matched,
-                horizontal_distance.unwrap_or(-1.0),
+                brain_plan
+                    .as_ref()
+                    .map_or(horizontal_distance, |_| band_distance)
+                    .unwrap_or(-1.0),
                 now,
                 puppet_rnd,
                 brain_plan.as_ref().map(|p| p.mover),
@@ -6739,8 +6778,18 @@ impl GameplayWorld {
             );
             // `GetCurrentNominalVelocity` includes the band's multipliers (a local move walks by it).
             exec_ctx.nominal_speed = engagement.chase_speed;
-            // T09-087: `GetMatchDesiredLookTime`, the turn to the foe at the standing turn rate.
-            if let (Some(angle), Some(motion)) = (exec_ctx.foe_angle_deg, puppet.motion)
+            // T09-087: `GetMatchDesiredLookTime`: the look's way to the foe (T09-868), or for one without a look the
+            // turn to him at the standing turn rate.
+            if let (Some(look), Some(limits), Some(foe)) = (
+                puppet.look,
+                puppet.body.and_then(|b| b.look),
+                exec_ctx.foe_body,
+            ) {
+                let at = foe.feet + Vec3::Y * (foe.height * 0.9);
+                exec_ctx.turn_time = crate::spine_look::direction_to(eye, at)
+                    .map_or(0.0, |wanted| look.time_to(&limits, wanted));
+                exec_ctx.look_speed = limits.speed;
+            } else if let (Some(angle), Some(motion)) = (exec_ctx.foe_angle_deg, puppet.motion)
                 && let Some(env) = motion.environment(puppet.medium())
             {
                 let ava = brain_plan
@@ -6781,7 +6830,7 @@ impl GameplayWorld {
                 speed: nominal,
                 forced: matches!(
                     action_tick.movement,
-                    action_run::Movement::Forced(_) | action_run::Movement::Fly(_)
+                    action_run::Movement::Forced(_) | action_run::Movement::Fly { .. }
                 ),
                 line_clear: &|a, b| clear_line(physics, a, b, own_collider),
             });
@@ -7020,6 +7069,7 @@ impl GameplayWorld {
                 area_ratio,
                 puppet_rnd,
                 time_since_start: now - puppet.blackboard.mover_started,
+                move_period,
                 movement_goal_override,
             };
             // T09-831: a puppet tied to a place does not leave it after its foe. The marker
@@ -7251,10 +7301,10 @@ impl GameplayWorld {
                 action_run::Movement::Step { by, .. } | action_run::Movement::Leap { by, .. } => {
                     puppet.position + by
                 }
-                action_run::Movement::Fly(goal) => {
-                    let way =
-                        Vec3::new(goal.x - puppet.position.x, 0.0, goal.z - puppet.position.z);
-                    puppet.position + way.clamp_length_max(engagement.chase_speed * dt)
+                action_run::Movement::Fly { to, speed } => {
+                    let way = Vec3::new(to.x - puppet.position.x, 0.0, to.z - puppet.position.z);
+                    let speed = speed.unwrap_or(engagement.chase_speed);
+                    puppet.position + way.clamp_length_max(speed * dt)
                 }
             };
             // T09-287: what the mover asks of a rolling ball, which turns to no way first.
@@ -7287,8 +7337,8 @@ impl GameplayWorld {
                     action_run::Movement::Leap { by, .. } => {
                         (Vec3::new(by.x, 0.0, by.z).try_normalize(), true)
                     }
-                    action_run::Movement::Fly(goal) => (
-                        Vec3::new(goal.x - puppet.position.x, 0.0, goal.z - puppet.position.z)
+                    action_run::Movement::Fly { to, .. } => (
+                        Vec3::new(to.x - puppet.position.x, 0.0, to.z - puppet.position.z)
                             .try_normalize(),
                         true,
                     ),
@@ -7344,7 +7394,8 @@ impl GameplayWorld {
                 // A body in the air and a flier on its pass go on while they turn.
                 let committed = matches!(
                     action_tick.movement,
-                    action_run::Movement::Leap { .. } | action_run::Movement::Fly(_)
+                    action_run::Movement::Leap { .. }
+                        | action_run::Movement::Fly { speed: None, .. }
                 );
                 if walk.is_some() && !result.thrust && !committed {
                     new_position = puppet.position;
@@ -7688,11 +7739,11 @@ impl GameplayWorld {
                         action_tick.movement,
                         action_run::Movement::Free
                             | action_run::Movement::Forced(_)
-                            | action_run::Movement::Fly(_)
+                            | action_run::Movement::Fly { .. }
                     );
-                let pass = match action_tick.movement {
-                    action_run::Movement::Fly(goal) => Some(goal),
-                    _ => None,
+                let (pass, speed) = match action_tick.movement {
+                    action_run::Movement::Fly { to, speed } => (Some(to), speed),
+                    _ => (None, None),
                 };
                 let new_position = if puppet.medium() == Medium::Air {
                     let from = puppet.position;
@@ -7717,7 +7768,7 @@ impl GameplayWorld {
                         foe: target,
                         towards_foe: steering.mover == crate::movers::MoverKind::TowardsFoe,
                         altitude,
-                        speed: engagement.chase_speed,
+                        speed: speed.unwrap_or(engagement.chase_speed),
                         dt,
                     };
                     // T09-208: the flight accelerates and brakes as the air record says.
@@ -7939,6 +7990,7 @@ impl GameplayWorld {
         }
         // T09-450: the pose the puppets' own clips give their bones, for what a shot meets.
         self.follow_bones(dt);
+        self.turn_looks(now);
         for (entity, animation) in moment_swings {
             self.land_moment_swing(entity, &animation);
         }

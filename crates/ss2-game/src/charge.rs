@@ -13,7 +13,8 @@
 //! **The run-over** (`behavior-generic-puppet.md` 5): turn, approach at the record's speed
 //! multiplier (the charging emotion) until closer than the run-through distance, run straight on
 //! for the drawn run time, kicking once when the foe is within the kick distance and ahead, then
-//! wait and turn to the foe again. Its distances are 3-D ones.
+//! wait and turn to the foe again. Its distances are 3-D ones, and so is a flier's way (T09-868): it comes down at
+//! its foe from the height it flies at, and goes on the way it looks, down or up too.
 //!
 //! **Stand-ins, labelled:** "can thrust towards the foe" is [`THRUST_ANGLE`], given up on after
 //! [`TURN_LIMIT`]; the jump's flight is a plain ballistic arc (the movement step that performs it
@@ -136,6 +137,17 @@ fn run(way: Vec3, speed: f32, dt: f32) -> Movement {
     Movement::Step {
         by: way * (speed * dt),
         look_ahead: true,
+    }
+}
+
+/// The same at the foe, who is that way: a flier flies at him, whatever the height between them.
+fn run_at_foe(ctx: &ExecContext, way: Vec3, speed: f32, dt: f32) -> Movement {
+    match ctx.foe_point {
+        Some(to) if ctx.flies => Movement::Fly {
+            to,
+            speed: Some(speed),
+        },
+        _ => run(way, speed, dt),
     }
 }
 
@@ -425,28 +437,40 @@ impl RunOverRun {
                 } else {
                     OverStage::Approach
                 };
-                ChargeStep::of(run(way, ctx.nominal_speed, dt))
+                ChargeStep::of(run_at_foe(ctx, way, ctx.nominal_speed, dt))
             }
             OverStage::Approach => {
                 let (Some(way), Some(distance)) = (ctx.foe_direction, away) else {
                     return ChargeStep::over();
                 };
                 let through = self.record.run_through;
+                let step = ChargeStep::of(run_at_foe(ctx, way, speed, dt));
                 if !behind && through >= 0.0 && distance >= through {
-                    return ChargeStep::of(run(way, speed, dt));
+                    return step;
                 }
+                // `look_pitch` is 0 for one that walks.
+                let ahead = ctx.forward * ctx.look_pitch.cos() + Vec3::Y * ctx.look_pitch.sin();
                 self.stage = OverStage::Over {
-                    way: (through >= 0.0).then_some(ctx.forward),
+                    way: (through >= 0.0).then_some(ahead),
                     elapsed: 0.0,
                 };
-                ChargeStep::of(run(way, speed, dt))
+                step
             }
             OverStage::Over { way, elapsed } => {
                 let elapsed = elapsed + dt;
                 self.stage = OverStage::Over { way, elapsed };
                 self.charging &= !behind;
-                let ahead = way.or(ctx.foe_direction).unwrap_or(ctx.forward);
-                let mut step = ChargeStep::of(run(ahead, speed, dt));
+                let mut step = ChargeStep::of(match way {
+                    Some(ahead) if ctx.flies => Movement::Fly {
+                        to: ctx.position + ahead * (speed * self.time),
+                        speed: Some(speed),
+                    },
+                    Some(ahead) => run(ahead, speed, dt),
+                    None => {
+                        let ahead = ctx.foe_direction.unwrap_or(ctx.forward);
+                        run_at_foe(ctx, ahead, speed, dt)
+                    }
+                });
                 let close = away.is_some_and(|d| d < self.record.kick_distance);
                 if !self.kicked
                     && !is_unset_id(&self.record.kick.animation)
@@ -492,7 +516,7 @@ impl RunOverRun {
                     return ChargeStep::over();
                 }
                 self.stage = OverStage::TurnAfter { left: left - dt };
-                ChargeStep::of(run(way, ctx.nominal_speed, dt))
+                ChargeStep::of(run_at_foe(ctx, way, ctx.nominal_speed, dt))
             }
         }
     }

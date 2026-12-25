@@ -147,8 +147,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **A player freezes or drops.** The host forgets a silent client after 10 s but **holds the seat for 60 s**. The client reconnects
   by itself with its seat token and gets the same seat back; it tries for as long as the seat is held and shows the seconds that are left.
   After those 10 s the player lets go of what he carries or drives (an aircraft in the air he keeps), so that nobody waits for it (T08-114).
-  Somebody whose game crashed and who starts it again under the same name gets the held seat too, also in a full game, once the
-  host has missed him (10 s; until then his name is still taken). If he comes back later than that, or had left, he joins as a new
+  Somebody whose game crashed and who starts it again under the same name gets the held seat too, also in a full game, once
+  nothing has been heard of him for 4 s (T08-115; until then his name is still taken). If he comes back later than that, or had left, he joins as a new
   player, with the weapons he had and, in the same level, his kills, score and deaths and at least a full set of lives (stand-in: the
   original remembers nobody).
 - **Everybody out of lives, and somebody joins:** he has a full set, so the team plays on; "Game over" goes from every screen, and the

@@ -102,6 +102,8 @@ If a tactic **is** pending (3.3).
 
 **4.4 End of the call.** If the current band differs from the one before `CacheAreaData`, `OnAreaChanged` runs (it tells the think-point oscillator, the behavior that calls `ThinkPoint`, to re-evaluate; `brain-classes.md` 3.4). The call returns the period (4.2).
 
+**Ours (T09-868):** the band is looked up once in a move period and at each think point, as here; at once for another foe, state or medium, and in each tick of a running action (`ss2_game::ai::BandClock`). The mover is asked in each tick, for a goal as far ahead as the move period says, where the original asks once and goes on to that goal.
+
 **4.5 `OnWallHit`** asks the current mover whether it accepts the hit (`CMCCircleAroundFoe` flips direction); with no mover it answers true.
 
 ### 5. Patrol, goal points and macro events (**medium**)

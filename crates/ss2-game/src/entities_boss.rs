@@ -358,6 +358,33 @@ impl GameplayWorld {
         with_added_pitch(look, puppet.actions.added_pitch(), ahead)
     }
 
+    /// Every character that looks about turns its look on to `now` (T09-868, [`crate::spine_look`]).
+    pub(crate) fn turn_looks(&mut self, now: f32) {
+        let all: Vec<_> = self
+            .puppets
+            .values()
+            .filter(|p| p.alive && p.body.is_some_and(|b| b.look.is_some()))
+            .map(|p| {
+                let on_foot = !p.fixed_mount && self.ride_of(p.entity).is_none();
+                (p.entity, on_foot, self.look_direction(p.entity))
+            })
+            .collect();
+        for (id, on_foot, wanted) in all {
+            let Some(puppet) = self.puppet_mut(id) else {
+                continue;
+            };
+            let limits = puppet.body.and_then(|b| b.look);
+            puppet.look = limits.filter(|_| on_foot).map(|limits| {
+                let body = crate::facing::heading_of(super::puppet_forward(puppet));
+                let mut look = puppet
+                    .look
+                    .unwrap_or_else(|| crate::spine_look::Look::ahead(body, now));
+                look.step(&limits, body, wanted, now);
+                look
+            });
+        }
+    }
+
     /// Read the level's moment handlers and give the placed puppets theirs (part of
     /// [`Self::spawn_level`]).
     pub(super) fn collect_boss_data(
@@ -804,7 +831,7 @@ impl GameplayWorld {
             return;
         };
         let length = (picked.seconds - lerp).max(0.0);
-        for planned in crate::attack_run::planned_blows(&picked, &swing, length) {
+        for planned in crate::attack_run::planned_blows(&picked, &swing, length, None) {
             self.owe_blow(
                 planned.at,
                 ScriptBlow {

@@ -233,7 +233,8 @@ pub struct MoverContext {
     pub area_ratio: f32,
     /// The puppet's own nominal speed `v`, metres/second (`GetCurrentNominalVelocity`).
     pub speed: f32,
-    /// The move period `T`, seconds (this tick's `dt`).
+    /// The move period `T`, seconds: how far ahead the goal of a step mover lies. The original asks its mover once in
+    /// that time; we ask each tick, for a goal as far ahead (T09-868).
     pub period: f32,
     /// The puppet's own fixed per-life random draw in `[0, 1)` (`en_fRnd`; module docs on
     /// `crate::enemy_attacks::deterministic_unit`, reused here rather than a second independent
@@ -634,6 +635,24 @@ mod tests {
             (distance - 12.0).abs() < 0.5,
             "settles near the band's own radius 12: got {distance}"
         );
+    }
+
+    /// T09-868: a hand's breadth off its circle a puppet comes back over the way of a move period, at a small angle. With
+    /// the way of a tick it turned by half a right angle, and a flier, which keeps its way for a while, went to and
+    /// fro across the circle.
+    #[test]
+    fn a_circling_puppet_comes_back_to_its_circle_at_a_small_angle() {
+        let mut c = ctx(Vec3::new(12.1, 0.0, 0.0), Vec3::ZERO);
+        (c.band_start, c.band_end, c.puppet_rnd) = (8.0, 16.0, 0.5);
+        c.speed = 5.0;
+        let aside = |c: &MoverContext| {
+            let to = circle_around_foe(c, true).goal - c.position;
+            to.x.abs().atan2(to.z.abs()).to_degrees()
+        };
+        c.period = crate::navigation::move_period(12.1);
+        assert!(aside(&c) < 12.0, "{}", aside(&c));
+        c.period = 1.0 / 60.0;
+        assert!(aside(&c) > 45.0, "{}", aside(&c));
     }
 
     #[test]

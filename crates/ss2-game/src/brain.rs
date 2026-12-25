@@ -132,6 +132,8 @@ pub struct ExecContext {
     /// The pitch of a legged flier's look, radians, positive up (0 for an aircraft and for a
     /// walker; [`crate::air_pass`]).
     pub look_pitch: f32,
+    /// The puppet is flying ([`Self::look_pitch`]).
+    pub flies: bool,
     /// The puppet is a legged one (emotion and shield actions refuse otherwise; here: not a
     /// fixed mount).
     pub legged: bool,
@@ -154,6 +156,10 @@ pub struct ExecContext {
     /// Seconds the puppet needs to turn from where it looks to the foe (`GetMatchDesiredLookTime`),
     /// 0 when it cannot turn or has no foe.
     pub turn_time: f32,
+    /// How fast its look turns, radians per second (T09-868); 0 for one that turns its whole body.
+    pub look_speed: f32,
+    /// How its upper body is turned to what it looks at, and its barrels with it (T09-868).
+    pub aiming: crate::spine_look::Aiming,
     /// The angle between the puppet's front and the direction to the foe, degrees, `None`
     /// without a foe (`sp_fStopAttackAngle`).
     pub foe_angle_deg: Option<f32>,

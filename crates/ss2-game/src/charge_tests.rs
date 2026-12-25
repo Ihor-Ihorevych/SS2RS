@@ -235,3 +235,42 @@ fn a_run_over_measures_in_3d_and_turns_back_before_it_ends() {
     at.foe_angle_deg = Some(0.0);
     assert!(run.advance(DT, &at, None, &mut Half).done);
 }
+
+/// T09-868: a flier's run-over comes down at its foe and goes on the way it looks; a harpy passed over his head at
+/// its flying height, out of its own kick's reach.
+#[test]
+fn a_fliers_run_over_comes_down_at_its_foe() {
+    let record = RunOverRecord {
+        speed: 1.5,
+        time_min: 3.0,
+        time_max: 3.0,
+        run_through: 7.0,
+        kick_distance: 0.0,
+        post_wait: 1.0,
+        kick: MeleeSwing {
+            animation: "empty".to_string(),
+            blasts: Vec::new(),
+        },
+    };
+    let mut at = ctx(10.0);
+    at.flies = true;
+    at.position = Vec3::new(0.0, 6.0, 0.0);
+    at.foe_distance = Some(11.7);
+    let mut run = RunOverRun::start(&record, 1, &at, &mut Half).unwrap();
+    let way = |run: &mut RunOverRun, at: &ExecContext| match run
+        .advance(DT, at, None, &mut Half)
+        .movement
+    {
+        Movement::Fly { to, speed } => (to, speed),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(way(&mut run, &at), (at.foe_point.unwrap(), Some(4.0)));
+    assert_eq!(way(&mut run, &at), (at.foe_point.unwrap(), Some(6.0)));
+    // Near enough: on through him, the way it comes down.
+    at.foe_distance = Some(6.0);
+    at.look_pitch = -30.0_f32.to_radians();
+    way(&mut run, &at);
+    let (to, speed) = way(&mut run, &at);
+    assert!((to - Vec3::new(0.0, -3.0, -15.588)).length() < 0.01, "{to}");
+    assert_eq!(speed, Some(6.0));
+}

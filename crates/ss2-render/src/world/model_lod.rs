@@ -75,6 +75,15 @@ impl GpuBatch {
             .get((instance - self.instances.start) as usize)
             .is_none_or(|b| frustum.test_aabb(*b) != Visibility::Outside)
     }
+
+    /// Whether none of the instances `run` (indices into the instance buffer) is fading out.
+    pub(super) fn is_whole(&self, run: &Range<u32>) -> bool {
+        let at = |i: u32| (i - self.instances.start) as usize;
+        self.lod
+            .as_ref()
+            .and_then(|lod| lod.written.get(at(run.start)..at(run.end)))
+            .is_none_or(|faded| faded.iter().all(|&f| f == 0))
+    }
 }
 
 impl WorldGpu {
