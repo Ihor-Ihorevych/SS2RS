@@ -1068,6 +1068,12 @@ impl SessionClient {
         }
     }
 
+    /// How long nothing at all has come from the server (T08-113).
+    #[must_use]
+    pub fn silence_us(&self, now_us: u64) -> u64 {
+        now_us.saturating_sub(self.last_heard)
+    }
+
     /// Advance time: send hello again while joining, keepalives while connected, and give up on silence.
     pub fn tick(&mut self, now_us: u64) -> Vec<Message> {
         match self.state {

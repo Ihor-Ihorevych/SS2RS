@@ -423,6 +423,11 @@ impl SinglePlayerCampaign {
         self.frozen
     }
 
+    /// Frozen statistics count again from now on (T08-113). The playing time takes in what passed meanwhile.
+    pub fn count_again(&mut self) {
+        self.frozen = None;
+    }
+
     /// A chapter's saved statistics took the place of frozen ones: they stay frozen
     /// (`chapter-restore-players.md` section 5a), at `playing_time`.
     pub fn move_frozen(&mut self, playing_time: f32) {

@@ -18,7 +18,8 @@ Prerequisites: `ctsemeta-objects.md`, `wld-root.md` (domains, entities), `wld-en
 `tools/re/wld_macro_verify.py` (read-only, `SS2_DATA_DIR`; about 15 minutes) over the retail install with all patches:
 
 - **Every program decodes**; code segment ids are unique inside every program (1,053 of 1,053); `CMacroProgram.4` equals the highest id plus one in 1,045 of 1,053; all 24,648 statements of blocks name their block as parent (`CMacroStatement.2`).
-- **Source text and tree agree** on the number of `Action`, `ActionAsync`, `Run`, `Break`, `ExitThread`, `ExitAllThreads`, `Print`, assignments and `Macro` headers in all 1,053 programs, and on `RunAsync`, `for` and `var` in 1,052, `foreach` in 1,051, `On` in 1,048, `Send event` in 1,047, `If` in 1,037 and `Wait` in 1,028. 49 programs differ in at least one count (for example `Wait` 9 in the text and 10 in the tree): the text is a view that can lag behind the tree.
+- **Source text and tree agree** on the number of `Action`, `ActionAsync`, `Run`, `Break`, `ExitThread`, `ExitAllThreads`, `Print`, assignments and `Macro` headers in all 1,053 programs, and on `RunAsync`, `for` and `var` in 1,052, `foreach` in 1,051, `On` in 1,048, `Send event` in 1,047, `If` in 1,037 and `Wait` in 1,028. 49 programs differ in at least one count, which is a fault of counting words, not of the programs:
+- **Statement by statement they agree** (T09-866, `crates/ss2-sim/tests/macro_source.rs`, a parser of the text of its own against the reader; 9 s): 1,053 programs, 22,152 lines, **0 programs differ** in a statement, a condition, a name or a number (two digits behind the point, what the text has). Three texts end without their last bracket; the tree has the editor's unfinished statement there.
 - **Markers:** 76,207 of 76,210 are single-line and lie inside the text.
 - **Macro entities:** 1,094 of 1,094 have a record with the same function name (`CMacroProperties.5` = `CMacroEntity.11`) and the same number of variables; 1,071 name a function that exists in their program (19 of the other 23 name `Main` in a program without one).
 - **Handles:** 9,834 handle values and 4,339 array elements, all resolving to entities of the world.
@@ -123,9 +124,27 @@ cond: event(<Obj>.<Event>) | event any(<list>) | event all(<list>) | every (<con
 
 The help documentation (`help-digest.md`) describes the meaning: a handler runs as a **new thread** whenever its condition fires; a macro entity starts `Main` with itself as `This`; latent actions take time and can be waited on. Only the structure above is verified by the data.
 
+## When a condition fires (T09-866)
+
+Read in the decompiled engine (confidence: **high** for what each kind of condition does, it is the code of each; the examples were not compared with the running original). While the thread of a block runs, each handler of the block is asked at every step and at every sent event, and **every** time its condition is true its body starts as a new thread. Nothing marks a handler as done: what makes most of them run once is the listening part of the condition, which is heard once until it is armed again.
+
+| Condition | True | Armed again |
+|---|---|---|
+| `event(…)`, `event any(…)` | on the first of the listed events since it was armed | by what is around it |
+| `event all(…)` | when each listed event (each member of a group) has been | by what is around it |
+| `N sec` | once, N seconds after it was **first asked** | by what is around it; the seconds begin anew |
+| `every (c)` | whenever `c` is | arms `c` each time, wherever the `every` stands |
+| `n times (c)` | on the n-th time, once | arms `c` each time |
+| `(a) and then (b)` | when `b` is, asked only once `a` has been, from the same moment on | arms both each time, but remembers that `a` has been: from then on each `b` is enough |
+| `(a) and (b)` | both; `b` is asked only when `a` is true, so an event heard while `b` is false is spent | |
+| `(a) or (b)` | either; `b` is asked only when `a` is false, and each is spent by itself, so a handler can run for both | |
+| a comparison, a value, `True`, `False` | as it is at the moment it is asked | |
+
+Since `b` of an `and then` is first asked when `a` has been, `(event(…)) and then (N sec)` counts its seconds from the event. The objects an event is heard on are looked up when it is armed (ours looks when the event arrives; four handlers listen on a variable their own program assigns, in `1_7`, `2_6`, `7_1` and `7_4`).
+
 ## Reader invariants
 
-1. Execute the tree, never the text; the text may lag behind it (49 programs).
+1. Execute the tree, never the text (they say the same, see Evidence).
 2. Read a program as: functions (skip `CMacroFunctionNewLine`/`Comment` items), each with a body block whose `.2` list holds its handlers.
 3. Resolve names through the macro entity's variable list; a void variable is unbound; a handle is an entity object id of the same world.
 4. Event expressions: `.4` selects single, any or all; ignore `CTimeMacroExpression.1`.
@@ -138,7 +157,7 @@ The help documentation (`help-digest.md`) describes the meaning: a handler runs 
 
 ## Open questions
 
-- **Semantics:** when a handler's condition is evaluated, how `every`, `times`, `and then` and `any`/`all` events are matched, what each action, call and event name does (the tables in `wld-macro-vocab.md` list them with their use counts): T01-030, with the entity specs.
+- **Semantics:** what each action, call and event name does (the tables in `wld-macro-vocab.md` list them with their use counts): T01-030, with the entity specs. When a condition fires: answered above.
 - **Answered by T01-065** (`tools/re/macro_leftovers_verify.py`, data only — the macro interpreter itself, `CMacroInterpreterImp` and `CMacroCodeSegment::DispatchVisitor`, lives in `Engine.dll`, but the per-statement-class `Execute`/`Visit` override that would show *how* `If`, `Run` and the rest actually run (as opposed to how they are merely stored) was not found as a separate symbol in either DLL — likely folded into something else or never kept as its own export — so none of this is confirmed against the interpreter, only against the stored data):
   - **The 12 run targets naming no function of their own program** (674 of 686 do; this answers the other 12): `LookTarget` (3 uses, one program, `1_1_Jungle`), `Behavior` (3 uses, `2_1_Swamp`), `BridgeControl` (1, `5_1_Village`), `Particle_Control` (1, `5_3_Town_City`), `ZombieSoldiers` (1, `6_2_Military_Base`), `Helicopter_01_Behavior` and `Helicopter_02_Behavior` (1 each, `7_3_Arenas_DesertStadium`), `StartTanks` (1, `7_6_City_Part_III`). **The "runs on another object's program" idea is mostly refuted**: `LookTarget`, `ZombieSoldiers`, `Helicopter_01_Behavior` and `StartTanks` name no function anywhere in the whole install — plain broken references. `Behavior` and `Particle_Control` are common generic names that happen to exist in several unrelated worlds' programs (coincidence, not a real target: nothing ties the `Run` statement's object to those other worlds). Only `BridgeControl` (a function of a *different* program in the *same* world, `5_1_Village` program 26) and `Helicopter_02_Behavior` (a function of `6_4_Alliance_Headquarters`'s own program) are even plausible cross-program runs, and even those were not confirmed against the interpreter.
   - **The 23 macro entities whose function (`.11`) is not a function of their own program**: 19 of them simply store the editor's default name, `Main`, while their own program defines no `Main` at all (it has only custom-named functions) — these entities are inert in the shipped game, not redirected anywhere; "elsewhere" always finds *some* program's `Main` (735 of 1,668 functions are named `Main`), which is not evidence of anything. The other 4 are genuine authoring mistakes, not redirections: `CamearMacro` for the stored `CameraMacro` (a typo, `1_6_Inside_Temple`), `Fight` for `FightMacro` (likely a truncation, same world), `SecurityChapter004` for the program's own `SecurityChapter003` (an off-by-one rename that one entity missed, `3_3_Chaolin_Chambers`), `SpawnMachineSpawn` matching none of the program's `SpawnSoldiers01`-`04` (`6_2_Military_Base`). None of the 23 resolves anywhere that looks like a real, designed redirection.

@@ -2529,3 +2529,155 @@ fn others_are_not_told_of_a_gun_that_is_not_fired() {
     host.step_seats(&[(slot, fire)], DT);
     assert!(fired(&mut host), "a shot is told");
 }
+
+/// T08-113: what the host tells once is kept for a player whose connection came back, also before his first snapshot
+/// (after the end of the campaign no other comes); a sound of ten seconds ago is not played late.
+#[test]
+fn who_comes_back_is_told_what_was_told_once() {
+    let (host, mut replica) = pair();
+    let slot = PlayerSlot(1);
+    let once = [
+        NetEvent::Chat {
+            slot: PlayerSlot(0),
+            text: "wait for me".into(),
+        },
+        NetEvent::LevelExit("next".into()),
+        NetEvent::CampaignEnd("END.ogv".into()),
+    ];
+    let tell = |replica: &mut PlaySession| {
+        for event in &once {
+            apply_event(replica, &event.encode());
+        }
+        let turned = NetEvent::View {
+            slot,
+            yaw: 1.25,
+            pitch: 0.0,
+        };
+        apply_event(replica, &turned.encode());
+        apply_event(replica, &NetEvent::PlayerRespawned { slot }.encode());
+        replica.take_replica_events()
+    };
+    // One who never saw this world: the ends only, he was not there for the rest.
+    replica.camera.set_view(0.5, 0.0);
+    assert_eq!(tell(&mut replica), once[1..]);
+    assert_eq!(replica.camera.yaw(), 0.5);
+
+    apply_snapshot(&mut replica, 1, 0, &encode_snapshot(&host, slot));
+    replica.become_replica(slot);
+    assert_eq!(tell(&mut replica), once);
+    assert_eq!(replica.camera.yaw(), 1.25);
+    // Nothing is told twice.
+    apply_snapshot(&mut replica, 2, 0, &encode_snapshot(&host, slot));
+    assert!(replica.take_replica_events().is_empty());
+}
+
+/// T08-113: the seat of a player who left dead is taken by another: he did not rise from the dead, and the health he
+/// comes with, less than that of one who left unhurt, is no wound.
+#[test]
+fn the_next_player_in_a_seat_is_not_the_one_before() {
+    let (mut host, _) = pair();
+    let (ann, bo) = (PlayerSlot(1), PlayerSlot(2));
+    host.seat_player(ann, "Ann");
+    host.seat_player(bo, "Bo");
+    host.set_respawn_on_fire(true);
+    let told = |host: &mut PlaySession| -> Vec<NetEvent> {
+        host.step_seats(&[], DT);
+        take_events(host)
+            .iter()
+            .filter_map(|b| NetEvent::decode(b))
+            .filter(|e| {
+                matches!(
+                    e,
+                    NetEvent::PlayerRespawned { .. }
+                        | NetEvent::PlayerHurt { .. }
+                        | NetEvent::PlayerDied { .. }
+                )
+            })
+            .collect()
+    };
+    told(&mut host);
+    host.as_player(ann, |s| {
+        s.spawn_protection = 0.0;
+        s.hurt_by_world(1.0e6);
+    });
+    host.as_player(bo, |s| s.set_vitals(200.0, 0.0));
+    assert!(matches!(told(&mut host)[..], [NetEvent::PlayerDied { .. }]));
+    for (slot, next) in [(ann, "Cy"), (bo, "Di")] {
+        host.unseat_player(slot);
+        host.seat_player(slot, next);
+    }
+    assert_eq!(told(&mut host), []);
+}
+
+/// T08-113: a loop that ended and a mission that is over are taken back again and again: a guest who was cut off as it
+/// happened heard the loop, and had the mission, to the end of the level.
+#[test]
+fn what_is_over_is_taken_back_again_for_who_was_cut_off() {
+    use crate::entities::MissionSync;
+    let (mut host, _) = pair();
+    let sound = EntityId::from_u64(501);
+    let beacon = host
+        .gameplay_mut()
+        .spawn_records(&[Record::new(22, "SNavigationalBeaconEntity")])
+        .entities[0]
+        .1
+        .unwrap();
+    host.seat_player(PlayerSlot(1), "Ann");
+    host.step_seats(&[], DT);
+    // How often a second of the host's play tells of loops and of a mission, and what it told last.
+    let told = |host: &mut PlaySession| {
+        let events: Vec<_> = (0..=ROSTER_EVERY)
+            .flat_map(|_| take_events(host))
+            .filter_map(|b| NetEvent::decode(&b))
+            .collect();
+        let loops = events.iter().rev().find_map(|e| match e {
+            NetEvent::StaticLoops(ids) => Some(ids.clone()),
+            _ => None,
+        });
+        let mission = events.iter().rev().find_map(|e| match e {
+            NetEvent::Mission(m) => Some(m.clone()),
+            _ => None,
+        });
+        (loops, mission)
+    };
+    assert_eq!(told(&mut host), (None, None), "there never was one");
+    let world = host.gameplay_mut();
+    world.inject_static_sound(StaticSoundCommand::PlayLooping(sound));
+    world.apply_mission_sync(&MissionSync {
+        beacons: vec![beacon.to_u64()],
+        ..MissionSync::default()
+    });
+    let (loops, mission) = told(&mut host);
+    assert_eq!(loops, Some(vec![sound.to_u64()]));
+    assert_eq!(mission.unwrap().beacons, [beacon.to_u64()]);
+    let world = host.gameplay_mut();
+    world.inject_static_sound(StaticSoundCommand::Stop(sound));
+    world.apply_mission_sync(&MissionSync::default());
+    for _ in 0..15 {
+        assert_eq!(
+            told(&mut host),
+            (Some(Vec::new()), Some(MissionSync::default()))
+        );
+    }
+}
+
+/// T08-113: a single player who went on without lives hosts that game (or was hosting it before anybody came): the
+/// team's one score counts.
+#[test]
+fn frozen_statistics_count_again_for_a_team() {
+    let mut lone = pair().0;
+    lone.game_mode_mut().set_lives_state(0, true);
+    lone.continue_after_game_over();
+    assert!(lone.game_mode().frozen_at().is_some());
+    lone.game_mode_mut().add_score(50);
+    assert_eq!(lone.game_mode().score(), 0, "alone it stands still");
+    let state = lone.save_state().unwrap();
+    let mut host = pair().0;
+    host.load_state(&state).unwrap();
+    assert!(host.game_mode().frozen_at().is_some());
+    for s in [&mut lone, &mut host] {
+        s.seat_player(PlayerSlot(1), "Ann");
+        s.game_mode_mut().add_score(50);
+        assert_eq!(s.game_mode().score(), 50);
+    }
+}
