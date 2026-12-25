@@ -29,6 +29,21 @@ pub struct GlyphRect {
     pub advance: i32,
 }
 
+/// A character that shows nothing in any script (joiners, direction marks, the byte-order mark, variation selectors): it gets no
+/// stand-in.
+fn is_invisible(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{0300}'..='\u{036F}'
+    )
+}
+
 /// How a line is anchored at the point it is drawn at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HAlign {
@@ -78,8 +93,22 @@ impl BitmapFont {
         self.line_height
     }
 
+    /// The glyph index the code table gives `ch`; 0 when it has none.
+    fn index_of(&self, ch: char) -> usize {
+        self.code_table.get(ch as usize).map_or(0, |&i| i as usize)
+    }
+
+    /// The glyph for `ch`. **Stand-in (T10-169):** a letter the font lacks is drawn as the plain letter it stands for (`Ё` as `Е`,
+    /// `Ś` as `S`, a Greek letter as its Latin one) and one with no such letter as `?`, where the original leaves a blank of the
+    /// width of glyph 0; a control character and what a font maps to glyph 0 on purpose (the invisible ones) stay blank.
     fn glyph(&self, ch: char) -> &GlyphRect {
-        let index = self.code_table.get(ch as usize).map_or(0, |&i| i as usize);
+        let mut index = self.index_of(ch);
+        if index == 0 && !ch.is_control() && !is_invisible(ch) {
+            index = super::fold::stand_in(ch)
+                .map(|plain| self.index_of(plain))
+                .filter(|&found| found != 0)
+                .unwrap_or_else(|| self.index_of('?'));
+        }
         self.glyphs.get(index).unwrap_or(&self.glyphs[0])
     }
 

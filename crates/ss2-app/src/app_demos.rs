@@ -75,7 +75,7 @@ pub(crate) fn demo_list(install: &Path) -> Vec<SlotEntry> {
         .into_iter()
         .map(|nfo| {
             let text = std::fs::read(&nfo).unwrap_or_default();
-            let text = String::from_utf8_lossy(&text);
+            let text = ss2_vfs::decode_text(&text);
             let stem = nfo.file_stem().unwrap_or_default().to_string_lossy();
             let name = value(&text, "NAME").unwrap_or(&stem);
             let file = nfo.with_extension("dem");
