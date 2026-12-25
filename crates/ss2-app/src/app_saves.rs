@@ -184,23 +184,27 @@ impl App {
         }
         let mut save = save_of(playing, name, self.mod_ids());
         // T10-155: what the lists tell over all levels.
-        save.info.totals = self.save_dir.as_deref().map(|dir| {
-            let session = &playing.session;
-            let (seconds, score) = session.chapter_statistics();
-            let now = SaveProgress::of(session);
-            LevelRecords::load(dir).totals(
-                &playing.level_id,
-                SaveTotals { seconds, score },
-                SaveTotals {
-                    seconds: now.seconds,
-                    score: now.score,
-                },
-            )
-        });
+        let session = &playing.session;
+        let (seconds, score) = session.chapter_statistics();
+        let now = SaveProgress::of(session);
+        let (level, dir) = (playing.level_id.clone(), self.save_dir.clone());
+        let add_totals = move |info: &mut SaveInfo| {
+            info.totals = dir.map(|dir| {
+                LevelRecords::load(&dir).totals(
+                    &level,
+                    SaveTotals { seconds, score },
+                    SaveTotals {
+                        seconds: now.seconds,
+                        score: now.score,
+                    },
+                )
+            });
+        };
         if later {
             // T08-022c: the state is encoded by the thread, from the copy the frame took.
-            crate::save_writer::write_later(save, path.clone());
+            crate::save_writer::write_later(save, add_totals, path.clone());
         } else {
+            add_totals(&mut save.info);
             let save = save.finish().map_err(|e| e.to_string())?;
             save.write(&path).map_err(|e| e.to_string())?;
         }

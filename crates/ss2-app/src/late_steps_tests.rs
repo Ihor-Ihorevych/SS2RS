@@ -75,6 +75,44 @@ fn a_weapon_nobody_foresaw_is_read_by_a_thread_and_not_drawn_until_it_is() {
     assert!(late.waiting.is_empty(), "asked for once");
 }
 
+/// The seventeen megabytes of a weapon's pictures went to the graphics card in one frame, which took 30 ms.
+#[test]
+fn a_frame_sends_a_megabyte_of_pictures_and_then_the_next_one_does() {
+    let _guard = crate::test_frames::gpu_guard();
+    let Ok(mut renderer) = Renderer::new_offscreen((64, 64)) else {
+        return;
+    };
+    let picture = |of: u8, side: u32| TextureData {
+        width: side,
+        height: side,
+        mips: vec![vec![of; (side * side * 4) as usize]],
+        ..TextureData::solid([of; 4])
+    };
+    // Two of a quarter of a megabyte, one of four, one more.
+    let all = [
+        picture(1, 256),
+        picture(2, 256),
+        picture(3, 1024),
+        picture(4, 256),
+    ];
+    let all: Vec<&TextureData> = all.iter().collect();
+    let mut sent = 0;
+    assert!(send_pictures(&mut renderer, &all, &mut sent));
+    assert_eq!(sent, 3, "the one that goes over the limit is the last");
+    assert!(send_pictures(&mut renderer, &all, &mut sent));
+    assert_eq!(sent, 4);
+    assert!(
+        !send_pictures(&mut renderer, &all, &mut sent),
+        "all of them"
+    );
+    // The step's own upload finds them.
+    ss2_render::made::take();
+    for picture in &all {
+        renderer.create_texture(picture).unwrap();
+    }
+    assert_eq!(ss2_render::made::take().textures, 0);
+}
+
 #[test]
 fn without_archives_to_read_from_nothing_is_awaited() {
     let mut late = LateSteps::default();
@@ -191,7 +229,11 @@ fn a_first_breath_in_the_cold_asks_for_no_file() {
     let mut system = ss2_particles::ParticleSystem::new(ss2_particles::SystemConfig::default());
     let read = reads(|| {
         let eyes = ss2_particles::Owner::default();
-        assert!(breath.step(0.5, eyes, 0.1, &mut system, &mut files, &vfs).is_some());
+        assert!(
+            breath
+                .step(0.5, eyes, 0.1, &mut system, &mut files, &vfs)
+                .is_some()
+        );
     });
     assert_eq!(read, 0);
 }

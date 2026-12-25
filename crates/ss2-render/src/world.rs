@@ -53,6 +53,7 @@ pub(crate) mod passes;
 mod pipelines;
 pub(crate) mod pool;
 pub(crate) mod refraction;
+mod texture_key;
 pub(crate) mod water;
 
 /// The depth buffer's format.
@@ -628,28 +629,6 @@ impl GpuSkinnedMesh {
     }
 }
 
-/// What tells two textures apart: size, how it is read, how much there is of it, and a hash of the texels.
-type TextureKey = (u32, u32, [bool; 4], usize, u64);
-
-fn texture_key(texture: &TextureData) -> TextureKey {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    std::mem::discriminant(&texture.format).hash(&mut hasher);
-    texture.mips.hash(&mut hasher);
-    (
-        texture.width,
-        texture.height,
-        [
-            texture.cube,
-            texture.repeat_u,
-            texture.repeat_v,
-            texture.border,
-        ],
-        texture.mips.iter().map(Vec::len).sum(),
-        hasher.finish(),
-    )
-}
-
 /// Everything the world pass owns on one device.
 pub(crate) struct WorldGpu {
     /// The pipelines of the plain opaque materials, once prepared (T04-155).
@@ -731,7 +710,7 @@ pub(crate) struct WorldGpu {
     texture_memory: crate::bc::TextureMemory,
     /// The textures uploaded so far by what they hold: the same one asked for again is not decoded and stored twice
     /// (T03-095; the weapons, the enemies, the shots and their pieces share many).
-    known_textures: HashMap<TextureKey, u32>,
+    known_textures: HashMap<texture_key::TextureKey, u32>,
     /// What a texture the driver refused is drawn with (T04-153): one mid-grey texel, made on the first need.
     placeholder: Option<wgpu::TextureView>,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
@@ -1334,7 +1313,7 @@ impl WorldGpu {
         texture
             .validate()
             .map_err(|e| RenderError::World(e.to_string()))?;
-        let key = texture_key(texture);
+        let key = texture_key::of(texture);
         if let Some(&index) = self.known_textures.get(&key) {
             return Ok(TextureHandle {
                 index,

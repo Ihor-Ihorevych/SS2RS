@@ -746,6 +746,14 @@ pub(crate) struct WeaponFiles {
     pictures: Vec<(String, TextureData)>,
 }
 
+impl WeaponFiles {
+    /// Every picture [`load_held`] sends to the graphics card.
+    pub(crate) fn textures(&self) -> impl Iterator<Item = &TextureData> {
+        let effects = self.pictures.iter().map(|(_, picture)| picture);
+        self.built.textures.iter().chain(effects)
+    }
+}
+
 /// The name [`WeaponFiles`] are set aside under by a plan, with the weapon's number.
 pub(crate) const WEAPON_FILES: &str = "weapon files";
 

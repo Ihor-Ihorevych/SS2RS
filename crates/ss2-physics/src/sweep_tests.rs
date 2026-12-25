@@ -348,6 +348,37 @@ fn of_two_triangles_hit_at_once_the_lower_index_wins() {
 
 // ---- capsules: against the references ---------------------------------------------------------
 
+/// T03-109: what is skipped as too far away is never what the close look finds, to the last bit: near and far from the
+/// origin, for steps of a centimetre and shots of a hundred metres, for a rat and a giant.
+#[test]
+fn a_sweep_that_skips_what_is_out_of_reach_finds_the_same() {
+    let mut rng = Lcg(109);
+    let (mut hits, mut skipped) = (0, 0);
+    for i in 0..60_000 {
+        let from = rng.vec([0.0, 300.0, 4000.0][i % 3]);
+        let mut tri = rng.triangle(3.0);
+        for p in [&mut tri.a, &mut tri.b, &mut tri.c] {
+            *p += from;
+        }
+        let r = rng.range(0.05, [0.4, 1.0, 8.0][i / 3 % 3]);
+        let half = Vec3::Y * rng.range(0.0, 2.0 * r);
+        let center = from + rng.vec(4.0 + 2.0 * r);
+        let (a, b) = (center - half, center + half);
+        let delta = rng.vec([0.01, 0.5, 100.0][i / 9 % 3]);
+        let whole = tri.capsule_sweep(a, b, r, delta, false);
+        assert_eq!(tri.capsule_sweep(a, b, r, delta, true), whole, "case {i}");
+        assert_eq!(
+            tri.sphere_sweep(center, r, delta, true),
+            tri.sphere_sweep(center, r, delta, false),
+            "case {i}"
+        );
+        hits += usize::from(whole.is_some());
+        let apart = segment_distance(&tri, a, b) - r - delta.length();
+        skipped += usize::from(apart > 0.05);
+    }
+    assert!(hits > 3_000 && skipped > 30_000, "{hits} {skipped}");
+}
+
 #[test]
 fn capsule_sweeps_match_the_sampled_distance_to_the_triangle() {
     let mut rng = Lcg(41);

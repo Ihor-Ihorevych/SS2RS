@@ -196,13 +196,23 @@ impl Uses {
         let Some(world) = self.world() else { return };
         for name in world.cheat_spawn_names() {
             let before: BTreeSet<EntityId> = self.puppets();
-            self.console(&format!("{name} comes"), &format!("spawn {name} 3"));
-            self.run(&format!("{name} comes"), 120);
-            let new: Vec<EntityId> = self.puppets().difference(&before).copied().collect();
             let health = |uses: &mut Self, id: &EntityId| {
                 let puppet = uses.world()?.puppet(*id)?;
                 Some(puppet.health)
             };
+            let comes = format!("{name} comes");
+            self.console(&comes, &format!("spawn {name} 1"));
+            self.run(&comes, 1);
+            let first = self.puppets().difference(&before).next().copied();
+            // A boss comes alone.
+            if first
+                .and_then(|id| health(self, &id))
+                .is_none_or(|h| h <= 2000.0)
+            {
+                self.console(&comes, &format!("spawn {name} 2"));
+            }
+            self.run(&comes, 119);
+            let new: Vec<EntityId> = self.puppets().difference(&before).copied().collect();
             // One of many lives goes through its stages.
             if let Some(first) = new.first()
                 && let Some(most) = health(self, first)

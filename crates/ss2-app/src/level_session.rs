@@ -480,6 +480,8 @@ pub(crate) struct WorldUpload {
     pub(crate) static_batches: Vec<WorldBatch>,
     /// What the list the renderer draws begins with, if [`pose_attachments`] was the last to send one (T03-104).
     sent: Option<SentWorld>,
+    /// The first of `static_batches` that has changed since they were sent (T03-109).
+    changed: Option<usize>,
     attachments: Vec<AttachmentDraw>,
     /// The level's own animated placements, posed at time 0 (T04-048, same draws [`upload_skinned`]
     /// built): [`Renderer::set_skinned`] replaces the whole skinned pool too, so T09-040's puppet
@@ -495,6 +497,14 @@ pub(crate) struct WorldUpload {
     pub(crate) flares: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
     /// Those that stand now (T06-068: a flare goes with the model it hangs on).
     pub(crate) flares_shown: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
+}
+
+impl WorldUpload {
+    /// [`WorldUpload::static_batches`] have changed from the one at `first` on: [`pose_attachments`] sends them.
+    pub(crate) fn changed_from(&mut self, first: usize) {
+        let first = self.changed.map_or(first, |before| before.min(first));
+        self.changed = Some(first);
+    }
 }
 
 /// The list that begins with [`WorldUpload::static_batches`] and the items' batches.
@@ -1707,6 +1717,7 @@ pub(crate) fn upload_world(
         report,
         static_batches: batches,
         sent: None,
+        changed: None,
         attachments,
         base_skinned,
         movers,
@@ -1925,7 +1936,12 @@ pub(crate) fn pose_attachments(
     );
     let level = upload.static_batches.len();
     let sent = upload.sent.take();
+    let changed = upload.changed.take();
     let result = match sent.filter(|s| s.serial == renderer.world_serial()) {
+        Some(_) if let Some(first) = changed => {
+            let own = upload.static_batches[first..].iter().chain(items.iter());
+            renderer.set_world_after(first, own.cloned().chain(moves).collect())
+        }
         Some(s) if Arc::ptr_eq(&s.items, items) => {
             renderer.set_world_after(level + items.len(), moves)
         }

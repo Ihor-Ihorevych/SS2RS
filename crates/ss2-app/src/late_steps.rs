@@ -5,7 +5,8 @@
 //! sent to the graphics card in the frame it was taken out.
 //!
 //! So as soon as he *has* a weapon that is not read, its files are read by the threads that read ahead for the loading
-//! screen ([`crate::load_ahead`]), and one step a frame is uploaded. Taking a weapon out takes longer than that; if it does
+//! screen ([`crate::load_ahead`]). A frame sends about [`FRAME_BYTES`] of their pictures to the graphics card (a weapon
+//! has up to 17 MB of them, 30 ms in one frame), and the one after the last makes the model of them. Taking a weapon out takes longer than that; if it does
 //! not, his hands stay empty for the frames that are missing ([`LateSteps::coming`]).
 
 use std::collections::{BTreeMap, VecDeque};
@@ -17,6 +18,7 @@ use ss2_game::sniper_zoom::{SniperZoom, ZoomParams, load_zoom_params};
 use ss2_game::weapon_data::{WeaponDataCache, player_weapon_indices};
 use ss2_game::weapon_switch::OwnedWeapons;
 use ss2_render::Renderer;
+use ss2_render_api::scene_data::TextureData;
 use ss2_vfs::{DirEntry, ReadSeek, Stat, Vfs, VfsPath};
 
 use crate::level_preload::PlayStep;
@@ -27,6 +29,9 @@ use crate::viewmodel::ViewModelCache;
 
 /// The threads that read in play: the game needs the others.
 const WORKERS: usize = 2;
+
+/// A frame sends no further picture once it has sent this many bytes: a millisecond or two.
+const FRAME_BYTES: usize = 1024 * 1024;
 
 /// A file up to this many bytes that a plan has read is there for its step to read again: which tool a hand holds and
 /// where it sits is asked by both. The large ones are models and pictures, and those the step finds made.
@@ -120,6 +125,8 @@ pub(crate) struct LateSteps {
     /// The threads, while there is something to read.
     ahead: Option<LoadAhead>,
     waiting: VecDeque<PlayStep>,
+    /// What the thread made for the first of them, and how many of its pictures are sent.
+    sending: Option<(Take, usize)>,
     /// Players are seen from outside: how a body holds a weapon is wanted too.
     bodies: bool,
     /// What the player had when it was last looked at.
@@ -180,7 +187,7 @@ impl LateSteps {
         self.waiting.contains(&PlayStep::Held(index))
     }
 
-    /// Upload the next thing that is read, if there is one: at most one a frame.
+    /// Upload some of the next thing that is read, if there is one: a few pictures, or what is made of them.
     pub(crate) fn step(
         &mut self,
         renderer: &mut Renderer,
@@ -196,11 +203,17 @@ impl LateSteps {
             self.waiting.pop_front();
             return;
         };
-        if !ahead.done(&key) {
+        if self.sending.is_none() && !ahead.done(&key) {
             return;
         }
-        let made = ahead.take(&key, Duration::ZERO);
-        let Some(step) = self.waiting.pop_front() else {
+        let taken_now = || (ahead.take(&key, Duration::ZERO), 0);
+        let (made, sent) = self.sending.get_or_insert_with(taken_now);
+        if let Take::Ready(prepared) = made
+            && send_pictures(renderer, &prepared.pictures(), sent)
+        {
+            return;
+        }
+        let (Some((made, _)), Some(step)) = (self.sending.take(), self.waiting.pop_front()) else {
             return;
         };
         let mut run = || {
@@ -219,6 +232,25 @@ impl LateSteps {
             self.ahead = None;
         }
     }
+}
+
+/// Send about [`FRAME_BYTES`] of `pictures` from the one at `sent` on; whether there was one to send. The step that uses
+/// them finds them on the graphics card ([`Renderer::create_texture`]).
+fn send_pictures(renderer: &mut Renderer, pictures: &[&TextureData], sent: &mut usize) -> bool {
+    let mut bytes = 0;
+    let before = *sent;
+    while bytes < FRAME_BYTES
+        && let Some(picture) = pictures.get(*sent)
+    {
+        *sent += 1;
+        bytes += picture.mips.iter().map(Vec::len).sum::<usize>();
+        if renderer.supports(picture.format)
+            && let Err(e) = renderer.create_texture(picture)
+        {
+            tracing::warn!(error = %e, "a picture was not sent ahead");
+        }
+    }
+    *sent > before
 }
 
 #[cfg(test)]

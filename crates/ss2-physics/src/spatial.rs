@@ -14,7 +14,9 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::geometry::{Aabb, Capsule, Obb, Ray, SweepHit, closest_points_segment_segment};
+use crate::geometry::{
+    Aabb, Capsule, Obb, Ray, SweepHit, closest_on_segment, closest_points_segment_segment,
+};
 use ss2_core::math::Vec3;
 
 /// A set of up to 32 layers, as bits. Things are on layers and a query has a mask: a thing is
@@ -589,6 +591,12 @@ pub struct TriHit {
     pub normal: Vec3,
 }
 
+/// How far from a shape of `radius` a triangle is at least that it cannot touch on a way of `len`: with room for the
+/// rounding of a level's coordinates.
+fn out_of_reach(radius: f32, len: f32) -> f32 {
+    radius + len + 0.02 + len * 1e-5
+}
+
 impl Triangle {
     /// A triangle.
     pub fn new(a: Vec3, b: Vec3, c: Vec3) -> Self {
@@ -656,6 +664,17 @@ impl Triangle {
     /// the corners). A sphere that already overlaps the triangle is reported at 0 with the
     /// direction to push it out.
     pub fn sweep_sphere(&self, center: Vec3, radius: f32, delta: Vec3) -> Option<SweepHit> {
+        self.sphere_sweep(center, radius, delta, true)
+    }
+
+    /// [`Self::sweep_sphere`]; with `skip` a triangle too far away to be touched is not looked at closely.
+    pub(crate) fn sphere_sweep(
+        &self,
+        center: Vec3,
+        radius: f32,
+        delta: Vec3,
+        skip: bool,
+    ) -> Option<SweepHit> {
         if !center.is_finite() || !delta.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
         }
@@ -677,6 +696,9 @@ impl Triangle {
             });
         }
         let len = delta.length();
+        if skip && (center - nearest).length_squared() > out_of_reach(radius, len).powi(2) {
+            return None;
+        }
         let ray = Ray::new(center, delta).filter(|_| len > 1e-12)?;
         let mut best = f32::MAX;
         for sign in [1.0_f32, -1.0] {
@@ -759,6 +781,19 @@ impl Triangle {
     /// those is exact. A capsule that already overlaps the triangle is reported at 0 with the
     /// direction to push it out.
     pub fn sweep_capsule(&self, a: Vec3, b: Vec3, radius: f32, delta: Vec3) -> Option<SweepHit> {
+        self.capsule_sweep(a, b, radius, delta, true)
+    }
+
+    /// [`Self::sweep_capsule`]; with `skip` a triangle too far away to be touched is not looked at closely (T03-109: around a
+    /// boss as tall as a house stand thousands of triangles, and he moves a few centimetres a step).
+    pub(crate) fn capsule_sweep(
+        &self,
+        a: Vec3,
+        b: Vec3,
+        radius: f32,
+        delta: Vec3,
+        skip: bool,
+    ) -> Option<SweepHit> {
         if !a.is_finite()
             || !b.is_finite()
             || !delta.is_finite()
@@ -783,6 +818,18 @@ impl Triangle {
         if ends.iter().all(|&d| d > clear) || ends.iter().all(|&d| d < -clear) {
             return None;
         }
+        let len = delta.length();
+        let far = out_of_reach(radius, len);
+        if skip {
+            // The ball around the triangle first: it takes a tenth of the time.
+            let center = (self.a + self.b + self.c) / 3.0;
+            let corners = [self.a, self.b, self.c].map(|p| (p - center).length_squared());
+            let size = corners.into_iter().fold(0.0, f32::max).sqrt();
+            let nearest = closest_on_segment(a, b, center);
+            if (center - nearest).length_squared() > (size + far).powi(2) {
+                return None;
+            }
+        }
         let middle = (a + b) * 0.5;
         let (on_segment, on_triangle) = self.closest_points_segment(a, b);
         if (on_segment - on_triangle).length_squared() < radius * radius {
@@ -793,14 +840,13 @@ impl Triangle {
                 overlapping_at_start: true,
             });
         }
-        let len = delta.length();
-        if len <= 1e-12 {
+        if len <= 1e-12 || (skip && (on_segment - on_triangle).length_squared() > far.powi(2)) {
             return None;
         }
         let dir = delta / len;
         let mut best = f32::MAX;
         for end in [a, b] {
-            if let Some(h) = self.sweep_sphere(end, radius, delta) {
+            if let Some(h) = self.sphere_sweep(end, radius, delta, skip) {
                 best = best.min(h.t * len);
             }
         }

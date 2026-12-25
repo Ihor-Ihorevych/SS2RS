@@ -458,7 +458,8 @@ impl FightAudio {
     /// they explode, so it is there by then (T03-099).
     pub(crate) fn prepare_kind(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, params: &str) {
         self.impacts
-            .prepare_puppet(audio, vfs, params, &[BULLET_HIT_EVENT]);
+            // T03-109: and what lands on them, a prop or a shot.
+            .prepare_puppet(audio, vfs, params, &[BULLET_HIT_EVENT, PROP_LAND_EVENT]);
         if let Some(model) = self.model_of(vfs, params) {
             self.book.choices(audio, vfs, &model, EXPLODE_EVENT);
         }
