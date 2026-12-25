@@ -1078,7 +1078,8 @@ impl GameplayWorld {
         self.owe_clip_events(id, events);
         self.anims.playing.remove(&id);
         let remaining = picked.seconds - lerp;
-        for planned in crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0)) {
+        for planned in crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0), None)
+        {
             self.owe_blow(
                 planned.at,
                 super::ScriptBlow {

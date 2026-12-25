@@ -1249,9 +1249,9 @@ pub(crate) fn pose(
             let front = puppet.model_transform.transform_vector3(Vec3::NEG_Z);
             let body = ss2_game::facing::heading_of(front);
             let mut look = slot.look.unwrap_or_else(|| Look::ahead(body, time));
-            look.step(params, body, world.look_direction(id), time);
+            look.step(&params.limits, body, world.look_direction(id), time);
             turned = look.model_offset(body);
-            bend = look.bend(params);
+            bend = look.bend(&params.limits);
             look
         });
         if seat_clip.is_none()

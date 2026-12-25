@@ -371,6 +371,44 @@ pub struct Blackboard {
     pub rechoose_mover: bool,
     /// The running circling mover's own clocks (T09-064).
     pub circle: CircleClock,
+    /// When the distance band was looked up last (T09-868).
+    pub band_clock: BandClock,
+}
+
+/// When a brain looks up which distance band its foe is in (`CacheAreaData`, T09-868): when it calls its mover, once in
+/// a move period, and at a think point; not at each tick. A character at the border of a band that sends it away and
+/// one that brings it back went to and fro by a hand's breadth many times a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BandClock {
+    /// The AI-clock time of the next lookup.
+    next: f32,
+    /// The distance of the last one.
+    distance: Option<f32>,
+    /// Whose distance it was, in which `.cb` state and medium: another asks for a lookup at once.
+    of: Option<(Foe, u16, u8)>,
+}
+
+impl BandClock {
+    /// The distance to look the band up with: `measured` when it is time (`now`, a think point or something else than
+    /// last time), else that of the last lookup. The next is a move `period` later.
+    pub fn distance(
+        &mut self,
+        measured: Option<f32>,
+        of: Option<(Foe, u16, u8)>,
+        now: f32,
+        period: f32,
+        thinks: bool,
+    ) -> Option<f32> {
+        if thinks || now >= self.next || of != self.of || self.distance.is_none() {
+            *self = Self {
+                next: now + period,
+                distance: measured,
+                of,
+            };
+        }
+        self.distance
+    }
 }
 
 /// The minimum time between two turns of a circling mover caused by a wall, seconds
@@ -790,6 +828,8 @@ pub struct Steering {
     pub puppet_rnd: f32,
     /// `now - Blackboard::mover_started`.
     pub time_since_start: f32,
+    /// The brain's move period, seconds: how far ahead a circling mover aims (T09-868). `None`: this tick's length.
+    pub move_period: Option<f32>,
     /// T07-051: the caller's own nav-mesh waypoint, when the straight line to the real target is
     /// blocked and a usable nav mesh exists (`ss2_world::nav::NavGraph::find_path`) — `step`
     /// feeds this to [`crate::movers::MoverContext::destination`] in place of the real target,
@@ -822,6 +862,7 @@ impl Default for Steering {
             puppet_rnd: 0.0,
             movement_goal_override: None,
             time_since_start: 0.0,
+            move_period: None,
             attack_allowed: true,
         }
     }
@@ -1055,7 +1096,7 @@ impl Steering {
             next_band_distance: self.next_band_distance,
             area_ratio: self.area_ratio,
             speed,
-            period: dt,
+            period: self.move_period.unwrap_or(dt),
             puppet_rnd: self.puppet_rnd,
             time_since_start: self.time_since_start,
         }
@@ -1273,6 +1314,21 @@ mod tests {
         );
     }
 
+    /// T09-868: the band is looked up once in a move period, at a think point, and at once for another foe or state.
+    #[test]
+    fn the_distance_band_is_looked_up_at_the_pace_of_the_mover() {
+        let mut clock = BandClock::default();
+        let of = |player, state| Some((Foe::Player(player), state, 0));
+        let mut look = |d, of, now, thinks| clock.distance(Some(d), of, now, 0.25, thinks);
+        assert_eq!(look(20.1, of(0, 0), 1.0, false), Some(20.1));
+        assert_eq!(look(19.9, of(0, 0), 1.2, false), Some(20.1), "not yet");
+        assert_eq!(look(19.8, of(0, 0), 1.26, false), Some(19.8));
+        assert_eq!(look(19.7, of(0, 0), 1.3, true), Some(19.7), "it thinks");
+        assert_eq!(look(5.0, of(1, 0), 1.31, false), Some(5.0), "another foe");
+        assert_eq!(look(5.1, of(1, 2), 1.32, false), Some(5.1), "another state");
+        assert_eq!(clock.distance(None, None, 1.33, 0.25, false), None);
+    }
+
     #[test]
     fn a_think_point_that_starts_nothing_fires_nothing_and_restarts_the_pacing_timer() {
         let p = profile();
@@ -1487,6 +1543,7 @@ mod tests {
                 area_ratio: bb.area_ratio,
                 puppet_rnd: 0.0,
                 time_since_start: now - bb.mover_started,
+                move_period: None,
                 movement_goal_override: None,
                 attack_allowed: true,
             };

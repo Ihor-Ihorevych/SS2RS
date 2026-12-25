@@ -1758,6 +1758,7 @@ fn flies_into_an_enemy(nose: Option<Vec3>, health: f32) -> PlaySession {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(Kick {

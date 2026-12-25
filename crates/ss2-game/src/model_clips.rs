@@ -245,6 +245,9 @@ pub struct ModelClips {
     /// T09-066: the stiff body it turns into part of the way through its fall; not saved either.
     #[serde(skip)]
     limp: Option<Arc<crate::limp_body::LimpBody>>,
+    /// What hangs on what in it (T09-868); not saved either.
+    #[serde(skip)]
+    attachments: Option<Arc<AttachmentRig>>,
 }
 
 /// T09-020g: a mechanism part an upper-body override clip moves ([`ModelClips::moved_parts`]).
@@ -589,6 +592,7 @@ impl ModelClips {
             opened,
             rig: bones,
             limp,
+            attachments: Some(Arc::new(rig)),
         })
     }
 
@@ -668,6 +672,7 @@ impl ModelClips {
             opened: Vec::new(),
             rig: None,
             limp: None,
+            attachments: None,
         }
     }
 
@@ -682,6 +687,7 @@ impl ModelClips {
             opened: Vec::new(),
             rig: None,
             limp: None,
+            attachments: None,
         }
     }
 
@@ -880,6 +886,8 @@ pub struct ClipTable {
     plain: BTreeMap<String, ClipAlternative>,
     /// The model's default blend time, seconds ([`ClipTable::lerp`]).
     lerp: f32,
+    /// The spine the barrels of a character that looks about go with (T09-868).
+    twist: Option<crate::spine_look::Twist>,
 }
 
 /// `en_fAnimLerpTime` of a puppet whose parameter file gives none (`pbp_fDefaultAnimationLerpTime`
@@ -896,6 +904,7 @@ impl ClipTable {
                 .collect(),
             plain: BTreeMap::new(),
             lerp: DEFAULT_ANIMATION_LERP,
+            twist: None,
         }
     }
 
@@ -915,6 +924,28 @@ impl ClipTable {
             self.lerp = lerp;
         }
         self
+    }
+
+    /// With the spine `look` of the model for its attachments `barrels` (T09-868).
+    #[must_use]
+    pub fn with_spine(
+        mut self,
+        model: &ModelClips,
+        look: Option<&crate::spine_look::LookParams>,
+        barrels: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.twist = look
+            .zip(model.attachments.as_deref())
+            .map(|(look, rig)| crate::spine_look::Twist::new(look, rig, barrels));
+        self
+    }
+
+    /// The spine bones above the barrel `name` at the shot `event`.
+    #[must_use]
+    pub fn joints(&self, event: &BlastEvent, name: &str) -> Vec<crate::spine_look::Joint> {
+        self.twist
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.joints(event, name))
     }
 
     /// The model's default animation blend time, seconds (`en_fAnimLerpTime`).
@@ -957,6 +988,7 @@ impl ClipTable {
             entries: entries.into_iter().collect(),
             plain: BTreeMap::new(),
             lerp: DEFAULT_ANIMATION_LERP,
+            twist: None,
         }
     }
 
@@ -1077,6 +1109,7 @@ mod tests {
             opened: Vec::new(),
             rig: None,
             limp: None,
+            attachments: None,
         }
     }
 

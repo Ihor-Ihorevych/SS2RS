@@ -6952,6 +6952,7 @@ fn a_bigger_puppet_plays_its_run_slower() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: None,
@@ -7492,6 +7493,7 @@ fn a_puppet_s_eyes_move_with_its_pose() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
     });
     assert_eq!(puppet.eye_point(1.0).y, 3.0);
     for (forced, height) in [(1, 1.4), (3, 0.8), (2, 0.0)] {

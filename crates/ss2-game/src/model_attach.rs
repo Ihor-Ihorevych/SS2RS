@@ -448,6 +448,11 @@ impl AttachmentRig {
             .slots
             .iter()
             .find(|s| s.name.eq_ignore_ascii_case(name))
+            .or_else(|| {
+                // A slot of a held model goes with the slot the model is in.
+                let held = |s: &&Slot| s.held.as_ref().is_some_and(|h| h.has(name));
+                self.slots.iter().find(held)
+            })
             .map_or_else(|| sk.index_of_name(name), |s| s.bone);
         let Some(target) = sk.index_of_name(ancestor) else {
             return false;
