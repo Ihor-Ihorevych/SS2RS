@@ -156,7 +156,7 @@ pub(crate) struct PlannedBlow {
     pub(crate) blow: Blow,
     /// The spine bones its attachment goes with (T09-868).
     #[serde(default)]
-    joints: Vec<Joint>,
+    pub(crate) joints: Vec<Joint>,
 }
 
 /// The blows of the clip `picked` of the swing `sw`: one at each `Melee blast` event of the clip

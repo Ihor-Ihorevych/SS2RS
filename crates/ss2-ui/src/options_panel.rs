@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use ss2_core::input::NavInput;
 
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::options_hub::OptionsHub;
@@ -46,6 +47,11 @@ const FOOTER_GAP: f32 = 20.0;
 const LABELS: [&str; 3] = ["Apply", "Defaults", "Back"];
 /// The width of the rows and the tab strip in the original's look (the width of its list screens).
 const ORIGINAL_ROW_W: f32 = 531.0 * SX;
+/// Where the original's rows begin and how far apart they are, canvas units.
+const ORIGINAL_ROWS_TOP: f32 = 124.0 * SY;
+const ORIGINAL_PITCH: f32 = 22.0 * SY;
+/// The line the buttons under a page's rows are centred on for a finger (the original's are at 839).
+const TOUCH_FOOTER_MIDDLE: f32 = 820.0;
 /// Where things sit inside a row, from its left edge.
 const LABEL_X: f32 = 24.0;
 const TRACK_X: f32 = 470.0;
@@ -165,6 +171,8 @@ pub struct OptionsPanel {
     host_button: Option<(String, String)>,
     /// The page the panel was opened straight on ([`OptionsPanel::open_direct`]): leaving that page leaves the screen, whatever page links to it.
     direct: Option<usize>,
+    /// What a finger's drag left of a row.
+    pan_rest: f32,
 }
 
 impl OptionsPanel {
@@ -191,6 +199,7 @@ impl OptionsPanel {
             dragging: None,
             direct: None,
             auto_detect: None,
+            pan_rest: 0.0,
             host_button: None,
         }
     }
@@ -204,10 +213,23 @@ impl OptionsPanel {
     /// How many rows of a tab show at once.
     pub(crate) fn visible(&self) -> usize {
         if self.original {
-            ORIGINAL_VISIBLE_ROWS
+            // With a finger the rows are as tall as it needs and the buttons stand higher: the rows between them (T03-106).
+            match finger::press() {
+                Some(press) if press > ORIGINAL_PITCH => {
+                    (((self.touch_footer_top() - ORIGINAL_ROWS_TOP) / press).floor() as usize)
+                        .clamp(2, ORIGINAL_VISIBLE_ROWS)
+                }
+                _ => ORIGINAL_VISIBLE_ROWS,
+            }
         } else {
             VISIBLE_ROWS
         }
+    }
+
+    /// Where the buttons under the rows begin for a finger, canvas units: they are as tall as it needs around the
+    /// line the original's stand on, moved up by a little, so that the line of hints under them stays clear.
+    fn touch_footer_top(&self) -> f32 {
+        TOUCH_FOOTER_MIDDLE - finger::press().unwrap_or(0.0) / 2.0
     }
 
     /// The row that waits for a key or button, if the player chose one to rebind. While it does, the host gives every key and button to
@@ -331,6 +353,47 @@ impl OptionsPanel {
     /// The first row of the tab that shows, and how many rows the tab has.
     pub(crate) fn scroll_window(&self) -> (usize, usize) {
         (self.scroll, self.rows_in_tab())
+    }
+
+    /// Whether a finger can drag the rows of the page: more rows than are in view, and nothing open over them.
+    pub fn scrollable(&self) -> bool {
+        !matches!(self.slot, Slot::Hub(_))
+            && self.asking.is_none()
+            && self.editing.is_none()
+            && self.capturing.is_none()
+            && !self.screen.is_confirming()
+            && self.rows_in_tab() > self.visible()
+    }
+
+    /// Scroll by a finger dragging the rows (T03-106): they follow it, `canvas_dy` canvas units down when positive. The focus
+    /// goes to a row still in view, so that the list does not jump back to it.
+    pub fn pan(&mut self, canvas_dy: f32) {
+        if !self.scrollable() || !canvas_dy.is_finite() {
+            return;
+        }
+        let pitch = if self.original {
+            finger::pitch(ORIGINAL_PITCH)
+        } else {
+            ROW_H + ROW_GAP
+        };
+        self.pan_rest -= canvas_dy / pitch;
+        let rows = self.pan_rest.trunc();
+        self.pan_rest -= rows;
+        let most = self.rows_in_tab().saturating_sub(self.visible());
+        self.scroll = (self.scroll as isize + rows as isize).clamp(0, most as isize) as usize;
+        if self.slot == Slot::Row {
+            let at = self
+                .row_index()
+                .clamp(self.scroll, self.scroll + self.visible() - 1);
+            if let Some(id) = self
+                .screen
+                .rows_in(self.screen.tab())
+                .get(at)
+                .map(|r| r.id.clone())
+            {
+                self.screen.focus_row(&id);
+            }
+        }
     }
 
     /// Keep the focused row on the screen.
@@ -769,7 +832,7 @@ impl OptionsPanel {
         if let Some(hub) = &self.hub {
             if matches!(self.slot, Slot::Hub(_)) {
                 return (0..hub.entries.len())
-                    .find(|&i| Self::hub_rect(i).contains(p))
+                    .find(|&i| Self::hub_rect(i, hub.entries.len()).contains(p))
                     .map(Slot::Hub);
             }
         } else if (0..self.screen.tab_names().len()).any(|t| self.tab_rect(t).contains(p)) {
@@ -801,12 +864,15 @@ impl OptionsPanel {
         if self.original {
             // The tabs share the width of the rows, side by side.
             let w = ORIGINAL_ROW_W / n;
-            return Rect {
-                x: (CANVAS_W - ORIGINAL_ROW_W) / 2.0 + tab as f32 * w,
-                y: 98.0 * SY,
-                w,
-                h: 22.0 * SY,
-            };
+            return finger::taller_toward(
+                Rect {
+                    x: (CANVAS_W - ORIGINAL_ROW_W) / 2.0 + tab as f32 * w,
+                    y: 98.0 * SY,
+                    w,
+                    h: 22.0 * SY,
+                },
+                -1.0,
+            );
         }
         let total = n * TAB_W + (n - 1.0) * TAB_GAP;
         Rect {
@@ -819,11 +885,12 @@ impl OptionsPanel {
 
     pub(crate) fn row_rect(&self, row: usize) -> Rect {
         if self.original {
+            let pitch = finger::pitch(ORIGINAL_PITCH);
             return Rect {
                 x: (CANVAS_W - ORIGINAL_ROW_W) / 2.0,
-                y: (124.0 + row as f32 * 22.0) * SY,
+                y: ORIGINAL_ROWS_TOP + row as f32 * pitch,
                 w: ORIGINAL_ROW_W,
-                h: 20.0 * SY,
+                h: finger::row_height(ORIGINAL_PITCH, 20.0 * SY),
             };
         }
         Rect {
@@ -839,12 +906,12 @@ impl OptionsPanel {
         let original = self.original;
         [0.0, 1.0].map(|i: f32| {
             if original {
-                Rect {
+                finger::taller(Rect {
                     x: (215.0 + 120.0 * i) * SX,
                     y: 262.0 * SY,
                     w: 90.0 * SX,
                     h: 24.0 * SY,
-                }
+                })
             } else {
                 Rect {
                     x: CANVAS_W / 2.0 - 260.0 + 300.0 * i,
@@ -928,11 +995,19 @@ impl OptionsPanel {
             // Four buttons (the Video page with Auto detect) do not fit at the usual width: they share what the screen has.
             let w = w.min((CANVAS_W - 16.0 * SX - (n - 1.0) * gap) / n);
             let total = n * w + (n - 1.0) * gap;
-            return Rect {
+            let rect = Rect {
                 x: (CANVAS_W - total) / 2.0 + i as f32 * (w + gap),
                 y: 362.0 * SY,
                 w,
                 h: 22.0 * SY,
+            };
+            return match finger::press() {
+                Some(press) if press > rect.h => Rect {
+                    y: self.touch_footer_top(),
+                    h: press,
+                    ..rect
+                },
+                _ => rect,
             };
         }
         let total = n * FOOTER_W + (n - 1.0) * FOOTER_GAP;

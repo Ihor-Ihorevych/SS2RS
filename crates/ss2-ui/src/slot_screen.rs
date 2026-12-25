@@ -26,6 +26,7 @@ use ss2_core::input::NavInput;
 
 use crate::data_wizard::WizardInput;
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::name_entry::{NameAnswer, NameEntry, NameView};
@@ -52,14 +53,25 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 /// Where visible row `slot` is.
 fn row_rect(slot: usize) -> Rect {
-    stretched(54.5, 112.0 + 24.0 * slot as f32, 310.0, 23.0)
+    let first = stretched(54.5, 112.0, 310.0, 23.0);
+    // With a finger the rows are as tall as it needs (T03-106).
+    Rect {
+        y: first.y + slot as f32 * finger::pitch(24.0 * SY),
+        h: finger::row_height(24.0 * SY, 23.0 * SY),
+        ..first
+    }
+}
+
+/// How many rows are in view: fewer for a finger, whose rows are taller.
+fn visible() -> usize {
+    finger::rows(VISIBLE_ROWS, 24.0 * SY, 3)
 }
 
 /// The "yes" and "no" of the overwrite question.
 fn confirm_rects() -> (Rect, Rect) {
     (
-        stretched(190.0, 250.0, 110.0, 26.0),
-        stretched(340.0, 250.0, 110.0, 26.0),
+        crate::finger::taller(stretched(190.0, 250.0, 110.0, 26.0)),
+        crate::finger::taller(stretched(340.0, 250.0, 110.0, 26.0)),
     )
 }
 
@@ -341,15 +353,15 @@ impl SlotScreen {
     }
 
     fn max_scroll(&self) -> usize {
-        self.rows().saturating_sub(VISIBLE_ROWS)
+        self.rows().saturating_sub(visible())
     }
 
     fn set_focus(&mut self, row: usize) {
         self.focus = row.min(self.rows().saturating_sub(1));
         if self.focus < self.scroll {
             self.scroll = self.focus;
-        } else if self.focus >= self.scroll + VISIBLE_ROWS {
-            self.scroll = self.focus + 1 - VISIBLE_ROWS;
+        } else if self.focus >= self.scroll + visible() {
+            self.scroll = self.focus + 1 - visible();
         }
     }
 
@@ -384,13 +396,13 @@ impl SlotScreen {
         if self.confirm.is_some() || self.naming.is_some() {
             return p;
         }
-        let shown = self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS);
+        let shown = self.scroll..self.rows().min(self.scroll + visible());
         let rows = shown.map(|r| row_rect(r - self.scroll));
         crate::tap_snap::snap(p, reach, rows, &[Self::back_rect()])
     }
 
     fn row_at(&self, p: Vec2) -> Option<usize> {
-        (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+        (self.scroll..self.rows().min(self.scroll + visible()))
             .find(|&r| row_rect(r - self.scroll).contains(p))
     }
 
@@ -504,8 +516,8 @@ impl SlotScreen {
                     .focused()
                     .map(|e| SlotCommand::Move(e.file.clone(), later));
             }
-            UiInput::Nav(NavInput::Right) => self.step(VISIBLE_ROWS as isize - 1),
-            UiInput::Nav(NavInput::Left) => self.step(1 - VISIBLE_ROWS as isize),
+            UiInput::Nav(NavInput::Right) => self.step(visible() as isize - 1),
+            UiInput::Nav(NavInput::Left) => self.step(1 - visible() as isize),
             UiInput::PointerMoved(p) => {
                 if let Some(row) = self.row_at(p) {
                     self.focus = row;
@@ -577,7 +589,7 @@ impl SlotScreen {
     /// What to draw.
     pub fn view(&self) -> SlotView<'_> {
         let new_slot = self.mode == SlotMode::Save;
-        let rows = (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+        let rows = (self.scroll..self.rows().min(self.scroll + visible()))
             .map(|row| {
                 let (label, right) = match row.checked_sub(self.offset()) {
                     None => ("NEW SAVE".to_string(), String::new()),
@@ -596,7 +608,7 @@ impl SlotScreen {
             mode: self.mode,
             rows,
             more_above: self.scroll > 0,
-            more_below: self.scroll + VISIBLE_ROWS < self.rows(),
+            more_below: self.scroll + visible() < self.rows(),
             detail: self
                 .focused()
                 .filter(|_| self.rows() > usize::from(new_slot))
@@ -728,7 +740,7 @@ impl SlotScreen {
 
     /// The "back" entry of the button bar, for the pointer.
     pub fn back_rect() -> Rect {
-        stretched(48.5, 408.5, 90.0, 32.0)
+        crate::finger::taller(stretched(48.5, 408.5, 90.0, 32.0))
     }
 }
 
