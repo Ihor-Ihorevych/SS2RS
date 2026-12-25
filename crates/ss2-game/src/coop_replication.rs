@@ -61,7 +61,7 @@ use crate::puppet_anim::AnimIntent;
 ///
 /// **Bump it with every change of the snapshot layout.** It is part of the number the connect handshake and the LAN
 /// reply carry (`ss2-app`'s `coop_net::handshake`), so builds that differ are refused (T08-080). Only ever raise it.
-pub const VERSION: u8 = 16;
+pub const VERSION: u8 = 17;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -1334,6 +1334,16 @@ impl PlaySession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .parts(slot.0)
+    }
+
+    /// For tools (T08-116): in which snapshot `slot`'s client was last sent `id`, whether it confirmed it, and the number
+    /// of the latest snapshot made for it.
+    #[must_use]
+    pub fn coop_sent_in(&self, slot: PlayerSlot, id: EntityId) -> Option<(Option<u32>, bool, u32)> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent_in(slot.0, id)
     }
 
     /// What the last snapshot for `slot` cost and left out (T08-051).

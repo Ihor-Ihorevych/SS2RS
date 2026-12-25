@@ -188,6 +188,21 @@ impl GameplayWorld {
         self.spawned_by.get(&id).copied().unwrap_or(EntityId::NULL)
     }
 
+    /// The spawner of `id`; for a rider no spawner made (a ride's rider is made by the ride's own
+    /// think), the ride it sits in, or once it has fallen off what the ride came from, so that a
+    /// replica can make it too (T08-116).
+    fn spawner_or_ride_of(&self, id: EntityId) -> EntityId {
+        let spawner = self.spawner_of(id);
+        if spawner.is_null() {
+            self.ride_of(id)
+                .map(|(ride, _)| ride)
+                .or_else(|| self.placed_with(id))
+                .unwrap_or(EntityId::NULL)
+        } else {
+            spawner
+        }
+    }
+
     /// The dynamic state of this world, for a replica ([`WorldNet`]).
     #[must_use]
     pub fn replica_capture(&self) -> WorldNet {
@@ -196,7 +211,7 @@ impl GameplayWorld {
             .iter()
             .map(|(&id, p)| PuppetNet {
                 id,
-                spawner: self.spawner_of(id),
+                spawner: self.spawner_or_ride_of(id),
                 kind: p.params_path.as_deref().map_or(0, kind_hash),
                 position: p.position,
                 transform: p.model_transform,
@@ -229,7 +244,10 @@ impl GameplayWorld {
             .iter()
             .map(|(&id, i)| BodyNet {
                 id,
-                spawner: self.spawner_of(id),
+                // A pick lets the spawner go, but an item that stays for the others is still its copy (T08-116).
+                spawner: Some(self.spawner_of(id))
+                    .filter(|s| !s.is_null())
+                    .unwrap_or(i.made_by),
                 position: i.position,
                 transform: i.model_transform,
                 destroyed: false,
@@ -311,7 +329,13 @@ impl GameplayWorld {
         if self.replica_ids.len() >= MAX_REPLICA_MADE {
             return None;
         }
-        let setup = self.spawner_setups.get(&spawner)?;
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            // T08-116: no spawner: the host's own think seated it in a ride (`spawner` is that ride).
+            let ride = self.replica_resolve(spawner.to_u64())?;
+            let local = self.replica_make_rider(ride, kind, position)?;
+            self.replica_tie(host.to_u64(), local);
+            return Some(local);
+        };
         let template = match setup
             .extras
             .multi
@@ -331,6 +355,29 @@ impl GameplayWorld {
                 .cloned(),
             None => Some(std::sync::Arc::clone(&setup.template)),
         };
+        if template.as_ref().is_none_or(|t| template_kind(t) != kind) {
+            // T08-116: a rider that has fallen off is no spawnee: the spawner made its ride.
+            let ride = match setup
+                .extras
+                .multi
+                .as_ref()
+                .filter(|m| !m.templates.is_empty())
+            {
+                Some(multi) => multi
+                    .templates
+                    .iter()
+                    .map(|(r, _)| r)
+                    .find(|r| self.has_rider_of(r, kind))
+                    .cloned(),
+                None => Some(std::sync::Arc::clone(&setup.template)),
+            };
+            if let Some(ride) = ride
+                && let Some(local) = self.replica_make_fallen_rider(&ride, kind, position)
+            {
+                self.replica_tie(host.to_u64(), local);
+                return Some(local);
+            }
+        }
         let Some(template) = template else {
             // The snapshot lists the entity again, so this is tried again at every snapshot: say
             // so once per spawner and kind, not at every one.
@@ -346,7 +393,7 @@ impl GameplayWorld {
         let (_, rotation, _) = transform.to_scale_rotation_translation();
         let local = self.spawn_copy(&template, position, rotation.to_array())?;
         self.spawned_by.insert(local, spawner);
-        self.replica_ids.insert(host.to_u64(), local);
+        self.replica_tie(host.to_u64(), local);
         Some(local)
     }
 
@@ -416,10 +463,37 @@ impl GameplayWorld {
     /// level placed.
     #[must_use]
     pub fn replica_local_id(&self, host: u64) -> EntityId {
-        self.replica_ids
-            .get(&host)
-            .copied()
-            .unwrap_or_else(|| EntityId::from_u64(host))
+        self.replica_resolve(host).unwrap_or(EntityId::NULL)
+    }
+
+    /// The local entity of the host's `host`, when there is one: the one made for it, or, for what the level placed, the
+    /// same id. A host id that nothing here was made for is **not** its own number here: a replica numbers what it
+    /// makes by itself, so that number may well be another entity's (T08-116).
+    pub(super) fn replica_resolve(&self, host: u64) -> Option<EntityId> {
+        if let Some(&local) = self.replica_ids.get(&host) {
+            return Some(local);
+        }
+        let same = EntityId::from_u64(host);
+        (!self.replica_made.contains(&same)).then_some(same)
+    }
+
+    /// Whether `local` was made here for an entity of the host's, and not placed by the level.
+    pub(super) fn replica_made_here(&self, local: EntityId) -> bool {
+        self.replica_made.contains(&local)
+    }
+
+    /// `local` was made here for the host's entity `host`.
+    fn replica_tie(&mut self, host: u64, local: EntityId) {
+        self.replica_ids.insert(host, local);
+        self.replica_made.insert(local);
+    }
+
+    /// The entities `gone` are no more.
+    fn replica_untie(&mut self, gone: &[EntityId]) {
+        self.replica_ids.retain(|_, local| !gone.contains(local));
+        for id in gone {
+            self.replica_made.remove(id);
+        }
     }
 
     /// Seat a player of a replica (`None`: he sits nowhere) as the host says (T08-091).
@@ -530,6 +604,7 @@ impl GameplayWorld {
             };
             seen.insert(local);
             apply_puppet(p, n);
+            self.replica_keep_seated(local, n.spawner);
             self.tools_follow(local, &n.tools);
             match n.burning {
                 0 => self.replica_burning.remove(&local),
@@ -564,7 +639,8 @@ impl GameplayWorld {
                 let _ = self.model.destroy(*id);
             }
             self.roster_serial += 1;
-            self.replica_ids.retain(|_, local| !gone.contains(local));
+            self.replica_rides_gone(&gone);
+            self.replica_untie(&gone);
         }
         missed
     }
@@ -587,7 +663,7 @@ impl GameplayWorld {
                 // A thrown tool: nothing placed it and no spawner made it.
                 match self.throw_item(class, model.as_deref(), n.position, Vec3::ZERO) {
                     Some(local) => {
-                        self.replica_ids.insert(n.id.to_u64(), local);
+                        self.replica_tie(n.id.to_u64(), local);
                     }
                     None => {
                         missed += 1;
@@ -637,7 +713,7 @@ impl GameplayWorld {
             changed = true;
         }
         if !gone.is_empty() {
-            self.replica_ids.retain(|_, local| !gone.contains(local));
+            self.replica_untie(&gone);
         }
         if changed {
             self.items_revision += 1;

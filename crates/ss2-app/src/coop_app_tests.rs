@@ -136,6 +136,7 @@ fn host_port(app: &CoopApp) -> u16 {
     match rt.link().endpoint().transport() {
         crate::coop_impair::AppTransport::Plain(t) => t.local_addr().unwrap().port(),
         crate::coop_impair::AppTransport::Impaired(_) => panic!("impaired"),
+        crate::coop_impair::AppTransport::Test(_) => panic!("a test's own link"),
     }
 }
 

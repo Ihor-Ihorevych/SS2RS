@@ -672,8 +672,13 @@ impl GameplayWorld {
             return 0;
         }
         let (placement, disabled) = (s.placement, s.disabled);
-        for child in self.scenery.children.get(&id).cloned().unwrap_or_default() {
-            self.break_static(child, every_phase);
+        // T08-116: a replica's models are taken to the phase the host lists for each of them; a
+        // cascade of its own would break a child once more than the host did (one break of
+        // two phases cascades once, two breaks cascade twice).
+        if !self.replica_mode {
+            for child in self.scenery.children.get(&id).cloned().unwrap_or_default() {
+                self.break_static(child, every_phase);
+            }
         }
         let mut made = 0;
         if !disabled {

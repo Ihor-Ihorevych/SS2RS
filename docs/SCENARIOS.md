@@ -409,6 +409,46 @@ SS2_BEHIND_LEVEL=3_3_chaolin_chambers \
 
 A level takes from half a minute to five minutes in an optimised build.
 
+## Whether a second player meets what the host meets
+
+`crates/ss2-app/src/campaign_guest_tests.rs` (T08-116) plays a level with a real host (the whole app, a hosted game on a
+manual clock) and one or more guests (replicas that take its snapshots and events through the real client path) in one
+process, with no window, over an in-memory link: first a clean one, then `SS2_GUEST_LINK=bad` (100 ms and 20 ms jitter each
+way, 2 % loss). The host is led chapter by chapter as in the arrive tool above. Every half second it lists, thing by thing
+and by identity, what a player can meet or see on the host and on each guest (players and their vitals, enemies, items, props,
+breakables, doors and movers with their collision, portals, effects, switches, barriers, force fields, script clips, music,
+mission lines, camera scene, boss bar, counters, secrets, end of level) and keeps a difference open until it is gone.
+A guest "Late" joins `SS2_GUEST_LATE` seconds into each chapter and is taken away after 14 s; one called "Ann" is there from
+the start. `SS2_GUEST_DOES=guest` makes the guest's seat the one that goes to the scripts' places, and `SS2_GUEST_DIES` kills
+him at that second of a chapter (he is revived as a seat is). One line per guest and chapter tells how long he took to be in
+the game, which differences lasted 3 s or more, how many were brief, the largest jump of a thing near him that the host had
+not moved, the bytes a second he was sent at most, how many milliseconds behind he saw things, and how many enemies the host
+had alive at most (the waves of `7_4`, `7_7`, `2_4`). `GUEST DIFF` lines name each lasting difference, `GUEST BRIEF`
+counts the brief ones, `GUEST KIND` sums them by kind. It judges nothing and fails only on a panic. What it prints is game
+content: keep it out of the repository.
+
+```sh
+SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
+  cargo test --release -p ss2-app --lib the_guest_meets_what_the_host_meets -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_GUEST_LEVEL` | level ids, comma separated, or `all` | none: the test does nothing |
+| `SS2_GUEST_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_GUEST_LINK` | `clean`, or `bad` | `clean` |
+| `SS2_GUEST_DOES` | `host`, or `guest` (whose seat is led) | `host` |
+| `SS2_GUEST_MOST` | seconds of play from one start | 600 |
+| `SS2_GUEST_LATE` | second of a chapter at which "Late" joins | 12 |
+| `SS2_GUEST_DIES` | second of a chapter at which the guest is killed | 0: never |
+| `SS2_GUEST_CHAPTER` | start at this chapter only | the level's start, then each chapter not reached |
+| `SS2_GUEST_LIVES` | seconds an enemy lives before the tool takes it away (raise it to let a wave stand) | 6 |
+| `SS2_GUEST_ALL` | tell every difference, not one of each kind | off |
+
+Every guest holds the level as well as the host does: run one level at a time in one process. What it cannot judge: the
+host's player is put from place to place, so a guest who is not led is left where he stands at each chapter (as he is when
+he does not touch the portal); a difference that lasts less than a second can be the half second between two looks.
+
 ## Where the player can get to, and whether he can leave
 
 `crates/ss2-app/src/campaign_stuck_tests.rs` (T07-097) loads a level as the app does (from its start and from each chapter's
@@ -577,3 +617,33 @@ would dodge: it is put at a place with a clear line to the boss (a teleport), it
 Kleerofski bot shoots the diamond hands shut, the Dragon bot sits in the crossbow turret, the Transformer bot flies the
 helicopter and the Pyramid bot flies the fighter, with the ride mended below half (counted). A fight takes a few
 seconds to some minutes of wall time (the Transformer longest).
+
+### The pilot of the Transformer's helicopter (T09-877)
+
+Stage `pilot` (with `SS2_BOSSES=transformer`) plays `6_5_bossarena` as a person who flies: `crates/ss2-app/src/boss_pilot_tests.rs`
+presses the keys the profile binds (forward, back, sideways, up, down, fire, the machine gun) and moves the mouse, and nothing
+else: no teleport after the one next to the helicopter (see below), no health or ammunition given, the ride not mended. It
+keeps moving at the craft's real speed and acceleration, turns to aim, leads the boss, waits with the rockets until he can
+be hurt, flies to the nearest rocket pickup when it is empty, dodges what it sees coming (a shot in the air; the boss when he comes
+at the craft fast), and gets over what holds it. A death brings it back as it is (next to a new helicopter, 6 rockets, the boss
+at his start health); it climbs in by the real use key.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_BOSSES_PILOT` | style: `strafe` (always on the move), `cover` (hides behind what the level has and looks out), `clumsy` (reacts 0.4 s late, aims up to 3 degrees off) | none: the old bot |
+| `SS2_BOSSES_TRIES` | tries (each a new seed, the level started again) | 1 |
+| `SS2_BOSSES_SEED` | where the seeds start | 1 |
+| `SS2_BOSSES_HOARD` | fly to rocket pickups until this many are on board before shooting | 0 (when empty) |
+| `SS2_BOSSES_MG` | also use the machine gun (the secondary fire) | off |
+| `SS2_BOSSES_NODODGE` | do not dodge the boss himself | off |
+| `SS2_BOSSES_TRACK` | a `BOSSPOS` line every game second: the boss's place, how far he went in that second, his state and attack, his distance to the player | off |
+| `SS2_BOSSES_ONFOOT` | (the Transformer, without `SS2_BOSSES_PILOT`) the ordinary bot on the ground instead of the helicopter bot; with `SS2_BOSSES_LOADOUT=arena` it has what the player brings | off |
+| `SS2_BOSSES_VALVE` | (with `SS2_BOSSES_ONFOOT`) put the player on the item the script lays out 480 s after its timer starts, so it is picked up (a stand-in for the walk to it) | off |
+
+Per try the log tells: each rocket (aim off, craft speed, distance), each pickup, each hit the craft took and by what, each death with
+the last three seconds before it (`PILOT trail`: where craft and boss were, how fast, the keys), a line per life (how long, rockets
+fired and hit, pickups) and a line per try (`PILOT style`). **Stand-ins:** the pilot walks to the helicopter in a straight
+line, and where that does not get there in a second it is put 6 m beside it once (`PILOT (stand-in) put beside the helicopter`; the way
+is 800 m of level it does not know); it sees where things are (a person's eyes do not give the boss's speed as exactly); a pilot's mistakes
+are the three styles, no more.
+

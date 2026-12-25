@@ -146,6 +146,15 @@ impl CoopViews {
         self.viewers.get(&slot).map(|v| v.stats)
     }
 
+    /// For tools (T08-116): in which snapshot `slot`'s client was last sent the record of `id`, whether it confirmed that
+    /// one, and the number of the latest snapshot made for it.
+    #[must_use]
+    pub fn sent_in(&self, slot: u8, id: EntityId) -> Option<(Option<u32>, bool, u32)> {
+        let v = self.viewers.get(&slot)?;
+        let sent = v.sent.get(&id).map(|s| s.snap);
+        Some((sent, sent.is_some_and(|s| v.had(s)), v.snap))
+    }
+
     /// The smoothed parts of the snapshots sent to `slot` (T08-018b).
     #[must_use]
     pub fn parts(&self, slot: u8) -> Option<super::parts::PartsAverage> {

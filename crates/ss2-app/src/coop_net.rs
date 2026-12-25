@@ -124,17 +124,39 @@ pub fn set_mods(ids: &[String]) {
 }
 
 /// A monotonic microsecond clock.
-pub struct AppClock(Instant);
+pub struct AppClock {
+    start: Instant,
+    /// T08-116: a test that plays host and guest in one process keeps the time itself.
+    #[cfg(test)]
+    manual: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+}
 
 impl AppClock {
     /// A clock starting at zero now.
     pub fn new() -> Self {
-        Self(Instant::now())
+        Self {
+            start: Instant::now(),
+            #[cfg(test)]
+            manual: None,
+        }
+    }
+
+    /// A clock that shows what the test sets.
+    #[cfg(test)]
+    pub fn manual(now_us: std::sync::Arc<std::sync::atomic::AtomicU64>) -> Self {
+        Self {
+            start: Instant::now(),
+            manual: Some(now_us),
+        }
     }
 
     /// Microseconds since [`AppClock::new`].
     pub fn now_us(&self) -> u64 {
-        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+        #[cfg(test)]
+        if let Some(now) = &self.manual {
+            return now.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 }
 

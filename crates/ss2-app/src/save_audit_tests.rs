@@ -400,6 +400,7 @@ fn fresh(save: &Path, folder: &Path) -> Option<(Driver, f32)> {
         keep_out: &[],
         continues: 0,
         refill: (100.0, 100.0),
+        top_up: true,
         pictures: None,
     };
     let began = Instant::now();

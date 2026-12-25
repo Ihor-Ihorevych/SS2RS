@@ -102,7 +102,7 @@ If a tactic **is** pending (3.3).
 
 **4.4 End of the call.** If the current band differs from the one before `CacheAreaData`, `OnAreaChanged` runs (it tells the think-point oscillator, the behavior that calls `ThinkPoint`, to re-evaluate; `brain-classes.md` 3.4). The call returns the period (4.2).
 
-**Ours (T09-868):** the band is looked up once in a move period and at each think point, as here; at once for another foe, state or medium, and in each tick of a running action (`ss2_game::ai::BandClock`). The mover is asked in each tick, for a goal as far ahead as the move period says, where the original asks once and goes on to that goal.
+**Ours (T09-868):** the band is looked up once in a move period and at each think point, as here; at once for another foe, state or medium, and in each tick of a running action (`ss2_game::ai::BandClock`). The mover is asked in each tick, for a goal as far ahead as the move period says, where the original asks once and goes on to that goal. **But for a mover with a long period of its own (T09-877):** of the bands' movers only the Transformer's in the air (`NotClose`, up to 200 m) runs at the foe with a `mc_pgrMovingPeriodOverride`, 5 s; its goal is the place where the foe was when it was asked, held until the period is over or an action begins or ends, and he flies on the same way once he is through it (`ss2_game::goal_point::HeldGoal`).
 
 **4.5 `OnWallHit`** asks the current mover whether it accepts the hit (`CMCCircleAroundFoe` flips direction); with no mover it answers true.
 
