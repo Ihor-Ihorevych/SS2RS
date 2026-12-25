@@ -2,8 +2,8 @@
 //! tens of milliseconds at each chapter start (the player's log shows saves of 3.4 and 3.7 MB). The frame takes a
 //! copy of the state as it stands then (`SaveDraft`: a fifth of the time of encoding it, measured on three levels,
 //! T08-022c); the encoding, the packing and the file are done by a thread. One writer runs at a time and the next
-//! waits for it (on its thread), so the saves land in the order they were asked. Whatever reads the save folder, a load, leaving the
-//! level and the end of the app call [`flush`] first.
+//! waits for it (on its thread), so the saves land in the order they were asked. Whatever reads the save folder,
+//! a load, leaving the level and the end of the app call [`flush`] first.
 //!
 //! What goes wrong on the thread is kept until the app that saves into that folder asks for it
 //! ([`take_problems`]) and tells the player.

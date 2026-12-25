@@ -349,7 +349,8 @@ fn of_two_triangles_hit_at_once_the_lower_index_wins() {
 // ---- capsules: against the references ---------------------------------------------------------
 
 /// T03-109: what is skipped as too far away is never what the close look finds, to the last bit: near and far from the
-/// origin, for steps of a centimetre and shots of a hundred metres, for a rat and a giant.
+/// origin, for steps of a centimetre and shots of a hundred metres, for a rat and a giant, and for whoever already has a
+/// touch on the way.
 #[test]
 fn a_sweep_that_skips_what_is_out_of_reach_finds_the_same() {
     let mut rng = Lcg(109);
@@ -365,11 +366,22 @@ fn a_sweep_that_skips_what_is_out_of_reach_finds_the_same() {
         let center = from + rng.vec(4.0 + 2.0 * r);
         let (a, b) = (center - half, center + half);
         let delta = rng.vec([0.01, 0.5, 100.0][i / 9 % 3]);
-        let whole = tri.capsule_sweep(a, b, r, delta, false);
-        assert_eq!(tri.capsule_sweep(a, b, r, delta, true), whole, "case {i}");
+        let len = delta.length();
+        // The touch he has already.
+        let found = rng.range(0.0, 1.0) * len;
+        let near = |hit: &SweepHit| hit.t * len <= found;
+        let whole = tri.capsule_sweep(a, b, r, delta, f32::INFINITY);
+        assert_eq!(tri.sweep_capsule(a, b, r, delta), whole, "case {i}");
         assert_eq!(
-            tri.sphere_sweep(center, r, delta, true),
-            tri.sphere_sweep(center, r, delta, false),
+            tri.capsule_sweep(a, b, r, delta, found).filter(near),
+            whole.filter(near),
+            "case {i}"
+        );
+        let whole_ball = tri.sphere_sweep(center, r, delta, f32::INFINITY);
+        assert_eq!(tri.sweep_sphere(center, r, delta), whole_ball, "case {i}");
+        assert_eq!(
+            tri.sphere_sweep(center, r, delta, found).filter(near),
+            whole_ball.filter(near),
             "case {i}"
         );
         hits += usize::from(whole.is_some());

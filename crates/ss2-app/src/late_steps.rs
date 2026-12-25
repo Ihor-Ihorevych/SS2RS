@@ -6,8 +6,8 @@
 //!
 //! So as soon as he *has* a weapon that is not read, its files are read by the threads that read ahead for the loading
 //! screen ([`crate::load_ahead`]). A frame sends about [`FRAME_BYTES`] of their pictures to the graphics card (a weapon
-//! has up to 17 MB of them, 30 ms in one frame), and the one after the last makes the model of them. Taking a weapon out takes longer than that; if it does
-//! not, his hands stay empty for the frames that are missing ([`LateSteps::coming`]).
+//! has up to 17 MB of them, 30 ms in one frame), and the one after the last makes the model of them. Taking a weapon out
+//! takes longer than that; if it does not, his hands stay empty for the frames that are missing ([`LateSteps::coming`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};

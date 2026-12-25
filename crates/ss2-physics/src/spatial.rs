@@ -591,10 +591,15 @@ pub struct TriHit {
     pub normal: Vec3,
 }
 
-/// How far from a shape of `radius` a triangle is at least that it cannot touch on a way of `len`: with room for the
-/// rounding of a level's coordinates.
-fn out_of_reach(radius: f32, len: f32) -> f32 {
-    radius + len + 0.02 + len * 1e-5
+/// How far from a shape of `radius` a triangle is at least that it cannot touch on the first `within` metres of a way of
+/// `len`: with room for the rounding of a level's coordinates. Nothing is out of reach within an infinite way: the whole
+/// look, which the tests compare with.
+fn out_of_reach(radius: f32, len: f32, within: f32) -> f32 {
+    if within == f32::INFINITY {
+        return within;
+    }
+    let way = len.min(within);
+    radius + way + 0.02 + way * 1e-5
 }
 
 impl Triangle {
@@ -664,16 +669,17 @@ impl Triangle {
     /// the corners). A sphere that already overlaps the triangle is reported at 0 with the
     /// direction to push it out.
     pub fn sweep_sphere(&self, center: Vec3, radius: f32, delta: Vec3) -> Option<SweepHit> {
-        self.sphere_sweep(center, radius, delta, true)
+        self.sphere_sweep(center, radius, delta, f32::MAX)
     }
 
-    /// [`Self::sweep_sphere`]; with `skip` a triangle too far away to be touched is not looked at closely.
+    /// [`Self::sweep_sphere`] for whoever has a touch after `within` metres already: a triangle that cannot be touched
+    /// earlier is not looked at closely, and may be missed.
     pub(crate) fn sphere_sweep(
         &self,
         center: Vec3,
         radius: f32,
         delta: Vec3,
-        skip: bool,
+        within: f32,
     ) -> Option<SweepHit> {
         if !center.is_finite() || !delta.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
@@ -696,7 +702,7 @@ impl Triangle {
             });
         }
         let len = delta.length();
-        if skip && (center - nearest).length_squared() > out_of_reach(radius, len).powi(2) {
+        if (center - nearest).length_squared() > out_of_reach(radius, len, within).powi(2) {
             return None;
         }
         let ray = Ray::new(center, delta).filter(|_| len > 1e-12)?;
@@ -781,18 +787,19 @@ impl Triangle {
     /// those is exact. A capsule that already overlaps the triangle is reported at 0 with the
     /// direction to push it out.
     pub fn sweep_capsule(&self, a: Vec3, b: Vec3, radius: f32, delta: Vec3) -> Option<SweepHit> {
-        self.capsule_sweep(a, b, radius, delta, true)
+        self.capsule_sweep(a, b, radius, delta, f32::MAX)
     }
 
-    /// [`Self::sweep_capsule`]; with `skip` a triangle too far away to be touched is not looked at closely (T03-109: around a
-    /// boss as tall as a house stand thousands of triangles, and he moves a few centimetres a step).
+    /// [`Self::sweep_capsule`] for whoever has a touch after `within` metres already: a triangle that cannot be touched
+    /// earlier is not looked at closely, and may be missed (T03-109: around a boss as tall as a house are thousands of
+    /// triangles, and he always touches one of them).
     pub(crate) fn capsule_sweep(
         &self,
         a: Vec3,
         b: Vec3,
         radius: f32,
         delta: Vec3,
-        skip: bool,
+        within: f32,
     ) -> Option<SweepHit> {
         if !a.is_finite()
             || !b.is_finite()
@@ -819,16 +826,14 @@ impl Triangle {
             return None;
         }
         let len = delta.length();
-        let far = out_of_reach(radius, len);
-        if skip {
-            // The ball around the triangle first: it takes a tenth of the time.
-            let center = (self.a + self.b + self.c) / 3.0;
-            let corners = [self.a, self.b, self.c].map(|p| (p - center).length_squared());
-            let size = corners.into_iter().fold(0.0, f32::max).sqrt();
-            let nearest = closest_on_segment(a, b, center);
-            if (center - nearest).length_squared() > (size + far).powi(2) {
-                return None;
-            }
+        let far = out_of_reach(radius, len, within);
+        // The ball around the triangle first: it takes a tenth of the time.
+        let center = (self.a + self.b + self.c) / 3.0;
+        let corners = [self.a, self.b, self.c].map(|p| (p - center).length_squared());
+        let size = corners.into_iter().fold(0.0, f32::max).sqrt();
+        let nearest = closest_on_segment(a, b, center);
+        if (center - nearest).length_squared() > (size + far).powi(2) {
+            return None;
         }
         let middle = (a + b) * 0.5;
         let (on_segment, on_triangle) = self.closest_points_segment(a, b);
@@ -840,13 +845,13 @@ impl Triangle {
                 overlapping_at_start: true,
             });
         }
-        if len <= 1e-12 || (skip && (on_segment - on_triangle).length_squared() > far.powi(2)) {
+        if len <= 1e-12 || (on_segment - on_triangle).length_squared() > far.powi(2) {
             return None;
         }
         let dir = delta / len;
         let mut best = f32::MAX;
         for end in [a, b] {
-            if let Some(h) = self.sphere_sweep(end, radius, delta, skip) {
+            if let Some(h) = self.sphere_sweep(end, radius, delta, within) {
                 best = best.min(h.t * len);
             }
         }
@@ -1334,7 +1339,8 @@ impl TriMesh {
 
     /// The first triangle a moving shape touches: `center` is where the shape starts, `reach` the
     /// half size of the box around it, and `test` the exact sweep against one triangle (a fraction
-    /// of `delta`). The nearest wins, and a tie goes to the lower triangle index, so the answer
+    /// of `delta`), which may leave out a touch farther than the metres it is given: those of the
+    /// nearest touch so far. The nearest wins, and a tie goes to the lower triangle index, so the answer
     /// does not depend on the shape of the tree.
     fn first_touch(
         &self,
@@ -1342,7 +1348,7 @@ impl TriMesh {
         reach: Vec3,
         delta: Vec3,
         mask: Layers,
-        test: impl Fn(u32, &Triangle) -> Option<SweepHit>,
+        test: impl Fn(u32, &Triangle, f32) -> Option<SweepHit>,
     ) -> Option<(SweepHit, u32)> {
         let len = delta.length();
         let mut found: Option<(SweepHit, u32, f32)> = None;
@@ -1357,7 +1363,7 @@ impl TriMesh {
         if len <= 1e-12 {
             let region = Aabb::from_center_half(center, reach);
             self.bvh.query_aabb(&region, mask, &mut |i| {
-                if let Some(h) = test(*i, &self.triangles[*i as usize]) {
+                if let Some(h) = test(*i, &self.triangles[*i as usize], len) {
                     offer(h, *i, 0.0);
                 }
             });
@@ -1365,7 +1371,7 @@ impl TriMesh {
             let ray = Ray::new(center, delta)?;
             self.bvh
                 .query_ray(&ray, len, mask, reach.max_element(), &mut |i, best| {
-                    let hit = test(*i, &self.triangles[*i as usize])?;
+                    let hit = test(*i, &self.triangles[*i as usize], best)?;
                     let distance = hit.t * len;
                     if distance > best {
                         return None;
@@ -1391,8 +1397,8 @@ impl TriMesh {
         if !center.is_finite() || !delta.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
         }
-        self.first_touch(center, Vec3::splat(radius), delta, mask, |_, t| {
-            t.sweep_sphere(center, radius, delta)
+        self.first_touch(center, Vec3::splat(radius), delta, mask, |_, t, best| {
+            t.sphere_sweep(center, radius, delta, best)
         })
     }
 
@@ -1411,13 +1417,13 @@ impl TriMesh {
         if !center.is_finite() || !delta.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
         }
-        self.first_touch(center, Vec3::splat(radius), delta, mask, |i, t| {
+        self.first_touch(center, Vec3::splat(radius), delta, mask, |i, t, best| {
             let behind = self.one_sided.get(i as usize) == Some(&true)
                 && self.double_sided.get(i as usize) != Some(&true)
                 && t.turned_normal()
                     .try_normalize()
                     .is_some_and(|n| n.dot(center - t.a) < -GIVE);
-            (!behind).then(|| t.sweep_sphere(center, radius, delta))?
+            (!behind).then(|| t.sphere_sweep(center, radius, delta, best))?
         })
     }
 
@@ -1447,11 +1453,11 @@ impl TriMesh {
         // rounding) skips the triangles it cannot reach before the exact test.
         let start = Aabb::new(a.min(b), a.max(b)).expanded(radius + 1e-3);
         let swept = start.union(&Aabb::new(start.min + delta, start.max + delta));
-        self.first_touch((a + b) * 0.5, reach, delta, mask, |_, t| {
+        self.first_touch((a + b) * 0.5, reach, delta, mask, |_, t, best| {
             if !t.aabb().overlaps(&swept) {
                 return None;
             }
-            t.sweep_capsule(a, b, radius, delta)
+            t.capsule_sweep(a, b, radius, delta, best)
         })
     }
 
@@ -1472,7 +1478,7 @@ impl TriMesh {
         {
             return None;
         }
-        self.first_touch(center, half, delta, mask, |_, t| {
+        self.first_touch(center, half, delta, mask, |_, t, _| {
             t.sweep_aabb(center, half, delta)
         })
     }
@@ -1498,7 +1504,7 @@ impl TriMesh {
             probe.bounding_aabb().half_extents(),
             delta,
             mask,
-            |_, t| {
+            |_, t, _| {
                 if !t.aabb().overlaps(&swept) {
                     return None;
                 }
