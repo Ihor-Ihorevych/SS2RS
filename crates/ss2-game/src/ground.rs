@@ -80,6 +80,7 @@
 //!   crossed at the height the puppet has (a **stand-in** for the round bottom that rides over it), and
 //!   one that waded in under the open edge of a floor as high as it climbs (the giants of `1_8`, under
 //!   the arena's) is put on that floor (a **stand-in** for the solver, which pushes it up on its way in).
+//!   A huge boss, whom nothing stops, stays at the rim (a **stand-in**, [`Limits::huge`]).
 //! - **A slope that rises under a fall** (T09-180). A puppet in the air (a jump, a leap, a fall)
 //!   that moves along a ramp rises less than the ramp does and would end its step under the
 //!   surface; on a single sheet of the level's collision (the `1_5` corridor is built of them)
@@ -214,6 +215,9 @@ pub struct Limits {
     pub brake: f32,
     /// `pep_fAcceleration` of the land record, metres per second squared: what it steers with in the air (T09-799).
     pub drive: f32,
+    /// The body is a huge boss's that nothing stops on its way (T09-020a): it does not fall over the level's rim
+    /// either, where the ray under its middle finds no floor (T09-876).
+    pub huge: bool,
 }
 
 impl Limits {
@@ -262,6 +266,7 @@ impl Default for Limits {
             jump_slope_cos: DEFAULT_JUMP_SLOPE_COS,
             brake: DEFAULT_BRAKE,
             drive: DEFAULT_DRIVE,
+            huge: false,
         }
     }
 }
@@ -422,8 +427,8 @@ pub enum Refusal {
     Wall,
     /// A ledge deeper than the puppet walks off: only in saves from before T09-870.
     Ledge,
-    /// No floor in reach where the collision has one under the puppet's feet: only in saves from
-    /// before T09-876.
+    /// No floor in reach where the collision has one under the puppet's feet: a huge boss's only
+    /// ([`Limits::huge`]), and in saves from before T09-876.
     Hole,
 }
 
@@ -816,6 +821,15 @@ impl Ground {
     #[must_use]
     pub fn footing(&self) -> Footing {
         self.footing
+    }
+
+    /// How far the puppet has fallen when its feet are at `y`, metres; nothing for one that does not fall.
+    #[must_use]
+    pub fn fallen(&self, y: f32) -> f32 {
+        match self.footing {
+            Footing::Falling { peak, .. } => peak - y,
+            _ => 0.0,
+        }
     }
 
     /// Whether the puppet is in the air.
@@ -1564,6 +1578,11 @@ impl Ground {
             }
             // A drop deeper than the stairs': it falls, from however high (T09-870).
             Some(_) => {}
+            None if on_collision && limits.huge => {
+                self.refused += 1;
+                self.cause = Some(Refusal::Hole);
+                return from;
+            }
             // No floor at all, and a puppet that stood on collision: over a crack it goes on, over the
             // rim of the level it falls (T09-876).
             None if on_collision => {

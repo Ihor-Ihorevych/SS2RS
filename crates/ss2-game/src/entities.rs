@@ -7617,6 +7617,7 @@ impl GameplayWorld {
                 // T09-262: a boss of an ordinary size (Kleerofski) is stopped by the walls, the
                 // bodies and the props as every character is.
                 let free = puppet.walks_free();
+                limits.huge = free;
                 let statics = !free;
                 let me = crate::hull::Body {
                     feet: from,

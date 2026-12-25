@@ -100,6 +100,7 @@ const LIMITS: Limits = Limits {
     jump_slope_cos: 0.5,
     brake: DEFAULT_BRAKE,
     drive: DEFAULT_DRIVE,
+    huge: false,
 };
 
 /// What a walk along +x left behind.
@@ -611,6 +612,15 @@ fn a_puppet_falls_out_of_the_level_where_that_has_no_floor_at_all() {
         "{ground:?}"
     );
     assert_eq!(ground.refused(), 0);
+    // A boss as big as a house does not drop through where the ray under its middle finds nothing.
+    let huge = Limits {
+        huge: true,
+        ..LIMITS
+    };
+    let (ground, trace) = walk(&level.world(), None, &huge, Vec3::ZERO, 8.0, 5.0);
+    assert!(trace.end().x <= 10.0, "{:?}", trace.end());
+    assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
+    assert_eq!(ground.last_refusal(), Some(Refusal::Hole));
 }
 
 /// The giants of `1_8_bossarena` wade in under the open edge of the arena's floor, where the ground outside ends:
