@@ -6375,6 +6375,10 @@ mod preload_measure_tests;
 mod busy_moment_tests;
 
 #[cfg(test)]
+#[path = "evening_tests.rs"]
+mod evening_tests;
+
+#[cfg(test)]
 #[path = "app_music_tests.rs"]
 mod music_tests;
 

@@ -387,6 +387,8 @@ pub struct PlaySession {
     /// [`Self::update`]'s own `dt` — not wall-clock time, so it only grows while something
     /// actually calls `update`, exactly matching the HUD's/caller's own notion of "played".
     play_time: f32,
+    /// What `play_time` is rounded from, summed in `f64` (T03-108, [`Self::advance_play_clock`]).
+    play_clock: f64,
     /// T10-152: the player has flown in this level (the one cheat a player can reach): no bonus and no medal at its end.
     cheated: bool,
     /// T10-134: the console's god mode and notarget (`play_cheats`). Not saved: the console says them again.
@@ -621,6 +623,7 @@ impl PlaySession {
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
+            play_clock: 0.0,
             cheated: false,
             cheat_god: false,
             cheat_notarget: false,
@@ -944,7 +947,7 @@ impl PlaySession {
         if world {
             self.keep_level_boot();
             // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
-            self.play_time += dt;
+            self.advance_play_clock(dt);
         }
         self.voice.tick(dt);
         self.spawn_protection = (self.spawn_protection - dt).max(0.0);
@@ -4338,6 +4341,8 @@ pub mod coop_debug;
 
 #[path = "play_checkpoint.rs"]
 mod checkpoint;
+#[path = "play_sizes.rs"]
+mod sizes;
 
 #[path = "play_seats.rs"]
 mod seats;

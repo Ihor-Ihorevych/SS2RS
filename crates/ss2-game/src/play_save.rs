@@ -252,6 +252,7 @@ session_state! {
         killer_hits: "the killers' hits of this tick, taken in it",
         cheat_god: "the console's, which says it again",
         cheat_notarget: "the console's, which says it again",
+        play_clock: "what `play_time` is rounded from; it starts over from `play_time` (`advance_play_clock`)",
     }
 }
 
