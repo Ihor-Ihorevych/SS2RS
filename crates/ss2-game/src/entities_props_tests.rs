@@ -236,7 +236,14 @@ fn the_models_a_break_turns_into_are_named_for_loading_ahead() {
 #[test]
 fn the_props_spawners_make_are_named_for_loading_ahead() {
     let mut world = GameplayWorld::new();
-    let template = prop(200, [50.0, 0.0, 0.0]);
+    // What a spawner owns names it.
+    let template = Record {
+        placement: Some(Transform::from_translation([50.0, 0.0, 0.0])),
+        ..Record::new(200, "SPropEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(200))
+    .member("SPropEntity", "200", RecordValue::File(CRATE.into()))
+    .member("SPropEntity", "50", RecordValue::Ref(Some(100)));
     let spawner = Record {
         placement: Some(Transform::from_translation([50.0, 0.0, 0.0])),
         ..Record::new(100, "SSpawnerEntity")
@@ -244,7 +251,6 @@ fn the_props_spawners_make_are_named_for_loading_ahead() {
     .member("CEntityProperties", "4", RecordValue::Text(String::new()))
     .member("CEntity", "1", RecordValue::Int(100))
     .member("SSpawnerEntity", "120", RecordValue::Ref(Some(200)));
-    let template = template.member("SPropEntity", "30", RecordValue::Ref(Some(100)));
     world.spawn_records(&[spawner, template]);
     assert_eq!(world.prop_count(), 0, "the template is dormant");
     world.resolve_props(&ss2_vfs::MemoryVfs::new());
