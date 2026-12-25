@@ -1353,7 +1353,7 @@ fn a_pass_reads_a_map_on_the_second_coordinates() {
                 tint: RED,
                 alpha_cutoff: None,
                 transform: at(-3.0),
-                palette: vec![Mat4::IDENTITY],
+                palette: vec![Mat4::IDENTITY].into(),
                 bounds: ss2_render_api::Aabb::new(
                     Vec3::new(-1.0, -1.0, 0.0),
                     Vec3::new(1.0, 1.0, 0.0),
@@ -2568,6 +2568,13 @@ fn a_bright_square_glows_past_its_edge_and_a_zero_fade_adds_nothing() {
         "each bloom sees the one before it"
     );
 
+    // T03-104: what a pass binds is kept from frame to frame, and takes the numbers of the frame it is in.
+    r.set_blooms(&[test_bloom(1.0, 2.0)]).unwrap();
+    let again = r.render_world_to_image(&camera(), None, black).unwrap();
+    assert!(again.pixels == bloomed.pixels, "as the first time");
+    r.set_blooms(&[test_bloom(1.0, 0.0), test_bloom(1.0, 2.0)])
+        .unwrap();
+
     // A bad bloom is refused and the old ones are kept; an empty list turns bloom off.
     let mut bad = test_bloom(1.0, 1.0);
     bad.fade = 2.0;
@@ -3096,7 +3103,7 @@ fn a_refracting_skinned_draw_follows_its_transform() {
         tint: [1.0, 0.0, 0.0, 1.0],
         alpha_cutoff: None,
         transform: at(-3.0),
-        palette: vec![Mat4::IDENTITY],
+        palette: vec![Mat4::IDENTITY].into(),
         bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
         lightmap: None,
         shade: None,
@@ -3371,6 +3378,12 @@ fn a_list_that_starts_the_same_keeps_its_start_and_draws_as_a_new_one() {
     let Some(mut kept) = offscreen(size) else {
         return;
     };
+    let cull = MeshCull {
+        cull: 10.0,
+        fade_length: 4.0,
+        object_cull: 100.0,
+        bounds: Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+    };
     let resources = |r: &mut Renderer| {
         r.set_lights(Some(vec![SceneLight {
             colour: 0x00C0_C0C0,
@@ -3394,13 +3407,7 @@ fn a_list_that_starts_the_same_keeps_its_start_and_draws_as_a_new_one() {
         }
         let far = r.create_mesh(&far).unwrap();
         let fading = r.create_mesh(&square()).unwrap();
-        let cull = MeshCull {
-            cull: 10.0,
-            fade_length: 4.0,
-            object_cull: 100.0,
-            bounds: Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
-        };
-        r.set_mesh_cull(fading, cull).unwrap();
+        r.set_mesh_cull(fading, cull.clone()).unwrap();
         (plain, far, fading)
     };
     let (mesh, far, fading) = resources(&mut kept);
@@ -3458,7 +3465,16 @@ fn a_list_that_starts_the_same_keeps_its_start_and_draws_as_a_new_one() {
         (Vec::new(), 0),
     ];
     let mut pictures = Vec::new();
+    // T03-104: the same when the level is given once and only what follows it in each frame.
+    let mut told = offscreen(size).unwrap();
+    assert_eq!(resources(&mut told), (mesh, far, fading));
+    told.set_world(level.clone()).unwrap();
+    let serial = told.world_serial();
     for (i, (rest, made)) in frames.into_iter().enumerate() {
+        let before = told.instances_made();
+        told.set_world_after(5, rest.clone()).unwrap();
+        let expected = if i == 0 { 0 } else { made };
+        assert_eq!(told.instances_made() - before, expected, "frame {i}");
         let list = with(rest);
         let before = kept.instances_made();
         kept.set_world(list.clone()).unwrap();
@@ -3469,10 +3485,23 @@ fn a_list_that_starts_the_same_keeps_its_start_and_draws_as_a_new_one() {
         let a = kept.render_world_to_image(&camera(), None, SKY).unwrap();
         let b = fresh.render_world_to_image(&camera(), None, SKY).unwrap();
         assert!(a.pixels == b.pixels, "frame {i} as a new renderer draws it");
+        let c = told.render_world_to_image(&camera(), None, SKY).unwrap();
+        assert!(a.pixels == c.pixels, "frame {i} of the rest alone");
         pictures.push(a.pixels);
     }
     assert!(pictures[1] != pictures[2] && pictures[2] != pictures[3]);
     assert!(pictures[0] == pictures[8]);
+    assert_eq!(told.world_serial(), serial);
+    // A model read in play changes nothing of the level; one the level draws does.
+    let late = told.create_mesh(&square()).unwrap();
+    for (changed, made) in [(late, 1), (mesh, 5)] {
+        told.set_mesh_cull(changed, cull.clone()).unwrap();
+        let before = told.instances_made();
+        told.set_world_after(5, vec![place(late, RED, 0.2, 0.0)])
+            .unwrap();
+        assert_eq!(told.instances_made() - before, made);
+        told.set_world_after(5, Vec::new()).unwrap();
+    }
 }
 
 /// T03-046: a pane with nothing behind it but the sky shows the sky, which is drawn after the opaque world and before

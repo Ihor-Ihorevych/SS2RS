@@ -197,6 +197,8 @@ pub struct Renderer {
     ui_insets: ss2_ui::hud::Insets,
     /// How long the last frame waited for the window's next picture ([`Renderer::picture_wait`]).
     picture_wait: std::time::Duration,
+    /// Whether an offscreen renderer draws its frames too ([`Renderer::set_offscreen_frames`]).
+    offscreen_frames: bool,
     /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
     /// the upscale pass) and the size it was made at; remade when that size changes.
     scaled_target: Option<(
@@ -458,6 +460,7 @@ impl Renderer {
             ui_scale: 1.0,
             ui_insets: ss2_ui::hud::Insets::default(),
             picture_wait: std::time::Duration::ZERO,
+            offscreen_frames: false,
             scaled_target: None,
             fxaa: false,
             fxaa_gpu: None,
@@ -1048,6 +1051,13 @@ impl Renderer {
         drawn.map(drop)
     }
 
+    /// Draw the frames of an offscreen renderer into its texture, as those of a window are drawn, instead of refusing them
+    /// (RFC 0013 amendment 63, T03-104): for a tool that measures frames without a window. Off at first. Nothing is
+    /// shown and nothing waits for the GPU; [`Renderer::finish_gpu_work`] does between two frames.
+    pub fn set_offscreen_frames(&mut self, on: bool) {
+        self.offscreen_frames = on;
+    }
+
     /// Give the GPU what was written for a picture that was not drawn (T03-046). What the world is sent every frame
     /// waits for the next submission and is let go of only after it: a hidden or minimised window has none, and the
     /// memory of a game that goes on behind it grew by half a megabyte a frame.
@@ -1071,41 +1081,47 @@ impl Renderer {
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(false);
         }
-        let Target::Window { surface, .. } = &self.target else {
-            return Err(RenderError::Surface(
-                "render() needs a windowed renderer".into(),
-            ));
-        };
-        let asked = Instant::now();
-        let picture = surface.get_current_texture();
-        self.picture_wait = asked.elapsed();
         // A suboptimal picture is drawn and presented, and the surface configured after: configuring while
         // the picture is held panics.
         let mut suboptimal = false;
-        let frame = match picture {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(false);
+        let (view, frame) = match &self.target {
+            Target::Window { surface, .. } => {
+                let asked = Instant::now();
+                let picture = surface.get_current_texture();
+                self.picture_wait = asked.elapsed();
+                let frame = match picture {
+                    wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => {
+                        return Ok(false);
+                    }
+                    wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                        suboptimal = true;
+                        frame
+                    }
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        return self.surface_unusable().map(|()| false);
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        return Err(RenderError::Surface("surface validation error".into()));
+                    }
+                };
+                let view = frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                (view, Some(frame))
             }
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                suboptimal = true;
-                frame
+            Target::Offscreen { texture } if self.offscreen_frames => {
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (view, None)
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                return self.surface_unusable().map(|()| false);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::Surface("surface validation error".into()));
+            _ => {
+                return Err(RenderError::Surface(
+                    "render() needs a windowed renderer".into(),
+                ));
             }
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("frame"),
-            });
+        let mut encoder = self.picture_encoder("frame");
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = self.ui_canvas(size);
         // GPU time per pass (T04-019b): the finished frames are read first, then this one's passes take their slots.
@@ -1142,7 +1158,9 @@ impl Renderer {
             timer.submitted();
         }
         drop(timed);
-        self.queue.present(frame);
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+        }
         if suboptimal {
             // Nothing of the old picture may be held.
             drop((view, drawn));
@@ -1331,11 +1349,7 @@ impl Renderer {
             _ => capture_texture(&self.device, format, (w, h))?,
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("capture"),
-            });
+        let mut encoder = self.picture_encoder("capture");
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = self.ui_canvas(size);
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
@@ -1546,7 +1560,7 @@ impl Renderer {
             self.world
                 .encode_viewmodel(&self.device, &self.queue, encoder, &scene, size);
             self.bloom.encode(
-                &self.device,
+                (&self.device, &self.queue),
                 encoder,
                 view,
                 size,
@@ -1555,6 +1569,15 @@ impl Renderer {
             );
         }
         self.world.encode_glare(&self.device, encoder, view);
+        self.world.flush(&self.queue);
+    }
+
+    /// The commands of a picture of the world: they start with the outlines that wait to be drawn, if any do.
+    fn picture_encoder(&mut self, label: &str) -> wgpu::CommandEncoder {
+        self.world.take_outlines().unwrap_or_else(|| {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+        })
     }
 
     /// Make (or remake, if `size` changed) the offscreen target the world is rendered into at less than full
@@ -1858,6 +1881,24 @@ impl Renderer {
     /// non-finite matrix, tint or cutoff).
     pub fn set_world(&mut self, batches: Vec<WorldBatch>) -> Result<(), RenderError> {
         self.world.set_world(&self.device, &self.queue, batches)
+    }
+
+    /// [`Self::set_world`] with the first `known` batches that are drawn now and `rest` after them (RFC 0013 amendment 63,
+    /// T03-104): for what moves with the world and is given in every frame, without the level's own batches being copied
+    /// and compared for it. Nothing changes if it returns an error: that of [`Self::set_world`], or that fewer are drawn.
+    pub fn set_world_after(
+        &mut self,
+        known: usize,
+        rest: Vec<WorldBatch>,
+    ) -> Result<(), RenderError> {
+        self.world
+            .set_world_after(&self.device, &self.queue, known, rest)
+    }
+
+    /// A number that is another one after every [`Self::set_world`] and every new world, and the same after
+    /// [`Self::set_world_after`]: whether that would go on from the list its caller means.
+    pub fn world_serial(&self) -> u64 {
+        self.world.world_serial()
     }
 
     /// Replace the ground crumbs the world draws (RFC 0013 amendment 14, T04-064): fields of small instanced meshes,
@@ -2189,7 +2230,21 @@ impl Renderer {
     /// changes if it returns an error (a stale or unknown handle, a palette whose length is not the mesh's bone
     /// count, a non-finite value).
     pub fn set_skinned(&mut self, draws: Vec<SkinnedDraw>) -> Result<(), RenderError> {
-        self.world.set_skinned(&self.device, &self.queue, draws)
+        self.world.set_skinned(&self.device, draws)
+    }
+
+    /// [`Self::set_skinned`] for a list whose first `known` draws are the ones drawn now, which stay where they were
+    /// moved to and as they were posed last: `draws[i]` becomes skinned instance `known + i`. A level's own animated
+    /// placements stay so while its characters come and go (T03-104).
+    ///
+    /// # Errors
+    /// The ones of [`Self::set_skinned`], and fewer than `known` draws; nothing changes then.
+    pub fn set_skinned_after(
+        &mut self,
+        known: usize,
+        draws: &[SkinnedDraw],
+    ) -> Result<(), RenderError> {
+        self.world.set_skinned_after(&self.device, known, draws)
     }
 
     /// Pose skinned instance `instance` from the next frame on: one bone-to-model matrix per bone of its mesh
@@ -2200,7 +2255,7 @@ impl Renderer {
         instance: usize,
         palette: &[Mat4],
     ) -> Result<(), RenderError> {
-        self.world.set_bone_palette(&self.queue, instance, palette)
+        self.world.set_bone_palette(instance, &palette.into())
     }
 
     /// [`Self::set_bone_palette`] for a palette that is given to many instances (one model in one pose) and
@@ -2214,7 +2269,7 @@ impl Renderer {
         instance: usize,
         palette: &std::sync::Arc<[Mat4]>,
     ) -> Result<(), RenderError> {
-        self.world.set_bone_palette_shared(instance, palette)
+        self.world.set_bone_palette(instance, palette)
     }
 
     /// Move skinned instance `instance` to the model-to-world `transform` from the next frame on.
@@ -2266,8 +2321,7 @@ impl Renderer {
     /// `ss2_render::viewmodel`, RFC 0013 amendment 20). Nothing changes if it returns an error (an out-of-range field of view or near
     /// plane, or a draw with a stale or unknown mesh, a wrong-length palette or a non-finite value).
     pub fn set_viewmodel(&mut self, viewmodel: Option<ViewModel>) -> Result<(), RenderError> {
-        self.world
-            .set_viewmodel(&self.device, &self.queue, viewmodel)
+        self.world.set_viewmodel(&self.device, viewmodel)
     }
 
     /// Fog the world from the next frame on (`None`: no fog; RFC 0013 amendment 4). The sky is not fogged unless
@@ -2326,7 +2380,7 @@ impl Renderer {
             .set_viewmodel_particles(&self.device, &self.queue, frame)
     }
 
-    /// Draw the outlines of skinned instances as they are posed now, in white on black, each into its own tile of `side`
+    /// Draw the outlines of skinned instances as the next picture poses them, white on black, each into a tile of `side`
     /// pixels of one texture, for shadows (RFC 0013 amendment 39, T04-011). As many as fit are drawn, the first ones;
     /// `None`: nothing was. The texture is good until the next call or until the world is dropped.
     pub fn draw_outlines(

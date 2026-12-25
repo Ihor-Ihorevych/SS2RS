@@ -128,7 +128,10 @@ fn viewmodel_draw(
         tint: RED,
         alpha_cutoff: None,
         transform,
-        palette: skeleton.model_transforms(&skeleton.rest_pose()).unwrap(),
+        palette: skeleton
+            .model_transforms(&skeleton.rest_pose())
+            .unwrap()
+            .into(),
         bounds: Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0)),
         lightmap: None,
         shade: None,
@@ -332,7 +335,7 @@ fn an_invalid_viewmodel_is_refused_and_nothing_changes() {
         "a zero near plane"
     );
     let mut short = good.clone();
-    short.palette = Vec::new();
+    short.palette = Vec::new().into();
     assert!(
         r.set_viewmodel(Some(ViewModel {
             draws: vec![short],
@@ -511,7 +514,7 @@ fn a_viewmodel_given_again_is_posed_anew_without_being_built_anew() {
     let vm = |mesh, x: f32, bone_y: f32, tint| {
         let place = Mat4::from_translation(Vec3::new(x, 0.0, -2.0));
         let mut draw = viewmodel_draw(mesh, &skeleton, place);
-        draw.palette = vec![Mat4::from_translation(Vec3::new(0.0, bone_y, 0.0))];
+        draw.palette = vec![Mat4::from_translation(Vec3::new(0.0, bone_y, 0.0))].into();
         draw.tint = tint;
         Some(ViewModel {
             draws: vec![draw],

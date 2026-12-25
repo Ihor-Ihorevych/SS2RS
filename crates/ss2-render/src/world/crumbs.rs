@@ -19,6 +19,7 @@ use super::{
     coverage_write_mask, multisample,
 };
 use crate::context::RenderError;
+use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
 
 /// One part of a crumb model: a mesh with its look (like a [`super::WorldBatch`] without instances).
@@ -239,7 +240,7 @@ impl CrumbsGpu {
     /// The camera bind group must be set on `pass` already.
     pub(super) fn encode(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut Drawing<'_>,
         meshes: &[GpuMesh],
         eye: Vec3,
         frustum: &Frustum,
@@ -270,8 +271,8 @@ impl CrumbsGpu {
                         let mesh = &meshes[part.mesh as usize];
                         pass.set_bind_group(1, &part.material, &[]);
                         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone());
+                        pass.set_index_buffer(mesh.indices.slice(..));
+                        pass.draw_indexed(0..mesh.index_count, run.instances.clone());
                     }
                 }
             }

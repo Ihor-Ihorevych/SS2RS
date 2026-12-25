@@ -106,7 +106,7 @@ fn draw(mesh: SkinnedMeshHandle, palette: Vec<Mat4>) -> SkinnedDraw {
         tint: RED,
         alpha_cutoff: None,
         transform: Mat4::from_translation(Vec3::new(0.0, 0.0, DEPTH)),
-        palette,
+        palette: palette.into(),
         // Generous: these tests are not about culling (T04-048), so the bar must never be culled by it.
         bounds: Aabb::new(Vec3::splat(-10.0), Vec3::splat(10.0)),
         lightmap: None,
@@ -542,6 +542,90 @@ fn a_draw_held_from_the_last_set_is_not_built_again() {
     assert!(before.pixels == after.pixels && r.skinned_count() == 2);
 }
 
+/// T03-104: the draws after the first few are given alone; the first ones stay where they were moved to, posed as they
+/// were, and the picture is the one of the whole list given anew, the light of parts that stand together included.
+#[test]
+fn a_pool_whose_start_stays_draws_as_one_given_whole() {
+    let _gpu = gpu_test_guard();
+    let (Some(mut kept), Some(mut whole)) = (offscreen(), offscreen()) else {
+        return;
+    };
+    let lamp = || SceneLight {
+        colour: 0xC0_C0C0,
+        ambient: 0x20_2020,
+        dark: false,
+        intensity: 1.0,
+        rotation: Quat::IDENTITY,
+        position: Vec3::new(-1.0, 2.0, 0.0),
+        kind: SceneLightKind::Point {
+            hot_spot: 0.5,
+            fall_off: 9.0,
+            cone: 7.0,
+            soft: 7.0,
+        },
+    };
+    let s = skeleton();
+    let rest = s.model_transforms(&s.rest_pose()).unwrap();
+    let mut pose = s.rest_pose();
+    pose[1].rotation = Quat::from_rotation_z(FRAC_PI_2);
+    let bent = s.model_transforms(&pose).unwrap();
+    let placed = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, DEPTH));
+    let bar_at = |mesh, x: f32, tint: [f32; 4]| SkinnedDraw {
+        transform: placed(x),
+        tint,
+        ..draw(mesh, rest.clone())
+    };
+    let white = [1.0, 1.0, 1.0, 1.0];
+    let mut meshes = Vec::new();
+    for r in [&mut kept, &mut whole] {
+        r.set_lights(Some(vec![lamp()])).unwrap();
+        let small = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+        let mut long = skinned_bar(&s);
+        for v in &mut long.vertices {
+            v.position[1] *= 3.0;
+        }
+        let long = r.create_skinned_mesh(&long).unwrap();
+        r.set_skinned(vec![bar_at(small, -0.7, white), bar_at(small, 0.0, RED)])
+            .unwrap();
+        meshes.push((small, long));
+    }
+    let picture = |r: &mut Renderer| {
+        r.render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap()
+            .pixels
+    };
+    // What comes and goes after the two: nothing, one, one that stands exactly where the first was given and is lit
+    // with it, and nothing again.
+    for (after, x) in [
+        (None, 0.0),
+        (Some(0.7), 0.1),
+        (Some(-0.7), 0.2),
+        (None, 0.3),
+    ] {
+        let after_them = |long| after.map(|x| bar_at(long, x, [0.0, 1.0, 0.0, 1.0]));
+        let list: Vec<SkinnedDraw> = after_them(meshes[0].1).into_iter().collect();
+        kept.set_skinned_after(2, &list).unwrap();
+        let (small, long) = meshes[1];
+        let mut list = vec![bar_at(small, -0.7, white), bar_at(small, 0.0, RED)];
+        list.extend(after_them(long));
+        whole.set_skinned(list).unwrap();
+        // The second has been moved and bent since; the list given whole has to be told again.
+        whole.set_bone_palette(1, &bent).unwrap();
+        whole.set_skinned_transform(1, placed(x)).unwrap();
+        if after.is_none() && x == 0.0 {
+            kept.set_bone_palette(1, &bent).unwrap();
+        }
+        kept.set_skinned_transform(1, placed(x)).unwrap();
+        assert_eq!(kept.skinned_count(), whole.skinned_count());
+        assert!(picture(&mut kept) == picture(&mut whole), "{after:?}");
+    }
+    assert!(
+        kept.set_skinned_after(3, &[]).is_err(),
+        "only two are there"
+    );
+    assert_eq!(kept.skinned_count(), 2);
+}
+
 /// T09-281: a palette given with `set_bone_palette_shared` shows exactly what `set_bone_palette` shows, also for a
 /// draw that was out of the view when it was given and is brought into it later, and an immediate palette given after
 /// a shared one wins.
@@ -639,6 +723,12 @@ fn an_outline_is_drawn_into_its_tile_and_darkens_what_it_is_laid_on() {
         instances: 0..1,
         view_projection,
     };
+    // T03-104: asked for twice before a picture is drawn, the later ones are what it shows.
+    let nothing = crate::Outline {
+        instances: 0..0,
+        ..outline.clone()
+    };
+    r.draw_outlines(64, &[nothing.clone(), nothing]).unwrap();
     let atlas = r
         .draw_outlines(64, &[outline.clone(), outline.clone()])
         .unwrap()
