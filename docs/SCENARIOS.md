@@ -195,6 +195,57 @@ SS2_FIGHTS=Kleer,Tank SS2_FIGHTS_ONLY=fights \
 All characters take about two minutes. Two runs of one build give the same lines, so its best use is to run it before and
 after a change to the AI, the attacks or the movement, and to compare the two.
 
+## How the rides drive
+
+Two tools (T09-872) take every ride the player can sit in (the 42 campaign levels' placed ones and what their spawners
+bring: turrets, hover craft, the saucer, the ball, the dinosaurs, the helicopter, the air fighter) and drive each one,
+without a window.
+
+`crates/ss2-game/src/every_ride_tests.rs` puts each kind on a flat floor with the real files and seats the player in it:
+
+- its **files**: speeds, turn rates, accelerations, the flight rules, each gun's period, blast and barrel decline;
+- its **drive**: full ahead, let go, back, the sides, the view turned, jump and crouch, then **against a wall**
+  (`wall`): speed and turn rate measured against the file, height, tilt;
+- its **guns** (`guns`): fired at a wall at 10, 50 and 150 m: where the shots land against the crosshair (the middle of
+  the view the game aims from and draws, the camera behind the ride, not the rider's eye), the rate, the scatter;
+- its **ends** (`ends`): hurt to half and to twice its health, what becomes of the rider;
+- **`dies`**: the world hurts him for more than he has while he sits in it (the ride takes the hit and is destroyed; where
+  the seat says so he dies with it or is hurt himself): the view, the body, the seat, the respawn with the weapon in
+  hand, getting in again;
+- **`saves`**: `save_state` and `load_state` while he sits in it, then driving on and getting out;
+- **`guest`**: a second player of a host (a replica on his own machine) gets in, steers, turns the view, shoots at a
+  wall, gets out, with the seat already taken for the host's own player;
+- **`scene`**: a camera scene begins while he sits in it and ends again.
+
+`crates/ss2-app/src/campaign_rides_tests.rs` does the same in the real level, in its own place (the app, no window): the
+use text and reach from twelve places round it, boarding, where the seat and the camera stand (a wall between them, the
+camera inside the ride's own hit shapes), the weapons put away, the drive, getting out. When the ride, or the rider with
+it, is moved by a scene, a respawn or a script, it says so and stops measuring (a jump of more than 20 m in a frame).
+
+```sh
+SS2_RIDES=HoverFighter,Dino SS2_RIDES_ONLY=drive \
+  cargo test -p ss2-game --lib every_ride_on_a_flat_floor -- --nocapture
+SS2_RIDES_LEVEL=5_2_seasidetownapproaching SS2_RIDES_PHASES=offer,drive \
+  cargo test -p ss2-app --lib every_ride_driven -- --nocapture
+```
+
+| Variable | Tool | Meaning | Default |
+|---|---|---|---|
+| `SS2_RIDES` | game | parts of the ride files' names, comma separated, or `all` | none: does nothing |
+| `SS2_RIDES_ONLY` | game | `list`, `drive`, `wall`, `guns`, `ends`, `dies`, `saves`, `guest` or `scene` | all of them |
+| `SS2_RIDES_METRES` | game | the distances of the wall the guns fire at | 10,50,150 |
+| `SS2_RIDES_SECONDS` | game, app | how long a gun fires (game), how long the last drive step, full ahead on, lasts (app) | 3 (game), 8 (app) |
+| `SS2_RIDES_TRACE` | game, app | every n-th frame, with `wall` only (game), or any value for every 6th frame (app): where the ride is and how it moves | 0: not |
+| `SS2_RIDES_LEVEL` | app | level names, comma separated, or `all` | none: does nothing |
+| `SS2_RIDES_PHASES` | app | `list`, `offer`, `drive`, `ends` | all of them |
+| `SS2_RIDES_ONLY` | app | parts of ride file names | all |
+| `SS2_RIDES_NUMBER` | app | only rides with these numbers of the level's list | all |
+| `SS2_RIDES_ALL` | app | drive every ride of a kind, not the first of each in a level | the first |
+| `SS2_RIDES_PART` | app | `i/n`: every n-th level from number `i` | all |
+
+The census of the 42 levels takes about 14 minutes; one ride in its level 30 seconds to a few minutes. It judges
+nothing and fails only on a panic. What it prints is game content: keep it out of the repository.
+
 ## What the weapons do
 
 `crates/ss2-game/src/what_weapons_do_tests.rs` (T09-874) puts every weapon of the player against every character the
@@ -379,3 +430,30 @@ co-op host and so on), and which of them grew.
 | `again` | One level `SS2_EVENING_TIMES` (20) times over by each way of starting it again: Restart Level, a quick load, and the main menu and back. |
 
 `SS2_EVENING_ALL=1` also prints the lists that went up and down. Memory is asked of PowerShell, so the tool is for Windows.
+
+## The boss fights
+
+`every_boss_fight` (`crates/ss2-app/src/boss_fights_tests.rs`, data-gated, `#[ignore]`, does nothing unless `SS2_BOSSES` is
+set) plays the end boss of every world (`1_8`, `2_6`, `3_5`, `4_4`, `5_7`, `6_5`, `7_7`) without a window, with a bot that
+shoots as a player can, and prints as the fight goes what a person would see: the bar (the script's title and the
+character's own name), the music, the boss's state, its attacks, what hurts the player, the helpers, the items the arena
+gives, the ammunition spent, and how the fight ends (the boss dies once, the level goes on, score and statistics).
+
+```sh
+SS2_DATA_DIR=... SS2_BOSSES=kwongo SS2_BOSSES_STAGE=fight cargo test --release -p ss2-app --lib every_boss_fight -- --ignored --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_BOSSES` | parts of the names (`kwongo`, `zumzum`, `chan`, `kleer`, `dragon`, `transformer`, `pyramid`), comma separated, or `all` | none: the test does nothing |
+| `SS2_BOSSES_STAGE` | `fight`, `death`, `wound`, `hit`, `leave`, `save`, `join`, `list` (see the file's header) | `fight` |
+| `SS2_BOSSES_MAX` | game seconds a fight may last | 1500 |
+| `SS2_BOSSES_LOADOUT` | `minigun` (refilled at each place), `arena` (what the arena gives, nothing refilled) or `full` | `minigun` |
+| `SS2_BOSSES_PLAYERS`, `SS2_BOSSES_DIFFICULTY` | players the fight starts with; `Tourist` to `Serious` | 1, the profile's |
+
+The stages after `fight` run the fight once to count its changes (a state, the boss turning vulnerable or not, a
+phase event), then once more for each change with the action done at that change. The bot is a stand-in where a person
+would dodge: it is put at a place with a clear line to the boss (a teleport), its health is kept at the most, the
+Kleerofski bot shoots the diamond hands shut, the Dragon bot sits in the crossbow turret, the Transformer bot flies the
+helicopter and the Pyramid bot flies the fighter, with the ride mended below half (counted). A fight takes a few
+seconds to some minutes of wall time (the Transformer longest).

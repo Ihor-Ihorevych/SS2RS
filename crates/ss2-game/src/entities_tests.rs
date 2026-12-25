@@ -7263,6 +7263,42 @@ fn only_a_wide_boss_hull_walks_free() {
     assert!(!puppet.walks_free());
 }
 
+/// T09-873: the Pyramid stands in `7_7_mental` from its first chapter, long before its script registers it as the boss:
+/// a hull that wide is out of the crowd all the same, and nobody within its 252 m is pushed out or stopped.
+#[test]
+fn a_huge_hull_walks_free_before_it_is_registered() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        puppet_record(1, 100, 100, 0, 0),
+        puppet_record(2, 100, 100, 0, 0),
+    ]);
+    let (huge, near) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    {
+        let huge = world.puppet_mut(huge).unwrap();
+        assert!(!huge.script.boss);
+        huge.position = Vec3::ZERO;
+        huge.hull.radius = 252.0;
+        assert!(huge.walks_free());
+        huge.hull.radius = 20.0;
+        assert!(
+            !huge.walks_free(),
+            "an ordinary hull of 20 m that is no boss is a body of the crowd"
+        );
+        huge.hull.radius = 252.0;
+    }
+    world.puppet_mut(near).unwrap().position = Vec3::new(10.0, 0.0, 0.0);
+    for _ in 0..30 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let at = world.puppet(near).unwrap().position;
+    assert!(
+        (at.x - 10.0).abs() < 1e-3 && at.z.abs() < 1e-3,
+        "pushed to {at}"
+    );
+}
+
 /// T09-309: a corpse sinks with the timing of its puppet's own configuration, and its disappear
 /// effect has the size the file sets.
 #[test]

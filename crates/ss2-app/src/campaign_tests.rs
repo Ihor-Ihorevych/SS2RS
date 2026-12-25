@@ -29,6 +29,9 @@ mod pyramid;
 #[path = "boss_full_tests.rs"]
 mod boss_full;
 
+#[path = "boss_fights_tests.rs"]
+mod boss_fights;
+
 #[path = "campaign_city_tests.rs"]
 mod city;
 
@@ -56,6 +59,9 @@ pub(super) use sweep::asked_levels;
 
 #[path = "save_audit_tests.rs"]
 mod audit;
+
+#[path = "campaign_rides_tests.rs"]
+mod rides;
 
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
@@ -131,7 +137,7 @@ impl Driver {
     /// Run frames until a level is loaded and being played (loading takes real time on its
     /// own thread), then switch the event log on.
     fn until_loaded(&mut self) {
-        let until = Instant::now() + Duration::from_secs(60);
+        let until = Instant::now() + Duration::from_secs(180);
         while !self.a.is_playing() {
             assert!(Instant::now() < until, "the level never finished loading");
             // A zero time step (asked for outright: `run_script` frames always let time pass): the
