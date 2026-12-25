@@ -123,7 +123,7 @@ use crate::level_session::{
     shade_look, skinned_part_uvs, skinned_refraction,
 };
 use crate::script_anim::{Action, Base, Faded, Fades, Layers, ScriptAnims, base_pose, lay_over};
-use ss2_game::spine_look::{Look, LookParams};
+use ss2_game::spine_look::LookParams;
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -860,9 +860,6 @@ struct Slot {
     posed: Option<(Moment, Arc<[Mat4]>)>,
     /// `player` is its seat's sitting or moving clip: it rides (T09-169, [`rider::seat_clip`]).
     seated: bool,
-    /// Where a walking character's model and look are turned (T09-103); `None` before its first frame, on a seat,
-    /// knocked out or dead.
-    look: Option<Look>,
 }
 
 impl Slot {
@@ -902,7 +899,6 @@ impl Slot {
                 self.moving = old.moving;
                 self.body = old.body;
                 self.seated = old.seated;
-                self.look = old.look;
             }
             (None, Some(_)) => self.fades.replace(old.layers(), died),
             (_, None) => {}
@@ -1163,7 +1159,6 @@ pub(crate) fn rebuild(
                 blended: None,
                 posed: None,
                 seated: false,
-                look: None,
             },
         );
         report.resolved += 1;
@@ -1200,7 +1195,6 @@ pub(crate) fn rebuild(
                 blended: None,
                 posed: None,
                 seated: false,
-                look: None,
             },
         );
     }
@@ -1303,23 +1297,18 @@ pub(crate) fn pose(
         // every tick, and without this the draw stayed where the last `rebuild` put it while the
         // real puppet attacked from somewhere else (or from behind a wall).
         // T09-103: the model of a walking character follows its body at a turn a second at most, and its look goes
-        // to what it looks at.
-        let looker = model.look.as_ref().zip(world.puppet(id)).filter(|(_, p)| {
-            slot.living_intent.is_some()
-                && seat_clip.is_none()
-                && !p.fixed_mount
-                && p.anim != AnimIntent::KnockedOut
-        });
+        // to what it looks at. T09-871: the simulation says how (`PuppetRuntime::aiming`), the one answer that the
+        // barrels, the blows and what a shot meets go by too; a rider's upper body turns on its seat.
         let (mut turned, mut bend) = (0.0, (0.0, 0.0));
-        slot.look = looker.map(|(params, puppet)| {
-            let front = puppet.model_transform.transform_vector3(Vec3::NEG_Z);
-            let body = ss2_game::facing::heading_of(front);
-            let mut look = slot.look.unwrap_or_else(|| Look::ahead(body, time));
-            look.step(&params.limits, body, world.look_direction(id), time);
-            turned = look.model_offset(body);
-            bend = look.bend(&params.limits);
-            look
-        });
+        if slot.living_intent.is_some()
+            && model.look.is_some()
+            && let Some(puppet) = world
+                .puppet(id)
+                .filter(|p| p.anim != AnimIntent::KnockedOut)
+        {
+            let aiming = puppet.aiming();
+            (turned, bend) = (aiming.model, aiming.bend);
+        }
         if seat_clip.is_none()
             && let Some(moved) = moved_transform(slot, world.puppet(id), turned)
         {
@@ -2283,7 +2272,6 @@ mod tests {
             blended: None,
             posed: None,
             seated: false,
-            look: None,
         };
         let mut old = slot(true);
         old.living_intent = Some(AnimIntent::AttackMelee);
@@ -2349,7 +2337,6 @@ mod tests {
             blended: None,
             posed: None,
             seated: false,
-            look: None,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id), 0.0), None);
@@ -2559,7 +2546,6 @@ mod tests {
                 blended: None,
                 posed: None,
                 seated: false,
-                look: None,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);
@@ -2663,7 +2649,6 @@ mod tests {
             blended: None,
             posed: None,
             seated: false,
-            look: None,
         };
         let mut draws = PuppetDraws::default();
         draws
