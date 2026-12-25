@@ -1652,6 +1652,11 @@ fn small_enemy() -> u8 {
 /// (`entities_ride_kicks`, T09-262).
 const ORDINARY_BOSS_RADIUS: f32 = 3.5;
 
+/// T09-873: a hull wider than this (the Pyramid's is 252 m, Kwongo's 129 m) is no body of the crowd whether or not its
+/// script has registered it as the boss yet: the Pyramid stands in the level from its first chapter, and its cylinder
+/// would shove every character within 250 m and make every other one look that far for neighbours.
+const HUGE_BODY_RADIUS: f32 = 30.0;
+
 /// What a puppet model's default mechanism gives: the hull it collides with, every primitive
 /// hull of it and its mass.
 type ModelHulls = (
@@ -1821,7 +1826,8 @@ impl PuppetRuntime {
     /// Whether nothing stops this puppet on its way: a boss whose model hull is wider than
     /// [`ORDINARY_BOSS_RADIUS`] (T09-262; **stand-in**, the hull of such a boss catches on the scenery).
     fn walks_free(&self) -> bool {
-        self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS
+        self.hull.radius > HUGE_BODY_RADIUS
+            || (self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS)
     }
 
     /// Whether a closing door or mover puts this puppet out of its way (T09-132). Never one that

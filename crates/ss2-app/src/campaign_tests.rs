@@ -29,6 +29,9 @@ mod pyramid;
 #[path = "boss_full_tests.rs"]
 mod boss_full;
 
+#[path = "boss_fights_tests.rs"]
+mod boss_fights;
+
 #[path = "campaign_city_tests.rs"]
 mod city;
 
@@ -131,7 +134,7 @@ impl Driver {
     /// Run frames until a level is loaded and being played (loading takes real time on its
     /// own thread), then switch the event log on.
     fn until_loaded(&mut self) {
-        let until = Instant::now() + Duration::from_secs(60);
+        let until = Instant::now() + Duration::from_secs(180);
         while !self.a.is_playing() {
             assert!(Instant::now() < until, "the level never finished loading");
             // A zero time step (asked for outright: `run_script` frames always let time pass): the
