@@ -114,3 +114,19 @@ InputEvent::FileDropped(PathBuf)   // one event per dropped file or folder, in t
 - **Only the path.** No hover events, no contents, no check that it exists: the app decides what a path means.
 - **Implementation:** `ss2-platform` forwards winit's `WindowEvent::DroppedFile`; no new dependency, no `unsafe`. Platforms that report none (Android) never send it.
 - **The app owns the policy:** `ss2-app` hands it to the first-run wizard only; with no wizard showing it is dropped.
+
+### Amendment 3: the keys that were missing (T10-170)
+
+The platform dropped the numeric pad, Caps Lock, Num Lock, Scroll Lock, Pause, the menu key and the extra key beside the left Shift of a
+European keyboard, so none of them could be bound, and the numeric pad's Enter confirmed nothing. A compatible addition (`KeyCode` is
+`#[non_exhaustive]`, no name changes, saved bindings read as before):
+
+```rust
+KeyCode::{IntlBackslash, Numpad0..Numpad9, NumpadEnter, NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide, NumpadDecimal,
+          CapsLock, NumLock, ScrollLock, Pause, ContextMenu}
+KeyCode::is_enter(self) -> bool    // Enter or NumpadEnter
+```
+
+- **Positions, as ever:** `Numpad8` is that key whether Num Lock is on or off; the digit it types arrives as `InputEvent::Text`.
+- **Not named:** Print Screen and the Windows keys, which the system keeps for itself, and media keys.
+- `bindings.toml` with one of these names, read by an older build: that action keeps its standard keys there, the others are read (T10-168).

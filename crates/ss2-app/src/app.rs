@@ -2979,7 +2979,7 @@ impl App {
                     ..
                 } => TextEdit::Backspace,
                 InputEvent::Key {
-                    key: KeyCode::Enter,
+                    key: KeyCode::Enter | KeyCode::NumpadEnter,
                     pressed: true,
                     repeat: false,
                 } => TextEdit::Finish(true),

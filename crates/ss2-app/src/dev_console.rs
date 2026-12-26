@@ -461,7 +461,7 @@ fn console_key(key: KeyCode) -> Option<ConsoleKey> {
         KeyCode::Home => ConsoleKey::Home,
         KeyCode::End => ConsoleKey::End,
         KeyCode::Tab => ConsoleKey::Tab,
-        KeyCode::Enter => ConsoleKey::Enter,
+        KeyCode::Enter | KeyCode::NumpadEnter => ConsoleKey::Enter,
         KeyCode::PageUp => ConsoleKey::PageUp,
         KeyCode::PageDown => ConsoleKey::PageDown,
         KeyCode::Escape => ConsoleKey::Escape,
