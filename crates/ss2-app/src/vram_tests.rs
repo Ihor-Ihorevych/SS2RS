@@ -418,8 +418,11 @@ fn vram() {
 }
 
 /// A still of each level at a tier (`SS2_VRAM=stills`), to put the picture of one build beside another's: the level is entered,
-/// the simulation does not move (frames of no time), and the app's own screenshot is taken. `SS2_VRAM_STILLS` is the folder and
+/// the player stands still for two seconds, and the app's own screenshot is taken. `SS2_VRAM_STILLS` is the folder and
 /// `SS2_VRAM_TAG` the first part of the file names (`new` unless set).
+/// The frames of a still pass the time of a frame at 60 a second (one of no time leaves the level covered).
+const FRAME: Duration = Duration::from_nanos(16_666_667);
+
 fn stills(dir: &std::path::Path) {
     let out = std::path::PathBuf::from(
         std::env::var("SS2_VRAM_STILLS")
@@ -448,8 +451,8 @@ fn stills(dir: &std::path::Path) {
         for id in &ids {
             wait_for_the_card();
             rig.enter(id);
-            for _ in 0..40 {
-                rig.frame(Duration::ZERO);
+            for _ in 0..120 {
+                rig.frame(FRAME);
             }
             let tmp = out.join("tmp");
             let _ = std::fs::remove_dir_all(&tmp);
@@ -458,7 +461,7 @@ fn stills(dir: &std::path::Path) {
             // The app takes a picture only where it has a window to take it of.
             rig.app.test_canvas =
                 ss2_ui::Canvas::fit(ss2_ui::CANVAS_W as u32, ss2_ui::CANVAS_H as u32);
-            rig.frame(Duration::ZERO);
+            rig.frame(FRAME);
             rig.app.test_canvas = None;
             let started = Instant::now();
             let taken = loop {
@@ -484,7 +487,7 @@ fn stills(dir: &std::path::Path) {
                 if started.elapsed() > Duration::from_secs(20) {
                     break None;
                 }
-                rig.frame(Duration::ZERO);
+                rig.frame(FRAME);
                 std::thread::sleep(Duration::from_millis(50));
             };
             match taken {

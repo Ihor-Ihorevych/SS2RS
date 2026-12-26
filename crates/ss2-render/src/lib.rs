@@ -76,6 +76,7 @@ pub use bloom::DEFAULT_BLOOM_BIAS;
 pub use context::*;
 pub use debug_lines::push_debug_labels;
 pub use gamma::GammaRamp;
+pub use guarded::{Full as SmallCard, pretend_over as pretend_small_card};
 pub use hud_frame::push_hud_frame;
 pub use image_diff::*;
 pub use nine_slice::*;

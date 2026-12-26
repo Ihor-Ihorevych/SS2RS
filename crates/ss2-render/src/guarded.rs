@@ -254,14 +254,12 @@ fn null_pipeline(
 /// without a full card: `SS2_GPU_REFUSE_OVER_MIB=64` and a level at 3840x2160 show what each size does.
 pub const REFUSE_OVER_ENV: &str = "SS2_GPU_REFUSE_OVER_MIB";
 
-#[cfg(test)]
 thread_local! {
     static OVER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// The size in bytes over which an object is refused, from [`REFUSE_OVER_ENV`] (whole MiB, one or more) or a test.
 fn refuse_over() -> Option<u64> {
-    #[cfg(test)]
     if let Some(bytes) = OVER.with(std::cell::Cell::get) {
         return Some(bytes);
     }
@@ -287,17 +285,16 @@ fn pretend_full(bytes: u64) -> Option<wgpu::Error> {
         })
 }
 
-/// For tests: objects over `bytes` are refused as out of memory until this is dropped.
-#[cfg(test)]
-pub(crate) struct Full;
-
-#[cfg(test)]
-pub(crate) fn pretend_over(bytes: u64) -> Full {
+/// For tests, here and of an owner that has to answer a card without room: objects over `bytes` are refused as out of memory, on
+/// this thread, until the returned guard is dropped. Nothing is filled; the refusal is made in our own code.
+pub fn pretend_over(bytes: u64) -> Full {
     OVER.with(|o| o.set(Some(bytes)));
     Full
 }
 
-#[cfg(test)]
+/// What [`pretend_over`] gives back: the refusal ends when it is dropped.
+pub struct Full;
+
 impl Drop for Full {
     fn drop(&mut self) {
         OVER.with(|o| o.set(None));

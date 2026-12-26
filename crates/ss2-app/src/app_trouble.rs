@@ -169,6 +169,39 @@ mod tests {
         );
     }
 
+    /// The frame loop's own answer to a card that has no room for a level: the player is back at the list with a plain sentence,
+    /// and the program goes on (a card that is lost is the other case, above). The card is not filled: what is over a byte is
+    /// refused as out of memory in our own code.
+    #[test]
+    fn a_level_the_card_refuses_is_left_by_the_frame_loop_and_the_program_goes_on() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let Ok(mut renderer) = ss2_render::Renderer::new_offscreen((160, 100)) else {
+            eprintln!("SKIPPED (no GPU adapter)");
+            return;
+        };
+        renderer.set_offscreen_frames(true);
+        let mut a = app();
+        a.renderer = Some(renderer);
+        a.stats = Some(crate::frame_stats::FrameStats::new());
+        let _small = ss2_render::pretend_small_card(1);
+        a.start_level = Some(TEST_ROOM_ID.to_string());
+        let until = Instant::now() + Duration::from_secs(30);
+        while !matches!(a.phase, Some(Phase::Picking(_))) {
+            assert!(Instant::now() < until, "the list of levels never came back");
+            assert!(!a.exit, "a card with no room must not end the program");
+            frame(&mut a, Duration::from_millis(16));
+            // A window would draw the frame; this one is drawn by hand.
+            a.redraw();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(a.failure.is_none());
+        let Some(Phase::Picking(picker)) = &a.phase else {
+            unreachable!();
+        };
+        let note = picker.note().expect("a sentence over the list");
+        assert!(note.contains("graphics memory"), "{note}");
+    }
+
     #[test]
     fn a_level_that_does_not_load_says_why_once() {
         assert_eq!(
