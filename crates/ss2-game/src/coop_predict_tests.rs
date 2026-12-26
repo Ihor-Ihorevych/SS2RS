@@ -199,10 +199,163 @@ fn late_snapshots_extrapolate_for_150_ms_and_then_hold() {
     let p = i.placement(1, t).unwrap();
     assert!(matches!(i.sample(1, t), Sample::Extrapolated(_)));
     assert!((p.feet.x - 4.0).abs() < 0.05, "{p:?}");
-    // 300 ms past: held at the last snapshot, not run away.
+    // 300 ms past: held where the guess ended (150 ms on: 3 m further), not run away and not snapped back (T08-123).
     let t = tick_time_us(12) + 300_000;
     assert!(matches!(i.sample(1, t), Sample::Stale(_)));
-    assert!((i.placement(1, t).unwrap().feet.x - 2.0).abs() < 1.0e-3);
+    assert!((i.placement(1, t).unwrap().feet.x - 5.0).abs() < 0.05);
+    let before = i.placement(1, tick_time_us(12) + 150_000).unwrap();
+    assert!(
+        (i.placement(1, t).unwrap().feet - before.feet).length() < 0.05,
+        "no step at the end of the guess"
+    );
+}
+
+/// T08-123: a runner at 20 m/s whose render time is found 50 ms ahead every tenth frame (a late snapshot, then the
+/// next on time) was drawn a metre further in that frame; with the even clock the step is that of the time that passed.
+#[test]
+fn a_running_puppet_is_not_drawn_with_a_step_when_the_found_render_time_jitters() {
+    use ss2_net::snapshots::RenderSlew;
+    let mut i = RemoteInterpolator::<u8, PlayerPose>::default();
+    for tick in 0..240u32 {
+        i.push_all(tick, &[(1, pose(tick as f32 * 20.0 / 60.0))]);
+    }
+    let frame = 16_667u64;
+    let mut clock = RenderSlew::default();
+    let (mut raw_worst, mut even_worst) = (0.0f32, 0.0f32);
+    let (mut raw_before, mut even_before) = (None::<f32>, None::<f32>);
+    for f in 0..180u64 {
+        let now = 2_000_000 + f * frame;
+        // The found render time: the real run, 50 ms ahead for 3 frames out of every 10, then back.
+        let found = now - 1_000_000 + if f % 10 < 3 && f > 20 { 50_000 } else { 0 };
+        let even = clock.update(now, found);
+        for (time, before, worst) in [
+            (found, &mut raw_before, &mut raw_worst),
+            (even, &mut even_before, &mut even_worst),
+        ] {
+            let x = i.placement(1, time).unwrap().feet.x;
+            if let Some(was) = *before {
+                *worst = worst.max((x - was).abs());
+            }
+            *before = Some(x);
+        }
+    }
+    assert!(
+        raw_worst > 1.0,
+        "found afresh the runner steps over a metre: {raw_worst}"
+    );
+    assert!(
+        even_worst < 0.5,
+        "made even he steps no more than a frame and a quarter's run: {even_worst}"
+    );
+}
+
+/// T08-123: a runner whose guessed place turns out to be 2 m wrong (it stopped; the guess ran on) was drawn back there in
+/// one frame; now the difference slides away over a quarter of a second.
+#[test]
+fn a_wrong_guess_slides_to_the_right_place_instead_of_stepping() {
+    let dt = 1.0 / 60.0;
+    let mut ease = Ease::new(Vec3::ZERO);
+    let mut x = 0.0f32;
+    // 30 frames at 15 m/s: nothing to ease.
+    for _ in 0..30 {
+        x += 15.0 * dt;
+        assert_eq!(ease.next(Vec3::new(x, 0.0, 0.0), dt), Vec3::ZERO);
+    }
+    // The right place is 2 m back (the runner stood still and the guess ran on), and stays.
+    let right = x - 2.0;
+    let mut drawn = x;
+    let mut worst = 0.0f32;
+    for frame in 0..30 {
+        let shown = right + ease.next(Vec3::new(right, 0.0, 0.0), dt).x;
+        worst = worst.max((drawn - shown).abs());
+        drawn = shown;
+        if frame == 14 {
+            assert!(
+                (shown - right).abs() < 0.5,
+                "a quarter of a second on, {shown} against {right}"
+            );
+        }
+    }
+    assert!(
+        worst < 0.6,
+        "no step over what a frame of the run and the slide make: {worst}"
+    );
+    assert!(
+        (drawn - right).abs() < 0.05,
+        "and it is there: {drawn} against {right}"
+    );
+}
+
+/// T08-123: the replica draws what it eases, both the place and the matrix of the model, and forgets a puppet that is gone.
+#[test]
+fn the_replica_eases_the_places_and_the_matrices_of_its_puppets_together() {
+    let mut world = RemoteWorld::default();
+    let frame = 16_667u64;
+    let mut drawn = Vec::new();
+    for f in 0..70u64 {
+        // A runner at 15 m/s that is truly 2 m back from frame 20 on, and a still one that goes at frame 30.
+        let x = if f < 20 {
+            f as f32 * 0.25
+        } else {
+            19.0 * 0.25 - 2.0
+        };
+        let mut bodies = vec![(
+            1u64,
+            BodyPose::of(
+                Vec3::new(x, 0.0, 0.0),
+                &Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
+            ),
+        )];
+        if f < 30 {
+            bodies.push((
+                2,
+                BodyPose::of(
+                    Vec3::new(5.0, 0.0, 0.0),
+                    &Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+                ),
+            ));
+        }
+        world.ease_puppets(&mut bodies, 1_000_000 + f * frame);
+        let (_, runner) = bodies[0];
+        assert!(
+            (runner.position.x - runner.translation.x).abs() < 1.0e-5,
+            "the place and the matrix stay together"
+        );
+        drawn.push(runner.position.x);
+    }
+    let last = drawn.len() - 1;
+    let worst = drawn
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 0.6, "a step of {worst} m");
+    assert!(
+        (drawn[last] - (19.0 * 0.25 - 2.0)).abs() < 0.05,
+        "it ends where it truly is: {}",
+        drawn[last]
+    );
+    assert_eq!(world.ease.len(), 1, "the one that is gone has no ease left");
+}
+
+#[test]
+fn a_fast_but_even_mover_and_a_teleport_are_not_eased() {
+    let dt = 1.0 / 60.0;
+    let mut ease = Ease::new(Vec3::ZERO);
+    // 80 m/s is 1.3 m a frame: a surprise only if the step changes (the first step from rest is one).
+    let mut x = 80.0 * dt;
+    let _ = ease.next(Vec3::new(x, 0.0, 0.0), dt);
+    for frame in 0..200 {
+        x += 80.0 * dt;
+        let offset = ease.next(Vec3::new(x, 0.0, 0.0), dt);
+        if frame >= 150 {
+            // The slide of the first step is over, and the even run asks for none.
+            assert!(offset.length() < 1.0e-3, "{offset:?}");
+        }
+    }
+    // A teleport (over 5 m): the drawn place is the true one at once.
+    assert_eq!(ease.next(Vec3::new(x + 40.0, 0.0, 0.0), dt), Vec3::ZERO);
+    // And what follows a teleport is eased from nothing.
+    assert_eq!(ease.next(Vec3::new(x + 40.0, 0.0, 0.0), dt), Vec3::ZERO);
 }
 
 #[test]

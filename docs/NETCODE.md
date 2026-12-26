@@ -284,6 +284,15 @@ steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot
 colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a
 puppet that is already dead cannot be hit).
 
+**What is drawn and what is judged (T08-123).** The render time of a client (`NetClientLink::render_time_us`) runs evenly now
+(`RenderSlew`: it follows the time found afresh each frame by at most a quarter of the time that passed, and is taken at once when it is
+200 ms off), and `view_tick` is made from that same time, so the drawn place and the judged one are still of one tick; on an even link
+the two clocks are the same number, frame for frame. A puppet whose guess was wrong, or whose last record was lost, slides to its
+right place (`Ease`, time constant 0.1 s) instead of stepping; for that quarter of a second what the guest sees is the right place
+plus the part that is left of the slide (2 m at first for a rhino that stopped, 0.9 m after 0.1 s, under 0.2 m after 0.25 s), and a shot at it
+is judged at the right place: it can pass that far beside it. It happens to an enemy a few times in a hundred seconds of play on a
+phone's link, and not on an even one.
+
 **Projectiles a shot can shoot down (T09-786).** `LagHistory` also keeps, for the same 16 ticks, where each solid projectile in flight was. Inside `with_rewound_world` a hitscan shot, beam or saw of a remote seat (`fire_weapon_shot_from`) meets those projectiles at the positions of its `view_tick` (`LagHistory::missiles_as_seen`), and one that was made after that tick is not there for it; the damage it deals goes to the live projectile. Not rewound: the blasts of a remote player's rockets (they are judged where the blast is, as the other blasts) and the ray bullets of a ride. Nothing is sent: the host already has the history.
 
 | Weapon kind of a remote seat | Where the hit is resolved | Rewound |
@@ -363,8 +372,9 @@ rewound casts with 4 seats and 100 puppets took 0.33 s in a debug build (0.33 ms
 | Event | Effect | Handled by |
 |---|---|---|
 | a packet is lost | nothing visible: inputs and events repeat, the next snapshot replaces the state | redundancy |
-| snapshots arrive late | remote entities extrapolate for up to 100 ms, then hold still (`Sample::Stale`: show a connection warning) | `SnapshotBuffer` |
-| the delay rises (jitter) | the picture holds for the difference, then continues | `RenderClock` |
+| snapshots arrive late | remote entities extrapolate for up to 150 ms, then hold still where the guess ended (`Sample::Stale`: show a connection warning; T08-123: they held at the newest snapshot, which snapped a runner back by the whole guess) | `SnapshotBuffer` |
+| the delay rises, or a snapshot comes early or late (jitter) | the clock the picture is drawn at runs on evenly: it follows the one found afresh each frame by at most a quarter of the time that passed (T08-123: found afresh it stepped by the jitter, a running enemy 1 to 1.5 m in one frame, and a shot was judged against the same stepping time) | `RenderSlew` (`NetClientLink::render_time_us`) |
+| the last record of an enemy that stopped is lost (the guess ran on, the host tells again after 7 snapshots) | the drawn place slides to the right one over about a quarter of a second, not in one frame; a step of 5 m or more is a teleport and is not eased (T08-123) | `Ease` (`RemoteWorld::ease_puppets`) |
 | an entity teleports or respawns | a jump, not a streak | `SnapshotFlags::teleport` |
 | an event is older than the log keeps | skipped, not waited for | `EventReceiver` |
 | a client floods or forges inputs | refused and counted; a kick policy can use the count | `InputBuffer`, T08-021 |
