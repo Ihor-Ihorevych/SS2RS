@@ -27,6 +27,7 @@ use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::finger;
 use crate::geometry::{CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
+use crate::side_actions::{draw_finger_back, finger_back};
 use crate::theme;
 
 /// Width of the list.
@@ -91,6 +92,8 @@ pub struct LevelPicker {
     scroll: usize,
     /// Row under a pointer press, if any.
     pressed: Option<usize>,
+    /// The press landed on [`finger_back`].
+    pressed_back: bool,
     /// While the scroll bar's thumb is dragged: how far below the thumb's top it was grabbed.
     dragging: Option<f32>,
     /// Wheel movement not yet turned into whole rows (trackpads send fractions of a notch).
@@ -126,6 +129,7 @@ impl LevelPicker {
             focus,
             scroll: 0,
             pressed: None,
+            pressed_back: false,
             dragging: None,
             wheel_rest: 0.0,
             note: None,
@@ -214,6 +218,7 @@ impl LevelPicker {
                     self.drag_thumb_to(p.y - grab);
                     return None;
                 }
+                self.pressed_back = finger_back().is_some_and(|r| r.contains(p));
                 self.pressed = self.level_row_at(p);
                 if self.pressed.is_some() {
                     self.focus = self.pressed;
@@ -224,6 +229,11 @@ impl LevelPicker {
                     return None;
                 }
                 let pressed = self.pressed.take();
+                if std::mem::take(&mut self.pressed_back)
+                    && finger_back().is_some_and(|r| r.contains(p))
+                {
+                    return Some(PickerCommand::Back);
+                }
                 if pressed.is_some() && pressed == self.level_row_at(p) {
                     return self.start_focused();
                 }
@@ -413,6 +423,8 @@ impl LevelPicker {
             },
             text: Cow::Borrowed(if self.pad {
                 "A: play    Left/Right: a page    B: back"
+            } else if finger::on() {
+                "Tap a level to play it, drag the list to see the others."
             } else {
                 "Enter: play    Left/Right or wheel: scroll    Esc or right button: back"
             }),
@@ -422,6 +434,7 @@ impl LevelPicker {
             wrap: None,
             spans: Vec::new(),
         });
+        draw_finger_back(out);
     }
 
     fn start_focused(&self) -> Option<PickerCommand> {

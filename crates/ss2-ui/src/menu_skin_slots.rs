@@ -143,14 +143,6 @@ impl MenuSkin {
         }
 
         // The button bar.
-        let (bar_y, key, right) = (414.0, 20.0, 591.5);
-        let (end, start) = (HAlign::Right, HAlign::Left);
-        image(
-            out,
-            self.choose_key(),
-            shaped(right - key, bar_y, key, key),
-            WHITE,
-        );
         let select = match view.mode {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
@@ -158,29 +150,8 @@ impl MenuSkin {
             SlotMode::Mods => "on / off, left / right: order",
             SlotMode::Players => "throw out",
         };
-        let at = right - key - 4.0;
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say(page, select),
-            at,
-            bar_y + 2.0,
-            end,
-            PALE_BLUE,
-        );
-        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
-        let at = 54.5 + key + 4.0;
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say(page, "back"),
-            at,
-            bar_y + 2.0,
-            start,
-            PALE_BLUE,
-        );
+        self.draw_choose(page, select, 591.5, out);
+        self.draw_back(page, "back", 54.5, out);
 
         if let Some(ask) = &view.confirm {
             out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));

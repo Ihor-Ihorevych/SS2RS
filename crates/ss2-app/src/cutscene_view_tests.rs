@@ -4,6 +4,7 @@
 use super::*;
 use ss2_format_ans::{Animation, Key, TranslationTrack};
 use ss2_game::entities::GameplayWorld;
+use ss2_platform_api::KeyCode;
 use ss2_sim::{Record, RecordValue, Transform};
 
 fn near(a: f32, b: f32) -> bool {
@@ -507,9 +508,9 @@ fn the_skip_prompt_comes_with_a_press_and_goes() {
     let mut hint = SkipHint::default();
     assert_eq!(hint.step(0.1, true), None, "a scene watched in peace");
     hint.ask(jump);
-    assert_eq!(hint.step(0.1, true), Some(false));
+    assert_eq!(hint.step(0.1, true), Some(InHand::Keys));
     hint.ask(south);
-    assert_eq!(hint.step(SKIP_HINT_SECONDS, true), Some(true));
+    assert_eq!(hint.step(SKIP_HINT_SECONDS, true), Some(InHand::Pad));
     assert_eq!(hint.step(0.1, true), None);
     hint.ask(jump);
     assert_eq!(
@@ -518,4 +519,43 @@ fn the_skip_prompt_comes_with_a_press_and_goes() {
         "the scene is over, or may not be skipped"
     );
     assert_eq!(hint.step(0.1, true), None);
+}
+
+/// T03-112: on a phone the first tap says how a scene is skipped and the next one skips it; the thumbs of a player who has
+/// not noticed yet that the scene began do not.
+#[test]
+fn a_scene_is_skipped_by_two_taps_and_not_by_the_thumbs_that_play() {
+    use ss2_platform_api::TouchPhase::{Cancelled, Ended, Moved, Started};
+    let at = |x, y| Point::new(x, y);
+    let mut hint = SkipHint::default();
+    let tap = |hint: &mut SkipHint, now: f32| {
+        assert!(!hint.finger(1, Started, at(300.0, 400.0), now, 40.0));
+        hint.finger(1, Ended, at(310.0, 405.0), now + 0.1, 40.0)
+    };
+    assert!(!tap(&mut hint, 1.0), "the first one asks");
+    assert_eq!(hint.step(0.1, true), Some(InHand::Finger));
+    assert!(tap(&mut hint, 2.0), "the second one skips");
+    assert_eq!(hint.step(0.1, true), None);
+    // Too late: the prompt is gone, and the tap asks again.
+    assert!(!tap(&mut hint, 5.0));
+    let _ = hint.step(SKIP_HINT_SECONDS, true);
+    assert!(!tap(&mut hint, 9.0));
+
+    // A thumb on the stick, one that turns the view, one the system took away: no taps.
+    assert_eq!(
+        hint.step(0.1, true),
+        Some(InHand::Finger),
+        "it would skip now"
+    );
+    assert!(!hint.finger(2, Started, at(100.0, 600.0), 10.0, 40.0));
+    assert!(!hint.finger(2, Ended, at(100.0, 600.0), 11.0, 40.0), "held");
+    assert!(!hint.finger(3, Started, at(900.0, 600.0), 11.0, 40.0));
+    assert!(!hint.finger(3, Moved, at(990.0, 600.0), 11.1, 40.0));
+    assert!(!hint.finger(3, Ended, at(990.0, 600.0), 11.2, 40.0), "slid");
+    assert!(!hint.finger(4, Started, at(900.0, 600.0), 11.3, 40.0));
+    assert!(!hint.finger(4, Cancelled, at(900.0, 600.0), 11.4, 40.0));
+    assert!(!hint.finger(4, Ended, at(900.0, 600.0), 11.5, 40.0));
+    // A key was pressed on the way: a tap asks in its own words first.
+    hint.ask(Binding::Key(KeyCode::W));
+    assert!(!tap(&mut hint, 12.0));
 }

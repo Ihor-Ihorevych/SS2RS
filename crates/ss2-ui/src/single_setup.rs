@@ -21,6 +21,7 @@ use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::finger;
 use crate::geometry::{CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
+use crate::side_actions::{draw_finger_back, finger_back};
 use crate::theme;
 
 /// The values of the "enemy max multiplier" box, per cent.
@@ -108,6 +109,8 @@ pub struct SetupScreen {
     level: String,
     focus: usize,
     pressed: Option<usize>,
+    /// The press landed on [`finger_back`].
+    pressed_back: bool,
     /// The player has a pad in his hands: the last line names its buttons ([`SetupScreen::set_pad`]).
     pad: bool,
     /// With a finger, the first box in view and what a drag left of a row.
@@ -123,6 +126,7 @@ impl SetupScreen {
             level: level.to_string(),
             focus: START,
             pressed: None,
+            pressed_back: false,
             pad: false,
             first: 0,
             pan_rest: 0.0,
@@ -165,6 +169,7 @@ impl SetupScreen {
                 }
             }
             UiInput::PointerPressed(p) => {
+                self.pressed_back = finger_back().is_some_and(|r| r.contains(p));
                 self.pressed = self.row_at(p);
                 if let Some(row) = self.pressed {
                     self.focus = row;
@@ -172,6 +177,11 @@ impl SetupScreen {
             }
             UiInput::PointerReleased(p) => {
                 let pressed = self.pressed.take();
+                if std::mem::take(&mut self.pressed_back)
+                    && finger_back().is_some_and(|r| r.contains(p))
+                {
+                    return Some(SetupCommand::Back);
+                }
                 if let Some(row) = pressed.filter(|&r| self.row_at(p) == Some(r)) {
                     return self.activate(row);
                 }
@@ -380,11 +390,14 @@ impl SetupScreen {
         }
         let hint = if self.pad {
             "A: choose    Left/Right: change    B: back"
+        } else if finger::on() {
+            "Tap a box to change it, drag them to see the others."
         } else {
             "Enter: choose    Left/Right: change    Esc or right button: back"
         };
         let grey = Color([0.55, 0.55, 0.60, 1.0]);
         text(middle, HINT_Y, hint.into(), 28.0, grey, centre);
+        draw_finger_back(out);
     }
 }
 

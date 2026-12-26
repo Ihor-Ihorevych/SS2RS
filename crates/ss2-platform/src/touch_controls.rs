@@ -792,6 +792,11 @@ impl TouchControls {
         self.claim(at).is_some()
     }
 
+    /// Whether a finger landing at `at` would press a button.
+    pub fn on_button(&self, at: Point) -> bool {
+        matches!(self.claim(at), Some(Owner::Button(_)))
+    }
+
     /// One report about a finger, at time `now` (seconds on any steady clock).
     pub fn event(&mut self, id: u64, phase: TouchPhase, at: Point, now: f32) {
         let claim = self.claim(at);

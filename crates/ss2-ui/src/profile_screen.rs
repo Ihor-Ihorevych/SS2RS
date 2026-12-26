@@ -216,7 +216,7 @@ fn visible() -> usize {
 
 /// The "back" entry of the button bar, for the pointer.
 pub fn back_rect() -> Rect {
-    crate::finger::taller(stretched(48.5, 408.5, 90.0, 32.0))
+    crate::side_actions::bar_back(crate::side_actions::BAR_LEFT)
 }
 
 /// The state of the profile list.

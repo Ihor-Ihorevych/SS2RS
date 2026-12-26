@@ -25,6 +25,29 @@ use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
 use crate::weapon_keys::SLOT_ACTIONS;
 
+/// What the player plays with, for the lines that name the way to do something (T10-166, T03-112).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InHand {
+    /// The keyboard and the mouse.
+    #[default]
+    Keys,
+    /// A gamepad.
+    Pad,
+    /// The buttons on the screen.
+    Finger,
+}
+
+impl InHand {
+    /// `pad` while a gamepad is in use, else `touch` when the touch controls are on: a pad attached to a phone comes first.
+    pub(crate) fn of(touch: bool, pad: bool) -> Self {
+        match (pad, touch) {
+            (true, _) => Self::Pad,
+            (false, true) => Self::Finger,
+            (false, false) => Self::Keys,
+        }
+    }
+}
+
 /// What a saved `bindings.toml` knows of the standard bindings: raise it with every line added to [`ADDED`].
 const REVISION: i64 = 1;
 
@@ -663,12 +686,22 @@ impl KeyMap {
             .unwrap_or_else(|| fallback.to_owned())
     }
 
-    /// What a prompt calls the way to `action`: the button of the pad while one is in use (`pad`) and has one for it, else
-    /// the key or mouse button.
-    pub(crate) fn prompt_name(&self, action: &str, pad: bool, fallback: &str) -> String {
-        pad.then(|| self.pad_names(action).into_iter().next())
-            .flatten()
-            .unwrap_or_else(|| self.first_name(action, fallback))
+    /// What a prompt calls the way to `action`: the button on the screen or that of the pad when that is what the player has
+    /// in the hands and there is one for it, else the key or mouse button.
+    pub(crate) fn prompt_name(&self, action: &str, hand: InHand, fallback: &str) -> String {
+        let button = match hand {
+            InHand::Keys => None,
+            InHand::Pad => self.pad_names(action).into_iter().next(),
+            InHand::Finger => match action {
+                FIRE => Some("FIRE"),
+                ALT_FIRE => Some("ALT FIRE"),
+                USE => Some("USE"),
+                JUMP => Some("JUMP"),
+                _ => None,
+            }
+            .map(str::to_owned),
+        };
+        button.unwrap_or_else(|| self.first_name(action, fallback))
     }
 
     /// Replace the keyboard and mouse bindings of `action` by `keys`; the gamepad buttons stay.

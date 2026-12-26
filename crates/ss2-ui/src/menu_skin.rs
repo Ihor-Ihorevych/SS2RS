@@ -321,12 +321,12 @@ pub(crate) fn item_rects(screen: ScreenId, scroll: usize) -> Option<Vec<Rect>> {
 pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
     let x = match screen {
         ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty | ScreenId::About => {
-            48.5
+            crate::side_actions::BAR_LEFT
         }
         ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Cheats => 169.0,
         _ => return None,
     };
-    Some(finger::taller(stretched(x, 408.5, 90.0, 32.0)))
+    Some(crate::side_actions::bar_back(x))
 }
 
 /// A rectangle of the original screen, stretched to the canvas.
@@ -678,12 +678,7 @@ impl MenuSkin {
 
     /// A text of the screen `page` in the language in force.
     fn say<'a>(&self, page: &str, text: &'a str) -> Cow<'a, str> {
-        let text = if self.pad.get() {
-            bar::pad_words(text)
-        } else {
-            text
-        };
-        menu_text(&self.strings, page, text)
+        menu_text(&self.strings, page, self.in_hand(text))
     }
 
     /// Draw `menu`'s screen into `out` (canvas units, appended) with the original's layout. `false`, and
@@ -794,42 +789,16 @@ impl MenuSkin {
         }
 
         // The button bar: what Enter and Escape do.
-        let (bar_y, key) = (414.0, 20.0);
-        let small = DESCRIPTION_SCALE * 0.8;
         let boxed = matches!(
             screen,
             ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::GameOver | ScreenId::Cheats
         );
         let right = if boxed { 465.0 } else { 591.5 };
-        let enter = shaped(right - key, bar_y, key, key);
-        image(out, self.choose_key(), enter, WHITE);
-        let at = right - key - 4.0;
-        let (end, start) = (HAlign::Right, HAlign::Left);
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say(page_of(screen), "select"),
-            at,
-            bar_y + 2.0,
-            end,
-            PALE_BLUE,
-        );
+        self.draw_choose(page_of(screen), "select", right, out);
         // The game-over menu is the bottom of its stack: Escape has nowhere to go back to.
         if !matches!(screen, ScreenId::Title | ScreenId::GameOver) {
             let left = if boxed { 175.0 } else { 54.5 };
-            image(out, self.back_key(), shaped(left, bar_y, key, key), WHITE);
-            let at = left + key + 4.0;
-            Self::text(
-                out,
-                verdana,
-                small,
-                &self.say(page_of(screen), "back"),
-                at,
-                bar_y + 2.0,
-                start,
-                PALE_BLUE,
-            );
+            self.draw_back(page_of(screen), "back", left, out);
         }
         if screen == ScreenId::Difficulty {
             self.draw_side(page_of(screen), Side::First, "F1 settings", out);
@@ -1060,36 +1029,8 @@ impl MenuSkin {
         );
 
         // The button bar.
-        let (bar_y, key) = (414.0, 20.0);
-        let right = 591.5;
-        image(
-            out,
-            self.choose_key(),
-            shaped(right - key, bar_y, key, key),
-            WHITE,
-        );
-        let (end, start) = (HAlign::Right, HAlign::Left);
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say("Options", "select"),
-            right - key - 4.0,
-            bar_y + 2.0,
-            end,
-            PALE_BLUE,
-        );
-        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say("Options", "back"),
-            54.5 + key + 4.0,
-            bar_y + 2.0,
-            start,
-            PALE_BLUE,
-        );
+        self.draw_choose("Options", "select", 591.5, out);
+        self.draw_back("Options", "back", 54.5, out);
 
         if let Some(prompt) = &view.confirm {
             out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));

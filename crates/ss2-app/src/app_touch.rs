@@ -122,6 +122,9 @@ pub(crate) fn events_for(
 /// nothing and clicks nothing.
 const NOWHERE: f32 = -1.0e5;
 
+/// How far a finger may slide in the tap that skips a scene, as a share of the window's height.
+const TAP_SLOP: f32 = 0.04;
+
 /// The mouse events an action of a menu finger comes to (a scroll is none: the list takes it). Pure, so that the sequence of
 /// a drag can be tested without an app.
 pub(crate) fn mouse_events(action: &MenuAction) -> Vec<InputEvent> {
@@ -259,8 +262,9 @@ impl App {
             bar_grabbed: self.profile_screen.is_none()
                 && self.slots.is_none()
                 && picker.is_some_and(LevelPicker::scrollbar_grabbed),
-            // The Controls tab waiting for a button takes a right click as a button to bind.
-            right_click: self.menu.options_capturing(),
+            // No screen takes a right click from a finger: the Controls tab, which waits for a button to bind, gives up when it
+            // is tapped (T03-112).
+            right_click: false,
         }
     }
 
@@ -439,12 +443,26 @@ impl App {
         };
         let now = self.clock.as_secs_f32();
         let page = self.netricsa_open();
+        let scene = !page && self.cutscene_is_view();
+        if scene
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && playing
+                .skip_hint
+                .finger(id, phase, Point::new(x, y), now, height as f32 * TAP_SLOP)
+        {
+            self.skip_cutscene();
+        }
         let controls = self.touch_controls_now((width, height), insets, page);
+        // A finger that lands on a button of a scene presses nothing: the buttons are not drawn (T03-112). One on the stick's or the
+        // view's part is followed, so that a thumb put down early walks when the scene is over.
+        let unseen = scene && phase == TouchPhase::Started && controls.on_button(Point::new(x, y));
         // With Netricsa's page open a finger off its button scrolls the page.
         if page && phase == TouchPhase::Started && !controls.claims(Point::new(x, y)) {
             return self.page_finger(id, phase, x, y);
         }
-        controls.event(id, phase, Point::new(x, y), now);
+        if !unseen {
+            controls.event(id, phase, Point::new(x, y), now);
+        }
         self.feed_touch_outputs()
     }
 
