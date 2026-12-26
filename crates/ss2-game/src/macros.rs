@@ -776,6 +776,17 @@ impl MacroRuntime {
             .collect()
     }
 
+    /// For tools (T07-100): each instance's entity, function, own variables and program, to walk the tree of what its script
+    /// does and after what.
+    pub fn programs(
+        &self,
+    ) -> impl Iterator<Item = (EntityId, &str, &BTreeMap<String, MacroValue>, &MacroProgram)> + '_
+    {
+        self.instances
+            .iter()
+            .map(|i| (i.entity, i.function.as_str(), &i.vars, &*i.program))
+    }
+
     /// The current tick.
     #[must_use]
     pub const fn tick(&self) -> u64 {

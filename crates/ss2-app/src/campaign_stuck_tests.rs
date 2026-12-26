@@ -874,7 +874,7 @@ fn scripted_with(texts: &[ss2_game::macros::ProgramText], name: &str) -> String 
     }
 }
 
-fn at(p: Vec3) -> String {
+pub(super) fn at(p: Vec3) -> String {
     format!("({:.1}, {:.1}, {:.1})", p.x, p.y, p.z)
 }
 
@@ -2049,3 +2049,6 @@ fn a_cell_is_known_from_its_neighbours() {
 
 #[path = "campaign_ways_tests.rs"]
 mod ways;
+
+#[path = "campaign_lifts_tests.rs"]
+pub(super) mod lifts;

@@ -105,6 +105,7 @@ mod author.
 
 ### Fixed
 
+- Jumping on a moving lift or platform works as in the original: you fly along with it and come down where you jumped, instead of being left behind or falling through a lift that goes up fast, and whoever jumps or walks off one keeps its speed (T07-100).
 - Co-op with four to eight players, seen in pictures: the names over the heads of players who stand together no longer lie on each other (they move apart, a long one is cut), the chat ends above the lines of the level's scripts and no longer shows the end of a message without its beginning, "Watching ..." stands on a dark strip clear of the script lines, the death lines are not drawn under the score table, and a very wide name is cut to its column of the table (T08-120).
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
 - Walking through a level, fires no longer blink between bright and dim, and a house, tower or wall that a level tints no longer changes colour in one step where it changes to its simpler model (T04-158).

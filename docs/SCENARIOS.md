@@ -681,6 +681,45 @@ lift or mover moves only when a script plays it, so a ride is followed only when
 that is not in the list of what a player brings about is taken as done only after everything else was tried, one at a time and the nearest to the
 place first (`taken as done (not walked to)`): a pair that is `ok` only through those says so in its line.
 
+### Every lift and every ride (T07-100)
+
+`every_lift_carries_him` (`campaign_lifts_tests.rs`, a child of `campaign_stuck_tests.rs`) lists the movers of a level a player can stand on whose
+clip moves them half a metre or more, and rides them in a real `PlaySession`: the player is put on it (or beside it), the events its script waits
+for are raised one after another until the clip runs, and he is followed to the end. `two_on_a_lift` (`campaign_lift_duo_tests.rs`, a child of
+`campaign_guest_tests.rs`) rides one of them with a host and a guest. Neither opens a window; both do nothing unless asked.
+
+| Line | Meaning |
+|---|---|
+| `LIFT RIDE`, `LIFT DECORATION`, `LIFT HARDLY MOVES` | the list: name and index, clip, the chapter it belongs to, which script starts it after what, the way (end against start, seconds, top speed, the biggest jolt between two frames, the turn), how many places there are to stand on it, its models. `DECORATION`: nobody can stand on it |
+| `LIFT HULL ...` | a static model whose own clip moves one of its hulls: these push, but do not carry sideways |
+| `LIFT still / walk / jump / edge ...` | one ride: `carried`, `carried, but slid`, `OFF IT`, `PUSHED THROUGH or left under it`, `could not stand on it`, `never started`, `DIED`; how it was started (`BY HAND`: nothing that the tool could raise started it), where he ended and where his place on it ended, when he was off it, and how far he walks from there towards the next chapter's place |
+| `LIFT late ...` | he stands beside it and it leaves: whether it comes back |
+| `LIFT save ...` | a save in the middle of the way, loaded into a second game that goes on beside the first |
+| `LIFT die ...` | he dies in the middle: where he and the lift are after the restart |
+| `LIFT DUO ...` | how far the guest's picture of himself is from his place on the lift, its biggest step in one frame, how far it is from the host's, where both ended |
+
+```sh
+SS2_LIFTS_LEVEL=5_6_skyislands SS2_LIFTS_HOW=still,jump SS2_LIFTS_SECONDS=230 \
+  cargo test --release -p ss2-app --lib every_lift_carries_him -- --nocapture
+SS2_LIFTS_DUO=both,host SS2_LIFTS_LEVEL=5_6_skyislands SS2_LIFTS_ONLY=AnimatedMover003#3 SS2_LIFTS_CLIP=Fly SS2_GUEST_LINK=phone \
+  cargo test --release -p ss2-app --lib two_on_a_lift -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_LIFTS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_LIFTS_HOW` | `list`, `still`, `walk`, `jump`, `edge`, `save`, `die`, `late`, or `all` | `list` |
+| `SS2_LIFTS_ONLY`, `SS2_LIFTS_CLIP`, `SS2_LIFTS_CHAPTER` | one mover (the start of `name#index`), one clip, the chapter to start from | every one, the first chapter whose start its script waits for |
+| `SS2_LIFTS_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_LIFTS_SECONDS` | the most seconds of one ride | 120 |
+| `SS2_LIFTS_FLOOD` | the most cells of the walk from his end | 200 |
+| `SS2_LIFTS_TRACE` | `n`: tell where he and his place are at every n-th tick | none |
+| `SS2_LIFTS_DUO` | who is on the lift when it goes: `both`, `host`, `guest` (the link is `SS2_GUEST_LINK`) | none: the test does nothing |
+
+The enemies are taken away and he is kept healthy, so only the ride is judged. A lift whose clip begins elsewhere is first brought there by
+playing the clip that ends there (`brought to its start by hand`). A jumper jumps once a second. What it prints is game content: keep it out of the
+repository.
+
 ## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
 
 Single stills cannot show a thing that flickers or pops, so this tool looks at a level the way a player does: a camera that

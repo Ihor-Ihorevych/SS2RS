@@ -621,7 +621,12 @@ impl PlaySession {
     fn stand_at(&mut self, tick: u32) {
         self.mechanisms_for(tick, true);
         let ground = self.walker.ground_collider();
-        self.rider = self.gameplay.rider_on(ground);
+        // In the air: the part he left, where it is now (T07-100).
+        self.rider = if self.walker.grounded {
+            self.gameplay.rider_on(ground)
+        } else {
+            self.rider.and_then(|on| self.gameplay.ride_again(on))
+        };
         self.door_rider = self.gameplay.door_rider_on(ground, self.walker.position);
     }
 

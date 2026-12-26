@@ -48,6 +48,9 @@ type Link = Bursty<Impaired<LoopbackTransport>>;
 #[path = "boss_duo_tests.rs"]
 mod duo;
 
+#[path = "campaign_lift_duo_tests.rs"]
+mod lift_duo;
+
 /// What can be asked of the tool from outside.
 struct Asks {
     /// The link of the guests.

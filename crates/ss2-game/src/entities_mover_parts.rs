@@ -488,6 +488,54 @@ impl GameplayWorld {
         ))
     }
 
+    /// For tools (T07-100): the mover whose motion detached placement `index` goes with (the nearest of its parents that is
+    /// one), `None` for a placement nothing carries.
+    #[must_use]
+    pub fn mover_of_part(&self, index: usize) -> Option<EntityId> {
+        let mut at = self.mover_parts.parts.get(index)?.carried?.entity;
+        for _ in 0..64 {
+            at = self.model.parent_of(at).ok()??;
+            if self.movers.contains_key(&at) {
+                return Some(at);
+            }
+        }
+        None
+    }
+
+    /// For tools (T07-100): the entity and the model file of detached placement `index`, and whether the hulls of its model
+    /// move with its clips (`anim_hulls`).
+    #[must_use]
+    pub fn mover_part_about(&self, index: usize) -> Option<(Option<EntityId>, &str, bool)> {
+        let part = self.mover_parts.parts.get(index)?;
+        Some((part.entity, part.model.as_str(), part.hulls.is_some()))
+    }
+
+    /// For tools (T07-100): where the mover `id` stands now, and where `seconds` into its clip `clip` it would stand.
+    #[must_use]
+    pub fn mover_placed(&self, id: EntityId, at: Option<(usize, f32)>) -> Option<Mat4> {
+        let now = matrix_of(&self.model.world_transform(id).ok()?);
+        let Some((clip, seconds)) = at else {
+            return Some(now);
+        };
+        let env = self.mover_envelopes.get(&id)?;
+        let anim = env.clips.get(clip)?;
+        let local =
+            crate::mechanisms::sample_mover_placement(seconds, false, anim, env.default_local);
+        let parent = match self.model.parent_of(id).ok()? {
+            Some(parent) => matrix_of(&self.model.world_transform(parent).ok()?),
+            None => Mat4::IDENTITY,
+        };
+        Some(parent * matrix_of(&local))
+    }
+
+    /// For tools (T07-100): the clips of the mover `id`, by the names scripts call them.
+    #[must_use]
+    pub fn mover_clips(&self, id: EntityId) -> &[ss2_format_ans::Animation] {
+        self.mover_envelopes
+            .get(&id)
+            .map_or(&[], |e| e.clips.as_slice())
+    }
+
     /// The models of the movers' parts, in the parts' order.
     pub(super) fn mover_part_models(&self) -> impl Iterator<Item = &str> {
         self.mover_parts.parts.iter().map(|p| p.model.as_str())
@@ -507,8 +555,8 @@ impl GameplayWorld {
     }
 
     /// The part whose box `collider` is. The boxes of a part that breaks or tells of hits carry
-    /// its entity's collider instead of a part's ([`Self::push_mover_part_colliders`]).
-    pub(super) fn part_of(&self, collider: ColliderId) -> Option<usize> {
+    /// its entity's collider instead of a part's (`push_mover_part_colliders`).
+    pub fn part_of(&self, collider: ColliderId) -> Option<usize> {
         mover_part_of_collider(collider).or_else(|| {
             self.mover_parts.parts.iter().position(|part| {
                 !self.mover_part_gone(part)
@@ -530,6 +578,11 @@ impl GameplayWorld {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// The part of `riding` where it is now (T07-100).
+    pub(crate) fn ride_again(&self, riding: Riding) -> Option<Riding> {
+        self.ride(riding.part)
     }
 
     /// A body now stands on part `part` (T07-061): remember where the part is.
