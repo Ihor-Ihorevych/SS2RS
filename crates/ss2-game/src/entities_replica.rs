@@ -109,8 +109,11 @@ pub struct PuppetNet {
     /// T08-089: how far the gun of a turret is tilted, thousandths of a radian, positive up.
     pub gun: i16,
     /// Host only (not sent): a boss, or one that attacks or plays a script; the relevancy filter
-    /// (T08-051) never sends such a puppet at a reduced rate.
+    /// (T08-051) never sends such a puppet at a reduced rate while a player is within
+    /// the filter's near range of it (T08-118: far away, one that attacks is told as any far one is).
     pub urgent: bool,
+    /// Host only (not sent): a boss; told at every snapshot wherever it is (T08-118).
+    pub boss: bool,
 }
 
 /// One item pickup, or one prop, as the host has it.
@@ -228,6 +231,7 @@ impl GameplayWorld {
                     .map_or(0, |slot| slot + 1),
                 tools: self.tools_net(p),
                 gun: (p.gun.pitch * 1000.0).round() as i16,
+                boss: p.script.boss,
                 urgent: p.script.boss
                     || p.ai.phase == crate::ai::AiPhase::Attack
                     || matches!(
@@ -307,6 +311,39 @@ impl GameplayWorld {
             partial: false,
             destroyed: Vec::new(),
         }
+    }
+
+    /// T08-118, for tools: why a replica could or could not make the spawnee `host` (of `spawner`, with the parameter
+    /// file `params`) of the host, in a line.
+    #[must_use]
+    pub fn replica_diag(&self, host: EntityId, spawner: EntityId, params: Option<&str>) -> String {
+        let kind = params.map_or(0, kind_hash);
+        let tied = self.replica_ids.get(&host.to_u64());
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            return format!(
+                "tied {tied:?}; spawner {} not known here (made ones {}, resolves {:?})",
+                spawner.to_u64(),
+                self.replica_ids.len(),
+                self.replica_resolve(spawner.to_u64())
+            );
+        };
+        let multi = setup
+            .extras
+            .multi
+            .as_ref()
+            .filter(|m| !m.templates.is_empty());
+        let kinds: Vec<u32> = multi.map_or_else(
+            || vec![template_kind(&setup.template)],
+            |m| m.templates.iter().map(|(r, _)| template_kind(r)).collect(),
+        );
+        format!(
+            "tied {tied:?}; spawner {} known, multi {}, template kinds {kinds:?}, host kind {kind}, unmade says {}",
+            spawner.to_u64(),
+            multi.is_some(),
+            self.replica_unmade
+                .iter()
+                .any(|(s, k)| *s == spawner.to_u64() && *k == kind)
+        )
     }
 
     /// The local entity standing for the host's `host` entity, made from the template of the

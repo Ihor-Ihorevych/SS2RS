@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_fx::pfx::{Effect, ParticleKind, ParticleTexture};
 use ss2_render_api::particles::{ParticleBlend, ParticleFrame};
-use ss2_render_api::transparency::{DrawItem, sort_draws};
+use ss2_render_api::transparency::{BlendMode, DrawItem, sort_draws};
 use ss2_render_api::{Camera, RenderId};
 
 use crate::effect::{RenderOrder, Shape};
@@ -348,9 +348,15 @@ impl ParticleSystem {
         stats
     }
 
-    /// Fill `out` with this frame's quads as `camera` sees them: emitters ordered by the draw sort (blended ones
-    /// farthest first, [`sort_draws`]), each emitter's particles in its own render order. The texture of a batch is a
-    /// key of [`ParticleSystem::textures`].
+    /// Fill `out` with this frame's quads as `camera` sees them: effects ordered by the draw sort (blended ones farthest
+    /// first, [`sort_draws`]) by the distance of each effect's own origin, each effect's emitters in the order its file lists
+    /// them, each emitter's particles in its own render order. The texture of a batch is a key of
+    /// [`ParticleSystem::textures`].
+    ///
+    /// The original draws an effect as one thing: it sorts the effects, and an effect draws its emitters one after the
+    /// other as it lists them. Sorting the emitters by where their particles are, as this did before T04-158, made a
+    /// fire's flame and its smoke change places from one frame to the next wherever their middles were nearly as far
+    /// from the camera as each other (the smoke covered the flame in one frame and lay behind it in the next).
     pub fn build_frame(&mut self, camera: &Camera, out: &mut ParticleFrame<u32>) {
         out.clear();
         self.draws.clear();
@@ -361,39 +367,36 @@ impl ParticleSystem {
             if entry.hidden {
                 continue;
             }
-            let fx = entry.instance.effect();
-            for (ei, (em, pe)) in entry
+            let drawn = entry
                 .instance
                 .emitters()
                 .iter()
-                .zip(&fx.particle_effects)
-                .enumerate()
-            {
-                if !em.stepped || em.particles.is_empty() {
-                    continue;
-                }
-                let centre = em.particles.iter().fold(Vec3::ZERO, |a, p| a + p.position)
-                    / em.particles.len() as f32;
-                let blend = ParticleBlend::from_gfu(pe.rendering.blend);
-                let id = self.draw_refs.len();
-                self.draw_refs.push((si as u32, ei as u16));
-                self.draws.push(DrawItem::new(
-                    RenderId(id as u64),
-                    blend.sort_mode(),
-                    entry.textures[ei].unwrap_or(u32::MAX),
-                    (centre - camera.position).dot(forward),
-                ));
+                .any(|em| em.stepped && !em.particles.is_empty());
+            if !drawn {
+                continue;
             }
+            let id = self.draw_refs.len();
+            self.draw_refs.push((si as u32, 0));
+            self.draws.push(DrawItem::new(
+                RenderId(id as u64),
+                BlendMode::Alpha,
+                0,
+                (entry.owner.placement.position - camera.position).dot(forward),
+            ));
         }
         sort_draws(&mut self.draws);
         let view = View::new(camera);
         for d in &self.draws {
-            let (si, ei) = self.draw_refs[d.id.0 as usize];
+            let (si, _) = self.draw_refs[d.id.0 as usize];
             let Some(entry) = &self.slots[si as usize].entry else {
                 continue;
             };
-            let ei = ei as usize;
-            push_emitter(out, &mut self.order, &view, self.now, entry, ei);
+            for (ei, em) in entry.instance.emitters().iter().enumerate() {
+                if !em.stepped || em.particles.is_empty() {
+                    continue;
+                }
+                push_emitter(out, &mut self.order, &view, self.now, entry, ei);
+            }
         }
     }
 }

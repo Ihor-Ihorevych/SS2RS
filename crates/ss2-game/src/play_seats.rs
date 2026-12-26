@@ -1125,6 +1125,10 @@ impl coop::CoopHost for PlaySession {
         super::coop_replication::encode_snapshot_budgeted(self, viewer)
     }
 
+    fn snapshots(&self, viewers: &[PlayerSlot]) -> Vec<Vec<u8>> {
+        super::coop_replication::encode_snapshots_budgeted(self, viewers)
+    }
+
     fn take_events(&mut self) -> Vec<Vec<u8>> {
         super::coop_replication::take_events(self)
     }
@@ -1133,3 +1137,8 @@ impl coop::CoopHost for PlaySession {
 #[cfg(test)]
 #[path = "play_coop_rules_tests.rs"]
 mod rules_tests;
+
+/// T08-119: a team of four.
+#[cfg(test)]
+#[path = "play_four_tests.rs"]
+mod four_tests;

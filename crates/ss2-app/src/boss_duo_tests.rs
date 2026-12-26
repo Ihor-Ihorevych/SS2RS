@@ -7,7 +7,7 @@
 //! `docs/SCENARIOS.md`.
 
 use super::super::boss_fights::{
-    BOSSES, Role, Watch, begin_on, boss_view, env, max_seconds, snapshot,
+    BOSSES, Role, Watch, begin_on, boss_view, env, hit_boss, max_seconds, snapshot,
 };
 use super::*;
 use ss2_game::coop::{held, pressed};
@@ -56,8 +56,13 @@ impl Play {
     }
 
     /// The input of one frame, as the app of a client makes it: the view absolute, the weapon, the tick looked at.
-    pub(super) fn input(&self, s: &PlaySession, render_time: Option<u64>) -> NetInput {
-        let me = s.player_info(GUEST);
+    pub(super) fn input(
+        &self,
+        s: &PlaySession,
+        seat: PlayerSlot,
+        render_time: Option<u64>,
+    ) -> NetInput {
+        let me = s.player_info(seat);
         let target = match self.aim {
             Aim::Puppet(host) => {
                 let g = s.gameplay();
@@ -94,6 +99,9 @@ impl Play {
 
 /// How the guest takes part in a fight.
 struct GuestBot {
+    /// The seat this bot plays (T08-119: the first guest is the one the roles of the Dragon, the Pyramid and the Transformer
+    /// are written for; the others of a pack only shoot with the minigun).
+    seat: PlayerSlot,
     place_until: f32,
     attempt: u32,
     /// The floor of the arena, for Kleerofski's hands.
@@ -114,11 +122,15 @@ struct GuestBot {
     toggle: bool,
     /// The Pyramid: how often the guest's fighter was mended.
     mended: u32,
+    /// T08-118: whether he was dead in the last frame (the press that brings him back is spent on the respawn, so he
+    /// lets go of fire for a frame once he lives).
+    was_dead: bool,
 }
 
 impl GuestBot {
-    fn new() -> Self {
+    fn new(seat: PlayerSlot) -> Self {
         Self {
+            seat,
             place_until: 0.0,
             attempt: 7,
             ground: 0.0,
@@ -131,13 +143,14 @@ impl GuestBot {
             board_look: Vec3::ZERO,
             toggle: false,
             mended: 0,
+            was_dead: false,
         }
     }
 
     /// The guest's minigun, filled (a stand-in as the host bot's refill is).
-    fn arm(run: &mut Run) {
+    fn arm_seat(run: &mut Run, seat: PlayerSlot) {
         let cap = ss2_game::weapon_data::ammo_cap(ss2_game::weapon_data::AmmoKind::Bullets);
-        if let Some(w) = run.d.playing_mut().seat_weapons.of_mut(GUEST) {
+        if let Some(w) = run.d.playing_mut().seat_weapons.of_mut(seat) {
             w.receive_weapon(MINIGUN);
             w.ammo_mut()
                 .set_cap(ss2_game::weapon_data::AmmoKind::Bullets, cap);
@@ -154,7 +167,7 @@ impl GuestBot {
             .d
             .playing_mut()
             .seat_weapons
-            .of_mut(GUEST)
+            .of_mut(self.seat)
             .map(|w| w.ammo().count(ss2_game::weapon_data::AmmoKind::Bullets));
         if let (Some(before), Some(now)) = (self.last_bullets, bullets)
             && now < before
@@ -162,9 +175,13 @@ impl GuestBot {
             self.spent += before - now;
         }
         self.last_bullets = bullets;
-        let ready = run.guests.iter().any(|g| g.seat == Some(GUEST.0))
-            && run.d.session().player_info(GUEST).is_some_and(|p| p.alive);
-        if ready {
+        let ready = run.guests.iter().any(|g| g.seat == Some(self.seat.0))
+            && run
+                .d
+                .session()
+                .player_info(self.seat)
+                .is_some_and(|p| p.alive);
+        if ready && self.seat == GUEST {
             match role {
                 Role::Pyramid => return self.pyramid(run),
                 Role::Dragon => return self.dragon(run),
@@ -172,8 +189,12 @@ impl GuestBot {
                 _ => {}
             }
         }
-        let alive = run.d.session().player_info(GUEST).is_some_and(|p| p.alive);
-        if run.guests.iter().all(|g| g.seat != Some(GUEST.0)) {
+        let alive = run
+            .d
+            .session()
+            .player_info(self.seat)
+            .is_some_and(|p| p.alive);
+        if run.guests.iter().all(|g| g.seat != Some(self.seat.0)) {
             return play;
         }
         let now = run.time();
@@ -181,9 +202,14 @@ impl GuestBot {
             // A dead player presses fire to come back, after a look at the screen.
             let since = *self.dead_since.get_or_insert(now);
             play.fire = now - since > 2.0;
+            self.was_dead = true;
             return play;
         }
         self.dead_since = None;
+        if self.was_dead {
+            self.was_dead = false;
+            return play;
+        }
         play.weapon = Some(MINIGUN);
         let Some((id, at, _, _, boss_alive, invulnerable, ..)) = boss_view(&run.d) else {
             return play;
@@ -199,7 +225,7 @@ impl GuestBot {
                 let feet = run
                     .d
                     .session()
-                    .player_info(GUEST)
+                    .player_info(self.seat)
                     .map_or(Vec3::ZERO, |p| p.feet);
                 g.diamond_hands()
                     .filter(|h| h.health() > 0)
@@ -216,7 +242,7 @@ impl GuestBot {
         let feet = run
             .d
             .session()
-            .player_info(GUEST)
+            .player_info(self.seat)
             .map_or(Vec3::ZERO, |p| p.feet);
         if self.ground == 0.0 {
             self.ground = feet.y + 0.5;
@@ -246,10 +272,10 @@ impl GuestBot {
             run.d
                 .playing_mut()
                 .session
-                .as_seat(GUEST, |s| s.teleport(to));
+                .as_seat(self.seat, |s| s.teleport(to));
             self.attempt = next + 1;
             self.place_until = now + 4.0;
-            Self::arm(run);
+            Self::arm_seat(run, self.seat);
         }
         let _ = id;
         play.aim = if hand.is_some() {
@@ -468,6 +494,15 @@ enum Stage {
     BothDie,
     /// The guest goes (his link ends) at the change.
     GuestLeaves,
+    /// T08-118: the host has spent his lives and dies: he stays dead, the guest goes on alone.
+    HostOut,
+    /// T08-118: the guest has spent his lives and dies: he stays dead, the host goes on alone.
+    GuestOut,
+    /// T08-118: both have spent their lives and die: the team is out, the host's screen says so, and after a while
+    /// he takes "Continue playing" with the keys.
+    Wipe,
+    /// T08-118: the boss is given one hit of 10 through the damage path, and what it makes of it is printed.
+    Hit,
 }
 
 impl Stage {
@@ -479,6 +514,10 @@ impl Stage {
             "hdie" => Self::HostDies,
             "bdie" => Self::BothDie,
             "gleave" => Self::GuestLeaves,
+            "hit" => Self::Hit,
+            "hout" => Self::HostOut,
+            "gout" => Self::GuestOut,
+            "wipe" => Self::Wipe,
             _ => return None,
         })
     }
@@ -510,9 +549,23 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
     })?;
     // The host's own fight bot, as the single player's tool has it.
     let (mut w, mut bot) = begin_on(&mut run.d, level);
-    let mut gb = GuestBot::new();
+    // T08-118: a death waits for the fire key, as in the game (the single player's tool respawns at once, which made
+    // the host die again and again in the place where he fell).
+    run.d.playing_mut().session.set_respawn_on_fire(true);
+    bot.keep_moving = env("SS2_DUO_STILL").is_none();
+    let mut gb = GuestBot::new(GUEST);
+    // T08-119: a pack of more guests (`SS2_GUEST_PACK`) shoots with the minigun beside the first one.
+    let mut pack: Vec<GuestBot> = (2..=asks.pack.max(1))
+        .map(|n| GuestBot::new(PlayerSlot(n as u8)))
+        .collect();
     if stage != Stage::Join {
-        run.join("Ann");
+        for name in super::PACK.iter().take(if stage == Stage::Fight {
+            asks.pack.max(1)
+        } else {
+            1
+        }) {
+            run.join(name);
+        }
     }
     let mut step = 0u64;
     let started = Instant::now();
@@ -523,6 +576,7 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
     let mut marked = 0usize;
     let mut check_at: Vec<(f32, String)> = Vec::new();
     let mut ended_the_level = false;
+    let mut continued = false;
     let mut next_who = 0.0;
     let shooters = env("SS2_DUO_SHOOTERS").unwrap_or_else(|| "both".into());
     while run.d.on_level() && run.time() < cap {
@@ -545,6 +599,9 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
                 "DUO WHO t={time:.0}: boss at {boss_at:.0?}; {}",
                 run.who_line()
             );
+            if env("SS2_DUO_DIAG").is_some() {
+                eprintln!("DUO DIAG t={time:.0}: {}", run.diag_line());
+            }
         }
         if let Some(i) = check_at.iter().position(|(t, _)| *t <= time) {
             let (_, what) = check_at.remove(i);
@@ -587,6 +644,50 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
                 }
             }
         }
+        // T08-118: a team out of lives reads "Game over"; after a while the host takes "Continue playing".
+        if stage == Stage::Wipe
+            && let Some(t) = done_at
+            && !continued
+            && run.d.session().game_over()
+            && time > t + 4.0
+        {
+            continued = true;
+            w.say(
+                &run.d,
+                &format!(
+                    "WIPE game over now; {}; {}",
+                    snapshot(&run.d),
+                    run.who_line()
+                ),
+            );
+            for (key, what) in [
+                (KeyCode::Escape, "the menu"),
+                (KeyCode::Enter, "Continue playing"),
+                (KeyCode::ArrowLeft, "the left answer"),
+                (KeyCode::Enter, "Yes"),
+            ] {
+                run.d.key(key, true);
+                run.d.key(key, false);
+                w.say(
+                    &run.d,
+                    &format!(
+                        "WIPE pressed {what}: screen {:?}, playing {}, game over {}",
+                        run.d.a.menu.screen(),
+                        run.d.playing().is_some(),
+                        run.d.playing().is_some_and(|p| p.session.game_over())
+                    ),
+                );
+            }
+            w.say(
+                &run.d,
+                &format!(
+                    "WIPE after continue; {}; {}",
+                    snapshot(&run.d),
+                    run.who_line()
+                ),
+            );
+            run.mark_line("after the team's continue");
+        }
         let Some(now) = run.before_frame() else {
             ended_the_level = true;
             break;
@@ -599,6 +700,18 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
         for g in &mut run.guests {
             if g.seat == Some(GUEST.0) {
                 g.play = Some(play.clone());
+            }
+        }
+        for other in &mut pack {
+            let play = if shooters == "host" {
+                Play::idle()
+            } else {
+                other.decide(&mut run, bot.role)
+            };
+            for g in &mut run.guests {
+                if g.seat == Some(other.seat.0) {
+                    g.play = Some(play.clone());
+                }
             }
         }
         let ok = if shooters == "guest" {
@@ -658,6 +771,120 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
 }
 
 impl Run {
+    /// T08-118: where one thing of the host (by its id) is, snapshot by snapshot: what the host's filter made of it for
+    /// the first guest, what the host knows of it being sent and confirmed, and what the guest has of it. The part
+    /// after the first bar is what is compared from one frame to the next.
+    fn trace_line(&self, h: u64) -> String {
+        let id = EntityId::from_u64(h);
+        let Some(g) = self.guests.first() else {
+            return "no guest".into();
+        };
+        let slot = PlayerSlot(g.seat.unwrap_or(1));
+        let host = self.d.session();
+        let hg = host.gameplay();
+        let there = hg.puppet(id).map(|p| (p.alive, p.position)).or_else(|| {
+            hg.alive_items()
+                .find(|i| i.entity == id)
+                .map(|i| (true, i.position))
+        });
+        let gg = g.s.gameplay();
+        let local = gg.replica_local_id(h);
+        let mapped = local != id;
+        let has = gg.puppet(local).is_some() || gg.alive_items().any(|i| i.entity == local);
+        let verdict = host.coop_verdict(slot).map_or("none".to_string(), |v| {
+            format!(
+                "snap {} {} {} age {} wanted {:?} chosen {} forced {} B of pool {} B",
+                v.snap,
+                v.class,
+                if v.known {
+                    if v.changed { "changed" } else { "same" }
+                } else {
+                    "new"
+                },
+                v.age,
+                v.wanted.map(|(m, s)| (m, s.round())),
+                v.chosen,
+                v.forced_bytes,
+                v.pool_bytes
+            )
+        });
+        let sent = host.coop_sent_in(slot, id);
+        let st = g.rt.link().endpoint().stats();
+        let host_dist = host
+            .player_info(PlayerSlot(0))
+            .zip(there)
+            .map(|(p, (_, at))| p.feet.distance(at).round());
+        let guest_dist = host
+            .player_info(slot)
+            .zip(there)
+            .map(|(p, (_, at))| p.feet.distance(at).round());
+        let diag = hg.puppet(id).map_or_else(String::new, |p| {
+            gg.replica_diag(id, hg.spawner_of(id), p.params_path.as_deref())
+        });
+        let acks = self.d.a.coop.as_ref().and_then(|c| c.host_acks(slot.0));
+        format!(
+            "host has {:?} dist host/guest {host_dist:?}/{guest_dist:?} | verdict: {verdict} | sent/had/latest {sent:?} | guest mapped {mapped} has {has} | guest says [{diag}] | host {} | transport acks {acks:?} | link whole {} delta {} thrown away {}, (last tick, applied, refused) {:?}",
+            there.map(|t| t.0),
+            host.coop_ack_state(slot),
+            st.full_snapshots,
+            st.delta_snapshots,
+            st.dropped_deltas,
+            g.s.replica_progress()
+        )
+    }
+
+    /// T08-118: what each player can do to the fight right now (weapon, ammunition, whether the fire key is thought
+    /// down, whether a hand or the boss can be hit from where he stands) and what the hands are.
+    fn diag_line(&mut self) -> String {
+        let guest_ammo = self.d.playing_mut().seat_weapons.of_mut(GUEST).map(|w| {
+            (
+                w.current(),
+                w.ammo().count(ss2_game::weapon_data::AmmoKind::Bullets),
+            )
+        });
+        let s = self.d.session();
+        let g = s.gameplay();
+        let mut out = String::new();
+        let host = s.player_info(PlayerSlot(0));
+        out += &format!(
+            "host firing {} weapon {:?} bullets {:?} camera {}",
+            self.d.firing,
+            self.d
+                .playing()
+                .and_then(|p| p.weapons.as_ref())
+                .and_then(|w| w.current()),
+            self.d
+                .playing()
+                .and_then(|p| p.weapons.as_ref())
+                .map(|w| w.ammo().count(ss2_game::weapon_data::AmmoKind::Bullets)),
+            g.current_camera().is_some()
+        );
+        out += &format!("; guest weapon/bullets {guest_ammo:?}");
+        let boss_at = boss_view(&self.d).map(|b| (b.1, b.2, b.5, b.6));
+        for (who, slot) in [("host", PlayerSlot(0)), ("guest", GUEST)] {
+            if let Some(p) = s.player_info(slot) {
+                let line_to_boss = boss_at.as_ref().map(|b| self.d.can_shoot_from(p.feet, b.0));
+                out += &format!("; {who} feet {:.0?} line to boss {line_to_boss:?}", p.feet);
+            }
+        }
+        let _ = host;
+        let hands: Vec<String> = g
+            .diamond_hands()
+            .map(|h| {
+                let feet = host.as_ref().map_or(Vec3::ZERO, |p| p.feet);
+                format!(
+                    "hand {} hp {} at {:.0?} (host line {})",
+                    h.entity.to_u64(),
+                    h.health(),
+                    h.centre,
+                    self.d.can_shoot_from(feet, h.centre)
+                )
+            })
+            .collect();
+        out += &format!("; boss {boss_at:?}; hands {hands:?}");
+        out
+    }
+
     /// What each of the two players is, in a line.
     fn who_line(&self) -> String {
         let s = self.d.session();
@@ -693,10 +920,15 @@ impl Run {
                 })
             })
             .collect();
+        let guests: Vec<String> = (1..8u8)
+            .map(PlayerSlot)
+            .filter(|slot| s.player_info(*slot).is_some())
+            .map(one)
+            .collect();
         format!(
             "host {} | guest {} | rides {rides:?}",
             one(PlayerSlot(0)),
-            one(GUEST)
+            guests.join(" | ")
         )
     }
 
@@ -762,6 +994,39 @@ impl Run {
                     .as_seat(GUEST, |s| s.hurt_by_world(KILL_SENTINEL));
                 self.d.playing_mut().session.hurt_by_world(KILL_SENTINEL);
             }
+            Stage::HostOut | Stage::GuestOut | Stage::Wipe => {
+                // Every life but the last is spent, then the death that has none left to buy.
+                let host = stage != Stage::GuestOut;
+                let guest = stage != Stage::HostOut;
+                if guest {
+                    self.mend_guest = false;
+                    self.d.playing_mut().session.as_seat(GUEST, |s| {
+                        let max = s.game_mode().rules().max_lives();
+                        for _ in 0..max {
+                            s.game_mode_mut().on_player_death();
+                        }
+                        s.hurt_by_world(KILL_SENTINEL);
+                    });
+                }
+                if host {
+                    let s = &mut self.d.playing_mut().session;
+                    let max = s.game_mode().rules().max_lives();
+                    for _ in 0..max {
+                        s.game_mode_mut().on_player_death();
+                    }
+                    s.hurt_by_world(KILL_SENTINEL);
+                }
+            }
+            Stage::Hit => {
+                if let Some((id, at, before, ..)) = boss_view(&self.d).map(|b| (b.0, b.1, b.2, b.5))
+                {
+                    let after = hit_boss(&mut self.d, id, at, 10.0);
+                    eprintln!(
+                        "HIT t={:.1}: a hit of 10 took the boss from {before} to {after} (alone it would be 10)",
+                        self.time()
+                    );
+                }
+            }
             Stage::GuestLeaves => {
                 if let Some(mut g) = self.guests.pop() {
                     g.rt.disconnect();
@@ -803,6 +1068,11 @@ fn two_players_in_every_boss_fight() {
         dies: 0.0,
         all: std::env::var_os("SS2_GUEST_ALL").is_some(),
         lives: 6.0,
+        pack: env("SS2_GUEST_PACK")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1),
+        dies_all: false,
+        bad_last: false,
     });
     for (name, level) in BOSSES {
         if asked != "all"
@@ -903,18 +1173,31 @@ fn a_big_wave_for_two_players() {
         all: false,
         // The tool takes nobody away.
         lives: 1.0e9,
+        pack: number("SS2_GUEST_PACK", 1.0) as usize,
+        dies_all: false,
+        bad_last: env("SS2_GUEST_BAD_LAST").is_some(),
     });
+    if let Some(n) = env("SS2_GUEST_MAXP").and_then(|v| v.parse::<u8>().ok()) {
+        crate::coop_net::set_max_players(n);
+    }
     for level in levels.split(',') {
         eprintln!("======== wave of {n} in {level}");
         let Some(mut run) = Run::start_with(level, None, asks.clone(), |_| {}) else {
             continue;
         };
-        run.join("Ann");
+        for name in super::PACK.iter().take(asks.pack.max(1)) {
+            run.join(name);
+        }
         let mut step = 0u64;
         let mut reached: Option<f32> = None;
         let mut next_line = 0.0;
         let mut worst_bytes = 0u64;
         let started = Instant::now();
+        // T08-118: one thing followed from end to end, snapshot by snapshot: its host id.
+        let watch = env("SS2_WAVE_WATCH").and_then(|v| v.parse::<u64>().ok());
+        let mut watching = false;
+        let mut last_trace = String::new();
+        let mut trace_lines = 0u32;
         while run.d.on_level() {
             let Some(now) = run.before_frame() else {
                 break;
@@ -925,8 +1208,13 @@ fn a_big_wave_for_two_players() {
                 let (h, a) = (ss2_game::player::MAX_HEALTH, ss2_game::player::MAX_ARMOR);
                 let session = &mut run.d.playing_mut().session;
                 session.set_vitals(h, a);
-                if session.player_info(GUEST).is_some_and(|p| p.alive) {
-                    session.as_seat(GUEST, |s| s.set_vitals(h, a));
+                for seat in 1..=asks.pack.max(1) as u8 {
+                    if session
+                        .player_info(PlayerSlot(seat))
+                        .is_some_and(|p| p.alive)
+                    {
+                        session.as_seat(PlayerSlot(seat), |s| s.set_vitals(h, a));
+                    }
                 }
             }
             if reached.is_none() && run.wave_alive() >= n {
@@ -937,12 +1225,15 @@ fn a_big_wave_for_two_players() {
                 && let Some(heart) = run.wave_heart()
             {
                 run.d.teleport(heart + Vec3::Y * 0.1);
-                run.d
-                    .playing_mut()
-                    .session
-                    .as_seat(GUEST, |s| s.teleport(heart + Vec3::new(3.0, 0.1, 0.0)));
+                for seat in 1..=asks.pack.max(1) as u8 {
+                    run.d.playing_mut().session.as_seat(PlayerSlot(seat), |s| {
+                        s.teleport(heart + Vec3::new(3.0 * f32::from(seat), 0.1, 0.0));
+                    });
+                }
             }
+            let began = Instant::now();
             let ok = run.d.frame();
+            run.note_cost(began.elapsed());
             run.after_frame(now, ok);
             step += 1;
             if step.is_multiple_of(EVERY) {
@@ -967,6 +1258,25 @@ fn a_big_wave_for_two_players() {
                     );
                 }
             }
+            if let Some(h) = watch {
+                if !watching && let Some(seat) = run.guests.first().and_then(|g| g.seat) {
+                    run.d
+                        .session()
+                        .coop_watch(PlayerSlot(seat), Some(EntityId::from_u64(h)));
+                    watching = true;
+                }
+                if watching {
+                    let line = run.trace_line(h);
+                    let key = line.split(" | ").skip(1).collect::<Vec<_>>().join(" | ");
+                    if key != last_trace || step.is_multiple_of(60) {
+                        if trace_lines < 3000 {
+                            eprintln!("TRACE t={t:.2} {line}");
+                            trace_lines += 1;
+                        }
+                        last_trace = key;
+                    }
+                }
+            }
             if !ok || reached.is_some_and(|r| t > r + stand) || t > 600.0 {
                 break;
             }
@@ -978,6 +1288,14 @@ fn a_big_wave_for_two_players() {
         for i in 0..run.guests.len() {
             let g = &run.guests[i];
             run.report(g, "wave");
+        }
+        for (n, c) in &mut run.costs {
+            eprintln!(
+                "WAVE COST {level} with {n} guests: frame us {}; snapshots to all guests us {}; game step per tick us {}",
+                super::spread_of(&mut c.frames),
+                super::spread_of(&mut c.sends),
+                super::spread_of(&mut c.steps)
+            );
         }
     }
 }

@@ -51,6 +51,8 @@ mod door_render;
 mod door_sound;
 mod enemy_sound;
 mod failure;
+mod flicker;
+mod flicker_scan;
 mod frame_limit;
 mod frame_reads;
 mod frame_stats;

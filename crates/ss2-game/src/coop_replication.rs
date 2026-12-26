@@ -372,13 +372,93 @@ pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     )
 }
 
+/// What the snapshots of one tick have in common whoever they are for (T08-119): the capture of the world, the players,
+/// the bytes of every entity and the sections that nobody's choice changes, made once for all the viewers of the tick
+/// instead of once for each (and the sections twice for each, as the budget asks what the rest takes).
+struct Shared<'a> {
+    net: &'a WorldNet,
+    players: &'a [PlayerNet],
+    fresh: relevancy::Fresh,
+    doors: Vec<u8>,
+    movers: Vec<u8>,
+    portals: Vec<u8>,
+    hands: Vec<u8>,
+    switches: Vec<u8>,
+    tools: Vec<u8>,
+    /// The projectiles and the corpses within one reach of the players: the reach they were made for, and the two blobs.
+    near: std::cell::OnceCell<(f32, Vec<u8>, Vec<u8>)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the work all viewers share was done on this thread (T08-119, a test counts it).
+    pub(crate) static MADE_SHARED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> Shared<'a> {
+    fn new(net: &'a WorldNet, players: &'a [PlayerNet]) -> Self {
+        #[cfg(test)]
+        MADE_SHARED.with(|n| n.set(n.get() + 1));
+        let blob = |v: Result<Vec<u8>, rmp_serde::encode::Error>| v.unwrap_or_default();
+        Self {
+            net,
+            players,
+            fresh: relevancy::Fresh::of(net),
+            doors: blob(rmp_serde::to_vec(&net.doors)),
+            movers: blob(rmp_serde::to_vec(&net.movers)),
+            portals: blob(rmp_serde::to_vec(&net.portals)),
+            hands: blob(rmp_serde::to_vec(&net.hands)),
+            switches: blob(rmp_serde::to_vec(&net.switches)),
+            tools: blob(rmp_serde::to_vec(&net.body_tools)),
+            near: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The projectiles in the air and the corpses lying within `reach` of the players, as two blobs.
+    fn near_blobs(&self, session: &PlaySession, reach: f32) -> (Vec<u8>, Vec<u8>) {
+        let centres: Vec<Vec3> = self.players.iter().map(|p| p.feet).collect();
+        let corpses: Vec<_> = self
+            .net
+            .corpses
+            .iter()
+            .filter(|c| relevancy::near_any(self.players, c.position, reach))
+            .collect();
+        (
+            session.projectiles().replicate_near(&centres, reach),
+            rmp_serde::to_vec(&corpses).unwrap_or_default(),
+        )
+    }
+}
+
+/// The snapshots of one tick for every viewer of `viewers`, in their order, each as [`encode_snapshot_budgeted`] writes
+/// it, with what they have in common made once (T08-119).
+#[must_use]
+pub fn encode_snapshots_budgeted(session: &PlaySession, viewers: &[PlayerSlot]) -> Vec<Vec<u8>> {
+    if viewers.is_empty() {
+        return Vec::new();
+    }
+    let mut net = session.gameplay().replica_capture();
+    session.mark_burning(&mut net);
+    let players = session_players(session);
+    let shared = Shared::new(&net, &players);
+    viewers
+        .iter()
+        .map(|viewer| encode_for(session, *viewer, &shared))
+        .collect()
+}
+
 /// The host's world as `viewer` needs it within the byte budget (T08-051, [`relevancy`]): whole
 /// for a viewer's first snapshot, partial afterwards. Per-viewer memory lives in the session.
 #[must_use]
 pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
-    let mut net = session.gameplay().replica_capture();
-    session.mark_burning(&mut net);
-    let players = session_players(session);
+    encode_snapshots_budgeted(session, &[viewer])
+        .pop()
+        .unwrap_or_default()
+}
+
+/// One viewer's snapshot out of what the tick's snapshots have in common.
+fn encode_for(session: &PlaySession, viewer: PlayerSlot, shared: &Shared<'_>) -> Vec<u8> {
+    let (net, players) = (shared.net, shared.players);
     let mut views = session
         .coop_views
         .lock()
@@ -391,9 +471,9 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
         st.restart_all_until_confirmed();
     }
     if st.is_new() {
-        st.begin(&net);
+        st.begin(net, &shared.fresh);
         let mut parts = parts::SnapshotParts::default();
-        let bytes = write_snapshot(session, viewer, &net, &players, None, &mut parts);
+        let bytes = write_shared(session, viewer, shared, None, &mut parts);
         st.note_bytes(bytes.len());
         st.parts.note(&parts);
         return bytes;
@@ -401,34 +481,32 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
     // T08-081: after the world was made again every snapshot is whole until the client confirms one. A lost first one
     // would otherwise be followed by partial ones only, which the client drops: it stayed frozen.
     if st.unconfirmed() {
-        st.repeat_whole(&net);
+        st.repeat_whole(net, &shared.fresh);
         let mut parts = parts::SnapshotParts::default();
-        let bytes = write_snapshot(session, viewer, &net, &players, None, &mut parts);
+        let bytes = write_shared(session, viewer, shared, None, &mut parts);
         st.note_bytes(bytes.len());
         st.parts.note(&parts);
         return bytes;
     }
-    net.partial = true;
-    let destroyed = st.advance(&net);
+    let destroyed = st.advance(net);
     // What the rest of the snapshot takes, to know what is left for the entities.
     let bare = relevancy::Selected {
         destroyed: destroyed.clone(),
         reach_m: Some(cfg.reach_m),
         ..relevancy::Selected::default()
     };
-    let overhead = write_snapshot(
+    let overhead = write_shared(
         session,
         viewer,
-        &net,
-        &players,
+        shared,
         Some(&bare),
         &mut parts::SnapshotParts::default(),
     )
     .len();
     let pool = cfg.cap_bytes.saturating_sub(overhead);
-    let sel = st.select(&cfg, &net, &players, pool, destroyed);
+    let sel = st.select(&cfg, net, &shared.fresh, players, pool, destroyed);
     let mut parts = parts::SnapshotParts::default();
-    let bytes = write_snapshot(session, viewer, &net, &players, Some(&sel), &mut parts);
+    let bytes = write_shared(session, viewer, shared, Some(&sel), &mut parts);
     st.note_bytes(overhead + sel.present_bytes());
     st.parts.note(&parts);
     bytes
@@ -451,7 +529,19 @@ fn write_snapshot(
     sel: Option<&relevancy::Selected>,
     parts: &mut parts::SnapshotParts,
 ) -> Vec<u8> {
+    write_shared(session, viewer, &Shared::new(net, players), sel, parts)
+}
+
+/// [`write_snapshot`] with what the tick's snapshots have in common already made.
+fn write_shared(
+    session: &PlaySession,
+    viewer: PlayerSlot,
+    shared: &Shared<'_>,
+    sel: Option<&relevancy::Selected>,
+    parts: &mut parts::SnapshotParts,
+) -> Vec<u8> {
     use parts::Part;
+    let (net, players) = (shared.net, shared.players);
     let projectiles = if sel.is_some() {
         Vec::new()
     } else {
@@ -502,9 +592,9 @@ fn write_snapshot(
             Some(s) => (&s.puppets, &s.items, &s.props),
             None => {
                 owned = (
-                    whole_slots(net.puppets.iter().map(relevancy::puppet_bytes).collect()),
-                    whole_slots(net.items.iter().map(relevancy::body_bytes).collect()),
-                    whole_slots(net.props.iter().map(relevancy::body_bytes).collect()),
+                    whole_slots(shared.fresh.puppets.clone()),
+                    whole_slots(shared.fresh.items.clone()),
+                    whole_slots(shared.fresh.props.clone()),
                 );
                 (&owned.0, &owned.1, &owned.2)
             }
@@ -528,31 +618,36 @@ fn write_snapshot(
         w.blob(&slot.blob);
     }
     parts.close(Part::PuppetAnims, w.0.len());
-    w.blob(&rmp_serde::to_vec(&net.doors).unwrap_or_default());
+    w.blob(&shared.doors);
     parts.close(Part::Doors, w.0.len());
-    w.blob(&rmp_serde::to_vec(&net.movers).unwrap_or_default());
+    w.blob(&shared.movers);
     parts.close(Part::Movers, w.0.len());
-    w.blob(&rmp_serde::to_vec(&net.portals).unwrap_or_default());
+    w.blob(&shared.portals);
     parts.close(Part::Portals, w.0.len());
-    w.blob(&rmp_serde::to_vec(&net.hands).unwrap_or_default());
+    w.blob(&shared.hands);
     parts.close(Part::Hands, w.0.len());
     w.blob(&net.effects);
     parts.close(Part::Effects, w.0.len());
-    w.blob(&rmp_serde::to_vec(&net.switches).unwrap_or_default());
+    w.blob(&shared.switches);
     parts.close(Part::Switches, w.0.len());
-    w.blob(&rmp_serde::to_vec(&net.body_tools).unwrap_or_default());
+    w.blob(&shared.tools);
     parts.close(Part::Tools, w.0.len());
     match sel.and_then(|s| s.reach_m) {
         Some(reach) => {
-            let centres: Vec<Vec3> = players.iter().map(|p| p.feet).collect();
-            w.blob(&session.projectiles().replicate_near(&centres, reach));
+            let owned;
+            let cached = shared.near.get_or_init(|| {
+                let (projectiles, corpses) = shared.near_blobs(session, reach);
+                (reach, projectiles, corpses)
+            });
+            let (projectiles, corpses) = if cached.0 == reach {
+                (&cached.1, &cached.2)
+            } else {
+                owned = shared.near_blobs(session, reach);
+                (&owned.0, &owned.1)
+            };
+            w.blob(projectiles);
             parts.close(Part::Projectiles, w.0.len());
-            let corpses: Vec<_> = net
-                .corpses
-                .iter()
-                .filter(|c| relevancy::near_any(players, c.position, reach))
-                .collect();
-            w.blob(&rmp_serde::to_vec(&corpses).unwrap_or_default());
+            w.blob(corpses);
         }
         None => {
             w.blob(&projectiles);
@@ -1344,6 +1439,32 @@ impl PlaySession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sent_in(slot.0, id)
+    }
+
+    /// For tools (T08-118): the snapshots made for `slot` from now on say what became of `id`.
+    pub fn coop_watch(&self, slot: PlayerSlot, id: Option<EntityId>) {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .watch(slot.0, id);
+    }
+
+    /// For tools (T08-118): how the host keeps the confirmations of `slot`, in a line.
+    #[must_use]
+    pub fn coop_ack_state(&self, slot: PlayerSlot) -> String {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ack_state(slot.0)
+    }
+
+    /// For tools (T08-118): what the filter made of the watched entity in the last snapshot made for `slot`.
+    #[must_use]
+    pub fn coop_verdict(&self, slot: PlayerSlot) -> Option<relevancy::Verdict> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .verdict(slot.0)
     }
 
     /// What the last snapshot for `slot` cost and left out (T08-051).
@@ -2213,6 +2334,7 @@ impl<'a> Reader<'a> {
             tools: Vec::new(),
             gun: 0,
             urgent: false,
+            boss: false,
         })
     }
     fn body(&mut self) -> Option<BodyNet> {
