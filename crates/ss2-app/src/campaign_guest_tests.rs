@@ -45,6 +45,9 @@ const GUEST: PlayerSlot = PlayerSlot(1);
 
 type Link = Impaired<LoopbackTransport>;
 
+#[path = "boss_duo_tests.rs"]
+mod duo;
+
 /// What can be asked of the tool from outside.
 struct Asks {
     /// The link of the guests.
@@ -228,6 +231,10 @@ struct Guest {
     /// Things the host lost again before they came to him: how long they were missing, and what.
     never_came: Vec<(f32, String)>,
     frames: u64,
+    /// T08-117: what a person at this seat is doing with the mouse and keys, if the tool plays him.
+    play: Option<duo::Play>,
+    /// The next level the host's event told him of.
+    exit_event: Option<String>,
 }
 
 impl Guest {
@@ -238,7 +245,9 @@ impl Guest {
         host_moved: &BTreeMap<EntityId, f32>,
         time: f32,
     ) {
-        let input = NetInput::default();
+        let input = self.play.as_ref().map_or_else(NetInput::default, |p| {
+            p.input(&self.s, self.rt.link().render_time_us())
+        });
         self.rt.frame(&mut self.s, &input, STEP, now);
         if let ConnState::Connected(slot) = self.rt.state() {
             self.seat = Some(slot.0);
@@ -250,7 +259,11 @@ impl Guest {
             }
         }
         // What the app reads and plays: here it is only taken away.
-        let _ = self.s.take_replica_events();
+        for event in self.s.take_replica_events() {
+            if let ss2_game::play::coop_replication::NetEvent::LevelExit(path) = event {
+                self.exit_event = Some(path);
+            }
+        }
         let g = self.s.gameplay_mut();
         let _ = g.take_world_sounds();
         let _ = g.drain_sound_requests();
@@ -560,7 +573,9 @@ fn differences(
                 format!("host {} guest {}", hp.hidden, gp.hidden),
             );
         }
-        if (hp.health - gp.health).abs() > 1.0 && hp.alive == gp.alive {
+        // A big body under steady fire is a shot or two apart (T08-117): a third of a per cent is the same health.
+        let tolerance = 1.0 + 0.003 * hg.puppet(hp.id).map_or(0.0, |p| p.max_health);
+        if (hp.health - gp.health).abs() > tolerance && hp.alive == gp.alive {
             out.insert(
                 format!("puppet {label} health"),
                 format!("host {:.0} guest {:.0}", hp.health, gp.health),
@@ -750,6 +765,30 @@ fn differences(
                 &at[..at.len().min(6)]
             ),
         );
+    }
+    // T08-117: what flies near the guest (a boss's shots), by class; two or more apart is told.
+    let flying = |s: &PlaySession, near: Vec3| {
+        let mut by: BTreeMap<String, u32> = BTreeMap::new();
+        for p in s.projectiles().views() {
+            if p.position.distance(near) < 140.0 {
+                *by.entry(format!("{:?}", p.source)).or_default() += 1;
+            }
+        }
+        by
+    };
+    let at = guest.feet();
+    let (hf, gf) = (flying(host, at), flying(guest, at));
+    for source in hf.keys().chain(gf.keys()).collect::<BTreeSet<_>>() {
+        let (h, g) = (
+            hf.get(source).copied().unwrap_or(0),
+            gf.get(source).copied().unwrap_or(0),
+        );
+        if h.abs_diff(g) >= 2 + 2 * u32::from(slow > 0.0) {
+            out.insert(
+                format!("projectile {source}"),
+                format!("host {h} guest {g} within 140 m of him"),
+            );
+        }
     }
     let (hs, gs) = (&hc.switches, &gc.switches);
     if hs.on != gs.on {
@@ -1048,16 +1087,29 @@ struct Run {
     seeds: u64,
     /// The most living characters the host had at once.
     peak: usize,
+    /// The tool keeps the guest at full health (T08-117 lets him be hurt).
+    mend_guest: bool,
 }
 
 impl Run {
     fn start(level: &str, chapter: Option<&str>, asks: Arc<Asks>) -> Option<Self> {
+        Self::start_with(level, chapter, asks, |_| {})
+    }
+
+    /// [`Self::start`], the app made ready by `with` before it loads the level.
+    fn start_with(
+        level: &str,
+        chapter: Option<&str>,
+        asks: Arc<Asks>,
+        with: impl FnOnce(&mut App),
+    ) -> Option<Self> {
         let clock = Arc::new(AtomicU64::new(1_000_000));
         let net = LoopbackNet::new();
         let ht = net.node();
         let server = ht.peer_id();
         let mut hand = (clock.clone(), Some(ht));
         let d = Driver::start_with(level, chapter, |a, _| {
+            with(a);
             let (clock, ht) = &mut hand;
             let ht = ht.take().expect("once");
             let boxed: Box<dyn Transport> = Box::new(ht);
@@ -1097,6 +1149,7 @@ impl Run {
             host_speed: BTreeMap::new(),
             seeds: 100,
             peak: 0,
+            mend_guest: true,
         })
     }
 
@@ -1142,18 +1195,30 @@ impl Run {
             arrived: Vec::new(),
             never_came: Vec::new(),
             frames: 0,
+            play: None,
+            exit_event: None,
         });
     }
 
     /// One frame of everything: the host's app, then each guest.
     fn step(&mut self) -> bool {
+        let Some(now) = self.before_frame() else {
+            return false;
+        };
+        let ok = self.d.frame();
+        self.after_frame(now, ok)
+    }
+
+    /// What comes before the host's frame: the clock goes on, a guest the tool keeps alive is mended. `None` when the
+    /// level is over.
+    fn before_frame(&mut self) -> Option<u64> {
         // The statistics are up: the tool does not read them away, it looks at what the guests were told.
         if self.d.a.level_end.is_some() {
-            return false;
+            return None;
         }
         let now = self.clock.fetch_add(FRAME_US, Ordering::Relaxed) + FRAME_US;
         // A guest the tool keeps alive.
-        if self.guests.iter().any(|g| g.seat == Some(GUEST.0)) && !self.dying() {
+        if self.mend_guest && self.guests.iter().any(|g| g.seat == Some(GUEST.0)) && !self.dying() {
             let (h, a) = (ss2_game::player::MAX_HEALTH, ss2_game::player::MAX_ARMOR);
             let session = &mut self.d.playing_mut().session;
             let alive = session.player_info(GUEST).is_some_and(|p| p.alive);
@@ -1161,7 +1226,11 @@ impl Run {
                 session.as_seat(GUEST, |s| s.set_vitals(h, a));
             }
         }
-        let ok = self.d.frame();
+        Some(now)
+    }
+
+    /// What comes after the host's frame: what its puppets did, and the guests' frames.
+    fn after_frame(&mut self, now: u64, ok: bool) -> bool {
         let time = self.time();
         // What the host's puppets did this frame.
         let mut now_at = BTreeMap::new();
@@ -1592,10 +1661,12 @@ impl Run {
             .iter()
             .map(|g| {
                 let p = g.s.gameplay().replica_capture().progress;
-                (g.name, p.level_exit)
+                (g.name, p.level_exit, g.exit_event.clone())
             })
             .collect();
-        eprintln!("GUEST the level ends: the host says {exit:?}; the guests were told {told:?}");
+        eprintln!(
+            "GUEST the level ends: the host says {exit:?}; the guests were told (snapshot, event) {told:?}"
+        );
     }
 
     /// Tell what lasted.

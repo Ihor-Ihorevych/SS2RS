@@ -449,6 +449,45 @@ Every guest holds the level as well as the host does: run one level at a time in
 host's player is put from place to place, so a guest who is not led is left where he stands at each chapter (as he is when
 he does not touch the portal); a difference that lasts less than a second can be the half second between two looks.
 
+## Two players in a boss fight, and in a big wave (T08-117)
+
+`crates/ss2-app/src/boss_duo_tests.rs` (a part of the guest tool above, `#[ignore]`, does nothing unless `SS2_DUO` or `SS2_WAVE`
+is set) plays the seven end bosses with a real host (the whole app) and a guest (the real client path: the input of a client,
+its view and weapon keys, `view_tick`, `fire_seq`, the use key) over the in-memory link, without a window. The host has the
+single-player fight bot of the section above; the guest has a bot of his own that teleports to a place with a clear line,
+arms the minigun, aims from his own predicted view and fires (the Dragon: arrows picked up, the use key pressed beside the
+turret; the Pyramid: his own fighter, and back; the Transformer: a helicopter, one rocket press a shot). At each change of
+the boss (the same ones the single-player tool counts) it prints, a moment later, how the host and the guest each see the
+boss (health, state, animation, bar and its name, music), every ten seconds who is where (vitals, deaths, ride, riders), and
+the guest's own differences, bytes a second and age as above.
+
+```sh
+SS2_DUO=pyramid SS2_DUO_STAGE=join SS2_DUO_NTH=1 SS2_GUEST_LINK=bad \
+  cargo test --release -p ss2-app --lib two_players_in_every_boss_fight -- --ignored --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_DUO` | parts of the boss names as above, or `all` | none: the test does nothing |
+| `SS2_DUO_STAGE` | `fight` (both there from the start), `join` (the guest comes at the change), `gdie`, `hdie`, `bdie` (the guest, the host, both are killed by a hit that goes through spawn protection), `gleave` (the guest's link ends) | `fight` |
+| `SS2_DUO_NTH` | the changes of the boss to do the stage at, comma separated | 0 |
+| `SS2_DUO_SHOOTERS` | `both`, `host` (the guest idles) or `guest` (the host idles) | `both` |
+| `SS2_DUO_WHO` | seconds between the lines that say who is where | 10 |
+| `SS2_GUEST_LINK`, `SS2_BOSSES_*` | as above | clean |
+
+Stand-ins the tool has: both players are put at a place with a clear line to the boss (a teleport) and their ammunition is
+refilled (the guest's minigun is given again after a respawn); the Transformer is fought on foot with the valve item teleported
+(`SS2_BOSSES_ONFOOT=1 SS2_BOSSES_VALVE=1`, as the single player's tool does); the Dragon guest teleports beside the turret and
+then sits in it by the real use key; a ride below half health is mended (counted in the last line). A fight that does not
+end within `SS2_BOSSES_MAX` seconds is printed as ended without a boss death; after the host (or both) died, the host bot did not bring
+some fights (Kleerofski, Chan) to an end, which is not known to be about the boss and is not followed here.
+
+`a_big_wave_for_two_players` (`SS2_WAVE=7_4_arenas_junglestadium,2_4_woodstock`, `SS2_WAVE_N` enemies alive at once, 100,
+`SS2_WAVE_SECONDS` they stand, 60) makes the wave with the level's own spawners (a stand-in for the scripts that raise one), puts
+the host and the guest in the thick of it every five seconds, keeps both alive and prints every five seconds how many are
+alive, the bytes a second to the guest, the interpolation delay and what the host's last snapshot left out; at the end the
+guest's line, lasting differences and arrivals as above. The enemies are not taken away (`SS2_GUEST_LIVES` is huge).
+
 ## Where the player can get to, and whether he can leave
 
 `crates/ss2-app/src/campaign_stuck_tests.rs` (T07-097) loads a level as the app does (from its start and from each chapter's

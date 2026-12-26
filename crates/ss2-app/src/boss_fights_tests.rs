@@ -30,7 +30,7 @@ use ss2_game::projectile::DamageTarget as _;
 use ss2_game::weapon_data::{self, AmmoKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-const BOSSES: [(&str, &str); 7] = [
+pub(super) const BOSSES: [(&str, &str); 7] = [
     ("kwongo", "1_8_bossarena"),
     ("zumzum", "2_6_bossarena"),
     ("chan", "3_5_bossarena"),
@@ -40,7 +40,7 @@ const BOSSES: [(&str, &str); 7] = [
     ("pyramid", "7_7_mental"),
 ];
 
-fn env(name: &str) -> Option<String> {
+pub(super) fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
@@ -136,7 +136,7 @@ impl Watch {
 }
 
 /// The boss's animation, behaviour state and the rest, for a line.
-fn boss_view(d: &Driver) -> Option<BossView> {
+pub(super) fn boss_view(d: &Driver) -> Option<BossView> {
     thread_local! {
         /// The parameter file of the boss last registered: after the world went back to a chapter, the boss is
         /// another entity that nobody registered, and the fight is still the same.
@@ -159,7 +159,7 @@ fn boss_view(d: &Driver) -> Option<BossView> {
     view_of(d, id)
 }
 
-type BossView = (EntityId, Vec3, f32, f32, bool, bool, String, Option<String>);
+pub(super) type BossView = (EntityId, Vec3, f32, f32, bool, bool, String, Option<String>);
 
 /// The puppet `id` as [`boss_view`] shows the boss (also after the boss is no longer registered).
 fn view_of(d: &Driver, id: EntityId) -> Option<BossView> {
@@ -1135,7 +1135,7 @@ impl Bot {
 }
 
 /// The app on the level, with the players and the difficulty `SS2_BOSSES_PLAYERS` and `SS2_BOSSES_DIFFICULTY` ask for.
-fn start_driver(level: &str) -> Option<Driver> {
+pub(super) fn start_driver(level: &str) -> Option<Driver> {
     let chapter = env("SS2_BOSSES_CHAPTER")
         .or_else(|| (level == "7_7_mental").then(|| "Boss_Fight_Chapter".to_string()));
     let players: usize = env("SS2_BOSSES_PLAYERS")
@@ -1226,6 +1226,12 @@ fn probe(level: &str) {
 /// The level until the boss is registered; the bot and watch of its fight.
 fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
     let mut d = start_driver(level)?;
+    let (w, bot) = begin_on(&mut d, level);
+    Some((d, w, bot))
+}
+
+/// [`begin`] on an app that is already on the level (T08-117: a hosted game with a guest).
+pub(super) fn begin_on(d: &mut Driver, level: &str) -> (Watch, Bot) {
     d.refill_to_the_most();
     let mut w = Watch::new(level);
     let bot = Bot::new(level);
@@ -1250,7 +1256,7 @@ fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
             })
             .collect();
         w.say(
-            &d,
+            d,
             &format!(
                 "START the player holds weapons {held:?}, current {:?}, ammunition {}",
                 weapons.current(),
@@ -1262,12 +1268,12 @@ fn begin(level: &str) -> Option<(Driver, Watch, Bot)> {
         d.arm();
     }
     if env("SS2_BOSSES_LOADOUT").as_deref() == Some("full") {
-        give_everything(&mut d);
+        give_everything(d);
     }
-    Some((d, w, bot))
+    (w, bot)
 }
 
-fn max_seconds() -> f32 {
+pub(super) fn max_seconds() -> f32 {
     env("SS2_BOSSES_MAX")
         .and_then(|v| v.parse().ok())
         .unwrap_or(1500.0)
@@ -1313,7 +1319,7 @@ enum Action {
 }
 
 /// The boss as a line: what a bar, a script and a fight would show now.
-fn snapshot(d: &Driver) -> String {
+pub(super) fn snapshot(d: &Driver) -> String {
     let g = d.session().gameplay();
     let boss = g.boss().and_then(|(id, _)| view_of(d, id));
     let bar = g.boss_bar().map(|(_, f)| (f * 100.0).round() as i32);
