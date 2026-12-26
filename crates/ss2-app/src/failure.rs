@@ -105,6 +105,10 @@ pub(crate) fn renderer_failure(error: &RenderError) -> String {
         RenderError::DeviceLost(_) | RenderError::Image(_) | RenderError::World(_) => {
             "The graphics card stopped working. Update its driver and start SS2RS again."
         }
+        RenderError::OutOfMemory(_) => {
+            "The graphics card has too little memory for this. Close other programs, start SS2RS again and lower the \
+             resolution in the video options; if it still fails, install the newest driver for your graphics card."
+        }
     };
     format!("cannot start the renderer: {error}. {advice}")
 }
@@ -240,6 +244,7 @@ mod tests {
             RenderError::DeviceLost("x".into()),
             RenderError::Image("x".into()),
             RenderError::World("x".into()),
+            RenderError::OutOfMemory("x".into()),
         ] {
             assert!(renderer_failure(&error).contains("driver"), "{error}");
         }

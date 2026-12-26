@@ -62,8 +62,11 @@ fn parts(renderer: &mut Renderer, vfs: &dyn Vfs, file: &str) -> Vec<FlarePart<Te
     };
     let mut out = Vec::with_capacity(parts.len());
     for p in parts {
-        let texture = read_texture(vfs, &p.texture)
-            .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()));
+        let texture = read_texture(vfs, &p.texture).and_then(|data| {
+            renderer
+                .create_texture_whole(&data)
+                .map_err(|e| e.to_string())
+        });
         match texture {
             Ok(texture) => out.push(FlarePart {
                 texture,

@@ -20,9 +20,14 @@ use ss2_render_api::frame_timing::{PassTiming, ticks_to_ms};
 
 /// The most passes one frame times (two query slots each); later passes of the frame are not timed.
 const MAX_PASSES: u32 = 32;
+/// Pairs of query slots kept for what is not a pass of the frame's own: the pair of the whole frame (the first slot is
+/// the start of the frame's first command when no outline pass came before, the second the end of its last) and the
+/// outline pass, which is drawn before the frame begins (T04-159).
+const RESERVED: u32 = 2;
+const PAIRS: u32 = MAX_PASSES + RESERVED;
 /// The frames in flight: the read-back buffers. With all of them waiting for the GPU a frame is not timed.
 const RING: usize = 3;
-const BYTES: u64 = MAX_PASSES as u64 * 2 * 8;
+const BYTES: u64 = PAIRS as u64 * 2 * 8;
 
 /// The frame being encoded: its query set and the names of the passes that took slots, in order.
 struct Current {
@@ -62,7 +67,7 @@ pub(crate) fn stamp(name: &'static str) -> Option<PassStamp> {
         current.names.push(name);
         Some(PassStamp {
             query_set: current.query_set.clone(),
-            first: index * 2,
+            first: (index + RESERVED) * 2,
         })
     })
 }
@@ -84,6 +89,8 @@ struct Slot {
     names: Option<Vec<&'static str>>,
     /// Which frame it holds (counting from 1), so that the newest of several finished ones wins.
     frame: u64,
+    /// Whether the outline pass was drawn for the frame and has its pair of slots.
+    outlined: bool,
 }
 
 /// The query set, the buffers and the latest result.
@@ -97,6 +104,10 @@ pub(crate) struct GpuTimer {
     latest_frame: u64,
     period_ns: f32,
     latest: Option<Vec<PassTiming>>,
+    /// The GPU time from the first command of the newest frame read to its last.
+    latest_frame_ms: Option<f64>,
+    /// Whether the frame being encoded began with the outline pass.
+    outlined: bool,
 }
 
 impl GpuTimer {
@@ -108,7 +119,7 @@ impl GpuTimer {
         let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("pass timestamps"),
             ty: wgpu::QueryType::Timestamp,
-            count: MAX_PASSES * 2,
+            count: PAIRS * 2,
         });
         let buffer = |label, usage| {
             device.noted_buffer(&wgpu::BufferDescriptor {
@@ -131,6 +142,7 @@ impl GpuTimer {
                 ready: Arc::new(AtomicBool::new(false)),
                 names: None,
                 frame: 0,
+                outlined: false,
             })
             .collect();
         Some(Self {
@@ -142,7 +154,34 @@ impl GpuTimer {
             latest_frame: 0,
             period_ns: queue.get_timestamp_period(),
             latest: None,
+            latest_frame_ms: None,
+            outlined: false,
         })
+    }
+
+    /// The slots of the outline pass, which is drawn before the frame it belongs to begins. What it writes is read only if
+    /// the frame says it came first ([`GpuTimer::start_frame`]).
+    pub(crate) fn outline_stamp(&self) -> PassStamp {
+        PassStamp {
+            query_set: self.query_set.clone(),
+            first: 2,
+        }
+    }
+
+    /// The frame being encoded in `encoder` begins here: when `outlined`, the outline pass was its first command (and
+    /// wrote the start); else an empty pass writes it.
+    pub(crate) fn start_frame(&mut self, encoder: &mut wgpu::CommandEncoder, outlined: bool) {
+        self.outlined = outlined;
+        if !outlined {
+            drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("frame start"),
+                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                    query_set: &self.query_set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: None,
+                }),
+            }));
+        }
     }
 
     /// Start timing the frame about to be encoded: the passes that ask for [`stamp`]s until the scope is dropped get
@@ -179,7 +218,15 @@ impl GpuTimer {
             self.recording = None;
             return;
         }
-        let count = names.len() as u32 * 2;
+        drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("frame end"),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &self.query_set,
+                beginning_of_pass_write_index: None,
+                end_of_pass_write_index: Some(1),
+            }),
+        }));
+        let count = (names.len() as u32 + RESERVED) * 2;
         encoder.resolve_query_set(&self.query_set, 0..count, &self.resolve, 0);
         encoder.copy_buffer_to_buffer(
             &self.resolve,
@@ -190,6 +237,7 @@ impl GpuTimer {
         );
         self.frames += 1;
         self.slots[slot].frame = self.frames;
+        self.slots[slot].outlined = self.outlined;
         self.slots[slot].names = Some(names);
     }
 
@@ -233,9 +281,23 @@ impl GpuTimer {
                 Err(_) => Vec::new(),
             };
             slot.buffer.unmap();
-            if slot.frame > newest {
+            if slot.frame > newest && ticks.len() >= RESERVED as usize * 2 {
                 newest = slot.frame;
-                self.latest = Some(sum_by_name(&names, &ticks, self.period_ns));
+                let (head, passes) = ticks.split_at(RESERVED as usize * 2);
+                let start = if slot.outlined { head[2] } else { head[0] };
+                self.latest_frame_ms = ticks_to_ms(start, head[1], self.period_ns);
+                let mut times = sum_by_name(&names, passes, self.period_ns);
+                if slot.outlined {
+                    let ms = ticks_to_ms(head[2], head[3], self.period_ns);
+                    times.insert(
+                        0,
+                        PassTiming {
+                            name: "outlines".to_owned(),
+                            ms,
+                        },
+                    );
+                }
+                self.latest = Some(times);
             }
         }
         self.latest_frame = newest;
@@ -246,9 +308,15 @@ impl GpuTimer {
         self.latest.as_deref()
     }
 
+    /// The GPU time from the first command of the newest frame read to its last, gaps between the passes included.
+    pub(crate) fn latest_frame_ms(&self) -> Option<f64> {
+        self.latest_frame_ms
+    }
+
     /// Forget the result (timing was switched off).
     pub(crate) fn clear(&mut self) {
         self.latest = None;
+        self.latest_frame_ms = None;
     }
 }
 

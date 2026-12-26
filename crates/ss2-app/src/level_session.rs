@@ -1093,7 +1093,7 @@ pub(crate) fn unchosen_anti_aliasing(tier: QualityTier, counts: &[u32], vfs: &dy
 }
 
 /// `level` (of the install) as a device of `tier` with these sample `counts` takes it ([`unchosen_anti_aliasing`]).
-fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
+pub(crate) fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
     let multisamples = counts.iter().any(|&n| n > 1);
     match tier {
         _ if level == 0 => 0,
@@ -1203,7 +1203,25 @@ pub(crate) struct TextureUpload {
     handles: Vec<TextureHandle>,
     /// How many there are.
     total: usize,
+    /// Which textures keep all their levels at any texture size (T04-157): the lens flares' and glows', which the texture size
+    /// option never cut (it was a clamp in the world's own sampler).
+    whole: Vec<bool>,
     report: UploadReport,
+}
+
+/// The textures of `scene` that are not drawn by the world's own passes but as lens flares and glows (a cube map is known by what it
+/// is).
+fn whole_textures(scene: &LevelScene) -> Vec<bool> {
+    let mut whole = vec![false; scene.textures.len()];
+    let mut mark = |texture: u32| {
+        if let Some(slot) = whole.get_mut(texture as usize) {
+            *slot = true;
+        }
+    };
+    for part in scene.flares.iter().flat_map(|f| &f.parts) {
+        mark(part.texture);
+    }
+    whole
 }
 
 impl TextureUpload {
@@ -1224,6 +1242,7 @@ impl TextureUpload {
             white,
             handles: Vec::with_capacity(scene.textures.len()),
             total: scene.textures.len(),
+            whole: whole_textures(scene),
             report: UploadReport::default(),
         })
     }
@@ -1240,10 +1259,12 @@ impl TextureUpload {
             return false;
         };
         let t = given.get(i).unwrap_or(own);
-        let handle = if renderer.supports(t.format) {
-            renderer.create_texture(t).ok()
-        } else {
+        let handle = if !renderer.supports(t.format) {
             None
+        } else if self.whole.get(i).copied().unwrap_or(false) {
+            renderer.create_texture_whole(t).ok()
+        } else {
+            renderer.create_texture(t).ok()
         };
         match handle {
             Some(_) => self.report.textures += 1,
@@ -2848,6 +2869,7 @@ pub(crate) fn take_level_screenshot(
         let mut total = 0.0f64;
         let mut worst = 0.0f64;
         let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        let mut frames: Vec<f64> = Vec::new();
         renderer.set_gpu_timing(true);
         for _ in 0..n {
             let started = std::time::Instant::now();
@@ -2864,10 +2886,18 @@ pub(crate) fn take_level_screenshot(
                     None => passes.push((pass.name.clone(), vec![ms])),
                 }
             }
+            frames.extend(renderer.gpu_frame_ms());
         }
         for (name, times) in &mut passes {
             times.sort_by(f64::total_cmp);
             eprintln!("gpu {name}: {:.3} ms", times[times.len() / 10]);
+        }
+        frames.sort_by(f64::total_cmp);
+        if !frames.is_empty() {
+            eprintln!(
+                "gpu frame from first to last command: {:.3} ms",
+                frames[frames.len() / 10]
+            );
         }
         eprintln!(
             "shot timing: {n} frames at {}x{}, {:.3} ms mean, {worst:.3} ms worst (with read-back)",

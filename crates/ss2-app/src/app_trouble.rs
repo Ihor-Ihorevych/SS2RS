@@ -23,6 +23,59 @@ impl App {
         self.failure = Some(crate::failure::graphics_stopped(error, saved));
         self.exit = true;
     }
+
+    /// The graphics card has no room for the level that was being put on it (T04-157): not a card that stopped, so the game goes on.
+    /// The level is given up as one that cannot be read is (the list of levels, with the reason over it), and the player is
+    /// told what to lower. Nothing of the level was shown, so there is nothing to save.
+    pub(super) fn leave_for_lack_of_room(&mut self, error: &str) {
+        tracing::error!("the level does not fit the graphics card: {error}");
+        let name = match &self.phase {
+            Some(Phase::Playing(p)) => p.name.clone(),
+            _ => String::new(),
+        };
+        self.sound.end_level(false);
+        self.stop_statistics_loop();
+        self.level_end = None;
+        self.pending_load = None;
+        self.autosave_due = false;
+        self.close_slots();
+        self.drop_pending_carry();
+        if self.coop.as_ref().is_some_and(|c| c.is_client()) {
+            self.coop_leave = Some(no_room_failure(&name));
+        }
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.clear_world();
+        }
+        self.capture_cursor(false);
+        let mut picker = self.new_picker();
+        picker.set_note(&no_room_failure(&name));
+        self.phase = Some(Phase::Picking(picker));
+    }
+
+    /// What the renderer made cheaper because the card ran short of memory in play (a sentence each, once): the player is told.
+    pub(super) fn tell_memory_notes(&mut self) {
+        let notes = self
+            .renderer
+            .as_mut()
+            .map(ss2_render::Renderer::take_memory_notes)
+            .unwrap_or_default();
+        for text in notes {
+            self.save_problem(&text);
+        }
+    }
+}
+
+/// Whether an upload failed because the graphics card has no room for it (`ss2_render::RenderError::OutOfMemory`), not because
+/// it stopped.
+pub(super) fn is_no_room(error: &str) -> bool {
+    error.contains(ss2_render::NO_ROOM)
+}
+
+/// What the level list says when the graphics card had no room for the level `name` (T04-157): one line over the list.
+pub(super) fn no_room_failure(name: &str) -> String {
+    format!(
+        "{name} does not fit in the graphics memory: lower the Texture size in the video options."
+    )
 }
 
 /// What the level list says when the level `name` (its id `id`) did not load (T03-102): `error` is the loader's, which
@@ -82,6 +135,96 @@ mod tests {
             ss2_game::save_game::SaveGame::read(&saved).is_ok(),
             "and it can be read again"
         );
+    }
+
+    #[test]
+    fn a_level_the_card_has_no_room_for_goes_back_to_the_list_with_a_sentence_and_the_game_goes_on()
+    {
+        let (mut a, dir) = playing_with_a_save_folder();
+        let error = format!(
+            "cannot upload Test room: {}: world mesh vertices, 3.2 MiB",
+            ss2_render::NO_ROOM
+        );
+        assert!(is_no_room(&error));
+        assert!(!is_no_room("rendering failed: GPU device lost"));
+        a.leave_for_lack_of_room(&error);
+        assert!(!a.exit, "the program does not end");
+        assert!(
+            a.failure.is_none(),
+            "and says nothing of a card that stopped"
+        );
+        match &a.phase {
+            Some(Phase::Picking(picker)) => {
+                let note = picker.note().expect("a sentence over the list");
+                assert!(
+                    note.contains("Texture size") && note.contains("graphics memory"),
+                    "{note}"
+                );
+            }
+            _ => panic!("the list of levels"),
+        }
+        assert!(
+            !dir.path().join(QUICK_SAVE).exists(),
+            "nothing was shown, nothing is saved"
+        );
+    }
+
+    /// A host whose card has no room for the level goes back to its list as a host whose level could not be read does: it keeps its
+    /// co-op game (and its players, who wait while it chooses) and is not made to leave it, as a guest is.
+    #[test]
+    fn a_host_whose_card_has_no_room_goes_back_to_its_list_and_keeps_the_game() {
+        let (mut a, _dir) = playing_with_a_save_folder();
+        let args = crate::coop_runtime::CoopArgs {
+            role: crate::coop_runtime::CoopRole::Host { port: 0 },
+            name: "Host".into(),
+            dedicated: false,
+            password: String::new(),
+        };
+        a.enter_coop(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+        a.leave_for_lack_of_room(&format!("cannot upload: {}: a mesh", ss2_render::NO_ROOM));
+        assert!(
+            matches!(a.phase, Some(Phase::Picking(_))),
+            "the list of levels"
+        );
+        assert!(
+            a.coop.as_ref().is_some_and(|c| !c.is_client()),
+            "still the host of the game"
+        );
+        assert!(a.coop_leave.is_none(), "a host is not sent out of the game");
+        assert!(!a.exit && a.failure.is_none());
+    }
+
+    /// The frame loop's own answer to a card that has no room for a level: the player is back at the list with a plain sentence,
+    /// and the program goes on (a card that is lost is the other case, above). The card is not filled: what is over a byte is
+    /// refused as out of memory in our own code.
+    #[test]
+    fn a_level_the_card_refuses_is_left_by_the_frame_loop_and_the_program_goes_on() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let Ok(mut renderer) = ss2_render::Renderer::new_offscreen((160, 100)) else {
+            eprintln!("SKIPPED (no GPU adapter)");
+            return;
+        };
+        renderer.set_offscreen_frames(true);
+        let mut a = app();
+        a.renderer = Some(renderer);
+        a.stats = Some(crate::frame_stats::FrameStats::new());
+        let _small = ss2_render::pretend_small_card(1);
+        a.start_level = Some(TEST_ROOM_ID.to_string());
+        let until = Instant::now() + Duration::from_secs(30);
+        while !matches!(a.phase, Some(Phase::Picking(_))) {
+            assert!(Instant::now() < until, "the list of levels never came back");
+            assert!(!a.exit, "a card with no room must not end the program");
+            frame(&mut a, Duration::from_millis(16));
+            // A window would draw the frame; this one is drawn by hand.
+            a.redraw();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(a.failure.is_none());
+        let Some(Phase::Picking(picker)) = &a.phase else {
+            unreachable!();
+        };
+        let note = picker.note().expect("a sentence over the list");
+        assert!(note.contains("graphics memory"), "{note}");
     }
 
     #[test]

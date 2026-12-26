@@ -3496,6 +3496,7 @@ impl App {
             frame_stats::step(&mut self.stats, "the save", &mut since);
         }
         self.tell_save_problems();
+        self.tell_memory_notes();
         // T08-114: somebody with lives joined a host whose team had run out of them: the game goes on, and what the
         // game-over screen offers would throw it back to its chapter.
         if self.coop.is_some()
@@ -4466,6 +4467,11 @@ impl App {
                 crate::window_metrics(window_now.0, window_now.1).map(|m| m.visible_area());
             match self.enter_step(visible) {
                 Ok(more) => more,
+                // T04-157: a card without room for the level is not a card that stopped.
+                Err(e) if trouble::is_no_room(&e) => {
+                    self.leave_for_lack_of_room(&e);
+                    return;
+                }
                 Err(e) => {
                     // T03-101: the upload after a rebuilt device is where a graphics card that is out of memory shows.
                     self.stop_for_graphics(&e);
@@ -6192,6 +6198,7 @@ impl AppHandler for App {
                 let timed = renderer.set_gpu_timing(true);
                 match crate::gpu_scale::controller_input(
                     timed.then(|| renderer.gpu_pass_times()),
+                    renderer.gpu_frame_ms(),
                     dt * 1000.0,
                     playing,
                     crate::gpu_scale::config().target_ms,
@@ -6405,6 +6412,10 @@ mod busy_moment_tests;
 #[cfg(test)]
 #[path = "evening_tests.rs"]
 mod evening_tests;
+
+#[cfg(test)]
+#[path = "vram_tests.rs"]
+mod vram_tests;
 
 #[cfg(test)]
 #[path = "app_music_tests.rs"]

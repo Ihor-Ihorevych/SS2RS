@@ -755,6 +755,10 @@ impl super::App {
                     );
                 }
                 playing.anti_aliasing = self.game.video.anti_aliasing;
+                // T04-157: a card with little memory of its own gets the textures it has room for.
+                if let Some(room) = renderer.fit_textures_to_card() {
+                    tracing::info!(room_mib = room >> 20, "room for the level's textures");
+                }
                 let shared = self.levels.shared_vfs();
                 // T04-001b: a GPU out-of-memory or validation error of the upload is caught and said in the log.
                 renderer

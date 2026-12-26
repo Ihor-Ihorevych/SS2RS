@@ -179,7 +179,7 @@ impl WeaponShots {
             .map(|(i, data)| {
                 let texture = renderer
                     .supports(data.format)
-                    .then(|| renderer.create_texture(data).ok())
+                    .then(|| renderer.create_texture_whole(data).ok())
                     .flatten();
                 (beam_picture(i), texture)
             })
@@ -890,7 +890,7 @@ impl Muzzle {
                     .or_insert_with(|| {
                         renderer
                             .supports(data.format)
-                            .then(|| renderer.create_texture(data).ok())
+                            .then(|| renderer.create_texture_whole(data).ok())
                             .flatten()
                     })
             });
