@@ -651,8 +651,6 @@ impl CoopApp {
 
 #[cfg(test)]
 impl CoopApp {
-    /// T08-116: a host over a link of the test's own, on the clock the test keeps (no socket, no search beacon, no
-    /// router): the app plays the level as a hosted game does.
     /// T08-119: what the host's loop cost since the last call; `None` for a client.
     #[cfg(test)]
     pub(crate) fn host_cost(&mut self) -> Option<coop_runtime::HostCost> {
@@ -671,6 +669,8 @@ impl CoopApp {
         }
     }
 
+    /// T08-116: a host over a link of the test's own, on the clock the test keeps (no socket, no search beacon, no
+    /// router): the app plays the level as a hosted game does.
     pub(crate) fn host_for_test(
         transport: Box<dyn ss2_transport::Transport>,
         clock: AppClock,
