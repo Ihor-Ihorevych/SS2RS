@@ -27,7 +27,7 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   the players wait for the time-out.
 - `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
   password too; limit who reaches the port with a firewall where that matters.
-- Tried by unit tests, among them a client joining over a local socket, and once for real (below). **Not run on Linux or macOS yet.**
+- Tried by unit tests, among them a client joining over a local socket, and for real on Windows and on Linux (below). **Not run on macOS yet.**
 
 ### The small build for a Linux server (T08-020b)
 
@@ -52,7 +52,40 @@ to 185 MB resident while loading and 163 MB (144 MB private) with the level stan
 one core (the world stands, the loop sleeps to its 60 Hz clock); about 40 to 55 % of one core while loading. Not measured: a release
 build, a connected player, a Linux machine.
 
-As a service on Linux, `/etc/systemd/system/ss2.service` (a sketch: nobody has run it yet; change the paths and the user):
+### One real server on Linux (2026-12-26, T08-124)
+
+Ubuntu 24.04 on a rented machine (6 virtual processors, 3 GB of memory), a release build, run as the service below:
+
+| | |
+|---|---|
+| Start to "hosting" (`1_1_jungle`) | 8 seconds |
+| Memory | 256 MB with the level standing, 285 MB at most while loading |
+| Processor, nobody connected | about 1 % of one core |
+| Two test clients over the internet, 14 ms away, 30 seconds | joined within 155 ms; 30 snapshots and 60 host ticks a second; the longest wait for a snapshot 156 ms |
+
+The clients were the test below: they stand still and load no level. **Not measured:** the processor with players connected, people playing, a fight, a level change, days of running.
+
+- **Game files:** the `All_PC_*` and `Patch_*` archives are enough (1.8 GB); the `Movies_PC_*` ones (1.2 GB) are not needed. They are your own copy: keep the
+  folder readable for the server's account only.
+- **Firewall:** open UDP 25600. 25599 is only the search on a local network and can stay closed; friends type the address.
+- **The same build on both sides:** update the server together with the players' game, or they are refused.
+- **Is it up?** `SS2_LIVE=ADDRESS:PORT cargo test -p ss2-app --lib -- --ignored --nocapture live_server` lets two clients without a window join it for
+  30 seconds (`SS2_LIVE_SECS`) and prints how that went; it leaves at once when somebody else is there.
+
+**A file that runs on any Linux, made on Windows.** The `musl` target gives one static file that needs no library of the machine and no C compiler:
+
+```
+rustup target add x86_64-unknown-linux-musl
+set PKG_CONFIG_ALLOW_CROSS=1
+set CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+set CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C linker-flavor=ld.lld -C link-self-contained=yes
+cargo rustc --release -p ss2-app --bin ss2-app --no-default-features --target x86_64-unknown-linux-musl -- -C link-arg=-LSTUB
+```
+
+`STUB` is a folder with an empty archive `libdl.a` (a file with the seven characters `!<arch>` and a line feed): a dependency asks for `-ldl`, which is part of `musl`'s own C library.
+
+As a service, `/etc/systemd/system/ss2rs.service` (this one runs on that machine; the account is made with
+`useradd --system --home-dir /var/lib/ss2rs --shell /usr/sbin/nologin ss2`):
 
 ```
 [Unit]
@@ -62,8 +95,27 @@ Wants=network-online.target
 
 [Service]
 User=ss2
-ExecStart=/opt/ss2rs/ss2-app --dedicated --data /srv/ss2 --name "Our server"
+Group=ss2
+StateDirectory=ss2rs
+Environment=HOME=/var/lib/ss2rs
+WorkingDirectory=/var/lib/ss2rs
+ExecStart=/opt/ss2rs/ss2-app --dedicated --host 25600 --level 1_1_jungle --name "Our server" --data /srv/ss2
+StandardInput=null
 Restart=on-failure
+RestartSec=10
+# Leaves room for what else runs on the machine.
+MemoryMax=1100M
+CPUWeight=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ReadOnlyPaths=/srv/ss2 /opt/ss2rs
 
 [Install]
 WantedBy=multi-user.target
