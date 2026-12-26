@@ -205,7 +205,7 @@ impl App {
                 if !repeat && self.controls.is_bound(DISPLAY_NETRICSA, Binding::Key(key)) {
                     self.hud.close_netricsa();
                 } else if !repeat
-                    && (key == KeyCode::Enter || self.controls.is_bound(USE, Binding::Key(key)))
+                    && (key.is_enter() || self.controls.is_bound(USE, Binding::Key(key)))
                 {
                     self.hud.toggle_netricsa_left();
                 } else if let Some(lines) = description_scroll_of_key(key) {

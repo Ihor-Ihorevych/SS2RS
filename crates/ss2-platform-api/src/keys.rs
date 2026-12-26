@@ -24,6 +24,23 @@ pub enum KeyCode {
     /// The key left of `1` (the console key in most Serious Sam games).
     Backquote,
     Minus, Equal, Comma, Period, Slash, Backslash, Semicolon, Quote, BracketLeft, BracketRight,
+    /// The extra key beside the left Shift of a European keyboard.
+    IntlBackslash,
+    Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9,
+    /// The numeric pad's Enter: where [`KeyCode::Enter`] confirms, this one does too ([`KeyCode::is_enter`]).
+    NumpadEnter,
+    NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide, NumpadDecimal,
+    CapsLock, NumLock, ScrollLock, Pause,
+    /// The menu key beside the right Ctrl.
+    ContextMenu,
+}
+
+impl KeyCode {
+    /// Whether this is one of the two Enter keys, which menus and text lines do not tell apart.
+    #[must_use]
+    pub const fn is_enter(self) -> bool {
+        matches!(self, Self::Enter | Self::NumpadEnter)
+    }
 }
 
 /// A mouse button.
@@ -87,6 +104,13 @@ mod tests {
         let set: BTreeSet<KeyCode> = [KeyCode::W, KeyCode::A, KeyCode::W, KeyCode::Space].into();
         assert_eq!(set.len(), 3);
         assert_ne!(MouseButton::Other(4), MouseButton::Other(5));
+    }
+
+    #[test]
+    fn both_enter_keys_are_enter_and_stay_two_keys() {
+        assert!(KeyCode::Enter.is_enter() && KeyCode::NumpadEnter.is_enter());
+        assert!(!KeyCode::Space.is_enter() && !KeyCode::Numpad5.is_enter());
+        assert_ne!(KeyCode::Enter, KeyCode::NumpadEnter);
     }
 
     #[test]
