@@ -19,7 +19,7 @@ use ss2_ui::statistics_screen::{Medal, StatisticsScreen};
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
 use ss2_vfs::Vfs;
 
-use crate::hud_assets::{load_font, read_texture};
+use crate::hud_assets::{load_font, read_texture, texture_name};
 
 const TEXTURES: &str = "content/serioussam2/textures/menu";
 const ZURICH: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
@@ -79,8 +79,11 @@ impl Assets {
         let verdana = font(renderer, VERDANA, MenuImage::VerdanaFont)?;
         for (role, name) in pictures() {
             let path = format!("{TEXTURES}/{name}.tex");
-            let uploaded = read_texture(vfs, &path)
-                .and_then(|image| renderer.create_image(&image).map_err(|e| e.to_string()));
+            let uploaded = read_texture(vfs, &path).and_then(|image| {
+                renderer
+                    .create_image_named(&image, &texture_name(&path))
+                    .map_err(|e| e.to_string())
+            });
             match uploaded {
                 Ok(handle) => {
                     images.insert(HudImage::Menu(role), handle);
@@ -110,6 +113,11 @@ pub(crate) struct MenuView {
 }
 
 impl MenuView {
+    /// Whether the pictures and fonts are still to be loaded (the first frame, and after another game folder).
+    pub(crate) fn is_fresh(&self) -> bool {
+        !self.tried
+    }
+
     /// Load the pictures and fonts, the first time only.
     pub(crate) fn load(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) {
         if self.tried {

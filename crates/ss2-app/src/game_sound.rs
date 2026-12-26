@@ -1032,6 +1032,14 @@ impl AppAudio {
         }
     }
 
+    /// The bytes the decoded sounds of the level hold (T03-110, the memory tool).
+    #[cfg(test)]
+    pub(crate) fn decoded_bytes(&self) -> u64 {
+        self.audio
+            .as_ref()
+            .map_or(0, |a| a.bank().stats().decoded_bytes)
+    }
+
     /// The sound system, for the developer console's `play` and `sfxInfo` (T06-025).
     pub(crate) fn game_audio(&mut self) -> Option<&mut GameAudio> {
         self.audio.as_mut()

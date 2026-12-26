@@ -74,7 +74,7 @@ HDD is not a reference tier.
 
 | Metric | Low | Mid | High | Needs |
 |---|---|---|---|---|
-| Process memory in a level (high-water mark) | TBD | TBD | TBD | cooked cache T02-011; level loads measured in [§5.9](#59-level-load-and-scene-memory-t02-021) |
+| Process memory in a level (private bytes, driver included, mean / heaviest of 20 levels) | 795 / 850 MiB (working set 544 / 595) | not measured | 1,299 / 1,414 MiB (working set 590 / 662) | [§5.13](#513-main-memory-of-the-process-t03-110): 1920 x 1080, RTX 4050 Laptop |
 | GPU memory in a level (high-water mark) | 215 MiB (Low tier) | 284 MiB (Medium tier) | 588 MiB (High tier) | the heaviest of the 58 levels at 1920 x 1080 with the tier's anti-aliasing, as the graphics library counts it; Ultra 646; at 3840 x 2160 288, 400, 950 and 998 ([§5.12](#512-graphics-memory-in-a-level-t04-157)) |
 | Cold start to main menu | TBD | TBD | TBD | measurement |
 | Warm level load (cache present) | TBD | TBD | TBD | measurement |
@@ -634,6 +634,65 @@ driver's count 846); 1 GiB at 1920 x 1080 and High: 589 (655), as with the whole
 the whole card; 512 MiB at 1920 x 1080 and Medium: 279 (332); 512 MiB at 3840 x 2160 and Low: 267 (334). High with the texture size at Half:
 373 (460) at 1920 x 1080, 734 (781) at 3840 x 2160. (These five were measured before the glows', flares', particles' and beams' textures were kept whole: at Low and Medium they are up to
 14 and 11 MiB more, at 4K 7 more at Low.)
+
+### 5.13 Main memory of the process (T03-110)
+
+What the game holds in main memory, measured with the `vram` tool in its `memory` mode (`docs/SCENARIOS.md`; a test executable of `ss2-app`, no
+window, headless sound, the real loader, the real card; PowerShell reads the process's working set and private bytes every 100 ms). **Private
+bytes** (the commit charge: heap, stacks and the graphics driver's own memory) decide whether a computer has room; the **working set** is what
+is in RAM now. Measured on 2026-12-26 with the release profile, Windows 11, 24 GB, NVIDIA GeForce RTX 4050 Laptop GPU, 1920 x 1080, the settings
+of the tier; "settled" is two seconds into the level. MiB. A computer with 4 GB cannot be tried here (the tool does not fill the real memory on
+purpose); what follows is what the game holds, and what a 4 GB computer has left is arithmetic on it.
+
+**Before** (all 58 levels in one run, High, the first version of the tool): the menu 179 to 229 working set, 326 to 351 private. A level: settled
+732 working set on average, 824 at most; 1,425 private on average, 1,617 at most; the most while loading 758 and 887 (`7_7_mental`, `7_6_city_part_iii`,
+`6_4_alliance_headquarters`, `6_2_military_base`, `dm_dockingbay` are the five heaviest). Low (22 levels): 592 and 821. Back in the menu after a
+level: 390 to 620 working set, 900 to 1,150 private (pages that stay with the process but are not touched: after the working set is emptied, two
+seconds of play bring back 51 to 60 MiB, 250 on an integrated chip whose memory is the card's).
+
+**Where it goes** (a level at High, settled, working set): the menu and the program 140 to 230; the level's own data 71 on average and 168 at most
+(`Levels::load` by itself: textures 40, the world file 10, meshes, collision and the rest 7, then it is gone again to within 5 MiB: nothing
+stays when it is dropped); the sounds of the level 62 on average, 97 at most (decoded and kept as 32-bit floats; `BankStats`); the pictures of
+the interface 91, **a copy the renderer kept of every picture it was given for a device that is rebuilt**; the rest is the heap that was
+needed at the high-water mark and the graphics driver (private bytes minus working set is 650 to 700 at High and 250 at Low: what the driver
+and the allocator hold that is not touched). The load's peak is not above the settled figure by more than 15 %: reading 360 to 460, sending to the card up to
+the peak; the decoded textures of a level are about 40 MiB (BC compressed), so the many load threads do not pile up a spike (bounded by the
+window of 24 steps and 6 threads, and measured, so no cut). After 15 level changes in one run (five levels three times, High): settled working set
+500 to 584 in the first round, 632 to 667 in the second, 661 to 719 in the third; private 1,186 to 1,544. It grows in the first revisit and then by 0 to 50 a
+round; not found to be a leak (a level read and dropped by itself returns to its start), put down to the allocator's and the driver's
+high-water marks.
+
+**What was cut** (the one thing the numbers named): the renderer kept a copy of the pixels of each interface picture (menus, fonts, the HUD, the loading
+pictures: 91 MiB at any tier) to fill a new device. Now these pictures are made by name (`Renderer::create_image_named`), the renderer keeps no
+pixels, and when a device is rebuilt it reads them again from the install (`Renderer::set_image_reloader`; a few tens of milliseconds a picture,
+once, in the rare case of a lost device; a picture that cannot be read again is left out, transparent). Pictures drawn by the program (touch
+art, a movie's frames, the model on the loading screen) keep theirs. `SS2_KEEP_IMAGE_PIXELS=1` brings the old way back. Same executable, same
+20 levels (every third), one run each, one after the other:
+
+| 1920 x 1080 | Menu: working set / private | Settled: working set, mean / heaviest | Settled: private, mean / heaviest | Most while loading: working set, mean / heaviest | Load time, mean |
+|---|---|---|---|---|---|
+| High, kept | 229 / 351 | 761 / 844 | 1,471 / 1,578 | 775 / 843 | 2,386 ms |
+| High, now | 139 / 285 | 590 / 662 | 1,299 / 1,414 | 609 / 703 | 2,334 ms |
+| Low, kept | 179 / 325 | 694 / 756 | 937 / 995 | 698 / 777 | 2,236 ms |
+| Low, now | 140 / 287 | 544 / 595 | 795 / 850 | 540 / 611 | 2,193 ms |
+
+That is 150 to 170 MiB less in a level (more than the 91 MiB of the copies themselves, because the copy was made by cloning and left holes in
+the heap), 66 to 90 less in the menu, and loading takes as long (the two differ by 2 %, inside what a run varies by). The picture is the same: the
+unit test of the renderer draws the named pictures, destroys the device and draws them again.
+
+**What not done, and the next largest:** the sounds' 62 MiB (97 at most) are 32-bit floats; sixteen bits would halve them but changes the
+mixer's sample type in `ss2-audio` (and each sound a little at the last bit), which the owner of that crate decides. The textures of a level are cut on the card by the
+texture size (T04-157), but the top levels are still read and held on the CPU until they are sent: 40 MiB on average, of which 30 are never used at Low
+(not cut: they are not what sets the peak). **On a computer with 4 GB:** Windows takes 1.5 to 2.2 GB, which leaves 1.8 to 2.5 GB. At Low a level takes 0.8 GB
+private on this machine (0.55 of it in RAM), at High 1.3 (0.6), the heaviest 1.4, so High and Low fit, with the browser closed; on an integrated
+chip the card's textures come out of the same memory (at Low 162 MiB, at High 453 on top). Not measured: a real 4 GB computer, an integrated chip over a whole
+walk (two levels only, Medium: working set 640 and 900, private 900 and 1,200), a game of four in co-op (the host holds the same level plus three more
+bodies and their weapons; no measurement here), a phone.
+
+**When memory is short:** a large allocation that fails ends the game without a word (the allocator's answer is an abort, which neither the panic
+hook nor the crash report sees, and a window has no console to print on). Nothing here fills the memory to
+see it. A line that says so before a level was tried and left out: Windows tells how much memory is free only through `unsafe`, a new dependency
+or another program, and a game that starts PowerShell at every start is what virus scanners look for.
 
 ## 6. Regression policy
 

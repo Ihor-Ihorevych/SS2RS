@@ -29,6 +29,9 @@ pub(crate) struct Recipe {
 #[derive(Clone, Debug)]
 pub(crate) enum Source {
     Pixels(Arc<ImageRgba8>),
+    /// A picture read from the install: only its name is kept, and the pixels are read again when the card needs them (a new
+    /// device); see [`Renderer::set_image_reloader`](crate::Renderer::set_image_reloader) (T03-110).
+    Named(Arc<str>),
     /// `None` until the first render: transparent black.
     Target(Option<Recipe>),
 }
@@ -115,6 +118,17 @@ impl ImageStore {
             }
         }
         from
+    }
+
+    /// The bytes of pixels the uploaded images keep on the CPU, to make them again on a new device (T03-110).
+    pub(crate) fn pixel_bytes(&self) -> u64 {
+        self.entries
+            .values()
+            .map(|e| match &e.source {
+                Source::Pixels(image) => image.pixels.len() as u64,
+                Source::Named(_) | Source::Target(_) => 0,
+            })
+            .sum()
     }
 
     /// The same images without their GPU objects, for a renderer on a new device.

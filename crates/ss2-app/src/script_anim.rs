@@ -247,8 +247,8 @@ impl ScriptQueue {
     }
 
     /// Write into `out` what [`Self::palette`] of `model` over the placement's own player `base` at `now` is
-    /// made of, and nothing else: the animation and the time into it of the base, then for every state its mix
-    /// factor and the animation, time and weight of each clip that counts. Two palettes with the same
+    /// made of, and nothing else: the animation and the time into it of the base (and whether it loops), then for every state its mix
+    /// factor and the animation, time, whether it loops and weight of each clip that counts. Two palettes with the same
     /// numbers are the same palette, whichever queue they came from (T09-770). `None` when there is no
     /// palette (the same cases as `palette`), with the queue left as `palette` would leave it.
     pub(crate) fn signature(
@@ -263,6 +263,9 @@ impl ScriptQueue {
             Some(anim) => out.extend([
                 base.animation,
                 sample_at(anim, now - base.start, base.mode == PlayMode::Loop).to_bits(),
+                // A loop goes from its last key to its first, a clip played once holds its last (T09-881): the same time
+                // is not the same pose.
+                u32::from(base.mode == PlayMode::Loop),
             ]),
             None => out.push(u32::MAX),
         }
@@ -288,6 +291,7 @@ impl ScriptQueue {
                 out.extend([
                     index_bits(clip.anim),
                     sample_at(anim, elapsed, clip.end == ClipEnd::Loop).to_bits(),
+                    u32::from(clip.end == ClipEnd::Loop),
                     weight.to_bits(),
                 ]);
                 counted += 1;

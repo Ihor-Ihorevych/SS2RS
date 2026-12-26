@@ -3254,6 +3254,17 @@ impl WorldGpu {
         made.map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()))
     }
 
+    /// Which of the targets the world is drawn into the renderer holds now: its depth, its multisampled colour and the weapon's own
+    /// depth. The tests ask this instead of the allocator's report, which some backends (Metal) leave empty (T04-157).
+    #[cfg(test)]
+    pub(crate) fn held_targets(&self) -> (bool, bool, bool) {
+        (
+            self.depth.is_some(),
+            self.msaa_colour.is_some(),
+            self.viewmodel_depth.is_some(),
+        )
+    }
+
     /// The world's depth for `size`, made or remade; `false` when the card has no room for it.
     fn ensure_depth(&mut self, device: &wgpu::Device, size: (u32, u32)) -> bool {
         if self.depth.as_ref().is_none_or(|(_, s)| *s != size) {

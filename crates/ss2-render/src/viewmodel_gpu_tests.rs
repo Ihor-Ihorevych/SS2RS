@@ -199,17 +199,6 @@ fn a_viewmodel_draw_lands_fully_on_top_even_behind_a_near_wall() {
     );
 }
 
-/// What the card holds under `label` (the allocator's report, T03-108), in bytes.
-fn held(r: &Renderer, label: &str) -> u64 {
-    r.gpu_memory().map_or(0, |m| {
-        m.by_label
-            .iter()
-            .filter(|(l, _, _)| l == label)
-            .map(|(_, _, bytes)| *bytes)
-            .sum()
-    })
-}
-
 #[test]
 fn a_weapon_is_drawn_in_the_worlds_depth_when_nothing_reads_it_after_and_makes_none_of_its_own() {
     let _gpu = gpu_test_guard();
@@ -238,10 +227,10 @@ fn a_weapon_is_drawn_in_the_worlds_depth_when_nothing_reads_it_after_and_makes_n
         ),
         "the weapon is drawn"
     );
-    assert!(held(&r, "world depth") > 0, "the world has its depth");
-    assert_eq!(
-        held(&r, "viewmodel depth"),
-        0,
+    let (world_depth, _, weapon_depth) = r.held_world_targets();
+    assert!(world_depth, "the world has its depth");
+    assert!(
+        !weapon_depth,
         "and the weapon uses it: 32 MiB less at 1920 x 1080 with four samples"
     );
 }
