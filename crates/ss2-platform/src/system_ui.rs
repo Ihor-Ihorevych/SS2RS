@@ -103,6 +103,11 @@ pub trait SystemUi: Send + Sync {
         None
     }
 
+    /// Show a web address in the app the system has for it (T10-171, [`crate::link::open_link`]). `false` when there is none.
+    fn open_link(&self, _url: &str) -> bool {
+        false
+    }
+
     /// Whether the system has destroyed the app's screen for good (Android: the app was swiped away, T03-097). The window
     /// loop asks while there is no window, and ends when it is so.
     fn is_gone(&self) -> bool {

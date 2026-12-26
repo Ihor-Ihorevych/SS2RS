@@ -99,6 +99,8 @@ use ss2_ui::statistics_screen::StatisticsSound;
 
 #[path = "app_again.rs"]
 pub(crate) mod again;
+#[path = "app_links.rs"]
+mod app_links;
 #[path = "app_cheats.rs"]
 mod cheats;
 #[path = "app_console_audio.rs"]
@@ -945,8 +947,9 @@ struct App {
     touch_prefs: TouchPrefs,
     /// Pixels to the inch of the display when the player says (`SS2_PPI`), for a look at a phone's menus on a PC (T03-106).
     ppi: Option<f32>,
-    /// A notice that a file could not be written (`crate::write_trouble`) and until when it stays up.
-    write_notice: Option<(&'static str, Instant)>,
+    /// A notice over whatever is on the screen (a file that could not be written, `crate::write_trouble`; a link that could
+    /// not be opened, `app_links`) and until when it stays up.
+    notice: Option<(std::borrow::Cow<'static, str>, Instant)>,
     /// Who plays the co-op game, to tell who joins and leaves (T10-041).
     team_roll: crate::team_notes::Roll,
     /// The keyboard on the screen (T10-153, `app_keyboard`).
@@ -1396,7 +1399,7 @@ impl App {
             page_scroll: touch::PageScroll::default(),
             team_roll: Default::default(),
             keyboard: Default::default(),
-            write_notice: None,
+            notice: None,
             ppi: std::env::var("SS2_PPI")
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
@@ -2573,6 +2576,7 @@ impl App {
                 MenuCommand::OpenDemos => self.open_demos(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
+                MenuCommand::OpenGroup => self.open_group(),
                 MenuCommand::OpenPlayers => self.open_players(),
                 MenuCommand::OpenSetup => self.open_setup(None),
                 MenuCommand::OptionsApplied => {
@@ -5671,13 +5675,13 @@ impl App {
         let arranging = self.draw_touch_editor(window_px, insets);
         // T07-096: a file of the player's that could not be written, said once, over whatever is on the screen.
         if let Some(text) = crate::write_trouble::take_notice() {
-            self.write_notice = Some((text, Instant::now() + crate::write_trouble::NOTICE_SHOWN));
+            self.tell(text);
         }
-        if let Some((text, until)) = self.write_notice {
-            if Instant::now() < until {
+        if let Some((text, until)) = &self.notice {
+            if Instant::now() < *until {
                 crate::write_trouble::draw_notice(&mut self.draw_list, text);
             } else {
-                self.write_notice = None;
+                self.notice = None;
             }
         }
         // T08-043: what a co-op client waits for (the connection, the first snapshot) or lost.
