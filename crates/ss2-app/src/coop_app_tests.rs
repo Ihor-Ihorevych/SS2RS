@@ -129,6 +129,25 @@ fn host_app_on(port: u16, level: &str) -> CoopApp {
     CoopApp::start(&args, level).unwrap()
 }
 
+/// A host on a port that UDP and TCP both have free, so that a tunnel program can reach him.
+///
+/// The host takes the TCP port of its UDP port's number, which another program may hold: then it plays without. The system says which
+/// TCP port is free: UDP ports it picks itself can all lie in a range closed to TCP. It hands them out one after another and Windows
+/// closes UDP ranges of 100 to 200 ports, so the tries pass over two such.
+fn host_app_with_tunnel(level: &str) -> CoopApp {
+    (0..500)
+        .filter_map(|_| {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .ok()?
+                .local_addr()
+                .ok()
+        })
+        .filter(|at| std::net::UdpSocket::bind(at).is_ok())
+        .map(|at| host_app_on(at.port(), level))
+        .find(takes_tunnels)
+        .expect("a port that is free for UDP and TCP")
+}
+
 fn host_port(app: &CoopApp) -> u16 {
     let Live::Host { rt, .. } = &app.live else {
         panic!("not a host")
@@ -166,20 +185,7 @@ fn client_app(port: u16) -> CoopApp {
 /// T08-086: a player who comes in through the TCP port (as a tunnel program connects) gets a seat like one on UDP.
 #[test]
 fn a_client_joins_through_a_tcp_tunnel_address() {
-    // The host takes the TCP port of its UDP port's number, which another program may hold: then it plays without.
-    // The system says which TCP port is free: UDP ports it picks itself can all lie in a range closed to TCP. It hands
-    // them out one after another and Windows closes UDP ranges of 100 to 200 ports, so the tries pass over two such.
-    let mut app = (0..500)
-        .filter_map(|_| {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .ok()?
-                .local_addr()
-                .ok()
-        })
-        .filter(|at| std::net::UdpSocket::bind(at).is_ok())
-        .map(|at| host_app_on(at.port(), "room"))
-        .find(takes_tunnels)
-        .expect("a port that is free for UDP and TCP");
+    let mut app = host_app_with_tunnel("room");
     let mut game = session();
     app.level_started(&mut game, "room");
     let mut client = ClientSide::new(host_port(&app), Duration::ZERO);
@@ -229,12 +235,17 @@ fn a_client_joins_a_server_nobody_plays_on() {
 /// T08-114: a host who stops and hosts again in the same run gets his port again, on UDP and on TCP.
 #[test]
 fn the_port_of_a_hosted_game_is_free_as_soon_as_the_game_is_over() {
-    let first = host_app("room");
-    let port = host_port(&first);
-    drop(first);
-    let again = host_app_on(port, "room");
-    assert_eq!(host_port(&again), port);
-    assert!(takes_tunnels(&again));
+    // The first host has to have the TCP port as well, or the second cannot get it back. Between the two another test of this run may
+    // be handed the port by the system, so one lost try says nothing: a port that stays taken loses them all.
+    let again = (0..5).any(|_| {
+        let first = host_app_with_tunnel("room");
+        let port = host_port(&first);
+        drop(first);
+        let again = host_app_on(port, "room");
+        assert_eq!(host_port(&again), port);
+        takes_tunnels(&again)
+    });
+    assert!(again, "the TCP port stays taken after the game is over");
 }
 
 /// T09-009: each machine learns who the other looks like, and still knows after a change of level.
