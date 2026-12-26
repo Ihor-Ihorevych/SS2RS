@@ -980,6 +980,41 @@ impl Walker {
         };
     }
 
+    /// The floor between `above` over the feet and `below` under them, and how high feet that stand on it are. Felt
+    /// with a thin foot, not a ray: the floors of lifts are planks with gaps between them (T07-100).
+    fn floor_near(
+        &self,
+        world: &dyn SpatialQuery,
+        cfg: &WalkConfig,
+        above: f32,
+        below: f32,
+    ) -> Option<(Hit, f32)> {
+        let foot = cfg.radius * FLOOR_PROBE_SHARE;
+        let from = self.position + Vec3::Y * (above + SKIN);
+        let down = Vec3::NEG_Y * (above + below);
+        let hit = cast_sphere(world, from + Vec3::Y * foot, foot, down)
+            .filter(|hit| hit.normal.y > cfg.max_slope_cos)?;
+        let feet = from.y - hit.distance + SKIN;
+        Some((hit, feet))
+    }
+
+    /// A body that was put somewhere and is said to stand there ([`Self::grounded`]) finds what it stands on, within
+    /// `reach` over and under its feet, so that a floor that moves carries it from the first step on (T07-100).
+    /// Its velocity stays. Whether there is a floor.
+    pub fn find_floor(&mut self, world: &dyn SpatialQuery, cfg: &WalkConfig, reach: f32) -> bool {
+        let Some((hit, feet)) = self
+            .floor_near(world, cfg, reach, reach + 2.0 * SKIN)
+            .filter(|(hit, _)| self.grounded && !hit.started_overlapping)
+        else {
+            return false;
+        };
+        self.position.y = feet;
+        self.ground_collider = hit.collider;
+        self.ground_material = hit.material;
+        self.ground_normal = hit.normal;
+        true
+    }
+
     /// The ground a body in the air left has risen by `rise` since the last step (T07-100): when that brings it up
     /// under the feet, the body stands on it again instead of sinking into it (a jump on a lift that goes up as fast
     /// as he jumps). `is_ground` knows its colliders. Whether it did.
@@ -993,12 +1028,9 @@ impl Walker {
         if self.grounded || self.pose != WaterPose::Land || !(rise > 0.0 && rise <= MAX_CARRY) {
             return false;
         }
-        // A thin foot, not a ray: the floors of lifts are planks with gaps between them.
-        let foot = cfg.radius * FLOOR_PROBE_SHARE;
-        let from = self.position + Vec3::Y * (rise + SKIN);
-        let down = Vec3::NEG_Y * (rise + 2.0 * SKIN);
-        let Some(hit) = cast_sphere(world, from + Vec3::Y * foot, foot, down)
-            .filter(|hit| hit.normal.y > cfg.max_slope_cos && hit.collider.is_some_and(is_ground))
+        let Some((hit, feet)) = self
+            .floor_near(world, cfg, rise, 2.0 * SKIN)
+            .filter(|(hit, _)| hit.collider.is_some_and(is_ground))
         else {
             return false;
         };
@@ -1007,7 +1039,7 @@ impl Walker {
         } else {
             cfg.height
         };
-        let up = from.y - hit.distance + SKIN - self.position.y;
+        let up = feet - self.position.y;
         if up > 0.0 {
             self.position.y += self.room_to_rise(world, up, height);
         }

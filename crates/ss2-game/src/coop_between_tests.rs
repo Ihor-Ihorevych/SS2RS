@@ -25,6 +25,11 @@ const PUPPET: Vec3 = Vec3::new(0.0, 0.4, 1.0);
 
 /// Four seconds up at 1.5 m/s.
 fn lift() -> Animation {
+    lift_by(6.0)
+}
+
+/// Four seconds up by `metres`.
+fn lift_by(metres: f32) -> Animation {
     let key = |frame, value| Key { frame, value };
     let still = [0.0, 0.0, 0.0, 1.0];
     Animation {
@@ -37,7 +42,7 @@ fn lift() -> Animation {
             target: "AnimatedMover".into(),
             target_id: 1,
             inverse_bone_length: 0.0,
-            keys: vec![key(0, [0.0; 3]), key(120, [0.0, 6.0, 0.0])],
+            keys: vec![key(0, [0.0; 3]), key(120, [0.0, metres, 0.0])],
         }],
         rotations: vec![RotationTrack {
             target: "AnimatedMover".into(),
@@ -179,6 +184,54 @@ fn a_client_rides_a_lift_without_corrections_and_who_else_is_on_it_stands_on_it(
     assert!(last > 3.0, "it went up: {last}");
     assert_eq!(stats.corrections, before.corrections, "{stats:?}");
     assert_eq!(stats.snaps, 0, "{stats:?}");
+}
+
+/// T07-100: a lift that goes further in a round trip than a client may be off, and the host puts its rider elsewhere on
+/// it. The rider was put where the host had him a round trip ago, his steps since then were forgotten, and so he was as
+/// far off at every snapshot after that until the lift stopped.
+#[test]
+fn a_client_put_elsewhere_on_a_fast_lift_is_put_there_once() {
+    const LATE: usize = 24;
+    let (mut host, mover) = lift_session();
+    host.seat_player(PlayerSlot(1), "Client");
+    let (mut replica, other) = lift_session();
+    replica.become_replica(PlayerSlot(1));
+    for (s, mover) in [(&mut host, mover), (&mut replica, other)] {
+        s.gameplay_mut().set_mover_envelope(mover, lift_by(24.0));
+    }
+    let mine = Vec3::new(1.0, 0.4, 0.0);
+    host.as_player(PlayerSlot(1), |s| s.teleport(mine));
+    replica.teleport(mine);
+    let mut snapshots = VecDeque::new();
+    for tick in 1..=270u32 {
+        if tick == 40 {
+            host.gameplay_mut().mover_play(mover, 4.0);
+        }
+        if tick == 100 {
+            let there = Vec3::new(-1.0, top(&host), -1.0);
+            host.as_player(PlayerSlot(1), |s| s.teleport(there));
+        }
+        let input = NetInput::default();
+        host.step(&[(PlayerSlot(1), input)], DT);
+        if tick % 2 == 0 {
+            snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        }
+        if snapshots.len() > LATE / 2 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, GAP + acked, acked, &bytes);
+        }
+        replica.predict(tick, &input, DT);
+        if tick > 100 + LATE as u32 + 4 {
+            let (feet, height) = (replica.feet(), top(&replica));
+            assert!(
+                (feet.y - height).abs() < 0.05 && (feet.x + 1.0).abs() < 0.05,
+                "tick {tick}: he is at {feet}, the lift at {height}"
+            );
+        }
+    }
+    let stats = replica.prediction_stats();
+    assert_eq!(stats.snaps, 1, "{stats:?}");
+    assert!(top(&replica) > 20.0, "the lift went: {}", top(&replica));
 }
 
 #[test]

@@ -2555,6 +2555,30 @@ fn rising_planks_with_a_gap_under_him_pick_him_up() {
 }
 
 #[test]
+fn a_body_that_was_put_on_a_floor_finds_it() {
+    let (ride, stood) = stands_on_a_slab(1.0, Vec3::ZERO);
+    let cfg = WalkConfig::PROVISIONAL;
+    // As far off as the rounding of a snapshot puts him, over the floor and in it.
+    for off in [-1.0 / 128.0, 1.0 / 128.0] {
+        let mut p = Walker::new(stood.position + Vec3::Y * off);
+        assert!(
+            !p.find_floor(&ride.world, &cfg, 1.0 / 64.0),
+            "he does not stand"
+        );
+        p.grounded = true;
+        assert!(p.find_floor(&ride.world, &cfg, 1.0 / 64.0));
+        assert_eq!(p.ground_collider(), stood.ground_collider());
+        assert!((p.position - stood.position).length() < 2.0e-3, "{off}");
+    }
+    let mut p = Walker::new(stood.position + Vec3::Y);
+    p.grounded = true;
+    assert!(
+        !p.find_floor(&ride.world, &cfg, 1.0 / 64.0),
+        "too far under him"
+    );
+}
+
+#[test]
 fn ground_that_was_put_elsewhere_or_a_pad_throws_nobody() {
     let (_, mut p) = stands_on_a_slab(1.0, Vec3::ZERO);
     p.set_ground_velocity(Vec3::new(FASTEST_GROUND * 1.1, 0.0, 0.0));
