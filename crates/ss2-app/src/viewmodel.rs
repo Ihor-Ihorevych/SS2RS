@@ -539,6 +539,21 @@ impl WeaponViewModel {
         skeleton.model_transforms(&local).unwrap_or_default()
     }
 
+    /// The bone palette at `time`, for the pose scan (T09-881): every bone's matrix in the model's space.
+    #[cfg(test)]
+    pub(crate) fn drawn_palette(&self, time: f32) -> Vec<Mat4> {
+        self.palette(time)
+    }
+
+    /// The names of the bones, in the order of [`Self::drawn_palette`].
+    #[cfg(test)]
+    pub(crate) fn drawn_bones(&self) -> Vec<String> {
+        let skeleton = &self.skinned.skeleton;
+        (0..skeleton.bones().len())
+            .map(|i| skeleton.bone_name(i).unwrap_or("?").to_string())
+            .collect()
+    }
+
     /// The rounds left for the held weapon at `time` (call every frame after
     /// [`WeaponViewModel::set_state`]).
     pub(crate) fn set_rounds(&mut self, rounds: u32, time: f32) {

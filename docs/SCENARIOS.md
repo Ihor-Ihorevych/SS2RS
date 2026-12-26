@@ -748,6 +748,59 @@ folder: it is game content and stays out of the repository. `SS2_FLICKER_ONLY` (
 leaves the particles out, to tell a blink of the fires from one of the models; `SS2_FLICKER_LODBIAS=<n>` draws every model at the level of detail of a distance 2^n times as far (a pop that goes away with it is a level swap) and `SS2_FLICKER_MATERIALS=1` prints the material and the shape of every part of every level of detail of the models a find looks at. The thresholds and the grouping of cells into
 finds are unit-tested in `flicker_scan.rs`; what a find is has still to be decided by looking at its strip.
 
+## Nobody jerks: poses, not pictures (T09-881)
+
+A picture scan sees a pop only where it is big on the screen; this one writes down what a body does, bone by bone, frame by
+frame, and finds the frame where a bone steps far more than the steps round it, goes somewhere else for a frame and comes back,
+or where the whole body stands still in the middle of a movement and then catches up. No window and no sound; the offscreen
+renderer is only the app's own posing (`puppet_render::pose`) run as the app runs it: the simulation stepped by the frame, the
+draws rebuilt when the roster changes, then posed every frame. The scanner (`pose_scan_tests.rs`: `scan`, with unit tests on
+made-up bones) knows nothing of the game.
+
+```text
+SS2_POSES=1 SS2_DATA_DIR=<install> cargo test --release -p ss2-app --lib the_pose_scan -- --nocapture
+SS2_POSES_WEAPONS=1 ... the_weapon_scan      # every weapon in the hand: up, rest, fire, rest, fire, reload, down
+SS2_POSES_GUEST=1   ... the_guest_scan       # a co-op guest's (and the host's) bodies, clean and bad link, 25 s of the village
+```
+
+`the_pose_scan` puts every character file of `Databases/Puppets` (animals, enemies, bosses, NPCs, turrets, vehicles, the player
+body: 119 kinds) six at a time on `1_1_jungle` in a fan in front of the player, with their brains, at 60 and at 144 frames a
+second, lets them come, run, turn and shoot, and then shoots them one at a time with the shotgun (hit reactions, knock-downs,
+deaths, bodies). Every frame gives each bone's place and turn in the model's own frame (the palette as the renderer is given
+it), and the draw's place in the world. `SS2_POSES_ONLY=<words>` narrows the kinds (a word of the path), `SS2_POSES_RATES=60,144`
+the rates, `SS2_POSES_LEVEL` the level, `SS2_POSES_OUT=<file>` keeps the summary, `SS2_POSES_DUMP=<folder>` writes one csv a
+kind and rate (a line a frame: time, what it does, the draw's place, how far all bones and how far the root moved, the clip's
+time, the bone that moved most). `SS2_POSES_SEAMS=1` prints for each clip of each kind (`SEAM <kind> <clip> length, last key,
+seam, still-start, still-end, biggest step`) how long it is, when its last key is, and how far its end is from its start. A line
+is `POSE find <kind> <rate> t=<time> <Jerk|There|Hold|RootHold> step <m> turn <deg> [bones] now <what, clip> before <...>`.
+
+A find is: `Jerk`, a bone's step (at least 5 cm or 20 degrees) over four times the median of the steps four frames each side
+of it; `There`, a bone that is somewhere else for one frame; `Hold`, three frames in which no bone moves, between frames that
+move, followed by a step over two and a half times the usual; `RootHold`, the draw's place standing for two frames between frames
+that move (a walk that runs at the rate of the ticks). A find is a place to look at the csv, not a verdict: the original cuts too
+where its data does (a hit reaction, a death, the kick of a shot).
+
+What it found, and what the fixes did (numbers of the 119 kinds, finds of `Jerk` and `There`, at 60 and at 144 frames a second):
+
+- **Every loop held its last pose and then jumped** (4,467 of the 4,725 clips of the character files are one frame, 1/30 s, longer
+  than their last key; the original goes from the last key to the first like between any two keys). Every walk, run and idle of
+  every character stood for a frame or two at the end of each stride and then stepped a stride's frame in one frame (up to 66
+  degrees on a bone: the Cerberus, the Kleer and Fido walking; the Rhino's legs). Found 524 / 412 finds, now 514 / 83 (RFC 0013
+  amendment 69, `SkeletalAnimation::local_pose`).
+- **A body that stood and turned a little, or ran against a crowd, showed two clips in turns, frame by frame, at 144 frames a
+  second** (the simulation chooses the clip by the step it just made, and a step is as short as a frame): a clip is drawn for at
+  least 50 ms, one step of the original (`puppet_glide::Dwell`, in the drawing only: a first version in the simulation moved
+  three bodies of the 211 recorded by 1 to 3 mm, hulls follow the clips, and was dropped).
+- **A co-op host's bodies moved in ticks of 60 a second whatever its frame rate**: at 144 frames a second every enemy stood for
+  two frames and moved for the third (1,433 finds and 653 held frames in 25 s of the village; none for a guest, whose bodies are
+  placed between snapshots; nor for a single player, whose world steps with the frame): `puppet_glide::Glide` draws a body
+  gliding from one tick's pose to the next (a stand-in: one tick behind, picture only), 0 and 0.
+
+The weapon scan found no pop but the first frame of a fire clip (a gun's kick, which the original also does without a blend).
+What is not measured: bones of a guest's bodies (its place only), doors, lifts, rides, thrown things and projectiles of a host at
+144 frames (they are stepped by tick as the bodies were), the same pieces on a guest that are flung far (a body thrown at 100 m/s
+is shown at the rate of its snapshots, 7 a second).
+
 ## The save audit
 
 `crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays
@@ -852,6 +905,8 @@ folder, or `SS2_GPU_BUSY_DIR`) exists the tool draws nothing, for at most 20 min
 | `SS2_VRAM` | What it does |
 |---|---|
 | `levels` | For each tier of `SS2_VRAM_TIERS` (`low,medium,high,ultra`) and window size of `SS2_VRAM_SIZES` (`1920x1080,3840x2160`), with the anti-aliasing the tier gets, every level (or the `SS2_VRAM_LEVELS` named) through the loading screen, `SS2_VRAM_SECONDS` (4) seconds of play with every weapon and no damage. One line a level (CSV): the load time, the most the card held while the level loaded and when it had settled (the allocator's report, in MiB), the memory the card's driver reports for the process, and what the allocator holds split into textures, meshes, render targets, the interface's pictures and the rest. `SS2_VRAM_LABELS=1` adds the largest labels of each level; at the end it says what the menu holds after the last level against before the first. |
+| `memory` | The main memory of the process (T03-110, `docs/PERF_BUDGETS.md` 5.13): the first of `SS2_VRAM_SIZES`, each tier, every level (or the `SS2_VRAM_LEVELS` named) in turn. One line a level (CSV): the working set and private bytes (MiB) before it, the most while it loaded (and while it was read and while it was sent to the card), settled, the most in play, the most in a fight (`SS2_VRAM_FIGHT=1`: up to six kinds of enemy of the level, eight of each, eight seconds of fire), the time to load, the card's share, the sounds' decoded bytes and the bytes of pictures the renderer keeps; `SS2_VRAM_CHANGES=n` adds n level changes over the first ten levels; `SS2_VRAM_TRIM=1` empties the working set after the play and plays two more seconds (the `active_*` columns: what the level touches). `SS2_KEEP_IMAGE_PIXELS=1` makes the renderer keep the interface pictures' pixels as before T03-110. PowerShell reads the process; on another system the mode is skipped. |
+| `parts` | What the CPU side of a level weighs by itself (T03-110): no window, no card, no sound, only the loader: the working set and private bytes before it, while it is held and after it is dropped, and its textures, meshes, collision and world file by kind. |
 | `stills` | A picture of each level at each tier (`SS2_VRAM_STILLS` is the folder, `SS2_VRAM_TAG` the first part of the names) with the player standing still for two seconds, to put two builds side by side. `SS2_KEEP_TOP_LEVELS=1` makes the build draw as it did before T04-157 (every level of a texture on the card, the sampler skipping the top ones, and a depth target of its own for the weapon): the pictures of a build with and without it must be the same. |
 
 `SS2_VIDEO_MEMORY_MIB=1024` makes the renderer believe the card has 1 GiB (the tier a new player starts on, the room for the level's

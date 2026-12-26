@@ -2073,14 +2073,26 @@ fn sample_time(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) ->
 /// The palette is a function of nothing else.
 type PoseKey = (u32, u32, u32);
 
-/// A moment of one of a model's animations: the animation and the time into it ([`sample_time`], as bits).
+/// A moment of one of a model's animations: the animation (and whether it loops) and the time into it ([`sample_time`], as bits).
 /// [`SkinnedModelData::palette_of`] gives one palette for all that is the same moment.
 pub(crate) type Moment = (u32, u32);
 
 /// The moment `player` shows of `model` at `time` seconds.
 pub(crate) fn moment_of(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) -> Moment {
-    (player.animation, sample_time(model, player, time).to_bits())
+    // A loop goes from its last key to its first and a clip played once holds its last: one time is two poses (T09-881).
+    let loops = if player.mode == PlayMode::Loop {
+        LOOPING_MOMENT
+    } else {
+        0
+    };
+    (
+        player.animation | loops,
+        sample_time(model, player, time).to_bits(),
+    )
 }
+
+/// The bit of a [`Moment`]'s animation that says the clip loops (animation numbers never come near it).
+const LOOPING_MOMENT: u32 = 1 << 31;
 
 /// What [`pose_skinned_memo`] has put into the renderer's palettes, so that a placement whose pose has not changed
 /// since (one held at its first frame, one whose animation has ended) is not computed and sent again (T09-281).
@@ -2942,6 +2954,10 @@ mod weapon_frames;
 mod fight_frames;
 
 #[cfg(test)]
+#[path = "pose_scan_tests.rs"]
+pub(crate) mod pose_scan;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ss2_render::RenderError;
@@ -3449,9 +3465,7 @@ mod tests {
             for b in &players {
                 for &ta in &times {
                     for &tb in &times {
-                        let same = a.animation == b.animation
-                            && sample_time(model, a, ta).to_bits()
-                                == sample_time(model, b, tb).to_bits();
+                        let same = moment_of(model, a, ta) == moment_of(model, b, tb);
                         if same {
                             assert_eq!(
                                 model.palette_of(a, ta),

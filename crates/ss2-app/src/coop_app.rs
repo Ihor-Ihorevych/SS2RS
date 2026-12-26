@@ -537,6 +537,11 @@ impl CoopApp {
         self.host_on_stats = true;
     }
 
+    /// Whether this process hosts: its world steps in ticks of 60 a second whatever its frames do (T09-881).
+    pub(crate) fn is_host(&self) -> bool {
+        matches!(self.live, Live::Host { .. })
+    }
+
     /// Whether this process is a client (the host owns its seat's weapons).
     pub(crate) fn is_client(&self) -> bool {
         matches!(self.live, Live::Client { .. })
