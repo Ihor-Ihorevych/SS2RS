@@ -25,8 +25,13 @@ use crate::macros::{ActionOutcome, MacroValue};
 impl GameplayWorld {
     /// A player puppet was made (the level's start or a respawn): `PlayerBorn` is owed.
     pub fn player_born(&mut self) {
-        self.campaign_end.born_pending = true;
-        self.campaign_end.born_slot = self.acting_slot;
+        // T08-117: every seat's birth is owed, not only the last one's: two players who come into a level together (the
+        // host and a guest that was seated before the scripts first ran) are each told, one to a tick, so that a script
+        // that mounts "the born player" mounts both.
+        let slot = self.acting_slot;
+        if !self.campaign_end.born_queue.contains(&slot) {
+            self.campaign_end.born_queue.push(slot);
+        }
     }
 
     /// The player `macGetBornPlayer` names: the last one born, `None` before any.
@@ -36,15 +41,15 @@ impl GameplayWorld {
             .then(|| player_entity_id(self.campaign_end.born_slot))
     }
 
-    /// Send the world info `PlayerBorn` when a birth is owed (once the scripts run).
+    /// Send the world info `PlayerBorn` when a birth is owed (once the scripts run): the oldest one, one to a tick.
     pub(super) fn announce_born_player(&mut self) {
-        if !self.campaign_end.born_pending {
+        if self.campaign_end.born_queue.is_empty() {
             return;
         }
         let Some(world_info) = self.music.world_info else {
             return;
         };
-        self.campaign_end.born_pending = false;
+        self.campaign_end.born_slot = self.campaign_end.born_queue.remove(0);
         self.campaign_end.born = true;
         self.raise_spawner_event("PlayerBorn", world_info);
     }
@@ -96,11 +101,11 @@ impl GameplayWorld {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct CampaignEnd {
-    /// A player was born and the world info has not told it yet.
-    born_pending: bool,
+    /// T08-117: the seats born and not told yet by the world info, the oldest first.
+    born_queue: Vec<u32>,
     /// A player was born and told (`macGetBornPlayer` names him).
     born: bool,
-    /// T08-055: the seat of the last birth.
+    /// T08-055: the seat of the birth being told.
     born_slot: u32,
     /// `macTheEndSequence` calls not taken yet, by movie.
     end_sequences: Vec<String>,
@@ -138,6 +143,35 @@ mod tests {
             None,
             "T09-270: named for that tick only"
         );
+    }
+
+    /// T08-117: two players who come into a level before its scripts run are each born to the scripts, one to a tick:
+    /// before, only the last one was, and the Pyramid's fighter went to him alone.
+    #[test]
+    fn every_seat_born_before_the_scripts_ran_is_told_in_turn() {
+        let (mut world, info) = world_with_info();
+        world.set_event_log(true);
+        world.player_born();
+        world.set_acting_slot(1);
+        world.player_born();
+        world.player_born();
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(0)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(1)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert!(world.take_event_log().is_empty(), "no third birth");
+        assert_eq!(world.born_player(), None);
     }
 
     #[test]
