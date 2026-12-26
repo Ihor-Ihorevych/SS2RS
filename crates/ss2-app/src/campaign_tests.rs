@@ -243,7 +243,10 @@ impl Driver {
             return false;
         }
         let (health, armor) = self.refill;
-        if self.top_up {
+        // T08-121: the top-up is for the living: a player who lies dead and waits for the fire key stays dead (it used
+        // to give him full health again, so the host's bot saw himself alive, never pressed fire and stayed on foot for
+        // good: a fault of this tool, found in the Pyramid fight).
+        if self.top_up && self.playing().is_some_and(|p| p.session.health() > 0.0) {
             self.playing_mut().session.set_vitals(health, armor);
         }
         let before = self

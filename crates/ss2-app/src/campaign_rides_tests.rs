@@ -131,12 +131,18 @@ fn list(level: &str, asked: &Asked) -> usize {
     let d = Driver::start_at(level, None).expect("game data");
     let g = d.session().gameplay();
     let mut count = 0;
+    // T08-121: where every vehicle a player can take stands or is made (a gun on its post is not a vehicle here).
+    let mut vehicles: Vec<(String, Vec3)> = Vec::new();
+    let moves = |p: &RideProfile| matches!(p.kind, RideKind::Ground(_) | RideKind::Air(_));
     for p in placed(&d) {
         if !asked.wants_ride(&p.file) {
             continue;
         }
         count += 1;
         let at = g.entity_position(p.id).unwrap_or_default();
+        if moves(&p.profile) {
+            vehicles.push((format!("placed {}", p.file), at));
+        }
         let puppet = g.puppet(p.id).expect("a puppet");
         eprintln!(
             "RIDES list {level}: placed {} health {}/{} at {at:.1} seat reach {:?}\n  {}",
@@ -165,6 +171,9 @@ fn list(level: &str, asked: &Asked) -> usize {
         if !for_players(&profile) {
             continue;
         }
+        if moves(&profile) {
+            vehicles.push((format!("spawner {}", file_of(&path)), info.position));
+        }
         if seen.insert((path.clone(), info.entity)) {
             count += 1;
             eprintln!(
@@ -178,6 +187,21 @@ fn list(level: &str, asked: &Asked) -> usize {
             );
         }
     }
+    // T08-121: a script that puts a player into a vehicle moves it only if another vehicle overlaps it (1.5 m).
+    let mut nearest: Option<(f32, String, String)> = None;
+    for (i, a) in vehicles.iter().enumerate() {
+        for b in &vehicles[i + 1..] {
+            let flat = Vec3::new(a.1.x - b.1.x, 0.0, a.1.z - b.1.z).length();
+            if nearest.as_ref().is_none_or(|n| flat < n.0) {
+                nearest = Some((flat, a.0.clone(), b.0.clone()));
+            }
+        }
+    }
+    eprintln!(
+        "RIDES vehicles {level}: {} a player can take; nearest two {}",
+        vehicles.len(),
+        nearest.map_or("-".to_owned(), |(d, a, b)| format!("{d:.1} m ({a} / {b})"))
+    );
     count
 }
 
