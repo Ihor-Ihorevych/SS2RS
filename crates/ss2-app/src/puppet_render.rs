@@ -122,6 +122,7 @@ use crate::level_session::{
     Moment, alpha_cutoff, create_part_mesh, create_skinned_part_mesh, moment_of, pass_looks,
     shade_look, skinned_part_uvs, skinned_refraction,
 };
+use crate::puppet_glide::{Dwell, Glide};
 use crate::script_anim::{Action, Base, Faded, Fades, Layers, ScriptAnims, base_pose, lay_over};
 use ss2_game::spine_look::LookParams;
 
@@ -915,9 +916,25 @@ pub(crate) struct PuppetDraws {
     slots: BTreeMap<EntityId, Slot>,
     /// T09-162: the puppets drawn unanimated: their place and `.ep` path.
     statics: BTreeMap<EntityId, (Mat4, String)>,
+    /// T09-881: the world is stepped in ticks that are not the frames (a co-op host): a living body is drawn gliding from
+    /// one tick's pose to the next ([`Glide`]).
+    glide: bool,
+    glides: BTreeMap<EntityId, Glide>,
+    /// T09-881: which movement clip of each living body is drawn and since when ([`Dwell`]).
+    dwells: BTreeMap<EntityId, Dwell>,
 }
 
 impl PuppetDraws {
+    /// Whether the living bodies are drawn gliding between the ticks of the world (T09-881): a co-op host's, whose world
+    /// steps at 60 a second whatever the frames do. A single player's world steps with the frame, and a guest's bodies are
+    /// placed between the host's snapshots already.
+    pub(crate) fn glide_between_ticks(&mut self, on: bool) {
+        if self.glide != on {
+            self.glide = on;
+            self.glides.clear();
+        }
+    }
+
     /// Whether `id` is one of the **living** puppets this build drew with a real model — for
     /// `ss2_game::debug_viz::draw_puppets`'s own `has_model` argument, so its debug box is the
     /// fallback for exactly the rest. `false` for a corpse's own entity id (module docs: a corpse
@@ -972,6 +989,9 @@ impl PuppetDraws {
     /// the living puppet was playing, over the puppet's lerp time, as any other clip change does (T09-226). `time`
     /// is the animation time now.
     pub(crate) fn carry_over(&mut self, before: &PuppetDraws, world: &GameplayWorld, time: f32) {
+        self.glide = before.glide;
+        self.glides.clone_from(&before.glides);
+        self.dwells.clone_from(&before.dwells);
         for (id, new) in &mut self.slots {
             let Some(old) = before.slots.get(id) else {
                 continue;
@@ -1198,7 +1218,15 @@ pub(crate) fn rebuild(
             },
         );
     }
-    (draws, PuppetDraws { slots, statics }, report)
+    (
+        draws,
+        PuppetDraws {
+            slots,
+            statics,
+            ..PuppetDraws::default()
+        },
+        report,
+    )
 }
 
 /// Where a puppet drawn unanimated is drawn: its placement, but the rolling ball's shell turned as
@@ -1309,9 +1337,17 @@ pub(crate) fn pose(
             let aiming = puppet.aiming();
             (turned, bend) = (aiming.model, aiming.bend);
         }
-        if seat_clip.is_none()
-            && let Some(moved) = moved_transform(slot, world.puppet(id), turned)
-        {
+        let wanted = if seat_clip.is_none() {
+            wanted_transform(slot, world.puppet(id), turned)
+        } else {
+            None
+        };
+        // T09-881: a host's bodies glide from one tick to the next.
+        let wanted = match wanted {
+            Some(at) if draws.glide => Some(draws.glides.entry(id).or_default().show(at, time)),
+            other => other,
+        };
+        if let Some(moved) = wanted.filter(|m| *m != slot.transform) {
             for i in 0..slot.parts {
                 renderer
                     .set_skinned_transform(slot.first + i, moved)
@@ -1369,6 +1405,23 @@ pub(crate) fn pose(
             let movement = puppet
                 .filter(|p| is_movement(intent) || acting || lies_down(intent, p))
                 .and_then(|p| movement_clip(&model.skinned, p));
+            // T09-881: a clip of the scheme is drawn for a step of the original at least before another takes its place;
+            // the clip the simulation asked for goes on in its own time (`hull`s follow the simulation, not this).
+            let movement = match movement {
+                Some((animation, at)) if !puppet.is_some_and(|p| lies_down(intent, p)) => {
+                    let dwell = draws.dwells.entry(id).or_default();
+                    if !slot.moving {
+                        dwell.forget();
+                    }
+                    let shown = dwell.pick(animation, time);
+                    if shown == animation || slot.player.animation != shown {
+                        Some((animation, at))
+                    } else {
+                        Some((shown, time - slot.player.start))
+                    }
+                }
+                other => other,
+            };
             let body = puppet
                 .filter(|_| movement.is_some())
                 .and_then(|p| body_clip(&model.skinned, p))
@@ -1625,6 +1678,130 @@ pub(crate) fn bone_positions(
     crate::combat_particles::bone_points(slot.transform, &palette)
 }
 
+/// What the pose scan (T09-881) reads of a drawn body at `time`: the draw's model-to-world matrix, every bone's matrix in
+/// the model's space as drawn, and the names of the clip it plays and of the action clip over it, and how far into the first one it is. `None` when `id` is not
+/// drawn with a model.
+#[cfg(test)]
+pub(crate) type DrawnPose = (Mat4, Arc<[Mat4]>, String, Option<String>, f32);
+
+/// See [`DrawnPose`].
+#[cfg(test)]
+pub(crate) fn drawn_pose(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    time: f32,
+) -> Option<DrawnPose> {
+    let slot = draws.slots.get(&id)?;
+    let model = cache.models.get(&slot.ep_path)?.as_ref()?;
+    let name = |clip: u32| {
+        model
+            .skinned
+            .animations
+            .get(clip as usize)
+            .map_or_else(|| "?".to_string(), |a| a.name.clone())
+    };
+    Some((
+        slot.transform,
+        slot.palette(&model.skinned, time),
+        name(slot.player.animation),
+        slot.action.map(|a| name(a.player.animation)),
+        time - slot.player.start,
+    ))
+}
+
+/// The names of the bones of the body `id` is drawn with, in the order of [`drawn_pose`]'s matrices.
+#[cfg(test)]
+pub(crate) fn drawn_bone_names(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+) -> Vec<String> {
+    let Some(slot) = draws.slots.get(&id) else {
+        return Vec::new();
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return Vec::new();
+    };
+    let skeleton = &model.skinned.skeleton;
+    (0..skeleton.bones().len())
+        .map(|i| skeleton.bone_name(i).unwrap_or("?").to_string())
+        .collect()
+}
+
+/// What the clips of the body `id` is drawn with do at their seams, for the pose scan (T09-881): for each clip its name, its
+/// length, the time of its last key, how far its pose at the end is from its pose at the start (degrees of the largest turn,
+/// metres of the largest shift of a bone), how long it stands still at the start and at the end, seconds, and its largest
+/// step between two 1/240 s apart poses (degrees).
+#[cfg(test)]
+pub(crate) fn drawn_clip_facts(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+) -> Vec<(String, [f32; 7])> {
+    let Some(slot) = draws.slots.get(&id) else {
+        return Vec::new();
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return Vec::new();
+    };
+    let skinned = &model.skinned;
+    let mut out = Vec::new();
+    for a in &skinned.animations {
+        let last_key = a
+            .tracks
+            .iter()
+            .flat_map(|t| {
+                t.translations
+                    .iter()
+                    .map(|k| k.time)
+                    .chain(t.rotations.iter().map(|k| k.time))
+            })
+            .fold(0.0_f32, f32::max);
+        let gap = |p: &[BoneTransform], q: &[BoneTransform]| {
+            let mut turn = 0.0_f32;
+            let mut shift = 0.0_f32;
+            for (x, y) in p.iter().zip(q) {
+                turn = turn.max(x.rotation.angle_between(y.rotation).to_degrees());
+                shift = shift.max(x.translation.distance(y.translation));
+            }
+            (turn, shift)
+        };
+        let first = a.local_pose(&skinned.skeleton, 0.0);
+        let end = a.local_pose(&skinned.skeleton, (a.duration - 1e-4).max(0.0));
+        let (seam_deg, seam_m) = gap(&first, &end);
+        let steps = ((a.duration * 240.0).ceil() as usize).max(1);
+        let mut previous = first.clone();
+        let (mut still_start, mut still_end, mut biggest) = (None::<f32>, 0.0_f32, 0.0_f32);
+        for i in 1..=steps {
+            let t = (i as f32 / 240.0).min(a.duration - 1e-4).max(0.0);
+            let pose = a.local_pose(&skinned.skeleton, t);
+            let (turn, shift) = gap(&previous, &pose);
+            biggest = biggest.max(turn);
+            if turn < 0.01 && shift < 1e-4 {
+                still_end += 1.0 / 240.0;
+            } else {
+                still_start.get_or_insert((i - 1) as f32 / 240.0);
+                still_end = 0.0;
+            }
+            previous = pose;
+        }
+        out.push((
+            a.name.clone(),
+            [
+                a.duration,
+                last_key,
+                seam_deg,
+                seam_m,
+                still_start.unwrap_or(a.duration),
+                still_end,
+                biggest,
+            ],
+        ));
+    }
+    out
+}
+
 /// Where the bones `names` of the puppet `id` (the one with the parameter file `ep_path`) were as it burst apart:
 /// each bone's matrix to the model's space, as it was drawn at `time` seconds (T09-390: the debris its model places
 /// on a bone starts there). A puppet no longer drawn is posed at rest. A name the skeleton does not have is left out.
@@ -1788,16 +1965,22 @@ fn scripted_play(puppet: &PuppetRuntime) -> Option<(String, ClipPlay)> {
     Some((id, puppet.actions.animation_play()))
 }
 
-/// The new model-to-world matrix a living slot's draw must move to, when its puppet has moved
-/// since the slot was last placed (`None` for a corpse slot, whose draw never moves, a puppet that
-/// is gone, or one that stands still). `turned` is how far its model is still behind its body, radians (T09-103).
-fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>, turned: f32) -> Option<Mat4> {
+/// The model-to-world matrix a living slot's draw is to have: its puppet's place and heading (`None` for a corpse slot,
+/// whose draw never moves, or a puppet that is gone). `turned` is how far its model is still behind its body, radians
+/// (T09-103).
+fn wanted_transform(slot: &Slot, puppet: Option<&PuppetRuntime>, turned: f32) -> Option<Mat4> {
     slot.living_intent?;
     let mut transform = puppet?.world_from_model();
     if turned != 0.0 {
         transform *= Mat4::from_rotation_y(turned);
     }
-    (transform != slot.transform).then_some(transform)
+    Some(transform)
+}
+
+/// [`wanted_transform`] when it is not where the slot is.
+#[cfg(test)]
+fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>, turned: f32) -> Option<Mat4> {
+    wanted_transform(slot, puppet, turned).filter(|m| *m != slot.transform)
 }
 
 /// Every drawn puppet's and corpse's held models (module docs, "Held models"), posed at `time` on

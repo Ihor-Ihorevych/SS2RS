@@ -99,6 +99,7 @@ mod profiles;
 mod profiling;
 mod projectile_render;
 mod puppet_effects;
+mod puppet_glide;
 mod puppet_loops;
 mod puppet_render;
 mod said_lines;

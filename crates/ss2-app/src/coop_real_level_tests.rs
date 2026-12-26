@@ -248,6 +248,234 @@ fn the_replica_matches_the_host_in_the_village() {
     run_level("1_2_approachingvillage", 1800);
 }
 
+/// T09-881: what a co-op guest draws of the host's puppets, frame by frame at `rate` frames a second over `link`: the track of
+/// every puppet that was alive and known to the guest (a run of frames, as its place and heading), as the guest has it and as
+/// the host has it, for [`crate::level_session::pose_scan`]'s scan.
+type Tracks = Vec<Vec<crate::level_session::pose_scan::Sample>>;
+
+fn guest_tracks(
+    dir: &std::path::Path,
+    id: &str,
+    rate: u32,
+    link: LinkConfig,
+    seconds: f32,
+) -> (Tracks, Tracks, Tracks) {
+    use crate::level_session::pose_scan::{BonePose, Sample};
+    use crate::puppet_glide::Glide;
+    use std::collections::BTreeMap;
+
+    let game = GameData::open(dir).expect("the install mounts");
+    let levels = Levels::new(Some(game));
+    let (mut host, mut replica) = (session_of(&levels, id), session_of(&levels, id));
+    let (ht, ct) = LoopbackNet::pair();
+    let server = ht.peer_id();
+    let mut hrt = host_over(Impaired::new(ht, link.clone(), 31));
+    let mut crt = client_over(Impaired::new(ct, link, 32), server, "Ann", 0);
+    let mut hg = Rec {
+        s: &mut host,
+        sizes: RefCell::default(),
+        step_time: Duration::ZERO,
+        ticks: 0,
+    };
+    let mut cg = RecReplica {
+        s: &mut replica,
+        apply_time: Duration::ZERO,
+        applied: 0,
+    };
+    let (mut w0, mut w1) = (
+        Walker::default(),
+        Walker {
+            yaw: 0.5,
+            strafe: true,
+            ..Walker::default()
+        },
+    );
+    let (dt, frame_us) = (1.0 / rate as f32, 1_000_000 / u64::from(rate));
+    let mut now = 0u64;
+    let (mut guest, mut hosts): (BTreeMap<u64, Vec<Sample>>, BTreeMap<u64, Vec<Sample>>) =
+        (BTreeMap::new(), BTreeMap::new());
+    let (mut done_guest, mut done_host): (Tracks, Tracks) = (Vec::new(), Vec::new());
+    // The host's bodies as the app draws them with gliding between ticks.
+    let (mut glided, mut done_glided): (BTreeMap<u64, Vec<Sample>>, Tracks) =
+        (BTreeMap::new(), Vec::new());
+    let mut glides: BTreeMap<u64, Glide> = BTreeMap::new();
+    let sample = |p: &ss2_game::entities::PuppetRuntime, time: f32| {
+        let (_, turn, _) = p.model_transform.to_scale_rotation_translation();
+        Sample {
+            time,
+            bones: vec![BonePose {
+                place: p.position,
+                turn,
+            }],
+            root: p.position,
+            label: format!("{:?}", p.anim),
+            clock: 0.0,
+        }
+    };
+    let frames = (seconds * rate as f32) as u32 + 300;
+    for f in 0..frames {
+        now += frame_us;
+        let time = now as f32 / 1.0e6;
+        let walk = |w: &mut Walker, slot: PlayerSlot, turn: f32, s: &PlaySession| {
+            // The walker counts in frames of 60 a second: scale its frame number.
+            w.input(s, slot, f * 60 / rate, turn)
+        };
+        let host_in = walk(&mut w0, PlayerSlot(0), 1.3, hg.s);
+        let client_in = walk(&mut w1, PlayerSlot(1), -1.1, hg.s);
+        hrt.frame(&mut hg, &host_in, dt, now);
+        crt.frame(&mut cg, &client_in, dt, now);
+        if let Some(t) = crt.link().render_time_us() {
+            cg.s.set_render_time_us(t);
+        }
+        if f < 300 {
+            continue;
+        }
+        let mut seen = Vec::new();
+        for p in hg.s.gameplay().alive_puppets() {
+            let Some(local) = cg.s.gameplay().replica_puppet_id(p.entity) else {
+                continue;
+            };
+            let Some(q) = cg.s.gameplay().puppet(local) else {
+                continue;
+            };
+            let key = p.entity.to_u64();
+            seen.push(key);
+            guest.entry(key).or_default().push(sample(q, time));
+            hosts.entry(key).or_default().push(sample(p, time));
+            let shown = glides.entry(key).or_default().show(p.model_transform, time);
+            let mut s = sample(p, time);
+            let (_, turn, place) = shown.to_scale_rotation_translation();
+            s.bones = vec![BonePose { place, turn }];
+            s.root = place;
+            glided.entry(key).or_default().push(s);
+        }
+        // A puppet that is no longer there ends its track.
+        let gone: Vec<u64> = guest
+            .keys()
+            .filter(|k| !seen.contains(k))
+            .copied()
+            .collect();
+        for k in gone {
+            done_guest.extend(guest.remove(&k));
+            done_host.extend(hosts.remove(&k));
+            done_glided.extend(glided.remove(&k));
+            glides.remove(&k);
+        }
+    }
+    done_guest.extend(guest.into_values());
+    done_host.extend(hosts.into_values());
+    done_glided.extend(glided.into_values());
+    (done_guest, done_host, done_glided)
+}
+
+/// `SS2_POSES_GUEST=1`: the guest's puppets over a clean and over a bad link, at 60 and 144 frames a second.
+#[test]
+fn the_guest_scan() {
+    use crate::level_session::pose_scan::{What, scan};
+
+    if std::env::var_os("SS2_POSES_GUEST").is_none() {
+        return;
+    }
+    let _gpu = crate::test_frames::gpu_guard();
+    let dir = ss2_testkit::require_game_data!();
+    let level =
+        std::env::var("SS2_POSES_LEVEL").unwrap_or_else(|_| "1_2_approachingvillage".into());
+    let bad = LinkConfig {
+        latency_us: 50_000,
+        jitter_us: 25_000,
+        loss_ppm: 30_000,
+        reorder_ppm: 20_000,
+        reorder_delay_us: 30_000,
+        ..LinkConfig::default()
+    };
+    for (name, link) in [("clean", LinkConfig::default()), ("bad", bad)] {
+        for rate in [60_u32, 144] {
+            let (guest, host, glided) = guest_tracks(&dir, &level, rate, link.clone(), 25.0);
+            let summary = |tracks: &Tracks| {
+                let (mut frames, mut jerk, mut hold, mut roothold, mut moving, mut fast) =
+                    (0, 0, 0, 0, 0, 0);
+                let mut worst = Vec::new();
+                for t in tracks.iter().filter(|t| t.len() >= 30) {
+                    let way: f32 = t.windows(2).map(|w| w[0].root.distance(w[1].root)).sum();
+                    if way < 2.0 {
+                        continue;
+                    }
+                    // Whatever flies faster than any walker is a thing thrown: not what is looked at here.
+                    let seconds = t[t.len() - 1].time - t[0].time;
+                    if way / seconds.max(1e-3) > 30.0 {
+                        fast += 1;
+                        continue;
+                    }
+                    moving += 1;
+                    frames += t.len();
+                    let finds = scan(t);
+                    if finds.len() >= 3 {
+                        eprintln!(
+                            "GUEST track {name} {rate} frames {} way {way:.1} m at {:.1} m/s: {} finds, the first at {:.3}",
+                            t.len(),
+                            way / seconds,
+                            finds.len(),
+                            t[finds[0].frame].time
+                        );
+                    }
+                    for f in finds {
+                        match f.what {
+                            What::Jerk | What::There => {
+                                jerk += 1;
+                                worst.push((f.step, t[f.frame].time, t[f.frame].label.clone()));
+                            }
+                            What::Hold => hold += 1,
+                            What::RootHold => roothold += 1,
+                        }
+                    }
+                }
+                worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let _ = fast;
+                (frames, moving, jerk, hold, roothold, worst)
+            };
+            let (g, h, w) = (summary(&guest), summary(&host), summary(&glided));
+            eprintln!(
+                "GUEST {name} {rate} puppets {} frames {}: guest jerk {} hold {} roothold {} | host jerk {} hold {} roothold {} | host gliding jerk {} hold {} roothold {}",
+                g.1, g.0, g.2, g.3, g.4, h.2, h.3, h.4, w.2, w.3, w.4
+            );
+            for (step, time, label) in g.5.iter().take(4) {
+                eprintln!("GUEST find {name} {rate} t={time:.3} step {step:.3} m {label}");
+            }
+            // The worst one, frame by frame: where the guest has the puppet and where the host does.
+            if let Some((step, time, _)) = g.5.first() {
+                for (guest_track, host_track) in guest.iter().zip(&host) {
+                    let Some(at) = (1..guest_track.len()).find(|&i| {
+                        (guest_track[i].time - time).abs() < 1e-4
+                            && guest_track[i].root.distance(guest_track[i - 1].root) > step * 0.9
+                    }) else {
+                        continue;
+                    };
+                    if host_track.len() != guest_track.len() {
+                        continue;
+                    }
+                    let from = at.saturating_sub(10);
+                    for i in from..(at + 12).min(guest_track.len()) {
+                        let (a, h) = (&guest_track[i], &host_track[i]);
+                        eprintln!(
+                            "GUEST trace {name} {rate} t={:.3} guest ({:.2} {:.2} {:.2}) host ({:.2} {:.2} {:.2}) apart {:.2} {}",
+                            a.time,
+                            a.root.x,
+                            a.root.y,
+                            a.root.z,
+                            h.root.x,
+                            h.root.y,
+                            h.root.z,
+                            a.root.distance(h.root),
+                            a.label
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
 /// T08-071: the second player walks straight into the nearest living enemy (no shooting) for `ticks` ticks, 117 ms round
 /// trip; prints what the prediction had to correct. Not a pass/fail on the count: the owner's real run is the judge.
 fn run_into_enemies(id: &str, ticks: u32) {
