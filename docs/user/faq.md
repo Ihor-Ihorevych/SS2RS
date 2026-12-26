@@ -94,8 +94,8 @@ game files or copies of them.
 
 **Does SS2RS collect data about me?**
 No. There is no telemetry in it. The game contacts the internet by itself for one thing: at its start
-it asks GitHub which release is the newest. As with any web page, GitHub sees your internet address;
-nothing about you or your game is sent. To switch it off: Options, Network, "Look for new versions".
+it asks GitHub which release is the newest. GitHub sees your internet address, as any web page does, and
+the version of SS2RS you have; nothing else is sent. To switch it off: Options, Network, "Look for new versions".
 
 **Does SS2RS need an internet connection?**
 No: the game and the campaign run offline. Co-op needs a network between the players (a LAN, a VPN or
