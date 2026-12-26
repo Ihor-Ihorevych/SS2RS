@@ -2835,6 +2835,7 @@ pub(crate) fn take_level_screenshot(
         let mut total = 0.0f64;
         let mut worst = 0.0f64;
         let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        let mut frames: Vec<f64> = Vec::new();
         renderer.set_gpu_timing(true);
         for _ in 0..n {
             let started = std::time::Instant::now();
@@ -2851,10 +2852,18 @@ pub(crate) fn take_level_screenshot(
                     None => passes.push((pass.name.clone(), vec![ms])),
                 }
             }
+            frames.extend(renderer.gpu_frame_ms());
         }
         for (name, times) in &mut passes {
             times.sort_by(f64::total_cmp);
             eprintln!("gpu {name}: {:.3} ms", times[times.len() / 10]);
+        }
+        frames.sort_by(f64::total_cmp);
+        if !frames.is_empty() {
+            eprintln!(
+                "gpu frame from first to last command: {:.3} ms",
+                frames[frames.len() / 10]
+            );
         }
         eprintln!(
             "shot timing: {n} frames at {}x{}, {:.3} ms mean, {worst:.3} ms worst (with read-back)",

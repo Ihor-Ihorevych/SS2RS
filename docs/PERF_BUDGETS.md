@@ -494,6 +494,63 @@ memory and by texture reads, and most things cost 3 to 8 ns a pixel.
 
 *Not measured:* the game in play, an AMD chip, a phone, other views than a level's start.
 
+### 5.11 The time of a frame that no pass timer counts (T04-159)
+
+T04-151 found a windowed frame on the Intel UHD 770 that took 5.0 to 6.7 ms more than the sum of its timed passes, and
+the render-scale controller added a flat 4.5 ms for it. Measured on 2026-12-26, release profile, 1920 x 1080, Vulkan,
+no window (the owner's screen is not used), the Intel chip and the RTX 4050 Laptop:
+
+*A timer round the whole frame.* `Renderer::gpu_frame_ms` is the GPU's time from the first command of the picture to
+the last (two empty compute passes write the start and the end; the outline shadows, which are drawn in a pass of their
+own before the picture, have a timer of their own and are counted as "outlines"). Intel, fastest tenth of 40 frames:
+
+| What | Passes added up | First to last command | Left over |
+|---|---:|---:|---:|
+| `1_1_jungle` start, scale 1 | 18.60 | 18.75 | 0.15 |
+| `2_1_swamp` start, scale 1 | 13.40 | 13.43 | 0.03 |
+| the other four levels without glass, scale 1 | 14.5 to 17.0 | 0.02 to 0.12 more | 0.02 to 0.12 |
+| `5_1_village` (water), scale 1 | 12.92 | 13.68 | 0.76 |
+| `1_6_inside_temple` (glass), scale 1 | 11.87 | 12.14 | 0.27 |
+| a fight, 24 enemies, shadows high, 1,500 particles | 26.65 | 26.66 | 0.01 (outlines 0.1 to 0.4) |
+
+What is left over in the two levels with glass is the copy of the picture behind each glass surface (a copy is not a
+pass and no timer sits in it); the crop passes and the passes that go on drawing after each glass surface were not timed
+either and now are ("refraction", 0.53 ms in the village, 0.28 in the temple, at scale 1). At scale 0.7 the village
+leaves 0.39 over, so the copy shrinks with the picture. Nothing else is left over: the clears, the changes of layout, the
+upscale and the gamma pass are timed passes or cost nothing to speak of.
+
+*The frames one after the other.* With the frames drawn without a window (so that nothing waits for a picture to be
+shown), the same fight on the Intel chip: a frame every 30.06, 25.61, 25.89 and 24.16 ms (four runs of the fight) against
+the GPU's own median of 29.88, 25.57, 25.80 and 24.13 ms: the renderer adds 0.03 to 0.2 ms by waiting or by gaps. The
+only waits in the renderer are `finish_gpu_work` (the loading cover) and the read-back of a capture; the timer's
+`collect` does not wait. The processor records a frame in 1.9 to 2.6 ms on the Intel chip and 1.3 to 1.6 on the RTX, far
+below the GPU's time.
+
+*So the 3 to 7 ms are not in the renderer.* Between the first and the last command the GPU leaves over 0.0 to 0.8 ms, and
+the frames follow each other at the GPU's own time. What T04-151 saw in the window is the present, the window system's
+own drawing and the processor's work between two frames; none of it can be timed without a window, and the owner's
+screen is not used to look at it. 4.3 of the 4.5 ms stay as a flat number for that (`WINDOW_MS`); the part the GPU
+leaves over is now measured instead of guessed.
+
+*What the controller takes* (`gpu_scale::controller_input`): the GPU's frame from first to last command (never less than
+the sum of the passes) plus `WINDOW_MS`, 4.3, instead of the passes plus 4.5. Where the scale settles on the Intel chip
+(the same sweep as 5.10, the scale where the controller's number meets 16.67 ms), mean over the eight levels: 0.885 with
+the passes plus 4.5, 0.883 with the frame plus 4.3. `1_1_jungle` 0.755 to 0.758, `1_7_city_metropolis` 0.836 to 0.844,
+`2_1_swamp` 0.934 to 0.943, `2_2_deserted_base` 0.802 to 0.807, `6_3_snow_base` 0.881 to 0.886, `6_5_bossarena` 0.886 to
+0.894, `1_6_inside_temple` 1.0 either way, `5_1_village` 0.985 to 0.929 (the copies behind the water, which the passes
+did not count). With shadows in view the frame is up to 0.9 ms longer than the passes at the first frame and the scale
+follows.
+
+*The outline shadows* (`gpu_time_of_a_busy_fight`, `SS2_FIGHT_ENEMIES=24`, `SS2_FIGHT_SHADOWS=high|medium`): 0.11 ms on
+the Intel chip at high, 0.05 at medium, 0.01 to 0.09 on the RTX; 0.86 ms in the first frame (the picture is made).
+The picture they are drawn into was always 8 tiles by 8 (4,096 pixels a side at high, 64 MB, cleared and stored every
+frame); a few shadows now use a picture of 2 by 2 tiles (up to four shadows; the full one for more). On the RTX the
+outline pass went from 0.08 to 0.09 ms to 0.01 to 0.04, on the Intel chip it did not change (0.11, 0.05; the chip clears
+and stores that picture at no cost it could be measured with). It is memory that is saved most while a few shadows are in
+view, and one more small picture is kept (a 16th of the full one).
+
+*Not measured:* the present, the compositor and the display's sync (window only); the game in play; an AMD chip.
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine

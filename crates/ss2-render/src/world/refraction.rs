@@ -622,6 +622,7 @@ impl RefractionGpu {
                 extent((rect.width, rect.height)),
             );
             {
+                let stamp = crate::gpu_timer::stamp("refraction");
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("stretch refraction crop"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -633,6 +634,7 @@ impl RefractionGpu {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
+                    timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
                     ..Default::default()
                 });
                 pass.set_pipeline(&self.stretch);
@@ -651,7 +653,11 @@ impl RefractionGpu {
                     pass.draw(0..3, instance..instance + 1);
                 }
             }
-            let mut pass = Drawing::new(encoder.begin_render_pass(pass_desc));
+            let stamp = crate::gpu_timer::stamp("refraction");
+            let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
+                ..pass_desc.clone()
+            }));
             pass.set_bind_group(0, camera, &[]);
             pass.set_bind_group(2, &scratch.group, &[]);
             self.encode_draw(&mut pass, draw, geometry);

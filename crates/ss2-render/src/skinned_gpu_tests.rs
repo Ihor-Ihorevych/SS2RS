@@ -767,3 +767,34 @@ fn an_outline_is_drawn_into_its_tile_and_darkens_what_it_is_laid_on() {
     };
     assert!(r.draw_outlines(64, &[none]).is_err(), "only one is drawn");
 }
+
+/// T04-159: the picture the outlines are drawn into is a small one (2 tiles in a row) for up to four shadows and the full one
+/// (8 in a row) for more: at 512 pixels a tile the full one is 4,096 pixels a side, cleared and stored for a single shadow.
+#[test]
+fn the_outline_picture_has_no_more_tiles_than_the_shadows_need() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let s = skeleton();
+    let mesh = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    let palette = s.model_transforms(&s.rest_pose()).unwrap();
+    r.set_skinned(vec![draw(mesh, palette)]).unwrap();
+    let outline = crate::Outline {
+        instances: 0..1,
+        view_projection: Mat4::IDENTITY,
+    };
+    let tiles = |r: &mut Renderer, count: usize| {
+        let wanted = vec![outline.clone(); count];
+        let atlas = r.draw_outlines(64, &wanted).unwrap().unwrap();
+        // Every outline has a tile, and the texture is the same again for the same count.
+        assert!(atlas.tiles * atlas.tiles >= count as u32, "{count}");
+        atlas
+    };
+    let counts = [1, 2, 3, 4, 5, 16, 17, 64];
+    let got: Vec<u32> = counts.iter().map(|&c| tiles(&mut r, c).tiles).collect();
+    assert_eq!(got, [2, 2, 2, 2, 8, 8, 8, 8]);
+    let (a, b) = (tiles(&mut r, 1), tiles(&mut r, 1));
+    assert_eq!(a, b, "a size once made is used again");
+    assert_eq!(tiles(&mut r, 64), tiles(&mut r, 64), "so is the full one");
+}

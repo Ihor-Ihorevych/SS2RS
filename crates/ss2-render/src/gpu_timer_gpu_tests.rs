@@ -59,7 +59,12 @@ fn a_timed_frame_gives_the_gpu_time_of_its_passes() {
         let ms = p.ms.unwrap_or_else(|| panic!("{} has no time", p.name));
         assert!((0.0..1000.0).contains(&ms), "{} {ms}", p.name);
     }
+    // T04-159: the frame from its first command to its last is read with the passes, and is not less than they are.
+    let whole = r.gpu_frame_ms().expect("the frame as a whole was timed");
+    let passes: f64 = times.iter().filter_map(|p| p.ms).sum();
+    assert!(whole >= passes * 0.999 && whole < 1000.0, "{whole} {passes}");
     // Switched off, the result is forgotten and the next frame is not timed.
     assert!(r.set_gpu_timing(false));
     assert!(r.gpu_pass_times().is_none());
+    assert!(r.gpu_frame_ms().is_none());
 }
