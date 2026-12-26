@@ -699,6 +699,11 @@ impl CoopApp {
         }
     }
 
+    /// T08-121: the host of a test is a dedicated server (nobody plays on its machine), as the app starts one.
+    pub(crate) fn serve_dedicated_for_test(&mut self) {
+        self.dedicated = true;
+    }
+
     /// T08-116: a host over a link of the test's own, on the clock the test keeps (no socket, no search beacon, no
     /// router): the app plays the level as a hosted game does.
     pub(crate) fn host_for_test(

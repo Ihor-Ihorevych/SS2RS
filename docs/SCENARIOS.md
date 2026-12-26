@@ -472,6 +472,78 @@ players. What was wrong and is fixed is in the roadmap line of T08-120. The mult
 players of a game that is being made (`ss2_ui::lobby`, with its ready marks, is not used by the app); the host sees them on the
 PLAYERS page of the pause menu.
 
+## Four players in the three vehicle bosses, and a guest who comes late (T08-121)
+
+`boss_duo_tests.rs` plays a team of any size now: with `SS2_GUEST_PACK=3` every guest takes the role of the boss on his own seat (the
+Pyramid's fighter, the Dragon's turret and arrows, the Transformer's helicopter), and every stage acts on all guests (`gdie`, `bdie`,
+`wipe` kill the whole team; `join` brings the last guest of the pack at the change, the others are there from the start).
+`SS2_DUO_AT=<seconds>` acts at that time into the fight instead of at a change of the boss (the Dragon and the Transformer have
+their one change at the start). The lines `DUO WHO` now carry the place of each craft that carries a player and `nearest pair` (the two
+players that stand nearest to each other); after a `join` the `AFTER` lines carry `KIT` (the weapons each player owns, the one in his
+hands, every ammunition that is not empty) and the boss snapshot. `SS2_WAVE_LATE=<s>` (with `a_big_wave_for_two_players`) lets the
+last guest of the pack come that many seconds after the wave is up and prints `WAVE LATE` (his place, health, the nearest enemy, the kit)
+at +1, +5 and +15 s.
+
+Also, to follow who has a craft and why: `SS2_DUO_TRACE=<from>-<to>` prints a `TRACE` line whenever it changes in that window of
+seconds (each seat alive or dead and in which craft, every fighter and where it stands, whether the level's script waits for a player
+to be born, the births still owed, and the host's own state); `SS2_HOST_WAIT` and `SS2_GUEST_WAIT` are the seconds a dead host and a
+dead guest look at the screen before they press fire (1.5 and 2.0; the game wants 1.0 s of the view of the body at least, so 1.05 is
+the quickest a person can come back); `SS2_DUO_DEDICATED=1` makes the host a dedicated server (seat 0 empty, as `--dedicated` does);
+in the single player's tool (`SS2_BOSSES=pyramid SS2_BOSSES_STAGE=death`) `SS2_BOSSES_NTH=<n>` does it at that change only and
+`SS2_BOSSES_WAIT=1` makes a death wait for the fire key as in the game. `every_ride_driven` with `SS2_RIDES_PHASES=list` now ends
+each level with a `RIDES vehicles` line: how many vehicles (not guns) a player can take there and the two that stand nearest.
+
+```sh
+SS2_DUO=dragon SS2_DUO_STAGE=join SS2_DUO_AT=40 SS2_GUEST_PACK=3 \
+  cargo test --release -p ss2-app --lib two_players_in_every_boss_fight -- --ignored --nocapture
+SS2_WAVE=7_4_arenas_junglestadium SS2_GUEST_PACK=3 SS2_WAVE_LATE=15 SS2_WAVE_SECONDS=40 \
+  cargo test --release -p ss2-app --lib a_big_wave_for_two_players -- --ignored --nocapture
+```
+
+What it showed, host and three guests (bots; the seat of a guest is his number; the bots' guests were out of lives after two deaths):
+
+| Fight | Four from the start | A fourth who comes in | The whole team dies at once |
+|---|---|---|---|
+| Pyramid `7_7` | four fighters at x 76, 71, 66, 61 (5 m apart), boss dead at 69 to 91 s | at 7 s: his fighter came to x 61, the spot of the third (0.1 m); **fixed**, now x 56 | in place (`bdie`): every one comes back after pressing fire (1.05 s at the quickest) and gets a fighter, in any order (see below). Out of lives (`wipe`): all four start the chapter again, in four fighters, the boss at 1,000,000 |
+| Dragon `5_7` | one turret (one seat): one rides, the others hold arrows and wait; each takes it in turn; the boss dies at 134 to 557 s and the level ends for everybody | at 40 s: at the start place with the same weapons (250 bullets, 50 shells, no arrows), no seat; the others go on | all come back in place and take the turret in turn; out of lives: all at the start, the boss at 50,000 |
+| Transformer `6_5` | helicopters appear at about 70 s, one for each player there (four for four, three for three) | at 100 s: on foot at the start, no helicopter (the three are taken); none was made for him | the host gets a helicopter again, the guests out of lives stay down; out of lives: all at the start together, the boss at 100,000 |
+
+A wave (`7_4`, 139 enemies up): the guest who came 15 s in stood at the level's start (21 m from the nearest enemy) with 200 health and
+200 armour and the same weapons, alive 15 s later; the host sent 340 kB/s to each of the guests.
+
+Stand-ins: the bots teleport to a place with a clear line, take the arrows by teleporting to them and get their ammunition refilled; two
+players at the Dragon's arrows stand on the same spot (a stand-in, not a game fault).
+
+**Can a player end up without a fighter in the Pyramid fight?** The level's script (one thread, `Boss_Fight`) waits for `PlayerBorn`,
+and for each birth makes a `HoverFighter_PyramidFight`, seats the born player in it (`macMountRide`) and puts it at
+`61 + 5 * (his place in the list of players)` m. So a player has a fighter exactly when he was born while the thread waited, and the thread
+is back at its wait in the same tick, so births one to a tick (the game tells them so) are all served. Followed with the tool (four
+players, two players, a dedicated server of three and of one): the whole team dying in the same frame; host first (he waits 1.2 s, the
+guests 3 s), guests first (3 s and 1.2 s), all after 1.05 s, and after the tool's own 1.5 s and 2.0 s; the host dying alone and a guest
+dying alone: every one of them came back, one birth to a tick in the order they pressed fire, each in a new fighter with no other
+fighter within 5 m, the boss going on. A single player who dies (`SS2_BOSSES_STAGE=death`, 1.2 s) starts the chapter again and is born
+in a fighter. A fighter that is destroyed takes its rider along (the seat's flag; the tool's kill showed it: the craft goes and the rider
+with it), so he too comes back through a birth. Two things were found and are not that: (1) **a fault of the tool**, which the first version of this
+section took for a fault of the game: the bot's top-up of health gave a dead host full health again every frame, so he lay dead in the
+game's eyes (waiting for the fire key) with full health in the bot's, never pressed fire, and stayed on foot for good; the top-up is for
+the living now. (2) **a dedicated server's empty seat 0** was born to the scripts at the start of every chapter: the Pyramid's script
+made a fighter for it that nobody rode (x 56, beside the first player's); an empty seat owes no birth now. The script does not count
+seat 0 on a server (the list of players has none), and every real player there gets a fighter (3 of 3 at x 71, 66, 61; 1 of 1 at 61).
+**Not checked:** a person; the way into the fight from the chapter before it (the tool starts the level at the fight's chapter; the
+chapter before it has a script, `BossSequenceMacro`, that makes one `PlayerVehicleSpawner` craft for each player at the spawner's
+place and starts the fight; what the game does with those and whether a person's birth into the fight follows as in the tool was not
+followed).
+
+**Craft that overlap.** The nudge of T08-121 is narrow now. It happens only where a script puts a player into a craft
+(`EnterRide`, `macMountRide`: the Pyramid is the only level script that mounts a player, checked in the dump of the scripts of all 58
+levels: no other one has a player mount) and only when another vehicle stands within 1.5 m of it (level). It takes the first of 8 places
+(5 m to its left, 5 m right, 10 m left, ...) with no other vehicle within 4.5 m, no wall or body on the way or in the craft's place (a
+ball of 0.8 m is moved there), and ground under it at the height of the ground under the old place (ground vehicles); with none it
+stays. The use key never moves a craft. Levels with more than one vehicle a player can take (placed, or made by a spawner), from
+`RIDES vehicles` with the nearest two (m): `1_1` 2 (45), `1_4` 5 (23), `1_7` 3 (12), `3_4` 5 (5.7), `5_1` 4 (13), `5_2` 7 (4.5), `6_2` 3 (5.9),
+`6_5` 4 (49), `7_1` 3 (3.9), `7_4` 5 (4.2), `7_6` 2 (48), `7_7` 4 (4.6); none comes within 1.5 m, and none of them has a script that mounts
+a player but `7_7`, so nothing moves there. (A spawner that makes several craft at one place is counted once.)
+
 ## A game of four (T08-119)
 
 The guest tool above plays a game of four (a host and three guests) and more: `SS2_GUEST_PACK=n` makes `n` guests join at the start
@@ -493,7 +565,7 @@ bad link; `SS2_GUEST_DIES_ALL=1` makes `SS2_GUEST_DIES` kill all guests, not the
 `snapshot_cost_for_three_guests` (`coop_replication_tests.rs`, `#[ignore]`) times the snapshots for three guests made together and
 one by one in the same process, with a crowd of 20, 60 and 140 enemies, and checks that the bytes are the same.
 `boss_duo_tests.rs` has the same pack: `SS2_GUEST_PACK=3 SS2_DUO=...` lets the other guests shoot with the minigun beside the first
-one (the Dragon's, Pyramid's and Transformer's own roles are the first guest's only), and `a_big_wave_for_two_players` puts every
+one (the Dragon's, Pyramid's and Transformer's own roles are every guest's own since T08-121), and `a_big_wave_for_two_players` puts every
 guest of the pack in the thick of the wave and prints `WAVE COST`.
 
 ```sh
@@ -601,6 +673,40 @@ go for a frame the fight ends in 51.7 s (host dies at change 2, 3 or 4), as the 
 (guest): with two players present each does 72 to 77 health a second (two thirds of the damage), he heals about 64 a second by the
 `(5999, 5000, 100)` cycle rule, and the heal is not scaled, in ours and in the original. Whether the original also spends a held key on a script's
 respawn is not known.
+
+### Jumps of what is drawn (T08-123)
+
+The guest tool does not draw: its puppets stand where the newest snapshot put them, which a player never sees (the app draws every
+remote puppet between two snapshots, at the render time, `set_render_time_us`). The `GUEST` lines for jumps (`jumps N (M the host's
+own)`) count those held places; the figures of T08-122 (900 on the bad link, 781 on the phone's) were of them, and the picture of a
+player had far fewer. Since T08-123 the tool also asks the session where each puppet is drawn (`remote_puppet_probe`) and counts the steps of
+over 1 m in one frame within 30 m of the guest that the host's puppet did not make: `GUEST DRAWN` (the counts of 1 to 1.5 m, 1.5 to
+2, 2 to 3, over 3), `GUEST JUMPCAUSE` (by how the track was read in the frame before and in this one, whether a snapshot came, whether
+the render clock stepped, how long the puppet had been silent, whether the host's puppet had moved meanwhile) and `GUEST SLEW`
+(how far the render clock was from the time found afresh). `SS2_GUEST_EASE=off` counts without the slide of `Ease`.
+
+Five levels (`1_3`, `3_4`, `5_2`, `2_3`, `7_6`), the guest leading, 300 s each: steps over 1 m in one frame of what is drawn,
+before and after.
+
+| link | at the start | the clock even (`RenderSlew`) and the guess held | and the slide (`Ease`) |
+|---|---|---|---|
+| clean | 0 | 0 | 0 |
+| bad (100 ms, 20 ms jitter, 2 %) | 3 | 7 | 0 (40 starts) |
+| phone (150 ms, 60 ms jitter, 5 % in bursts) | 33 (28 of 1 to 1.5 m, 4 of 1.5 to 2, 1 of 2 to 3) | 7 | 0 (27 starts); 0 more on `1_1`, `2_4`, `5_1`, `5_5`, `6_4` (41 starts) |
+
+Causes of the 33 on the phone's link: 25 the render clock stepped (it was found afresh each frame from the newest snapshot's arrival, so a
+late snapshot or a rising delay moved it by the jitter, and a running Rhino 1.0 to 1.4 m in one frame), 4 the guess forward ended
+(150 ms after the newest snapshot a runner was put back at the newest snapshot, the whole guess at once), 4 the end of a silence of 200 to 300 ms
+(the last record of an enemy that had stopped was lost: nothing tells the guest it stopped, the guess ran on, and the host, which learns of a loss when
+the confirmation fails to come, tells it again after 7 snapshots). The same enemies jump on the bad and the phone's link (`Clown` at
+293 s of `3_4`, `Neanderthal` at 14 s of `1_3`): the loss is the same in both. Not one of them was left out by the host's choice: the puppets
+were within 30 m, where everything that changed is sent. The host's player, drawn on the guest's screen, made no step of a metre that he did not make.
+
+Unchanged by it, to the digit: joining (0.07 s clean, 1.07 s at most on the bad link, 0.88 s on the phone's), the bytes a second (the most 138.7, 269.7
+and 279.1 kB/s), the lines of the ledger (every `GUEST` line of the clean link is identical before and after), and the interpolation delay
+(66, 145 and 215 ms behind at most). The render clock itself: on the clean link it is the time found, frame for frame; on the bad link it was at most
+26 ms behind the time found afresh and 79 ms ahead of it (2 ms off on average), on the phone's 63 ms behind and 150 ms ahead (8 ms off on
+average; ahead while a rise of the delay is spread out), over 153,000 to 169,000 frames each.
 
 ## Where the player can get to, and whether he can leave
 

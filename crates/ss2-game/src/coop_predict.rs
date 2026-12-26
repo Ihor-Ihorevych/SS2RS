@@ -80,6 +80,13 @@ pub const TELEPORT_DISTANCE: f32 = 5.0;
 pub const MAX_REWIND_TICKS: u32 = 30;
 /// How many host ticks of target positions are kept for the rewind.
 pub const LAG_HISTORY: usize = MAX_REWIND_TICKS as usize + 1;
+/// T08-123: a remote puppet whose place changes by more than this in one frame beyond what its run of the frame before
+/// predicts (a guess that was wrong, the end of a silence), and less than [`TELEPORT_DISTANCE`], slides to the right place
+/// instead of stepping, metres.
+pub const EASE_STEP: f32 = 0.9;
+/// How fast that slide is: the time constant of the remaining difference, seconds. A rhino at 15 m/s steps 0.25 m a
+/// frame; the slide of a 2 m error moves 0.3 m a frame more for the first frames, and is under 10 cm after 0.25 s.
+pub const EASE_TAU: f32 = 0.1;
 /// The most entities one interpolator follows.
 const MAX_TRACKS: usize = 32_768;
 
@@ -746,6 +753,45 @@ impl PlaySession {
         self.place_remote();
     }
 
+    /// How each remote puppet is drawn at the render time `at` (host clock, microseconds), by the host's id: how its
+    /// track is read, where it is drawn, and the host times of its newest two snapshots (a diagnostic of the co-op
+    /// tools, which do not draw).
+    #[must_use]
+    pub fn remote_puppet_probe(&self, at: u64) -> Vec<RemoteProbe> {
+        let Some(r) = self.replica.as_ref() else {
+            return Vec::new();
+        };
+        r.remote
+            .puppets
+            .keys()
+            .map(|key| {
+                let (kind, times) = r.remote.puppets.probe(key, at);
+                RemoteProbe {
+                    key,
+                    kind,
+                    render_us: at,
+                    newest_us: times.map_or(0, |t| t.0),
+                    before_us: times.and_then(|t| t.1),
+                    drawn: r.remote.puppets.placement(key, at).map(|p| p.position),
+                    newest_at: r.remote.puppets.newest(key).map(|p| p.position),
+                }
+            })
+            .collect()
+    }
+
+    /// Where each other player is drawn at the render time `at`, by seat (feet; a diagnostic of the co-op tools).
+    #[must_use]
+    pub fn remote_player_probe(&self, at: u64) -> Vec<(u8, Vec3)> {
+        let Some(r) = self.replica.as_ref() else {
+            return Vec::new();
+        };
+        r.remote
+            .players
+            .keys()
+            .filter_map(|k| Some((k, r.remote.players.placement(k, at)?.feet)))
+            .collect()
+    }
+
     /// Go back to showing the newest snapshot ([`PlaySession::set_render_time_us`] undone).
     pub fn clear_render_time(&mut self) {
         if let Some(r) = self.replica.as_mut() {
@@ -862,6 +908,9 @@ impl PlaySession {
                 .replica_show_item(EntityId::from_u64(id), transform);
         }
         self.keep_on_lifts(&mut players, &mut bodies);
+        if let (Some(r), Some(at)) = (self.replica.as_mut(), at) {
+            r.remote.ease_puppets(&mut bodies, at);
+        }
         for (id, pose) in bodies {
             self.gameplay_mut().replica_place_puppet(
                 EntityId::from_u64(id),
@@ -891,6 +940,25 @@ impl PlaySession {
             });
         }
     }
+}
+
+/// How one remote puppet is drawn ([`PlaySession::remote_puppet_probe`]).
+#[derive(Clone, Debug)]
+pub struct RemoteProbe {
+    /// The puppet's id on the host.
+    pub key: u64,
+    /// How the track is read at the render time.
+    pub kind: &'static str,
+    /// The render time, host clock, microseconds.
+    pub render_us: u64,
+    /// The host time of the newest snapshot of the puppet.
+    pub newest_us: u64,
+    /// The host time of the one before it.
+    pub before_us: Option<u64>,
+    /// Where the puppet is drawn at the render time (what a player's screen shows).
+    pub drawn: Option<Vec3>,
+    /// Where its newest snapshot put it.
+    pub newest_at: Option<Vec3>,
 }
 
 /// A puppet of a snapshot, as far as the interpolation needs it.
@@ -1006,6 +1074,25 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
         }
     }
 
+    /// How `key` is found at `render_time_us`, and the host times of its newest two snapshots (a diagnostic of the
+    /// co-op tools: the word is `interpolated`, `extrapolated`, `stale`, `held` or `gone`).
+    #[must_use]
+    pub fn probe(&self, key: K, render_time_us: u64) -> (&'static str, Option<(u64, Option<u64>)>) {
+        let kind = match self.sample(key, render_time_us) {
+            Sample::Gone => "gone",
+            Sample::Held(_) => "held",
+            Sample::Interpolated(_) => "interpolated",
+            Sample::Extrapolated(_) => "extrapolated",
+            Sample::Stale(_) => "stale",
+        };
+        (
+            kind,
+            self.tracks
+                .get(&key)
+                .and_then(|t| t.buffer.newest_times_us()),
+        )
+    }
+
     /// The newest snapshot's tick and pose of `key`.
     pub fn newest_with_tick(&self, key: K) -> Option<(u32, P)> {
         self.tracks.get(&key)?.newest.clone()
@@ -1021,6 +1108,101 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
     }
 }
 
+impl RemoteWorld {
+    /// T08-123: move the puppets of this frame (`bodies`, at render time `at`) by their ease ([`Ease`]).
+    fn ease_puppets(&mut self, bodies: &mut [(u64, BodyPose)], at: u64) {
+        let dt = match self.ease_time_us.replace(at) {
+            Some(before) if at > before => (at - before) as f32 / 1.0e6,
+            Some(_) => {
+                // The same frame again (or the clock went back): the eases stand as they are.
+                for (id, pose) in bodies.iter_mut() {
+                    if let Some(e) = self.ease.get(id) {
+                        pose.shift(e.offset);
+                    }
+                }
+                return;
+            }
+            None => 0.0,
+        };
+        // The eases of this frame's puppets, taken over from the last frame's: one that is gone is dropped (n log n).
+        let mut now = BTreeMap::new();
+        for (id, pose) in bodies.iter_mut() {
+            let mut ease = self
+                .ease
+                .remove(id)
+                .unwrap_or_else(|| Ease::new(pose.position));
+            let offset = ease.next(pose.position, dt);
+            pose.shift(offset);
+            now.insert(*id, ease);
+        }
+        self.ease = now;
+    }
+}
+
+/// One remote puppet's visual ease (T08-123): where it was truly a frame ago and how fast it moved, and how far its drawn
+/// place still is from the true one.
+#[derive(Clone, Copy, Debug)]
+pub struct Ease {
+    true_at: Vec3,
+    /// The velocity of the last frame, and of the run (the last frame that was not a surprise), metres per second.
+    true_velocity: Vec3,
+    run_velocity: Vec3,
+    /// Whether a frame has gone by since the puppet was first seen (before that there is no velocity to compare with).
+    seen: bool,
+    offset: Vec3,
+}
+
+impl Ease {
+    /// A puppet seen for the first time at `at`.
+    #[must_use]
+    pub fn new(at: Vec3) -> Self {
+        Self {
+            true_at: at,
+            true_velocity: Vec3::ZERO,
+            run_velocity: Vec3::ZERO,
+            seen: false,
+            offset: Vec3::ZERO,
+        }
+    }
+
+    /// The puppet is truly at `at` now, `dt` seconds after the last call: how far its drawn place is from it (add this
+    /// to the true place). A step that its run does not predict (what it did in `dt` seconds at the speed of the frames
+    /// before: a frame that took longer, because the machine hitched, makes a longer step and is no surprise) is spread
+    /// over the next frames; one of [`TELEPORT_DISTANCE`] or more is a teleport and is not eased. With no time passed
+    /// nothing changes.
+    pub fn next(&mut self, at: Vec3, dt: f32) -> Vec3 {
+        if dt.is_nan() || dt <= 0.0 {
+            return self.offset;
+        }
+        let step = at - self.true_at;
+        let velocity = step / dt;
+        self.offset *= (-dt / EASE_TAU).exp();
+        // A step is a surprise when it is not like what the last frame's speed nor the run's speed makes in `dt` (one that
+        // jumps and is then back to its run is a jump; one that is fast, or that starts to be, is not): the difference to
+        // the run is slid away.
+        if step.length() > TELEPORT_DISTANCE || !step.is_finite() {
+            self.offset = Vec3::ZERO;
+            self.run_velocity = Vec3::ZERO;
+            self.true_velocity = Vec3::ZERO;
+        } else {
+            let surprise = step - self.run_velocity * dt;
+            if self.seen
+                && surprise.length() > EASE_STEP
+                && (step - self.true_velocity * dt).length() > EASE_STEP
+            {
+                self.offset -= surprise;
+                self.true_velocity = velocity;
+            } else {
+                self.run_velocity = velocity;
+                self.true_velocity = velocity;
+            }
+            self.seen = true;
+        }
+        self.true_at = at;
+        self.offset
+    }
+}
+
 /// What a replica keeps of remote entities.
 #[derive(Debug, Default)]
 pub struct RemoteWorld {
@@ -1029,6 +1211,9 @@ pub struct RemoteWorld {
     pub(super) props: RemoteInterpolator<u64, BodyPose>,
     pub(super) items: RemoteInterpolator<u64, BodyPose>,
     pub(super) render_time_us: Option<u64>,
+    /// T08-123: the visual ease of each puppet, and the render time of the frame before.
+    pub(super) ease: BTreeMap<u64, Ease>,
+    pub(super) ease_time_us: Option<u64>,
     /// The host's tick minus the client's tick of the same step (T08-015); `None` before the first
     /// acknowledged input.
     pub(super) clock_gap: Option<i64>,
@@ -1168,6 +1353,14 @@ impl Interpolate for BodyPose {
             translation: extrapolate_vec(self.translation, previous.translation, span_us, ahead_us),
             ..*self
         })
+    }
+}
+
+impl BodyPose {
+    /// The same pose, `by` further on.
+    fn shift(&mut self, by: Vec3) {
+        self.position += by;
+        self.translation += by;
     }
 }
 

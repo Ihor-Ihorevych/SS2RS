@@ -4904,6 +4904,7 @@ impl GameplayWorld {
         }
         let id = player_entity_id(slot);
         let _ = self.leave_ride(id);
+        self.forget_owed_birth(slot);
         self.players.remove(&id);
         self.player_hulls.remove(&id);
     }

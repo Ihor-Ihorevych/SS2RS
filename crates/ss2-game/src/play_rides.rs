@@ -379,9 +379,72 @@ impl PlaySession {
         self.gameplay.board_climbing(self.me(), ride, seat) && self.take_the_wheel(ride)
     }
 
+    /// T08-121: the craft a script has just put a player into is not left standing in another craft the level put at
+    /// the same spot (the Pyramid's fighter of a player who comes in late). Only that: the use key never moves a craft,
+    /// and a craft that does not overlap another stays. It goes along its own width, to the left first, in 5 m steps
+    /// (up to 20 m), to the first place that no other craft stands near, with no wall or other body on the way or in
+    /// the craft's place, and with ground under it as under the old place. When there is none it stays where it is.
+    fn make_room_for_a_fresh_craft(&mut self, ride: EntityId) {
+        const ROOM: f32 = 4.5;
+        const STEP: f32 = 5.0;
+        if !self.gameplay.take_fresh_mount(ride) {
+            return;
+        }
+        let Some(crowd) = self.gameplay.crowded_by_other_craft(ride) else {
+            return;
+        };
+        for n in 1..=8_i32 {
+            let side = if n % 2 == 1 { -1.0 } else { 1.0 };
+            let to = crowd.here + crowd.right * (side * STEP * ((n + 1) / 2) as f32);
+            let clear_of_craft = crowd.others.iter().all(|o| {
+                Vec3::new(o.x - to.x, 0.0, o.z - to.z).length() >= ROOM
+                    || (o.y - to.y).abs() >= 20.0
+            });
+            if clear_of_craft && self.craft_fits_at(crowd.here, to, crowd.ground) {
+                self.gameplay.place_upright(ride, to, None);
+                return;
+            }
+        }
+    }
+
+    /// Whether a craft that stands at `from` can stand at `to`: a ball the size of its body goes there without
+    /// meeting anything (so no wall between, none in its place), and the ground is under it at about the height it is
+    /// under the old place.
+    fn craft_fits_at(&self, from: Vec3, to: Vec3, needs_ground: bool) -> bool {
+        const BODY: f32 = 0.8;
+        const LIFT: f32 = 1.2;
+        let lifted = Vec3::Y * LIFT;
+        let ball = ss2_physics::query::Shape::Sphere { radius: BODY };
+        let filter = QueryFilter::default();
+        let mut inside = Vec::new();
+        if self
+            .physics
+            .overlap(&ball, to + lifted, &filter, &mut inside)
+            .is_err()
+            || !inside.is_empty()
+            || self
+                .physics
+                .shapecast(&ball, from + lifted, to - from, &filter)
+                .map_or(true, |hit| hit.is_some())
+        {
+            return false;
+        }
+        let floor = |at: Vec3| {
+            Ray::new(at + lifted, Vec3::NEG_Y)
+                .and_then(|ray| self.physics.raycast(&ray, LIFT + 3.0, &filter))
+                .map(|hit| hit.point.y)
+        };
+        !needs_ground
+            || floor(to).is_some_and(|y| floor(from).is_none_or(|old| (y - old).abs() < 1.0))
+    }
+
     /// Start driving `ride`, which the world already seats the player in (the use key just did, or
     /// a script's `EnterRide`).
     pub(super) fn take_the_wheel(&mut self, ride: EntityId) -> bool {
+        // A client's replica takes the host's word for where the craft is.
+        if self.replica.is_none() {
+            self.make_room_for_a_fresh_craft(ride);
+        }
         let Some(puppet) = self.gameplay.puppet(ride) else {
             return false;
         };
