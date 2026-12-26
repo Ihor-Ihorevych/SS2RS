@@ -646,7 +646,7 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         vec![MenuCommand::OpenProfileSettings]
     );
     assert_eq!(menu.screen(), ScreenId::Title, "the host shows the list");
-    // The rows stand 25 units apart from 170 (the original's from 185): our own two rows must stay above the button bar.
+    // The rows stand 25 units apart from 145 (the original's from 185): our own rows must stay above the button bar.
     let rects = menu.item_rects();
     let quit = rects.last().expect("rows");
     assert!((quit.y / SY - (395.0 - 16.0)).abs() < 1e-3);
