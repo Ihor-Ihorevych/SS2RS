@@ -18,7 +18,8 @@
 //!
 //! The controls are on for Android, or on a PC with `SS2_TOUCH=1` (or `enabled = true` in `touch.toml`); then the **mouse
 //! stands in for a finger** in a level: the left button is a finger down, the cursor moves it, so the controls can be tried
-//! with a mouse (the cursor is not captured then).
+//! with a mouse (the cursor is not captured then). While a gamepad is used they are not shown, and the first finger that lands
+//! brings them back.
 
 use ss2_game::rules::GameMode as _;
 use ss2_game::weapon_switch::PlayerWeapons;
@@ -588,9 +589,18 @@ impl App {
         answer
     }
 
-    /// Put the touch controls over this frame's HUD: in a level in play (a cutscene has none).
+    /// Whether the touch controls are on the screen: in a level in play, but not over a cutscene, nor while the player has a
+    /// gamepad in the hands (T03-111).
+    pub(super) fn shows_touch_controls(&self) -> bool {
+        self.touch_prefs.enabled
+            && self.is_playing()
+            && !self.cutscene_is_view()
+            && !self.pad_in_use
+    }
+
+    /// Put the touch controls over this frame's HUD, where they show.
     pub(super) fn draw_touch_controls(&mut self, window: (u32, u32), insets: SafeInsets) {
-        if !self.touch_prefs.enabled || !self.is_playing() || self.cutscene_is_view() {
+        if !self.shows_touch_controls() {
             return;
         }
         let page = self.hud.netricsa_open();

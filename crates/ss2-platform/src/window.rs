@@ -11,6 +11,7 @@
 //! scrolling. Losing focus releases every held key and button, as the contract promises. Gamepads
 //! (T03-003, see [`crate::gamepad`]) are polled once per loop iteration and arrive as the same
 //! [`InputEvent`]s; the standard `SDL_GAMECONTROLLERCONFIG` environment variable adds pad mappings.
+//! On Android they are read before `winit` looks at the input, which has no use for them (T03-111).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,13 +23,17 @@ use ss2_platform_api::{
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
 use crate::display;
-use crate::gamepad::{GamepadConfig, GamepadSource};
+use crate::gamepad::GamepadConfig;
+#[cfg(not(all(target_os = "android", feature = "gamepad")))]
+use crate::gamepad::GamepadSource;
+#[cfg(all(target_os = "android", feature = "gamepad"))]
+use crate::gamepad::{AndroidInput as GamepadSource, android_pads};
 use crate::input::{self, HeldInputs};
 use crate::system_ui::{self, SafeInsets};
 use crate::translate::{self, Observed, ResizeFilter};
@@ -441,6 +446,15 @@ impl Driver<'_> {
             self.deliver_input(event_loop, vec![back]);
             return;
         }
+        #[cfg(all(target_os = "android", feature = "gamepad"))]
+        if let PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Android(code)) =
+            event.physical_key
+            && android_pads::pad_button(code).is_some()
+            && let Some(source) = &mut self.gamepads
+        {
+            source.missed_button();
+            return;
+        }
         if let PhysicalKey::Code(code) = event.physical_key
             && let Some(key) = input::key_event(code, event.state, event.repeat)
         {
@@ -452,6 +466,22 @@ impl Driver<'_> {
             out.push(InputEvent::Text(text));
         }
         self.deliver_input(event_loop, out);
+    }
+
+    /// What the pads have done since the last time.
+    fn poll_pads(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(source) = &mut self.gamepads else {
+            return;
+        };
+        let mut events = Vec::new();
+        if self.unfocused {
+            source.poll_unfocused(&mut events);
+        } else {
+            source.poll(&mut events);
+        }
+        if !events.is_empty() {
+            self.deliver_input(event_loop, events);
+        }
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, failure: PlatformError) {
@@ -536,6 +566,13 @@ impl Driver<'_> {
 }
 
 impl ApplicationHandler for Driver<'_> {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
+        // Android has one queue for all input, and `winit` empties it right after this.
+        if cfg!(target_os = "android") && self.window.is_some() {
+            self.poll_pads(event_loop);
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         // Android calls this again after every background trip; desktop calls it once.
         if self.window.is_none()
@@ -672,16 +709,8 @@ impl ApplicationHandler for Driver<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(source) = &mut self.gamepads {
-            let mut events = Vec::new();
-            if self.unfocused {
-                source.poll_unfocused(&mut events);
-            } else {
-                source.poll(&mut events);
-            }
-            if !events.is_empty() {
-                self.deliver_input(event_loop, events);
-            }
+        if cfg!(not(target_os = "android")) {
+            self.poll_pads(event_loop);
         }
         if let Some(window) = &self.window {
             window.window().request_redraw();
