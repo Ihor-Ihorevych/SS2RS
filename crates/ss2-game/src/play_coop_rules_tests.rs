@@ -552,6 +552,42 @@ fn a_player_of_a_team_who_touches_an_active_portal_is_moved_to_its_chapter() {
     assert_eq!(s.feet() == host, !near, "only who touches it");
 }
 
+/// T08-125: a lone player sees no portal, whatever the scripts do; a team sees one that is switched on, from the moment
+/// there is a team.
+#[test]
+fn a_portal_is_in_the_ground_until_a_team_needs_it() {
+    use ss2_sim::{Record, Transform};
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let far = s.feet() + Vec3::new(40.0, 0.0, 0.0);
+    let portals = [9001, 9002].map(|id| Record {
+        placement: Some(Transform::from_translation(far.to_array())),
+        ..Record::new(id, "CPortalEntity")
+    });
+    let report = s.gameplay_mut().spawn_records(&portals);
+    let [on, off] = [0, 1].map(|i| report.entities[i].1.unwrap());
+    for id in [on, off] {
+        s.gameplay_mut().set_portal_anim_len(id, 1.0);
+    }
+    let look = |s: &PlaySession| [on, off].map(|id| s.gameplay().portal_open(id).unwrap());
+    s.step_portals(0.25);
+    assert_eq!(look(&s), [0.0, 0.0], "the level starts");
+    s.gameplay_mut()
+        .action_for_test(crate::macros::MacroValue::Entity(on), "Activate", &[]);
+    for _ in 0..8 {
+        s.step_portals(0.25);
+    }
+    assert_eq!(look(&s), [0.0, 0.0], "alone");
+    assert!(s.seat_player(PlayerSlot(1), "Ann"));
+    s.step_portals(0.25);
+    assert_eq!(look(&s), [0.25, 0.0], "it comes up for the two");
+    for _ in 0..8 {
+        s.step_portals(0.25);
+    }
+    assert_eq!(look(&s), [1.0, 0.0], "and the other one stays down");
+}
+
 // T09-322: whom the puppets hunt in a team.
 
 /// An evil puppet with a behaviour, near the local player.
