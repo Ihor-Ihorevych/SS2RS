@@ -22,7 +22,7 @@ an optional auth token. The server checks in this order and stops at the first f
 Then **`Welcome`**: the server's handshake (the client checks it too and leaves with `Incompatible` if the builds cannot talk, whatever
 the server claimed), the slot (the **lowest free** one), the tick rate and the server's tick. A **repeated hello** from a peer that is
 already in (the welcome was lost) is answered with the **same welcome** and takes no second slot; the client sends hello again after 0.5 s,
-then 1 s, 2 s, 4 s, 4 s... and gives up after 10 s (`TimedOut`). A refused client stops retrying.
+then every second (T08-128: eleven in all), and gives up after 10 s (`TimedOut`). A refused client stops retrying.
 
 `SessionClient::refusal_text()` gives a sentence for the player ("the server is newer (protocol 1.2, this build speaks 0.9): update this
 game"), built on `Compat::explanation` for builds that cannot talk.
