@@ -1682,12 +1682,16 @@ pub(crate) fn bone_positions(
 /// the model's space as drawn, and the names of the clip it plays and of the action clip over it, and how far into the first one it is. `None` when `id` is not
 /// drawn with a model.
 #[cfg(test)]
+pub(crate) type DrawnPose = (Mat4, Arc<[Mat4]>, String, Option<String>, f32);
+
+/// See [`DrawnPose`].
+#[cfg(test)]
 pub(crate) fn drawn_pose(
     draws: &PuppetDraws,
     cache: &PuppetModelCache,
     id: EntityId,
     time: f32,
-) -> Option<(Mat4, Arc<[Mat4]>, String, Option<String>, f32)> {
+) -> Option<DrawnPose> {
     let slot = draws.slots.get(&id)?;
     let model = cache.models.get(&slot.ep_path)?.as_ref()?;
     let name = |clip: u32| {

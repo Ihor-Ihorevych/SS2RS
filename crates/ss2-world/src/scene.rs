@@ -352,7 +352,14 @@ impl SkeletalAnimation {
     /// skipped.
     pub fn local_pose(&self, skeleton: &SkeletonData, time: f32) -> Vec<BoneTransform> {
         let t = if time.is_finite() && self.duration > 0.0 {
-            time.rem_euclid(self.duration)
+            // A time a hair below a whole number of loops can round up to the length itself; that is the start (a wrapped
+            // time wraps to itself, which a pose shared by placements relies on).
+            let wrapped = time.rem_euclid(self.duration);
+            if wrapped >= self.duration {
+                0.0
+            } else {
+                wrapped
+            }
         } else {
             0.0
         };
@@ -2910,6 +2917,39 @@ mod skinned_tests {
             .translation
             .y;
         assert_eq!(once, 9.0);
+    }
+
+    #[test]
+    fn a_time_a_hair_before_a_whole_loop_is_the_start_and_wrapping_twice_changes_nothing() {
+        // T09-881: placements that share a pose wrap the time first; a time that rounds up to the length is the start.
+        let bar = test_skinned_bar();
+        let anim = SkeletalAnimation {
+            name: "Turn".into(),
+            duration: 1.5,
+            tracks: vec![BoneTrack {
+                bone: 1,
+                translations: vec![
+                    AnimKey {
+                        time: 0.0,
+                        value: [0.0, 0.0, 0.0],
+                    },
+                    AnimKey {
+                        time: 1.0,
+                        value: [0.0, 1.0, 0.1],
+                    },
+                ],
+                rotations: Vec::new(),
+            }],
+        };
+        for time in [-1e-9_f32, -3e-8, 1.5, 3.0, 1.499_999_9, 0.7, 14.9] {
+            let wrapped = if time.is_finite() {
+                time.rem_euclid(1.5)
+            } else {
+                0.0
+            };
+            let once_wrapped = anim.local_pose(&bar.skeleton, wrapped);
+            assert_eq!(anim.local_pose(&bar.skeleton, time), once_wrapped, "{time}");
+        }
     }
 
     #[test]
