@@ -850,7 +850,7 @@ fn gpu_time_of_a_busy_fight() {
                 .render_world_to_image(&cam, None, SKY)
                 .unwrap();
             let dir = std::env::var_os("SS2_FRAMES_OUT")
-                .map_or_else(|| std::env::temp_dir(), std::path::PathBuf::from);
+                .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
             crate::screenshot::save_png(&dir.join("gpu_fight.png"), &image).unwrap();
             best = Some(live);
         }
