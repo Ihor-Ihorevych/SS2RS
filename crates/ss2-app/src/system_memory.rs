@@ -5,8 +5,8 @@
 //! thread of its own (the answer is ready long before a level is chosen), keeps the answer for the log and for one sentence over the
 //! list of levels when the free memory is less than the most a level takes, and starts nothing else: no new dependency, no `unsafe`.
 //!
-//! Linux and Android read `/proc/meminfo`. Windows asks PowerShell (`Get-CimInstance Win32_OperatingSystem`, about half a second, on
-//! its thread). Another system, or an answer that cannot be read, is `None`: no sentence is shown for it.
+//! Linux and Android read `/proc/meminfo`. Windows asks PowerShell (the .NET `ComputerInfo`, whose available memory counts what the system would give back
+//! from its caches, about a quarter of a second, on its thread). Another system, or an answer that cannot be read, is `None`: no sentence is shown for it.
 
 use std::sync::OnceLock;
 
@@ -112,7 +112,7 @@ fn read() -> Option<SystemMemory> {
         .args([
             "-NoProfile",
             "-Command",
-            "$o = Get-CimInstance Win32_OperatingSystem; '{0} {1}' -f $o.TotalVisibleMemorySize, $o.FreePhysicalMemory",
+            "Add-Type -AssemblyName Microsoft.VisualBasic; $c = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; '{0} {1}' -f [int64]($c.TotalPhysicalMemory / 1024), [int64]($c.AvailablePhysicalMemory / 1024)",
         ])
         .creation_flags(NO_WINDOW)
         .output()
@@ -157,6 +157,18 @@ mod tests {
         );
         assert_eq!(parse_cim("nothing"), None);
         assert_eq!(parse_cim("0 0"), None);
+    }
+
+    /// The real question, asked of the system the test runs on (PowerShell is part of Windows).
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn the_system_this_runs_on_says_how_much_memory_it_has() {
+        let m = read().expect("the system says its memory");
+        assert!(m.total_mib >= 256, "{m:?}");
+        assert!(
+            m.available_mib > 0 && m.available_mib <= m.total_mib,
+            "{m:?}"
+        );
     }
 
     #[test]

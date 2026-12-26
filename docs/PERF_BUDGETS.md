@@ -640,7 +640,7 @@ the whole card; 512 MiB at 1920 x 1080 and Medium: 279 (332); 512 MiB at 3840 x 
 What the game holds in main memory, measured with the `vram` tool in its `memory` mode (`docs/SCENARIOS.md`; a test executable of `ss2-app`, no
 window, headless sound, the real loader, the real card; PowerShell reads the process's working set and private bytes every 100 ms). **Private
 bytes** (the commit charge: heap, stacks and the graphics driver's own memory) decide whether a computer has room; the **working set** is what
-is in RAM now. Measured on 2026-12-26 with the release profile, Windows 11, 16 GB, NVIDIA GeForce RTX 4050 Laptop GPU, 1920 x 1080, the settings
+is in RAM now. Measured on 2026-12-26 with the release profile, Windows 11, 24 GB, NVIDIA GeForce RTX 4050 Laptop GPU, 1920 x 1080, the settings
 of the tier; "settled" is two seconds into the level. MiB. A computer with 4 GB cannot be tried here (the tool does not fill the real memory on
 purpose); what follows is what the game holds, and what a 4 GB computer has left is arithmetic on it.
 
@@ -691,8 +691,8 @@ bodies and their weapons; no measurement here), a phone.
 
 **When memory is short:** a large allocation that fails ends the game without a word (the allocator's answer is an abort, which neither the panic
 hook nor the crash report sees, and a window has no console to print on). Nothing here fills the memory to see it. Before it comes to that, the game
-asks the system once at the start, on a thread of its own (`/proc/meminfo` on Linux and Android; PowerShell and `Get-CimInstance` on Windows,
-about half a second; no new dependency and no `unsafe`), writes the figures in the log, and when less than 1,536 MB is free puts one line over the
+asks the system once at the start, on a thread of its own (`/proc/meminfo` on Linux and Android; PowerShell and the .NET `ComputerInfo` on Windows (the
+memory available, caches included), a quarter of a second; no new dependency and no `unsafe`), writes the figures in the log, and when less than 1,536 MB is free puts one line over the
 list of levels ("Only 700 MB of memory is free; a level takes up to 1536 MB. Close other programs or set the quality to Low."). Another system, or an
 answer that cannot be read, shows nothing. The sentence cannot save a level that really needs more; it is there so that a closed window has a reason.
 
