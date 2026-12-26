@@ -1014,6 +1014,148 @@ fn a_horde_that_all_moves_keeps_the_cap_and_the_near_ones() {
     assert!(r.dropped > 0);
 }
 
+/// T08-118: a wave of attackers all over a level, far from the players, and one that fights near them.
+/// Returns (how many snapshots the near one waited at most, how many entities went over the cap at most).
+fn run_far_attackers(far: usize, ticks: u32) -> (u32, usize) {
+    let mut host = session();
+    let mut replica = session();
+    let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let mut records = vec![puppet(900, [feet.x + 60.0, feet.y, feet.z])];
+    for i in 0..far {
+        let a = i as f32 * 0.7;
+        records.push(puppet(
+            1000 + i as u32,
+            [feet.x + 300.0 * a.cos(), feet.y, feet.z + 300.0 * a.sin()],
+        ));
+    }
+    host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    replica.become_replica(PlayerSlot(1));
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    let near = host
+        .gameplay()
+        .alive_puppets()
+        .find(|p| p.position.distance(feet) < 100.0)
+        .map(|p| p.entity)
+        .expect("the near one");
+    let at: Vec<f32> = ids
+        .iter()
+        .map(|id| host.gameplay().puppet(*id).unwrap().position.x)
+        .collect();
+    for id in &ids {
+        if *id != near {
+            host.gameplay_mut().puppet_mut(*id).unwrap().ai.phase = crate::ai::AiPhase::Attack;
+        }
+    }
+    let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &first);
+    let (mut worst_wait, mut most_forced) = (0, 0);
+    for t in 1..=ticks {
+        for (k, id) in ids.iter().enumerate() {
+            host.gameplay_mut().puppet_mut(*id).unwrap().position.x = at[k] + HORDE_STEP * t as f32;
+        }
+        let bytes = encode_snapshot_budgeted(&host, PlayerSlot(1));
+        most_forced = most_forced.max(host.coop_budget_stats(PlayerSlot(1)).unwrap().forced);
+        apply_snapshot(&mut replica, 1 + t, 0, &bytes);
+        let k = ids.iter().position(|id| *id == near).unwrap();
+        let seen = replica
+            .gameplay()
+            .puppet(near)
+            .expect("never lost")
+            .position
+            .x;
+        let sent_t = ((seen - at[k]) / HORDE_STEP).round() as i64;
+        worst_wait = worst_wait.max((i64::from(t) - sent_t).max(0) as u32);
+    }
+    (worst_wait, most_forced)
+}
+
+#[test]
+fn attackers_far_away_do_not_take_the_room_of_one_that_fights_near_a_player() {
+    // 300 attackers 300 m away, all moving at every snapshot, used to be told at every one of them whatever the cap
+    // (they count as urgent), and the one that fought 60 m from the player waited for the rest: half a minute in a wave.
+    let (wait, forced) = run_far_attackers(300, 60);
+    println!(
+        "far attackers: the near one waited {wait} snapshots at most; {forced} went over the cap"
+    );
+    assert!(forced < 20, "{forced} over the cap");
+    assert!(wait <= 3, "the near one waited {wait} snapshots");
+}
+
+/// T08-118: 300 puppets within 30 m of the player, all moving at every snapshot (more than the cap holds, they must all
+/// go), and one far puppet that moves once, at the fifth snapshot. How many snapshots after that the replica had the move
+/// (`None`: never within 60), with `may_floor` bytes left for what may wait.
+fn run_crowd(may_floor: usize) -> Option<u32> {
+    let mut host = session();
+    let mut replica = session();
+    let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let mut records = vec![puppet(900, [feet.x + 200.0, feet.y, feet.z])];
+    for i in 0..300 {
+        let a = i as f32 * 0.7;
+        let r = 10.0 + (i % 20) as f32;
+        records.push(puppet(
+            1000 + i as u32,
+            [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()],
+        ));
+    }
+    host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    replica.become_replica(PlayerSlot(1));
+    host.set_coop_budget(relevancy::Budget {
+        may_floor,
+        ..relevancy::Budget::default()
+    });
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    let far = host
+        .gameplay()
+        .alive_puppets()
+        .find(|p| p.position.distance(feet) > 100.0)
+        .map(|p| p.entity)
+        .expect("the far one");
+    let at: Vec<f32> = ids
+        .iter()
+        .map(|id| host.gameplay().puppet(*id).unwrap().position.x)
+        .collect();
+    let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &first);
+    let mut told_at = None;
+    for t in 1..=60u32 {
+        for (k, id) in ids.iter().enumerate() {
+            let moves = *id != far || t == 5;
+            if moves {
+                host.gameplay_mut().puppet_mut(*id).unwrap().position.x =
+                    at[k] + HORDE_STEP * t as f32;
+            }
+        }
+        let bytes = encode_snapshot_budgeted(&host, PlayerSlot(1));
+        apply_snapshot(&mut replica, 1 + t, 0, &bytes);
+        let seen = replica
+            .gameplay()
+            .puppet(far)
+            .expect("never lost")
+            .position
+            .x;
+        let k = ids.iter().position(|id| *id == far).unwrap();
+        if told_at.is_none() && (seen - at[k]).abs() > 0.01 {
+            told_at = Some(t);
+        }
+    }
+    told_at.map(|t| t - 5)
+}
+
+#[test]
+fn a_crowd_round_the_players_cannot_keep_a_far_puppet_from_arriving() {
+    // With the cap spent on the crowd the far puppet was never told (35 s in a wave of 150); now it has a floor of its own.
+    let without = run_crowd(0);
+    let with = run_crowd(relevancy::Budget::default().may_floor);
+    println!("the far puppet's move came {with:?} snapshots after it (with no floor: {without:?})");
+    assert_eq!(without, None, "the cap alone starves it");
+    assert!(
+        with.is_some_and(|n| n <= 12),
+        "told {with:?} snapshots late"
+    );
+}
+
 #[test]
 fn a_partial_snapshot_never_removes_a_far_puppet_but_a_death_does() {
     let (mut host, mut replica) = pair();

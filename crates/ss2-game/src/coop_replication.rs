@@ -1346,6 +1346,32 @@ impl PlaySession {
             .sent_in(slot.0, id)
     }
 
+    /// For tools (T08-118): the snapshots made for `slot` from now on say what became of `id`.
+    pub fn coop_watch(&self, slot: PlayerSlot, id: Option<EntityId>) {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .watch(slot.0, id);
+    }
+
+    /// For tools (T08-118): how the host keeps the confirmations of `slot`, in a line.
+    #[must_use]
+    pub fn coop_ack_state(&self, slot: PlayerSlot) -> String {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ack_state(slot.0)
+    }
+
+    /// For tools (T08-118): what the filter made of the watched entity in the last snapshot made for `slot`.
+    #[must_use]
+    pub fn coop_verdict(&self, slot: PlayerSlot) -> Option<relevancy::Verdict> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .verdict(slot.0)
+    }
+
     /// What the last snapshot for `slot` cost and left out (T08-051).
     #[must_use]
     pub fn coop_budget_stats(&self, slot: PlayerSlot) -> Option<relevancy::BudgetStats> {
@@ -2213,6 +2239,7 @@ impl<'a> Reader<'a> {
             tools: Vec::new(),
             gun: 0,
             urgent: false,
+            boss: false,
         })
     }
     fn body(&mut self) -> Option<BodyNet> {

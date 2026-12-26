@@ -294,6 +294,7 @@ mod author.
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: two players who start the last level of the seventh world (the Pyramid) together each get a hover fighter now; before, only the second player did, and the host stood on foot far from the fight with no way to join it (T08-117).
+- Co-op: in a big fight with many enemies round the players (the waves of the last levels), the second player no longer meets enemies and items that come to him half a minute late or stand in the wrong place for as long: one that attacks far from every player is told like any far enemy (a boss and anyone within 80 m still at every snapshot), and what must be told no longer takes the whole budget from the rest (T08-118).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
 - The Transformer, in the air, goes for the place where the player was a few seconds ago and flies on past it, as in the original, instead of following a helicopter that keeps moving, and his touch counts only where his body touches the helicopter: before, it killed the helicopter at full health from about 8 m away (T09-877).
