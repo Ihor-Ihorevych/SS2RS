@@ -310,6 +310,7 @@ fn guest_tracks(
             root: p.position,
             label: format!("{:?}", p.anim),
             clock: 0.0,
+            own: Vec::new(),
         }
     };
     let frames = (seconds * rate as f32) as u32 + 300;
@@ -426,6 +427,7 @@ fn the_guest_scan() {
                             }
                             What::Hold => hold += 1,
                             What::RootHold => roothold += 1,
+                            What::Swing => {}
                         }
                     }
                 }
@@ -538,4 +540,169 @@ fn run_into_enemies(id: &str, ticks: u32) {
 #[ignore = "about a minute: run it by name when looking at T08-071"]
 fn walking_into_the_enemies_of_the_village_at_117_ms() {
     run_into_enemies("1_2_approachingvillage", 1500);
+}
+
+/// T09-882, `SS2_POSES_HOST=1`: what a co-op host draws of the world that is not a puppet, frame by frame at 60 and 144 frames
+/// a second: the view, the places a mover carries, the doors and the projectiles, as the session has them when the frame is
+/// drawn (the host is stepped in ticks of 1/60 s; the view is drawn on by [`PlaySession::set_view_ahead`]). A series that
+/// stands for frames and then moves on is stepped by tick. `SS2_POSES_LEVEL` is a list of levels (default the village); every
+/// mover is played in a loop from the start, as a script would.
+#[test]
+fn the_host_scan() {
+    use crate::level_session::pose_scan::{BonePose, Sample, What, scan};
+
+    if std::env::var_os("SS2_POSES_HOST").is_none() {
+        return;
+    }
+    let _gpu = crate::test_frames::gpu_guard();
+    let dir = ss2_testkit::require_game_data!();
+    let levels_wanted =
+        std::env::var("SS2_POSES_LEVEL").unwrap_or_else(|_| "1_2_approachingvillage".into());
+    let game = GameData::open(&dir).expect("the install mounts");
+    let levels = Levels::new(Some(game));
+    for id in levels_wanted.split(',') {
+        for rate in [60_u32, 144] {
+            let mut host = session_of(&levels, id);
+            let (ht, _ct) = LoopbackNet::pair();
+            let mut hrt = host_over(ht);
+            let mut hg = Rec {
+                s: &mut host,
+                sizes: RefCell::default(),
+                step_time: Duration::ZERO,
+                ticks: 0,
+            };
+            let ids: Vec<_> = hg.s.gameplay().movers().map(|(i, _)| i).collect();
+            for mover in &ids {
+                hg.s.gameplay_mut().mover_play_loop(*mover, 4.0);
+            }
+            let mut w0 = Walker::default();
+            let (dt, frame_us) = (1.0 / rate as f32, 1_000_000 / u64::from(rate));
+            let mut now = 0u64;
+            let mut views = String::new();
+            let single = |p: Vec3, t: f32, label: &str| Sample {
+                time: t,
+                bones: vec![BonePose {
+                    place: p,
+                    turn: ss2_core::math::Quat::IDENTITY,
+                }],
+                root: p,
+                label: label.to_string(),
+                clock: 0.0,
+                own: Vec::new(),
+            };
+            let parts = hg.s.gameplay().mover_part_count();
+            let mut extrapolated = vec![crate::puppet_glide::Ahead::default(); parts];
+            let mut drawn_movers: Vec<Vec<Sample>> = vec![Vec::new(); parts];
+            let (mut camera, mut doors, mut movers): (
+                Vec<Sample>,
+                Vec<Vec<Sample>>,
+                Vec<Vec<Sample>>,
+            ) = (Vec::new(), Vec::new(), vec![Vec::new(); parts]);
+            let door_count = hg.s.gameplay().door_count();
+            doors.resize(door_count, Vec::new());
+            let (mut shot_frames, mut still_shot_frames, mut last_shots) =
+                (0usize, 0usize, Vec::new());
+            let frames = (25.0 * rate as f32) as u32 + 300;
+            for f in 0..frames {
+                now += frame_us;
+                let time = now as f32 / 1.0e6;
+                let mut input = w0.input(hg.s, PlayerSlot(0), f * 60 / rate, 1.3);
+                // Every weapon in turn, firing: what flies is looked at.
+                input.weapon = 1 + (f * 60 / rate / 180 % 13) as u8;
+                input.buttons |= held::FIRE;
+                hrt.frame(&mut hg, &input, dt, now);
+                hg.s.set_view_ahead(hrt.ahead());
+                if f < 300 {
+                    continue;
+                }
+                camera.push(single(
+                    hg.s.rendered_camera(16.0 / 9.0).position,
+                    time,
+                    "view",
+                ));
+                if let Some(folder) = std::env::var_os("SS2_POSES_HOST_DUMP") {
+                    let feet =
+                        hg.s.player_info(PlayerSlot(0))
+                            .map_or(Vec3::ZERO, |i| i.feet);
+                    let at = camera[camera.len() - 1].root;
+                    views.push_str(&format!(
+                        "{f},{time:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}\n",
+                        at.x,
+                        at.y,
+                        at.z,
+                        feet.x,
+                        feet.y,
+                        feet.z,
+                        hrt.ahead()
+                    ));
+                    let _ = std::fs::write(
+                        std::path::Path::new(&folder).join(format!("view_{id}_{rate}.csv")),
+                        &views,
+                    );
+                }
+                for (i, series) in movers.iter_mut().enumerate() {
+                    let (_, _, t) =
+                        hg.s.gameplay()
+                            .mover_part_matrix(i)
+                            .to_scale_rotation_translation();
+                    series.push(single(t, time, "mover"));
+                    // As the app draws it: drawn on from the tick by what the frame is past it.
+                    let on = extrapolated[i].show(
+                        hg.s.gameplay().mover_part_matrix(i),
+                        hrt.tick(),
+                        hrt.ahead() * ss2_game::coop::TICK_HZ as f32,
+                    );
+                    let (_, _, t) = on.to_scale_rotation_translation();
+                    drawn_movers[i].push(single(t, time, "mover drawn"));
+                }
+                for (i, (_, door)) in hg.s.gameplay().doors().enumerate() {
+                    doors[i].push(single(
+                        Vec3::new(door.openness() * 3.0, 0.0, 0.0),
+                        time,
+                        "door",
+                    ));
+                }
+                let shots: Vec<[u32; 3]> =
+                    hg.s.projectiles()
+                        .positions()
+                        .map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+                        .collect();
+                if !shots.is_empty() {
+                    shot_frames += 1;
+                    if shots == last_shots {
+                        still_shot_frames += 1;
+                    }
+                }
+                last_shots = shots;
+            }
+            let summary = |name: &str, tracks: &[Vec<Sample>]| {
+                let (mut moving, mut hold, mut jerk) = (0, 0, 0);
+                for t in tracks {
+                    let way: f32 = t.windows(2).map(|w| w[0].root.distance(w[1].root)).sum();
+                    if way < 0.5 {
+                        continue;
+                    }
+                    moving += 1;
+                    for f in scan(t) {
+                        match f.what {
+                            What::RootHold | What::Hold => hold += 1,
+                            What::Jerk | What::There => jerk += 1,
+                            What::Swing => {}
+                        }
+                    }
+                }
+                eprintln!(
+                    "HOST {id} {rate} {name}: {} tracks, {moving} that move: held {hold} jerk {jerk}",
+                    tracks.len()
+                );
+            };
+            summary("view", std::slice::from_ref(&camera));
+            summary("movers", &movers);
+            summary("movers drawn on", &drawn_movers);
+            summary("doors", &doors);
+            eprintln!(
+                "HOST {id} {rate} projectiles: {shot_frames} frames with some, {still_shot_frames} of them with every one where it was the frame before"
+            );
+        }
+    }
 }

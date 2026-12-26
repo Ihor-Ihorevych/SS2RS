@@ -1451,6 +1451,21 @@ impl PlaySession {
             third_person::pulled_in(self.third_person.ratio, self.camera_hit(target, wanted), dt);
     }
 
+    /// How fast the ride's view target moved in a step of `dt` that began with it at `from`, metres a second (T09-882): what the
+    /// view is drawn on by, as far as a co-op host's frame is past the step. Zero for a jump of more than 80 m/s (a ride that was
+    /// put somewhere) and where there is no rig.
+    pub(super) fn ride_way(&self, from: Option<Vec3>, dt: f32) -> Vec3 {
+        let Some(((to, _), from)) = self.ride_rig().zip(from) else {
+            return Vec3::ZERO;
+        };
+        let way = (to - from) / dt.max(1.0e-4);
+        if way.is_finite() && way.length() < 80.0 {
+            way
+        } else {
+            Vec3::ZERO
+        }
+    }
+
     /// The camera behind and above the ride the player sits in, short of any wall between, at
     /// the fraction of the way out the last step left it ([`Self::step_ride_camera`]).
     pub(super) fn ride_view(&self) -> Camera {

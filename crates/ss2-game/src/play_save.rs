@@ -210,6 +210,7 @@ session_state! {
         fell: "the way the player fell at his last death; nobody can save while dead",
         shake_strength: "the player's option, given again every frame",
         view_ahead: "co-op: how far into the next tick the frame is, told by the app every frame",
+        ridden: "how fast the ground carried the walker in the last step, for drawing the view on; set again by the next step",
         replica: "set on a co-op client only; a game that is saved and loaded is never one",
         net_tick: "the host's tick count for co-op, which counts on from the load",
         lag_history: "co-op: the colliders of the last host ticks, filled again as the host runs",

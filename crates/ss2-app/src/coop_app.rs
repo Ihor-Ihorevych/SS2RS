@@ -537,6 +537,15 @@ impl CoopApp {
         self.host_on_stats = true;
     }
 
+    /// The host's tick and how far into the next one the last frame ended, seconds; `None` when this process does not host
+    /// (T09-882: the drawing of what a tick moves is drawn on by it).
+    pub(crate) fn host_ahead(&self) -> Option<(u32, f32)> {
+        match &self.live {
+            Live::Host { rt, .. } => Some((rt.tick(), rt.ahead())),
+            _ => None,
+        }
+    }
+
     /// Whether this process hosts: its world steps in ticks of 60 a second whatever its frames do (T09-881).
     pub(crate) fn is_host(&self) -> bool {
         matches!(self.live, Live::Host { .. })

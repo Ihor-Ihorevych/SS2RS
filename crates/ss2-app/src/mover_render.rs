@@ -37,6 +37,8 @@ use crate::level_session::{
     MeshUvs, alpha_cutoff, create_skinned_part_mesh, layered_batch, model_part_uvs, part_lightmap,
     pass_looks, refraction_look, shade_look, skinned_part_uvs, skinned_refraction, water_batch,
 };
+use crate::puppet_glide::Ahead;
+use ss2_game::coop::TICK_HZ;
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
 pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
@@ -111,9 +113,21 @@ pub(crate) struct MoverDraws {
     last: Vec<Mat4>,
     /// The pool was sent again since: the renderer has the baked matrices, whatever `last` says.
     resent: bool,
+    /// A co-op host's tick and how far into the next one the frame is, seconds (T09-882): every part is drawn on from the
+    /// tick as far as that. `None` in a game stepped with the frame.
+    ahead: Option<(u32, f32)>,
+    /// Each part's way over the last tick ([`Ahead`]).
+    on: Vec<Ahead>,
 }
 
 impl MoverDraws {
+    /// Say where the frame is in the host's ticks (`None` for a game that is stepped to the end of every frame): the parts are
+    /// drawn on from the last tick by that, so that a lift moves with every frame at any frame rate and the walker it carries,
+    /// whose view is drawn on the same way, does not slide on it.
+    pub(crate) fn ahead_of_tick(&mut self, ahead: Option<(u32, f32)>) {
+        self.ahead = ahead;
+    }
+
     /// Say that the renderer's skinned pool was replaced by one that starts with the draws [`build`]
     /// appended: every placement stands where it was baked again, so the next [`pose`] places them
     /// all anew (a script's broken door would otherwise be drawn again).
@@ -452,6 +466,15 @@ pub(crate) fn pose(
             return Ok(moved);
         }
         let matrix = world.mover_part_matrix(i);
+        let matrix = match draws.ahead {
+            Some((tick, seconds)) => {
+                if draws.on.len() != draws.parts.len() {
+                    draws.on.resize(draws.parts.len(), Ahead::default());
+                }
+                draws.on[i].show(matrix, tick, seconds * TICK_HZ as f32)
+            }
+            None => matrix,
+        };
         if draws.resent || matrix != draws.last[i] {
             for draw in part.first..part.first + part.count {
                 renderer
