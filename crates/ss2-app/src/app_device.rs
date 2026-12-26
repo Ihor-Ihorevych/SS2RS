@@ -7,7 +7,7 @@
 //! page, the keyboard on the screen and the demo viewer.
 
 use ss2_core::input::NavInput;
-use ss2_platform_api::{GamepadAxis, GamepadButton, GamepadId, InputEvent};
+use ss2_platform_api::{GamepadAxis, GamepadButton, GamepadId, InputEvent, TouchPhase};
 use ss2_ui::side_actions::Side;
 use ss2_ui::{UiInput, Vec2};
 
@@ -18,7 +18,8 @@ use crate::play_input::device_of;
 const MOUSE_TAKES_OVER: f32 = 8.0;
 
 impl App {
-    /// Follow which device `input` comes from. `true` when that is all there is to it: a nudged mouse, a pad that went.
+    /// Follow which device `input` comes from. `true` when that is all there is to it: a nudged mouse, a pad that went, the
+    /// finger that brings the touch controls back (T03-111: it cannot have aimed at what was not there).
     pub(super) fn follow_device(&mut self, input: &InputEvent) -> bool {
         if let InputEvent::GamepadDisconnected(pad) = *input {
             self.pad_gone(pad);
@@ -41,6 +42,18 @@ impl App {
             }
             self.set_pad_in_use(false);
             return false;
+        }
+        if let InputEvent::Touch {
+            phase: TouchPhase::Started,
+            ..
+        } = *input
+            && self.pad_in_use
+            && self.touch_prefs.enabled
+            && self.is_playing()
+            && !self.entering()
+        {
+            self.set_pad_in_use(false);
+            return true;
         }
         match (device_of(input), input) {
             (

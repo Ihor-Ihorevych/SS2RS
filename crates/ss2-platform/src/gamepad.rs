@@ -12,6 +12,8 @@
 //! - values are **dead-zone filtered**: a stick at rest reads exactly 0, and the usable range is
 //!   stretched to the full `-1..=1` so a small dead zone costs no top speed;
 //! - a pad that disconnects **releases** everything it held.
+//!
+//! Android's pads do not come from `gilrs`: see `android_pads`.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -86,6 +88,13 @@ impl Default for GamepadConfig {
 mod pads;
 #[cfg(feature = "gamepad")]
 pub use pads::*;
+// Android's own way to a pad (T03-111); `gilrs` has none there.
+#[cfg(feature = "gamepad")]
+pub mod android_pads;
+#[cfg(all(target_os = "android", feature = "gamepad"))]
+mod android_queue;
+#[cfg(all(target_os = "android", feature = "gamepad"))]
+pub use android_queue::AndroidInput;
 
 /// The pad reader of a build without the `gamepad` feature: it never starts, so there are no pads.
 #[cfg(not(feature = "gamepad"))]
