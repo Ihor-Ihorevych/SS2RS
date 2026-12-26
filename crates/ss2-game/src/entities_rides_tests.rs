@@ -642,9 +642,9 @@ fn a_craft_of_a_late_player_is_not_left_inside_another_players() {
     world.place_upright(rides[0], Vec3::new(71.0, 0.0, -3.0), None);
     world.place_upright(rides[1], Vec3::new(66.0, 0.0, -3.0), None);
     world.place_upright(rides[2], Vec3::new(66.0, 0.0, -3.0), None);
-    for n in 0..3usize {
-        assert!(world.board(player_entity_id(n as u32), rides[n], 0));
-        world.clear_of_the_craft_of_others(rides[n]);
+    for (n, ride) in rides.iter().enumerate() {
+        assert!(world.board(player_entity_id(n as u32), *ride, 0));
+        world.clear_of_the_craft_of_others(*ride);
     }
     let at: Vec<Vec3> = rides
         .iter()
