@@ -485,26 +485,21 @@ fn leaving_a_level_gives_back_the_targets_of_its_picture() {
         eprintln!("SKIPPED (no 4x multisampling)");
         return;
     }
-    let held = |r: &Renderer, label: &str| -> u64 {
-        r.gpu_memory().map_or(0, |m| {
-            m.by_label
-                .iter()
-                .filter(|(l, _, _)| l == label)
-                .map(|(_, _, bytes)| *bytes)
-                .sum()
-        })
-    };
     let mesh = r.create_mesh(&square()).unwrap();
     r.set_world(vec![red_batch(mesh, None)]).unwrap();
     assert_eq!(px(&shot(&mut r), 32, 32)[0], 255);
-    assert!(held(&r, "world depth") > 0 && held(&r, "world multisampled colour") > 0);
+    let (depth, colour, _) = r.held_world_targets();
+    assert!(depth && colour, "the world has its targets");
     // The menu draws no world: it does not hold what the world was drawn into (100 MiB at 1920 x 1080 with four samples).
     r.clear_world();
-    assert_eq!(held(&r, "world depth"), 0);
-    assert_eq!(held(&r, "world multisampled colour"), 0);
+    let (depth, colour, _) = r.held_world_targets();
+    assert!(!depth && !colour, "the menu holds none of them");
     // The next level makes them again.
     let mesh = r.create_mesh(&square()).unwrap();
     r.set_world(vec![red_batch(mesh, None)]).unwrap();
     assert_eq!(px(&shot(&mut r), 32, 32)[0], 255);
-    assert!(held(&r, "world depth") > 0);
+    assert!(
+        r.held_world_targets().0,
+        "the next level has its depth again"
+    );
 }
