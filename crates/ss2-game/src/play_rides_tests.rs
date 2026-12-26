@@ -2683,3 +2683,89 @@ fn an_empty_craft_on_the_left_sends_the_fighter_to_the_right() {
     script_mounts(&mut s, late);
     assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
 }
+
+/// T08-126: what a client's game knows of who sits in which seat of which ride, for the seats 0, 1 and 2, against
+/// what the host's game says.
+fn who_sits_where(s: &PlaySession) -> Vec<Option<(ss2_sim::EntityId, usize)>> {
+    (0..3)
+        .map(|slot| s.gameplay.ride_of(crate::entities::player_entity_id(slot)))
+        .collect()
+}
+
+/// T08-126: the host's snapshot to the client of `slot`.
+fn tell_slot(host: &mut PlaySession, client: &mut PlaySession, tick: u32, slot: u8) {
+    use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+    let viewer = crate::coop::PlayerSlot(slot);
+    apply_snapshot(client, tick, tick, &encode_snapshot(host, viewer));
+}
+
+/// T08-126: a rider who gets off and on again, or into another seat of the craft, is where the host says on every
+/// screen: the host's own, a guest's own and what a guest sees of another guest and of the host.
+#[test]
+fn a_rider_who_gets_off_and_on_again_or_into_another_seat_is_followed_on_every_screen() {
+    use crate::coop::{CoopReplica, PlayerSlot};
+    let two = || RideProfile {
+        seats: vec![
+            seat(),
+            Seat {
+                name: "Back".into(),
+                ..seat()
+            },
+        ],
+        ..session_profile()
+    };
+    let (mut host, ride) = session_with(two());
+    let (mut first, _) = session_with(two());
+    let (mut second, _) = session_with(two());
+    first.become_replica(PlayerSlot(1));
+    second.become_replica(PlayerSlot(2));
+    host.seat_player(PlayerSlot(1), "First");
+    host.seat_player(PlayerSlot(2), "Second");
+    let mut tick = 0;
+    let mut step = |host: &mut PlaySession, first: &mut PlaySession, second: &mut PlaySession| {
+        for _ in 0..3 {
+            tick += 1;
+            tell_slot(host, first, tick, 1);
+            tell_slot(host, second, tick, 2);
+        }
+        let told = who_sits_where(host);
+        assert_eq!(who_sits_where(first), told, "the first guest's screen");
+        assert_eq!(who_sits_where(second), told, "the second guest's screen");
+        told
+    };
+    // The host in seat 0, the first guest in seat 1.
+    assert!(host.enter_ride(ride, 0));
+    host.as_seat(PlayerSlot(1), |s| assert!(s.enter_ride(ride, 1)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(
+        (told[0], told[1], told[2]),
+        (Some((ride, 0)), Some((ride, 1)), None)
+    );
+    // The first guest gets off and on again at once, between two snapshots, into the same seat.
+    host.as_seat(PlayerSlot(1), |s| s.dismount());
+    host.as_seat(PlayerSlot(1), |s| assert!(s.enter_ride(ride, 1)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(told[1], Some((ride, 1)));
+    // The host gets off; the first guest gets off and into the host's seat, the second one into his old one.
+    host.dismount();
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!((told[0], told[1]), (None, Some((ride, 1))));
+    host.as_seat(PlayerSlot(1), |s| s.dismount());
+    host.as_seat(PlayerSlot(1), |s| assert!(s.enter_ride(ride, 0)));
+    host.as_seat(PlayerSlot(2), |s| assert!(s.enter_ride(ride, 1)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(
+        (told[1], told[2]),
+        (Some((ride, 0)), Some((ride, 1))),
+        "another seat"
+    );
+    // Everybody off, then the second guest alone on again.
+    for slot in [1, 2] {
+        host.as_seat(PlayerSlot(slot), |s| s.dismount());
+    }
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!((told[0], told[1], told[2]), (None, None, None));
+    host.as_seat(PlayerSlot(2), |s| assert!(s.enter_ride(ride, 0)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(told[2], Some((ride, 0)));
+}

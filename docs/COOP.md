@@ -165,6 +165,29 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   the others there, with the chapter's weapons and protection for 3 s from his first action; while his game is still loading his body is
   protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far, the scripted music, the mission, the camera that plays and what scripts
   have moved are told to him too. Where a door has shut behind the others, the level's own co-op portal takes him to them (T08-084).
+- **What a level gave once, to the players who were there (T08-126).** Read in the scripts of the 42 campaign levels, what happens
+  once, for the players of that moment, and so is not there for who comes later:
+  - *Vehicles made for the number of players* (a script asks for the players of a chapter, counts them and starts the group for that
+    number): `6_5` (helicopters at the start of the boss chapter: 1, 2, 3 or 4 of them), `7_1` (aircraft, and a turret for the third and
+    fourth player) and `7_4` (the balls of the arena) **count again when a player comes in** while that chapter is played, so that he
+    has a vehicle too (a stand-in: the original counts once, a player who comes in later is on foot there); a player who comes back
+    into a seat that was held, or who dies and is born again, is not counted again. `1_4`, `3_4`, `5_1` and `5_2` count in the first seconds
+    of the level, not in a chapter: who comes later finds the craft that were made for the count then (a free one he can take) and no
+    more; no script waits for him to ride. `7_7` makes a fighter for each player born during the boss chapter (T08-121).
+  - *Teleports and the like* work for the player who steps into the area or the one nearest (`1_1`, `1_6`, `1_7`, `2_4`, `4_1`, `5_3`, `5_6`) or for all
+    (`2_4`: `TeleportPlayersToCurentChapter`); a timer that kills the players (`7_3`, `7_4`, `7_5`) kills who is there when it ends, a late
+    player too. Nothing more.
+  - *Messages of Netricsa* (41 levels): the lines said before he came are not in his log; his mission, its icon and beacons are told to him
+    (below). *Doors that shut behind the team*: the level's portal (T08-084).
+  - `7_7` asks `macIsSinglePlayer` once, at the start: a game that the host starts alone has the rule "when the boss reaches the
+    detector, everybody dies and the chapter starts again" switched off for good, also when friends come in later (the other way round it
+    stays); not changed, it only spares players.
+  - *How soon his mission line, objectives and music come.* They are part of the block that the host repeats once a second for ever and
+    sends again at once on a change, so nothing is missing for good. Measured over the in-memory link with the real host and guest
+    (`1_1`, a guest 13 s in): a clean link, joined after 0.07 s and the mission and music in the first half second; a bad one (100 ms,
+    20 ms jitter, 2 % lost), joined after 1.05 s, mission and music within half a second of that; no lasting difference in either.
+    The first whole snapshot (300 kB) over a phone's link took 1.0 to 1.6 s in a throwaway transport test (8 seeds, not kept). Lines that Netricsa said before he
+    came are not repeated.
 
 ## 5. Diagnostics
 

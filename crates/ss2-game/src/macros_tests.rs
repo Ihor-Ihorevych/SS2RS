@@ -2221,3 +2221,150 @@ fn every_event_a_script_names_is_told_before_it_is_waited_for() {
     assert_eq!(rt.events_named(), named);
     assert!(!rt.awaited_events().contains(&(eid(2), "Started".into())));
 }
+
+/// A host with `players` players: asks for them, counts them, and notes which spawner was started.
+struct Crowd {
+    players: usize,
+    started: Vec<String>,
+}
+
+impl MacroHost for Crowd {
+    fn action(&mut self, target: &MacroValue, name: &str, _args: &[MacroValue]) -> ActionOutcome {
+        self.started.push(format!("{name} {:?}", target.entity()));
+        ActionOutcome::Done
+    }
+
+    fn send_event(&mut self, _object: Option<EntityId>, _name: &str) {}
+
+    fn call(&mut self, target: &MacroValue, name: &str, _a: &[MacroValue]) -> Option<MacroValue> {
+        let _ = target;
+        match name {
+            "GetAllPlayersInRange" => Some(MacroValue::Entities(
+                (0..self.players as u32).map(eid).collect(),
+            )),
+            "macGetMembersCount" => Some(MacroValue::Int(self.players as i64)),
+            _ => None,
+        }
+    }
+}
+
+/// T08-126: the script of the Transformer's helicopters (`6_5`), as it is built: wait, ask for the players of the chapter,
+/// count them, start the group for that number, then wait for ever with a handler for what is made.
+fn vehicle_count_program() -> Arc<MacroProgram> {
+    let ask = MacroStatement::Assign {
+        var: "AllPlayers".into(),
+        value: ObjExpr::Call {
+            object: Some(Box::new(var("WorldInfo"))),
+            name: "GetAllPlayersInRange".into(),
+            args: vec![MacroVariant::Var("Chapter".into()), MacroVariant::Int(1000)],
+        },
+    };
+    let count = MacroStatement::Assign {
+        var: "n".into(),
+        value: ObjExpr::Call {
+            object: None,
+            name: "macGetMembersCount".into(),
+            args: vec![MacroVariant::Var("AllPlayers".into())],
+        },
+    };
+    let one = |op, k| BoolExpr::Compare {
+        op,
+        left: var("n"),
+        right: ObjExpr::Int(k),
+    };
+    let decide = MacroStatement::If {
+        clauses: vec![
+            (
+                one(CompareOp::Eq, 1),
+                block(vec![action(var("Alone"), "RespawnByGroup", false)]),
+            ),
+            (
+                one(CompareOp::Gt, 1),
+                block(vec![action(var("Together"), "RespawnByGroup", false)]),
+            ),
+        ],
+        otherwise: None,
+    };
+    let handler = MacroHandler {
+        id: 1,
+        condition: BoolExpr::Every(Box::new(event_on("Alone", "SpawneeAvailable"))),
+        body: block(vec![action(var("Alone"), "KnownSet", false)]),
+    };
+    Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "SpawnVehicles".into(),
+            class: String::new(),
+            body: block(vec![
+                wait_secs(0.1),
+                ask,
+                count,
+                decide,
+                MacroStatement::Wait(BoolExpr::False),
+            ]),
+            handlers: vec![handler],
+        }],
+    })
+}
+
+/// T08-126: a player who comes in while the chapter is played is counted by the script that makes the vehicles: the
+/// group for the new number starts, once, without a second thread of the whole script and without its handlers
+/// armed again; before the chapter runs, or for a player who only comes back, nothing starts.
+#[test]
+fn a_player_who_comes_in_is_counted_again_by_the_script_that_makes_vehicles() {
+    let objects = vars(&[
+        ("WorldInfo", MacroValue::Entity(eid(100))),
+        ("Chapter", MacroValue::Entity(eid(101))),
+        ("Alone", MacroValue::Entity(eid(102))),
+        ("Together", MacroValue::Entity(eid(103))),
+    ]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(9), vehicle_count_program(), "SpawnVehicles", objects);
+    let mut host = Crowd {
+        players: 1,
+        started: Vec::new(),
+    };
+    let running = |c: EntityId| c == eid(101);
+    let nothing = |_: EntityId| false;
+    assert_eq!(rt.count_players_again(1, &running), 0, "before the boot");
+    rt.boot(&mut host);
+    for _ in 0..12 {
+        rt.think(DT, &mut host);
+    }
+    assert_eq!(
+        host.started,
+        [format!("RespawnByGroup {:?}", Some(eid(102)))]
+    );
+    let handlers = rt.handlers.len();
+    let threads = rt.thread_count();
+
+    assert_eq!(rt.count_players_again(1, &running), 0, "the baseline");
+    assert_eq!(rt.count_players_again(1, &running), 0, "nobody new");
+    // Two players, but the chapter is not the one played: nothing starts.
+    host.players = 2;
+    assert_eq!(rt.count_players_again(2, &nothing), 0);
+    // Three: the script counts again, three, and the group for "together" starts.
+    host.players = 3;
+    assert_eq!(rt.count_players_again(3, &running), 1);
+    for _ in 0..12 {
+        rt.think(DT, &mut host);
+    }
+    assert_eq!(
+        host.started,
+        [
+            format!("RespawnByGroup {:?}", Some(eid(102))),
+            format!("RespawnByGroup {:?}", Some(eid(103))),
+        ]
+    );
+    assert_eq!(
+        rt.handlers.len(),
+        handlers,
+        "the handlers are not armed twice"
+    );
+    assert_eq!(rt.thread_count(), threads, "the copy ended at its cut");
+    // A fourth: the copy is there already and runs again; a player who leaves and comes back is not new.
+    host.players = 4;
+    assert_eq!(rt.count_players_again(4, &running), 1);
+    assert_eq!(rt.instances[0].program.functions.len(), 2, "one copy only");
+    assert_eq!(rt.count_players_again(3, &running), 0);
+    assert_eq!(rt.count_players_again(4, &running), 0);
+}
