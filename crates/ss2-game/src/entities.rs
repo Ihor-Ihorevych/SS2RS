@@ -1091,6 +1091,13 @@ impl PuppetRuntime {
         self.damaged_by
     }
 
+    /// The seat whose hit it took last (the players share one [`TargetId`]): 0 is the host's (T08-122, a diagnostic of the
+    /// co-op tools: whose hits count).
+    #[must_use]
+    pub fn last_hurt_by_seat(&self) -> u32 {
+        self.damaged_by_seat
+    }
+
     /// Whether the damage it has taken bursts it apart when it dies (`DoDying`'s test).
     fn explodes(&self) -> bool {
         self.death

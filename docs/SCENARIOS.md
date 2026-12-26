@@ -436,7 +436,7 @@ SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
 |---|---|---|
 | `SS2_GUEST_LEVEL` | level ids, comma separated, or `all` | none: the test does nothing |
 | `SS2_GUEST_PART` | `i/n`: every n-th level from number `i` on | all of them |
-| `SS2_GUEST_LINK` | `clean`, or `bad` | `clean` |
+| `SS2_GUEST_LINK` | `clean`, `bad`, or `phone` (T08-122: 150 ms, 60 ms jitter each way, 5 % of the packets lost in bursts of five on average) | `clean` |
 | `SS2_GUEST_DOES` | `host`, or `guest` (whose seat is led) | `host` |
 | `SS2_GUEST_MOST` | seconds of play from one start | 600 |
 | `SS2_GUEST_LATE` | second of a chapter at which "Late" joins | 12 |
@@ -560,6 +560,47 @@ clean: lasting differences 96 / 111 / 33 / 57 to 1 / 0 / 0 / 0, worst late thing
 60 m of a player and later than 3 s 10 to 0 (worst 1.8 s). Cost: brief differences `7_7` clean 168 to 218, bad 213 to 240; most bytes a second `7_7` clean 416 to
 434 kB, the others within 1 %; in a normal fight (`5_6_skyislands`, 14 runs each) bytes and differences are as before. Not done: standalone parts
 of a snapshot (the late things were not a lost snapshot).
+
+T08-122 tools. `SS2_GUEST_LINK=phone` is a phone's link: 150 ms and 60 ms jitter each way, and 5 % of the packets lost in bursts of five on
+average (`Bursty` in `campaign_guest_tests.rs`: a good and a bad state with a chance at every packet to change, both directions, seeded). The
+boss tool (`SS2_DUO`) ends with a `HITS` line: how much of the boss's health the hits of each seat took and what he took back (the seat is the
+one whose turn it was at the hit, which is right for a bullet and not for a rocket in the air: those count for the host); the `DUO WHO` lines
+tell the same so far, the host's fire key, its camera, its health and whether the boss is open, and with a ride they name its rockets
+(`PlayerHelicopter#950`, seat, ammunition of the first two guns); `SS2_DUO_DIAG` also says what keeps the host's gun from firing (the cutscene
+lock, being alive, the weapons put down, the hands busy). `SS2_BOSSES_MUTE=1` makes the Transformer's helicopter pilot of the host fly and not
+shoot (so that what the guest's helicopter does can be seen alone), `SS2_BOSSES_QUIET=<seconds>` keeps the key up that long after a respawn,
+`SS2_BOSSES_TAP=1` makes a dead bot tap the fire key instead of holding it. The bot lets go of the fire key for a frame whenever the game says
+its hands are busy (`PlaySession::hands_busy`): the press that was held through a respawn or a restored chapter was spent on it, and the weapon
+waits for the next one, as it does for a person.
+
+### What the guest meets over a bad connection, leading (T08-122)
+
+`SS2_GUEST_DOES=guest`, `SS2_GUEST_LEVEL=all`, the bad link, 42 levels, 397 starts: join 0.5 to 1.1 s (median 0.6 s); 14,417 things came to him
+after being missed, 95 % within a second, the worst 0.9 s; 152 were still on the way at the end of a start and 22 went before they came; at most 163 ms
+behind and 549 kB/s; 70 lasting differences in 49 starts. Their causes, worst first: items and props that fall out of the level on the host (`5_2`
+item 973, `5_5` items 1208 and 1209, `2_3` prop 1537, `3_5` health item 374) and are never removed, so the two sides stand at different depths of
+the same endless fall (30 to 93 m; single player has the same leak; not seen); the guest who walks off the end of `2_4` falls 21 km (the tool's
+walker, not the link); script barriers of moving platforms 0.6 to 1.4 m off for 4 to 15 s (`2_3`, `2_4`, `5_1`, `6_3`: T08-116's known case);
+`Door001` collision 0.75 m low for 4 s at the start of `1_1` and `3_5`; the `Portal_01` collision of `5_1`; `5_2` the guest's shake counter of a
+switch (4 against 250); `7_7_mental` corpses beyond 150 m (host 1, guest 0, by design). Jumps: 6,317, of which 5,417 are the host's own; the other
+900 are fast enemies (Rhino 1.3 to 2.1 m, Simba, Neanderthal, Scorp, Lizard, Witch) after a lost snapshot; a guest-led clean link
+(`7_6`, `3_4`, `1_3`) has none. 14 levels did not end by their exit (`1_3`, `1_4`, `1_6`, `3_3`, `3_5`, `4_4`, `5_7`, `6_3`, `6_4`, `6_5`, `7_1`,
+`7_4`, `2_6`, and `7_7` which has no exit); the eight of them run with the host leading on a clean link end just the same, so it is the tool's
+walker (T07-099). The phone's link on `1_1`, `2_3`, `2_4`, `3_4`, `5_1`, `5_2`, `5_5`, `6_4`, `7_2`, `7_6`: join 0.97 s at most, late things 1.1 s at worst
+(one over a second), 236 ms behind, 439 kB/s, 31 lasting differences in 14 starts (same kinds), 781 enemy steps over 1 m not made by the host.
+
+Two helicopters, `6_5_bossarena`, `SS2_BOSSES_ONFOOT` and `SS2_BOSSES_VALVE` not set, so host and guest both fly and shoot: the boss dies at 210.7 s
+and the level is left at 216.7 s on the clean and the bad link alike; the host's shooters alone take 179.6 s; the guest's alone (host silent, on
+foot) never in 900 s: the six rockets of his first boarding take about 165 health each, and the bot never boards again. The guest's craft: no jump the
+host's had not made, 5 prediction corrections on the bad link (15 clean), 109 ms behind at most. Stand-ins: the mended helicopter, the refilled
+ammunition, the teleports of the tool.
+
+ZumZum (`2_6_bossarena`, `SS2_DUO_STAGE=hdie` at change 2, 3 or 4): 388 s because the host's gun does not fire after the script's respawn. The
+respawn press (the held fire key) is spent, the weapon waits for the next press (`hands_busy`), and the bot keeps the key down. With the key let
+go for a frame the fight ends in 51.7 s (host dies at change 2, 3 or 4), as the plain fight does. A lone shooter without any death takes 389 s (host) or 418 s
+(guest): with two players present each does 72 to 77 health a second (two thirds of the damage), he heals about 64 a second by the
+`(5999, 5000, 100)` cycle rule, and the heal is not scaled, in ours and in the original. Whether the original also spends a held key on a script's
+respawn is not known.
 
 ## Where the player can get to, and whether he can leave
 
