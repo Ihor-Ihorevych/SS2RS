@@ -39,6 +39,10 @@ pub enum Question {
     DeleteProfile,
     /// "Continue Playing" without lives: the score is frozen until the end of the level (`ETRSInGameMessage`).
     ContinuePlaying,
+    /// There is a newer version of the game (T12-029): asked by the host over the main menu ([`crate::Menu::ask`]).
+    UpdateGame,
+    /// The new version is in place (T12-029): asked by the host over the main menu.
+    RestartProgram,
 }
 
 impl Question {
@@ -69,6 +73,8 @@ impl Question {
                 "Are you sure you want to continue playing?",
                 "Your score will be frozen until the end of this level.",
             ],
+            Question::UpdateGame => &["A new version of SS2RS is out.", "Download it now?"],
+            Question::RestartProgram => &["The new version is ready.", "Restart the game now?"],
             Question::DeleteProfile => &[
                 "Are you sure you want to delete this player?",
                 "Game progress and settings will be lost.",

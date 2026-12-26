@@ -35,6 +35,8 @@ You need your own, legally obtained copy of *Serious Sam 2*.
 
 The packages are not signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". macOS asks you to confirm in its security settings. Your settings, saves and logs are kept in your user folders, not in the unpacked folder.
 
+When a newer version is out the game says so in the main menu and, if you say yes, downloads it and restarts. To switch this off: Options, Network, "Look for new versions".
+
 If the game does not start or stops, the window of text says why and where the log is (on Windows `%LOCALAPPDATA%\SS2RS\logs`, in the file `ss2-app.log`). Update your graphics driver first; more help is in the [troubleshooting page](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/user/troubleshooting.md).
 
 To build it yourself with a recent [Rust](https://rustup.rs) toolchain:

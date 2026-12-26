@@ -122,6 +122,7 @@ mod touch_art;
 mod touch_options;
 mod touch_overlay;
 mod tracers;
+mod update;
 mod viewmodel;
 mod vis_things;
 mod weapon_keys;
@@ -315,7 +316,11 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            // T12-029: the updated game, if the player asked for a restart; everything is saved and the window closed by now.
+            update::start_the_new_one();
+            ExitCode::SUCCESS
+        }
         Err(message) if interactive => {
             // A double click opens a console that closes when the program ends: say what happened where it can be read (T12-023).
             tracing::error!("{message}");

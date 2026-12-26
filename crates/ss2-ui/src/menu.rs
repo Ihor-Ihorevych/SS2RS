@@ -102,6 +102,10 @@ pub enum MenuCommand {
     OpenMods,
     /// "Telegram Group" of the main menu (T10-171): the host opens the project's group outside the game.
     OpenGroup,
+    /// [`Question::UpdateGame`] was answered yes (T12-029): the host fetches the new version.
+    UpdateGame,
+    /// [`Question::RestartProgram`] was answered yes (T12-029): the program ends and the new version starts.
+    RestartProgram,
     /// "Players" of a co-op host's pause menu (T10-018b): the host shows who is in the game, to throw one out.
     OpenPlayers,
     /// Open the single-player set-up over the difficulty screen (T10-164).
@@ -1034,6 +1038,15 @@ impl Menu {
         self.question.as_ref().map(Asked::view)
     }
 
+    /// Ask the player something of the host's own over the screen (T12-029), unless a question is open already. A "yes" comes back as
+    /// the question's [`MenuCommand`].
+    pub fn ask(&mut self, question: Question) {
+        if self.question.is_none() {
+            self.pressed = None;
+            self.question = Some(Asked::new(question));
+        }
+    }
+
     /// Which button of an open question has the focus: `Some(true)` is "yes". For the sound of moving between them.
     pub fn question_focus(&self) -> Option<bool> {
         self.question
@@ -1058,6 +1071,8 @@ impl Menu {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::RestartChapter => vec![MenuCommand::RestartChapter],
                         Question::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
+                        Question::UpdateGame => vec![MenuCommand::UpdateGame],
+                        Question::RestartProgram => vec![MenuCommand::RestartProgram],
                         Question::LeaveGame
                         | Question::LeaveCoopClient
                         | Question::LeaveCoopHost => self.perform(Action::QuitToMenu),

@@ -101,6 +101,8 @@ use ss2_ui::statistics_screen::StatisticsSound;
 pub(crate) mod again;
 #[path = "app_links.rs"]
 mod app_links;
+#[path = "app_updates.rs"]
+mod app_updates;
 #[path = "app_cheats.rs"]
 mod cheats;
 #[path = "app_console_audio.rs"]
@@ -950,6 +952,8 @@ struct App {
     /// A notice over whatever is on the screen (a file that could not be written, `crate::write_trouble`; a link that could
     /// not be opened, `app_links`) and until when it stays up.
     notice: Option<(std::borrow::Cow<'static, str>, Instant)>,
+    /// The look for a new version of the game, and its download (T12-029).
+    updates: app_updates::Updates,
     /// Who plays the co-op game, to tell who joins and leaves (T10-041).
     team_roll: crate::team_notes::Roll,
     /// The keyboard on the screen (T10-153, `app_keyboard`).
@@ -1299,6 +1303,10 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
             WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone(), offer)
         })
     });
+    // T12-029: a run with a frame limit is no player's, and a server is updated by whoever runs it.
+    if options.smoke_frames.is_none() && !options.dedicated {
+        app.look_for_updates();
+    }
     // T08-072: whichever way the loop ends (the exiting hook, an error, a panic) a co-op peer is told before the process goes.
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if options.dedicated {
@@ -1400,6 +1408,7 @@ impl App {
             team_roll: Default::default(),
             keyboard: Default::default(),
             notice: None,
+            updates: app_updates::Updates::default(),
             ppi: std::env::var("SS2_PPI")
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
@@ -2577,6 +2586,8 @@ impl App {
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OpenGroup => self.open_group(),
+                MenuCommand::UpdateGame => self.update_game(),
+                MenuCommand::RestartProgram => self.restart_program(),
                 MenuCommand::OpenPlayers => self.open_players(),
                 MenuCommand::OpenSetup => self.open_setup(None),
                 MenuCommand::OptionsApplied => {
@@ -5684,6 +5695,7 @@ impl App {
                 self.notice = None;
             }
         }
+        self.draw_update_line();
         // T08-043: what a co-op client waits for (the connection, the first snapshot) or lost.
         if let Some((text, cover)) = self
             .coop
@@ -6283,6 +6295,7 @@ impl AppHandler for App {
             profiling::profile_scope!("logic");
             self.dedicated_tick(dt);
             self.advance(dt);
+            self.step_updates();
         }
         frame_stats::lap(&mut self.stats, Stage::Logic, ticking);
         let drawing = Instant::now();

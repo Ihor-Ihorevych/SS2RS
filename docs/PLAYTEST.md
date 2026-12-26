@@ -133,9 +133,10 @@ mode; `crates/ss2-core/src/settings.rs`), read by the app and written when the O
 
 **No telemetry by default.** Checked 2026-11-22: a search of `crates/` for `reqwest`, `ureq`, `hyper`, `isahc`, `curl`,
 `sentry`, `telemetry`, `analytics`, `std::net` and `tokio` finds no network or analytics code. `Cargo.lock` has no package
-named `reqwest`, `hyper`, `ureq`, `isahc`, `curl`, `sentry`, `rustls` or `native-tls`. There is no update check
-([PACKAGING](PACKAGING.md) section 5), and multiplayer is not implemented. This is a search, not an audit. Repeat it before
-each playtest:
+named `reqwest`, `hyper`, `ureq`, `isahc`, `curl`, `sentry`, `rustls` or `native-tls`. This is a search, not an audit. Repeat it
+before each playtest. Since then two things use the network, and neither tells anybody anything about the player: co-op, and the
+look for a new version (T12-029, [PACKAGING](PACKAGING.md) section 5), which asks GitHub for one page at the start and can be
+switched off on the Network page.
 
 ```
 grep -rniE "reqwest|ureq|hyper|isahc|curl|sentry|telemetry|analytics|std::net|tokio" crates --include=*.rs

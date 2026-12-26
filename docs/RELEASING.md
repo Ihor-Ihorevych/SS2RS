@@ -97,7 +97,10 @@ DCO sign-off.
    the changelog section as notes.
 6. **Verify, then publish.** Download an archive on each platform you can reach, run
    `ss2-app --smoke-frames 5`, confirm it contains **no game content** (§4), then publish the draft.
-   A release is only ever published by a human.
+   A release is only ever published by a human. **Publishing reaches the players:** the game looks for the newest release at its start
+   and offers it (T12-029, [PACKAGING.md](PACKAGING.md) section 5). It finds it by the names of section 4 and by GitHub's "latest"
+   mark, so leave "Set as the latest release" on and "Set as a pre-release" off, and never replace or rename a file of a published
+   release: a fault is mended with the next patch version.
 
 To rehearse the packaging without a tag, run the **release** workflow manually
 (*Actions > release > Run workflow*); it builds and uploads the archives as workflow artifacts and

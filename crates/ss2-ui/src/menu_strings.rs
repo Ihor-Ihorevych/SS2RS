@@ -591,6 +591,16 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ("Popup", "Leave the game?", "SS2RSMenu.LeaveCoop"),
     (
         "Popup",
+        "A new version of SS2RS is out.\nDownload it now?",
+        "SS2RSMenu.UpdateGame",
+    ),
+    (
+        "Popup",
+        "The new version is ready.\nRestart the game now?",
+        "SS2RSMenu.RestartProgram",
+    ),
+    (
+        "Popup",
         "Leave? This ends the game for everybody.",
         "SS2RSMenu.LeaveHosted",
     ),
