@@ -1566,6 +1566,34 @@ fn a_replica_hears_of_who_joins_and_who_leaves() {
     assert_eq!(names(&replica), ["Host", "Ann"]);
 }
 
+/// T08-127: a guest on a server nobody plays on is alone there: the seat every game begins with, "Player", is not a second one.
+#[test]
+fn a_guest_alone_on_a_dedicated_server_is_the_only_player() {
+    let (mut host, mut replica) = pair();
+    let bodies = |s: &PlaySession| -> Vec<_> { s.gameplay().players().map(|(id, _)| id).collect() };
+    let me = crate::entities::player_entity_id(1);
+    host.host_only();
+    assert!(host.seat_player(PlayerSlot(1), "Ann"));
+    host.step_seats(&[], DT);
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &snap);
+    assert_eq!(replica.seated(), [PlayerSlot(1)]);
+    assert_eq!(bodies(&replica), [me]);
+    // Nor after the world was made again.
+    replica.replica_rebuild();
+    assert!(bodies(&replica).iter().all(|id| *id == me));
+    // The next one who comes is seen, and gone as he leaves.
+    assert!(host.seat_player(PlayerSlot(2), "Bob"));
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &snap);
+    assert_eq!(replica.seated(), [PlayerSlot(1), PlayerSlot(2)]);
+    host.unseat_player(PlayerSlot(2));
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &snap);
+    assert_eq!(replica.seated(), [PlayerSlot(1)]);
+    assert_eq!(bodies(&replica), [me]);
+}
+
 /// T08-069: the host's name, the clients' names and the own name reach every machine, a late joiner too.
 #[test]
 fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
