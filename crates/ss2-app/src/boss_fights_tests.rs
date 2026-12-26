@@ -778,8 +778,27 @@ impl Bot {
             } else {
                 let since = *self.dead_since.get_or_insert(now);
                 self.was_dead = true;
-                d.set_firing(now - since > 1.5);
+                // T08-121: a person taps the key (the press that respawns must be one: `step_death` wants the key up before);
+                // `SS2_BOSSES_TAP` makes the bot do it, a key held down from before the view is over never respawns.
+                let held = now - since > 1.5;
+                d.set_firing(if env("SS2_BOSSES_TAP").is_some() {
+                    held && ((now - since) * 2.0) as i64 % 2 == 0
+                } else {
+                    held
+                });
             }
+            let before = d.refill;
+            let ok = d.frame();
+            if d.playing().is_some() {
+                w.observe(d, before);
+            }
+            return ok;
+        }
+        // T08-121: the hands are busy (the game spent the held fire key on a respawn or a restored chapter: the weapon waits
+        // for the next press, as it does for a person): the key goes up for a frame, as a person's would when the gun stays
+        // silent. Found in ZumZum's fight, where the host's gun was silent for 370 s after the arena script's respawn.
+        if d.firing && d.session().hands_busy() && d.session().gameplay().carried_prop().is_none() {
+            d.set_firing(false);
             let before = d.refill;
             let ok = d.frame();
             if d.playing().is_some() {

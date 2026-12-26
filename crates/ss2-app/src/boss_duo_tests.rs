@@ -898,6 +898,16 @@ impl Run {
                 .map(|w| w.ammo().count(ss2_game::weapon_data::AmmoKind::Bullets)),
             g.current_camera().is_some()
         );
+        if let Some(p) = self.d.playing() {
+            // T08-121: what stops the host's gun (`app.rs`: fire is held only when all of these are in order).
+            out += &format!(
+                "; host gun gates: cutscene lock lets fire {}, alive {}, weapons put down {}, hands busy {}",
+                p.cutscene_lock.fire_allowed(),
+                p.session.vitals().is_alive(),
+                p.session.weapons_put_down(),
+                p.session.hands_busy()
+            );
+        }
         out += &format!("; guest weapon/bullets {guest_ammo:?}");
         let boss_at = boss_view(&self.d).map(|b| (b.1, b.2, b.5, b.6));
         for (who, slot) in [("host", PlayerSlot(0)), ("guest", GUEST)] {

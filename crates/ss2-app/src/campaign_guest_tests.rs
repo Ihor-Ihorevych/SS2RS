@@ -2129,6 +2129,32 @@ impl Run {
     }
 }
 
+/// T08-121: the phone's link loses 5 % of the packets, in bursts of five on average (not one here and one there).
+#[test]
+fn the_phone_link_loses_five_in_a_hundred_in_bursts() {
+    let mut link = Gilbert::new(7);
+    let (mut lost, mut bursts) = (0u32, 0u32);
+    let mut before = false;
+    let total = 400_000u32;
+    for _ in 0..total {
+        let now = link.lost();
+        lost += u32::from(now);
+        bursts += u32::from(now && !before);
+        before = now;
+    }
+    let share = f64::from(lost) / f64::from(total);
+    let length = f64::from(lost) / f64::from(bursts.max(1));
+    assert!((0.04..0.06).contains(&share), "{share} of the packets lost");
+    assert!(
+        (4.0..6.0).contains(&length),
+        "bursts of {length} on average"
+    );
+    // And the link of a name: only `phone` has bursts, and its delays are a phone's.
+    assert!(bursts_by("phone") && !bursts_by("bad") && !bursts_by(""));
+    assert_eq!(link_by("phone").latency_us, 150_000);
+    assert_eq!(link_by("phone").jitter_us, 60_000);
+}
+
 /// `SS2_GUEST_LEVEL` names levels (commas) or `all`; `SS2_GUEST_PART=i/n` takes every n-th. `SS2_GUEST_LINK` is `clean` or
 /// `bad`; `SS2_GUEST_DOES` is `host` or `guest`; `SS2_GUEST_MOST` the seconds of play of one start; `SS2_GUEST_LATE` the
 /// seconds into a chapter at which a second guest joins; `SS2_GUEST_DIES` the second at which the guest dies;
