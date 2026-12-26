@@ -1210,7 +1210,7 @@ impl OptionsPanel {
             "* Marked values wait for Apply; the display mode and the resolution ask before they stay."
         } else if self.screen.tab_names().get(self.screen.tab()) == Some(&"Video")
             // A phone has no window to choose (T03-112), so nothing waits there.
-            && self.screen.row("window_mode").is_some()
+            && self.screen.rows_in(self.screen.tab()).iter().any(|r| r.risky)
         {
             "Left and right change a value. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load."
         } else if self.slot == Slot::Row
