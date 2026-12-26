@@ -177,8 +177,9 @@ pub(crate) fn pad_row_id(action: &str) -> String {
 
 // ------------------------------------------------------------------------ names
 
-/// The names of the keys, as the original's controls screen and profiles spell them.
-const KEY_NAMES: [(KeyCode, &str); 80] = [
+/// The names of the keys, as the original's controls screen and profiles spell them (a slash is written out, because it parts the
+/// keys of a row; the original has no name for the key by the left Shift).
+const KEY_NAMES: [(KeyCode, &str); 102] = [
     (KeyCode::A, "A"),
     (KeyCode::B, "B"),
     (KeyCode::C, "C"),
@@ -259,13 +260,36 @@ const KEY_NAMES: [(KeyCode, &str); 80] = [
     (KeyCode::Quote, "'"),
     (KeyCode::BracketLeft, "["),
     (KeyCode::BracketRight, "]"),
+    (KeyCode::IntlBackslash, "Key by Left Shift"),
+    (KeyCode::Numpad0, "Num 0"),
+    (KeyCode::Numpad1, "Num 1"),
+    (KeyCode::Numpad2, "Num 2"),
+    (KeyCode::Numpad3, "Num 3"),
+    (KeyCode::Numpad4, "Num 4"),
+    (KeyCode::Numpad5, "Num 5"),
+    (KeyCode::Numpad6, "Num 6"),
+    (KeyCode::Numpad7, "Num 7"),
+    (KeyCode::Numpad8, "Num 8"),
+    (KeyCode::Numpad9, "Num 9"),
+    (KeyCode::NumpadEnter, "Num Enter"),
+    (KeyCode::NumpadAdd, "Num +"),
+    (KeyCode::NumpadSubtract, "Num -"),
+    (KeyCode::NumpadMultiply, "Num *"),
+    (KeyCode::NumpadDivide, "Num Slash"),
+    (KeyCode::NumpadDecimal, "Num ."),
+    (KeyCode::CapsLock, "Caps Lock"),
+    (KeyCode::NumLock, "Num Lock"),
+    (KeyCode::ScrollLock, "Scroll Lock"),
+    (KeyCode::Pause, "Pause"),
+    (KeyCode::ContextMenu, "Right App"),
 ];
 
 /// Other spellings the profile files or an edited `bindings.toml` may use.
-const KEY_ALIASES: [(&str, KeyCode); 4] = [
+const KEY_ALIASES: [(&str, KeyCode); 5] = [
     ("Left Control", KeyCode::ControlLeft),
     ("Right Control", KeyCode::ControlRight),
     ("/", KeyCode::Slash),
+    ("Num /", KeyCode::NumpadDivide),
     ("Return", KeyCode::Enter),
 ];
 

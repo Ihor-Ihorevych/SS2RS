@@ -13,7 +13,7 @@ pub(crate) fn nav_for_key(key: KeyCode) -> Option<NavInput> {
         KeyCode::ArrowDown | KeyCode::S => NavInput::Down,
         KeyCode::ArrowLeft | KeyCode::A => NavInput::Left,
         KeyCode::ArrowRight | KeyCode::D => NavInput::Right,
-        KeyCode::Enter | KeyCode::Space => NavInput::Activate,
+        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => NavInput::Activate,
         KeyCode::Escape | KeyCode::Backspace => NavInput::Back,
         _ => return None,
     })
@@ -140,7 +140,7 @@ impl WizardKeys {
             KeyCode::ArrowDown | KeyCode::Tab => nav(NavInput::Down),
             KeyCode::ArrowLeft => nav(NavInput::Left),
             KeyCode::ArrowRight => nav(NavInput::Right),
-            KeyCode::Enter => nav(NavInput::Activate),
+            KeyCode::Enter | KeyCode::NumpadEnter => nav(NavInput::Activate),
             KeyCode::Escape => nav(NavInput::Back),
             KeyCode::Backspace => Some(WizardInput::Backspace),
             KeyCode::Delete => Some(WizardInput::Delete),
@@ -171,6 +171,7 @@ mod tests {
         assert_eq!(nav_for_key(KeyCode::ArrowRight), Some(NavInput::Right));
         assert_eq!(nav_for_key(KeyCode::Space), Some(NavInput::Activate));
         assert_eq!(nav_for_key(KeyCode::Enter), Some(NavInput::Activate));
+        assert_eq!(nav_for_key(KeyCode::NumpadEnter), Some(NavInput::Activate));
         assert_eq!(nav_for_key(KeyCode::Escape), Some(NavInput::Back));
         assert_eq!(nav_for_key(KeyCode::Backspace), Some(NavInput::Back));
         assert_eq!(nav_for_key(KeyCode::F12), None);
@@ -228,6 +229,10 @@ mod tests {
         assert_eq!(k.map(&press(KeyCode::Home), true), Some(WizardInput::Home));
         assert_eq!(k.map(&press(KeyCode::End), true), Some(WizardInput::End));
         assert_eq!(k.map(&press(KeyCode::Enter), true), nav(NavInput::Activate));
+        assert_eq!(
+            k.map(&press(KeyCode::NumpadEnter), true),
+            nav(NavInput::Activate)
+        );
         assert_eq!(k.map(&press(KeyCode::Escape), true), nav(NavInput::Back));
         assert_eq!(k.map(&press(KeyCode::ArrowLeft), true), nav(NavInput::Left));
         assert_eq!(
