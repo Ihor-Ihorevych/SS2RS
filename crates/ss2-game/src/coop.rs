@@ -144,6 +144,12 @@ pub trait CoopHost {
     /// The state of the world as `viewer` needs it, whole (not a delta).
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8>;
 
+    /// The snapshots of one tick for each of `viewers`, in their order (T08-119). The default asks [`Self::snapshot`] for
+    /// each; a game that can make what the snapshots have in common once for all of them does.
+    fn snapshots(&self, viewers: &[PlayerSlot]) -> Vec<Vec<u8>> {
+        viewers.iter().map(|v| self.snapshot(*v)).collect()
+    }
+
     /// Tells the host game, before each [`Self::snapshot`] of `slot`, which snapshots that client
     /// confirmed (T08-056): `send_tick` is the host tick the coming snapshot is sent under, and
     /// `acked_ticks` are the ticks of the confirmed ones (oldest first). A game that ignores it

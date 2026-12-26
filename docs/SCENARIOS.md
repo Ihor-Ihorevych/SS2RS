@@ -449,6 +449,41 @@ Every guest holds the level as well as the host does: run one level at a time in
 host's player is put from place to place, so a guest who is not led is left where he stands at each chapter (as he is when
 he does not touch the portal); a difference that lasts less than a second can be the half second between two looks.
 
+## A game of four (T08-119)
+
+The guest tool above plays a game of four (a host and three guests) and more: `SS2_GUEST_PACK=n` makes `n` guests join at the start
+(called Ann, Bob, Cy, Dee, Eve, Fay, Gus, seats 1 to 7), each one a replica of his own over his own in-memory link; with
+`SS2_GUEST_MAXP=8` a host takes up to eight (the default is four, a fifth is refused with "the server is full"). "Late" comes
+after them (`SS2_GUEST_LATE`), so `SS2_GUEST_PACK=2 SS2_GUEST_LATE=12` is a game of four in which the fourth arrives 12 s in.
+Every guest is compared with the host and gets his own lines (`GUEST ... Ann run`, `Bob run`, ...), and a difference that lasts
+for one guest only is printed as `guest-specific`. `SS2_GUEST_LINK=bad` with `SS2_GUEST_BAD_LAST=1` puts only the last guest on the
+bad link; `SS2_GUEST_DIES_ALL=1` makes `SS2_GUEST_DIES` kill all guests, not the first one.
+
+| Line | Meaning |
+|---|---|
+| `GUEST SPREAD` | at the start of a chapter and at the end: how far each seat is from the place the chapter puts it at (the original's start offsets), whether a seat has no floor under it, and the two seats that are nearest to each other |
+| `GUEST RATE` | per guest: the kilobytes a second sent to him, mean, 99th percentile and largest, sampled every half second |
+| `GUEST SENT` | the same for everything the host's link sends (all guests together) |
+| `GUEST COST` | per number of guests: wall time of one frame of the host, of the game step of one tick, and of the snapshots for all guests of one snapshot tick (mean, 99th percentile, largest); the host's frame in this tool includes a replica per guest, so only the other two lines are the host's own |
+| `GUEST KILL` | with `SS2_GUEST_KILLS=1`: a thing that the guest took away because the host's snapshots no longer named it, and when it was made |
+
+`snapshot_cost_for_three_guests` (`coop_replication_tests.rs`, `#[ignore]`) times the snapshots for three guests made together and
+one by one in the same process, with a crowd of 20, 60 and 140 enemies, and checks that the bytes are the same.
+`boss_duo_tests.rs` has the same pack: `SS2_GUEST_PACK=3 SS2_DUO=...` lets the other guests shoot with the minigun beside the first
+one (the Dragon's, Pyramid's and Transformer's own roles are the first guest's only), and `a_big_wave_for_two_players` puts every
+guest of the pack in the thick of the wave and prints `WAVE COST`.
+
+```sh
+SS2_GUEST_LEVEL=5_6_skyislands SS2_GUEST_PACK=3 SS2_GUEST_LATE=0 \
+  cargo test --release -p ss2-app --lib the_guest_meets_what_the_host_meets -- --nocapture
+```
+
+The rig tests that do not need the game (`coop_four_tests.rs`, `play_four_tests.rs`, one in `entities_rides_tests.rs`): a fifth
+who joins reads "the server is full"; a guest on a bad link does not change what the other two are sent; one leaves and one joins
+in the same second; all four die and each comes back by his own press; four starts are apart; a team of four is over when all
+four are out of lives; the host dies while two guests lie dead; enemies are tougher for four as the original's rule has it; four
+players and two seats on a ride: two ride and two wait.
+
 ## Two players in a boss fight, and in a big wave (T08-117)
 
 `crates/ss2-app/src/boss_duo_tests.rs` (a part of the guest tool above, `#[ignore]`, does nothing unless `SS2_DUO` or `SS2_WAVE`
@@ -546,6 +581,39 @@ bodies are not in the way; a thing that a script gives or that stands behind som
 Half of the first oddities were the tool's own (a place only a crouch gets to must be started crouched, a walk down a steep
 slope is not a fall through it): look at one with `SS2_STUCK_TRACE` before believing it. What it prints is game content: keep
 it out of the repository.
+
+## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
+
+Single stills cannot show a thing that flickers or pops, so this tool looks at a level the way a player does: a camera that
+stands still, walks, turns and lets time pass, with the grey picture of every frame compared with its neighbours. It draws
+with the real renderer (the level's own fog, blooms, particles and shadows) and needs a window-less GPU, no sound and no game
+in play.
+
+```text
+SS2_SHOT_FLICKER=<folder> ss2-app --level 1_5_city_suburbs --screenshot x.png --size 800x450 --data "<install>"
+```
+
+The camera visits the level's start and up to `SS2_FLICKER_PLACES` (default 4) of its chapter places, each in three
+headings. At every view it makes four runs and judges each by blocks of the grey picture (4 px for the still run, 8 px for
+the moving ones):
+
+| Run | What the camera does | A find is |
+| --- | --- | --- |
+| `still` | six frames, the camera moved by 0.4 mm or 0.01 degrees | `unstable`: a patch that changes when nothing moved by more than a hair (depth fighting, a draw order that flips) |
+| `walk` | 3 cm steps forward, up to 200 frames, at most 6 m, stopped by a wall | `pop`: a patch that jumps in one frame and stays changed, while its neighbouring frames move little |
+| `turn` | 0.15 degrees a frame over 30 degrees | `pop`, as above (a thing that appears or vanishes at the view's edge) |
+| `time` | 120 frames of 1/60 s, the camera still | `blink`: a patch that is different for a frame or two and then back (a draw order that flips, a shadow that jumps) |
+
+Each find prints one line, `FLICK spot <view> <run> <kind> frames a..b rect ... peak P total T means [...]`, with what the
+camera looks at (the solid's distance and the placements whose boxes the ray crosses, with their switch distances) and, for a
+`pop`, `split r`: the picture half way between the two frames is drawn too, and `r` is how far along the jump it already
+is; a jump that falls entirely in one half (`r` under 0.25 or over 0.75) is a real pop, one near 0.5 is a thing that moves
+over the picture, and a near texture that moves a few pixels a frame is the commonest false find. The worst
+`SS2_FLICKER_KEEP` (default 3) finds of a run get a strip of three frames and their enlarged difference, written to the
+folder: it is game content and stays out of the repository. `SS2_FLICKER_ONLY` (`still,walk,turn,time`),
+`SS2_FLICKER_VIEW` (a part of a view's name), `SS2_FLICKER_VIEWS` and `SS2_FLICKER_PLACES` narrow the run; `--no-particles`
+leaves the particles out, to tell a blink of the fires from one of the models; `SS2_FLICKER_LODBIAS=<n>` draws every model at the level of detail of a distance 2^n times as far (a pop that goes away with it is a level swap) and `SS2_FLICKER_MATERIALS=1` prints the material and the shape of every part of every level of detail of the models a find looks at. The thresholds and the grouping of cells into
+finds are unit-tested in `flicker_scan.rs`; what a find is has still to be decided by looking at its strip.
 
 ## The save audit
 
