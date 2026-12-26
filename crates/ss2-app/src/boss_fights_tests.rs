@@ -282,7 +282,11 @@ impl Watch {
             }
             // A script that sends the same event every second says it once in twenty.
             let last = self.said.get(e).copied().unwrap_or(f32::MIN);
-            if *t - last < 20.0 && last > f32::MIN && !e.contains("Died") {
+            if *t - last < 20.0
+                && last > f32::MIN
+                && !e.contains("Died")
+                && !e.starts_with("PlayerBorn")
+            {
                 *self
                     .quiet
                     .entry(e.split('@').next().unwrap_or("").to_string())
@@ -780,7 +784,11 @@ impl Bot {
                 self.was_dead = true;
                 // T08-122: a person taps the key (the press that respawns must be one: `step_death` wants the key up before);
                 // `SS2_BOSSES_TAP` makes the bot do it, a key held down from before the view is over never respawns.
-                let held = now - since > 1.5;
+                // T08-121: `SS2_HOST_WAIT` is how long the host looks at the screen (the game wants 1 s at least).
+                let held = now - since
+                    > env("SS2_HOST_WAIT")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(1.5);
                 d.set_firing(if env("SS2_BOSSES_TAP").is_some() {
                     held && ((now - since) * 2.0) as i64 % 2 == 0
                 } else {
@@ -1433,6 +1441,10 @@ struct Ended {
 /// A fight from the arena's start to the next level, with `action` done at its `nth` change.
 fn play(level: &str, action: Action, nth: usize) -> Option<Ended> {
     let (mut d, mut w, mut bot) = begin(level)?;
+    // T08-121 (`SS2_BOSSES_WAIT`): a death waits for the fire key, as in the game (this tool respawns at once).
+    if env("SS2_BOSSES_WAIT").is_some() {
+        d.playing_mut().session.set_respawn_on_fire(true);
+    }
     let started = std::time::Instant::now();
     let cap = max_seconds();
     let mut dead_at: Option<f32> = None;
@@ -1687,13 +1699,20 @@ fn flights(level: &str) {
 
 /// A stage that does `action` at each change of the fight in turn.
 fn at_every_change(level: &str, action: Action) {
-    let Some(first) = play(level, Action::Nothing, 0) else {
-        return;
+    // T08-121: `SS2_BOSSES_NTH` does it at that change only, without the fight before to count them.
+    let nths: Vec<usize> = match env("SS2_BOSSES_NTH").and_then(|n| n.parse().ok()) {
+        Some(n) => vec![n],
+        None => {
+            let Some(first) = play(level, Action::Nothing, 0) else {
+                return;
+            };
+            (0..first.marks).collect()
+        }
     };
-    for nth in 0..first.marks {
+    for &nth in &nths {
         eprintln!(
             "======== {level}: {action:?} at change {nth} of {}",
-            first.marks
+            nths.len()
         );
         if let Some(e) = play(level, action, nth) {
             eprintln!(

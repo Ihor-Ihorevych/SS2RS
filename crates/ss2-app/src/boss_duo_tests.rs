@@ -99,7 +99,7 @@ impl Play {
 
 /// How the guest takes part in a fight.
 struct GuestBot {
-    /// The seat this bot plays (T08-120: every guest of a pack takes the role of the Dragon, the Pyramid and the Transformer
+    /// The seat this bot plays (T08-121: every guest of a pack takes the role of the Dragon, the Pyramid and the Transformer
     /// on his own seat; a seat that gets no ride does what it can without one).
     seat: PlayerSlot,
     place_until: f32,
@@ -201,7 +201,13 @@ impl GuestBot {
         if !alive {
             // A dead player presses fire to come back, after a look at the screen.
             let since = *self.dead_since.get_or_insert(now);
-            play.fire = now - since > 2.0;
+            // T08-121: `SS2_GUEST_WAIT` is how long a guest looks at the screen (the shortest the game lets a person
+            // press is 1 s, the view of the body).
+            play.fire = now
+                - since
+                > env("SS2_GUEST_WAIT")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(2.0);
             self.was_dead = true;
             return play;
         }
@@ -569,7 +575,7 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
     let mut pack: Vec<GuestBot> = (2..=asks.pack.max(1))
         .map(|n| GuestBot::new(PlayerSlot(n as u8)))
         .collect();
-    // T08-120: with a pack the team is whole at the start (`join`: all but the last, who comes at the change).
+    // T08-121: with a pack the team is whole at the start (`join`: all but the last, who comes at the change).
     let team = asks.pack.max(1);
     for name in super::PACK
         .iter()
@@ -588,6 +594,7 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
     let mut ended_the_level = false;
     let mut continued = false;
     let mut next_who = 0.0;
+    let mut traced = String::new();
     // T08-122: the boss's health lost by each seat's hits (the seat that hurt him last in the frame), and what he took back.
     let mut lost = [0.0f32; 8];
     let mut healed = 0.0f32;
@@ -604,6 +611,18 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
             marked += 1;
         }
         let time = run.time();
+        if let Some((from, to)) = env("SS2_DUO_TRACE").and_then(|v| {
+            let (a, b) = v.split_once('-')?;
+            Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?))
+        }) && time >= from
+            && time <= to
+        {
+            let line = run.births_line();
+            if line != traced {
+                eprintln!("TRACE t={time:.2} {line}");
+                traced = line;
+            }
+        }
         if time >= next_who {
             next_who = time
                 + env("SS2_DUO_WHO")
@@ -628,7 +647,7 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
             let (_, what) = check_at.remove(i);
             run.mark_line(&what);
         }
-        // T08-120: `SS2_DUO_AT` is a time (seconds into the fight) to act at, for a fight with one change only (the Dragon's).
+        // T08-121: `SS2_DUO_AT` is a time (seconds into the fight) to act at, for a fight with one change only (the Dragon's).
         let due = match at {
             Some(t) => time >= t,
             None => w.marks.len() > nth && w.marks[nth].0 < time,
@@ -1011,7 +1030,7 @@ impl Run {
             .filter(|slot| s.player_info(*slot).is_some())
             .map(one)
             .collect();
-        // T08-120: the nearest two of the players (a start inside another shows as a small number), and of the rides.
+        // T08-121: the nearest two of the players (a start inside another shows as a small number), and of the rides.
         let seats: Vec<(u8, Vec3)> = (0..8u8)
             .filter_map(|n| {
                 s.player_info(PlayerSlot(n))
@@ -1033,6 +1052,54 @@ impl Run {
             one(PlayerSlot(0)),
             guests.join(" | "),
             nearest.map_or("-".to_string(), |(d, a, b)| format!("{a}-{b} {d:.1} m"))
+        )
+    }
+
+    /// T08-121 (`SS2_DUO_TRACE=<from>-<to>`): each seat's life and ride, every fighter and who sits in it, and whether
+    /// the level's script waits for a player to be born, in a line that changes whenever one of these does.
+    fn births_line(&self) -> String {
+        let s = self.d.session();
+        let g = s.gameplay();
+        let seats: Vec<String> = (0..8u8)
+            .filter_map(|n| {
+                let p = s.player_info(PlayerSlot(n))?;
+                let ride = g
+                    .ride_of(ss2_game::entities::player_entity_id(u32::from(n)))
+                    .map_or("-".to_string(), |(r, _)| format!("{r:?}"));
+                Some(format!(
+                    "{n}:{}{}",
+                    if p.alive { "up" } else { "DEAD" },
+                    ride
+                ))
+            })
+            .collect();
+        let crafts: Vec<String> = g
+            .alive_puppets()
+            .filter(|p| puppet_label(g, p.entity).contains("Fighter"))
+            .map(|p| {
+                format!(
+                    "{:?}@{:.0?} by {:?}",
+                    p.entity,
+                    p.position.x,
+                    g.riders_of(p.entity)
+                        .iter()
+                        .map(|r| name_of(g, *r))
+                        .collect::<Vec<_>>()
+                )
+            })
+            .collect();
+        let waits = g
+            .macros()
+            .awaited_events()
+            .iter()
+            .any(|(_, n)| n.starts_with("PlayerBorn"));
+        format!(
+            "seats {seats:?} crafts {crafts:?} script waits for a birth: {waits}, births owed {:?}, local seat {:?}, host: waiting to respawn {}, health {:.0}, deaths {}",
+            g.births_owed(),
+            s.local_slot(),
+            s.waiting_to_respawn(),
+            s.health(),
+            s.deaths()
         )
     }
 
@@ -1075,7 +1142,7 @@ impl Run {
         }
     }
 
-    /// The seats of the guests that are in the game now (T08-120: a pack has more than one).
+    /// The seats of the guests that are in the game now (T08-121: a pack has more than one).
     fn guest_seats(&self) -> Vec<PlayerSlot> {
         self.guests
             .iter()
@@ -1084,7 +1151,7 @@ impl Run {
             .collect()
     }
 
-    /// T08-120: what each player holds: the weapons he owns (by index), the one in his hands, every ammunition that is
+    /// T08-121: what each player holds: the weapons he owns (by index), the one in his hands, every ammunition that is
     /// not empty. A guest who joined late is looked at with it.
     fn kits_line(&mut self) -> String {
         let mut slots = vec![PlayerSlot(0)];
@@ -1126,7 +1193,7 @@ impl Run {
             Stage::Join => self.join(super::PACK[self.asks.pack.max(1) - 1]),
             Stage::GuestDies => {
                 self.mend_guest = false;
-                // T08-120: every guest of a pack.
+                // T08-121: every guest of a pack.
                 for seat in self.guest_seats() {
                     self.d
                         .playing_mut()
@@ -1343,7 +1410,7 @@ fn a_big_wave_for_two_players() {
         let Some(mut run) = Run::start_with(level, None, asks.clone(), |_| {}) else {
             continue;
         };
-        // T08-120: `SS2_WAVE_LATE=<s>`: the last guest of the pack comes that many seconds after the wave is up.
+        // T08-121: `SS2_WAVE_LATE=<s>`: the last guest of the pack comes that many seconds after the wave is up.
         let late_after = env("SS2_WAVE_LATE").and_then(|v| v.parse::<f32>().ok());
         let team = asks.pack.max(1);
         for name in super::PACK

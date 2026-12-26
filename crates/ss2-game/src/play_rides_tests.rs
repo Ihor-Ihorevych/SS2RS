@@ -2484,3 +2484,182 @@ fn a_rider_turns_its_upper_body_to_its_foe_and_not_its_seat() {
     s.gameplay.turn_looks(4.0);
     assert_eq!(s.gameplay.puppet(rider).unwrap().look, None);
 }
+
+/// T08-121: a second hovercraft in the test room, `at` its place.
+fn another_craft(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityId {
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(RIDE.into()),
+    )
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(50))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(50))
+    .member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::Ref(None),
+    );
+    s.gameplay.spawn_records(&[record]).entities[0]
+        .1
+        .expect("spawned")
+}
+
+/// T08-121: walls (a box each, the middle and half the size) in the way of the craft.
+fn walls(s: &mut PlaySession, boxes: &[(Vec3, Vec3)]) {
+    use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
+    use ss2_physics::spatial::Layers;
+    s.physics.set_dynamic(
+        boxes
+            .iter()
+            .enumerate()
+            .map(|(n, (at, half))| DynamicCollider {
+                id: ColliderId(900_100 + n as u64),
+                layers: Layers(Layers::BODY.0 | Layers::PLATFORM.0),
+                shape: Shape::Box { half_extents: *half },
+                position: *at,
+                material: PhysMaterialId(0),
+            })
+            .collect(),
+    );
+}
+
+/// The late craft the script puts the first player into, with a second player's craft standing `apart` metres to its
+/// right (0: in it), the level's wall boxes set. Returns (late craft, the other player's craft).
+fn late_and_other(
+    s: &mut PlaySession,
+    late: ss2_sim::EntityId,
+    apart: f32,
+) -> (ss2_sim::EntityId, ss2_sim::EntityId) {
+    let here = s.gameplay.puppet(late).unwrap().position;
+    let other = another_craft(s, 2, here + Vec3::new(apart, 0.0, 0.0));
+    s.gameplay.sync_player(1, Vec3::ZERO, true, 100.0);
+    assert!(s.gameplay.board(crate::entities::player_entity_id(1), other, 0));
+    (late, other)
+}
+
+/// The level's script puts the first player into `ride` (`macMountRide`) and the session takes the wheel (called
+/// as the tick does, so that the walls set for the test stay: a tick sets the moving colliders again).
+fn script_mounts(s: &mut PlaySession, ride: ss2_sim::EntityId) {
+    use crate::macros::MacroValue;
+    let player = crate::entities::player_entity_id(0);
+    assert!(
+        s.gameplay
+            .ride_action(&[player], "macMountRide", &[MacroValue::Entity(ride)])
+            .is_some()
+    );
+    assert!(s.take_the_wheel(ride));
+    assert_eq!(s.riding(), Some(ride));
+}
+
+/// The late craft stands in the room's open middle (the ramp and the boxes are off to its sides), 7 m from the far wall.
+fn in_the_clear(s: &mut PlaySession, late: ss2_sim::EntityId) {
+    // The first tick seats the player in the world.
+    s.update(&PlayInput::default(), DT);
+    s.gameplay
+        .place_upright(late, Vec3::new(0.0, 0.0, -7.0), None);
+}
+
+fn spot(s: &PlaySession, ride: ss2_sim::EntityId) -> Vec3 {
+    s.gameplay.puppet(ride).unwrap().position
+}
+
+/// T08-121: craft parked side by side (3 m and 4 m apart, even 1 m) stay where they stand when a player takes one by
+/// the use key: nothing looks at the world there, so a move could carry it through a wall or over an edge.
+#[test]
+fn the_use_key_never_moves_a_craft_that_stands_near_another() {
+    for apart in [4.0, 3.0, 1.0, 0.0] {
+        let (mut s, late) = session();
+        let here = spot(&s, late);
+        let (_, other) = late_and_other(&mut s, late, apart);
+        let beside = spot(&s, other);
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(late), "{apart}");
+        assert_eq!(spot(&s, late), here, "{apart} m apart");
+        assert_eq!(spot(&s, other), beside, "{apart} m apart");
+    }
+}
+
+/// T08-121: parked 3 m or 4 m apart, a script's mount does not move the craft either: they do not overlap.
+#[test]
+fn a_script_mount_leaves_craft_that_only_stand_near_each_other() {
+    for apart in [4.0, 3.0, 2.0] {
+        let (mut s, late) = session();
+        in_the_clear(&mut s, late);
+        let here = spot(&s, late);
+        let (_, other) = late_and_other(&mut s, late, apart);
+        let beside = spot(&s, other);
+        script_mounts(&mut s, late);
+        assert_eq!(spot(&s, late), here, "{apart} m apart");
+        assert_eq!(spot(&s, other), beside, "{apart} m apart");
+    }
+}
+
+/// T08-121: the Pyramid's case: the script puts the late player's fighter into the one born last. With the way clear it
+/// goes 5 m to the left (its own left, the way the row grows).
+#[test]
+fn a_script_puts_a_fighter_into_another_and_it_goes_5_m_aside() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    let (_, other) = late_and_other(&mut s, late, 0.0);
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(-5.0, 0.0, 0.0));
+    assert_eq!(spot(&s, other), here, "the other stays");
+    assert!(s.drive.is_some(), "and it is driven from where it is");
+}
+
+/// T08-121: a wall on the left (between, and in the place) sends it to the right.
+#[test]
+fn a_wall_on_its_left_sends_the_fighter_to_the_right() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    walls(&mut s, &[(here + Vec3::new(-2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0))]);
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
+    // A wall in the place itself (none between) does the same.
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    walls(&mut s, &[(here + Vec3::new(-5.0, 1.0, 0.0), Vec3::new(1.5, 3.0, 1.5))]);
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
+}
+
+/// T08-121: walls on both sides: no place is free, it stays where it is (in the other).
+#[test]
+fn walls_on_both_sides_leave_the_fighter_where_it_is() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    walls(
+        &mut s,
+        &[
+            (here + Vec3::new(-2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0)),
+            (here + Vec3::new(2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0)),
+        ],
+    );
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here);
+}
+
+/// T08-121: another craft, whether anyone sits in it or not, counts: with one parked 5 m to its left the fighter goes
+/// to the right.
+#[test]
+fn an_empty_craft_on_the_left_sends_the_fighter_to_the_right() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    another_craft(&mut s, 3, here + Vec3::new(-5.0, 0.0, 0.0));
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
+}

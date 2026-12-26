@@ -1290,11 +1290,12 @@ impl Run {
             {
                 crate::coop_net::set_max_players(n);
             }
-            a.coop = Some(CoopApp::host_for_test(
-                boxed,
-                AppClock::manual(clock.clone()),
-                "Host",
-            ));
+            let mut host = CoopApp::host_for_test(boxed, AppClock::manual(clock.clone()), "Host");
+            // T08-121: `SS2_DUO_DEDICATED` makes it a dedicated server (seat 0 empty).
+            if std::env::var_os("SS2_DUO_DEDICATED").is_some() {
+                host.serve_dedicated_for_test();
+            }
+            a.coop = Some(host);
         })?;
         let mut d = d;
         // As the app does once it has drawn the doors.

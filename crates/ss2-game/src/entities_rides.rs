@@ -66,6 +66,24 @@ struct Seated {
     seat: usize,
 }
 
+/// T08-121: how long the session has to look at a craft a script put a player into.
+const FRESH_SECONDS: f32 = 2.0;
+
+/// T08-121: two vehicles whose middles are this close (metres, level) are one in the other: a fighter is some 3 m long.
+const OVERLAP: f32 = 1.5;
+
+/// T08-121: the craft a script has put a player into, which another craft stands in.
+pub(crate) struct Crowding {
+    /// Where it stands.
+    pub here: Vec3,
+    /// Its own right, level: the way it is moved along.
+    pub right: Vec3,
+    /// Whether it needs ground under it (a flying craft does not).
+    pub ground: bool,
+    /// Where every other vehicle stands, whether anyone sits in it or not.
+    pub others: Vec<Vec3>,
+}
+
 /// The rides of a level.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -103,6 +121,10 @@ pub(super) struct RideState {
     /// The players whose ride died under them on a seat that takes its rider along (T09-837).
     #[serde(default)]
     wrecked: BTreeSet<EntityId>,
+    /// T08-121: the rides a script has just put a player into (`EnterRide`, `macMountRide`), with the seconds the
+    /// session has left to look at them: the level may have put the craft into another one.
+    #[serde(default)]
+    fresh: BTreeMap<EntityId, f32>,
     /// What `fixed_mount` was of each seated puppet: seated, it neither walks nor stands in the
     /// others' way.
     walked: BTreeMap<EntityId, bool>,
@@ -994,6 +1016,10 @@ impl GameplayWorld {
     /// One tick of the rides: put the placed riders on, drop the riders of what is gone, say
     /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
     pub fn think_rides<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
+        self.rides.fresh.retain(|_, left| {
+            *left -= dt;
+            *left > 0.0
+        });
         self.mount_waiting();
         self.note_wrecks();
         let lost: Vec<(EntityId, bool)> = self
@@ -1707,8 +1733,8 @@ impl GameplayWorld {
                                 walked: 0.0,
                             },
                         );
-                    } else {
-                        self.board(rider, ride, seat);
+                    } else if self.board(rider, ride, seat) && self.players.contains_key(&rider) {
+                        self.rides.fresh.insert(ride, FRESH_SECONDS);
                     }
                 }
             }
@@ -1717,56 +1743,53 @@ impl GameplayWorld {
         Some(ActionOutcome::Done)
     }
 
-    /// T08-120: the craft a player has just got into (by a script or by the use key, the session calls it as he takes
-    /// the wheel) is not left standing in another player's craft. A level puts each player's craft by how many players
-    /// are still to be born (the Pyramid's fighters stand 5 m apart in a row, the last born at the row's end); a player
-    /// who comes in later is the last born again, so his craft came to the same spot as the one before it. It is moved
-    /// along its own width, to the left first, in whole 5 m steps, to the first place that is clear of every other craft
-    /// that carries a player.
-    pub(crate) fn clear_of_the_craft_of_others(&mut self, ride: EntityId) {
-        const ROOM: f32 = 4.5;
-        const STEP: f32 = 5.0;
-        // A gun on its post or a thing that does not move is where the level put it.
-        if !matches!(
-            self.ride_profile(ride).map(|p| p.kind),
-            Some(crate::rides::RideKind::Ground(_) | crate::rides::RideKind::Air(_))
-        ) {
-            return;
-        }
-        let Some(here) = self.puppets.get(&ride).map(|p| p.position) else {
-            return;
-        };
-        let others: Vec<Vec3> = self
-            .rides
-            .riders
-            .iter()
-            .filter(|(rider, seated)| seated.ride != ride && self.players.contains_key(rider))
-            .filter_map(|(_, seated)| self.puppets.get(&seated.ride).map(|p| p.position))
-            .collect();
-        let taken = |at: Vec3| {
-            others.iter().any(|o| {
-                Vec3::new(o.x - at.x, 0.0, o.z - at.z).length() < ROOM && (o.y - at.y).abs() < 20.0
+    /// T08-121: whether a script has just put a player into `ride` (and the session has not looked at it yet). The use
+    /// key never does: a craft a player walks up to and takes stays where it stands.
+    pub(crate) fn take_fresh_mount(&mut self, ride: EntityId) -> bool {
+        self.rides.fresh.remove(&ride).is_some()
+    }
+
+    /// T08-121: what the session needs to move the craft `ride` out of another craft the level put it into. `None`
+    /// unless `ride` is a vehicle (a gun on its post or a thing that does not move is where the level put it) and
+    /// another vehicle, whoever sits in it, really overlaps it: within [`OVERLAP`] metres. The Pyramid's script puts each
+    /// fighter by how many players are still to be born, so a player who comes in late gets the spot of the one born
+    /// last.
+    pub(crate) fn crowded_by_other_craft(&self, ride: EntityId) -> Option<Crowding> {
+        let moves = |id: EntityId| {
+            self.ride_profile(id).map(|p| match p.kind {
+                crate::rides::RideKind::Ground(_) => Some(true),
+                crate::rides::RideKind::Air(_) => Some(false),
+                _ => None,
             })
         };
-        if !taken(here) {
-            return;
-        }
-        let right = self
+        let ground = moves(ride)??;
+        let here = self.puppets.get(&ride)?.position;
+        let others: Vec<Vec3> = self
             .puppets
-            .get(&ride)
-            .map(|p| p.model_transform.x_axis.truncate())
-            .map(|r| Vec3::new(r.x, 0.0, r.z).normalize_or_zero())
-            .filter(|r| *r != Vec3::ZERO)
-            .unwrap_or(Vec3::X);
-        for n in 1..=8 {
-            let k = (n + 1) / 2;
-            let side = if n % 2 == 1 { -1.0 } else { 1.0 };
-            let to = here + right * (side * STEP * k as f32);
-            if !taken(to) {
-                self.place_upright(ride, to, None);
-                return;
-            }
-        }
+            .iter()
+            .filter(|(id, p)| **id != ride && p.alive && moves(**id).flatten().is_some())
+            .map(|(_, p)| p.position)
+            .collect();
+        others
+            .iter()
+            .any(|o| {
+                Vec3::new(o.x - here.x, 0.0, o.z - here.z).length() < OVERLAP
+                    && (o.y - here.y).abs() < 3.0
+            })
+            .then(|| {
+                let right = self.puppets.get(&ride).map_or(Vec3::X, |p| {
+                    let r = p.model_transform.x_axis.truncate();
+                    Some(Vec3::new(r.x, 0.0, r.z).normalize_or_zero())
+                        .filter(|r| *r != Vec3::ZERO)
+                        .unwrap_or(Vec3::X)
+                });
+                Crowding {
+                    here,
+                    right,
+                    ground,
+                    others,
+                }
+            })
     }
 
     /// The script calls of rides: `GetRide` and `GetRiderOnSeat`.

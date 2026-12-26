@@ -34,6 +34,18 @@ impl GameplayWorld {
         }
     }
 
+    /// T08-121: the seats whose birth the world info has not told yet, the oldest first (for the tools that follow a fight).
+    #[must_use]
+    pub fn births_owed(&self) -> Vec<u32> {
+        self.campaign_end.born_queue.clone()
+    }
+
+    /// T08-121: the seat `slot` is given up (a player left, or a dedicated server's own seat): the birth it owes is
+    /// not told, or a script that mounts "the born player" makes a craft for a player who is not there.
+    pub(super) fn forget_owed_birth(&mut self, slot: u32) {
+        self.campaign_end.born_queue.retain(|owed| *owed != slot);
+    }
+
     /// The player `macGetBornPlayer` names: the last one born, `None` before any.
     pub(super) fn born_player(&self) -> Option<EntityId> {
         self.campaign_end
@@ -183,6 +195,27 @@ mod tests {
         world.announce_born_player();
         assert!(world.take_event_log().is_empty(), "no third birth");
         assert_eq!(world.born_player(), None);
+    }
+
+    /// T08-121: a dedicated server gives up its own seat 0, which was born with the level: the scripts are told of the
+    /// players who sit down, not of the empty seat (the Pyramid's script made a fighter for it that nobody rode).
+    #[test]
+    fn a_seat_given_up_is_not_born_to_the_scripts() {
+        let (mut world, info) = world_with_info();
+        world.set_event_log(true);
+        world.player_born();
+        world.set_acting_slot(2);
+        world.player_born();
+        world.remove_player(0);
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(2)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert!(world.take_event_log().is_empty(), "only the one who sat down");
     }
 
     /// T08-117: a save of before the queue owes its one birth by the old flag, and it is still told.

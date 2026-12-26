@@ -604,10 +604,11 @@ fn four_players_and_two_seats_two_ride_and_the_others_wait_for_a_seat() {
     assert_eq!(world.riders_of(ride).len(), 2);
 }
 
-/// T08-120: the Pyramid's script puts each fighter by how many players are still to be born, so a player who comes in
-/// late gets the spot of the one born last. The craft he takes the wheel of is moved clear of the other player's.
+/// T08-121: a craft is crowded only where another vehicle really overlaps it (1.5 m), whoever sits in it; a gun on its
+/// post never is; and the mark a script's mount leaves is taken once, and runs out.
 #[test]
-fn a_craft_of_a_late_player_is_not_left_inside_another_players() {
+fn a_craft_is_crowded_only_by_a_vehicle_that_overlaps_it() {
+    use crate::macros::MacroValue;
     use crate::rides::Mobility;
     let mut world = GameplayWorld::new();
     let mut craft = profile(0);
@@ -628,45 +629,41 @@ fn a_craft_of_a_late_player_is_not_left_inside_another_players() {
         footing: None,
     });
     world.set_ride_profile(RIDE, craft);
-    let rides: Vec<EntityId> = (1..=3u32)
+    let rides: Vec<EntityId> = (1..=2u32)
         .map(|id| {
             world.spawn_records(&[ride_record(id)]).entities[0]
                 .1
                 .expect("spawned")
         })
         .collect();
-    for n in 0..3u32 {
-        world.sync_player(n, Vec3::ZERO, true, 100.0);
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    world.place_upright(rides[0], Vec3::new(10.0, 0.0, -3.0), None);
+    for (apart, crowded) in [(4.0, false), (1.6, false), (1.4, true), (0.0, true)] {
+        world.place_upright(rides[1], Vec3::new(10.0 + apart, 0.0, -3.0), None);
+        assert_eq!(
+            world.crowded_by_other_craft(rides[0]).is_some(),
+            crowded,
+            "{apart} m apart, nobody in either"
+        );
     }
-    // The first two are put apart by the script; the third is put where the second stands.
-    world.place_upright(rides[0], Vec3::new(71.0, 0.0, -3.0), None);
-    world.place_upright(rides[1], Vec3::new(66.0, 0.0, -3.0), None);
-    world.place_upright(rides[2], Vec3::new(66.0, 0.0, -3.0), None);
-    for (n, ride) in rides.iter().enumerate() {
-        assert!(world.board(player_entity_id(n as u32), *ride, 0));
-        world.clear_of_the_craft_of_others(*ride);
-    }
-    let at: Vec<Vec3> = rides
-        .iter()
-        .map(|r| world.puppet(*r).expect("a ride").position)
-        .collect();
-    assert_eq!(
-        at[0],
-        Vec3::new(71.0, 0.0, -3.0),
-        "the first is where it was put"
-    );
-    assert_eq!(at[1], Vec3::new(66.0, 0.0, -3.0), "so is the second");
-    for (i, a) in at.iter().enumerate() {
-        for b in &at[i + 1..] {
-            assert!(a.distance(*b) >= 4.5, "two crafts at {a} and {b}");
-        }
-    }
-    // A gun on its post is left where the level put it.
+    // A gun on its post is where the level put it.
     world.set_ride_profile(RIDE, profile(0));
-    world.place_upright(rides[2], Vec3::new(66.0, 0.0, -3.0), None);
-    world.clear_of_the_craft_of_others(rides[2]);
-    assert_eq!(
-        world.puppet(rides[2]).unwrap().position,
-        Vec3::new(66.0, 0.0, -3.0)
-    );
+    assert!(world.crowded_by_other_craft(rides[0]).is_none());
+    // Only a script's mount of a player leaves the mark, once.
+    let player = player_entity_id(0);
+    assert!(!world.take_fresh_mount(rides[0]));
+    assert!(world.board(player, rides[0], 0));
+    assert!(!world.take_fresh_mount(rides[0]), "the use key leaves none");
+    world.leave_ride(player);
+    let outcome = world.ride_action(&[player], "macMountRide", &[MacroValue::Entity(rides[0])]);
+    assert!(outcome.is_some());
+    assert!(world.take_fresh_mount(rides[0]));
+    assert!(!world.take_fresh_mount(rides[0]), "taken once");
+    world.leave_ride(player);
+    world.ride_action(&[player], "macMountRide", &[MacroValue::Entity(rides[0])]);
+    let physics = QueryWorld::new();
+    for _ in 0..50 {
+        world.think_rides(&physics, DT);
+    }
+    assert!(!world.take_fresh_mount(rides[0]), "it runs out in 2 s");
 }
