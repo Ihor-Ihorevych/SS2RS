@@ -18,7 +18,7 @@ use winit::keyboard::{Key, KeyCode as W, NamedKey};
 pub const PIXELS_PER_LINE: f64 = 20.0;
 
 /// Our physical key for a `winit` physical key; `None` for keys the contract does not name yet
-/// (numpad, media keys, ...). Physical position, never the typed character: that is
+/// (media keys, the Windows keys, ...). Physical position, never the typed character: that is
 /// [`InputEvent::Text`].
 pub fn map_key(code: W) -> Option<KeyCode> {
     Some(match code {
@@ -102,6 +102,28 @@ pub fn map_key(code: W) -> Option<KeyCode> {
         W::Quote => KeyCode::Quote,
         W::BracketLeft => KeyCode::BracketLeft,
         W::BracketRight => KeyCode::BracketRight,
+        W::IntlBackslash => KeyCode::IntlBackslash,
+        W::Numpad0 => KeyCode::Numpad0,
+        W::Numpad1 => KeyCode::Numpad1,
+        W::Numpad2 => KeyCode::Numpad2,
+        W::Numpad3 => KeyCode::Numpad3,
+        W::Numpad4 => KeyCode::Numpad4,
+        W::Numpad5 => KeyCode::Numpad5,
+        W::Numpad6 => KeyCode::Numpad6,
+        W::Numpad7 => KeyCode::Numpad7,
+        W::Numpad8 => KeyCode::Numpad8,
+        W::Numpad9 => KeyCode::Numpad9,
+        W::NumpadEnter => KeyCode::NumpadEnter,
+        W::NumpadAdd => KeyCode::NumpadAdd,
+        W::NumpadSubtract => KeyCode::NumpadSubtract,
+        W::NumpadMultiply => KeyCode::NumpadMultiply,
+        W::NumpadDivide => KeyCode::NumpadDivide,
+        W::NumpadDecimal => KeyCode::NumpadDecimal,
+        W::CapsLock => KeyCode::CapsLock,
+        W::NumLock => KeyCode::NumLock,
+        W::ScrollLock => KeyCode::ScrollLock,
+        W::Pause => KeyCode::Pause,
+        W::ContextMenu => KeyCode::ContextMenu,
         _ => return None,
     })
 }
@@ -381,6 +403,28 @@ mod tests {
             W::Quote,
             W::BracketLeft,
             W::BracketRight,
+            W::IntlBackslash,
+            W::Numpad0,
+            W::Numpad1,
+            W::Numpad2,
+            W::Numpad3,
+            W::Numpad4,
+            W::Numpad5,
+            W::Numpad6,
+            W::Numpad7,
+            W::Numpad8,
+            W::Numpad9,
+            W::NumpadEnter,
+            W::NumpadAdd,
+            W::NumpadSubtract,
+            W::NumpadMultiply,
+            W::NumpadDivide,
+            W::NumpadDecimal,
+            W::CapsLock,
+            W::NumLock,
+            W::ScrollLock,
+            W::Pause,
+            W::ContextMenu,
         ];
         let mapped: BTreeSet<KeyCode> = all.iter().map(|k| map_key(*k).expect("mapped")).collect();
         assert_eq!(
@@ -392,17 +436,26 @@ mod tests {
 
     #[test]
     fn unnamed_keys_are_dropped_not_guessed() {
-        for k in [
-            W::Numpad1,
-            W::NumLock,
-            W::MediaPlayPause,
-            W::PrintScreen,
-            W::CapsLock,
-            W::SuperLeft,
-        ] {
+        for k in [W::MediaPlayPause, W::PrintScreen, W::SuperLeft] {
             assert_eq!(map_key(k), None, "{k:?}");
         }
-        assert_eq!(key_event(W::Numpad1, ElementState::Pressed, false), None);
+        assert_eq!(
+            key_event(W::PrintScreen, ElementState::Pressed, false),
+            None
+        );
+    }
+
+    #[test]
+    fn the_numeric_pad_is_not_the_keys_above_the_letters() {
+        for (pad, row) in [
+            (W::Numpad1, W::Digit1),
+            (W::NumpadEnter, W::Enter),
+            (W::NumpadSubtract, W::Minus),
+            (W::NumpadDecimal, W::Period),
+        ] {
+            assert!(map_key(pad).is_some(), "{pad:?}");
+            assert_ne!(map_key(pad), map_key(row), "{pad:?}");
+        }
     }
 
     #[test]

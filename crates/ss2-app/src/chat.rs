@@ -74,7 +74,7 @@ impl Chat {
             _ => return,
         };
         let key = match key {
-            KeyCode::Enter => ChatKey::Enter,
+            KeyCode::Enter | KeyCode::NumpadEnter => ChatKey::Enter,
             KeyCode::Escape => ChatKey::Escape,
             KeyCode::Backspace => ChatKey::Backspace,
             KeyCode::Delete => ChatKey::Delete,
@@ -156,6 +156,11 @@ mod tests {
         assert!(!chat.is_open());
         assert_eq!(chat.take_said().as_deref(), Some("Hi"));
         assert_eq!(chat.take_said(), None);
+        // The numeric pad's Enter says it too (T10-170).
+        chat.open();
+        chat.input(&InputEvent::Text("5".into()));
+        chat.input(&press(KeyCode::NumpadEnter));
+        assert_eq!(chat.take_said().as_deref(), Some("5"));
         chat.open();
         chat.input(&InputEvent::Text("no".into()));
         chat.input(&press(KeyCode::Escape));

@@ -544,3 +544,62 @@ fn a_replica_has_the_rider_that_fell_off_its_ride() {
         }
     }
 }
+
+/// T08-119: four players and a craft of two seats. Two sit down, the third and the fourth are offered none and stay on foot
+/// (nothing is taken from the two who ride, and nobody boards a seat that is taken), and when one gets out the next one
+/// takes his seat.
+#[test]
+fn four_players_and_two_seats_two_ride_and_the_others_wait_for_a_seat() {
+    let mut world = GameplayWorld::new();
+    let mut two = profile(0);
+    two.seats.push(Seat {
+        name: "Seat2".into(),
+        at: Vec3::Y,
+        enter: Some(Vec3::new(2.0, 0.0, 0.0)),
+        ..Seat::default()
+    });
+    world.set_ride_profile(RIDE, two);
+    let ride = world.spawn_records(&[ride_record(1)]).entities[0]
+        .1
+        .expect("spawned");
+    world.set_event_log(true);
+    let players: Vec<EntityId> = (0..4u32)
+        .map(|n| {
+            world.sync_player(n, Vec3::ZERO, true, 100.0);
+            player_entity_id(n)
+        })
+        .collect();
+    let physics = QueryWorld::new();
+    for player in &players[..2] {
+        let (found, seat) = world
+            .ride_to_board(Vec3::Y, Vec3::NEG_Z)
+            .expect("a seat is free");
+        assert_eq!(found, ride);
+        assert!(world.board(*player, found, seat));
+    }
+    assert_eq!(
+        world.ride_to_board(Vec3::Y, Vec3::NEG_Z),
+        None,
+        "no third seat"
+    );
+    for seat in 0..2 {
+        assert!(!world.board(players[2], ride, seat), "seat {seat} is taken");
+        assert!(!world.board(players[3], ride, seat), "seat {seat} is taken");
+    }
+    world.think_rides(&physics, DT);
+    world.think_rides(&physics, DT);
+    assert_eq!(
+        world.named_event_counts().get("AllRidersSittingInRide"),
+        Some(&1)
+    );
+    assert_eq!(world.riders_of(ride).len(), 2);
+    assert!(world.ride_of(players[2]).is_none() && world.ride_of(players[3]).is_none());
+    // The first gets out; the third takes his seat, the fourth still has none.
+    world.leave_ride(players[0]).expect("he was riding");
+    let (found, seat) = world
+        .ride_to_board(Vec3::Y, Vec3::NEG_Z)
+        .expect("one is free");
+    assert!(world.board(players[2], found, seat));
+    assert_eq!(world.ride_to_board(Vec3::Y, Vec3::NEG_Z), None);
+    assert_eq!(world.riders_of(ride).len(), 2);
+}

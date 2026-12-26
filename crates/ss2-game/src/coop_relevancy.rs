@@ -19,7 +19,10 @@
 //! and *always* ones) goes even over the cap (the cap is soft only for those); the rest is taken
 //! by priority until the cap is reached: first what waited [`Budget::max_skip`] snapshots or
 //! more (the starvation guard, best effort), then by class, time since sent, how far it moved
-//! and distance.
+//! and distance. When what must go fills the cap alone, the rest still gets [`Budget::may_floor`]
+//! bytes (T08-118), so that a crowd round the players cannot keep everything else from arriving.
+//! One that attacks counts as *always* only within [`Budget::near_m`] of a player, a boss or a
+//! dead one anywhere.
 //!
 //! **Acknowledgements** (T08-056). The app tells the session which snapshots each client
 //! confirmed ([`CoopViews::set_client_ack`]). An entity counts as *had* once the snapshot it was
@@ -54,6 +57,10 @@ use crate::entities::replica::WorldNet;
 pub struct Budget {
     /// The payload size a client's snapshot should stay under, bytes.
     pub cap_bytes: usize,
+    /// T08-118: what is left for the entities that may wait when the ones that must go (new ones, those within
+    /// [`Self::always_m`], bosses) alone fill the cap: the cap is passed by this much, so that a crowd round the players
+    /// cannot keep everything else from reaching the client for good (bytes).
+    pub may_floor: usize,
     /// Within this distance of any player, an entity is always sent when it changed (metres).
     pub always_m: f32,
     /// Within this distance, it is sent every snapshot while the budget allows (metres).
@@ -84,6 +91,7 @@ impl Default for Budget {
     fn default() -> Self {
         Self {
             cap_bytes: 6000,
+            may_floor: 1500,
             always_m: 35.0,
             near_m: 80.0,
             far_every: 4,
@@ -118,12 +126,36 @@ pub struct BudgetStats {
     pub forced: usize,
 }
 
+/// T08-118, for tools: what the filter made of one watched entity in the last snapshot made for a client.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verdict {
+    /// The snapshot (the client's own count).
+    pub snap: u32,
+    /// Whether the client had been sent the entity before.
+    pub known: bool,
+    /// Whether its record differs from the one last sent.
+    pub changed: bool,
+    /// Snapshots since the last one that carried it.
+    pub age: u32,
+    /// "always", "near" or "far".
+    pub class: &'static str,
+    /// What the filter wanted: `None` waits, otherwise whether it must go and with what score.
+    pub wanted: Option<(bool, f32)>,
+    /// Whether the record went into the snapshot.
+    pub chosen: bool,
+    /// What the records that must go cost, and what the cap left for them.
+    pub forced_bytes: usize,
+    pub pool_bytes: usize,
+}
+
 /// The per-client memory of the host, behind [`crate::play::PlaySession`].
 #[derive(Debug, Default)]
 pub struct CoopViews {
     /// The knobs, for every client.
     pub config: Budget,
     viewers: BTreeMap<u8, ViewerState>,
+    /// T08-118: the entity a tool watches for each client; it survives a client being started over.
+    watches: BTreeMap<u8, EntityId>,
 }
 
 impl CoopViews {
@@ -155,6 +187,49 @@ impl CoopViews {
         Some((sent, sent.is_some_and(|s| v.had(s)), v.snap))
     }
 
+    /// For tools (T08-118): the filter writes down what it makes of `id` for `slot` in every snapshot from now on.
+    pub fn watch(&mut self, slot: u8, id: Option<EntityId>) {
+        match id {
+            Some(id) => {
+                self.watches.insert(slot, id);
+            }
+            None => {
+                self.watches.remove(&slot);
+            }
+        }
+        if let Some(v) = self.viewers.get_mut(&slot) {
+            v.watch = id;
+            v.verdict = None;
+        }
+    }
+
+    /// For tools (T08-118): how the host keeps the confirmations of `slot`, in a line.
+    #[must_use]
+    pub fn ack_state(&self, slot: u8) -> String {
+        self.viewers.get(&slot).map_or_else(
+            || "no viewer".to_string(),
+            |v| {
+                format!(
+                    "snapshot {} started {} ack_mode {} ack_seen {} last_ack {} confirm_whole {} confirmed {} pending_tick {}",
+                    v.snap,
+                    v.started,
+                    v.ack_mode,
+                    v.ack_seen,
+                    v.last_ack_snap,
+                    v.confirm_whole,
+                    v.acked.len(),
+                    v.pending_tick
+                )
+            },
+        )
+    }
+
+    /// For tools (T08-118): what the filter made of the watched entity in the last snapshot made for `slot`.
+    #[must_use]
+    pub fn verdict(&self, slot: u8) -> Option<Verdict> {
+        self.viewers.get(&slot)?.verdict.clone()
+    }
+
     /// The smoothed parts of the snapshots sent to `slot` (T08-018b).
     #[must_use]
     pub fn parts(&self, slot: u8) -> Option<super::parts::PartsAverage> {
@@ -174,7 +249,10 @@ impl CoopViews {
     }
 
     pub(super) fn viewer(&mut self, slot: u8) -> (Budget, &mut ViewerState) {
-        (self.config, self.viewers.entry(slot).or_default())
+        let watch = self.watches.get(&slot).copied();
+        let v = self.viewers.entry(slot).or_default();
+        v.watch = watch;
+        (self.config, v)
     }
 }
 
@@ -212,6 +290,9 @@ pub struct ViewerState {
     ack_seen: bool,
     /// T08-081: the world was made again: whole snapshots until one is confirmed.
     confirm_whole: bool,
+    /// T08-118: the entity a tool watches, and what was made of it in the last snapshot.
+    watch: Option<EntityId>,
+    verdict: Option<Verdict>,
 }
 
 /// One entity's place in a section of a partial snapshot.
@@ -299,6 +380,26 @@ pub fn near_any(players: &[PlayerNet], at: Vec3, radius: f32) -> bool {
     players.is_empty() || players.iter().any(|p| (p.feet - at).length() <= radius)
 }
 
+/// The bytes of every entity of the world as they are written this tick: the same for every viewer, so made once for all
+/// of them (T08-119).
+#[derive(Default)]
+pub struct Fresh {
+    pub(super) puppets: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) items: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) props: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Fresh {
+    /// The bytes of every entity of `net`.
+    pub(super) fn of(net: &WorldNet) -> Self {
+        Self {
+            puppets: net.puppets.iter().map(puppet_bytes).collect(),
+            items: net.items.iter().map(body_bytes).collect(),
+            props: net.props.iter().map(body_bytes).collect(),
+        }
+    }
+}
+
 pub(super) fn puppet_bytes(p: &crate::entities::replica::PuppetNet) -> (Vec<u8>, Vec<u8>) {
     let mut w = Writer::default();
     w.puppet(p);
@@ -375,7 +476,7 @@ impl ViewerState {
     }
 
     /// The first snapshot goes whole: remember all of it.
-    pub(super) fn begin(&mut self, net: &WorldNet) {
+    pub(super) fn begin(&mut self, net: &WorldNet, fresh: &Fresh) {
         self.started = true;
         self.snap = 1;
         self.sent.clear();
@@ -387,29 +488,28 @@ impl ViewerState {
         self.ack_seen = false;
         self.note_snapshot();
         let now = self.snap;
-        for p in &net.puppets {
-            let (record, blob) = puppet_bytes(p);
+        for (p, (record, blob)) in net.puppets.iter().zip(&fresh.puppets) {
             self.sent.insert(
                 p.id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record,
-                    blob,
+                    record: record.clone(),
+                    blob: blob.clone(),
                     pos: p.position,
                 },
             );
             self.roster.insert(p.id);
         }
-        for b in net.items.iter().chain(&net.props) {
-            let (record, blob) = body_bytes(b);
+        let bodies = fresh.items.iter().chain(&fresh.props);
+        for (b, (record, blob)) in net.items.iter().chain(&net.props).zip(bodies) {
             self.sent.insert(
                 b.id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record,
-                    blob,
+                    record: record.clone(),
+                    blob: blob.clone(),
                     pos: b.position,
                 },
             );
@@ -427,25 +527,29 @@ impl ViewerState {
     }
 
     /// T08-081: one more whole snapshot: counted as the next one, everything in it as sent.
-    pub(super) fn repeat_whole(&mut self, net: &WorldNet) {
+    pub(super) fn repeat_whole(&mut self, net: &WorldNet, fresh: &Fresh) {
         // Keeps the destroyed list: an earlier whole one may be the only one that arrives.
         self.advance(net);
         let now = self.snap;
         let all = net
             .puppets
             .iter()
-            .map(|p| (p.id, puppet_bytes(p), p.position));
-        let bodies = net.items.iter().chain(&net.props);
-        for (id, (record, blob), pos) in
-            all.chain(bodies.map(|b| (b.id, body_bytes(b), b.position)))
-        {
+            .zip(&fresh.puppets)
+            .map(|(p, bytes)| (p.id, bytes, p.position));
+        let bodies = net
+            .items
+            .iter()
+            .chain(&net.props)
+            .zip(fresh.items.iter().chain(&fresh.props))
+            .map(|(b, bytes)| (b.id, bytes, b.position));
+        for (id, (record, blob), pos) in all.chain(bodies) {
             self.sent.insert(
                 id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record,
-                    blob,
+                    record: record.clone(),
+                    blob: blob.clone(),
                     pos,
                 },
             );
@@ -483,6 +587,7 @@ impl ViewerState {
         &mut self,
         cfg: &Budget,
         net: &WorldNet,
+        fresh: &Fresh,
         players: &[PlayerNet],
         pool_bytes: usize,
         destroyed: Vec<EntityId>,
@@ -497,6 +602,8 @@ impl ViewerState {
                 .fold(f32::INFINITY, f32::min)
         };
         let ack_mode = self.ack_mode;
+        let watching = self.watch;
+        let mut watched: Option<Verdict> = None;
         let mut consider = |kind: u8,
                             idx: usize,
                             id: EntityId,
@@ -504,13 +611,17 @@ impl ViewerState {
                             record: Vec<u8>,
                             blob: Vec<u8>,
                             extra: usize,
-                            urgent: bool| {
+                            urgent: bool,
+                            boss: bool| {
             let dist = if players.is_empty() {
                 0.0
             } else {
                 dist_of(pos)
             };
-            let class = if urgent || dist < cfg.always_m {
+            // T08-118: one that attacks is told at every snapshot only while a player is near enough to see or feel it:
+            // 150 attackers of a wave, all over a level, took the whole cap and left what was near and changing, or
+            // new, waiting for half a minute.
+            let class = if boss || dist < cfg.always_m || (urgent && dist < cfg.near_m) {
                 Class::Always
             } else if dist < cfg.near_m || players.iter().any(|p| in_cone(p, pos, cfg)) {
                 Class::Near
@@ -527,22 +638,18 @@ impl ViewerState {
                 Some(s) if !changed => s.changed_at,
                 _ => now,
             };
-            let (is_must, score) = if let Some(s) = prev
+            let wanted: Option<(bool, f32)> = if let Some(s) = prev
                 && !changed
             {
                 if ack_mode {
                     // Exact: what the client confirmed is not told again (but rarely, as a
                     // safety); what was sent and not confirmed is told again once it is late.
                     if self.had(s.snap) {
-                        if age >= cfg.ack_refresh {
-                            (false, 1.0 + urgency)
-                        } else {
-                            return;
-                        }
+                        (age >= cfg.ack_refresh).then_some((false, 1.0 + urgency))
                     } else if age > cfg.resend_lag {
-                        (false, 50.0 + urgency)
+                        Some((false, 50.0 + urgency))
                     } else {
-                        return;
+                        None
                     }
                 } else {
                     // The snapshots are not acknowledged here, a lost one would leave the
@@ -550,29 +657,50 @@ impl ViewerState {
                     // rarely.
                     let repeat = now.saturating_sub(changed_at) < REPEAT_FOR && age >= REPEAT_EVERY;
                     if repeat {
-                        (false, 50.0 + urgency)
+                        Some((false, 50.0 + urgency))
                     } else if age >= cfg.refresh {
-                        (false, 1.0 + urgency)
+                        Some((false, 1.0 + urgency))
                     } else {
-                        return;
+                        None
                     }
                 }
             } else if prev.is_none() {
-                (true, 0.0)
+                Some((true, 0.0))
             } else {
                 match class {
-                    Class::Always => (true, 0.0),
-                    Class::Near => (false, 20_000.0 + urgency + overdue(age, cfg)),
+                    Class::Always => Some((true, 0.0)),
+                    Class::Near => Some((false, 20_000.0 + urgency + overdue(age, cfg))),
                     Class::Far => {
                         let turn = (id.to_u64().wrapping_add(u64::from(now)))
                             % u64::from(cfg.far_every.max(1))
                             == 0;
                         if !turn && age < cfg.far_every {
-                            return;
+                            None
+                        } else {
+                            Some((false, 10.0 + urgency + overdue(age, cfg)))
                         }
-                        (false, 10.0 + urgency + overdue(age, cfg))
                     }
                 }
+            };
+            if watching == Some(id) {
+                watched = Some(Verdict {
+                    snap: now,
+                    known: prev.is_some(),
+                    changed,
+                    age: if age == u32::MAX { 0 } else { age },
+                    class: match class {
+                        Class::Always => "always",
+                        Class::Near => "near",
+                        Class::Far => "far",
+                    },
+                    wanted,
+                    chosen: false,
+                    forced_bytes: 0,
+                    pool_bytes: 0,
+                });
+            }
+            let Some((is_must, score)) = wanted else {
+                return;
             };
             let cand = Cand {
                 kind,
@@ -591,10 +719,8 @@ impl ViewerState {
                 may.push(cand);
             }
         };
-        // The fresh bytes of every entity, kept for the slots.
-        let fresh_p: Vec<(Vec<u8>, Vec<u8>)> = net.puppets.iter().map(puppet_bytes).collect();
-        let fresh_i: Vec<(Vec<u8>, Vec<u8>)> = net.items.iter().map(body_bytes).collect();
-        let fresh_r: Vec<(Vec<u8>, Vec<u8>)> = net.props.iter().map(body_bytes).collect();
+        // The fresh bytes of every entity, kept for the slots (the same for every viewer: made once, T08-119).
+        let (fresh_p, fresh_i, fresh_r) = (&fresh.puppets, &fresh.items, &fresh.props);
         for (i, p) in net.puppets.iter().enumerate() {
             let (record, blob) = fresh_p[i].clone();
             consider(
@@ -605,22 +731,29 @@ impl ViewerState {
                 record,
                 blob,
                 4,
-                p.urgent || !p.alive,
+                p.urgent,
+                p.boss || !p.alive,
             );
         }
-        for (kind, list, fresh) in [(1, &net.items, &fresh_i), (2, &net.props, &fresh_r)] {
+        for (kind, list, fresh) in [(1, &net.items, fresh_i), (2, &net.props, fresh_r)] {
             for (i, b) in list.iter().enumerate() {
                 let (record, blob) = fresh[i].clone();
-                consider(kind, i, b.id, b.position, record, blob, 0, false);
+                consider(kind, i, b.id, b.position, record, blob, 0, false, false);
             }
         }
         let forced = must.len();
         let mut used: usize = must.iter().map(|c| c.cost).sum();
+        let forced_bytes = used;
         may.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
         let mut chosen = must;
         let mut dropped = 0;
+        // T08-118: the others get what the pool has left, and at least `may_floor` bytes whatever must go: they wait their
+        // turn by their scores, but they come. The larger of the two is continuous: there is no edge just under the pool
+        // where the room is a few bytes while a little more forced bytes would give the floor.
+        let mut room = pool_bytes.saturating_sub(used).max(cfg.may_floor);
         for c in may {
-            if used + c.cost <= pool_bytes {
+            if c.cost <= room {
+                room -= c.cost;
                 used += c.cost;
                 chosen.push(c);
             } else {
@@ -628,6 +761,12 @@ impl ViewerState {
             }
         }
         let sent = chosen.len();
+        if let Some(v) = watched.as_mut() {
+            v.chosen = chosen.iter().any(|c| Some(c.id) == watching);
+            v.forced_bytes = forced_bytes;
+            v.pool_bytes = pool_bytes;
+        }
+        self.verdict = watched;
         // One slot per entity: the fresh record when chosen, else what was last sent.
         let mut slots = [
             vec![Slot::default(); net.puppets.len()],
@@ -639,7 +778,7 @@ impl ViewerState {
             (1, net.items.iter().map(|b| b.id).collect()),
             (2, net.props.iter().map(|b| b.id).collect()),
         ] {
-            let fresh = [&fresh_p, &fresh_i, &fresh_r][kind];
+            let fresh = [fresh_p, fresh_i, fresh_r][kind];
             for (i, id) in ids.iter().enumerate() {
                 let (record, blob) = self
                     .sent

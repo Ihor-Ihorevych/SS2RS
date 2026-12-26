@@ -76,7 +76,7 @@ impl App {
             (
                 None,
                 InputEvent::Key {
-                    key: KeyCode::Enter,
+                    key: KeyCode::Enter | KeyCode::NumpadEnter,
                     pressed: true,
                     repeat: false,
                 }

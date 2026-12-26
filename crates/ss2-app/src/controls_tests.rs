@@ -24,6 +24,53 @@ fn every_name_reads_back_to_its_key() {
     assert_eq!(name_of(Binding::GamepadButton(GamepadButton::South)), None);
 }
 
+/// T10-170: a row's text is its names with a separator between them, so every name has to come back out of it beside any other.
+#[test]
+fn every_key_survives_a_row_of_two() {
+    for (_, name) in KEY_NAMES {
+        for row in [["E", name], [name, "E"]] {
+            assert_eq!(split_keys(&row.join(KEY_SEPARATOR)), row, "{name}");
+        }
+    }
+}
+
+/// T10-170: the numeric pad's keys, Caps Lock and the like are bound like any other key, are written to the file and read from it, and
+/// a profile of the original that names them is understood.
+#[test]
+fn the_numeric_pad_can_be_bound() {
+    let press = |key| InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    };
+    for (code, name) in [
+        (KeyCode::Numpad8, "Num 8"),
+        (KeyCode::NumpadEnter, "Num Enter"),
+        (KeyCode::NumpadDivide, "Num Slash"),
+        (KeyCode::CapsLock, "Caps Lock"),
+    ] {
+        assert_eq!(
+            capture_of(&press(code), false),
+            Capture::Take(Some(name.to_owned()))
+        );
+    }
+    assert_eq!(
+        binding_named("Num /"),
+        Some(key(KeyCode::NumpadDivide)),
+        "as the original spells it"
+    );
+    let keys = KeyMap::standard().with_rows(|id| {
+        (id == row_id(MOVE_FORWARD)).then(|| ["Num 8", "Num Slash"].join(KEY_SEPARATOR))
+    });
+    assert!(keys.has(MOVE_FORWARD, key(KeyCode::Numpad8)));
+    assert!(keys.has(MOVE_FORWARD, key(KeyCode::NumpadDivide)));
+    assert!(!keys.has(MOVE_FORWARD, key(KeyCode::Digit8)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    keys.save(&path).unwrap();
+    assert_eq!(KeyMap::standard().load_over(Some(&path)), keys);
+}
+
 #[test]
 fn the_standard_keys_are_the_ones_the_game_always_had() {
     let map = KeyMap::standard();
