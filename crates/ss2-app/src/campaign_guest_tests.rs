@@ -51,6 +51,9 @@ mod duo;
 #[path = "campaign_lift_duo_tests.rs"]
 mod lift_duo;
 
+#[path = "reckless_coop_tests.rs"]
+pub(in crate::app::campaign_tests) mod reckless_coop;
+
 /// What can be asked of the tool from outside.
 struct Asks {
     /// The link of the guests.
@@ -368,6 +371,8 @@ struct Guest {
     /// Things the host lost again before they came to him: how long they were missing, and what.
     never_came: Vec<(f32, String)>,
     frames: u64,
+    /// The length of the guest's frame, seconds: a sixtieth, but for the reckless player (T12-028).
+    dt: f32,
     /// T08-117: what a person at this seat is doing with the mouse and keys, if the tool plays him.
     play: Option<duo::Play>,
     /// T07-100: he jumps once a second.
@@ -394,7 +399,7 @@ impl Guest {
         if self.hops && self.frames % 60 < 3 {
             input.buttons |= ss2_game::coop::held::JUMP;
         }
-        self.rt.frame(&mut self.s, &input, STEP, now);
+        self.rt.frame(&mut self.s, &input, self.dt, now);
         if let ConnState::Connected(slot) = self.rt.state() {
             self.seat = Some(slot.0);
         }
@@ -1585,6 +1590,7 @@ impl Run {
             arrived: Vec::new(),
             never_came: Vec::new(),
             frames: 0,
+            dt: STEP,
             play: None,
             hops: false,
             exit_event: None,

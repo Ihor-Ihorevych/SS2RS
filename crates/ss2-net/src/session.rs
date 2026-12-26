@@ -935,7 +935,7 @@ pub struct ClientConfig {
     pub password: Vec<u8>,
     /// An auth token, if there is one.
     pub token: Vec<u8>,
-    /// The first gap before sending hello again (microseconds); it doubles up to 4 seconds.
+    /// The first gap before sending hello again (microseconds); it doubles up to a second.
     pub hello_retry_us: u64,
     /// Give up joining after this long.
     pub connect_timeout_us: u64,
@@ -971,7 +971,9 @@ impl ClientConfig {
     }
 }
 
-const MAX_HELLO_GAP_US: u64 = 4_000_000;
+/// The longest gap between two hellos. A link loses packets in bursts: with a gap that went on doubling only five hellos fitted into the
+/// ten seconds a player waits, and one burst could take all of them (T08-128).
+const MAX_HELLO_GAP_US: u64 = 1_000_000;
 
 /// The client side of the session layer.
 pub struct SessionClient {
@@ -1498,6 +1500,33 @@ mod tests {
         assert_eq!(first, again);
         assert_eq!(s.connected(), 1);
         assert_eq!(s.take_events().len(), 1);
+    }
+
+    /// T08-128: a burst that takes the first five hellos is no "no answer from the host".
+    #[test]
+    fn a_player_asks_about_once_a_second_until_the_time_is_up() {
+        let cfg = ClientConfig::new(hs(), "Late");
+        let end = cfg.connect_timeout_us;
+        let mut client = SessionClient::new(cfg);
+        let mut asked = Vec::new();
+        for ms in 0..end / 1000 {
+            let now = ms * 1000;
+            let out = if ms == 0 {
+                client.start(now)
+            } else {
+                client.tick(now)
+            };
+            asked.extend(
+                out.iter()
+                    .filter(|m| matches!(m, Message::Hello { .. }))
+                    .map(|_| ms),
+            );
+        }
+        assert_eq!(asked[..4], [0, 500, 1500, 2500]);
+        assert_eq!(asked.len(), 11, "{asked:?}");
+        assert_eq!(*client.state(), ClientState::Connecting);
+        client.tick(end);
+        assert_eq!(*client.state(), ClientState::TimedOut);
     }
 
     #[test]
