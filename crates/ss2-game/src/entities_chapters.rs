@@ -678,6 +678,12 @@ impl GameplayWorld {
         );
     }
 
+    /// T08-126: whether `chapter` is the one being played: current and not finished.
+    #[must_use]
+    pub(crate) fn chapter_is_running(&self, chapter: EntityId) -> bool {
+        self.chapters.current == Some(chapter) && !self.chapters.finished.contains(&chapter)
+    }
+
     /// The current chapter (`en_henCurrentChapter`): the first chapter once the scripts have
     /// booted, then whichever a script or a detector area started last.
     #[must_use]

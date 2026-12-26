@@ -48,6 +48,55 @@ impl Dwell {
     }
 }
 
+/// A carried placement (a lift, a platform) of a co-op host drawn on from the last tick as far as the frame is past it (T09-882):
+/// at 144 frames a second the host drew each of them where the tick had put it, so that they moved with every second or third
+/// frame and a walker they carried, whose view [`ss2_game::play::PlaySession::set_view_ahead`] draws on, slid on them.
+/// The way of the last tick is gone on with, for the part of a tick the frame is past it; a placement that stands is not moved.
+///
+/// Stand-in: the original draws what it has stepped; this is ours.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Ahead {
+    /// The tick last seen, how many ticks the way from the first placement to the second took, and the two.
+    last: Option<(u32, u32, Mat4, Mat4)>,
+}
+
+impl Ahead {
+    /// The matrix to draw when the game's tick `tick` has put the placement at `target`, `ticks` ticks (a part of one) ago.
+    pub(crate) fn show(&mut self, target: Mat4, tick: u32, ticks: f32) -> Mat4 {
+        let (took, previous, current) = match self.last {
+            Some((seen, took, previous, current)) if seen == tick => (took, previous, current),
+            // A frame longer than a tick has two or more of them in it: the way seen is that of all.
+            Some((seen, _, _, current)) if seen < tick => (tick - seen, current, target),
+            // The first, or the ticks began anew.
+            _ => (1, target, target),
+        };
+        // A placement the tick put far from where it was was put there (a script moved it): it is not carried on.
+        let put = previous
+            .w_axis
+            .truncate()
+            .distance(current.w_axis.truncate())
+            > PUT;
+        let previous = if put { current } else { previous };
+        self.last = Some((tick, took, previous, current));
+        let ticks = ticks.clamp(0.0, 1.0) / took as f32;
+        let (scale_p, turn_p, place_p) = previous.to_scale_rotation_translation();
+        let (scale_c, turn_c, place_c) = current.to_scale_rotation_translation();
+        // A part a script made to vanish has no scale to go on with.
+        if ticks <= 0.0
+            || (scale_p - scale_c).abs().max_element() > 1e-4
+            || scale_c.min_element() <= 0.0
+        {
+            return current;
+        }
+        let on = Quat::IDENTITY.slerp(turn_c * turn_p.inverse(), ticks) * turn_c;
+        Mat4::from_scale_rotation_translation(
+            scale_c,
+            on.normalize(),
+            place_c + (place_c - place_p) * ticks,
+        )
+    }
+}
+
 /// The shortest and the longest time between two ticks that is believed, seconds: a tick at 120 and at 20 a second.
 const GAP: (f32, f32) = (1.0 / 120.0, 1.0 / 20.0);
 /// The time between two ticks before any was seen, seconds: one tick.
@@ -136,6 +185,56 @@ impl Glide {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placement_a_tick_moves_is_drawn_on_with_the_frame_and_one_that_stands_stays() {
+        // 144 frames a second against ticks of 60: the part of a tick the frame is past goes 0, 0.42, 0.83 and so on.
+        let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let mut a = Ahead::default();
+        let mut shown = Vec::new();
+        for frame in 0..48 {
+            let time = frame as f32 / 144.0;
+            let tick = (time * 60.0) as u32;
+            let past = time * 60.0 - tick as f32;
+            // Moving 1 m a tick.
+            shown.push(a.show(at(tick as f32), tick, past).w_axis.x);
+        }
+        // From the second tick on the steps are even: no frame stands and none jumps.
+        let steps: Vec<f32> = shown.windows(2).skip(4).map(|w| w[1] - w[0]).collect();
+        let (lo, hi) = steps
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(l, h), s| (l.min(*s), h.max(*s)));
+        assert!(lo > 0.3 && hi < 0.55, "{steps:?}");
+        // At 40 frames a second a frame has one tick in it or two: the steps are as even.
+        let mut slow = Ahead::default();
+        let shown: Vec<f32> = (0..24)
+            .map(|frame| {
+                let time = frame as f32 * 1.5 + 0.25;
+                let tick = time as u32;
+                slow.show(at(tick as f32), tick, time.fract()).w_axis.x
+            })
+            .collect();
+        for w in shown.windows(2).skip(2) {
+            assert!((w[1] - w[0] - 1.5).abs() < 1e-3, "{shown:?}");
+        }
+        // Ticks that begin anew (another game) have no way behind them.
+        assert_eq!(slow.show(at(1.0), 1, 0.5).w_axis.x, 1.0);
+        // One that stands is where it is.
+        let mut still = Ahead::default();
+        for tick in 0..6 {
+            assert_eq!(still.show(at(3.0), tick, 0.7).w_axis.x, 3.0);
+        }
+        // One put far away is not carried on from where it was.
+        let mut put = Ahead::default();
+        put.show(at(0.0), 1, 0.0);
+        put.show(at(1.0), 2, 0.0);
+        assert!((put.show(at(30.0), 3, 0.5).w_axis.x - 30.0).abs() < 1e-4);
+        // A part a script made vanish stays as it is.
+        let gone = Mat4::from_scale(Vec3::ZERO);
+        let mut vanish = Ahead::default();
+        vanish.show(at(1.0), 1, 0.0);
+        assert_eq!(vanish.show(gone, 2, 0.5), gone);
+    }
 
     #[test]
     fn a_clip_that_flips_every_frame_is_changed_once_in_a_step_of_the_original() {

@@ -4777,6 +4777,11 @@ impl App {
                     tracing::warn!(error = %e, "animated placements not posed");
                 }
                 // T07-059: the placements a mover carries follow it (`mover_render` module docs).
+                // T09-882: on a co-op host they are drawn on from the tick, as the player's view is.
+                let host_ahead = self.coop.as_ref().and_then(|c| c.host_ahead());
+                if let Some(world) = playing.world.as_mut() {
+                    world.movers.ahead_of_tick(host_ahead);
+                }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = playing.world.as_mut()
                     && let Err(e) = mover_render::pose(
@@ -5066,6 +5071,10 @@ impl App {
                         &playing.door_draws,
                         &playing.door_cache,
                         playing.session.gameplay(),
+                        self.coop
+                            .as_ref()
+                            .and_then(|c| c.host_ahead())
+                            .map_or(0.0, |(_, ahead)| ahead),
                     )
                 {
                     tracing::warn!(error = %e, "door models not posed");

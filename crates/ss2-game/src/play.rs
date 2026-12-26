@@ -272,6 +272,9 @@ pub struct PlaySession {
     shake_strength: f32,
     /// Seconds the frame being drawn is past the time the game was stepped to ([`Self::set_view_ahead`]).
     view_ahead: f32,
+    /// How fast the ground the walker stood on carried him in the last step, metres a second (T09-882): a co-op host
+    /// draws the view on by it as well ([`Self::drawn_ahead`]). Zero when nothing carried him.
+    ridden: Vec3,
     zoom_damage_scale: f32,
     /// The fire key last tick, how long a throw has been wound up, and whether the key that
     /// threw is still held (T09-158).
@@ -582,6 +585,7 @@ impl PlaySession {
             zoom_fov_multiplier: 1.0,
             shake_strength: 1.0,
             view_ahead: 0.0,
+            ridden: Vec3::ZERO,
             zoom_damage_scale: 1.0,
             fire_before: false,
             throw_wound: None,
@@ -1403,12 +1407,16 @@ impl PlaySession {
         match self.mode {
             // T08-091: on a co-op client the ride is the host's.
             Mode::Walk if self.drive.is_some() && !host => {
+                let from = self.ride_rig().map(|(target, _)| target);
                 self.sit_in_ride(input, dt);
                 self.leave_water();
+                self.ridden = self.ride_way(from, dt);
             }
             Mode::Walk if self.drive.is_some() => {
+                let from = self.ride_rig().map(|(target, _)| target);
                 self.step_ride(input, dt);
                 self.leave_water();
+                self.ridden = self.ride_way(from, dt);
             }
             Mode::Fly => {
                 let fly = FreeFlyInput {
@@ -1493,6 +1501,7 @@ impl PlaySession {
                 let world = fields.around(&self.physics, BarrierMover::Player);
                 let stood = self.walker.grounded;
                 // T07-056: the moving ground under the feet carries the walker first.
+                let before_carry = self.walker.position;
                 carry_walker(
                     &mut self.walker,
                     &mut self.rider,
@@ -1501,6 +1510,7 @@ impl PlaySession {
                     &self.walk,
                     &world,
                 );
+                self.ridden = Self::way_of(before_carry, self.walker.position, dt);
                 // T09-205: the characters' bodies are in the way too.
                 bodies::walk_among(
                     &mut self.walker,
@@ -3434,8 +3444,12 @@ impl PlaySession {
     /// walker's substeps. His eyes, the view behind him and his body ([`Self::body_placement`]) are drawn on by the same, so that none
     /// shakes against the others; nothing in the game reads it.
     pub(crate) fn drawn_ahead(&self) -> Vec3 {
-        if self.mode == Mode::Walk && self.drive.is_none() && self.vitals.is_alive() {
-            self.walker.lead_after(self.view_ahead)
+        if self.mode == Mode::Walk && self.drive.is_some() && self.vitals.is_alive() {
+            // In a ride the view is the ride's: drawn on the way the ride was going (T09-882).
+            self.ridden * self.view_ahead
+        } else if self.mode == Mode::Walk && self.drive.is_none() && self.vitals.is_alive() {
+            // The ground that carried him goes on as it was going, as far as the frame is past the step (T09-882).
+            self.walker.lead_after(self.view_ahead) + self.ridden * self.view_ahead
         } else {
             Vec3::ZERO
         }
