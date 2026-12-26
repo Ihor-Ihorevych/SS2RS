@@ -396,10 +396,10 @@ impl PlaySession {
         for n in 1..=8_i32 {
             let side = if n % 2 == 1 { -1.0 } else { 1.0 };
             let to = crowd.here + crowd.right * (side * STEP * ((n + 1) / 2) as f32);
-            let clear_of_craft = crowd
-                .others
-                .iter()
-                .all(|o| Vec3::new(o.x - to.x, 0.0, o.z - to.z).length() >= ROOM || (o.y - to.y).abs() >= 20.0);
+            let clear_of_craft = crowd.others.iter().all(|o| {
+                Vec3::new(o.x - to.x, 0.0, o.z - to.z).length() >= ROOM
+                    || (o.y - to.y).abs() >= 20.0
+            });
             if clear_of_craft && self.craft_fits_at(crowd.here, to, crowd.ground) {
                 self.gameplay.place_upright(ride, to, None);
                 return;

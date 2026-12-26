@@ -203,8 +203,7 @@ impl GuestBot {
             let since = *self.dead_since.get_or_insert(now);
             // T08-121: `SS2_GUEST_WAIT` is how long a guest looks at the screen (the shortest the game lets a person
             // press is 1 s, the view of the body).
-            play.fire = now
-                - since
+            play.fire = now - since
                 > env("SS2_GUEST_WAIT")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(2.0);

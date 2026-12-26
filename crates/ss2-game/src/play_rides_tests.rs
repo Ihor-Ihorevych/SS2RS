@@ -2520,7 +2520,9 @@ fn walls(s: &mut PlaySession, boxes: &[(Vec3, Vec3)]) {
             .map(|(n, (at, half))| DynamicCollider {
                 id: ColliderId(900_100 + n as u64),
                 layers: Layers(Layers::BODY.0 | Layers::PLATFORM.0),
-                shape: Shape::Box { half_extents: *half },
+                shape: Shape::Box {
+                    half_extents: *half,
+                },
                 position: *at,
                 material: PhysMaterialId(0),
             })
@@ -2538,7 +2540,10 @@ fn late_and_other(
     let here = s.gameplay.puppet(late).unwrap().position;
     let other = another_craft(s, 2, here + Vec3::new(apart, 0.0, 0.0));
     s.gameplay.sync_player(1, Vec3::ZERO, true, 100.0);
-    assert!(s.gameplay.board(crate::entities::player_entity_id(1), other, 0));
+    assert!(
+        s.gameplay
+            .board(crate::entities::player_entity_id(1), other, 0)
+    );
     (late, other)
 }
 
@@ -2620,7 +2625,10 @@ fn a_wall_on_its_left_sends_the_fighter_to_the_right() {
     in_the_clear(&mut s, late);
     let here = spot(&s, late);
     late_and_other(&mut s, late, 0.0);
-    walls(&mut s, &[(here + Vec3::new(-2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0))]);
+    walls(
+        &mut s,
+        &[(here + Vec3::new(-2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0))],
+    );
     script_mounts(&mut s, late);
     assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
     // A wall in the place itself (none between) does the same.
@@ -2628,7 +2636,10 @@ fn a_wall_on_its_left_sends_the_fighter_to_the_right() {
     in_the_clear(&mut s, late);
     let here = spot(&s, late);
     late_and_other(&mut s, late, 0.0);
-    walls(&mut s, &[(here + Vec3::new(-5.0, 1.0, 0.0), Vec3::new(1.5, 3.0, 1.5))]);
+    walls(
+        &mut s,
+        &[(here + Vec3::new(-5.0, 1.0, 0.0), Vec3::new(1.5, 3.0, 1.5))],
+    );
     script_mounts(&mut s, late);
     assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
 }

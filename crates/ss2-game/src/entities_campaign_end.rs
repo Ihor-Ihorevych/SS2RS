@@ -215,7 +215,10 @@ mod tests {
         );
         world.forget_born_player();
         world.announce_born_player();
-        assert!(world.take_event_log().is_empty(), "only the one who sat down");
+        assert!(
+            world.take_event_log().is_empty(),
+            "only the one who sat down"
+        );
     }
 
     /// T08-117: a save of before the queue owes its one birth by the old flag, and it is still told.
