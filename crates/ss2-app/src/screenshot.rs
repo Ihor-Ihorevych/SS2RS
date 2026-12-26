@@ -570,8 +570,20 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
         },
         cheated: std::env::var("SS2_SHOT_CHEATED").is_ok(),
     });
-    // `SS2_SHOT_PLAYERS=3` adds the block of a co-op game, seen by a player who waits for the host (T10-077).
-    if let Ok(count) = std::env::var("SS2_SHOT_PLAYERS") {
+    // A diagnostic (T08-120): `SS2_SHOT_TEAM=8:long:` fills the block with that team, with five-digit scores.
+    if let Some(team) = crate::coop_shot::TeamShot::from_env() {
+        let players = (0..team.players)
+            .map(|i| StatisticsPlayer {
+                name: team.names[i].clone(),
+                score: 98_765 - 11_111 * i as i64,
+                kills: 1_234 - 100 * i as u32,
+                deaths: 10_000 + i as u32,
+                local: i == 1.min(team.players - 1),
+            })
+            .collect();
+        screen = screen.with_players(players);
+        screen.wait_for_host();
+    } else if let Ok(count) = std::env::var("SS2_SHOT_PLAYERS") {
         let player = |i: u32| StatisticsPlayer {
             name: ["Serious Sam", "Netricsa", "Hugo"][i as usize % 3].to_owned(),
             score: 4_100 - i64::from(i) * 350,
@@ -720,10 +732,17 @@ fn slots_shot(
             entry.age = ping.to_string();
             entry
         };
-        screen = SlotScreen::new(
-            SlotMode::Players,
-            vec![row(1, "Ann", "34 ms"), row(2, "Bo", "81 ms")],
-        );
+        let mut rows = vec![row(1, "Ann", "34 ms"), row(2, "Bo", "81 ms")];
+        // A diagnostic (T08-120): `SS2_SHOT_TEAM=8:long:` fills the page with that many names.
+        if let Some(team) = crate::coop_shot::TeamShot::from_env() {
+            rows = team
+                .rows()
+                .iter()
+                .filter(|r| !r.local)
+                .map(|r| row(r.slot, &r.name, &crate::scoreboard::cells(r)[3]))
+                .collect();
+        }
+        screen = SlotScreen::new(SlotMode::Players, rows);
         // The longest line there is: both addresses (made-up ones).
         let near = std::net::Ipv4Addr::new(192, 168, 100, 120);
         let far = std::net::Ipv4Addr::new(203, 0, 113, 200);

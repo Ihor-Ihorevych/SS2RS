@@ -29,6 +29,7 @@ mod coop_net;
 #[allow(dead_code)]
 mod coop_runtime;
 mod coop_setup;
+mod coop_shot;
 mod coop_upnp;
 mod crosshair;
 mod cutscene_view;
@@ -115,6 +116,7 @@ mod strings;
 mod team_notes;
 #[cfg(test)]
 mod test_frames;
+mod text_fit;
 mod touch_art;
 mod touch_options;
 mod touch_overlay;

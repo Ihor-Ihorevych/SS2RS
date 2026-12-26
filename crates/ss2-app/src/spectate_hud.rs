@@ -20,8 +20,26 @@ pub(crate) fn lines(
     ])
 }
 
+/// How far down the lines start, of the height. T08-120: the script's lines are at 0.77 to 0.85 and the prompt to come back at
+/// 0.5, and the lines at 0.8 were written over the script's.
+const WATCH_AT: f32 = 0.64;
+
 /// Draws the lines low on the screen, over the picture.
 pub(crate) fn draw(list: &mut DrawList, area: Rect, lines: &[String; 2]) {
+    // T08-120: on a strip, as the script's lines are: yellow on sand and grass could not be read.
+    let wide = crate::text_fit::width(&lines[0], 40.0)
+        .max(crate::text_fit::width(&lines[1], 28.0))
+        .min(area.w * 0.9)
+        + 40.0;
+    list.quads.push(ss2_ui::Quad {
+        rect: Rect {
+            x: area.x + (area.w - wide) / 2.0,
+            y: area.y + area.h * WATCH_AT - 6.0,
+            w: wide,
+            h: 48.0 + 28.0 + 18.0,
+        },
+        color: Color([0.0, 0.0, 0.0, 0.55]),
+    });
     for (i, (text, size, alpha)) in [(&lines[0], 40.0, 1.0), (&lines[1], 28.0, 0.8)]
         .into_iter()
         .enumerate()
@@ -29,7 +47,7 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, lines: &[String; 2]) {
         list.texts.push(TextRun {
             pos: Vec2 {
                 x: area.x + area.w / 2.0,
-                y: area.y + area.h * 0.8 + i as f32 * 48.0,
+                y: area.y + area.h * WATCH_AT + i as f32 * 48.0,
             },
             text: text.clone().into(),
             size,
@@ -56,6 +74,29 @@ mod tests {
         let l = lines(false, Some("Ann"), "Mouse Button 2", "Space").unwrap();
         assert_eq!(l[0], "Watching Ann");
         assert!(l[1].contains("Mouse Button 2: next") && l[1].contains("Space: previous"));
+    }
+
+    /// T08-120: the lines were at 0.8 of the height, where the script's lines stand (0.77 to 0.85 of 1080).
+    #[test]
+    fn the_lines_are_above_the_scripts_lines() {
+        let mut list = DrawList::default();
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        draw(
+            &mut list,
+            area,
+            &lines(false, Some("Ann"), "A", "B").unwrap(),
+        );
+        let last = list
+            .texts
+            .iter()
+            .map(|t| t.pos.y + t.size)
+            .fold(0.0, f32::max);
+        assert!(last < 0.76 * 1080.0, "ends at {last}");
     }
 
     #[test]

@@ -449,6 +449,29 @@ Every guest holds the level as well as the host does: run one level at a time in
 host's player is put from place to place, so a guest who is not led is left where he stands at each chapter (as he is when
 he does not touch the portal); a difference that lasts less than a second can be the half second between two looks.
 
+## What each player of a team sees (T08-120)
+
+`SS2_SHOT_TEAM=<players>:<names>:<what,...>` draws what the players of a team get on the screen, with the functions the game itself draws
+it with (`coop_shot.rs`) and made-up players, headless (no game, no window): over a level screenshot with the game's own HUD
+(`--level 1_1_jungle --screenshot out.png --size 1920x1080 --hud --boss 0.5`), on the host's PLAYERS page
+(`SS2_SHOT_SLOTS=players ... --screenshot main out.png`) and on the level-end statistics (`SS2_SHOT_STATISTICS=1`). Players are 1 to 8;
+names are `short` (3 letters), `mid` (16), `long` (24), `cyr` (Cyrillic, 16 and 24) or `mixed`; what is `board` (the score table,
+five-digit kills and deaths, pings of 155 to 935 ms), `guest` (it is seat 1's screen, not the host's), `names` (the names over the
+heads, `bunch` puts them close together), `chat` (six lines with joined and left), `team` (the death lines), `mission` (a script line),
+`dead` (the prompt to come back), `watch` and `out` (watching somebody, with and without lives), `wait` and `loading` (the host
+does not answer, and the host's first snapshot). The pictures are game content: they stay in the scratch folder.
+
+```sh
+SS2_SHOT_TEAM=4:long:board,names,chat,team,mission ss2-app --level 1_1_jungle --screenshot out.png --size 1920x1080 --hud --boss 0.5
+```
+
+Looked at (1920x1080, 1280x720, 1024x768; 2, 4 and 8 players; names of 3, 16 and 24 letters, Latin and Cyrillic): the score table,
+the names over heads (spread and in a bunch), six lines of chat with a boss bar and a script line, waiting for the host, dead and
+waiting to come back, watching with and without lives, the PLAYERS page with seven names, the level-end statistics with eight
+players. What was wrong and is fixed is in the roadmap line of T08-120. The multiplayer screens of the game have no list of the
+players of a game that is being made (`ss2_ui::lobby`, with its ready marks, is not used by the app); the host sees them on the
+PLAYERS page of the pause menu.
+
 ## A game of four (T08-119)
 
 The guest tool above plays a game of four (a host and three guests) and more: `SS2_GUEST_PACK=n` makes `n` guests join at the start

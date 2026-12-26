@@ -2216,7 +2216,8 @@ fn shot_hud(
     size: (u32, u32),
     shot: crate::cli::HudShot,
     level_id: &str,
-) -> ss2_render::UiFrame {
+    camera: &Camera,
+) -> (ss2_render::UiFrame, ss2_ui::DrawList) {
     use ss2_ui::hud::{
         AmmoShown, CounterShown, CrosshairShown, HudState, TimerShown, VehicleAmmoShown,
         VehicleShown,
@@ -2335,10 +2336,18 @@ fn shot_hud(
         }
     }
     // The first frame starts the first line; then the HUD runs for `age` seconds.
+    // A diagnostic (T08-120): `SS2_SHOT_TEAM` draws what the players of a team see over the shot.
+    let team = crate::coop_shot::TeamShot::from_env();
+    if let Some(team) = &team {
+        team.hud(&mut hud);
+    }
     hud.update(0.0, &state);
     hud.update(shot.age.unwrap_or(0.6), &state);
     hud.build(Some(renderer), Some(game.vfs()), size, &state);
-    hud.frame().clone()
+    let over = team.map_or_else(ss2_ui::DrawList::default, |team| {
+        team.overlay(camera, size, hud.strings())
+    });
+    (hud.frame().clone(), over)
 }
 
 /// `--shoot` of a level screenshot (T09-145): a player's bullet from `eye` towards `at`, which the prop it
@@ -2837,18 +2846,14 @@ pub(crate) fn take_level_screenshot(
             size,
             shot,
             &info.id,
+            &camera,
         )),
         _ => None,
     };
     // As behind the game's loading screen.
     while renderer.prepare_pipelines() {}
     let image = match &hud_frame {
-        Some(frame) => renderer.render_world_with_frame_to_image(
-            &camera,
-            &ss2_ui::DrawList::default(),
-            frame,
-            SKY,
-        ),
+        Some((frame, over)) => renderer.render_world_with_frame_to_image(&camera, over, frame, SKY),
         None => renderer.render_world_to_image(&camera, overlay.as_ref(), SKY),
     }
     .map_err(|e| e.to_string())?;
