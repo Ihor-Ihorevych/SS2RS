@@ -59,6 +59,9 @@ mod guest;
 #[path = "campaign_stuck_tests.rs"]
 mod stuck;
 
+#[path = "campaign_doors_tests.rs"]
+mod doors;
+
 #[path = "campaign_scenes_tests.rs"]
 mod scenes;
 
@@ -76,6 +79,8 @@ mod pace;
 mod rides;
 
 const DT: Duration = Duration::from_nanos(16_666_667);
+/// When a door was first seen unlocked and first not shut, and what it is (T07-099).
+type DoorSeen = (Option<f32>, Option<f32>, String);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
 const MINIGUN: u16 = 5;
 
@@ -99,6 +104,8 @@ struct Driver {
     top_up: bool,
     /// Only with `SS2_FRAMES_OUT`: where pictures go, and the renderer that draws them.
     pictures: Option<(std::path::PathBuf, Option<Renderer>)>,
+    /// With `Some` (T07-099): for each door, when it was first seen unlocked (a script ran) and when it was first seen open.
+    door_log: Option<std::collections::BTreeMap<EntityId, DoorSeen>>,
 }
 
 impl Driver {
@@ -144,6 +151,7 @@ impl Driver {
             refill: (100.0, 100.0),
             top_up: true,
             pictures: std::env::var_os("SS2_FRAMES_OUT").map(|d| (d.into(), None)),
+            door_log: None,
         };
         driver.until_loaded();
         Some(driver)
@@ -170,6 +178,15 @@ impl Driver {
         gameplay.set_door_collision(true);
         // No one presses fire for this driver: a death respawns at once (T10-020b).
         self.playing_mut().session.set_respawn_on_fire(false);
+    }
+
+    /// The doors as the app has them once it has drawn them: the hulls, the open clip and the detection box of each door's model
+    /// (T07-099; [`Self::until_loaded`] alone leaves the 1.6 m ball and the doorway slab).
+    fn solid_doors(&mut self) {
+        let levels = self.a.levels.clone();
+        if let Some(vfs) = levels.vfs() {
+            crate::door_render::make_solid(vfs, self.playing_mut().session.gameplay_mut());
+        }
     }
 
     fn playing(&self) -> Option<&Playing> {
@@ -327,6 +344,28 @@ impl Driver {
             return false;
         };
         let gameplay = playing.session.gameplay_mut();
+        if let Some(log) = &mut self.door_log {
+            for (id, door) in gameplay.doors() {
+                let seen = log.entry(id).or_insert_with(|| {
+                    (
+                        None,
+                        None,
+                        format!(
+                            "{} #{} at {:?}",
+                            gameplay.entity_name(id).unwrap_or("?"),
+                            id.index(),
+                            gameplay.door_placement(id).map(|p| p.position)
+                        ),
+                    )
+                });
+                if !door.locked && seen.0.is_none() {
+                    seen.0 = Some(time);
+                }
+                if door.state != DoorState::Closed && seen.1.is_none() {
+                    seen.1 = Some(time);
+                }
+            }
+        }
         for (name, object) in gameplay.take_event_log() {
             self.objects.push(object);
             let object = object.and_then(|o| gameplay.entity_name(o)).unwrap_or("?");

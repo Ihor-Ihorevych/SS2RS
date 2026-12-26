@@ -57,6 +57,11 @@ pub struct TextureMemory {
     pub decoded: u32,
     /// Top mip levels left out of decoded textures to keep to the side cap.
     pub dropped_levels: u32,
+    /// Top mip levels that were not sent at all: the texture detail option, the room the level's textures may take, a card
+    /// that refused the bigger texture (T04-157).
+    pub left_out_levels: u32,
+    /// Textures sent smaller than the texture detail asks, for want of room or because the card refused the bigger one.
+    pub shrunk: u32,
 }
 
 impl TextureMemory {
@@ -67,14 +72,22 @@ impl TextureMemory {
         self.dropped_levels += dropped_levels;
     }
 
+    /// A texture left `levels` top levels out; `shrunk` when that was more than the texture detail asks.
+    pub(crate) fn left_out(&mut self, levels: u32, shrunk: bool) {
+        self.left_out_levels += levels;
+        self.shrunk += u32::from(shrunk);
+    }
+
     /// One line for the log.
     pub fn summary(&self) -> String {
         format!(
-            "{} textures, {:.1} MiB on the GPU ({} decoded from block compression, {} top mip levels dropped)",
+            "{} textures, {:.1} MiB on the GPU ({} decoded from block compression, {} top mip levels dropped, {} left out, {} made smaller than asked)",
             self.textures,
             self.bytes as f64 / (1024.0 * 1024.0),
             self.decoded,
-            self.dropped_levels
+            self.dropped_levels,
+            self.left_out_levels,
+            self.shrunk
         )
     }
 }

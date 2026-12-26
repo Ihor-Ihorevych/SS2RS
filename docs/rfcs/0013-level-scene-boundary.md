@@ -1391,6 +1391,42 @@ New:
 - No change of the contract. A picture is still sent to the graphics card once, however often `create_texture` is asked
   for it; what it is known by is worked out faster.
 
+### Amendment 66: a card with little memory (T04-157)
+
+- `RenderError::OutOfMemory(String)` (and the prefix `ss2_render::NO_ROOM`): a mesh, a model's placements or a lightmap
+  buffer the card refused (an allocation that failed, or one over the room set below). Nothing of it is left behind. The
+  owner answers it by going back to its list of levels with a plain sentence; it is not a reason to close the program
+  (`stop_for_graphics` stays for a lost device). A texture does not give this error: it is sent with fewer of its top
+  levels, then as the grey placeholder, and the count is in `TextureMemory` (`left_out_levels`, `shrunk`).
+- `Renderer::set_texture_room(Option<u64>)`, `Renderer::fit_textures_to_card()`, `Renderer::size()`: the bytes the level's
+  textures may take on the card. The owner calls `fit_textures_to_card()` before it sends a level; it reads
+  `DeviceReport::video_memory` (new, `Option<u64>`: the dedicated memory, from the registry on Windows and the driver's
+  files on Linux, `None` for a chip that shares the main memory or when the system does not say) and leaves the room as it
+  is when the memory is not known.
+- `Renderer::take_memory_notes()`: sentences for the player, each once, for what the renderer gave up when a render target
+  did not fit after a resize (fewer samples, then a smaller scale, then the interface alone). The owner shows them as it
+  shows other messages. A render target that cannot be made never stops a frame.
+- **The texture detail option now sends fewer levels.** `QualitySettings::texture_detail` used to be a clamp in the
+  sampler: the card held every level and Half or Quarter saved nothing. The top levels are not sent (`ss2-render`
+  `trim.rs`), and a block-compressed texture whose sides would stop being multiples of four is cut as far as it can be and
+  read from the level asked for. The picture is what the clamp gave for the world's textures (to the byte at Low, High
+  and Ultra; at Medium, with the anisotropic filter on, a few steps of 255 on some pixels). Textures the clamp never touched
+  are not cut: `Renderer::create_texture_whole` (new; for the lens flares, glows, particles and beams, which are read through
+  samplers of their own) and every cube map, whatever call makes it. `SS2_KEEP_TOP_LEVELS=1` brings the old behaviour back for
+  a comparison (and keeps the weapon's own depth target, below).
+- `DeviceReport::video_memory` is `None` for every adapter the library does not call a discrete GPU, whatever the system
+  writes for it, and no program is started for it; `SS2_VIDEO_MEMORY_MIB` still pretends for all.
+- The render targets of the world (depth, the weapon's depth, multisampled colour, bloom, refraction crops, the
+  render-scale target) are given back by `clear_world`, so the menu after a level holds what the menu held before it. The
+  weapon pass draws into the world's depth (clearing it first) when the level has no lens flares, which read that depth
+  after the weapon: 32 MiB less at 1920 x 1080 with four samples.
+- `ss2_render::{VIDEO_MEMORY_ENV, highest_tier_for, targets_estimate, texture_room}`: the rules above, public so the owner
+  and the tool can print them (`SS2_VIDEO_MEMORY_MIB=<n>` pretends a card of `n` MiB). `ss2_render::pretend_small_card(bytes)`
+  (`SmallCard`, dropped to end it) is a test aid: every object over `bytes` is refused for as long as the guard lives, in the
+  thread that made it, so an owner's test can drive the frame loop through a refusal without filling anything.
+- `SS2_GPU_REFUSE_OVER_MIB=<n>` (diagnostic): the renderer refuses every object over `n` MiB as if the card had no room, so a
+  person can see on a big card what a small one would do.
+
 ### Amendment 67: a placement's material list reaches every level of detail (T04-158)
 
 A house or a tower that a placement tints (amendment 24) changed colour, in one frame, where its model changes to its

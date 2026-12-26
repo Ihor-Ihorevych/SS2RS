@@ -979,3 +979,69 @@ fn a_joiner_that_drops_mid_transfer_leaves_the_host_and_the_others_alone() {
     finish_loading(&mut rig, c);
     assert!(rig.run_until(600, |r| !r.clients[c].g.snapshots.is_empty()));
 }
+
+/// A tool, not a check (T08-124, `docs/DEDICATED_SERVER.md`): two clients without a window join a server that really runs, stand
+/// still for `SS2_LIVE_SECS` seconds (30) and say how that went. They leave at once when somebody else is there.
+#[test]
+#[ignore = "joins the server named by SS2_LIVE"]
+fn live_server() {
+    let Ok(addr) = std::env::var("SS2_LIVE") else {
+        eprintln!("SKIPPED (SS2_LIVE=ADDRESS:PORT names no server)");
+        return;
+    };
+    let secs = std::env::var("SS2_LIVE_SECS").ok();
+    let secs: u64 = secs.and_then(|s| s.parse().ok()).unwrap_or(30);
+    let start = std::time::Instant::now();
+    let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
+    let mut clients: Vec<_> = ["Test1", "Test2"]
+        .iter()
+        .map(|name| {
+            let rt = udp_client(&addr, name, now()).unwrap();
+            (rt, FakeReplica::default(), None, 0)
+        })
+        .collect();
+    let (mut last, mut longest_wait) = (now(), 0);
+    while start.elapsed().as_secs() < secs {
+        std::thread::sleep(Duration::from_millis(15));
+        let n = now();
+        for (i, (rt, game, joined, got_at)) in clients.iter_mut().enumerate() {
+            // The second one waits until the first one knows that nobody else is there.
+            if i == 1 && n < 5_000_000 {
+                continue;
+            }
+            let before = game.snapshots.len();
+            let dt = (n - last) as f32 / 1e6;
+            rt.frame(game, &NetInput::default(), dt, n);
+            if let (None, ConnState::Connected(slot)) = (*joined, rt.state()) {
+                *joined = Some(n);
+                if usize::from(slot.0) != i + 1 {
+                    println!("LIVE somebody else is playing: leaving");
+                    return;
+                }
+            }
+            if game.snapshots.len() > before {
+                if *got_at > 0 {
+                    longest_wait = longest_wait.max(n - *got_at);
+                }
+                *got_at = n;
+            }
+        }
+        last = n;
+    }
+    for (rt, game, joined, _) in &clients {
+        let tick = |s: Option<&(u32, u32, Vec<u8>)>| s.map_or(0, |s| s.0);
+        println!(
+            "LIVE {:?} joined after {:?} ms, {} snapshots over {} host ticks, {} events, level {:?}",
+            rt.state(),
+            joined.map(|j| j / 1000),
+            game.snapshots.len(),
+            tick(game.snapshots.last()) - tick(game.snapshots.first()),
+            game.events.len(),
+            rt.announced().map(|a| a.level.clone())
+        );
+    }
+    println!(
+        "LIVE longest wait for a snapshot {} ms",
+        longest_wait / 1000
+    );
+}

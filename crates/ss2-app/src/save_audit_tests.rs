@@ -402,6 +402,7 @@ fn fresh(save: &Path, folder: &Path) -> Option<(Driver, f32)> {
         refill: (100.0, 100.0),
         top_up: true,
         pictures: None,
+        door_log: None,
     };
     let began = Instant::now();
     d.a.load_save(Some(save.to_path_buf()))

@@ -54,7 +54,14 @@ pub enum RenderError {
     /// handle from before the world was dropped.
     #[error("world error: {0}")]
     World(String),
+    /// The graphics card has no room for what was asked of it (T04-157): the text says what it was. Nothing of it was made. The
+    /// level cannot be sent, or the texture detail has to be lowered: [`NO_ROOM`] starts its text.
+    #[error("the graphics card has no room: {0}")]
+    OutOfMemory(String),
 }
+
+/// How the text of a [`RenderError::OutOfMemory`] begins, for an owner that only has the text.
+pub const NO_ROOM: &str = "the graphics card has no room";
 
 /// What recovery has done so far (for a log line, an overlay or a test).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,6 +196,17 @@ pub struct Renderer {
     world: WorldGpu,
     /// Samples per pixel the world is drawn with ([`Renderer::set_msaa`]); 1 is no multisampling.
     msaa: u32,
+    /// The most samples the card has had room for (T04-157): lowered when the world's targets were refused, and kept, so that
+    /// the owner's wish for more is not asked again every frame.
+    msaa_cap: u32,
+    /// The most the world's render scale may be for the same reason (1.0: no limit).
+    scale_cap: f32,
+    /// The world's targets were refused even at the smallest picture, and the player was told.
+    out_of_room_said: bool,
+    /// The size the render-scale target was refused at.
+    scaled_refused: Option<(u32, u32)>,
+    /// What was said to the player about running short of memory, not yet taken ([`Renderer::take_memory_notes`]).
+    memory_notes: Vec<String>,
     /// The world samplers' anisotropy and skipped mips ([`Renderer::set_world_sampling`]).
     sampling: WorldSampling,
     /// The bloom chain and the blooms of the next frames ([`Renderer::set_blooms`]).
@@ -199,6 +217,10 @@ pub struct Renderer {
     /// A test draws the bloom the way it was drawn before T04-156 (an intermediate texture, copied at the end) to see that
     /// the picture is the same.
     bloom_copies: bool,
+    /// Whether the outline pass drawn last was timed and so begins the next picture's commands (T04-159).
+    outline_stamped: bool,
+    /// The same for the picture being encoded.
+    picture_outlined: bool,
     /// The display gamma ramp pass and the ramp in force ([`Renderer::set_gamma_ramp`]).
     gamma: GammaGpu,
     gamma_ramp: GammaRamp,
@@ -466,11 +488,18 @@ impl Renderer {
             text,
             world,
             msaa: 1,
+            msaa_cap: u32::MAX,
+            scale_cap: 1.0,
+            out_of_room_said: false,
+            scaled_refused: None,
+            memory_notes: Vec::new(),
             sampling: WorldSampling::default(),
             bloom,
             blooms: Vec::new(),
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
             bloom_copies: false,
+            outline_stamped: false,
+            picture_outlined: false,
             gamma,
             gamma_ramp: GammaRamp::default(),
             color_correction: None,
@@ -534,6 +563,13 @@ impl Renderer {
     /// What recovery has done so far.
     pub fn stats(&self) -> RenderStats {
         self.stats
+    }
+
+    /// Which targets of the world's picture are held now (its depth, its multisampled colour, the weapon's own depth), for the tests
+    /// that must say something on a backend whose allocator reports nothing.
+    #[cfg(test)]
+    pub(crate) fn held_world_targets(&self) -> (bool, bool, bool) {
+        self.world.held_targets()
     }
 
     /// What the GPU memory is holding now, from the allocator's own report (T03-108): the number of live allocations and their
@@ -764,6 +800,12 @@ impl Renderer {
 
     /// Resize the drawing surface. A 0x0 size (minimized window) is remembered but not applied.
     pub fn resize(&mut self, width: u32, height: u32) {
+        if self.size != (width, height) {
+            // What the card could not hold at the old size (T04-157) is asked for again at the new one, at the next level.
+            self.msaa_cap = u32::MAX;
+            self.scale_cap = 1.0;
+            self.out_of_room_said = false;
+        }
         self.size = (width, height);
         if width == 0 || height == 0 {
             return;
@@ -832,6 +874,7 @@ impl Renderer {
                 .iter()
                 .any(|(f, counts)| *f == name && counts.contains(&n))
         };
+        let wanted = wanted.min(self.msaa_cap);
         let mut n = wanted.clamp(1, 16).next_power_of_two().min(16);
         if n > wanted {
             n /= 2;
@@ -886,6 +929,7 @@ impl Renderer {
             self.world.generation() + 1,
             sampling,
         );
+        world.set_texture_room(self.world.texture_room());
         world.set_refraction_mip(self.world.refraction_mip());
         world.set_view_distance(self.world.view_distance());
         world.set_lod_bias(self.world.lod_bias());
@@ -984,6 +1028,13 @@ impl Renderer {
         }
         self.timing = on;
         true
+    }
+
+    /// The GPU time of a recent frame from its first command to its last, gaps between the passes and what has no
+    /// timer of its own included (T04-159), once [`Renderer::set_gpu_timing`] is on and a frame has come back from the
+    /// GPU; `None` before that and on a device without timestamp queries.
+    pub fn gpu_frame_ms(&self) -> Option<f64> {
+        self.timer.as_ref().and_then(GpuTimer::latest_frame_ms)
     }
 
     /// The GPU time of each pass of a recent frame (passes with one name added up, in the order they ran), once
@@ -1169,7 +1220,11 @@ impl Renderer {
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
             Some(timer) => {
                 timer.collect(&self.device);
-                timer.begin_frame()
+                let scope = timer.begin_frame();
+                if scope.is_some() {
+                    timer.start_frame(&mut encoder, self.picture_outlined);
+                }
+                scope
             }
             None => None,
         };
@@ -1394,7 +1449,13 @@ impl Renderer {
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = self.ui_canvas(size);
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
-            Some(timer) => timer.begin_frame(),
+            Some(timer) => {
+                let scope = timer.begin_frame();
+                if scope.is_some() {
+                    timer.start_frame(&mut encoder, self.picture_outlined);
+                }
+                scope
+            }
             None => None,
         };
         let ramp = self.active_ramp();
@@ -1529,9 +1590,13 @@ impl Renderer {
         // Render scale (roadmap T04-020b): below 1.0 the world, the view model and the bloom are drawn into an
         // offscreen target at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the
         // default) they go straight into `view`, exactly as before the setting existed.
-        if self.render_scale < 0.999 && size.0 > 0 && size.1 > 0 {
-            let world_size = scaled_size(size, self.render_scale);
-            self.ensure_scaled_target(world_size);
+        let scale = self.render_scale.min(self.scale_cap);
+        if scale < 0.999
+            && size.0 > 0
+            && size.1 > 0
+            && self.ensure_scaled_target(scaled_size(size, scale))
+        {
+            let world_size = scaled_size(size, scale);
             let target_view = self
                 .scaled_target
                 .as_ref()
@@ -1581,7 +1646,17 @@ impl Renderer {
         readable: bool,
     ) {
         let onto = readable && !self.format.is_srgb() && !self.bloom_copies;
-        if self.blooms.is_empty() || !self.bloom.ready(&self.device, size, onto) {
+        let bloomed = !self.blooms.is_empty() && self.bloom.ready(&self.device, size, onto);
+        let target = if bloomed && !onto {
+            self.bloom.scene().clone()
+        } else {
+            view.clone()
+        };
+        if !self.world.targets_fit(&self.device, &target, size) {
+            self.out_of_room(encoder, view, clear);
+            return;
+        }
+        if !bloomed {
             self.world.encode(
                 &self.device,
                 &self.queue,
@@ -1643,37 +1718,58 @@ impl Renderer {
 
     /// The commands of a picture of the world: they start with the outlines that wait to be drawn, if any do.
     fn picture_encoder(&mut self, label: &str) -> wgpu::CommandEncoder {
-        self.world.take_outlines().unwrap_or_else(|| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
-        })
+        let outlined = std::mem::take(&mut self.outline_stamped);
+        match self.world.take_outlines() {
+            Some(encoder) => {
+                self.picture_outlined = outlined;
+                encoder
+            }
+            None => {
+                self.picture_outlined = false;
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+            }
+        }
     }
 
     /// Make (or remake, if `size` changed) the offscreen target the world is rendered into at less than full
     /// resolution.
-    fn ensure_scaled_target(&mut self, size: (u32, u32)) {
+    ///
+    /// `false` when the card has no room for it (T04-157): the world is then drawn straight into the picture, at its full
+    /// size, which needs no target of its own. The size that was refused is not tried again until another one is asked for.
+    fn ensure_scaled_target(&mut self, size: (u32, u32)) -> bool {
         if self
             .scaled_target
             .as_ref()
             .is_none_or(|(_, _, _, s)| *s != size)
         {
-            let texture = self.device.noted_texture(&wgpu::TextureDescriptor {
-                label: Some("render-scale target"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
+            if self.scaled_refused == Some(size) {
+                return false;
+            }
+            let Some(texture) = crate::guarded::texture(
+                &self.device,
+                &wgpu::TextureDescriptor {
+                    label: Some("render-scale target"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    // COPY_SRC: the refraction reads a copy of the picture (T04-078).
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
+            ) else {
+                self.scaled_target = None;
+                self.scaled_refused = Some(size);
+                return false;
+            };
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group = texture_group(
                 &self.device,
@@ -1683,6 +1779,65 @@ impl Renderer {
             );
             self.scaled_target = Some((texture, view, bind_group, size));
         }
+        true
+    }
+
+    /// The world's targets do not fit the card (T04-157): clear the picture, and make the next ones cost less, one step at a
+    /// time: fewer samples per pixel (the owner uploads the level again, as after any change of the count), then a smaller
+    /// world picture. What is done is told once ([`Renderer::take_memory_notes`]). With nothing left to give up the picture
+    /// is the interface alone.
+    fn out_of_room(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        clear: wgpu::Color,
+    ) {
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("no room"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        let note = if self.msaa > 1 {
+            self.msaa_cap = (self.msaa / 2).max(1);
+            let was = self.msaa;
+            self.set_msaa(self.msaa_cap);
+            Some(format!(
+                "The graphics card is short of memory: anti-aliasing went from {was}x to {}x. Lower the texture size or the resolution on the options screen to get it back.",
+                self.msaa
+            ))
+        } else if self.render_scale.min(self.scale_cap) > 0.5 {
+            self.scale_cap = (self.render_scale.min(self.scale_cap) - 0.2).max(0.5);
+            Some(format!(
+                "The graphics card is short of memory: the 3D picture is drawn at {:.0} % of the window. Lower the resolution on the options screen to get it back.",
+                self.scale_cap * 100.0
+            ))
+        } else if !self.out_of_room_said {
+            self.out_of_room_said = true;
+            Some("The graphics card has no memory left for the 3D picture. Lower the resolution and the texture size on the options screen.".to_owned())
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            tracing::error!("{note}");
+            self.memory_notes.push(note);
+        }
+    }
+
+    /// What was told to the log about running short of graphics memory and is meant for the player too, once each, oldest
+    /// first (T04-157). The renderer has made the picture cheaper already.
+    pub fn take_memory_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.memory_notes)
     }
 
     /// Draw the offscreen render-scale target (made by [`Renderer::ensure_scaled_target`]) into `dst`
@@ -1911,6 +2066,63 @@ impl Renderer {
         self.world.texture_memory()
     }
 
+    /// The bytes the level's textures may take together on the card (T04-157): a texture that would take the total past
+    /// it is sent without its top mip levels (the texture detail option does the same for every texture), the rest of the
+    /// level goes on. `None` (the start): no limit. It holds for the textures uploaded from now on; the owner of the level
+    /// sets it before the level is sent. Kept when the world is dropped.
+    pub fn set_texture_room(&mut self, room: Option<u64>) {
+        self.world.set_texture_room(room);
+    }
+
+    /// What a test says the card has (the report's `video_memory`).
+    #[cfg(test)]
+    pub(crate) fn pretend_video_memory(&mut self, bytes: Option<u64>) {
+        self.report.video_memory = bytes;
+    }
+
+    /// The size of the picture the renderer draws, in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Give the level's textures the room a card with the memory it has leaves them at this picture size, sample count and render
+    /// scale ([`texture_room`](crate::texture_room), T04-157). A card whose memory is not known (a chip that shares the main memory)
+    /// leaves the room as it is, so nothing is held back that need not be. Call it before the level's textures are sent, after the
+    /// anti-aliasing is set. Returns the room set.
+    pub fn fit_textures_to_card(&mut self) -> Option<u64> {
+        let memory = self.report.video_memory?;
+        // The targets of the picture may take half of the card at the most: with more samples than that, fewer (a 4K window with
+        // four samples takes 0.5 GiB of targets, which a card of 1 GiB does not have next to the level's textures).
+        let was = self.msaa;
+        while self.msaa > 1
+            && crate::video_memory::targets_estimate(
+                self.size,
+                self.render_scale.min(self.scale_cap),
+                self.msaa,
+            ) > memory / 2
+        {
+            self.msaa_cap = (self.msaa / 2).max(1);
+            self.set_msaa(self.msaa_cap);
+        }
+        if self.msaa != was {
+            let note = format!(
+                "The graphics card has {} MiB: anti-aliasing is {}x instead of {was}x at this window size.",
+                memory >> 20,
+                self.msaa
+            );
+            tracing::warn!("{note}");
+            self.memory_notes.push(note);
+        }
+        let room = crate::video_memory::texture_room(
+            memory,
+            self.size,
+            self.render_scale.min(self.scale_cap),
+            self.msaa,
+        );
+        self.set_texture_room(Some(room));
+        Some(room)
+    }
+
     /// Wait until the GPU has done everything it was given so far. For a loading screen: in play it would hold the
     /// frame for as long as the GPU is behind (RFC 0013 amendment 55, T03-046).
     pub fn finish_gpu_work(&self) {
@@ -1943,7 +2155,18 @@ impl Renderer {
     /// sRGB, so a texel drawn at full light shows its own bytes either way.
     pub fn create_texture(&mut self, texture: &TextureData) -> Result<TextureHandle, RenderError> {
         self.world
-            .create_texture(&self.device, &self.queue, texture)
+            .create_texture(&self.device, &self.queue, texture, false)
+    }
+
+    /// [`Self::create_texture`] for a texture that is not drawn by the world's own passes but as a glow, a lens flare or a
+    /// particle (T04-157): the texture detail option never cut those (it was a clamp in the world's sampler), so they keep all
+    /// their levels. Only what the card has no room for is cut from them. A cube map keeps its levels in either case.
+    pub fn create_texture_whole(
+        &mut self,
+        texture: &TextureData,
+    ) -> Result<TextureHandle, RenderError> {
+        self.world
+            .create_texture(&self.device, &self.queue, texture, true)
     }
 
     /// Replace what the world draws. Nothing changes if it returns an error (a stale or unknown handle, a
@@ -2457,8 +2680,17 @@ impl Renderer {
         side: u32,
         outlines: &[crate::Outline],
     ) -> Result<Option<crate::OutlineAtlas>, RenderError> {
-        self.world
-            .draw_outlines(&self.device, &self.queue, side, outlines)
+        let stamp = self
+            .timer
+            .as_ref()
+            .filter(|_| self.timing)
+            .map(GpuTimer::outline_stamp);
+        let atlas =
+            self.world
+                .draw_outlines(&self.device, &self.queue, side, outlines, stamp.as_ref())?;
+        // The frame this belongs to starts with the pass, which wrote the start of the frame's time.
+        self.outline_stamped = atlas.is_some() && stamp.is_some();
+        Ok(atlas)
     }
 
     /// Draw `lines` (typically `DebugDraw::lines()`, roadmap T04-018b, `docs/DEBUG_DRAW.md`) from the next frame
@@ -2532,6 +2764,9 @@ impl Renderer {
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.
     pub fn clear_world(&mut self) {
         self.world.clear();
+        // The targets of the picture go with the level (T04-157): the menu draws no world, and the next level makes them again.
+        self.bloom.release();
+        self.scaled_target = None;
     }
 
     /// Changes whenever the world is dropped: by [`Renderer::clear_world`], or by a GPU device rebuild after

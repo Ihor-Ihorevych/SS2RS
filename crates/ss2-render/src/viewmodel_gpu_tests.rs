@@ -200,6 +200,42 @@ fn a_viewmodel_draw_lands_fully_on_top_even_behind_a_near_wall() {
 }
 
 #[test]
+fn a_weapon_is_drawn_in_the_worlds_depth_when_nothing_reads_it_after_and_makes_none_of_its_own() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let skeleton = one_bone();
+    let mesh = r.create_skinned_mesh(&quad(&skeleton, 0.3)).unwrap();
+    let vm = ViewModel {
+        draws: vec![viewmodel_draw(
+            mesh,
+            &skeleton,
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -50.0)),
+        )],
+        fov_x_at_4_3: 1.0,
+        near: 0.1,
+    };
+    r.set_viewmodel(Some(vm.clone())).unwrap();
+    let image = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    assert!(
+        close(
+            viewmodel_at(&image, &vm, Vec3::new(0.0, 0.0, -50.0)),
+            RED_PX
+        ),
+        "the weapon is drawn"
+    );
+    let (world_depth, _, weapon_depth) = r.held_world_targets();
+    assert!(world_depth, "the world has its depth");
+    assert!(
+        !weapon_depth,
+        "and the weapon uses it: 32 MiB less at 1920 x 1080 with four samples"
+    );
+}
+
+#[test]
 fn the_viewmodel_pass_does_not_disturb_the_worlds_own_depth_test() {
     let _gpu = gpu_test_guard();
     let Some(mut r) = offscreen() else {

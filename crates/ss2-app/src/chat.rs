@@ -6,6 +6,10 @@ use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::DrawList;
 use ss2_ui::coop_overlays::{ChatBox, ChatCommand, ChatConfig, ChatKey, ChatKind};
 
+/// Where the lines end on a PC, canvas units from the top: above the script's lines, which stand at 830 to 910 (T08-120: at 880
+/// the last rows of the chat were written over them).
+const PC_BOTTOM: f32 = 800.0;
+
 /// Where the lines end on a phone, canvas units: above the team's buttons and the move stick.
 const TOUCH_BOTTOM: f32 = 300.0;
 
@@ -24,6 +28,7 @@ pub(crate) struct Chat {
 /// The box for a PC, or for a phone (`touch`).
 fn config(touch: bool) -> ChatConfig {
     let pc = ChatConfig {
+        bottom: PC_BOTTOM,
         max_message_chars: ss2_game::play::coop_replication::MAX_CHAT_CHARS,
         ..ChatConfig::default()
     };
@@ -165,6 +170,23 @@ mod tests {
         chat.input(&InputEvent::Text("no".into()));
         chat.input(&press(KeyCode::Escape));
         assert!(!chat.is_open() && chat.take_said().is_none());
+    }
+
+    /// T08-120: the last rows of the chat were written over the script's lines, which stand at 830 to 910.
+    #[test]
+    fn the_chat_ends_above_the_scripts_lines() {
+        let mut chat = Chat::default();
+        for i in 0..20 {
+            chat.heard("Ann", &format!("line number {i} of a long talk"));
+        }
+        let mut list = DrawList::default();
+        chat.draw(&mut list);
+        let bottom = list
+            .quads
+            .iter()
+            .map(|q| q.rect.y + q.rect.h)
+            .fold(0.0, f32::max);
+        assert!(bottom <= 815.0, "the box ends at {bottom}");
     }
 
     #[test]

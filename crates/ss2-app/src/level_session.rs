@@ -1093,7 +1093,7 @@ pub(crate) fn unchosen_anti_aliasing(tier: QualityTier, counts: &[u32], vfs: &dy
 }
 
 /// `level` (of the install) as a device of `tier` with these sample `counts` takes it ([`unchosen_anti_aliasing`]).
-fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
+pub(crate) fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
     let multisamples = counts.iter().any(|&n| n > 1);
     match tier {
         _ if level == 0 => 0,
@@ -1203,7 +1203,25 @@ pub(crate) struct TextureUpload {
     handles: Vec<TextureHandle>,
     /// How many there are.
     total: usize,
+    /// Which textures keep all their levels at any texture size (T04-157): the lens flares' and glows', which the texture size
+    /// option never cut (it was a clamp in the world's own sampler).
+    whole: Vec<bool>,
     report: UploadReport,
+}
+
+/// The textures of `scene` that are not drawn by the world's own passes but as lens flares and glows (a cube map is known by what it
+/// is).
+fn whole_textures(scene: &LevelScene) -> Vec<bool> {
+    let mut whole = vec![false; scene.textures.len()];
+    let mut mark = |texture: u32| {
+        if let Some(slot) = whole.get_mut(texture as usize) {
+            *slot = true;
+        }
+    };
+    for part in scene.flares.iter().flat_map(|f| &f.parts) {
+        mark(part.texture);
+    }
+    whole
 }
 
 impl TextureUpload {
@@ -1224,6 +1242,7 @@ impl TextureUpload {
             white,
             handles: Vec::with_capacity(scene.textures.len()),
             total: scene.textures.len(),
+            whole: whole_textures(scene),
             report: UploadReport::default(),
         })
     }
@@ -1240,10 +1259,12 @@ impl TextureUpload {
             return false;
         };
         let t = given.get(i).unwrap_or(own);
-        let handle = if renderer.supports(t.format) {
-            renderer.create_texture(t).ok()
-        } else {
+        let handle = if !renderer.supports(t.format) {
             None
+        } else if self.whole.get(i).copied().unwrap_or(false) {
+            renderer.create_texture_whole(t).ok()
+        } else {
+            renderer.create_texture(t).ok()
         };
         match handle {
             Some(_) => self.report.textures += 1,
@@ -2207,7 +2228,8 @@ fn shot_hud(
     size: (u32, u32),
     shot: crate::cli::HudShot,
     level_id: &str,
-) -> ss2_render::UiFrame {
+    camera: &Camera,
+) -> (ss2_render::UiFrame, ss2_ui::DrawList) {
     use ss2_ui::hud::{
         AmmoShown, CounterShown, CrosshairShown, HudState, TimerShown, VehicleAmmoShown,
         VehicleShown,
@@ -2326,10 +2348,18 @@ fn shot_hud(
         }
     }
     // The first frame starts the first line; then the HUD runs for `age` seconds.
+    // A diagnostic (T08-120): `SS2_SHOT_TEAM` draws what the players of a team see over the shot.
+    let team = crate::coop_shot::TeamShot::from_env();
+    if let Some(team) = &team {
+        team.hud(&mut hud);
+    }
     hud.update(0.0, &state);
     hud.update(shot.age.unwrap_or(0.6), &state);
     hud.build(Some(renderer), Some(game.vfs()), size, &state);
-    hud.frame().clone()
+    let over = team.map_or_else(ss2_ui::DrawList::default, |team| {
+        team.overlay(camera, size, hud.strings())
+    });
+    (hud.frame().clone(), over)
 }
 
 /// `--shoot` of a level screenshot (T09-145): a player's bullet from `eye` towards `at`, which the prop it
@@ -2828,18 +2858,14 @@ pub(crate) fn take_level_screenshot(
             size,
             shot,
             &info.id,
+            &camera,
         )),
         _ => None,
     };
     // As behind the game's loading screen.
     while renderer.prepare_pipelines() {}
     let image = match &hud_frame {
-        Some(frame) => renderer.render_world_with_frame_to_image(
-            &camera,
-            &ss2_ui::DrawList::default(),
-            frame,
-            SKY,
-        ),
+        Some((frame, over)) => renderer.render_world_with_frame_to_image(&camera, over, frame, SKY),
         None => renderer.render_world_to_image(&camera, overlay.as_ref(), SKY),
     }
     .map_err(|e| e.to_string())?;
@@ -2855,6 +2881,7 @@ pub(crate) fn take_level_screenshot(
         let mut total = 0.0f64;
         let mut worst = 0.0f64;
         let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        let mut frames: Vec<f64> = Vec::new();
         renderer.set_gpu_timing(true);
         for _ in 0..n {
             let started = std::time::Instant::now();
@@ -2871,10 +2898,18 @@ pub(crate) fn take_level_screenshot(
                     None => passes.push((pass.name.clone(), vec![ms])),
                 }
             }
+            frames.extend(renderer.gpu_frame_ms());
         }
         for (name, times) in &mut passes {
             times.sort_by(f64::total_cmp);
             eprintln!("gpu {name}: {:.3} ms", times[times.len() / 10]);
+        }
+        frames.sort_by(f64::total_cmp);
+        if !frames.is_empty() {
+            eprintln!(
+                "gpu frame from first to last command: {:.3} ms",
+                frames[frames.len() / 10]
+            );
         }
         eprintln!(
             "shot timing: {n} frames at {}x{}, {:.3} ms mean, {worst:.3} ms worst (with read-back)",

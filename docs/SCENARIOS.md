@@ -436,7 +436,7 @@ SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
 |---|---|---|
 | `SS2_GUEST_LEVEL` | level ids, comma separated, or `all` | none: the test does nothing |
 | `SS2_GUEST_PART` | `i/n`: every n-th level from number `i` on | all of them |
-| `SS2_GUEST_LINK` | `clean`, or `bad` | `clean` |
+| `SS2_GUEST_LINK` | `clean`, `bad`, or `phone` (T08-122: 150 ms, 60 ms jitter each way, 5 % of the packets lost in bursts of five on average) | `clean` |
 | `SS2_GUEST_DOES` | `host`, or `guest` (whose seat is led) | `host` |
 | `SS2_GUEST_MOST` | seconds of play from one start | 600 |
 | `SS2_GUEST_LATE` | second of a chapter at which "Late" joins | 12 |
@@ -448,6 +448,29 @@ SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
 Every guest holds the level as well as the host does: run one level at a time in one process. What it cannot judge: the
 host's player is put from place to place, so a guest who is not led is left where he stands at each chapter (as he is when
 he does not touch the portal); a difference that lasts less than a second can be the half second between two looks.
+
+## What each player of a team sees (T08-120)
+
+`SS2_SHOT_TEAM=<players>:<names>:<what,...>` draws what the players of a team get on the screen, with the functions the game itself draws
+it with (`coop_shot.rs`) and made-up players, headless (no game, no window): over a level screenshot with the game's own HUD
+(`--level 1_1_jungle --screenshot out.png --size 1920x1080 --hud --boss 0.5`), on the host's PLAYERS page
+(`SS2_SHOT_SLOTS=players ... --screenshot main out.png`) and on the level-end statistics (`SS2_SHOT_STATISTICS=1`). Players are 1 to 8;
+names are `short` (3 letters), `mid` (16), `long` (24), `cyr` (Cyrillic, 16 and 24) or `mixed`; what is `board` (the score table,
+five-digit kills and deaths, pings of 155 to 935 ms), `guest` (it is seat 1's screen, not the host's), `names` (the names over the
+heads, `bunch` puts them close together), `chat` (six lines with joined and left), `team` (the death lines), `mission` (a script line),
+`dead` (the prompt to come back), `watch` and `out` (watching somebody, with and without lives), `wait` and `loading` (the host
+does not answer, and the host's first snapshot). The pictures are game content: they stay in the scratch folder.
+
+```sh
+SS2_SHOT_TEAM=4:long:board,names,chat,team,mission ss2-app --level 1_1_jungle --screenshot out.png --size 1920x1080 --hud --boss 0.5
+```
+
+Looked at (1920x1080, 1280x720, 1024x768; 2, 4 and 8 players; names of 3, 16 and 24 letters, Latin and Cyrillic): the score table,
+the names over heads (spread and in a bunch), six lines of chat with a boss bar and a script line, waiting for the host, dead and
+waiting to come back, watching with and without lives, the PLAYERS page with seven names, the level-end statistics with eight
+players. What was wrong and is fixed is in the roadmap line of T08-120. The multiplayer screens of the game have no list of the
+players of a game that is being made (`ss2_ui::lobby`, with its ready marks, is not used by the app); the host sees them on the
+PLAYERS page of the pause menu.
 
 ## A game of four (T08-119)
 
@@ -538,6 +561,47 @@ clean: lasting differences 96 / 111 / 33 / 57 to 1 / 0 / 0 / 0, worst late thing
 434 kB, the others within 1 %; in a normal fight (`5_6_skyislands`, 14 runs each) bytes and differences are as before. Not done: standalone parts
 of a snapshot (the late things were not a lost snapshot).
 
+T08-122 tools. `SS2_GUEST_LINK=phone` is a phone's link: 150 ms and 60 ms jitter each way, and 5 % of the packets lost in bursts of five on
+average (`Bursty` in `campaign_guest_tests.rs`: a good and a bad state with a chance at every packet to change, both directions, seeded). The
+boss tool (`SS2_DUO`) ends with a `HITS` line: how much of the boss's health the hits of each seat took and what he took back (the seat is the
+one whose turn it was at the hit, which is right for a bullet and not for a rocket in the air: those count for the host); the `DUO WHO` lines
+tell the same so far, the host's fire key, its camera, its health and whether the boss is open, and with a ride they name its rockets
+(`PlayerHelicopter#950`, seat, ammunition of the first two guns); `SS2_DUO_DIAG` also says what keeps the host's gun from firing (the cutscene
+lock, being alive, the weapons put down, the hands busy). `SS2_BOSSES_MUTE=1` makes the Transformer's helicopter pilot of the host fly and not
+shoot (so that what the guest's helicopter does can be seen alone), `SS2_BOSSES_QUIET=<seconds>` keeps the key up that long after a respawn,
+`SS2_BOSSES_TAP=1` makes a dead bot tap the fire key instead of holding it. The bot lets go of the fire key for a frame whenever the game says
+its hands are busy (`PlaySession::hands_busy`): the press that was held through a respawn or a restored chapter was spent on it, and the weapon
+waits for the next one, as it does for a person.
+
+### What the guest meets over a bad connection, leading (T08-122)
+
+`SS2_GUEST_DOES=guest`, `SS2_GUEST_LEVEL=all`, the bad link, 42 levels, 397 starts: join 0.5 to 1.1 s (median 0.6 s); 14,417 things came to him
+after being missed, 95 % within a second, the worst 0.9 s; 152 were still on the way at the end of a start and 22 went before they came; at most 163 ms
+behind and 549 kB/s; 70 lasting differences in 49 starts. Their causes, worst first: items and props that fall out of the level on the host (`5_2`
+item 973, `5_5` items 1208 and 1209, `2_3` prop 1537, `3_5` health item 374) and are never removed, so the two sides stand at different depths of
+the same endless fall (30 to 93 m; single player has the same leak; not seen); the guest who walks off the end of `2_4` falls 21 km (the tool's
+walker, not the link); script barriers of moving platforms 0.6 to 1.4 m off for 4 to 15 s (`2_3`, `2_4`, `5_1`, `6_3`: T08-116's known case);
+`Door001` collision 0.75 m low for 4 s at the start of `1_1` and `3_5`; the `Portal_01` collision of `5_1`; `5_2` the guest's shake counter of a
+switch (4 against 250); `7_7_mental` corpses beyond 150 m (host 1, guest 0, by design). Jumps: 6,317, of which 5,417 are the host's own; the other
+900 are fast enemies (Rhino 1.3 to 2.1 m, Simba, Neanderthal, Scorp, Lizard, Witch) after a lost snapshot; a guest-led clean link
+(`7_6`, `3_4`, `1_3`) has none. 14 levels did not end by their exit (`1_3`, `1_4`, `1_6`, `3_3`, `3_5`, `4_4`, `5_7`, `6_3`, `6_4`, `6_5`, `7_1`,
+`7_4`, `2_6`, and `7_7` which has no exit); the eight of them run with the host leading on a clean link end just the same, so it is the tool's
+walker (T07-099). The phone's link on `1_1`, `2_3`, `2_4`, `3_4`, `5_1`, `5_2`, `5_5`, `6_4`, `7_2`, `7_6`: join 0.97 s at most, late things 1.1 s at worst
+(one over a second), 236 ms behind, 439 kB/s, 31 lasting differences in 14 starts (same kinds), 781 enemy steps over 1 m not made by the host.
+
+Two helicopters, `6_5_bossarena`, `SS2_BOSSES_ONFOOT` and `SS2_BOSSES_VALVE` not set, so host and guest both fly and shoot: the boss dies at 210.7 s
+and the level is left at 216.7 s on the clean and the bad link alike; the host's shooters alone take 179.6 s; the guest's alone (host silent, on
+foot) never in 900 s: the six rockets of his first boarding take about 165 health each, and the bot never boards again. The guest's craft: no jump the
+host's had not made, 5 prediction corrections on the bad link (15 clean), 109 ms behind at most. Stand-ins: the mended helicopter, the refilled
+ammunition, the teleports of the tool.
+
+ZumZum (`2_6_bossarena`, `SS2_DUO_STAGE=hdie` at change 2, 3 or 4): 388 s because the host's gun does not fire after the script's respawn. The
+respawn press (the held fire key) is spent, the weapon waits for the next press (`hands_busy`), and the bot keeps the key down. With the key let
+go for a frame the fight ends in 51.7 s (host dies at change 2, 3 or 4), as the plain fight does. A lone shooter without any death takes 389 s (host) or 418 s
+(guest): with two players present each does 72 to 77 health a second (two thirds of the damage), he heals about 64 a second by the
+`(5999, 5000, 100)` cycle rule, and the heal is not scaled, in ours and in the original. Whether the original also spends a held key on a script's
+respawn is not known.
+
 ## Where the player can get to, and whether he can leave
 
 `crates/ss2-app/src/campaign_stuck_tests.rs` (T07-097) loads a level as the app does (from its start and from each chapter's
@@ -596,6 +660,26 @@ bodies are not in the way; a thing that a script gives or that stands behind som
 Half of the first oddities were the tool's own (a place only a crouch gets to must be started crouched, a walk down a steep
 slope is not a fall through it): look at one with `SS2_STUCK_TRACE` before believing it. What it prints is game content: keep
 it out of the repository.
+
+### Doors, and the way on through them (T07-099)
+
+Two data-gated tools (`campaign_doors_tests.rs`, `campaign_ways_tests.rs`, both children of `campaign_stuck_tests.rs`) and a switch of the
+arrivals tool answer whether a player can go on when doors, lifts and scripts stand in the way. The tools give a level's doors their real
+detection boxes first (`Driver::solid_doors`, as the app does with `door_render::make_solid`; the earlier flood saw a 1.6 m ball).
+
+| Tool | Gives |
+|---|---|
+| `every_door_opens` (`SS2_DOORS_LEVEL`) | one `DOOR` line per door: its model and place, locked or not, who may open it, the detection box (size and place along its axis) or `has no detection box`, whether it shut again, which scripts act on it, and a verdict from a real `PlaySession`: the player put 3 m before it on each side walks at it for `SS2_DOORS_SECONDS` (3): `opens`, `opens from one side (+ or - only)`, `opens once a script has run: [..]`, `never`, `never (scripts only lock or name it)` |
+| `every_chapter_goes_on` (`SS2_WAYS_LEVEL`) | for each chapter and the next one's place, a search in rounds: flood (walk, crouch, jump, run and jump), stop as soon as a try touches a door's box or an area a script waits for, act as the game would (an unlocked door opens, an area is entered, a thing he is near is picked, used or destroyed, every enemy dies), play `SS2_WAYS_ADVANCE` (4) seconds, and flood again from where the change is, carrying what stands on a moving part along with it. A door that waits for a script the search cannot bring about is named with what its script waits for. Lines: `WAYS ok`, `WAYS ok-IF-DOOR-OPENS` (the way exists once a named door has opened), `WAYS NOT REACHED` (the flood ended), `WAYS NOT COVERED` (the cap or the time stopped it), `WAYS LEVEL ENDED` (an event taken as done ended the level) |
+| `SS2_ARRIVE_DOORS=1` with `every_enemy_arrives` | `ARRIVE DOOR level from chapter: name #index at place: unlocked <t or never>, open <t or never>`: when the chapters' scripts first unlocked and opened each door |
+
+Variables of the ways tool: `SS2_WAYS_CHAPTER` (one chapter), `SS2_WAYS_PART` (`i/n`), `SS2_WAYS_CAP` (2500 cells, times the round), `SS2_WAYS_ROUNDS`
+(12), `SS2_WAYS_SECONDS` (900: after this a pair is `NOT COVERED`), `SS2_WAYS_SETTLE` (300 frames before the first flood).
+The doors tool also has `SS2_DOORS_ONLY` (a name) and `SS2_DOORS_CHAPTER`. `SS2_STUCK_SCRIPT` now prints the entities each name is bound to
+(`name=#index`) and takes `#index` as a name; `SS2_STUCK_SCRIPT_LINES` is how many lines it prints round each match. What it cannot do: a
+lift or mover moves only when a script plays it, so a ride is followed only when a script has run in the search; a thing a script waits for
+that is not in the list of what a player brings about is taken as done only after everything else was tried, one at a time and the nearest to the
+place first (`taken as done (not walked to)`): a pair that is `ok` only through those says so in its line.
 
 ## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
 
@@ -776,6 +860,22 @@ co-op host and so on), and which of them grew.
 | `again` | One level `SS2_EVENING_TIMES` (20) times over by each way of starting it again: Restart Level, a quick load, and the main menu and back. |
 
 `SS2_EVENING_ALL=1` also prints the lists that went up and down. Memory is asked of PowerShell, so the tool is for Windows.
+
+## What a level takes on the graphics card (`vram_tests`, T04-157)
+
+A tool, not a test: it enters levels one after another without a window and prints what the graphics card holds, by what holds it. It
+does nothing unless `SS2_VRAM` is set, needs the game data and a card, and runs through `cargo test --release -p ss2-app --lib vram --
+--ignored --nocapture --test-threads=1`. The graphics card is shared with `gpu` (T04-156): while the folder `gpu.busy` (in the scratch
+folder, or `SS2_GPU_BUSY_DIR`) exists the tool draws nothing, for at most 20 minutes.
+
+| `SS2_VRAM` | What it does |
+|---|---|
+| `levels` | For each tier of `SS2_VRAM_TIERS` (`low,medium,high,ultra`) and window size of `SS2_VRAM_SIZES` (`1920x1080,3840x2160`), with the anti-aliasing the tier gets, every level (or the `SS2_VRAM_LEVELS` named) through the loading screen, `SS2_VRAM_SECONDS` (4) seconds of play with every weapon and no damage. One line a level (CSV): the load time, the most the card held while the level loaded and when it had settled (the allocator's report, in MiB), the memory the card's driver reports for the process, and what the allocator holds split into textures, meshes, render targets, the interface's pictures and the rest. `SS2_VRAM_LABELS=1` adds the largest labels of each level; at the end it says what the menu holds after the last level against before the first. |
+| `stills` | A picture of each level at each tier (`SS2_VRAM_STILLS` is the folder, `SS2_VRAM_TAG` the first part of the names) with the player standing still for two seconds, to put two builds side by side. `SS2_KEEP_TOP_LEVELS=1` makes the build draw as it did before T04-157 (every level of a texture on the card, the sampler skipping the top ones, and a depth target of its own for the weapon): the pictures of a build with and without it must be the same. |
+
+`SS2_VIDEO_MEMORY_MIB=1024` makes the renderer believe the card has 1 GiB (the tier a new player starts on, the room for the level's
+textures and the multisampling follow it), and `SS2_GPU_REFUSE_OVER_MIB=64` refuses every object over 64 MiB as out of memory, without
+filling anything: how a small card is seen from a big one. The process's memory is asked of PowerShell, so the tool is for Windows.
 
 ## The boss fights
 
