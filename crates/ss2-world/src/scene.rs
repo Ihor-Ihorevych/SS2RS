@@ -332,8 +332,10 @@ pub struct BoneTrack {
 
 /// An animation already bound to the bones of one skeleton (RFC 0013 amendment 8). It loops: time wraps every
 /// [`SkeletalAnimation::duration`] seconds. Between keys translations are interpolated linearly and rotations
-/// spherically along the shorter arc (`docs/re/ans.md`, reader invariant 6); before the first and after the last key
-/// the nearest key is held.
+/// spherically along the shorter arc (`docs/re/ans.md`, reader invariant 6); before the first key the first is held, and
+/// after the last key the last is held when it plays once ([`SkeletalAnimation::local_pose_once`]), but a loop goes on
+/// from the last key to the first over the rest of its length (RFC 0013 amendment 69: the original's loop wraps from its
+/// last key to its first as it does between any two, and an animation is one frame longer than its last key).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletalAnimation {
     /// The animation's name, for messages and for choosing one.
@@ -350,11 +352,18 @@ impl SkeletalAnimation {
     /// skipped.
     pub fn local_pose(&self, skeleton: &SkeletonData, time: f32) -> Vec<BoneTransform> {
         let t = if time.is_finite() && self.duration > 0.0 {
-            time.rem_euclid(self.duration)
+            // A time a hair below a whole number of loops can round up to the length itself; that is the start (a wrapped
+            // time wraps to itself, which a pose shared by placements relies on).
+            let wrapped = time.rem_euclid(self.duration);
+            if wrapped >= self.duration {
+                0.0
+            } else {
+                wrapped
+            }
         } else {
             0.0
         };
-        self.pose_at(skeleton, t)
+        self.pose_in(skeleton, t, Some(self.duration))
     }
 
     /// Like [`SkeletalAnimation::local_pose`], but does not wrap: `time` is clamped to `[0, duration]` instead of
@@ -366,23 +375,24 @@ impl SkeletalAnimation {
         } else {
             0.0
         };
-        self.pose_at(skeleton, t)
+        self.pose_in(skeleton, t, None)
     }
 
-    /// The parent-relative pose at the already-wrapped-or-clamped local time `t`.
-    fn pose_at(&self, skeleton: &SkeletonData, t: f32) -> Vec<BoneTransform> {
+    /// The parent-relative pose at the already-wrapped-or-clamped local time `t`; `wraps` is the length of the loop the
+    /// time was wrapped in, `None` for a pass that is held at its end.
+    fn pose_in(&self, skeleton: &SkeletonData, t: f32, wraps: Option<f32>) -> Vec<BoneTransform> {
         let mut pose = skeleton.rest_pose();
         for track in &self.tracks {
             let Some(bone) = pose.get_mut(track.bone as usize) else {
                 continue;
             };
-            if let Some(v) = sample_keys(&track.translations, t, |a, b, u| {
+            if let Some(v) = sample_keys(&track.translations, t, wraps, |a, b, u| {
                 Vec3::from(a).lerp(Vec3::from(b), u).to_array()
             }) && v.iter().all(|c| c.is_finite())
             {
                 bone.translation = Vec3::from(v);
             }
-            if let Some(v) = sample_keys(&track.rotations, t, |a, b, u| {
+            if let Some(v) = sample_keys(&track.rotations, t, wraps, |a, b, u| {
                 Quat::from_array(a)
                     .normalize()
                     .slerp(Quat::from_array(b).normalize(), u)
@@ -459,9 +469,31 @@ impl AnimationPlayer {
     }
 }
 
-/// The value of `keys` at `time`: held before the first and after the last key, mixed by `mix` in between.
-fn sample_keys<T: Copy>(keys: &[AnimKey<T>], time: f32, mix: impl Fn(T, T, f32) -> T) -> Option<T> {
+/// The value of `keys` at `time`, mixed by `mix` between two keys. Before the first and after the last key the nearest
+/// is held, unless `wraps` gives the length of the loop `time` is in: a loop goes from its last key to its first over
+/// the rest of its length (T09-881), so that its end is followed by its start as any two keys are.
+fn sample_keys<T: Copy>(
+    keys: &[AnimKey<T>],
+    time: f32,
+    wraps: Option<f32>,
+    mix: impl Fn(T, T, f32) -> T,
+) -> Option<T> {
     let (first, last) = (keys.first()?, keys.last()?);
+    if let Some(length) = wraps
+        && keys.len() > 1
+        && (time >= last.time || time < first.time)
+    {
+        // The way round: from the last key to the end of the loop and on from the start to the first key.
+        let way = length - last.time + first.time;
+        if way > 0.0 {
+            let into = if time >= last.time {
+                time - last.time
+            } else {
+                time + length - last.time
+            };
+            return Some(mix(last.value, first.value, (into / way).clamp(0.0, 1.0)));
+        }
+    }
     if time <= first.time {
         return Some(first.value);
     }
@@ -2830,14 +2862,94 @@ mod skinned_tests {
             ],
         };
         let y = |t: f32| anim.local_pose(&bar.skeleton, t)[1].translation.y;
-        assert_eq!(y(0.5), 1.0, "before the first key");
+        let once = |t: f32| anim.local_pose_once(&bar.skeleton, t)[1].translation.y;
+        assert_eq!(once(0.5), 1.0, "before the first key");
         assert!((y(1.5) - 2.0).abs() < 1e-6);
-        assert_eq!(y(3.0), 3.0, "after the last key");
+        assert_eq!(
+            once(3.0),
+            3.0,
+            "after the last key, held when it plays once"
+        );
+        // A loop goes on from its last key (y 3 at 2 s) to its first (y 1 at 5 s, the first of the next pass).
+        assert!((y(3.0) - (3.0 - 2.0 / 3.0)).abs() < 1e-5, "{}", y(3.0));
+        assert!(
+            (y(0.5) - (3.0 - 2.0 * 5.0 / 6.0)).abs() < 1e-5,
+            "{}",
+            y(0.5)
+        );
         assert!((y(5.5) - 2.0).abs() < 1e-6, "wraps every 4 s");
         assert_eq!(
             anim.local_pose(&bar.skeleton, 1.5)[1].rotation,
             Quat::IDENTITY
         );
+    }
+
+    #[test]
+    fn a_loop_goes_from_its_last_key_to_its_first_without_holding_or_jumping() {
+        // T09-881: ten keys of a walk at 30 a second and one more frame, as the data has it: the end meets the start.
+        let bar = test_skinned_bar();
+        let key = |i: u32| AnimKey {
+            time: i as f32 / 30.0,
+            value: [0.0, i as f32, 0.0],
+        };
+        let anim = SkeletalAnimation {
+            name: "Walk".into(),
+            duration: 10.0 / 30.0,
+            tracks: vec![BoneTrack {
+                bone: 1,
+                translations: (0..10).map(key).collect(),
+                rotations: Vec::new(),
+            }],
+        };
+        let y = |t: f32| anim.local_pose(&bar.skeleton, t)[1].translation.y;
+        // The last key is 9, the first 0: the frame after the last is the first again, 10 frames on, so the pass between
+        // them runs 9 down to 0 in one frame: in that frame there is no hold, and the steps before it are as big.
+        let steps: Vec<f32> = (0..=40)
+            .map(|i| (y((i + 1) as f32 / 120.0) - y(i as f32 / 120.0)).abs())
+            .collect();
+        // A quarter of a frame: 9 down to 0 takes 4 steps of 2.25 in the last frame, up from 0.25 a step in the others.
+        assert!(steps[36..40].iter().all(|s| *s > 2.0), "{steps:?}");
+        assert!((y(9.5 / 30.0) - 4.5).abs() < 1e-4);
+        // At the wrap it is the first key.
+        assert!(y(10.0 / 30.0).abs() < 1e-4);
+        // Played once it holds the last.
+        let once = anim.local_pose_once(&bar.skeleton, 9.5 / 30.0)[1]
+            .translation
+            .y;
+        assert_eq!(once, 9.0);
+    }
+
+    #[test]
+    fn a_time_a_hair_before_a_whole_loop_is_the_start_and_wrapping_twice_changes_nothing() {
+        // T09-881: placements that share a pose wrap the time first; a time that rounds up to the length is the start.
+        let bar = test_skinned_bar();
+        let anim = SkeletalAnimation {
+            name: "Turn".into(),
+            duration: 1.5,
+            tracks: vec![BoneTrack {
+                bone: 1,
+                translations: vec![
+                    AnimKey {
+                        time: 0.0,
+                        value: [0.0, 0.0, 0.0],
+                    },
+                    AnimKey {
+                        time: 1.0,
+                        value: [0.0, 1.0, 0.1],
+                    },
+                ],
+                rotations: Vec::new(),
+            }],
+        };
+        for time in [-1e-9_f32, -3e-8, 1.5, 3.0, 1.499_999_9, 0.7, 14.9] {
+            let wrapped = if time.is_finite() {
+                time.rem_euclid(1.5)
+            } else {
+                0.0
+            };
+            let once_wrapped = anim.local_pose(&bar.skeleton, wrapped);
+            assert_eq!(anim.local_pose(&bar.skeleton, time), once_wrapped, "{time}");
+        }
     }
 
     #[test]
