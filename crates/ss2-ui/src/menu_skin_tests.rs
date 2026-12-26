@@ -599,6 +599,24 @@ fn the_question_is_drawn_over_the_screen_and_the_pointer_answers_it() {
 }
 
 #[test]
+fn the_main_menu_leads_to_the_telegram_group_and_stays_open() {
+    let mut menu = original();
+    let row = items(ScreenId::Title)
+        .iter()
+        .position(|i| i.label() == "TELEGRAM GROUP")
+        .expect("the row");
+    for _ in 0..row {
+        nav(&mut menu, NavInput::Down);
+    }
+    assert_eq!(
+        nav(&mut menu, NavInput::Activate),
+        vec![MenuCommand::OpenGroup]
+    );
+    assert_eq!(menu.screen(), ScreenId::Title);
+    assert!(menu.question().is_none());
+}
+
+#[test]
 fn the_original_main_menu_has_profile_settings_below_options() {
     let mut menu = original();
     let labels: Vec<_> = items(ScreenId::Title)

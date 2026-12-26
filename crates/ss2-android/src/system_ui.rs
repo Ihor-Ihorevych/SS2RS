@@ -184,6 +184,33 @@ fn read_insets(env: &mut Env, activity: &JObject) -> JniResult<SafeInsets> {
     })
 }
 
+/// Show `url` in the app the player has for it (T10-171): `Intent.ACTION_VIEW`, which the system answers with the browser or, for a
+/// Telegram address, with Telegram. An error when no app takes it (`ActivityNotFoundException`).
+fn view_link(env: &mut Env, activity: &JObject, url: &str) -> JniResult<()> {
+    let text = env.new_string(url)?;
+    let uri = env
+        .call_static_method(
+            jni_str!("android/net/Uri"),
+            jni_str!("parse"),
+            jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+            &[JValue::Object(&text)],
+        )?
+        .l()?;
+    let action = env.new_string("android.intent.action.VIEW")?;
+    let intent = env.new_object(
+        jni_str!("android/content/Intent"),
+        jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+        &[JValue::Object(&action), JValue::Object(&uri)],
+    )?;
+    env.call_method(
+        activity,
+        jni_str!("startActivity"),
+        jni_sig!("(Landroid/content/Intent;)V"),
+        &[JValue::Object(&intent)],
+    )?;
+    Ok(())
+}
+
 /// The text of the clipboard's first item (T08-086). Android lets only the app in front read it.
 fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>> {
     let service = env.new_string("clipboard")?;
@@ -405,6 +432,12 @@ impl SystemUi for AndroidSystemUi {
             answered += 1;
         }
         answered
+    }
+
+    fn open_link(&self, url: &str) -> bool {
+        with_activity(&self.app, |env, activity| view_link(env, activity, url))
+            .inspect_err(|error| tracing::warn!("the link was not opened: {error}"))
+            .is_ok()
     }
 
     fn clipboard_text(&self) -> Option<String> {
