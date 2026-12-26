@@ -64,7 +64,16 @@ struct Asks {
     all: bool,
     /// Seconds an enemy lives before the tool takes it away, so that the scripts go on.
     lives: f32,
+    /// T08-119: how many guests are there from the start (seats 1 to this number).
+    pack: usize,
+    /// T08-119: the guest dies at `dies` and so do all the other guests.
+    dies_all: bool,
+    /// T08-119: only the last guest of the pack ("Cy" of three) has `link`, the others have a clean one.
+    bad_last: bool,
 }
+
+/// The names of the guests of a pack.
+const PACK: [&str; 7] = ["Ann", "Bob", "Cy", "Dee", "Eve", "Fay", "Gus"];
 
 /// How a link is named.
 fn link_by(word: &str) -> LinkConfig {
@@ -218,6 +227,8 @@ struct Guest {
     said: usize,
     /// The most bytes in a second that reached him.
     bytes: u64,
+    /// T08-119: the bytes a second that reached him, in kilobytes, every half second.
+    rate: Vec<u32>,
     /// How far behind the host he draws the others, the most, microseconds.
     delay: u64,
     /// The seat he was given.
@@ -246,7 +257,11 @@ impl Guest {
         time: f32,
     ) {
         let input = self.play.as_ref().map_or_else(NetInput::default, |p| {
-            p.input(&self.s, self.rt.link().render_time_us())
+            p.input(
+                &self.s,
+                PlayerSlot(self.seat.unwrap_or(GUEST.0)),
+                self.rt.link().render_time_us(),
+            )
         });
         self.rt.frame(&mut self.s, &input, STEP, now);
         if let ConnState::Connected(slot) = self.rt.state() {
@@ -275,6 +290,9 @@ impl Guest {
         }
         let stats = self.rt.link().endpoint().stats();
         self.bytes = self.bytes.max(stats.bytes_in_per_sec);
+        if self.first.is_some() && self.frames.is_multiple_of(30) {
+            self.rate.push((stats.bytes_in_per_sec / 1000) as u32);
+        }
         self.delay = self.delay.max(stats.interpolation_delay_us);
     }
 
@@ -365,7 +383,11 @@ impl Guest {
 
     /// Where the things near him went in this frame.
     fn watch_moves(&mut self, host: &PlaySession, host_moved: &BTreeMap<EntityId, f32>, time: f32) {
-        let Some(me) = self.s.player_info(GUEST).map(|p| p.feet) else {
+        let Some(me) = self
+            .s
+            .player_info(PlayerSlot(self.seat.unwrap_or(GUEST.0)))
+            .map(|p| p.feet)
+        else {
             return;
         };
         // What the host moved far lately, by the guest's own ids.
@@ -1089,6 +1111,35 @@ struct Run {
     peak: usize,
     /// The tool keeps the guest at full health (T08-117 lets him be hurt).
     mend_guest: bool,
+    /// T08-119: what the host's loop cost, by how many guests were seated.
+    costs: BTreeMap<usize, Cost>,
+    /// T08-119: the start of the level has been looked at.
+    spread_done: bool,
+    /// T08-119: the kilobytes a second the host's link sent, every half second.
+    sent: Vec<u32>,
+}
+
+/// T08-119: the host's wall time in microseconds, one entry per frame, snapshot tick or game tick.
+#[derive(Default)]
+struct Cost {
+    frames: Vec<u32>,
+    sends: Vec<u32>,
+    steps: Vec<u32>,
+}
+
+/// The mean, the 99th percentile and the most of `v`.
+fn spread_of(v: &mut [u32]) -> String {
+    if v.is_empty() {
+        return "none".into();
+    }
+    v.sort_unstable();
+    let mean = v.iter().map(|x| u64::from(*x)).sum::<u64>() / v.len() as u64;
+    format!(
+        "mean {mean} p99 {} max {} ({} samples)",
+        v[(v.len() * 99 / 100).min(v.len() - 1)],
+        v[v.len() - 1],
+        v.len()
+    )
 }
 
 impl Run {
@@ -1113,6 +1164,13 @@ impl Run {
             let (clock, ht) = &mut hand;
             let ht = ht.take().expect("once");
             let boxed: Box<dyn Transport> = Box::new(ht);
+            // T08-119: the app has put its own limit (4) in when it started: a pack of more asks for a larger one.
+            if let Some(n) = std::env::var("SS2_GUEST_MAXP")
+                .ok()
+                .and_then(|n| n.parse::<u8>().ok())
+            {
+                crate::coop_net::set_max_players(n);
+            }
             a.coop = Some(CoopApp::host_for_test(
                 boxed,
                 AppClock::manual(clock.clone()),
@@ -1150,6 +1208,9 @@ impl Run {
             seeds: 100,
             peak: 0,
             mend_guest: true,
+            costs: BTreeMap::new(),
+            spread_done: false,
+            sent: Vec::new(),
         })
     }
 
@@ -1174,7 +1235,12 @@ impl Run {
         let s = guest_session(&levels, &self.level);
         let built = began.elapsed();
         self.seeds += 1;
-        let t = Impaired::new(self.net.node(), self.asks.link.clone(), self.seeds);
+        let cfg = if self.asks.bad_last && name != "Cy" {
+            LinkConfig::default()
+        } else {
+            self.asks.link.clone()
+        };
+        let t = Impaired::new(self.net.node(), cfg, self.seeds);
         let now = self.clock.load(Ordering::Relaxed);
         let rt = client_over(t, self.server, name, now);
         self.guests.push(Guest {
@@ -1188,6 +1254,7 @@ impl Run {
             moves: Moves::default(),
             said: 0,
             bytes: 0,
+            rate: Vec::new(),
             delay: 0,
             seat: None,
             built,
@@ -1205,8 +1272,72 @@ impl Run {
         let Some(now) = self.before_frame() else {
             return false;
         };
+        let began = Instant::now();
         let ok = self.d.frame();
+        self.note_cost(began.elapsed());
         self.after_frame(now, ok)
+    }
+
+    /// T08-119: what the host's frame cost, with this many guests seated.
+    fn note_cost(&mut self, wall: std::time::Duration) {
+        let Some(c) = self.d.a.coop.as_mut().and_then(|c| c.host_cost()) else {
+            return;
+        };
+        let n = self.guests.iter().filter(|g| g.seat.is_some()).count();
+        let e = self.costs.entry(n).or_default();
+        e.frames.push(wall.as_micros() as u32);
+        if c.sends > 0 {
+            e.sends.push((c.send_ns / u64::from(c.sends) / 1000) as u32);
+        }
+        if c.ticks > 0 {
+            e.steps.push((c.step_ns / u64::from(c.ticks) / 1000) as u32);
+        }
+    }
+
+    /// T08-119: where the seats stand, how far from each other and from the place, whether each has a floor under him.
+    fn spread(&self, tag: &str) {
+        let session = self.d.session();
+        let place = self
+            .g()
+            .current_chapter()
+            .and_then(|c| self.g().chapter_position(c));
+        let world = session.collision_world();
+        let mut seats = Vec::new();
+        let mut at = Vec::new();
+        for slot in session.seated() {
+            let Some(p) = session.player_info(slot) else {
+                continue;
+            };
+            let floor = floor_under(world, p.feet + Vec3::Y * 0.5, 3.0).is_some();
+            seats.push(format!(
+                "{}: {:.1} m from the place{}{}",
+                slot.0,
+                place.map_or(0.0, |q| q.distance(p.feet)),
+                if floor { "" } else { ", NO FLOOR" },
+                if p.alive { "" } else { ", dead" }
+            ));
+            if p.alive {
+                at.push((slot.0, p.feet));
+            }
+        }
+        let mut closest = (f32::MAX, 0, 0);
+        for (i, (a, pa)) in at.iter().enumerate() {
+            for (b, pb) in &at[i + 1..] {
+                let d = pa.distance(*pb);
+                if d < closest.0 {
+                    closest = (d, *a, *b);
+                }
+            }
+        }
+        eprintln!(
+            "GUEST SPREAD {} {tag} t={:.0} {}: seats {seats:?}; closest pair {:.2} m (seats {} and {})",
+            self.level,
+            self.time(),
+            self.chapter(),
+            closest.0,
+            closest.1,
+            closest.2
+        );
     }
 
     /// What comes before the host's frame: the clock goes on, a guest the tool keeps alive is mended. `None` when the
@@ -1218,12 +1349,17 @@ impl Run {
         }
         let now = self.clock.fetch_add(FRAME_US, Ordering::Relaxed) + FRAME_US;
         // A guest the tool keeps alive.
-        if self.mend_guest && self.guests.iter().any(|g| g.seat == Some(GUEST.0)) && !self.dying() {
+        if self.mend_guest && !self.dying() {
             let (h, a) = (ss2_game::player::MAX_HEALTH, ss2_game::player::MAX_ARMOR);
+            let seats: Vec<u8> = self.guests.iter().filter_map(|g| g.seat).collect();
             let session = &mut self.d.playing_mut().session;
-            let alive = session.player_info(GUEST).is_some_and(|p| p.alive);
-            if alive {
-                session.as_seat(GUEST, |s| s.set_vitals(h, a));
+            for seat in seats {
+                let alive = session
+                    .player_info(PlayerSlot(seat))
+                    .is_some_and(|p| p.alive);
+                if alive {
+                    session.as_seat(PlayerSlot(seat), |s| s.set_vitals(h, a));
+                }
             }
         }
         Some(now)
@@ -1294,6 +1430,9 @@ impl Run {
         } else {
             0.0
         };
+        if let Some(out) = self.d.a.coop.as_ref().and_then(|c| c.host_out_per_sec()) {
+            self.sent.push((out / 1000) as u32);
+        }
         let session = &self.d.playing().expect("playing").session;
         self.peak = self.peak.max(session.gameplay().alive_puppets().count());
         for g in &mut self.guests {
@@ -1358,6 +1497,14 @@ impl Run {
             }
         }
         for id in old {
+            if std::env::var_os("SS2_GUEST_KILLS").is_some() {
+                let g = self.g();
+                eprintln!(
+                    "GUEST KILL t={now:.0} {} born {:.0}",
+                    puppet_label(g, id),
+                    self.born.get(&id).copied().unwrap_or(0.0)
+                );
+            }
             self.kill(id);
             self.news = now;
         }
@@ -1390,6 +1537,14 @@ impl Run {
 
     /// What the tool does in a frame of its own.
     fn tend(&mut self) {
+        if !self.spread_done
+            && !self.guests.is_empty()
+            && self.guests.iter().all(|g| g.first.is_some())
+            && self.time() > 3.0
+        {
+            self.spread_done = true;
+            self.spread("start");
+        }
         self.chapter_changes();
         self.kill_old();
         let time = self.time();
@@ -1428,13 +1583,24 @@ impl Run {
         }
         if self.asks.dies > 0.0 && !self.died && time > self.asks.dies {
             self.died = true;
-            let alive = self.d.session().player_info(GUEST).is_some_and(|p| p.alive);
-            if alive {
-                eprintln!("GUEST the guest dies at {time:.0} s");
-                self.d
-                    .playing_mut()
-                    .session
-                    .as_seat(GUEST, |s| s.hurt_by_world(1.0e6));
+            let all: Vec<u8> = if self.asks.dies_all {
+                self.guests.iter().filter_map(|g| g.seat).collect()
+            } else {
+                vec![GUEST.0]
+            };
+            for seat in all {
+                let alive = self
+                    .d
+                    .session()
+                    .player_info(PlayerSlot(seat))
+                    .is_some_and(|p| p.alive);
+                if alive {
+                    eprintln!("GUEST the guest {seat} dies at {time:.0} s");
+                    self.d
+                        .playing_mut()
+                        .session
+                        .as_seat(PlayerSlot(seat), |s| s.hurt_by_world(1.0e6));
+                }
             }
         }
     }
@@ -1593,7 +1759,9 @@ impl Run {
     }
 
     fn run(&mut self) {
-        self.join("Ann");
+        for name in PACK.iter().take(self.asks.pack.max(1)) {
+            self.join(name);
+        }
         let most = self.asks.most;
         self.watch(3.0, most);
         while self.d.on_level() && self.time() < most {
@@ -1635,6 +1803,22 @@ impl Run {
             let g = &self.guests[i];
             self.report(g, "run");
         }
+        let mut sent = self.sent.clone();
+        eprintln!(
+            "GUEST SENT {}: kB a second out of the host, {}",
+            self.level,
+            spread_of(&mut sent)
+        );
+        for (n, c) in &mut self.costs {
+            eprintln!(
+                "GUEST COST {} with {n} guests: frame us {}; snapshots to all guests us {}; game step per tick us {}",
+                self.level,
+                spread_of(&mut c.frames),
+                spread_of(&mut c.sends),
+                spread_of(&mut c.steps)
+            );
+        }
+        self.spread("end");
     }
 
     /// The host reads its statistics for three seconds, as a player does; the guests go on.
@@ -1717,6 +1901,13 @@ impl Run {
             .iter()
             .map(|(k, (n, longest))| format!("{k} {n}x (longest {longest:.1} s)"))
             .collect();
+        let mut rate = g.rate.clone();
+        eprintln!(
+            "GUEST RATE {} {} {what}: kB a second to him, {}",
+            self.level,
+            g.name,
+            spread_of(&mut rate)
+        );
         let prediction = g.s.prediction_stats();
         eprintln!(
             "GUEST MOVES {} {} {what}: his own body moved at most {:.2} m in a frame; prediction {prediction:?}; slid {slid:?}; built in {:.1} s",
@@ -1812,6 +2003,12 @@ fn the_guest_meets_what_the_host_meets() {
         let given = std::env::var(key).ok();
         given.and_then(|v| v.parse().ok()).unwrap_or(or)
     };
+    // T08-119: the most players a host takes (2 to 8): a pack of up to seven guests needs eight.
+    if let Ok(n) = std::env::var("SS2_GUEST_MAXP")
+        && let Ok(n) = n.parse::<u8>()
+    {
+        crate::coop_net::set_max_players(n);
+    }
     let link = link_by(&std::env::var("SS2_GUEST_LINK").unwrap_or_default());
     let asks = Arc::new(Asks {
         link,
@@ -1821,6 +2018,9 @@ fn the_guest_meets_what_the_host_meets() {
         dies: number("SS2_GUEST_DIES", 0.0),
         all: std::env::var_os("SS2_GUEST_ALL").is_some(),
         lives: number("SS2_GUEST_LIVES", 6.0),
+        pack: number("SS2_GUEST_PACK", 1.0) as usize,
+        dies_all: std::env::var_os("SS2_GUEST_DIES_ALL").is_some(),
+        bad_last: std::env::var_os("SS2_GUEST_BAD_LAST").is_some(),
     });
     let only = std::env::var("SS2_GUEST_CHAPTER").ok();
     for level in super::sweep::asked_levels(&dir, &asked, "SS2_GUEST_PART") {

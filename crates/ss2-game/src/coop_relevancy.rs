@@ -299,6 +299,26 @@ pub fn near_any(players: &[PlayerNet], at: Vec3, radius: f32) -> bool {
     players.is_empty() || players.iter().any(|p| (p.feet - at).length() <= radius)
 }
 
+/// The bytes of every entity of the world as they are written this tick: the same for every viewer, so made once for all
+/// of them (T08-119).
+#[derive(Default)]
+pub struct Fresh {
+    pub(super) puppets: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) items: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) props: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Fresh {
+    /// The bytes of every entity of `net`.
+    pub(super) fn of(net: &WorldNet) -> Self {
+        Self {
+            puppets: net.puppets.iter().map(puppet_bytes).collect(),
+            items: net.items.iter().map(body_bytes).collect(),
+            props: net.props.iter().map(body_bytes).collect(),
+        }
+    }
+}
+
 pub(super) fn puppet_bytes(p: &crate::entities::replica::PuppetNet) -> (Vec<u8>, Vec<u8>) {
     let mut w = Writer::default();
     w.puppet(p);
@@ -375,7 +395,7 @@ impl ViewerState {
     }
 
     /// The first snapshot goes whole: remember all of it.
-    pub(super) fn begin(&mut self, net: &WorldNet) {
+    pub(super) fn begin(&mut self, net: &WorldNet, fresh: &Fresh) {
         self.started = true;
         self.snap = 1;
         self.sent.clear();
@@ -387,29 +407,28 @@ impl ViewerState {
         self.ack_seen = false;
         self.note_snapshot();
         let now = self.snap;
-        for p in &net.puppets {
-            let (record, blob) = puppet_bytes(p);
+        for (p, (record, blob)) in net.puppets.iter().zip(&fresh.puppets) {
             self.sent.insert(
                 p.id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record,
-                    blob,
+                    record: record.clone(),
+                    blob: blob.clone(),
                     pos: p.position,
                 },
             );
             self.roster.insert(p.id);
         }
-        for b in net.items.iter().chain(&net.props) {
-            let (record, blob) = body_bytes(b);
+        let bodies = fresh.items.iter().chain(&fresh.props);
+        for (b, (record, blob)) in net.items.iter().chain(&net.props).zip(bodies) {
             self.sent.insert(
                 b.id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record,
-                    blob,
+                    record: record.clone(),
+                    blob: blob.clone(),
                     pos: b.position,
                 },
             );
@@ -427,25 +446,29 @@ impl ViewerState {
     }
 
     /// T08-081: one more whole snapshot: counted as the next one, everything in it as sent.
-    pub(super) fn repeat_whole(&mut self, net: &WorldNet) {
+    pub(super) fn repeat_whole(&mut self, net: &WorldNet, fresh: &Fresh) {
         // Keeps the destroyed list: an earlier whole one may be the only one that arrives.
         self.advance(net);
         let now = self.snap;
         let all = net
             .puppets
             .iter()
-            .map(|p| (p.id, puppet_bytes(p), p.position));
-        let bodies = net.items.iter().chain(&net.props);
-        for (id, (record, blob), pos) in
-            all.chain(bodies.map(|b| (b.id, body_bytes(b), b.position)))
-        {
+            .zip(&fresh.puppets)
+            .map(|(p, bytes)| (p.id, bytes, p.position));
+        let bodies = net
+            .items
+            .iter()
+            .chain(&net.props)
+            .zip(fresh.items.iter().chain(&fresh.props))
+            .map(|(b, bytes)| (b.id, bytes, b.position));
+        for (id, (record, blob), pos) in all.chain(bodies) {
             self.sent.insert(
                 id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record,
-                    blob,
+                    record: record.clone(),
+                    blob: blob.clone(),
                     pos,
                 },
             );
@@ -483,6 +506,7 @@ impl ViewerState {
         &mut self,
         cfg: &Budget,
         net: &WorldNet,
+        fresh: &Fresh,
         players: &[PlayerNet],
         pool_bytes: usize,
         destroyed: Vec<EntityId>,
@@ -591,10 +615,8 @@ impl ViewerState {
                 may.push(cand);
             }
         };
-        // The fresh bytes of every entity, kept for the slots.
-        let fresh_p: Vec<(Vec<u8>, Vec<u8>)> = net.puppets.iter().map(puppet_bytes).collect();
-        let fresh_i: Vec<(Vec<u8>, Vec<u8>)> = net.items.iter().map(body_bytes).collect();
-        let fresh_r: Vec<(Vec<u8>, Vec<u8>)> = net.props.iter().map(body_bytes).collect();
+        // The fresh bytes of every entity, kept for the slots (the same for every viewer: made once, T08-119).
+        let (fresh_p, fresh_i, fresh_r) = (&fresh.puppets, &fresh.items, &fresh.props);
         for (i, p) in net.puppets.iter().enumerate() {
             let (record, blob) = fresh_p[i].clone();
             consider(
@@ -608,7 +630,7 @@ impl ViewerState {
                 p.urgent || !p.alive,
             );
         }
-        for (kind, list, fresh) in [(1, &net.items, &fresh_i), (2, &net.props, &fresh_r)] {
+        for (kind, list, fresh) in [(1, &net.items, fresh_i), (2, &net.props, fresh_r)] {
             for (i, b) in list.iter().enumerate() {
                 let (record, blob) = fresh[i].clone();
                 consider(kind, i, b.id, b.position, record, blob, 0, false);
@@ -639,7 +661,7 @@ impl ViewerState {
             (1, net.items.iter().map(|b| b.id).collect()),
             (2, net.props.iter().map(|b| b.id).collect()),
         ] {
-            let fresh = [&fresh_p, &fresh_i, &fresh_r][kind];
+            let fresh = [fresh_p, fresh_i, fresh_r][kind];
             for (i, id) in ids.iter().enumerate() {
                 let (record, blob) = self
                     .sent

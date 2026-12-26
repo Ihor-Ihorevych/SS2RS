@@ -33,6 +33,10 @@ mod onward;
 #[path = "coop_moments_tests.rs"]
 mod moments;
 
+/// T08-119: a game of four.
+#[path = "coop_four_tests.rs"]
+mod four;
+
 const DT: f32 = 1.0 / 60.0;
 const FRAME_US: u64 = 16_667;
 
