@@ -69,6 +69,9 @@ mod scenes;
 mod sweep;
 pub(super) use sweep::asked_levels;
 
+#[path = "reckless_tests.rs"]
+mod reckless;
+
 #[path = "save_audit_tests.rs"]
 mod audit;
 

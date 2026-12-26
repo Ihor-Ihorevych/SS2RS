@@ -1004,6 +1004,68 @@ What a column that differs from the 60 one means is in the roadmap line of T03-1
 the original does by frame on purpose. The game's own time is the script's (a frame is simulated for its real length, up
 to the 0.1 s step cap, T03-101), so at `h` the game's clock runs behind the script's: the "play time" rows show it.
 
+## A player who does what nobody plans for (`reckless_tests`, T12-028)
+
+`crates/ss2-app/src/reckless_tests.rs` plays a level the way people do in the first hour: seeded, with no window, through the keys, the mouse, the
+pad, the fingers and the window events a person has, in the real app loop. It runs and turns wildly, jumps off every edge, holds fire and
+changes weapon in the middle of a shot, a reload or a throw, throws a grenade and sets off a serious bomb at its own feet, presses use on
+everything and gets on rides, quick saves and quick loads at any moment (dead, falling, in a cutscene, in a ride, in the frame a level
+changes), loads an older save or one of another level, opens the pause menu and dives into every row of the options with the keys, the mouse
+and the pad, types into every text field (any character, 4,000 of them), opens the developer console and types real and unreal commands, loses
+and regains the focus, minimises and resizes the window, leaves to the main menu and starts another level, also while a level loads, quits,
+and lets time pass unevenly (a frame of 0 s, 0.25 s, 2 s or 30 s, and thirty frames of 1/240 s). Everything goes through input, except where
+the tool puts the player somewhere (told below). With `SS2_RECKLESS_COOP` the host is this player in a hosted game and up to three guests of the guest tool play as recklessly
+(they run, jump, shoot, change weapon, press every key, die, come and go, and the host changes the level while one of them is dead).
+
+What is **not** a person's input: every weapon and the ammunition to its cap every ten seconds (a player finds them); now and then the player
+is **put** next to a thing of the level (a ride, a door, a switch, an item, a spawner) or in the air 3 to 63 m over one, and next to a ride
+looking at it; another level is started by the app's own function for it (`start_loading`), and a level left for the main menu by `leave_game`
+(the clicks that do the same are made as well); an older quick save is written back to the quick save's place before F9 is pressed; one
+quick save at a moment of the tool's choice is read by a second app of the level and the two are compared (`SAVE`). The first three are named in the lines
+that `SS2_RECKLESS_LOG` prints. Sound is on (the audio engine on its headless device); the picture is not drawn (no renderer: a card that stops
+the app the frame it is given one is what an offscreen renderer of 64 by 64 gave here, which nobody has looked into).
+
+```sh
+SS2_RECKLESS_LEVEL=1_2_approachingvillage SS2_RECKLESS_SECONDS=90 SS2_RECKLESS_SEEDS=1-5 \
+  cargo test --release -p ss2-app --lib the_reckless_player -- --nocapture --test-threads=1
+```
+
+Build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true` to have the overflow and debug checks of a
+debug build at the speed of a release one (about 4 s of game time in 1 s). Needs the game data and does nothing without `SS2_RECKLESS_LEVEL`.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_RECKLESS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_RECKLESS_SECONDS` | game time of each run | 60 |
+| `SS2_RECKLESS_SEEDS` | `3`, `1,4,9` or `1-5` | 1 |
+| `SS2_RECKLESS_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_RECKLESS_UNTIL` | stop a run after this frame (to look at the state a find was made in) | none |
+| `SS2_RECKLESS_LOG` | tell every macro (put somewhere, another level, a save, a console line, a window event, a long frame) with its frame | off |
+| `SS2_RECKLESS_COOP` | the hosted game with reckless guests | off |
+| `SS2_RECKLESS_SAVES` | the most quick saves read by a second app in a run | 2 |
+| `SS2_RECKLESS_SILENT` | no audio engine | sound on |
+
+**Repeating a find:** a run is the level, the seed and the frame. The stream of what he does is made from the level and the seed alone, one draw for
+what a frame needs wherever the game is (the frames of a loading screen draw a fixed number), so two runs of the same build do the same; the line of a
+find says `seed` and `frame`, and `SS2_RECKLESS_UNTIL=<frame>` stops the run after it. A level that loads on another thread may be ready a frame
+earlier or later, which can move a run; a panic of that thread is told by the wait that follows it.
+
+| Line | Meaning |
+|---|---|
+| `PANIC` | a panic (also an overflow or an index error), with its place and what the game was doing |
+| `HANG` | no frame for five minutes: the process is ended (a loop cannot be caught) |
+| `NUMBER` | a position, a speed, a health or an armour that is not finite (the checks of the campaign sweep) |
+| `CAMERA` | no camera to look from: a position or an orientation that is not finite |
+| `UNDER` | alive 30 m under the level for ten seconds |
+| `STUCK` | dead for a minute of fire presses, a cutscene for a minute, a menu for two minutes of pressing everything, or, after the run, no way back to the game (Escape, Enter, fire, use in turn), or no way to move in any of four directions |
+| `SEAT` | in a seat for four minutes of use presses, or after the run, no way out of one |
+| `LOAD` | a level that never finished loading (and the last panic, if the loader's thread had one) |
+| `SLOW` | one frame that took five seconds |
+| `SAVE` | a quick save that does not load, or loads into another game (what differs is told; the app's own "Game loaded" line and a co-op seat's name are not) |
+| `ODD` | what looks odd and may hurt nobody: things outside the level's box, lists that only grew, a puppet that fell far, a player put into rock |
+
+What the lines say is game content: keep it out of the repository.
+
 ## A whole evening of play (`evening_tests`, T03-108)
 
 A tool, not a test: it plays in minutes what a run of the program does in hours, without a window, and prints what grows. It does
