@@ -5674,9 +5674,12 @@ impl App {
             && let Some(Phase::Playing(playing)) = &self.phase
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
-            playing
-                .team_notes
-                .draw(&mut self.draw_list, metrics.visible_area());
+            // T08-120: not under the score table, which says who is dead and is drawn over them.
+            if self.scoreboard.is_empty() {
+                playing
+                    .team_notes
+                    .draw(&mut self.draw_list, metrics.visible_area());
+            }
             self.draw_team_marks(metrics.visible_area());
             self.chat.draw(&mut self.draw_list);
         }

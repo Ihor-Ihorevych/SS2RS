@@ -629,6 +629,28 @@ fn when_the_rows_do_not_all_fit_the_tail_of_a_wrapped_line_is_shown() {
     assert_eq!(row_texts(&c), vec!["fghij", "kl"]);
 }
 
+/// T08-120: the end of a message whose beginning had no room was drawn at the top of the box, a lone "bridge!".
+#[test]
+fn an_older_line_that_does_not_fit_whole_is_left_out_and_not_shown_by_its_tail() {
+    let mut c = ChatBox::new(ChatConfig {
+        wrap_chars: 5,
+        max_rows: 3,
+        ..ChatConfig::default()
+    });
+    c.push(ChatKind::System, "", "abcdefghij");
+    c.push(ChatKind::System, "", "klmnopqrst");
+    assert_eq!(row_texts(&c), vec!["klmno", "pqrst"]);
+    // With room for both, both are shown.
+    let mut c = ChatBox::new(ChatConfig {
+        wrap_chars: 5,
+        max_rows: 4,
+        ..ChatConfig::default()
+    });
+    c.push(ChatKind::System, "", "abcdefghij");
+    c.push(ChatKind::System, "", "klmnopqrst");
+    assert_eq!(row_texts(&c), vec!["abcde", "fghij", "klmno", "pqrst"]);
+}
+
 #[test]
 fn typing_is_ignored_and_keys_give_nothing_while_the_input_is_closed() {
     let mut c = chat();
