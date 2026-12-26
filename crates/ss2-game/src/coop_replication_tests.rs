@@ -1224,20 +1224,14 @@ fn confirmed_entities_are_not_sent_again_but_unconfirmed_ones_are() {
         }
     }
     assert_eq!(later, 0, "nothing is sent again while confirmed");
-    // The same world without confirmations: after the lag everything is sent again.
+    // The same world for one who has confirmed nothing yet: everything goes each time (T08-125).
     let (mut host, _) = pair();
     run(&mut host, 90);
-    let mut resent = 0;
-    for n in 1..=30u32 {
-        let _ = snap_with_acks(&host, n, &[]);
-        if (2..=7).contains(&n) {
-            assert_eq!(sent_of(&host), 0, "no resend before the lag, snapshot {n}");
-        }
-        if n >= 8 {
-            resent += sent_of(&host);
-        }
+    for n in 1..=10u32 {
+        let bytes = snap_with_acks(&host, n, &[]);
+        assert_eq!(bytes[3], 0, "whole, snapshot {n}");
+        assert!(sent_of(&host) >= 5, "{}", sent_of(&host));
     }
-    assert!(resent >= 5, "unconfirmed records go again ({resent})");
 }
 
 #[test]
