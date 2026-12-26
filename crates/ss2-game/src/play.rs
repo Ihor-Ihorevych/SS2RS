@@ -1510,11 +1510,7 @@ impl PlaySession {
                     &self.walk,
                     &world,
                 );
-                self.ridden = if dt > 1.0e-4 {
-                    (self.walker.position - before_carry) / dt
-                } else {
-                    Vec3::ZERO
-                };
+                self.ridden = Self::way_of(before_carry, self.walker.position, dt);
                 // T09-205: the characters' bodies are in the way too.
                 bodies::walk_among(
                     &mut self.walker,

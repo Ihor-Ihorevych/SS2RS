@@ -56,16 +56,19 @@ impl Dwell {
 /// Stand-in: the original draws what it has stepped; this is ours.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Ahead {
-    last: Option<(u32, Mat4, Mat4)>,
+    /// The tick last seen, how many ticks the way from the first placement to the second took, and the two.
+    last: Option<(u32, u32, Mat4, Mat4)>,
 }
 
 impl Ahead {
     /// The matrix to draw when the game's tick `tick` has put the placement at `target`, `ticks` ticks (a part of one) ago.
     pub(crate) fn show(&mut self, target: Mat4, tick: u32, ticks: f32) -> Mat4 {
-        let (previous, current) = match self.last {
-            Some((seen, previous, current)) if seen == tick => (previous, current),
-            Some((_, _, current)) => (current, target),
-            None => (target, target),
+        let (took, previous, current) = match self.last {
+            Some((seen, took, previous, current)) if seen == tick => (took, previous, current),
+            // A frame longer than a tick has two or more of them in it: the way seen is that of all.
+            Some((seen, _, _, current)) if seen < tick => (tick - seen, current, target),
+            // The first, or the ticks began anew.
+            _ => (1, target, target),
         };
         // A placement the tick put far from where it was was put there (a script moved it): it is not carried on.
         let put = previous
@@ -74,8 +77,8 @@ impl Ahead {
             .distance(current.w_axis.truncate())
             > PUT;
         let previous = if put { current } else { previous };
-        self.last = Some((tick, previous, current));
-        let ticks = ticks.clamp(0.0, 1.0);
+        self.last = Some((tick, took, previous, current));
+        let ticks = ticks.clamp(0.0, 1.0) / took as f32;
         let (scale_p, turn_p, place_p) = previous.to_scale_rotation_translation();
         let (scale_c, turn_c, place_c) = current.to_scale_rotation_translation();
         // A part a script made to vanish has no scale to go on with.
@@ -202,6 +205,20 @@ mod tests {
             .iter()
             .fold((f32::MAX, f32::MIN), |(l, h), s| (l.min(*s), h.max(*s)));
         assert!(lo > 0.3 && hi < 0.55, "{steps:?}");
+        // At 40 frames a second a frame has one tick in it or two: the steps are as even.
+        let mut slow = Ahead::default();
+        let shown: Vec<f32> = (0..24)
+            .map(|frame| {
+                let time = frame as f32 * 1.5 + 0.25;
+                let tick = time as u32;
+                slow.show(at(tick as f32), tick, time.fract()).w_axis.x
+            })
+            .collect();
+        for w in shown.windows(2).skip(2) {
+            assert!((w[1] - w[0] - 1.5).abs() < 1e-3, "{shown:?}");
+        }
+        // Ticks that begin anew (another game) have no way behind them.
+        assert_eq!(slow.show(at(1.0), 1, 0.5).w_axis.x, 1.0);
         // One that stands is where it is.
         let mut still = Ahead::default();
         for tick in 0..6 {

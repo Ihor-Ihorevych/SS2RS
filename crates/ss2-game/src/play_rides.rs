@@ -1515,14 +1515,18 @@ impl PlaySession {
     }
 
     /// How fast the ride's view target moved in a step of `dt` that began with it at `from`, metres a second (T09-882): what the
-    /// view is drawn on by, as far as a co-op host's frame is past the step. Zero for a jump of more than 80 m/s (a ride that was
-    /// put somewhere) and where there is no rig.
+    /// view is drawn on by, as far as a co-op host's frame is past the step. Zero where there is no rig.
     pub(super) fn ride_way(&self, from: Option<Vec3>, dt: f32) -> Vec3 {
-        let Some(((to, _), from)) = self.ride_rig().zip(from) else {
-            return Vec3::ZERO;
-        };
+        self.ride_rig()
+            .zip(from)
+            .map_or(Vec3::ZERO, |((to, _), from)| Self::way_of(from, to, dt))
+    }
+
+    /// The speed of a way from `from` to `to` in `dt` seconds; zero for one so fast that it was put there (more than 2.5 m in
+    /// a tick, as the parts of a mover are drawn).
+    pub(super) fn way_of(from: Vec3, to: Vec3, dt: f32) -> Vec3 {
         let way = (to - from) / dt.max(1.0e-4);
-        if way.is_finite() && way.length() < 80.0 {
+        if way.is_finite() && way.length() < 150.0 {
             way
         } else {
             Vec3::ZERO
