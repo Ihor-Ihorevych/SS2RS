@@ -2,7 +2,9 @@
 //!
 //! With any active bloom the world is drawn into an intermediate texture ([`BloomGpu::scene`]); each [`Bloom`] then
 //! runs the original's chain on it in turn, adding onto it, so a later bloom sees an earlier one's result; finally the
-//! intermediate is copied to the frame, under the 2D overlay. All of it works in the values the frame stores (on an
+//! intermediate is copied to the frame, under the 2D overlay. When the frame is itself a texture the chain can read (the
+//! picture FXAA reads, the render-scale target), the world is drawn into it and the chain adds onto it
+//! ([`BloomGpu::encode_onto`]): no intermediate and no copy (T04-156). All of it works in the values the frame stores (on an
 //! sRGB target through a view without the sRGB decoding), as the original's 8-bit back buffer does. Per bloom:
 //!
 //! 1. `intensity = clamp(fade * strength * bias, 0, 2)`, where `bias` is the video option `efx_fBloomBias`
@@ -294,12 +296,16 @@ impl BloomGpu {
 
     /// Make (or remake, for a new `size`) the texture the world is drawn into and the chain's steps; `false` when
     /// the bloom cannot be had (the driver refused a pipeline or a texture: it is logged once, and the picture goes on
-    /// without bloom). Call it before [`BloomGpu::scene`] and [`BloomGpu::encode`].
-    pub(crate) fn ready(&mut self, device: &wgpu::Device, size: (u32, u32)) -> bool {
+    /// without bloom). Call it before [`BloomGpu::scene`] and [`BloomGpu::encode`]. With `onto` (the world is drawn into a
+    /// texture of the frame's own, [`BloomGpu::encode_onto`]) there is no intermediate texture, and one that was made is let go.
+    pub(crate) fn ready(&mut self, device: &wgpu::Device, size: (u32, u32), onto: bool) -> bool {
         if !self.ok {
             return false;
         }
-        self.ok = self.make_textures(device, size);
+        if onto {
+            self.scene = None;
+        }
+        self.ok = self.make_textures(device, size, !onto);
         if !self.ok {
             self.scene = None;
             self.steps.clear();
@@ -308,8 +314,8 @@ impl BloomGpu {
         self.ok
     }
 
-    fn make_textures(&mut self, device: &wgpu::Device, size: (u32, u32)) -> bool {
-        if self.scene.as_ref().is_none_or(|t| t.size != size) {
+    fn make_textures(&mut self, device: &wgpu::Device, size: (u32, u32), with_scene: bool) -> bool {
+        if with_scene && self.scene.as_ref().is_none_or(|t| t.size != size) {
             let stored = self.format.remove_srgb_suffix();
             let Some(texture) = crate::guarded::texture(
                 device,
@@ -369,29 +375,66 @@ impl BloomGpu {
         blooms: &[Bloom],
         bias: f32,
     ) {
+        let scene = self.scene.as_ref().expect("made by ready").stored.clone();
+        self.encode_chain((device, queue), encoder, &scene, size, blooms, bias);
+        let scene = &self.scene.as_ref().expect("made by ready").framed;
+        let group = self.groups.next(device, queue, scene, Params::new(size));
+        draw(encoder, frame, &self.copy, &group, Some(wgpu::Color::BLACK));
+    }
+
+    /// The blooms on a picture the world was drawn into (made by [`BloomGpu::ready`] with `onto`): `picture`, a texture
+    /// of the frame's size in the format the frame stores, which the chain reads and adds onto. What
+    /// [`BloomGpu::encode`] does without its copy, so the picture is the same.
+    pub(crate) fn encode_onto(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        picture: &wgpu::TextureView,
+        size: (u32, u32),
+        blooms: &[Bloom],
+        bias: f32,
+    ) {
+        self.encode_chain((device, queue), encoder, picture, size, blooms, bias);
+    }
+
+    fn encode_chain(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        size: (u32, u32),
+        blooms: &[Bloom],
+        bias: f32,
+    ) {
         self.groups.taken = 0;
         let big_enough = size.0 >= 32 && size.1 >= 32;
         for bloom in blooms.iter().filter(|_| big_enough) {
             let Some(intensity) = intensity(bloom, bias) else {
                 continue;
             };
-            self.encode_one((device, queue), encoder, bloom, intensity, bias, size);
+            self.encode_one(
+                (device, queue),
+                encoder,
+                scene,
+                bloom,
+                intensity,
+                bias,
+                size,
+            );
         }
-        let scene = &self.scene.as_ref().expect("made by ready").framed;
-        let group = self.groups.next(device, queue, scene, Params::new(size));
-        draw(encoder, frame, &self.copy, &group, Some(wgpu::Color::BLACK));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn encode_one(
         &mut self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
         bloom: &Bloom,
         intensity: f32,
         bias: f32,
         size: (u32, u32),
     ) {
-        let scene = &self.scene.as_ref().expect("made by encode").stored;
         let mut source = (scene, size);
         for step in &self.steps {
             let params = Params::new(source.1);

@@ -178,6 +178,11 @@ impl FxaaGpu {
         self.scene.as_ref().expect("made above").framed.clone()
     }
 
+    /// Whether [`FxaaGpu::scene`] gives a texture of its own (and not the frame it was handed).
+    pub(crate) fn has_scene(&self) -> bool {
+        self.ok && self.scene.is_some()
+    }
+
     /// The size of the texture the world was last drawn into (test only).
     #[cfg(test)]
     pub(crate) fn scene_size_for_tests(&self) -> Option<(u32, u32)> {
