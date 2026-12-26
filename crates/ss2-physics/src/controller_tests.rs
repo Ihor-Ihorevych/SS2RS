@@ -2370,3 +2370,226 @@ fn a_body_that_presses_into_a_corner_falls_as_fast_as_one_beside_it() {
         }
     }
 }
+
+/// T07-100: a slab that goes at `velocity`, stepped as a game steps a lift: the slab moves, then the walker is carried
+/// and told how fast the ground goes, then he walks.
+struct Ride {
+    world: QueryWorld,
+    slab: crate::query::DynamicCollider,
+    velocity: Vec3,
+    /// How far the slab has gone.
+    gone: Vec3,
+}
+
+impl Ride {
+    fn new(top: f32, velocity: Vec3) -> Self {
+        let mut world = world(&[floor()]);
+        let slab = slab(top);
+        world.set_dynamic(vec![slab]);
+        Self {
+            world,
+            slab,
+            velocity,
+            gone: Vec3::ZERO,
+        }
+    }
+
+    fn step(&mut self, walker: &mut Walker, input: &WalkInput) {
+        let cfg = WalkConfig::PROVISIONAL;
+        let moved = self.velocity * DT;
+        self.gone += moved;
+        self.slab.position += moved;
+        self.world.set_dynamic(vec![self.slab]);
+        let on_it = |c| c == self.slab.id;
+        let mut ground = Vec3::ZERO;
+        if walker.grounded && walker.ground_collider().is_some_and(on_it) {
+            walker.ride(&self.world, &cfg, moved);
+            ground = self.velocity;
+        } else if walker.picked_up(&self.world, &cfg, moved.y, on_it) {
+            ground = self.velocity;
+        }
+        walker.set_ground_velocity(ground);
+        walker.step(&self.world, &cfg, GRAVITY, input, DT);
+    }
+
+    /// Where on the slab he is, against where he stood on it at the start.
+    fn off(&self, walker: &Walker, from: Vec3) -> Vec3 {
+        walker.position - self.gone - from
+    }
+}
+
+fn stands_on_a_slab(top: f32, velocity: Vec3) -> (Ride, Walker) {
+    let ride = Ride::new(top, velocity);
+    let mut p = Walker::new(Vec3::new(0.0, top + 0.1, 0.0));
+    run(&ride.world, &mut p, &WalkInput::default(), 0.5);
+    assert!(p.grounded && p.ground_collider().is_some());
+    (ride, p)
+}
+
+fn jumps() -> WalkInput {
+    WalkInput {
+        jump: true,
+        ..WalkInput::default()
+    }
+}
+
+#[test]
+fn a_jump_on_moving_ground_lands_where_it_began_on_it() {
+    let (mut ride, mut p) = stands_on_a_slab(1.0, Vec3::new(6.0, 0.0, -3.0));
+    let from = p.position;
+    for hop in 0..4 {
+        let mut air = 0;
+        for i in 0..60 {
+            ride.step(
+                &mut p,
+                &if i == 0 {
+                    jumps()
+                } else {
+                    WalkInput::default()
+                },
+            );
+            air += u32::from(!p.grounded);
+        }
+        assert!(air > 30, "he did jump: {air} frames");
+        assert!(p.grounded && p.ground_collider().is_some(), "hop {hop}");
+        let off = ride.off(&p, from);
+        // The slab would have gone 4.5 m from under him in each.
+        assert!(off.length() < 0.1, "hop {hop}: {off}");
+        assert!(
+            p.velocity.length() < 0.01,
+            "he slides on it: {}",
+            p.velocity
+        );
+    }
+}
+
+#[test]
+fn a_body_that_leaves_moving_ground_takes_its_speed_along_and_loses_it_where_it_lands() {
+    let (mut ride, mut p) = stands_on_a_slab(1.0, Vec3::new(5.0, 0.0, 0.0));
+    // He walks off its side, away from the way it goes.
+    for _ in 0..60 {
+        ride.step(&mut p, &forward());
+        if !p.grounded {
+            break;
+        }
+    }
+    assert!(!p.grounded);
+    assert!((p.velocity.x - 5.0).abs() < 0.01, "{}", p.velocity);
+    // On the floor its friction stops him.
+    for _ in 0..90 {
+        ride.step(&mut p, &WalkInput::default());
+    }
+    assert!(p.grounded && p.ground_collider().is_none());
+    assert!(p.velocity.length() < 0.01, "{}", p.velocity);
+}
+
+#[test]
+fn a_jump_onto_moving_ground_is_not_carried_twice() {
+    // He comes down on the slab at rest in the world: it goes away under him, and he goes with it once its friction
+    // has brought him to its speed.
+    let mut ride = Ride::new(1.0, Vec3::new(3.0, 0.0, 0.0));
+    let mut p = Walker::new(Vec3::new(1.0, 1.6, 0.0));
+    for _ in 0..40 {
+        ride.step(&mut p, &WalkInput::default());
+    }
+    assert!(p.grounded && p.ground_collider().is_some());
+    let at = ride.off(&p, Vec3::ZERO).x;
+    for _ in 0..40 {
+        ride.step(&mut p, &WalkInput::default());
+    }
+    assert!((ride.off(&p, Vec3::ZERO).x - at).abs() < 0.01);
+    assert!(at < 0.7, "the slab slid on under him as he landed: {at}");
+}
+
+#[test]
+fn ground_that_rises_as_fast_as_he_jumps_does_not_go_through_him() {
+    for speed in [4.0, 6.0, 9.0, 16.0, 19.0] {
+        let (mut ride, mut p) = stands_on_a_slab(1.0, Vec3::new(0.0, speed, 0.0));
+        // The floor of a lift is a plate he is through in a frame.
+        ride.slab.shape = Shape::Box {
+            half_extents: Vec3::new(2.0, 0.02, 2.0),
+        };
+        ride.slab.position.y = 1.0 - 0.02;
+        let from = p.position;
+        for i in 0..120 {
+            ride.step(
+                &mut p,
+                &if i % 30 == 5 {
+                    jumps()
+                } else {
+                    WalkInput::default()
+                },
+            );
+            let off = ride.off(&p, from).y;
+            assert!(off > -0.02, "{speed} m/s: {off} m in it after {i} frames");
+        }
+        for _ in 0..60 {
+            ride.step(&mut p, &WalkInput::default());
+        }
+        assert!(p.grounded && p.ground_collider().is_some(), "{speed} m/s");
+        assert!(ride.off(&p, from).length() < 0.02, "{speed} m/s");
+    }
+}
+
+#[test]
+fn rising_planks_with_a_gap_under_him_pick_him_up() {
+    let mut w = world(&[]);
+    let plank = |id, x| crate::query::DynamicCollider {
+        id: crate::query::ColliderId(id),
+        shape: Shape::Box {
+            half_extents: Vec3::new(1.0, 0.02, 2.0),
+        },
+        position: Vec3::new(x, 0.98, 0.0),
+        ..slab(1.0)
+    };
+    w.set_dynamic(vec![plank(7, -1.05), plank(8, 1.05)]);
+    // The planks have come up by 0.3 m, past his feet.
+    let mut p = Walker::new(Vec3::new(0.0, 0.8, 0.0));
+    p.launch(Vec3::new(0.0, -5.0, 0.0), AirControl::default());
+    assert!(p.picked_up(&w, &WalkConfig::PROVISIONAL, 0.3, |_| true));
+    assert!(
+        p.grounded && (p.position.y - 1.0).abs() < 0.02,
+        "{}",
+        p.position
+    );
+}
+
+#[test]
+fn a_body_that_was_put_on_a_floor_finds_it() {
+    let (ride, stood) = stands_on_a_slab(1.0, Vec3::ZERO);
+    let cfg = WalkConfig::PROVISIONAL;
+    // As far off as the rounding of a snapshot puts him, over the floor and in it.
+    for off in [-1.0 / 128.0, 1.0 / 128.0] {
+        let mut p = Walker::new(stood.position + Vec3::Y * off);
+        assert!(
+            !p.find_floor(&ride.world, &cfg, 1.0 / 64.0),
+            "he does not stand"
+        );
+        p.grounded = true;
+        assert!(p.find_floor(&ride.world, &cfg, 1.0 / 64.0));
+        assert_eq!(p.ground_collider(), stood.ground_collider());
+        assert!((p.position - stood.position).length() < 2.0e-3, "{off}");
+    }
+    let mut p = Walker::new(stood.position + Vec3::Y);
+    p.grounded = true;
+    assert!(
+        !p.find_floor(&ride.world, &cfg, 1.0 / 64.0),
+        "too far under him"
+    );
+}
+
+#[test]
+fn ground_that_was_put_elsewhere_or_a_pad_throws_nobody() {
+    let (_, mut p) = stands_on_a_slab(1.0, Vec3::ZERO);
+    p.set_ground_velocity(Vec3::new(FASTEST_GROUND * 1.1, 0.0, 0.0));
+    let w = world(&[]);
+    p.step(&w, &WalkConfig::PROVISIONAL, GRAVITY, &jumps(), DT);
+    assert!(!p.grounded && p.velocity.x == 0.0, "{}", p.velocity);
+    // A pad's throw is its own speed, whatever the ground did.
+    let (_, mut p) = stands_on_a_slab(1.0, Vec3::ZERO);
+    p.set_ground_velocity(Vec3::new(5.0, 0.0, 0.0));
+    let up = Vec3::new(0.0, 12.0, 0.0);
+    p.launch(up, AirControl::default());
+    p.set_ground_velocity(Vec3::ZERO);
+    assert_eq!(p.velocity, up);
+}

@@ -13,7 +13,8 @@
 //!   eye was drawn and where it now is is kept as a visual offset that decays ([`SMOOTH_TAU`], never
 //!   faster than [`SLIDE_SPEED`] while it is small). [`PlaySession::feet`] and [`PlaySession::camera`] are
 //!   the true predicted place (shots leave from it); only [`PlaySession::rendered_camera`] adds the offset.
-//!   Past [`SNAP_DISTANCE`] (a respawn, a teleport) the player is put at the host's place at once. The view
+//!   Past [`SNAP_DISTANCE`] (a respawn, a teleport) the player is put at the host's place at once, without that
+//!   offset, and the inputs the host has not seen are replayed from there. The view
 //!   angles are never corrected: the mouse wins. Nothing a replayed step does is seen or heard a second
 //!   time (`Feel`).
 //! * Each frame, [`PlaySession::set_render_time_us`] with `server_time - interpolation_delay`
@@ -403,7 +404,13 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     let Some(stored) = confirmed else {
         // Nothing to compare with (before the first input, or the ring has moved on).
         if (s.walker.position - host.feet).length() > SNAP_DISTANCE {
-            snap(s, pred, host, (s.walker.position - host.feet).length());
+            snap(
+                s,
+                pred,
+                acked,
+                host,
+                (s.walker.position - host.feet).length(),
+            );
         }
         return;
     };
@@ -422,7 +429,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     let error = position_error(stored.walker.position, host.feet);
     let velocity_error = (stored.walker.velocity - host.velocity).length();
     if error > SNAP_DISTANCE {
-        snap(s, pred, host, error);
+        snap(s, pred, acked, host, error);
         return;
     }
     if error <= POSITION_TOLERANCE && velocity_error <= VELOCITY_TOLERANCE {
@@ -526,11 +533,30 @@ fn rewind_position(predicted: Vec3, host: Vec3) -> Vec3 {
     )
 }
 
-fn snap(s: &mut PlaySession, pred: &mut Prediction, host: &PlayerNet, error: f32) {
+/// Put the player where the host had him after its input `acked`, and run what the host has not seen yet from there.
+/// Without those steps he would stand where the host had him a round trip ago: on a lift that goes faster than
+/// [`SNAP_DISTANCE`] in a round trip that is far off again, so every snapshot put him back and he hung over the
+/// lift, or fell under it, until it stopped (T07-100).
+fn snap(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: &PlayerNet, error: f32) {
     s.teleport(host.feet);
     s.walker.velocity = host.velocity;
     s.walker.grounded = host.grounded;
-    pred.history.clear();
+    s.mechanisms_for(acked, true);
+    s.walker.find_floor(&s.physics, &s.walk, POSITION_UNIT);
+    s.stand_at(acked);
+    while pred.history.front().is_some_and(|e| e.tick <= acked) {
+        pred.history.pop_front();
+    }
+    // A full ring has lost steps the host has not seen: what is left does not begin here.
+    if pred.history.len() >= HISTORY {
+        pred.history.clear();
+    }
+    for entry in &mut pred.history {
+        replay_step(s, entry.tick, &entry.input, entry.dt);
+        entry.walker = s.walker.clone();
+        entry.grip = s.grip.clone();
+    }
+    s.camera.set_position(s.walker.eye(&s.walk));
     pred.base = None;
     pred.offset = Vec3::ZERO;
     pred.note_correction(error, true);
@@ -628,7 +654,12 @@ impl PlaySession {
     fn stand_at(&mut self, tick: u32) {
         self.mechanisms_for(tick, true);
         let ground = self.walker.ground_collider();
-        self.rider = self.gameplay.rider_on(ground);
+        // In the air: the part he left, where it is now (T07-100).
+        self.rider = if self.walker.grounded {
+            self.gameplay.rider_on(ground)
+        } else {
+            self.rider.and_then(|on| self.gameplay.ride_again(on))
+        };
         self.door_rider = self.gameplay.door_rider_on(ground, self.walker.position);
     }
 
