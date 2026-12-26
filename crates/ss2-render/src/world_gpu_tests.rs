@@ -2584,6 +2584,42 @@ fn a_bright_square_glows_past_its_edge_and_a_zero_fade_adds_nothing() {
     assert_eq!(off.pixels, plain.pixels);
 }
 
+/// T04-156: a bloom added onto the texture the world was drawn into (the render-scale target, the picture FXAA reads) is the
+/// picture of the old way, an intermediate texture and a copy of it.
+#[test]
+fn a_bloom_added_onto_the_picture_is_the_one_that_was_copied() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((256, 256)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![batch(mesh, [1.0; 4], -3.0)]).unwrap();
+    r.set_blooms(&[test_bloom(1.0, 2.0), test_bloom(0.7, 0.0)])
+        .unwrap();
+    let black = Color([0.0, 0.0, 0.0, 1.0]);
+    // Each way of drawing that has a texture of its own to draw the world into: the render scale, FXAA, both.
+    for (scale, fxaa) in [(0.5, false), (1.0, true), (0.75, true)] {
+        r.set_render_scale(scale);
+        r.set_fxaa(fxaa);
+        r.set_bloom_copies_for_tests(true);
+        let copied = r.render_world_to_image(&camera(), None, black).unwrap();
+        r.set_bloom_copies_for_tests(false);
+        let onto = r.render_world_to_image(&camera(), None, black).unwrap();
+        assert!(
+            copied.pixels == onto.pixels,
+            "scale {scale}, fxaa {fxaa}: the same picture"
+        );
+        let plain = {
+            r.set_blooms(&[]).unwrap();
+            let p = r.render_world_to_image(&camera(), None, black).unwrap();
+            r.set_blooms(&[test_bloom(1.0, 2.0), test_bloom(0.7, 0.0)])
+                .unwrap();
+            p
+        };
+        assert_ne!(plain.pixels, onto.pixels, "the bloom is in it");
+    }
+}
+
 #[test]
 fn with_the_sky_fog_option_the_sky_takes_the_flat_fog_colour_only_while_there_is_fog() {
     let _gpu = gpu_test_guard();

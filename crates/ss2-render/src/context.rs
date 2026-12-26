@@ -196,6 +196,9 @@ pub struct Renderer {
     blooms: Vec<Bloom>,
     /// The video option scaling every bloom ([`Renderer::set_bloom_bias`]).
     bloom_bias: f32,
+    /// A test draws the bloom the way it was drawn before T04-156 (an intermediate texture, copied at the end) to see that
+    /// the picture is the same.
+    bloom_copies: bool,
     /// The display gamma ramp pass and the ramp in force ([`Renderer::set_gamma_ramp`]).
     gamma: GammaGpu,
     gamma_ramp: GammaRamp,
@@ -467,6 +470,7 @@ impl Renderer {
             bloom,
             blooms: Vec::new(),
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
+            bloom_copies: false,
             gamma,
             gamma_ramp: GammaRamp::default(),
             color_correction: None,
@@ -1538,22 +1542,25 @@ impl Renderer {
                 // Smoothed at the size it was drawn at (T04-151): the pass reads and writes the pixels of the picture
                 // that exist, a share of the window's own (a third of them at 0.6), and the upscale carries the result.
                 let scene = fxaa.scene(&self.device, world_size, &target_view);
-                self.encode_world_pass(encoder, &scene, world_size, camera, clear);
+                let own = fxaa.has_scene();
+                self.encode_world_pass(encoder, &scene, world_size, camera, clear, own);
                 if let Some(fxaa) = &self.fxaa_gpu {
                     fxaa.encode(&self.device, &self.queue, encoder, &target_view);
                 }
             } else {
-                self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
+                // The scaled target is a texture of its own: the bloom may add onto it.
+                self.encode_world_pass(encoder, &target_view, world_size, camera, clear, true);
             }
             self.blit_scaled_target(encoder, view, size);
         } else if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
             let scene = fxaa.scene(&self.device, size, view);
-            self.encode_world_pass(encoder, &scene, size, camera, clear);
+            let own = fxaa.has_scene();
+            self.encode_world_pass(encoder, &scene, size, camera, clear, own);
             if let Some(fxaa) = &self.fxaa_gpu {
                 fxaa.encode(&self.device, &self.queue, encoder, view);
             }
         } else {
-            self.encode_world_pass(encoder, view, size, camera, clear);
+            self.encode_world_pass(encoder, view, size, camera, clear, false);
         }
         None
     }
@@ -1561,7 +1568,9 @@ impl Renderer {
     /// The world, then the view model on top of it, then the bloom (if any) into `view` at `size`, with no
     /// render-scale upscale: either straight into `view`, or into the bloom's own scene texture with the bloom result
     /// copied to `view`. The view model is drawn before the bloom, as the original queues the held weapon before its
-    /// post-processing effects, so its glowing parts glow too (RFC 0013 amendment 20).
+    /// post-processing effects, so its glowing parts glow too (RFC 0013 amendment 20). `readable`: `view` is a texture of
+    /// its own that passes can read (not the window's picture), in the frame's format: the bloom then needs no texture of
+    /// its own and no copy of its result (T04-156), which for a frame stored without sRGB decoding gives the same picture.
     fn encode_world_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1569,8 +1578,10 @@ impl Renderer {
         size: (u32, u32),
         camera: &Camera,
         clear: wgpu::Color,
+        readable: bool,
     ) {
-        if self.blooms.is_empty() || !self.bloom.ready(&self.device, size) {
+        let onto = readable && !self.format.is_srgb() && !self.bloom_copies;
+        if self.blooms.is_empty() || !self.bloom.ready(&self.device, size, onto) {
             self.world.encode(
                 &self.device,
                 &self.queue,
@@ -1582,6 +1593,27 @@ impl Renderer {
             );
             self.world
                 .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
+        } else if onto {
+            // The world goes into `view`, the blooms run on it and add onto it.
+            self.world.encode(
+                &self.device,
+                &self.queue,
+                encoder,
+                view,
+                size,
+                camera,
+                clear,
+            );
+            self.world
+                .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
+            self.bloom.encode_onto(
+                (&self.device, &self.queue),
+                encoder,
+                view,
+                size,
+                &self.blooms,
+                self.bloom_bias,
+            );
         } else {
             // The world goes into the bloom's own texture, the blooms run on it, and the result is copied to `view`.
             let scene = self.bloom.scene().clone();
@@ -2449,6 +2481,11 @@ impl Renderer {
         }
         self.blooms = blooms.to_vec();
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_bloom_copies_for_tests(&mut self, on: bool) {
+        self.bloom_copies = on;
     }
 
     /// Scale every bloom by `bias`, the original's video option `efx_fBloomBias` (clamped to 0..=10, as the original

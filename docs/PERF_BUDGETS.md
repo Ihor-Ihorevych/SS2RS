@@ -446,6 +446,54 @@ The process does not grow with the restarts: in `5_1_village`, played a little e
 the first game, 471 in the ninth and 488 in the eightieth; whole loads one after another do the same (409 in the first
 game, 517 in the sixteenth).
 
+### 5.10 GPU time per pass on a weak chip (T04-156)
+
+Measured on 2026-12-26 with the release profile, stills of 1920 x 1080 from the start of a level (`ss2-app --level ID
+--screenshot`, `SS2_SHOT_TIMING=40`: the fastest tenth of 40 frames per pass, timestamp queries, the passes added up;
+the outline shadows and the interface are not in it), Vulkan, an Intel UHD 770 (`SS2_GPU_POWER=low`, FXAA, no
+multisampling, the settings a first start picks) and an RTX 4050 Laptop (`SS2_GPU_POWER=high`, 4x multisampling).
+Old and new builds in turns, six rounds, while the machine did nothing else. Sum of the passes, ms:
+
+| Level | Intel old, new (median of 6) | RTX old, new (fastest of 6) |
+|---|---:|---:|
+| `1_1_jungle` | 22.74, 21.36 | 1.98, 1.88 |
+| `1_7_city_metropolis` | 17.88, 17.27 | 1.23, 1.25 |
+| `2_1_swamp` | 16.16, 15.50 | 1.16, 1.11 |
+| `2_2_deserted_base` | 19.44, 19.13 | 1.47, 1.42 |
+| `1_6_inside_temple` | 13.64, 13.07 | 1.09, 1.09 |
+| `5_1_village` | 15.06, 14.93 | 1.04, 1.01 |
+| `6_3_snow_base` | 16.71, 16.66 | 1.16, 1.16 |
+| `6_5_bossarena` | 15.84, 15.66 | 1.03, 1.03 |
+| mean | 17.18, 16.70 (0.48 ms, 2.8 % less) | 1.27, 1.24 (0.03 ms, 2.1 % less) |
+
+The RTX changes its clock between runs (the same build gives 1.0 or 3.0 ms a few minutes apart), so only the fastest
+round of each build is compared there; the Intel rounds of one build lie within 1 % of each other when nothing else
+runs (and within 3 % when a build runs beside them: those rounds were measured again). Where the milliseconds went
+(`1_1_jungle`, Intel, old to new): the bloom 1.18 to 0.69 (its full-screen copy is gone), the weapon in hand 1.93 to
+1.82, the world 14.82 to 14.19 (grass and models nearest first); FXAA, 4.4 ms, is what it was.
+
+*What the render scale settles at on the Intel chip* (the game lowers it until the passes plus 4.5 ms of what is not
+timed fit 16.7 ms; the scales 0.5, 0.6, 0.7, 0.85 and 1 measured with `SS2_SHOT_QUALITY=auto,render_scale=X`, the
+scale where the sum meets 12.17 ms found between them): mean over the eight levels 0.868 old, 0.885 new; `1_1_jungle`
+0.72 to 0.75, `1_7_city_metropolis` 0.81 to 0.84, `2_1_swamp` 0.90 to 0.93, `1_6_inside_temple` 1.0 either way.
+
+*A busy fight* (`gpu_time_of_a_busy_fight`, `SS2_FIGHT_GPU=1`: `1_1_jungle`, a fight set up by the fight-frames test with
+about 1,400 particles, 1920 x 1080, the fastest tenth of 12 frames, frames 80 to 220 averaged; the weapon in hand and the
+bloom are not in it): Intel 23.44 to 23.21 ms, RTX (4x) 0.92 to 0.89 ms. Left out one kind at a time on the Intel chip
+the particles cost 7.2 to 7.5 ms of the 23 (about 5 of them the texture reads of large soft quads that overlap; a
+shader that returns a constant colour costs 2.2), grass 2.5 to 3.2, the ground 1.3 to 2.0.
+
+*Where a frame goes on the Intel chip, `1_1_jungle` at full scale, by leaving one kind out* (ms of the total): grass
+4.5, skinned models 4.5 (those more than 100 m away 2.8 of them, mostly cut-out foliage), layered ground 1.6, solid
+walls 1.1, sky 0.9, particles 0.6, the weapon in hand's own passes 1.9 (reflection 0.5, normal-mapped 0.9), bloom 1.2
+(0.6 of it the copy), FXAA 4.4 (0.9 if every pixel only copies, 1.5 with the five reads that find the edges, 2.9 on an
+edge), the upscale 0.47 at any scale. A full-screen pass costs about 0.5 to 0.9 ms at 1080p: the chip is bound by
+memory and by texture reads, and most things cost 3 to 8 ns a pixel.
+
+*The processor* (the fight above, no read-back, the RTX): 1.2 to 1.8 ms to record and submit a frame; not changed.
+
+*Not measured:* the game in play, an AMD chip, a phone, other views than a level's start.
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine

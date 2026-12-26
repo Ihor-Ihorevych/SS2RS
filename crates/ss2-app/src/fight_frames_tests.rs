@@ -48,6 +48,16 @@ pub(super) struct Stage {
 impl Stage {
     /// The level `level` as the app plays it; `None` without a GPU adapter.
     pub(super) fn new(level: &str) -> Option<Self> {
+        Self::new_sized(level, SIZE, |_| {})
+    }
+
+    /// [`Stage::new`] with pictures of `size`, and the renderer set by `settings` before the level is sent to it (a change
+    /// of the samples drops the world).
+    pub(super) fn new_sized(
+        level: &str,
+        size: (u32, u32),
+        settings: impl FnOnce(&mut Renderer),
+    ) -> Option<Self> {
         match Renderer::new_offscreen((16, 16)) {
             Err(RenderError::NoAdapter(reason)) => {
                 eprintln!("SKIPPED (no GPU adapter): {reason}");
@@ -64,7 +74,8 @@ impl Stage {
         let wld = game.vfs().read(&info.wld).unwrap();
         session.spawn_gameplay_entities(&wld).unwrap();
         session.resolve_enemy_attacks(game.vfs());
-        let mut renderer = Renderer::new_offscreen(SIZE).unwrap();
+        let mut renderer = Renderer::new_offscreen(size).unwrap();
+        settings(&mut renderer);
         let uploaded = upload(&mut renderer, &scene).unwrap();
         renderer.set_world(uploaded.static_batches.clone()).unwrap();
         let mut particles = LevelParticles::load(session.gameplay(), game.vfs());
@@ -632,44 +643,7 @@ fn most_triangles_of_real_levels_have_a_physical_material() {
 /// A heavy fight: rockets and shotgun blasts as fast as they can be asked for among six burning Kleers; the cost of
 /// the effects' own work a frame, and of drawing a frame with and without them.
 fn heavy(stage: &mut Stage) {
-    stage.run(10.0, stage.session.camera().position);
-    let eye = stage.session.camera().position;
-    let (aim, _) = stage
-        .open_heading(0.0, 12.0, 200.0)
-        .expect("an open heading");
-    let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
-    let side = flat.cross(Vec3::Y);
-    let feet = stage.session.feet();
-    let kleers: Vec<_> = (0..6)
-        .map(|i| {
-            let at =
-                feet + flat * (7.0 + (i / 3) as f32 * 2.0) + side * ((i % 3) as f32 - 1.0) * 2.0;
-            stage.puppet(900_100 + i, KLEER, at, 1_000_000)
-        })
-        .collect();
-    let mut peak = 0;
-    let (mut worst, started_frames, started_seconds) = (0.0f64, stage.frames, stage.effect_seconds);
-    for frame in 0..240u32 {
-        let kleer = kleers[(frame / 8) as usize % kleers.len()];
-        let at = stage.session.gameplay().puppet(kleer).map(|p| p.position);
-        if let Some(at) = at {
-            stage.aim(at + Vec3::Y - stage.session.camera().position);
-        }
-        match frame % 8 {
-            0 => stage.fire(16),
-            2 => stage.fire(3),
-            4 if frame % 24 == 4 => stage.fire(6),
-            _ => {}
-        }
-        let before = stage.effect_seconds;
-        stage.tick(&PlayInput::default(), eye);
-        worst = worst.max(stage.effect_seconds - before);
-        peak = peak.max(stage.particles.live_particles());
-    }
-    let frames = f64::from(stage.frames - started_frames);
-    let effects = (stage.effect_seconds - started_seconds) * 1e3 / frames;
-    let flames = stage.particles.combat().live_flames();
-    let cam = stage.session.rendered_camera(16.0 / 9.0);
+    let (cam, peak, worst, frames, effects, flames) = heavy_scene(stage, |_, _| {});
     let mut time = |particles: bool| {
         stage.picture(&cam, "heavy_fight", particles);
         if particles {
@@ -709,6 +683,178 @@ fn heavy(stage: &mut Stage) {
         SIZE.1
     );
     assert!(peak > 500);
+}
+
+/// The fight of [`heavy`] up to its last frame: the camera, the most particles at once, the worst and the mean
+/// seconds of the effects' own step, the frames it took, and the flames.
+fn heavy_scene(
+    stage: &mut Stage,
+    mut each_frame: impl FnMut(&mut Stage, u32),
+) -> (Camera, usize, f64, f64, f64, usize) {
+    stage.run(10.0, stage.session.camera().position);
+    let eye = stage.session.camera().position;
+    let (aim, _) = stage
+        .open_heading(0.0, 12.0, 200.0)
+        .expect("an open heading");
+    let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
+    let side = flat.cross(Vec3::Y);
+    let feet = stage.session.feet();
+    let kleers: Vec<_> = (0..6)
+        .map(|i| {
+            let at =
+                feet + flat * (7.0 + (i / 3) as f32 * 2.0) + side * ((i % 3) as f32 - 1.0) * 2.0;
+            stage.puppet(900_100 + i, KLEER, at, 1_000_000)
+        })
+        .collect();
+    let mut peak = 0;
+    let (mut worst, started_frames, started_seconds) = (0.0f64, stage.frames, stage.effect_seconds);
+    for frame in 0..240u32 {
+        let kleer = kleers[(frame / 8) as usize % kleers.len()];
+        let at = stage.session.gameplay().puppet(kleer).map(|p| p.position);
+        if let Some(at) = at {
+            stage.aim(at + Vec3::Y - stage.session.camera().position);
+        }
+        match frame % 8 {
+            0 => stage.fire(16),
+            2 => stage.fire(3),
+            4 if frame % 24 == 4 => stage.fire(6),
+            _ => {}
+        }
+        let before = stage.effect_seconds;
+        stage.tick(&PlayInput::default(), eye);
+        worst = worst.max(stage.effect_seconds - before);
+        peak = peak.max(stage.particles.live_particles());
+        each_frame(stage, frame);
+    }
+    let frames = f64::from(stage.frames - started_frames);
+    let effects = (stage.effect_seconds - started_seconds) * 1e3 / frames;
+    let flames = stage.particles.combat().live_flames();
+    let cam = stage.session.rendered_camera(16.0 / 9.0);
+    (cam, peak, worst, frames, effects, flames)
+}
+
+/// A tool, not a test (T04-156): the GPU time of each pass at a busy moment of the fight of [`heavy`], at the size of a
+/// real window, which stills of a level's start do not show (effects, burning characters, shots). It does nothing unless
+/// `SS2_FIGHT_GPU` is set (to the level, `1_1_jungle` for `1`); `SS2_FIGHT_SIZE` (`1920x1080`), `SS2_FIGHT_AA` (`fxaa`,
+/// `4` for four samples, `0`), `SS2_FIGHT_SCALE` (the render scale, 1) and `SS2_GPU_POWER` (`low`: the built-in chip)
+/// choose the rest. Every 20th frame of the fight from the 40th is drawn 12 times as it stands; each prints the live
+/// particles and the fastest tenth of every pass; the picture of the one with the most particles is kept as
+/// `gpu_fight.png` in `SS2_FRAMES_OUT`.
+#[test]
+#[ignore = "a measuring tool: needs SS2_FIGHT_GPU and the game's data"]
+fn gpu_time_of_a_busy_fight() {
+    let Ok(level) = std::env::var("SS2_FIGHT_GPU") else {
+        return;
+    };
+    let level = if level == "1" {
+        "1_1_jungle".into()
+    } else {
+        level
+    };
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let size = std::env::var("SS2_FIGHT_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1920, 1080));
+    let Some(mut stage) = Stage::new_sized(&level, size, |renderer| {
+        let aa = std::env::var("SS2_FIGHT_AA").unwrap_or_else(|_| "fxaa".into());
+        match aa.as_str() {
+            "fxaa" => {
+                renderer.set_msaa(1);
+                renderer.set_fxaa(true);
+            }
+            n => {
+                renderer.set_fxaa(false);
+                renderer.set_msaa(n.parse().expect("SS2_FIGHT_AA: fxaa or a sample count"));
+            }
+        }
+        if let Some(scale) = std::env::var("SS2_FIGHT_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+        {
+            renderer.set_render_scale(scale);
+        }
+    }) else {
+        return;
+    };
+    assert!(stage.renderer.set_gpu_timing(true), "no timestamp queries");
+    let mut best: Option<usize> = None;
+    heavy_scene(&mut stage, |stage, frame| {
+        if frame < 40 || frame % 20 != 0 {
+            return;
+        }
+        stage.puppets();
+        let cam = stage.session.rendered_camera(16.0 / 9.0);
+        stage.particles.draw(
+            &mut stage.renderer,
+            Some(stage.game.vfs()),
+            &cam,
+            &Default::default(),
+        );
+        stage
+            .renderer
+            .set_fog(stage.session.scene().fog_at(cam.position))
+            .unwrap();
+        while stage.renderer.prepare_pipelines() {}
+        let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        for _ in 0..12 {
+            stage
+                .renderer
+                .render_world_to_image(&cam, None, SKY)
+                .unwrap();
+            for pass in stage.renderer.gpu_pass_times().unwrap_or_default() {
+                let Some(ms) = pass.ms else { continue };
+                match passes.iter_mut().find(|(name, _)| *name == pass.name) {
+                    Some((_, times)) => times.push(ms),
+                    None => passes.push((pass.name.clone(), vec![ms])),
+                }
+            }
+        }
+        let mut total = 0.0;
+        let mut line = String::new();
+        for (name, times) in &mut passes {
+            times.sort_by(f64::total_cmp);
+            let ms = times[times.len() / 10];
+            total += ms;
+            line += &format!(" {name} {ms:.2}");
+        }
+        let live = stage.particles.live_particles();
+        eprintln!("FIGHT frame {frame}: {live} particles, total {total:.2} ms |{line}");
+        if std::env::var_os("SS2_FIGHT_CPU").is_some() {
+            // What the processor spends on a frame: no read-back, no wait for the picture (it is made best on a card that
+            // is not the slow part, `SS2_GPU_POWER=high`).
+            stage.renderer.set_offscreen_frames(true);
+            stage.renderer.set_gpu_timing(false);
+            let none = ss2_ui::DrawList::default();
+            for _ in 0..10 {
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+            }
+            stage.renderer.finish_gpu_work();
+            let started = std::time::Instant::now();
+            for _ in 0..60 {
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+            }
+            let cpu = started.elapsed().as_secs_f64() * 1e3 / 60.0;
+            stage.renderer.finish_gpu_work();
+            eprintln!("FIGHT frame {frame}: the processor takes {cpu:.2} ms a frame");
+            stage.renderer.set_offscreen_frames(false);
+            stage.renderer.set_gpu_timing(true);
+        }
+        if best.is_none_or(|n| live > n) {
+            let image = stage
+                .renderer
+                .render_world_to_image(&cam, None, SKY)
+                .unwrap();
+            let dir = std::env::var_os("SS2_FRAMES_OUT")
+                .map_or_else(|| std::env::temp_dir(), std::path::PathBuf::from);
+            crate::screenshot::save_png(&dir.join("gpu_fight.png"), &image).unwrap();
+            best = Some(live);
+        }
+    });
 }
 
 /// The muzzle flash on a real level (T04-050): the Colt, the double shotgun, the minigun and the plasma rifle at the
