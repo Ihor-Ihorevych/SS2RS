@@ -4,18 +4,24 @@
 //! frame is a poor one: with the display's vertical sync on, a frame takes a whole number of refreshes however little the
 //! GPU did, so a GPU with room to spare never shows it (the average cannot fall under the 60 Hz frame, and the scale
 //! stays down for good), and a GPU that is a little too slow shows a frame twice as long. The time the GPU spent on the
-//! frame's passes (timestamp queries, `Renderer::gpu_pass_times`) is what the scale changes, so that is what it is fed
-//! whenever the device gives it; else the wall-clock time as before. Not alone, because the passes are not the whole frame
-//! (see [`UNTIMED_MS`]), and a wall-clock time well over the frame says what the passes do not.
+//! frame (timestamp queries, `Renderer::gpu_frame_ms` from the first command to the last, and `Renderer::gpu_pass_times`)
+//! is what the scale changes, so that is what it is fed whenever the device gives it; else the wall-clock time as before.
+//! Not alone, because the GPU's frame is not the whole frame (see [`WINDOW_MS`]), and a wall-clock time well over the
+//! frame says what the timestamps do not.
 
 use ss2_render_api::frame_timing::PassTiming;
 use ss2_render_api::quality::DynamicResolutionConfig;
 
-/// What a frame takes beyond its timed passes, in milliseconds: the copies between them, the present, the window
-/// system's own drawing. Measured on an Intel UHD 770 in a 1920x1080 window (a frame took 5.0 to 6.7 ms more than the sum
-/// of its passes, at render scales from 0.5 to 0.75), taken a little lower. It does not shrink with the render scale,
-/// which is why the passes alone would let the picture stay too big.
-pub(crate) const UNTIMED_MS: f32 = 4.5;
+/// What a frame takes beyond the GPU's own time for it, in milliseconds: the present, the window system's own drawing, what
+/// the processor does between two frames. T04-151 measured an Intel UHD 770 in a 1920x1080 window: a frame took 5.0 to 6.7 ms
+/// more than the sum of its passes, at render scales from 0.5 to 0.75, and the controller took 4.5 of it. T04-159 timed the
+/// GPU's frame from its first command to its last (outline shadows, the copies and gaps between the passes included): it is
+/// 0.1 to 0.3 ms more than the passes in a level's start and up to 0.9 ms with 24 enemies' shadows, and the frames follow
+/// each other at the GPU's own time (a frame every 24.16 ms for 24.13 ms of GPU) when nothing waits for a window. So that
+/// part is the GPU's and is measured now; what is left, 4.3, is the window's and the processor's, which only a window shows
+/// (no window can be opened to look at it here). It does not shrink with the render scale, which is why the GPU's time alone
+/// would let the picture stay too big.
+pub(crate) const WINDOW_MS: f32 = 4.3;
 
 /// The controller's own values: the default's (60 frames a second, steps of 0.05, eight frames to a decision), but back up
 /// when the frame is under 85 % of its target instead of 80 %. A step up costs a share of the world's time that is at most
@@ -34,7 +40,7 @@ const SLOW_WALL: f32 = 1.15;
 
 /// The share of the target the GPU must have been busy for before a slow wall-clock frame is laid at its door (T04-152).
 /// Under it the processor is what was slow (a horde on a weak laptop), and a smaller picture would only be a blurrier one.
-/// Low on purpose: the passes leave out up to 6.7 ms on the chip measured (a slow frame of its GPU never showed under a
+/// Low on purpose: the window and the processor leave out up to 6.7 ms on the chip measured (a slow frame of its GPU never showed under a
 /// whole target), and another chip may leave out more.
 const BUSY_GPU: f32 = 0.6;
 
@@ -43,11 +49,14 @@ const BUSY_GPU: f32 = 0.6;
 ///
 /// * `gpu`: `None` when the device cannot time its passes; else what it has: the pass times of a recent frame, or `None`
 ///   inside while the first has not come back.
+/// * `frame_ms`: the GPU's time for that frame from its first command to its last, when the device gives it: it counts
+///   what the passes do not (the outline shadows, the gaps between passes) and is never taken for less than them.
 /// * `wall_ms`: the frame's wall-clock time.
 /// * `world_drawn`: whether the frame the times are of drew the world (the menus cost next to nothing, and the scale
 ///   found in a level must still be there when the next one starts).
 pub(crate) fn controller_input(
     gpu: Option<Option<&[PassTiming]>>,
+    frame_ms: Option<f64>,
     wall_ms: f32,
     world_drawn: bool,
     target_ms: f32,
@@ -68,7 +77,10 @@ pub(crate) fn controller_input(
             _ => return Some(wall_ms),
         }
     }
-    let timed = sum as f32 + UNTIMED_MS;
+    let gpu_ms = frame_ms
+        .filter(|f| f.is_finite() && *f >= sum)
+        .unwrap_or(sum);
+    let timed = gpu_ms as f32 + WINDOW_MS;
     // A frame the display's refresh does not explain, with a GPU that was busy: the wall-clock time, but not more than two
     // frames of it (a hitch of the processor is not the render scale's to cure).
     if wall_ms > target_ms * SLOW_WALL && timed >= target_ms * BUSY_GPU {
@@ -92,20 +104,33 @@ mod tests {
     }
 
     fn input(times: &[PassTiming], wall: f32, drawn: bool) -> Option<f32> {
-        controller_input(Some(Some(times)), wall, drawn, TARGET)
+        controller_input(Some(Some(times)), None, wall, drawn, TARGET)
     }
 
     #[test]
     fn the_passes_of_a_frame_are_added_up_with_what_they_leave_out() {
         let times = [pass("world", Some(12.0)), pass("fxaa", Some(1.5))];
         let got = input(&times, 16.7, true).unwrap();
-        assert!((got - (13.5 + UNTIMED_MS)).abs() < 1e-4, "{got}");
+        assert!((got - (13.5 + WINDOW_MS)).abs() < 1e-4, "{got}");
+    }
+
+    /// T04-159: the GPU's own time for the frame (outline shadows, gaps) is what counts when it is more than the passes; a
+    /// time that is less than the passes (the ticks of two passes are not those of one frame) or not a number is not trusted.
+    #[test]
+    fn the_gpus_frame_counts_when_it_is_more_than_its_passes() {
+        let times = [pass("world", Some(12.0)), pass("fxaa", Some(1.5))];
+        let framed =
+            |frame| controller_input(Some(Some(&times)), frame, 16.7, true, TARGET).unwrap();
+        assert!((framed(Some(14.4)) - (14.4 + WINDOW_MS)).abs() < 1e-4);
+        assert!((framed(Some(13.0)) - (13.5 + WINDOW_MS)).abs() < 1e-4);
+        assert!((framed(Some(f64::NAN)) - (13.5 + WINDOW_MS)).abs() < 1e-4);
+        assert!((framed(None) - (13.5 + WINDOW_MS)).abs() < 1e-4);
     }
 
     #[test]
     fn a_wall_clock_frame_the_refresh_does_not_explain_counts_but_a_hitch_is_capped() {
         let times = [pass("world", Some(6.0))];
-        let timed = 6.0 + UNTIMED_MS;
+        let timed = 6.0 + WINDOW_MS;
         // A 60 Hz display: a frame of one refresh (and its jitter) says nothing more than the passes.
         assert_eq!(input(&times, 16.7, true), Some(timed));
         assert_eq!(input(&times, 18.5, true), Some(timed));
@@ -113,21 +138,30 @@ mod tests {
         assert_eq!(input(&times, 33.3, true), Some(33.3));
         // The same with a GPU that had next to nothing to do: the processor was late.
         let idle = [pass("world", Some(4.0))];
-        assert_eq!(input(&idle, 33.3, true), Some(4.0 + UNTIMED_MS));
+        assert_eq!(input(&idle, 33.3, true), Some(4.0 + WINDOW_MS));
         // A hitch of the processor is two frames at most.
         assert_eq!(input(&times, 120.0, true), Some(2.0 * TARGET));
     }
 
     #[test]
     fn without_times_the_wall_clock_is_what_the_controller_sees() {
-        assert_eq!(controller_input(None, 21.0, true, TARGET), Some(21.0));
-        assert_eq!(controller_input(None, 21.0, false, TARGET), Some(21.0));
+        assert_eq!(controller_input(None, None, 21.0, true, TARGET), Some(21.0));
+        assert_eq!(
+            controller_input(None, None, 21.0, false, TARGET),
+            Some(21.0)
+        );
     }
 
     #[test]
     fn a_timed_device_that_has_no_times_yet_leaves_the_scale_alone() {
-        assert_eq!(controller_input(Some(None), 120.0, true, TARGET), None);
-        assert_eq!(controller_input(Some(Some(&[])), 120.0, true, TARGET), None);
+        assert_eq!(
+            controller_input(Some(None), None, 120.0, true, TARGET),
+            None
+        );
+        assert_eq!(
+            controller_input(Some(Some(&[])), None, 120.0, true, TARGET),
+            None
+        );
     }
 
     #[test]
@@ -158,7 +192,7 @@ mod tests {
             let scale = dr.scale();
             let gpu = level * 22.5 * scale * scale + 1.5;
             // What the whole frame takes: the passes and what they leave out, in whole refreshes with the sync.
-            let real = gpu + UNTIMED_MS;
+            let real = gpu + WINDOW_MS;
             let wall = if vsync {
                 (real / refresh_ms).ceil() * refresh_ms
             } else {
@@ -191,7 +225,7 @@ mod tests {
                 hi - lo <= 0.051,
                 "vsync {vsync}: it holds a scale: {lo}..{hi}"
             );
-            let frame_ms = hi * hi * 22.5 + 1.5 + UNTIMED_MS;
+            let frame_ms = hi * hi * 22.5 + 1.5 + WINDOW_MS;
             assert!(
                 frame_ms <= TARGET * 1.05,
                 "vsync {vsync}: {frame_ms} ms at {hi}"
