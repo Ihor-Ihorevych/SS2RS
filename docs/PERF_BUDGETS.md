@@ -498,13 +498,27 @@ which part of the private bytes is the driver's and which the game's.
 
 | What | Size | Done |
 |---|---|---|
-| The texture size option sent every level of every texture and only told the sampler to skip the top ones | Medium 157, Low 196 of 211 MiB of textures (mean level) | the top levels are not sent; the picture is the same (stills of ten levels at every tier, below) |
+| The texture size option sent every level of every texture and only told the sampler to skip the top ones | Medium 157, Low 196 of 211 MiB of textures (mean level) | the top levels are not sent; the picture is nearly the same (stills below) |
 | The depth, multisampled colour, bloom and refraction pictures of the last level stayed in the menu | 110 MiB (500 at 3840 x 2160) | given back with the level |
 | A depth target of its own for the weapon | 32 MiB (127 at 3840 x 2160) | the weapon draws into the world's depth in a level without lens flares (they read it after the weapon) |
 | The interface's pictures: 176 images, uploaded uncompressed (the menu's 50, the HUD's and the rest) | 91 MiB in every level, 62 of them still in the menu after a level | not changed: compressing them changes the picture, and what a level may free of them was not measured |
 | The outline atlas for shadows, made at the largest size (64 tiles) when the first outline is drawn | 16 MiB in nearly every level | not changed: a smaller atlas changes the coordinates the shadows read |
 | The mip chain of textures the card draws small | not measured | not changed |
 | `mips_to_skip` of `ss2_render_api::texture_sampling` (leave a texture alone below 64 pixels) is not what the renderer does: it skips the same number of levels from every texture | not measured | not changed: it is the behaviour of the old clamp |
+
+**Does the picture stay the same?** Ten levels (`1_1_jungle`, `1_4_approachingcity`, `1_6_inside_temple`, `2_2_deserted_base`,
+`3_1_chifang_suburbs`, `5_1_village`, `5_6_skyislands`, `6_2_military_base`, `7_7_mental`, `dm_dockingbay`), 1280 x 720, the player standing
+still for two seconds, the app's own screenshot, at each tier, the new build against the same build with `SS2_KEEP_TOP_LEVELS=1` (the old way:
+all levels kept, the sampler skips them, a depth target of its own for the weapon). **High and Ultra: all twenty pictures are the same to the
+byte** (so the shared depth, the targets given back with a level and the lower anti-aliasing rule, which does not apply on a 6 GiB card, change
+nothing). **Low and Medium are not the same to the byte**: the mean difference is 0.006 to 0.46 of 255 at Low and 0.05 to 0.40 at Medium, and
+the share of pixels that differ by more than 16 of 255 is 0.00 to 0.85 % (largest: `5_6_skyislands` 0.85 % at Low and 0.64 % at Medium,
+`6_2_military_base` 0.57 %, `2_2_deserted_base` 0.26 % at Low and 0.18 % at Medium). The difference picture of `2_2_deserted_base` at Medium shows
+two things: the glow around the lamps is smaller (before, only the world's own sampler skipped the top levels, so the glow, particle and sky
+cube textures were drawn at full detail; now every texture is sent without them, the option's name being "Texture size"), and a faint
+grain on the floor and walls (the same levels read through a smaller texture: the difference is a few steps of 255 of one colour channel).
+That the glow textures were the cause was **not isolated** (no build with only those kept at full detail); a card with the room can ask
+for the old detail only through `SS2_KEEP_TOP_LEVELS=1`. This is a change of the picture at Low and Medium and is stated as such here.
 
 **A card of 1 GiB and one of 512 MiB, seen from the 6 GiB card** (`SS2_VIDEO_MEMORY_MIB`, the ten heaviest levels, the same rules the game
 applies to a card of that size): 1 GiB at 3840 x 2160 and High: the game lowers four samples to two and the heaviest level settles at 746 (the

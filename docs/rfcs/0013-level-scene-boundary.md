@@ -1409,8 +1409,18 @@ New:
 - **The texture detail option now sends fewer levels.** `QualitySettings::texture_detail` used to be a clamp in the
   sampler: the card held every level and Half or Quarter saved nothing. The top levels are not sent (`ss2-render`
   `trim.rs`), and a block-compressed texture whose sides would stop being multiples of four is cut as far as it can be and
-  read from the level asked for. The picture is what the clamp gave. `SS2_KEEP_TOP_LEVELS=1` brings the old behaviour back
-  for a comparison.
+  read from the level asked for. The picture is what the clamp gave for the world's textures; the glow, particle and sky
+  cube textures, which the clamp did not touch, now follow the option too (a little less detail in the glow of lamps at
+  Low and Medium; High and Ultra are the same to the byte). `SS2_KEEP_TOP_LEVELS=1` brings the old behaviour back for a
+  comparison (and keeps the weapon's own depth target, below).
+- The render targets of the world (depth, the weapon's depth, multisampled colour, bloom, refraction crops, the
+  render-scale target) are given back by `clear_world`, so the menu after a level holds what the menu held before it. The
+  weapon pass draws into the world's depth (clearing it first) when the level has no lens flares, which read that depth
+  after the weapon: 32 MiB less at 1920 x 1080 with four samples.
+- `ss2_render::{VIDEO_MEMORY_ENV, highest_tier_for, targets_estimate, texture_room}`: the rules above, public so the owner
+  and the tool can print them (`SS2_VIDEO_MEMORY_MIB=<n>` pretends a card of `n` MiB). `ss2_render::pretend_small_card(bytes)`
+  (`SmallCard`, dropped to end it) is a test aid: every object over `bytes` is refused for as long as the guard lives, in the
+  thread that made it, so an owner's test can drive the frame loop through a refusal without filling anything.
 - `SS2_GPU_REFUSE_OVER_MIB=<n>` (diagnostic): the renderer refuses every object over `n` MiB as if the card had no room, so a
   person can see on a big card what a small one would do.
 
