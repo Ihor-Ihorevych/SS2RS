@@ -376,18 +376,26 @@ fn distant(n: vec3<f32>, towards: vec3<f32>) -> f32 {
 fn normal_mapped(f: VertexOut) -> vec4<f32> {
     let n = unit(f.normal);
     let towards_eye = unit(camera.eye.xyz - f.world);
-    let frame = uv_frame(f.world, detail_set(f), n, mesh_tangent(f));
     let normal_uv = tile(detail_set(f), params.detail_uv);
     let p = vec3<f32>(f.uv, 1.0);
     let base_uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
-    let height = stored(textureSample(detail_texture, detail_sampler, normal_uv).rgb).xy;
-    let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
-    let offset = (height * params.height.x + params.height.y) * along * params.height.z;
+    let parallax = params.height.z > 0.5;
+    let mapped = params.b.w > 0.5;
+    var frame = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+    if parallax || mapped {
+        frame = uv_frame(f.world, detail_set(f), n, mesh_tangent(f));
+    }
+    var offset = vec2<f32>(0.0);
+    if parallax {
+        let height = stored(textureSample(detail_texture, detail_sampler, normal_uv).rgb).xy;
+        let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
+        offset = (height * params.height.x + params.height.y) * along;
+    }
     let diffuse = texel(base_texture, base_sampler, base_uv + offset, params.b.z);
-    let sampled = textureSample(shade_texture, shade_sampler, normal_uv + offset);
     var normal = n;
     var gloss = 1.0;
-    if params.b.w > 0.5 {
+    if mapped {
+        let sampled = textureSample(shade_texture, shade_sampler, normal_uv + offset);
         var t = stored(sampled.rgb) * 2.0 - 1.0;
         t = vec3<f32>(t.xy * params.b.x, t.z);
         normal = unit(frame[0] * t.x + frame[1] * t.y + n * t.z);
