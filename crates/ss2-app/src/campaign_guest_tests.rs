@@ -237,6 +237,10 @@ struct Guest {
     built: std::time::Duration,
     /// Things the host has that he has not yet, by the host's id: when it was first missed, seconds, and what it is.
     waiting: BTreeMap<u64, (f32, String)>,
+    /// T08-118: how near either player came to each thing that was missing (metres, by host id).
+    closest: BTreeMap<u64, f32>,
+    /// T08-118: for each thing that came late: how long and how near a player had been to it meanwhile.
+    arrived_near: Vec<(f32, f32)>,
     /// How long things took to come to him once the host had them, seconds, and what they were.
     arrived: Vec<(f32, String)>,
     /// Things the host lost again before they came to him: how long they were missing, and what.
@@ -318,6 +322,26 @@ impl Guest {
             }
         }
         let missing_ids: BTreeSet<u64> = missing.iter().map(|(h, _)| *h).collect();
+        let players: Vec<Vec3> = [PlayerSlot::HOST, GUEST]
+            .iter()
+            .filter_map(|s| host.player_info(*s).map(|p| p.feet))
+            .collect();
+        for (h, _) in &missing {
+            let id = EntityId::from_u64(*h);
+            let at = hg
+                .alive_items()
+                .find(|i| i.entity == id)
+                .map(|i| i.position)
+                .or_else(|| hg.puppet(id).map(|p| p.position));
+            if let Some(at) = at {
+                let d = players
+                    .iter()
+                    .map(|p| p.distance(at))
+                    .fold(f32::INFINITY, f32::min);
+                let c = self.closest.entry(*h).or_insert(d);
+                *c = c.min(d);
+            }
+        }
         for (h, what) in missing {
             let told = self
                 .seat
@@ -342,7 +366,7 @@ impl Guest {
                         .min_by(f32::total_cmp)
                 });
                 entry.1 = format!(
-                    "{} ~ at {:.1} s the host's record of it went in snapshot/confirmed/latest {:?}; mapped {mapped}, his local id {} (item here {}, puppet here {}), nearest item {:?} m, nearest puppet {:?} m, (last tick, applied, refused) {:?}",
+                    "{} ~ id {h} at {:.1} s the host's record of it went in snapshot/confirmed/latest {:?}; mapped {mapped}, his local id {} (item here {}, puppet here {}), nearest item {:?} m, nearest puppet {:?} m, (last tick, applied, refused) {:?}",
                     entry.1,
                     time - entry.0,
                     told,
@@ -361,7 +385,9 @@ impl Guest {
                 continue;
             }
             let (since, what) = self.waiting.remove(&h).unwrap_or_default();
+            let closest = self.closest.remove(&h).unwrap_or(f32::INFINITY);
             if here.contains(&h) {
+                self.arrived_near.push((time - since, closest));
                 if time - since > 1.5 {
                     let st = self.rt.link().endpoint().stats();
                     eprintln!(
@@ -1259,6 +1285,8 @@ impl Run {
             seat: None,
             built,
             waiting: BTreeMap::new(),
+            closest: BTreeMap::new(),
+            arrived_near: Vec::new(),
             arrived: Vec::new(),
             never_came: Vec::new(),
             frames: 0,
@@ -1949,6 +1977,25 @@ impl Run {
             lost,
             g.waiting.len()
         );
+        // T08-118: what a player feels is a thing that is late while he is near it.
+        for limit in [60.0_f32, 150.0] {
+            let mut near: Vec<f32> = g
+                .arrived_near
+                .iter()
+                .filter(|(_, c)| *c < limit)
+                .map(|(s, _)| *s)
+                .collect();
+            near.sort_by(f32::total_cmp);
+            eprintln!(
+                "GUEST ARRIVE NEAR {} {} {what}: of the late things {} came while a player was within {limit:.0} m of them (median {:.1} s, worst {:.1} s, {} of them later than 3 s)",
+                self.level,
+                g.name,
+                near.len(),
+                near.get(near.len() / 2).copied().unwrap_or(0.0),
+                near.last().copied().unwrap_or(0.0),
+                near.iter().filter(|s| **s > 3.0).count()
+            );
+        }
         eprintln!("GUEST BRIEF {} {} {what}: {brief:?}", self.level, g.name);
         for (kind, (key, at, text)) in &g.ledger.example {
             let text: String = text.chars().take(200).collect();

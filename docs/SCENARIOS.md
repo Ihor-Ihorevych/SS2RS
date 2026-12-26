@@ -504,10 +504,12 @@ SS2_DUO=pyramid SS2_DUO_STAGE=join SS2_DUO_NTH=1 SS2_GUEST_LINK=bad \
 | Variable | Meaning | Default |
 |---|---|---|
 | `SS2_DUO` | parts of the boss names as above, or `all` | none: the test does nothing |
-| `SS2_DUO_STAGE` | `fight` (both there from the start), `join` (the guest comes at the change), `gdie`, `hdie`, `bdie` (the guest, the host, both are killed by a hit that goes through spawn protection), `gleave` (the guest's link ends) | `fight` |
+| `SS2_DUO_STAGE` | `fight` (both there from the start), `join` (the guest comes at the change), `gdie`, `hdie`, `bdie` (the guest, the host, both are killed by a hit that goes through spawn protection), `gleave` (the guest's link ends); T08-118: `gout`, `hout` (the guest, the host has every life but the last spent, then dies: he stays dead while the other plays on), `wipe` (both, as `gout` and `hout` together; at game over the tool presses Continue), `hit` (one hit of 10 on the boss, and what it did) | `fight` |
 | `SS2_DUO_NTH` | the changes of the boss to do the stage at, comma separated | 0 |
 | `SS2_DUO_SHOOTERS` | `both`, `host` (the guest idles) or `guest` (the host idles) | `both` |
 | `SS2_DUO_WHO` | seconds between the lines that say who is where | 10 |
+| `SS2_DUO_DIAG` | T08-118: with it, each of those lines is followed by `DUO DIAG`: whether the host fires, weapons and bullets of both, the line to the boss from each, the boss's health and hands | off |
+| `SS2_DUO_STILL` | T08-118: the host bot keeps its place while the boss's health falls (the single player's tool does; beside a second shooter it then hits nothing) | off: a new place every 4 s |
 | `SS2_GUEST_LINK`, `SS2_BOSSES_*` | as above | clean |
 
 Stand-ins the tool has: both players are put at a place with a clear line to the boss (a teleport) and their ammunition is
@@ -515,13 +517,26 @@ refilled (the guest's minigun is given again after a respawn); the Transformer i
 (`SS2_BOSSES_ONFOOT=1 SS2_BOSSES_VALVE=1`, as the single player's tool does); the Dragon guest teleports beside the turret and
 then sits in it by the real use key; a ride below half health is mended (counted in the last line). A fight that does not
 end within `SS2_BOSSES_MAX` seconds is printed as ended without a boss death; after the host (or both) died, the host bot did not bring
-some fights (Kleerofski, Chan) to an end, which is not known to be about the boss and is not followed here.
+some fights (Kleerofski, Chan) to an end: T08-118 found why (the bot held the fire key through its respawn, and the press that
+brings a dead player back is spent on the respawn, so its gun never fired again) and fixed the bot.
+
+The host comes back from a death by its fire key (`set_respawn_on_fire(true)`, as in the game), and the bots let go of fire for a frame after a respawn: the press that brings a dead player back is spent on the respawn, so a held key never fires again (T08-118: this was why the host bot of Kleerofski and Chan never finished after a death).
 
 `a_big_wave_for_two_players` (`SS2_WAVE=7_4_arenas_junglestadium,2_4_woodstock`, `SS2_WAVE_N` enemies alive at once, 100,
 `SS2_WAVE_SECONDS` they stand, 60) makes the wave with the level's own spawners (a stand-in for the scripts that raise one), puts
 the host and the guest in the thick of it every five seconds, keeps both alive and prints every five seconds how many are
 alive, the bytes a second to the guest, the interpolation delay and what the host's last snapshot left out; at the end the
-guest's line, lasting differences and arrivals as above. The enemies are not taken away (`SS2_GUEST_LIVES` is huge).
+guest's line, lasting differences and arrivals as above. The enemies are not taken away (`SS2_GUEST_LIVES` is huge). T08-118: the arrival lines also say how near a player came to each late thing (`GUEST ARRIVE NEAR`: the late things within 60 and within 150 m, the worst, how many later than 3 s), and `SS2_WAVE_WATCH=<host id>` prints, every change, `TRACE` lines for one thing of the host for the first guest: what the host's filter made of it (class, new or changed, wanted, chosen, the bytes that had to go against the pool), the snapshot it was last sent in, the host's confirmations, and the guest's map (`guest says`: why the guest could or could not make it). A late thing is followed with it from the host's tick to the guest's world.
+
+T08-118 in numbers. Boss fights, clean link, two changes of each fight: ZumZum ends at 52 to 390 s (host dead at the first heal, change 3: 388 s,
+open), Chan 231 to 433 s, Kleerofski 47 to 253 s, Dragon 78 to 175 s, Kwongo 341 to 716 s, Pyramid 82 to 162 s, Transformer 480 s when the host is
+killed or out (the guest's rockets), never within 900 s otherwise (the host bot is on foot). The late things of a wave (`7_7`, bad link: 35 s) were the
+byte cap spent on what must go (5 to 10 kB against a pool of 3 to 4 kB): an attacker is always sent only within 80 m of a player (a boss and a dead
+one anywhere), and what may wait gets the larger of what the pool has left and `Budget::may_floor` (1500 B). Old to new, `7_7` bad / clean, `7_4` bad /
+clean: lasting differences 96 / 111 / 33 / 57 to 1 / 0 / 0 / 0, worst late thing 35.3 s / 0 / 5.8 s / 0 to 3.5 s / 0 / 2.2 s / 0, late things within
+60 m of a player and later than 3 s 10 to 0 (worst 1.8 s). Cost: brief differences `7_7` clean 168 to 218, bad 213 to 240; most bytes a second `7_7` clean 416 to
+434 kB, the others within 1 %; in a normal fight (`5_6_skyislands`, 14 runs each) bytes and differences are as before. Not done: standalone parts
+of a snapshot (the late things were not a lost snapshot).
 
 ## Where the player can get to, and whether he can leave
 

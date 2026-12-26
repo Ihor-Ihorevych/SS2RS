@@ -417,6 +417,22 @@ impl CoopApp {
         }
     }
 
+    /// T08-118, for tools: what the host's transport has of the confirmations of `slot`: the newest tick confirmed and how
+    /// many of the last snapshots were.
+    #[cfg(test)]
+    pub(crate) fn host_acks(&self, slot: u8) -> Option<(Option<u32>, usize)> {
+        match &self.live {
+            Live::Host { rt, .. } => {
+                let ep = rt.link().endpoint();
+                Some((
+                    ep.acked_snapshot_tick(slot),
+                    ep.acked_snapshot_ticks(slot).len(),
+                ))
+            }
+            Live::Client { .. } => None,
+        }
+    }
+
     /// The lines of the `net_graph` overlay (T08-044): ping, loss, traffic, snapshot sizes and the prediction's corrections.
     pub(crate) fn net_lines(&self, session: &PlaySession) -> Vec<String> {
         match &self.live {
