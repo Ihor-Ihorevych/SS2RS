@@ -91,6 +91,9 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &Stri
         color: Color([0.0, 0.0, 0.0, 0.6]),
     });
     let columns = [0.0, 0.45, 0.6, 0.74, 0.88].map(|f| left + width * f);
+    // T08-120: a name that is wider than its column (all capitals, wide letters, 24 of them and "(you)") is cut, not run into the
+    // kills.
+    let room = width * 0.45 - 12.0;
     let mut put = |line: f32, texts: [String; 5], color: Color| {
         for (x, text) in columns.iter().zip(texts) {
             list.texts.push(TextRun {
@@ -118,7 +121,20 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &Stri
         } else {
             Color([1.0, 1.0, 1.0, 1.0])
         };
-        put(i as f32 + 1.0, cells(row), color);
+        let mut texts = cells(row);
+        texts[0] = if row.local {
+            format!(
+                "{} (you)",
+                crate::text_fit::fit(
+                    &row.name,
+                    30.0,
+                    room - crate::text_fit::width(" (you)", 30.0)
+                )
+            )
+        } else {
+            crate::text_fit::fit(&row.name, 30.0, room)
+        };
+        put(i as f32 + 1.0, texts, color);
     }
 }
 
@@ -183,6 +199,43 @@ mod tests {
         );
         assert_eq!(list.texts.len(), 15);
         assert_eq!(list.quads.len(), 1);
+    }
+
+    /// T08-120: 24 wide letters and "(you)" ran into the kills.
+    #[test]
+    fn a_name_wider_than_its_column_is_cut_before_the_kills() {
+        let mut list = DrawList::default();
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1440.0,
+            h: 1080.0,
+        };
+        let wide = "WWWWWWWWWWWWWWWWWWWWWWWW";
+        draw(
+            &mut list,
+            area,
+            &[
+                row(wide, Some(99_999), 0, true),
+                row(wide, Some(1), 0, false),
+            ],
+            &StringTable::new(),
+        );
+        let kills_at = list.texts[1].pos.x;
+        for run in list
+            .texts
+            .iter()
+            .filter(|t| t.pos.x < kills_at && t.pos.y > 0.0)
+        {
+            let text = run.text.to_string();
+            if text.starts_with('W') {
+                assert!(text.ends_with('…') || text.ends_with("(you)"), "{text}");
+                assert!(
+                    run.pos.x + crate::text_fit::width(&text, run.size) < kills_at,
+                    "{text} runs into the kills"
+                );
+            }
+        }
     }
 
     #[test]

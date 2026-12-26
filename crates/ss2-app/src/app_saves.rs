@@ -249,7 +249,7 @@ impl App {
     }
 
     /// Tell the player on the HUD what went wrong with a save.
-    fn save_problem(&mut self, text: &str) {
+    pub(super) fn save_problem(&mut self, text: &str) {
         tracing::warn!("{text}");
         self.hud.say(Talker::Netricsa, text, PROBLEM_SECONDS);
     }

@@ -752,7 +752,7 @@ impl MacroRuntime {
         self.instances.len()
     }
 
-    /// For tools (T07-098): each instance's function, the entities its variables name (by variable name) and its program as
+    /// For tools (T07-098): each instance's function, the entities its variables name (by variable name, the members of a group one by one) and its program as
     /// debug text, to find which scripts use an entity.
     #[must_use]
     pub fn program_texts(&self) -> Vec<ProgramText> {
@@ -762,7 +762,14 @@ impl MacroRuntime {
                 let vars = i
                     .vars
                     .iter()
-                    .filter_map(|(name, v)| Some((name.clone(), v.entity()?)))
+                    .flat_map(|(name, v)| {
+                        let named: Vec<EntityId> = match v {
+                            MacroValue::Entity(e) if !e.is_null() => vec![*e],
+                            MacroValue::Entities(list) => list.clone(),
+                            _ => Vec::new(),
+                        };
+                        named.into_iter().map(|e| (name.clone(), e))
+                    })
                     .collect();
                 (i.function.clone(), vars, format!("{:#?}", i.program))
             })

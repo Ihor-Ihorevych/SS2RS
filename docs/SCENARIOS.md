@@ -449,6 +449,29 @@ Every guest holds the level as well as the host does: run one level at a time in
 host's player is put from place to place, so a guest who is not led is left where he stands at each chapter (as he is when
 he does not touch the portal); a difference that lasts less than a second can be the half second between two looks.
 
+## What each player of a team sees (T08-120)
+
+`SS2_SHOT_TEAM=<players>:<names>:<what,...>` draws what the players of a team get on the screen, with the functions the game itself draws
+it with (`coop_shot.rs`) and made-up players, headless (no game, no window): over a level screenshot with the game's own HUD
+(`--level 1_1_jungle --screenshot out.png --size 1920x1080 --hud --boss 0.5`), on the host's PLAYERS page
+(`SS2_SHOT_SLOTS=players ... --screenshot main out.png`) and on the level-end statistics (`SS2_SHOT_STATISTICS=1`). Players are 1 to 8;
+names are `short` (3 letters), `mid` (16), `long` (24), `cyr` (Cyrillic, 16 and 24) or `mixed`; what is `board` (the score table,
+five-digit kills and deaths, pings of 155 to 935 ms), `guest` (it is seat 1's screen, not the host's), `names` (the names over the
+heads, `bunch` puts them close together), `chat` (six lines with joined and left), `team` (the death lines), `mission` (a script line),
+`dead` (the prompt to come back), `watch` and `out` (watching somebody, with and without lives), `wait` and `loading` (the host
+does not answer, and the host's first snapshot). The pictures are game content: they stay in the scratch folder.
+
+```sh
+SS2_SHOT_TEAM=4:long:board,names,chat,team,mission ss2-app --level 1_1_jungle --screenshot out.png --size 1920x1080 --hud --boss 0.5
+```
+
+Looked at (1920x1080, 1280x720, 1024x768; 2, 4 and 8 players; names of 3, 16 and 24 letters, Latin and Cyrillic): the score table,
+the names over heads (spread and in a bunch), six lines of chat with a boss bar and a script line, waiting for the host, dead and
+waiting to come back, watching with and without lives, the PLAYERS page with seven names, the level-end statistics with eight
+players. What was wrong and is fixed is in the roadmap line of T08-120. The multiplayer screens of the game have no list of the
+players of a game that is being made (`ss2_ui::lobby`, with its ready marks, is not used by the app); the host sees them on the
+PLAYERS page of the pause menu.
+
 ## A game of four (T08-119)
 
 The guest tool above plays a game of four (a host and three guests) and more: `SS2_GUEST_PACK=n` makes `n` guests join at the start
@@ -638,6 +661,26 @@ Half of the first oddities were the tool's own (a place only a crouch gets to mu
 slope is not a fall through it): look at one with `SS2_STUCK_TRACE` before believing it. What it prints is game content: keep
 it out of the repository.
 
+### Doors, and the way on through them (T07-099)
+
+Two data-gated tools (`campaign_doors_tests.rs`, `campaign_ways_tests.rs`, both children of `campaign_stuck_tests.rs`) and a switch of the
+arrivals tool answer whether a player can go on when doors, lifts and scripts stand in the way. The tools give a level's doors their real
+detection boxes first (`Driver::solid_doors`, as the app does with `door_render::make_solid`; the earlier flood saw a 1.6 m ball).
+
+| Tool | Gives |
+|---|---|
+| `every_door_opens` (`SS2_DOORS_LEVEL`) | one `DOOR` line per door: its model and place, locked or not, who may open it, the detection box (size and place along its axis) or `has no detection box`, whether it shut again, which scripts act on it, and a verdict from a real `PlaySession`: the player put 3 m before it on each side walks at it for `SS2_DOORS_SECONDS` (3): `opens`, `opens from one side (+ or - only)`, `opens once a script has run: [..]`, `never`, `never (scripts only lock or name it)` |
+| `every_chapter_goes_on` (`SS2_WAYS_LEVEL`) | for each chapter and the next one's place, a search in rounds: flood (walk, crouch, jump, run and jump), stop as soon as a try touches a door's box or an area a script waits for, act as the game would (an unlocked door opens, an area is entered, a thing he is near is picked, used or destroyed, every enemy dies), play `SS2_WAYS_ADVANCE` (4) seconds, and flood again from where the change is, carrying what stands on a moving part along with it. A door that waits for a script the search cannot bring about is named with what its script waits for. Lines: `WAYS ok`, `WAYS ok-IF-DOOR-OPENS` (the way exists once a named door has opened), `WAYS NOT REACHED` (the flood ended), `WAYS NOT COVERED` (the cap or the time stopped it), `WAYS LEVEL ENDED` (an event taken as done ended the level) |
+| `SS2_ARRIVE_DOORS=1` with `every_enemy_arrives` | `ARRIVE DOOR level from chapter: name #index at place: unlocked <t or never>, open <t or never>`: when the chapters' scripts first unlocked and opened each door |
+
+Variables of the ways tool: `SS2_WAYS_CHAPTER` (one chapter), `SS2_WAYS_PART` (`i/n`), `SS2_WAYS_CAP` (2500 cells, times the round), `SS2_WAYS_ROUNDS`
+(12), `SS2_WAYS_SECONDS` (900: after this a pair is `NOT COVERED`), `SS2_WAYS_SETTLE` (300 frames before the first flood).
+The doors tool also has `SS2_DOORS_ONLY` (a name) and `SS2_DOORS_CHAPTER`. `SS2_STUCK_SCRIPT` now prints the entities each name is bound to
+(`name=#index`) and takes `#index` as a name; `SS2_STUCK_SCRIPT_LINES` is how many lines it prints round each match. What it cannot do: a
+lift or mover moves only when a script plays it, so a ride is followed only when a script has run in the search; a thing a script waits for
+that is not in the list of what a player brings about is taken as done only after everything else was tried, one at a time and the nearest to the
+place first (`taken as done (not walked to)`): a pair that is `ok` only through those says so in its line.
+
 ## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
 
 Single stills cannot show a thing that flickers or pops, so this tool looks at a level the way a player does: a camera that
@@ -764,6 +807,22 @@ co-op host and so on), and which of them grew.
 | `again` | One level `SS2_EVENING_TIMES` (20) times over by each way of starting it again: Restart Level, a quick load, and the main menu and back. |
 
 `SS2_EVENING_ALL=1` also prints the lists that went up and down. Memory is asked of PowerShell, so the tool is for Windows.
+
+## What a level takes on the graphics card (`vram_tests`, T04-157)
+
+A tool, not a test: it enters levels one after another without a window and prints what the graphics card holds, by what holds it. It
+does nothing unless `SS2_VRAM` is set, needs the game data and a card, and runs through `cargo test --release -p ss2-app --lib vram --
+--ignored --nocapture --test-threads=1`. The graphics card is shared with `gpu` (T04-156): while the folder `gpu.busy` (in the scratch
+folder, or `SS2_GPU_BUSY_DIR`) exists the tool draws nothing, for at most 20 minutes.
+
+| `SS2_VRAM` | What it does |
+|---|---|
+| `levels` | For each tier of `SS2_VRAM_TIERS` (`low,medium,high,ultra`) and window size of `SS2_VRAM_SIZES` (`1920x1080,3840x2160`), with the anti-aliasing the tier gets, every level (or the `SS2_VRAM_LEVELS` named) through the loading screen, `SS2_VRAM_SECONDS` (4) seconds of play with every weapon and no damage. One line a level (CSV): the load time, the most the card held while the level loaded and when it had settled (the allocator's report, in MiB), the memory the card's driver reports for the process, and what the allocator holds split into textures, meshes, render targets, the interface's pictures and the rest. `SS2_VRAM_LABELS=1` adds the largest labels of each level; at the end it says what the menu holds after the last level against before the first. |
+| `stills` | A picture of each level at each tier (`SS2_VRAM_STILLS` is the folder, `SS2_VRAM_TAG` the first part of the names) with the player standing still for two seconds, to put two builds side by side. `SS2_KEEP_TOP_LEVELS=1` makes the build draw as it did before T04-157 (every level of a texture on the card, the sampler skipping the top ones, and a depth target of its own for the weapon): the pictures of a build with and without it must be the same. |
+
+`SS2_VIDEO_MEMORY_MIB=1024` makes the renderer believe the card has 1 GiB (the tier a new player starts on, the room for the level's
+textures and the multisampling follow it), and `SS2_GPU_REFUSE_OVER_MIB=64` refuses every object over 64 MiB as out of memory, without
+filling anything: how a small card is seen from a big one. The process's memory is asked of PowerShell, so the tool is for Windows.
 
 ## The boss fights
 

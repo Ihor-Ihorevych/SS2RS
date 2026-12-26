@@ -30,14 +30,52 @@ const BAR: (f32, f32) = (90.0, 7.0);
 /// Below this share of health the bar is red, below the other one yellow (chosen).
 const LOW: (f32, f32) = (0.25, 0.6);
 
-/// Draw `tags` over the picture that fills `area`.
+/// The size of a name, canvas units.
+const SIZE: f32 = 30.0;
+/// The room a name has: a longer one is cut (T08-120: 24 letters make a plate as wide as a fifth of the screen).
+const NAME_ROOM: f32 = 300.0;
+/// How far a plate moves to clear another one, canvas units.
+const STACK: f32 = 46.0;
+
+/// Draw `tags` over the picture that fills `area`. The nearest is put first: a plate that would lie on one already put moves up
+/// or down (T08-120: four players in a bunch were four names written over each other).
 pub(crate) fn draw(tags: &[NameTag], list: &mut DrawList, area: Rect) {
+    // The places taken: left, right, top, bottom.
+    let mut taken: Vec<[f32; 4]> = Vec::new();
     for tag in tags {
-        let (x, y) = (area.x + tag.at.0 * area.w, area.y + tag.at.1 * area.h);
+        let name = crate::text_fit::fit(&tag.text, SIZE, NAME_ROOM);
+        let half = crate::text_fit::width(&name, SIZE).max(BAR.0) / 2.0;
+        let x = area.x + tag.at.0 * area.w;
+        let natural = area.y + tag.at.1 * area.h;
+        // Where it is, then one step up, one down, two up, two down...; the first place on the screen that is free (the plate of
+        // an eighth player is not sent out of the picture).
+        let mut y = natural.clamp(area.y + 50.0, area.y + area.h - 12.0);
+        for step in 0..16 {
+            let offset = if step == 0 {
+                0.0
+            } else if step % 2 == 1 {
+                -STACK * ((step + 1) / 2) as f32
+            } else {
+                STACK * (step / 2) as f32
+            };
+            let candidate = natural + offset;
+            if candidate < area.y + 50.0 || candidate > area.y + area.h - 12.0 {
+                continue;
+            }
+            let here = [x - half, x + half, candidate - 46.0, candidate + 6.0];
+            if !taken
+                .iter()
+                .any(|t| here[0] < t[1] && here[1] > t[0] && here[2] < t[3] && here[3] > t[2])
+            {
+                y = candidate;
+                break;
+            }
+        }
+        taken.push([x - half, x + half, y - 46.0, y + 6.0]);
         list.texts.push(TextRun {
             pos: Vec2 { x, y: y - 42.0 },
-            text: tag.text.clone().into(),
-            size: 30.0,
+            text: name.into(),
+            size: SIZE,
             color: Color([1.0, 0.95, 0.6, tag.alpha]),
             align: TextAlign::Center,
             wrap: None,
@@ -69,7 +107,7 @@ pub(crate) fn name_tags(
     others: &[(String, Vec3, bool, f32)],
 ) -> Vec<NameTag> {
     let view_projection = camera.view_projection(aspect);
-    others
+    let mut near: Vec<(f32, NameTag)> = others
         .iter()
         .filter_map(|(name, feet, crouched, health)| {
             let head = *feet
@@ -94,15 +132,22 @@ pub(crate) fn name_tags(
             if !(-0.05..=1.05).contains(&at.0) || !(-0.05..=1.05).contains(&at.1) {
                 return None;
             }
-            Some(NameTag {
-                at,
-                text: name.clone(),
-                alpha: (1.0 - (distance - 0.75 * MAX_DISTANCE).max(0.0) / (0.25 * MAX_DISTANCE))
-                    .clamp(0.25, 1.0),
-                health: (health / 100.0).clamp(0.0, 1.0),
-            })
+            Some((
+                distance,
+                NameTag {
+                    at,
+                    text: name.clone(),
+                    alpha: (1.0
+                        - (distance - 0.75 * MAX_DISTANCE).max(0.0) / (0.25 * MAX_DISTANCE))
+                        .clamp(0.25, 1.0),
+                    health: (health / 100.0).clamp(0.0, 1.0),
+                },
+            ))
         })
-        .collect()
+        .collect();
+    // The nearest first: it keeps its place when plates meet.
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    near.into_iter().map(|(_, tag)| tag).collect()
 }
 
 #[cfg(test)]
@@ -134,6 +179,53 @@ mod tests {
         assert_eq!((list.texts.len(), list.quads.len()), (1, 2));
         assert_eq!(list.quads[1].rect.w, BAR.0 / 2.0, "half his health");
         assert!((tags[0].at.0 - 0.5).abs() < 0.05);
+    }
+
+    /// T08-120: four players in a bunch were four names written over each other.
+    #[test]
+    fn names_that_meet_are_stacked_and_a_long_one_is_cut() {
+        let tag = |text: &str, x: f32| NameTag {
+            at: (x, 0.5),
+            text: text.to_owned(),
+            alpha: 1.0,
+            health: 1.0,
+        };
+        let area = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let tags = [
+            tag("ANNTHEKLEERHUNTER1012345", 0.5),
+            tag("BOBBYBIOMECHCRUSHER20123", 0.51),
+            tag("CYRILTHEZUMZUMSLAYER3012", 0.52),
+        ];
+        let mut list = DrawList::default();
+        draw(&tags, &mut list, area);
+        let ys: Vec<f32> = list.texts.iter().map(|t| t.pos.y).collect();
+        assert_eq!(ys.len(), 3);
+        for (i, a) in ys.iter().enumerate() {
+            for b in &ys[i + 1..] {
+                assert!((a - b).abs() >= 40.0, "two names {a} and {b} on each other");
+            }
+        }
+        assert!(list.texts.iter().all(|t| t.text.ends_with('…')), "cut");
+        // Apart, they stay where they are.
+        let apart = [tag("Ann", 0.2), tag("Bob", 0.8)];
+        let mut list = DrawList::default();
+        draw(&apart, &mut list, area);
+        assert_eq!(list.texts[0].pos.y, list.texts[1].pos.y);
+    }
+
+    /// The nearest keeps its place when plates meet.
+    #[test]
+    fn the_nearest_player_is_tagged_first() {
+        let cam = camera();
+        let far = ("Far".to_owned(), Vec3::new(0.0, -2.0, -30.0), false, 50.0);
+        let near = ("Near".to_owned(), Vec3::new(0.5, -2.0, -8.0), false, 50.0);
+        let tags = name_tags(&cam, 16.0 / 9.0, &[far, near]);
+        assert_eq!(tags[0].text, "Near");
     }
 
     #[test]
