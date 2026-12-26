@@ -631,6 +631,9 @@ fn kind_name(expr: &BoolExpr) -> &'static str {
     }
 }
 
+/// One instance for a tool: its function, the entities its variables name, its program as debug text.
+pub type ProgramText = (String, Vec<(String, EntityId)>, String);
+
 impl MacroRuntime {
     /// An empty runtime at tick 0, converting delays at `tick_hz` ticks per second.
     #[must_use]
@@ -747,6 +750,23 @@ impl MacroRuntime {
     #[must_use]
     pub fn instance_count(&self) -> usize {
         self.instances.len()
+    }
+
+    /// For tools (T07-098): each instance's function, the entities its variables name (by variable name) and its program as
+    /// debug text, to find which scripts use an entity.
+    #[must_use]
+    pub fn program_texts(&self) -> Vec<ProgramText> {
+        self.instances
+            .iter()
+            .map(|i| {
+                let vars = i
+                    .vars
+                    .iter()
+                    .filter_map(|(name, v)| Some((name.clone(), v.entity()?)))
+                    .collect();
+                (i.function.clone(), vars, format!("{:#?}", i.program))
+            })
+            .collect()
     }
 
     /// The current tick.

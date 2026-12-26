@@ -67,6 +67,20 @@ impl GameplayWorld {
         self.model.world().registry().class_name(class)
     }
 
+    /// The class name of entity `id`, for a tool that tells what stands somewhere (T07-098).
+    #[must_use]
+    pub fn entity_class_name(&self, id: EntityId) -> Option<String> {
+        let class = self.class_name_of(id)?;
+        if class == ss2_sim::model::PLACEHOLDER_CLASS
+            && let Ok(ss2_sim::reflect::PropertyValue::Text(source)) =
+                self.model.world().get(id, "source_class")
+        {
+            // A class the game does not know: the one the level asked for.
+            return Some(format!("{source} (not implemented)"));
+        }
+        Some(class.to_owned())
+    }
+
     /// `Disappear`/`Appear` on `targets` when they are all puppets or all static models (module
     /// docs); `None` for any other class, so the caller counts it as unsupported.
     pub(super) fn appear_action(
