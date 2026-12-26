@@ -417,6 +417,22 @@ impl CoopApp {
         }
     }
 
+    /// T08-118, for tools: what the host's transport has of the confirmations of `slot`: the newest tick confirmed and how
+    /// many of the last snapshots were.
+    #[cfg(test)]
+    pub(crate) fn host_acks(&self, slot: u8) -> Option<(Option<u32>, usize)> {
+        match &self.live {
+            Live::Host { rt, .. } => {
+                let ep = rt.link().endpoint();
+                Some((
+                    ep.acked_snapshot_tick(slot),
+                    ep.acked_snapshot_ticks(slot).len(),
+                ))
+            }
+            Live::Client { .. } => None,
+        }
+    }
+
     /// The lines of the `net_graph` overlay (T08-044): ping, loss, traffic, snapshot sizes and the prediction's corrections.
     pub(crate) fn net_lines(&self, session: &PlaySession) -> Vec<String> {
         match &self.live {
@@ -656,6 +672,24 @@ impl CoopApp {
 
 #[cfg(test)]
 impl CoopApp {
+    /// T08-119: what the host's loop cost since the last call; `None` for a client.
+    #[cfg(test)]
+    pub(crate) fn host_cost(&mut self) -> Option<coop_runtime::HostCost> {
+        match &mut self.live {
+            Live::Host { rt, .. } => Some(rt.take_cost()),
+            Live::Client { .. } => None,
+        }
+    }
+
+    /// T08-119: the bytes a second the host's link sends, over the last second; `None` for a client.
+    #[cfg(test)]
+    pub(crate) fn host_out_per_sec(&self) -> Option<u64> {
+        match &self.live {
+            Live::Host { rt, .. } => Some(rt.link().endpoint().stats().bytes_out_per_sec),
+            Live::Client { .. } => None,
+        }
+    }
+
     /// T08-116: a host over a link of the test's own, on the clock the test keeps (no socket, no search beacon, no
     /// router): the app plays the level as a hosted game does.
     pub(crate) fn host_for_test(
