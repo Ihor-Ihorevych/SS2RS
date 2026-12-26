@@ -620,6 +620,26 @@ Half of the first oddities were the tool's own (a place only a crouch gets to mu
 slope is not a fall through it): look at one with `SS2_STUCK_TRACE` before believing it. What it prints is game content: keep
 it out of the repository.
 
+### Doors, and the way on through them (T07-099)
+
+Two data-gated tools (`campaign_doors_tests.rs`, `campaign_ways_tests.rs`, both children of `campaign_stuck_tests.rs`) and a switch of the
+arrivals tool answer whether a player can go on when doors, lifts and scripts stand in the way. The tools give a level's doors their real
+detection boxes first (`Driver::solid_doors`, as the app does with `door_render::make_solid`; the earlier flood saw a 1.6 m ball).
+
+| Tool | Gives |
+|---|---|
+| `every_door_opens` (`SS2_DOORS_LEVEL`) | one `DOOR` line per door: its model and place, locked or not, who may open it, the detection box (size and place along its axis) or `has no detection box`, whether it shut again, which scripts act on it, and a verdict from a real `PlaySession`: the player put 3 m before it on each side walks at it for `SS2_DOORS_SECONDS` (3): `opens`, `opens from one side (+ or - only)`, `opens once a script has run: [..]`, `never`, `never (scripts only lock or name it)` |
+| `every_chapter_goes_on` (`SS2_WAYS_LEVEL`) | for each chapter and the next one's place, a search in rounds: flood (walk, crouch, jump, run and jump), stop as soon as a try touches a door's box or an area a script waits for, act as the game would (an unlocked door opens, an area is entered, a thing he is near is picked, used or destroyed, every enemy dies), play `SS2_WAYS_ADVANCE` (4) seconds, and flood again from where the change is, carrying what stands on a moving part along with it. A door that waits for a script the search cannot bring about is named with what its script waits for. Lines: `WAYS ok`, `WAYS ok-IF-DOOR-OPENS` (the way exists once a named door has opened), `WAYS NOT REACHED` (the flood ended), `WAYS NOT COVERED` (the cap or the time stopped it), `WAYS LEVEL ENDED` (an event taken as done ended the level) |
+| `SS2_ARRIVE_DOORS=1` with `every_enemy_arrives` | `ARRIVE DOOR level from chapter: name #index at place: unlocked <t or never>, open <t or never>`: when the chapters' scripts first unlocked and opened each door |
+
+Variables of the ways tool: `SS2_WAYS_CHAPTER` (one chapter), `SS2_WAYS_PART` (`i/n`), `SS2_WAYS_CAP` (2500 cells, times the round), `SS2_WAYS_ROUNDS`
+(12), `SS2_WAYS_SECONDS` (900: after this a pair is `NOT COVERED`), `SS2_WAYS_SETTLE` (300 frames before the first flood).
+The doors tool also has `SS2_DOORS_ONLY` (a name) and `SS2_DOORS_CHAPTER`. `SS2_STUCK_SCRIPT` now prints the entities each name is bound to
+(`name=#index`) and takes `#index` as a name; `SS2_STUCK_SCRIPT_LINES` is how many lines it prints round each match. What it cannot do: a
+lift or mover moves only when a script plays it, so a ride is followed only when a script has run in the search; a thing a script waits for
+that is not in the list of what a player brings about is taken as done only after everything else was tried, one at a time and the nearest to the
+place first (`taken as done (not walked to)`): a pair that is `ok` only through those says so in its line.
+
 ## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
 
 Single stills cannot show a thing that flickers or pops, so this tool looks at a level the way a player does: a camera that
