@@ -4427,6 +4427,15 @@ impl App {
         self.dev.set_labels(DrawList::default());
         // T10-047: the original's menus, once their pictures and fonts are read.
         if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
+            if self.menu_view.is_fresh()
+                && std::env::var_os(crate::hud_assets::KEEP_IMAGE_PIXELS_ENV).is_none()
+                && let Some(shared) = self.levels.shared_vfs()
+            {
+                // T03-110: the interface's pictures are read from the install again for a new device, not kept in memory.
+                renderer.set_image_reloader(Some(Arc::new(move |name: &str| {
+                    crate::hud_assets::reread_image(shared.as_ref(), name)
+                })));
+            }
             self.menu_view.load(renderer, vfs);
             self.menu.set_original(self.menu_view.ready());
         }

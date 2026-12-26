@@ -1445,6 +1445,21 @@ the 134 placements with a list and levels of detail in `3_1_chifang_suburbs` wer
   with a finest part.
 - No renderer change.
 
+### Amendment 68: pictures that are read again, not kept (T03-110)
+
+The renderer kept the pixels of every image it was given, to fill a new device after a loss: 91 MiB of interface pictures
+at any tier. A picture that the install can give again need not be kept.
+
+- `Renderer::set_image_reloader(Option<ImageReloader>)`: how a picture is read again by name (`ImageReloader =
+  Arc<dyn Fn(&str) -> Option<ImageRgba8> + Send + Sync>`). A rebuilt device has the same one.
+- `Renderer::create_image_named(&ImageRgba8, name)`: as `create_image`, but only the name is kept; the pixels are asked
+  for when a device is filled again (and by `read_image`). Without a reloader it is `create_image`. A name that gives
+  nothing, or a picture of another size, is a transparent picture of the made size. `update_image` refuses a named
+  picture (a movie's frames are made the old way).
+- `Renderer::image_pixel_bytes()`: what the renderer keeps of the pictures' pixels.
+- The app's menus, fonts, HUD pictures and loading pictures are made by name (`tex:<path>`, `font:<path>`); the reloader
+  reads them from the mounted install. `SS2_KEEP_IMAGE_PIXELS=1` keeps the pixels as before.
+
 ### Amendment 69: a looping animation goes from its last key to its first (T09-881)
 
 Every walk and run of the game's characters, and every looping animation of a placement, held its last key for one frame
