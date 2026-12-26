@@ -123,6 +123,7 @@ mod author.
 - Portals: in single player they no longer stand about without doing anything (the original has none there), and in co-op one is seen from the moment it takes you to your team (T08-125).
 - Co-op: ammunition, health and weapons a guest takes disappear from his screen after the team has died or the chapter was restarted, too, and one who joins or comes back over a bad connection no longer sees coins and other items that were taken before (T08-125).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
+- Co-op: on a dedicated server you no longer see a second player called "Player" who is not there, and somebody who left the game is no longer kept in the other guests' list of players (T08-127).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
 - Big fights run lighter: with 100 or more enemies on screen a frame takes about a sixth less time on the same PC (kicks between characters, the floor under each enemy and the models' positions no longer cost time for every enemy each frame); nothing in the game changes (T03-100).
 - Faster and sharper on a laptop's built-in graphics (Intel, AMD): until you choose an anti-aliasing yourself, the game takes the cheaper FXAA there instead of the original's 4x multisampling, which made it lower the picture's resolution (T04-150).
