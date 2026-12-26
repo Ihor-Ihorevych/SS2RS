@@ -696,25 +696,26 @@ for are raised one after another until the clip runs, and he is followed to the 
 | `LIFT late ...` | he stands beside it and it leaves: whether it comes back |
 | `LIFT save ...` | a save in the middle of the way, loaded into a second game that goes on beside the first |
 | `LIFT die ...` | he dies in the middle: where he and the lift are after the restart |
-| `LIFT DUO ...` | how far the guest's picture of himself is from his place on the lift, its biggest step in one frame, how far it is from the host's, where both ended |
+| `LIFT DUO ...` | how far the guest's picture of himself is from his place on the lift, its biggest step in one frame, how far it is from the host's, where both ended; for the one left behind: where each portal that is on takes him, and what becomes of him when he jumps after the lift |
 
 ```sh
 SS2_LIFTS_LEVEL=5_6_skyislands SS2_LIFTS_HOW=still,jump SS2_LIFTS_SECONDS=230 \
   cargo test --release -p ss2-app --lib every_lift_carries_him -- --nocapture
-SS2_LIFTS_DUO=both,host SS2_LIFTS_LEVEL=5_6_skyislands SS2_LIFTS_ONLY=AnimatedMover003#3 SS2_LIFTS_CLIP=Fly SS2_GUEST_LINK=phone \
+SS2_LIFTS_DUO=both,host SS2_LIFTS_LEVEL=5_6_skyislands SS2_LIFTS_ONLY=AnimatedMover003#3 SS2_LIFTS_CLIP=Fly \
+  SS2_LIFTS_CHAPTER=Chapter003 SS2_GUEST_LINK=phone \
   cargo test --release -p ss2-app --lib two_on_a_lift -- --nocapture
 ```
 
 | Variable | Meaning | Default |
 |---|---|---|
 | `SS2_LIFTS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
-| `SS2_LIFTS_HOW` | `list`, `still`, `walk`, `jump`, `edge`, `save`, `die`, `late`, or `all` | `list` |
+| `SS2_LIFTS_HOW` | `list`, `still`, `walk`, `jump`, `edge`, `save`, `die`, `late`, or `all` | `still` |
 | `SS2_LIFTS_ONLY`, `SS2_LIFTS_CLIP`, `SS2_LIFTS_CHAPTER` | one mover (the start of `name#index`), one clip, the chapter to start from | every one, the first chapter whose start its script waits for |
 | `SS2_LIFTS_PART` | `i/n`: every n-th level from number `i` on | all of them |
 | `SS2_LIFTS_SECONDS` | the most seconds of one ride | 120 |
 | `SS2_LIFTS_FLOOD` | the most cells of the walk from his end | 200 |
 | `SS2_LIFTS_TRACE` | `n`: tell where he and his place are at every n-th tick | none |
-| `SS2_LIFTS_DUO` | who is on the lift when it goes: `both`, `host`, `guest` (the link is `SS2_GUEST_LINK`) | none: the test does nothing |
+| `SS2_LIFTS_DUO` | who is on the lift when it goes: `both`, `host`, `guest`, `dies` (both, and the guest dies half way), `hops` (both, and the guest jumps once a second). The link is `SS2_GUEST_LINK`. Give the ride's own chapter with it: from the level's first one, what lies on the way (barriers) may still be shut | none: the test does nothing |
 
 The enemies are taken away and he is kept healthy, so only the ride is judged. A lift whose clip begins elsewhere is first brought there by
 playing the clip that ends there (`brought to its start by hand`). A jumper jumps once a second. What it prints is game content: keep it out of the

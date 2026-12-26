@@ -20,6 +20,8 @@ enum Who {
     Guest,
     /// Both on it, and the guest falls to his death in the middle of the way.
     Dies,
+    /// Both on it, and the guest jumps once a second.
+    Hops,
 }
 
 /// How a picture of someone who stands on the lift moves against the lift.
@@ -66,7 +68,7 @@ fn placed(s: &PlaySession, id: EntityId) -> Mat4 {
 }
 
 /// `SS2_LIFTS_DUO` is a list of `both`, `host`, `guest` (who stands on the lift) and `dies` (both, and the guest dies as by a
-/// fall in the middle). `SS2_LIFTS_LEVEL`, `SS2_LIFTS_ONLY`,
+/// fall in the middle), `hops` (both, and the guest jumps once a second). `SS2_LIFTS_LEVEL`, `SS2_LIFTS_ONLY`,
 /// `SS2_LIFTS_CLIP` and `SS2_LIFTS_CHAPTER` name the ride as the lines of `every_lift_carries_him` do; `SS2_GUEST_LINK` the link.
 #[test]
 #[allow(clippy::too_many_lines)]
@@ -107,6 +109,7 @@ fn two_on_a_lift() {
         ("host", Who::Host),
         ("guest", Who::Guest),
         ("dies", Who::Dies),
+        ("hops", Who::Hops),
     ]
     .into_iter()
     .filter(|(n, _)| who.split(',').any(|w| w == *n))
@@ -152,7 +155,7 @@ fn two_on_a_lift() {
         // Where nothing beside it can be stood on, the one left behind waits where the chapter put him.
         let outside = one::beside(&run.d, mover, board).unwrap_or_else(|| run.d.session().feet());
         let (host_at, guest_at) = match who {
-            Who::Both | Who::Dies => (board, now.transform_point3(second)),
+            Who::Both | Who::Dies | Who::Hops => (board, now.transform_point3(second)),
             Who::Host => (board, outside),
             Who::Guest => (outside, board),
         };
@@ -205,10 +208,15 @@ fn two_on_a_lift() {
                 false,
             );
         }
+        for guest in &mut run.guests {
+            guest.hops = who == Who::Hops;
+        }
         let began = run.time();
         let (mut host_slip, mut own, mut drawn_host) =
             (Slip::default(), Slip::default(), Slip::default());
         let mut truth = Slip::default();
+        let (mut hop_first, mut hop_off, mut landings, mut was_grounded) =
+            (None::<Vec3>, 0.0_f32, 0, true);
         let mut lift_step = (0.0_f32, 0.0_f32);
         let mut lift_last: Option<Vec3> = None;
         let mut rest = 0;
@@ -274,6 +282,16 @@ fn two_on_a_lift() {
                     }
                 }
             }
+            if let Some((p, grounded)) = guest_truth
+                && who == Who::Hops
+                && moving
+                && grounded
+            {
+                let on = lift.inverse().transform_point3(p);
+                landings += u32::from(!was_grounded);
+                hop_off = hop_off.max(on.distance(*hop_first.get_or_insert(on)));
+            }
+            was_grounded = guest_truth.is_some_and(|(_, grounded)| grounded);
             if let Some((p, _)) = guest_truth {
                 if p.distance(guest_last) > 3.0 && moved_guest.is_none() {
                     moved_guest = Some(format!(
@@ -300,7 +318,7 @@ fn two_on_a_lift() {
                 back = Some(t);
             }
             // The ones on it are looked at to its end, the one left behind for longer.
-            if rest > 240 && (matches!(who, Who::Both | Who::Dies) || back.is_some()) {
+            if rest > 240 && (matches!(who, Who::Both | Who::Dies | Who::Hops) || back.is_some()) {
                 break;
             }
         }
@@ -354,6 +372,11 @@ fn two_on_a_lift() {
             "LIFT DUO   the guest stands on {:?}",
             guest_on(&run).map(|(p, id)| (super::super::stuck::at(p), id.index()))
         );
+        if who == Who::Hops {
+            eprintln!(
+                "LIFT DUO   he jumped and came down {landings} times, at most {hop_off:.2} m from where he began on it"
+            );
+        }
         if who == Who::Host || who == Who::Dies {
             for (name, to) in &portals {
                 run.d

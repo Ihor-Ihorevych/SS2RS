@@ -2532,6 +2532,29 @@ fn ground_that_rises_as_fast_as_he_jumps_does_not_go_through_him() {
 }
 
 #[test]
+fn rising_planks_with_a_gap_under_him_pick_him_up() {
+    let mut w = world(&[]);
+    let plank = |id, x| crate::query::DynamicCollider {
+        id: crate::query::ColliderId(id),
+        shape: Shape::Box {
+            half_extents: Vec3::new(1.0, 0.02, 2.0),
+        },
+        position: Vec3::new(x, 0.98, 0.0),
+        ..slab(1.0)
+    };
+    w.set_dynamic(vec![plank(7, -1.05), plank(8, 1.05)]);
+    // The planks have come up by 0.3 m, past his feet.
+    let mut p = Walker::new(Vec3::new(0.0, 0.8, 0.0));
+    p.launch(Vec3::new(0.0, -5.0, 0.0), AirControl::default());
+    assert!(p.picked_up(&w, &WalkConfig::PROVISIONAL, 0.3, |_| true));
+    assert!(
+        p.grounded && (p.position.y - 1.0).abs() < 0.02,
+        "{}",
+        p.position
+    );
+}
+
+#[test]
 fn ground_that_was_put_elsewhere_or_a_pad_throws_nobody() {
     let (_, mut p) = stands_on_a_slab(1.0, Vec3::ZERO);
     p.set_ground_velocity(Vec3::new(FASTEST_GROUND * 1.1, 0.0, 0.0));

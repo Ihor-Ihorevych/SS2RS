@@ -993,9 +993,11 @@ impl Walker {
         if self.grounded || self.pose != WaterPose::Land || !(rise > 0.0 && rise <= MAX_CARRY) {
             return false;
         }
+        // A thin foot, not a ray: the floors of lifts are planks with gaps between them.
+        let foot = cfg.radius * FLOOR_PROBE_SHARE;
         let from = self.position + Vec3::Y * (rise + SKIN);
-        let Some(hit) = Ray::new(from, Vec3::NEG_Y)
-            .and_then(|ray| world.raycast(&ray, rise + 2.0 * SKIN, &walk_filter()))
+        let down = Vec3::NEG_Y * (rise + 2.0 * SKIN);
+        let Some(hit) = cast_sphere(world, from + Vec3::Y * foot, foot, down)
             .filter(|hit| hit.normal.y > cfg.max_slope_cos && hit.collider.is_some_and(is_ground))
         else {
             return false;

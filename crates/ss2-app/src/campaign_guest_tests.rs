@@ -344,6 +344,8 @@ struct Guest {
     frames: u64,
     /// T08-117: what a person at this seat is doing with the mouse and keys, if the tool plays him.
     play: Option<duo::Play>,
+    /// T07-100: he jumps once a second.
+    hops: bool,
     /// The next level the host's event told him of.
     exit_event: Option<String>,
 }
@@ -356,13 +358,16 @@ impl Guest {
         host_moved: &BTreeMap<EntityId, f32>,
         time: f32,
     ) {
-        let input = self.play.as_ref().map_or_else(NetInput::default, |p| {
+        let mut input = self.play.as_ref().map_or_else(NetInput::default, |p| {
             p.input(
                 &self.s,
                 PlayerSlot(self.seat.unwrap_or(GUEST.0)),
                 self.rt.link().render_time_us(),
             )
         });
+        if self.hops && self.frames % 60 < 3 {
+            input.buttons |= ss2_game::coop::held::JUMP;
+        }
         self.rt.frame(&mut self.s, &input, STEP, now);
         if let ConnState::Connected(slot) = self.rt.state() {
             self.seat = Some(slot.0);
@@ -1391,6 +1396,7 @@ impl Run {
             never_came: Vec::new(),
             frames: 0,
             play: None,
+            hops: false,
             exit_event: None,
         });
     }
