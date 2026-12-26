@@ -36,6 +36,8 @@ const SIZE: f32 = 30.0;
 const NAME_ROOM: f32 = 300.0;
 /// How far a plate moves to clear another one, canvas units.
 const STACK: f32 = 46.0;
+/// Players this near in distance count as equally near, so that their plates keep a steady order (T08-120).
+const NEAR_BAND: f32 = 2.0;
 
 /// Draw `tags` over the picture that fills `area`. The nearest is put first: a plate that would lie on one already put moves up
 /// or down (T08-120: four players in a bunch were four names written over each other).
@@ -145,8 +147,9 @@ pub(crate) fn name_tags(
             ))
         })
         .collect();
-    // The nearest first: it keeps its place when plates meet.
-    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The nearest first: it keeps its place when plates meet. Within a band of NEAR_BAND metres the seat order (the order
+    // of `others`) stays, so two players at nearly the same distance do not swap places from one frame to the next.
+    near.sort_by_key(|(distance, _)| (distance / NEAR_BAND).floor() as u32);
     near.into_iter().map(|(_, tag)| tag).collect()
 }
 
@@ -226,6 +229,26 @@ mod tests {
         let near = ("Near".to_owned(), Vec3::new(0.5, -2.0, -8.0), false, 50.0);
         let tags = name_tags(&cam, 16.0 / 9.0, &[far, near]);
         assert_eq!(tags[0].text, "Near");
+    }
+
+    /// T08-120: two players a few centimetres apart in distance keep the same order whichever is a hair nearer.
+    #[test]
+    fn two_players_at_nearly_the_same_distance_keep_their_seat_order() {
+        let cam = camera();
+        let first = |z: f32| ("First".to_owned(), Vec3::new(-0.5, -2.0, z), false, 50.0);
+        let second = |z: f32| ("Second".to_owned(), Vec3::new(0.5, -2.0, z), false, 50.0);
+        for (a, b) in [
+            (-10.00, -10.03),
+            (-10.03, -10.00),
+            (-10.5, -10.0),
+            (-10.0, -10.5),
+        ] {
+            let tags = name_tags(&cam, 16.0 / 9.0, &[first(a), second(b)]);
+            assert_eq!(tags[0].text, "First", "{a} {b}");
+        }
+        // A player well nearer than the other still comes first.
+        let tags = name_tags(&cam, 16.0 / 9.0, &[first(-20.0), second(-8.0)]);
+        assert_eq!(tags[0].text, "Second");
     }
 
     #[test]
