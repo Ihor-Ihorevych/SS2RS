@@ -2630,6 +2630,9 @@ impl GameplayWorld {
             self.drop_puppet(id);
         }
         self.spawned_by.insert(id, spawner);
+        if let Some(item) = self.items.get_mut(&id) {
+            item.made_by = spawner;
+        }
         // `SetSpawner`: a puppet whose configuration names an animation rises with it first.
         if let Some(clip) = self
             .spawner_setups

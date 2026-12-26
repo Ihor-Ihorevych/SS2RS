@@ -120,6 +120,7 @@ mod author.
 - Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
 - Windows: the downloaded game starts on a PC without Microsoft's Visual C++ package, instead of saying that `VCRUNTIME140.dll` was not found (T12-022).
 - Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
+- Co-op: what the second player meets is what the host meets: enemies and pickups no longer turn up on his screen seconds late or not at all, the riders of mounts (the Commanders on the lizards of the approach to the city) are there, in the saddle and after they fell off it, a pickup that stays for others is there for somebody who joins later, and a mushroom breaks no further on his screen than on the host's; all players need this version (T08-116).
 - Co-op: the Use key of the player who joined shows the markers of the way (beacon and objectives) on his screen too (T08-111).
 - Less stutter in play: the weapons that a later chapter of a level hands out are read while the level loads, not in the frame they are first held (T08-112).
 - Co-op: when the player who joined dies, his view sinks over the body as the host's does, and after a fall out of the level it stays where he fell and watches the body fall (T08-111).
@@ -192,6 +193,7 @@ mod author.
 - The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
 - Enemies get to you: those a level makes inside a tent, a hut, a closet or a rock walk out of it instead of standing in it for good, those on a balcony or a roof jump down to you, and flying ones go round what is in their way instead of hanging at it. Far fewer waves wait for an enemy that nobody can reach, most of all in Chi Fang City, the military compound (`6_1`) and the third part of the city (`7_6`), where the big spiders of the last fight now climb over the houses to the street (T09-870).
+- An enemy that a blast or a launcher throws onto a roof or a ledge outside the level no longer lives there for ever while the fight waits for its death: it falls and dies, as in the original. Enemies also no longer slip through a wall when they are half in another one, no longer stand for good with their head in a roof, and a giant of Kwongo's arena that gets in under the edge of its floor comes up through it much sooner (T09-876).
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
@@ -293,6 +295,7 @@ mod author.
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
+- The Transformer, in the air, goes for the place where the player was a few seconds ago and flies on past it, as in the original, instead of following a helicopter that keeps moving, and his touch counts only where his body touches the helicopter: before, it killed the helicopter at full health from about 8 m away (T09-877).
 - Options: "Maximum decals" and the three connection rows of the Network page (connection type, Max BPS) are gone from the screens, because nothing in the game reads them; F12 (the screenshot key) can no longer be given to an action, where it would never have worked; a window size saved on a bigger screen no longer opens a window larger than yours; and one value in `settings.toml` or one action in `bindings.toml` that cannot be read now costs that setting only, not all your options (T10-168).
 - Models change to their coarser shapes at the distances your original game uses: the `ren_fLODBias` of its `Sam2.ini` (a quarter at the highest quality, so detail stays four times as far) is now followed.
 - Co-op: a player who joins is no longer put in the air beside the chapter's start when the start is at the edge of a ledge or a platform (he used to fall off at once); he stands on the start's floor (T07-097).
@@ -397,11 +400,6 @@ mod author.
 - In co-op a dead player's body now goes limp as enemies' do.
 - Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
 - Ice and snow are now slippery under the player.
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
 - A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
 - The footballer now carries his ball (T09-849).

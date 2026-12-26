@@ -112,6 +112,10 @@ pub(super) struct RideState {
     mounts: BTreeMap<u32, Vec<Mount>>,
     /// Puppets made since the last think that are placed with riders.
     waiting: Vec<(EntityId, u32, Box<Record>)>,
+    /// Where each rider that was placed with its ride came from (T08-116): the spawner that made the ride, or the ride
+    /// itself when the level placed it. Kept after it has fallen off, for a client that has yet to make it.
+    #[serde(default)]
+    placed_with: BTreeMap<EntityId, EntityId>,
     /// How fast the player drives each ride he sits in (T09-220).
     motion: BTreeMap<EntityId, Vec3>,
     /// How each rolling ball has turned by rolling, and where it was when last looked at
@@ -1388,7 +1392,80 @@ impl GameplayWorld {
         }
     }
 
+    /// The mount of a rider of the character `kind` ([`kind_hash`](super::kind_hash) of its parameter file) that a ride
+    /// made from `record` is placed with (T08-116).
+    fn rider_mount(&self, record: &Record, kind: u32) -> Option<Mount> {
+        let RecordValue::Ref(Some(list)) =
+            record.find(&MemberKey::named("SPuppetEntity", "en_hcpInstanceMounts"))?
+        else {
+            return None;
+        };
+        self.rides
+            .mounts
+            .get(list)?
+            .iter()
+            .find(|m| super::replica::kind_hash(&m.params) == kind)
+            .cloned()
+    }
+
+    /// Whether a ride made from `record` is placed with a rider of the character `kind` (T08-116).
+    pub(super) fn has_rider_of(&self, record: &Record, kind: u32) -> bool {
+        self.rider_mount(record, kind).is_some()
+    }
+
+    /// Where `rider` came from when it was placed with a ride: the ride's spawner, or the ride the level placed.
+    pub(super) fn placed_with(&self, rider: EntityId) -> Option<EntityId> {
+        self.rides.placed_with.get(&rider).copied()
+    }
+
+    /// On a co-op replica (T08-116): the rider of the character `kind` that has fallen off a ride made from `record`,
+    /// on foot at `position`; `None` when such a ride has no rider of that kind.
+    pub(super) fn replica_make_fallen_rider(
+        &mut self,
+        record: &Record,
+        kind: u32,
+        position: Vec3,
+    ) -> Option<EntityId> {
+        let mount = self.rider_mount(record, kind)?;
+        self.make_rider(record, &mount, position)
+    }
+
+    /// On a co-op replica (T08-116): the host says `rider` belongs to `from`; when that is not the ride it sits in here,
+    /// it has fallen off.
+    pub(super) fn replica_keep_seated(&mut self, rider: EntityId, from: EntityId) {
+        if let Some((ride, _)) = self.ride_of(rider)
+            && self.replica_resolve(from.to_u64()) != Some(ride)
+        {
+            self.unseat(rider);
+        }
+    }
+
+    /// On a co-op replica (T08-116): the characters `gone` are no more. Who sat in one of them is on foot, and none of
+    /// them sits anywhere. A ride the level placed is remembered for its rider, who may be reported yet.
+    pub(super) fn replica_rides_gone(&mut self, gone: &[EntityId]) {
+        let off: Vec<EntityId> = self
+            .rides
+            .riders
+            .iter()
+            .filter(|(rider, s)| {
+                !self.players.contains_key(rider)
+                    && (gone.contains(rider) || gone.contains(&s.ride))
+            })
+            .map(|(&rider, _)| rider)
+            .collect();
+        for rider in off {
+            self.unseat(rider);
+        }
+        let mut waiting = std::mem::take(&mut self.rides.waiting);
+        waiting.retain(|(ride, ..)| !(gone.contains(ride) && self.replica_made_here(*ride)));
+        self.rides.waiting = waiting;
+    }
+
     fn mount_waiting(&mut self) {
+        let puppets = &self.puppets;
+        self.rides
+            .placed_with
+            .retain(|rider, _| puppets.contains_key(rider));
         for (ride, list, record) in std::mem::take(&mut self.rides.waiting) {
             let Some(mounts) = self.rides.mounts.get(&list).cloned() else {
                 continue;
@@ -1405,21 +1482,73 @@ impl GameplayWorld {
                 let Some(seat) = seat else {
                     continue;
                 };
-                if let Some(rider) = self.make_rider(&record, &mount, ride) {
+                let Some(at) = self.puppets.get(&ride).map(|p| p.position) else {
+                    break;
+                };
+                if let Some(rider) = self.make_rider(&record, &mount, at) {
+                    let from = self.spawned_by.get(&ride).copied().unwrap_or(ride);
+                    self.rides.placed_with.insert(rider, from);
                     self.board(rider, ride, seat);
                 }
             }
         }
     }
 
-    /// A new character for `mount`, made out of the ride's own record.
+    /// On a co-op replica (T08-116): the rider of `ride` the host reports, of the character
+    /// `kind` ([`kind_hash`](super::kind_hash) of its parameter file), made and seated as the
+    /// host's own think does it (a replica runs no think): the first seat of the ride's placed
+    /// riders that has no rider here yet; on foot at `position` when the ride is dead or gone.
+    pub(crate) fn replica_make_rider(
+        &mut self,
+        ride: EntityId,
+        kind: u32,
+        position: Vec3,
+    ) -> Option<EntityId> {
+        let (list, record) = self
+            .rides
+            .waiting
+            .iter()
+            .find(|(r, ..)| *r == ride)
+            .map(|(_, list, record)| (*list, record.clone()))?;
+        if !self.puppets.get(&ride).is_some_and(|p| p.alive) {
+            return self.replica_make_fallen_rider(&record, kind, position);
+        }
+        let mounts = self.rides.mounts.get(&list)?.clone();
+        let profile = self.ride_profile(ride)?;
+        for mount in mounts {
+            if super::replica::kind_hash(&mount.params) != kind {
+                continue;
+            }
+            let seat = if mount.seat.is_empty() {
+                Some(0)
+            } else {
+                profile.seats.iter().position(|s| s.name == mount.seat)
+            };
+            let Some(seat) = seat else {
+                continue;
+            };
+            let taken = self
+                .rides
+                .riders
+                .iter()
+                .any(|(r, s)| s.ride == ride && s.seat == seat && self.puppets.contains_key(r));
+            if taken {
+                continue;
+            }
+            let rider = self.make_rider(&record, &mount, position)?;
+            self.board(rider, ride, seat);
+            return Some(rider);
+        }
+        None
+    }
+
+    /// A new character for `mount` at `position`, made out of the ride's own record.
     fn make_rider(
         &mut self,
         ride_record: &Record,
         mount: &Mount,
-        ride: EntityId,
+        position: Vec3,
     ) -> Option<EntityId> {
-        let position = self.puppets.get(&ride)?.position;
         let mut record = ride_record.clone();
         record.class = super::LEGGED_CLASS.to_string();
         record.name = String::new();

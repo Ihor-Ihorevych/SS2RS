@@ -2226,6 +2226,11 @@ pub struct ItemRuntime {
     /// `en_ulVisible` seen the other way round. The item is hidden for those seats.
     #[serde(default)]
     pub taken: u8,
+    /// The spawner that made it, kept after a pick has let it go (`spawned_by` forgets the item then) (T08-116): a co-op
+    /// pickup that stays for the others is still the spawner's copy to a player who joins later. Null for one the level
+    /// placed.
+    #[serde(default)]
+    pub(crate) made_by: EntityId,
     /// On a co-op replica: where it is drawn, between two snapshots (T08-088); `None` where it is.
     #[serde(skip)]
     pub(crate) shown: Option<Mat4>,
@@ -3146,6 +3151,9 @@ pub struct GameplayWorld {
     /// (T08-036, module `replica`); empty on a host.
     #[serde(skip)]
     replica_ids: BTreeMap<u64, EntityId>,
+    /// The entities of [`Self::replica_ids`] (the values), to tell one made here from one the level placed (T08-116).
+    #[serde(skip)]
+    replica_made: BTreeSet<EntityId>,
     /// The (spawner, kind) pairs a replica could find no template for and has said so (T08-110).
     #[serde(skip)]
     replica_unmade: BTreeSet<(u64, u32)>,
@@ -3441,6 +3449,7 @@ impl GameplayWorld {
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
+            replica_made: BTreeSet::new(),
             replica_unmade: BTreeSet::new(),
             replica_burning: BTreeMap::new(),
             replica_looks: BTreeMap::new(),
@@ -3793,6 +3802,7 @@ impl GameplayWorld {
             thrown: false,
             made_as: None,
             taken: 0,
+            made_by: EntityId::NULL,
             shown: None,
             stretch: 1.0,
         })
@@ -7176,6 +7186,7 @@ impl GameplayWorld {
                 },
             );
             let band_handler = matched.map(|m| enemy_attacks::band_handler(m.id));
+            let flying_boss = puppet.flies_free();
             let rng = puppet
                 .blackboard
                 .action_rng
@@ -7214,10 +7225,47 @@ impl GameplayWorld {
                     puppet.ai.start_think(0.0);
                 }
             }
+            // T09-877: a boss whose mover has a move period of its own goes to the goal it was given.
+            let seldom = puppet
+                .brain
+                .as_ref()
+                .filter(|_| flying_boss)
+                .and_then(|b| b.def.states.get(usize::from(puppet.blackboard.state)))
+                .filter(|state| state.holds_goals(Medium::Air));
+            let held = match (seldom, target, measured) {
+                (Some(state), Some(goal), Some(foe))
+                    if steering.mover == crate::movers::MoverKind::TowardsFoe
+                        && steering.movement_goal_override.is_none()
+                        && !tied
+                        && matches!(action_tick.movement, action_run::Movement::Free) =>
+                {
+                    let asking = crate::goal_point::Asking {
+                        now,
+                        at: puppet.position,
+                        goal,
+                        through: puppet.blackboard.foe_seen_on_last_test,
+                        busy: puppet.actions.is_busy(),
+                        band: matched.map(|m| m.id),
+                        reach: puppet.motion.map_or(0.0, |m| m.pass_speed) * dt,
+                    };
+                    let apart = puppet.position.distance(foe);
+                    let period = move_period.unwrap_or(0.0);
+                    Some(crate::goal_point::HeldGoal::look(
+                        &mut puppet.blackboard.held_goal,
+                        &asking,
+                        |band| state.goal_period(Medium::Air, band, apart, period),
+                    ))
+                }
+                _ => {
+                    puppet.blackboard.held_goal = None;
+                    None
+                }
+            };
+            let holds_goals = seldom.is_some();
             let step = crate::ai::step_moving(
                 &mut puppet.ai,
                 puppet.position,
-                target,
+                held.map(|way| way.point).or(target),
                 &steering,
                 &engagement,
                 dt,
@@ -7508,6 +7556,11 @@ impl GameplayWorld {
                     )),
                     (_, Some(marker)) => Some((marker, puppet.patrol.air.is_some())),
                     (MoverKind::DontMove, _) => None,
+                    // T09-877: it flies on only the way it faces, and brakes until it does.
+                    _ if held.is_some() && !thrust => None,
+                    (MoverKind::TowardsFoe, None) if held.is_some() => {
+                        held.map(|way| (way.point, way.through))
+                    }
                     // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
                     (MoverKind::TowardsFoe, None) => {
                         target.map(|t| (aloft.map_or(t, |(feet, h)| adjust(feet, feet, h)), true))
@@ -7538,7 +7591,17 @@ impl GameplayWorld {
                             dt,
                         )
                     }
+                    None if holds_goals => {
+                        puppet.vigour.brake_flight(puppet.position, thrust.1, dt)
+                    }
                     None => puppet.vigour.coast(puppet.position, thrust.1, dt),
+                };
+                let to = if holds_goals && (tied || steering.movement_goal_override.is_none()) {
+                    puppet
+                        .vigour
+                        .meet_level(physics, puppet.position, to, &puppet.hull)
+                } else {
+                    to
                 };
                 // A scripted flight to a marker goes where it is sent.
                 if steering.movement_goal_override.is_some() && !tied && puppet.patrol.air.is_none()
@@ -7617,6 +7680,7 @@ impl GameplayWorld {
                 // T09-262: a boss of an ordinary size (Kleerofski) is stopped by the walls, the
                 // bodies and the props as every character is.
                 let free = puppet.walks_free();
+                limits.huge = free;
                 let statics = !free;
                 let me = crate::hull::Body {
                     feet: from,
@@ -7905,6 +7969,8 @@ impl GameplayWorld {
                             thrust,
                             dt,
                         )
+                    } else if holds_goals && new_position == from {
+                        puppet.vigour.brake_flight(from, thrust.1, dt)
                     } else {
                         puppet.vigour.coast(new_position, thrust.1, dt)
                     };
@@ -7939,7 +8005,9 @@ impl GameplayWorld {
                         _ => kept,
                     };
                     // T09-740: the level stops an aircraft (`air` module docs).
-                    if sent || puppet.flies_free() {
+                    if holds_goals && !sent {
+                        puppet.vigour.meet_level(physics, from, kept, &puppet.hull)
+                    } else if sent || puppet.flies_free() {
                         kept
                     } else {
                         let (at, wall, touch) = air::meet_level(physics, from, kept, &puppet.hull);

@@ -982,3 +982,88 @@ fn a_bomber_held_at_its_turn_limit_widens_its_steering_circle() {
     assert!(flown(None) > 14.0);
     assert!(flown(Some((0.785, 0.35 / 60.0))) < 14.0);
 }
+
+/// A flying boss (20 m/s, 20 m/s2, turning by a half circle a second) with one band in the air whose mover runs at the foe
+/// and is asked every `period` seconds (`None`: as often as the distance says), and where it is after each step of a
+/// foe that flies along z at `foe_speed`.
+fn boss_after_a_flying_foe(period: Option<f32>, foe_speed: f32) -> Vec<(Vec3, Vec3)> {
+    use crate::motion::tests::{cb_band, walker, world_with};
+    use crate::motion::{MA_FLY, Motion};
+    let mut flyer = Motion {
+        abilities: MA_FLY,
+        ..walker()
+    };
+    let air = flyer.environments[1].as_mut().expect("it flies");
+    (air.acceleration, air.deceleration) = (20.0, 20.0);
+    air.speed.min = 20.0;
+    air.speed.max = 20.0;
+    let mut band = cb_band("Far", 500.0, 1.0, 1.0);
+    if let Some(mover) = band.mover.as_mut() {
+        mover.look_at_foe = false;
+        mover.moving_period_override = period.map(ss2_format_cb::Graph::Constant);
+    }
+    let (mut world, id) = world_with(Vec::new(), vec![band], 1, Some(flyer));
+    world.puppet_mut(id).unwrap().script.boss = true;
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = crate::ai::AiProfile::default();
+    let start = Vec3::new(0.0, 0.0, -60.0);
+    world.wait_out_reaction_delay(&physics, &[start], &profile);
+    let dt = 1.0 / 60.0;
+    (0..300)
+        .map(|tick| {
+            let foe = start + Vec3::X * (foe_speed * tick as f32 * dt);
+            world.think_ai(&physics, &[foe], &profile, dt);
+            (world.puppet(id).unwrap().position, foe)
+        })
+        .collect()
+}
+
+/// T09-877: the Transformer goes for where his foe was, for five seconds, and on past it; asked as often as the others he
+/// came round after his foe in every tick and rammed whoever flew on.
+#[test]
+fn a_boss_whose_mover_is_seldom_asked_misses_a_foe_that_flies_on() {
+    let nearest = |flight: &[(Vec3, Vec3)]| {
+        flight
+            .iter()
+            .map(|(at, foe)| at.distance(*foe))
+            .fold(f32::MAX, f32::min)
+    };
+    let held = boss_after_a_flying_foe(Some(5.0), 10.0);
+    assert!(nearest(&held) > 15.0, "{}", nearest(&held));
+    let (end, _) = held[held.len() - 1];
+    assert!(
+        end.z < -75.0 && end.x.abs() < 2.0,
+        "through the goal and on: {end}"
+    );
+    let chasing = boss_after_a_flying_foe(None, 10.0);
+    assert!(nearest(&chasing) < 5.0, "{}", nearest(&chasing));
+    // One that stays where it is, is met all the same.
+    let still = boss_after_a_flying_foe(Some(5.0), 0.0);
+    assert!(nearest(&still) < 5.0, "{}", nearest(&still));
+}
+
+/// T09-877: one that stops flying brakes as its air record says.
+#[test]
+fn a_boss_that_stops_in_its_flight_brakes() {
+    let mut vigour = Vigour::default();
+    let dt = 1.0 / 60.0;
+    let mut at = Vec3::ZERO;
+    for _ in 0..120 {
+        at = super::fly(
+            &mut vigour,
+            at,
+            Vec3::X * 1000.0,
+            true,
+            20.0,
+            (20.0, 20.0),
+            dt,
+        );
+    }
+    let from = at.x;
+    for _ in 0..120 {
+        at = vigour.brake_flight(at, 20.0, dt);
+    }
+    // 20 m/s at 20 m/s2: 10 m.
+    assert!((at.x - from - 10.0).abs() < 0.3, "{}", at.x - from);
+    assert_eq!(vigour.velocity(), Vec3::ZERO);
+}

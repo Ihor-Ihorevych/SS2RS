@@ -20,6 +20,7 @@ use std::fmt;
 
 use crate::geometry::{
     Aabb, Capsule, Obb, Ray, Sphere, SweepHit, closest_on_segment, closest_points_segment_segment,
+    is_left,
 };
 use crate::probe::{Probe, solid_of, swept_bounds};
 use crate::spatial::{Bvh, Layers, TriMesh};
@@ -66,6 +67,10 @@ pub struct QueryFilter {
     /// point is behind do not touch it, unless their surface is double-sided (T09-870). Other shapes and a ray do
     /// not look at it.
     pub middle: Option<Vec3>,
+    /// The capsule cast is a body that may leave what it stands in: a thing it overlaps at the start and moves out
+    /// of (or along) does not stop it, and does not hide what else is on its way (T09-876). Other shapes and an
+    /// overlap do not look at it.
+    pub leaves: bool,
 }
 
 impl Default for QueryFilter {
@@ -78,6 +83,7 @@ impl Default for QueryFilter {
             dynamics: true,
             front_only: false,
             middle: None,
+            leaves: false,
         }
     }
 }
@@ -941,6 +947,7 @@ impl SpatialQuery for QueryWorld {
             && let Some(mesh) = &self.statics
         {
             let mask = filter.mask;
+            let of = (filter.middle, filter.leaves);
             // The sweep, the triangle and the contact point on it.
             let swept = match *shape {
                 Shape::Sphere { radius } => if filter.front_only {
@@ -954,7 +961,7 @@ impl SpatialQuery for QueryWorld {
                     radius,
                 } => {
                     let body = capsule_at(from, half_height, radius);
-                    mesh.sweep_capsule_of(filter.middle, body.a, body.b, radius, delta, mask)
+                    mesh.sweep_capsule_of(of, body.a, body.b, radius, delta, mask)
                         .map(|(s, i)| {
                             let shift = s.position - from;
                             let (_, contact) = mesh
@@ -978,7 +985,7 @@ impl SpatialQuery for QueryWorld {
                     rotation,
                 } => {
                     let (a, b) = capsule_axis(from, rotation, half_height);
-                    mesh.sweep_capsule_of(filter.middle, a, b, radius, delta, mask)
+                    mesh.sweep_capsule_of(of, a, b, radius, delta, mask)
                         .map(|(s, i)| {
                             let shift = s.position - (a + b) * 0.5;
                             let (_, contact) = mesh
@@ -1015,7 +1022,9 @@ impl SpatialQuery for QueryWorld {
                     Shape::Capsule {
                         half_height,
                         radius,
-                    } => Self::capsule_cast_candidate(c, from, half_height, radius, delta),
+                    } => Self::capsule_cast_candidate(c, from, half_height, radius, delta).filter(
+                        |h| !(filter.leaves && is_left(h.started_overlapping, h.normal, delta)),
+                    ),
                     Shape::Box { half_extents } => {
                         Self::box_cast_candidate(c, from, half_extents, delta)
                     }

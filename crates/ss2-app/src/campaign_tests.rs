@@ -50,6 +50,12 @@ mod starts;
 #[path = "campaign_arrive_tests.rs"]
 mod arrive;
 
+#[path = "campaign_behind_tests.rs"]
+mod behind;
+
+#[path = "campaign_guest_tests.rs"]
+mod guest;
+
 #[path = "campaign_stuck_tests.rs"]
 mod stuck;
 
@@ -89,6 +95,8 @@ struct Driver {
     continues: u32,
     /// The health and armour given back before every frame ([`Self::frame`]).
     refill: (f32, f32),
+    /// Whether [`Self::refill`] is given at all (T09-877: a pilot is hurt as a player is).
+    top_up: bool,
     /// Only with `SS2_FRAMES_OUT`: where pictures go, and the renderer that draws them.
     pictures: Option<(std::path::PathBuf, Option<Renderer>)>,
 }
@@ -134,6 +142,7 @@ impl Driver {
             keep_out: &[],
             continues: 0,
             refill: (100.0, 100.0),
+            top_up: true,
             pictures: std::env::var_os("SS2_FRAMES_OUT").map(|d| (d.into(), None)),
         };
         driver.until_loaded();
@@ -217,7 +226,9 @@ impl Driver {
             return false;
         }
         let (health, armor) = self.refill;
-        self.playing_mut().session.set_vitals(health, armor);
+        if self.top_up {
+            self.playing_mut().session.set_vitals(health, armor);
+        }
         let before = self
             .playing()
             .map(|p| (p.session.deaths(), p.session.feet()));

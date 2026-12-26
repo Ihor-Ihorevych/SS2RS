@@ -94,6 +94,9 @@ pub enum AppTransport {
     Plain(Socket),
     /// The socket behind a simulated bad link.
     Impaired(Box<Impaired<Socket>>),
+    /// T08-116: a test's own link (the in-memory one).
+    #[cfg(test)]
+    Test(Box<dyn Transport>),
 }
 
 impl AppTransport {
@@ -113,6 +116,8 @@ impl Transport for AppTransport {
         match self {
             Self::Plain(t) => t.send(to, bytes),
             Self::Impaired(t) => t.send(to, bytes),
+            #[cfg(test)]
+            Self::Test(t) => t.send(to, bytes),
         }
     }
 
@@ -120,6 +125,8 @@ impl Transport for AppTransport {
         match self {
             Self::Plain(t) => t.recv(),
             Self::Impaired(t) => t.recv(),
+            #[cfg(test)]
+            Self::Test(t) => t.recv(),
         }
     }
 
@@ -127,6 +134,8 @@ impl Transport for AppTransport {
         match self {
             Self::Plain(t) => t.forget(peer),
             Self::Impaired(t) => t.forget(peer),
+            #[cfg(test)]
+            Self::Test(t) => t.forget(peer),
         }
     }
 
@@ -134,6 +143,8 @@ impl Transport for AppTransport {
         match self {
             Self::Plain(t) => t.advance(now_us),
             Self::Impaired(t) => t.advance(now_us),
+            #[cfg(test)]
+            Self::Test(t) => t.advance(now_us),
         }
     }
 }

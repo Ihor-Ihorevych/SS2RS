@@ -431,6 +431,16 @@ impl BarrierSet {
         out
     }
 
+    /// For each field: whether it is a custom one, how many faces it has and the corners of its box in the world.
+    /// For tools that compare two worlds.
+    #[must_use]
+    pub fn outline(&self) -> Vec<(bool, usize, Vec3, Vec3)> {
+        self.items
+            .iter()
+            .map(|f| (f.custom, f.triangles.len(), f.lo, f.hi))
+            .collect()
+    }
+
     /// The height of the highest walkable face, no higher than `ceiling`, that a field stopping
     /// `body` has under (or over) the point `at` seen from above: what such a body stands on
     /// when it has walked up a sloped field.
