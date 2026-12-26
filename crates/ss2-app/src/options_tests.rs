@@ -476,3 +476,42 @@ fn a_saved_window_size_is_no_larger_than_the_monitor() {
     };
     assert_eq!(fit_saved_size((2560, 1440), &[unknown]), (2560, 1440));
 }
+
+/// T03-112: a phone's screen is always filled whole. Its video page has no rows of a window, says nothing about Apply, and
+/// what the settings hold of the window stays as it was.
+#[test]
+fn a_phone_is_offered_no_window_to_choose() {
+    use ss2_core::input::NavInput;
+    use ss2_ui::UiInput;
+    let mut game = GameSettings::default();
+    game.video.resolution = (1600, 900);
+    let line = |phone: bool| {
+        let hidden = hidden_rows(phone, false);
+        let net = crate::net_options::rows();
+        let screen = build_screen_with_all_rows(
+            &game,
+            &[(1600, 900)],
+            CONFIRM_SECS,
+            &hidden,
+            Vec::new(),
+            Vec::new(),
+            net,
+        )
+        .unwrap();
+        for id in WINDOW_ROWS {
+            assert_eq!(screen.row(id).is_none(), phone, "{id}");
+        }
+        assert_eq!(applied_settings_over(&screen, &game).unwrap(), game);
+        let mut panel = OptionsPanel::new(screen);
+        // From the tabs down to the first row, and on to one without a line of its own.
+        while panel.screen().focused() != "vsync" {
+            panel.handle(UiInput::Nav(NavInput::Down));
+        }
+        panel.view().hint.to_owned()
+    };
+    assert!(line(false).contains("wait for Apply"));
+    assert_eq!(
+        line(true),
+        "Left and right change a value; it takes effect at once."
+    );
+}
