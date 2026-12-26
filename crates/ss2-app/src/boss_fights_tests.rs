@@ -718,7 +718,7 @@ pub(super) struct Bot {
     /// person, who lets go of the key), so a bot that holds the key down never fires again.
     dead_since: Option<f32>,
     was_dead: bool,
-    /// T08-121: the fire key stays up until this time after a respawn (the new body's weapon takes a moment to be ready).
+    /// T08-122: the fire key stays up until this time after a respawn (the new body's weapon takes a moment to be ready).
     quiet_until: f32,
     /// T08-118: whether a new place is taken every few seconds, whatever the boss's health does. The single player's bot
     /// stays where it stands while the boss loses health; beside a second shooter it then stands where it hits
@@ -778,7 +778,7 @@ impl Bot {
             } else {
                 let since = *self.dead_since.get_or_insert(now);
                 self.was_dead = true;
-                // T08-121: a person taps the key (the press that respawns must be one: `step_death` wants the key up before);
+                // T08-122: a person taps the key (the press that respawns must be one: `step_death` wants the key up before);
                 // `SS2_BOSSES_TAP` makes the bot do it, a key held down from before the view is over never respawns.
                 let held = now - since > 1.5;
                 d.set_firing(if env("SS2_BOSSES_TAP").is_some() {
@@ -794,7 +794,7 @@ impl Bot {
             }
             return ok;
         }
-        // T08-121: the hands are busy (the game spent the held fire key on a respawn or a restored chapter: the weapon waits
+        // T08-122: the hands are busy (the game spent the held fire key on a respawn or a restored chapter: the weapon waits
         // for the next press, as it does for a person): the key goes up for a frame, as a person's would when the gun stays
         // silent. Found in ZumZum's fight, where the host's gun was silent for 370 s after the arena script's respawn.
         if d.firing && d.session().hands_busy() && d.session().gameplay().carried_prop().is_none() {
@@ -1153,7 +1153,7 @@ impl Bot {
             .map(|p| p.aim_point())
             .unwrap_or(at);
         d.playing_mut().session.look_at(aim);
-        // One press a shot: the fire key starts the rockets' series (`SS2_BOSSES_MUTE`, T08-121: this one does not shoot).
+        // One press a shot: the fire key starts the rockets' series (`SS2_BOSSES_MUTE`, T08-122: this one does not shoot).
         d.set_firing(!d.firing && env("SS2_BOSSES_MUTE").is_none());
     }
 

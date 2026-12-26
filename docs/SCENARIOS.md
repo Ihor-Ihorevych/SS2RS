@@ -436,7 +436,7 @@ SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
 |---|---|---|
 | `SS2_GUEST_LEVEL` | level ids, comma separated, or `all` | none: the test does nothing |
 | `SS2_GUEST_PART` | `i/n`: every n-th level from number `i` on | all of them |
-| `SS2_GUEST_LINK` | `clean`, `bad`, or `phone` (T08-121: 150 ms, 60 ms jitter each way, 5 % of the packets lost in bursts of five on average) | `clean` |
+| `SS2_GUEST_LINK` | `clean`, `bad`, or `phone` (T08-122: 150 ms, 60 ms jitter each way, 5 % of the packets lost in bursts of five on average) | `clean` |
 | `SS2_GUEST_DOES` | `host`, or `guest` (whose seat is led) | `host` |
 | `SS2_GUEST_MOST` | seconds of play from one start | 600 |
 | `SS2_GUEST_LATE` | second of a chapter at which "Late" joins | 12 |
@@ -561,7 +561,7 @@ clean: lasting differences 96 / 111 / 33 / 57 to 1 / 0 / 0 / 0, worst late thing
 434 kB, the others within 1 %; in a normal fight (`5_6_skyislands`, 14 runs each) bytes and differences are as before. Not done: standalone parts
 of a snapshot (the late things were not a lost snapshot).
 
-T08-121 tools. `SS2_GUEST_LINK=phone` is a phone's link: 150 ms and 60 ms jitter each way, and 5 % of the packets lost in bursts of five on
+T08-122 tools. `SS2_GUEST_LINK=phone` is a phone's link: 150 ms and 60 ms jitter each way, and 5 % of the packets lost in bursts of five on
 average (`Bursty` in `campaign_guest_tests.rs`: a good and a bad state with a chance at every packet to change, both directions, seeded). The
 boss tool (`SS2_DUO`) ends with a `HITS` line: how much of the boss's health the hits of each seat took and what he took back (the seat is the
 one whose turn it was at the hit, which is right for a bullet and not for a rocket in the air: those count for the host); the `DUO WHO` lines
@@ -573,7 +573,7 @@ shoot (so that what the guest's helicopter does can be seen alone), `SS2_BOSSES_
 its hands are busy (`PlaySession::hands_busy`): the press that was held through a respawn or a restored chapter was spent on it, and the weapon
 waits for the next one, as it does for a person.
 
-### What the guest meets over a bad connection, leading (T08-121)
+### What the guest meets over a bad connection, leading (T08-122)
 
 `SS2_GUEST_DOES=guest`, `SS2_GUEST_LEVEL=all`, the bad link, 42 levels, 397 starts: join 0.5 to 1.1 s (median 0.6 s); 14,417 things came to him
 after being missed, 95 % within a second, the worst 0.9 s; 152 were still on the way at the end of a start and 22 went before they came; at most 163 ms

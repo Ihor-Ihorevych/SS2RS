@@ -578,7 +578,7 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
     let mut ended_the_level = false;
     let mut continued = false;
     let mut next_who = 0.0;
-    // T08-121: the boss's health lost by each seat's hits (the seat that hurt him last in the frame), and what he took back.
+    // T08-122: the boss's health lost by each seat's hits (the seat that hurt him last in the frame), and what he took back.
     let mut lost = [0.0f32; 8];
     let mut healed = 0.0f32;
     let mut boss_hp: Option<(EntityId, f32)> = None;
@@ -899,7 +899,7 @@ impl Run {
             g.current_camera().is_some()
         );
         if let Some(p) = self.d.playing() {
-            // T08-121: what stops the host's gun (`app.rs`: fire is held only when all of these are in order).
+            // T08-122: what stops the host's gun (`app.rs`: fire is held only when all of these are in order).
             out += &format!(
                 "; host gun gates: cutscene lock lets fire {}, alive {}, weapons put down {}, hands busy {}",
                 p.cutscene_lock.fire_allowed(),

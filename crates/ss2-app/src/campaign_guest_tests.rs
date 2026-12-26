@@ -52,7 +52,7 @@ mod duo;
 struct Asks {
     /// The link of the guests.
     link: LinkConfig,
-    /// T08-121: the link loses its packets in bursts too (`SS2_GUEST_LINK=phone`).
+    /// T08-122: the link loses its packets in bursts too (`SS2_GUEST_LINK=phone`).
     bursts: bool,
     /// The guest, not the host, does what the scripts wait for.
     guest_does: bool,
@@ -77,7 +77,7 @@ struct Asks {
 /// The names of the guests of a pack.
 const PACK: [&str; 7] = ["Ann", "Bob", "Cy", "Dee", "Eve", "Fay", "Gus"];
 
-/// T08-121: packets lost in bursts, in both directions: a link is *good* or *bad* and moves from one to the other by a
+/// T08-122: packets lost in bursts, in both directions: a link is *good* or *bad* and moves from one to the other by a
 /// chance at every packet; every packet of a bad stretch is lost. 1.05 % to go bad and 20 % to come back make a stretch of
 /// five packets on average and 5 % of all packets lost.
 pub(super) struct Bursty<T: Transport> {
@@ -162,7 +162,7 @@ pub(super) fn bursts_by(word: &str) -> bool {
     word == "phone"
 }
 
-/// How a link is named. `phone` (T08-121) is a phone's: 150 ms, 60 ms jitter each way, and 5 % loss in bursts
+/// How a link is named. `phone` (T08-122) is a phone's: 150 ms, 60 ms jitter each way, and 5 % loss in bursts
 /// ([`Bursty`]).
 pub(super) fn link_by(word: &str) -> LinkConfig {
     match word {
@@ -2129,7 +2129,7 @@ impl Run {
     }
 }
 
-/// T08-121: the phone's link loses 5 % of the packets, in bursts of five on average (not one here and one there).
+/// T08-122: the phone's link loses 5 % of the packets, in bursts of five on average (not one here and one there).
 #[test]
 fn the_phone_link_loses_five_in_a_hundred_in_bursts() {
     let mut link = Gilbert::new(7);
