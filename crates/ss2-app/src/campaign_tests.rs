@@ -79,6 +79,8 @@ mod pace;
 mod rides;
 
 const DT: Duration = Duration::from_nanos(16_666_667);
+/// When a door was first seen unlocked and first not shut, and what it is (T07-099).
+type DoorSeen = (Option<f32>, Option<f32>, String);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
 const MINIGUN: u16 = 5;
 
@@ -103,7 +105,7 @@ struct Driver {
     /// Only with `SS2_FRAMES_OUT`: where pictures go, and the renderer that draws them.
     pictures: Option<(std::path::PathBuf, Option<Renderer>)>,
     /// With `Some` (T07-099): for each door, when it was first seen unlocked (a script ran) and when it was first seen open.
-    door_log: Option<std::collections::BTreeMap<EntityId, (Option<f32>, Option<f32>)>>,
+    door_log: Option<std::collections::BTreeMap<EntityId, DoorSeen>>,
 }
 
 impl Driver {
@@ -344,7 +346,18 @@ impl Driver {
         let gameplay = playing.session.gameplay_mut();
         if let Some(log) = &mut self.door_log {
             for (id, door) in gameplay.doors() {
-                let seen = log.entry(id).or_default();
+                let seen = log.entry(id).or_insert_with(|| {
+                    (
+                        None,
+                        None,
+                        format!(
+                            "{} #{} at {:?}",
+                            gameplay.entity_name(id).unwrap_or("?"),
+                            id.index(),
+                            gameplay.door_placement(id).map(|p| p.position)
+                        ),
+                    )
+                });
                 if !door.locked && seen.0.is_none() {
                     seen.0 = Some(time);
                 }

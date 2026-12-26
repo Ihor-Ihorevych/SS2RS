@@ -55,6 +55,16 @@ fn of_him(event: &str) -> bool {
     )
 }
 
+/// An event name that sets a lift, a bridge or another mover going.
+fn drives_a_mover(event: &str) -> bool {
+    let e = event.to_lowercase();
+    [
+        "lift", "elevator", "move", "bridge", "platform", "rise", "spikes",
+    ]
+    .iter()
+    .any(|k| e.contains(k))
+}
+
 fn shot(event: &str) -> bool {
     matches!(event, "Destroyed" | "Broken" | "Damaged")
 }
@@ -98,6 +108,108 @@ fn riders(session: &PlaySession, positions: &[Vec3]) -> Vec<(usize, Vec3)> {
     out
 }
 
+/// What the scripts that unlock (or open) a door wait for first, as `object.event` or `after N s`: the nearest wait or handler
+/// above each `Unlock`/`Open` on a variable bound to the door.
+fn unlock_gates(texts: &[ss2_game::macros::ProgramText], door: EntityId) -> String {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    for (_, vars, text) in texts {
+        let names: Vec<String> = vars
+            .iter()
+            .filter(|(_, id)| *id == door)
+            .map(|(n, _)| format!("\"{n}\","))
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (i, line) in lines.iter().enumerate() {
+            if !names.iter().any(|n| n == line) {
+                continue;
+            }
+            let acts = lines.iter().skip(i + 1).take(3).any(|l| {
+                matches!(
+                    *l,
+                    "name: \"Unlock\"," | "name: \"Open\"," | "name: \"AssureOpened\","
+                )
+            });
+            if !acts {
+                continue;
+            }
+            // The nearest condition above.
+            let mut found = String::from("nothing (it runs when the script starts)");
+            for j in (0..i).rev() {
+                if lines[j] == "events: [" {
+                    let mut quoted: Vec<String> = Vec::new();
+                    for l in lines.iter().skip(j + 1) {
+                        if *l == "]," {
+                            break;
+                        }
+                        if let Some(q) = l.strip_prefix('"').and_then(|l| l.strip_suffix("\",")) {
+                            quoted.push(q.to_owned());
+                        }
+                    }
+                    found = quoted
+                        .chunks(2)
+                        .map(|c| c.join("."))
+                        .collect::<Vec<_>>()
+                        .join(" or ");
+                    break;
+                }
+                if lines[j].starts_with("Time(") {
+                    found = format!(
+                        "a time ({})",
+                        lines
+                            .get(j + 2)
+                            .copied()
+                            .unwrap_or("?")
+                            .trim_end_matches(',')
+                    );
+                    break;
+                }
+            }
+            out.insert(found);
+        }
+    }
+    if out.is_empty() {
+        "no script".to_owned()
+    } else {
+        out.into_iter().collect::<Vec<_>>().join(" | ")
+    }
+}
+
+/// The line for a pair whose level ended while it was searched: reached when the last thing he did on foot was the level's end.
+fn ended(level: &str, current: &str, next_name: &str, notes: &[String]) -> Pair {
+    let last: Vec<&String> = notes.iter().rev().take(3).collect();
+    let walked = last.iter().any(|n| {
+        let n = n.to_lowercase();
+        (n.ends_with(" done") || n.ends_with(" entered"))
+            && (n.contains("end level") || n.contains("endlevel") || n.contains("end_level"))
+    });
+    let tail = notes
+        .iter()
+        .rev()
+        .take(6)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if walked {
+        Pair {
+            met: true,
+            line: format!(
+                "WAYS ok {level} {current} to {next_name}: the level's end was reached on foot ({tail})"
+            ),
+        }
+    } else {
+        Pair {
+            met: false,
+            line: format!(
+                "WAYS LEVEL ENDED {level} {current} to {next_name}: the level ended after {} things taken as done ({tail})",
+                notes.len()
+            ),
+        }
+    }
+}
+
 fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysAsks) -> Pair {
     let mut d = Driver::start_at(level, Some(current)).expect("game data");
     d.solid_doors();
@@ -123,10 +235,15 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
     let mut notes: Vec<String> = Vec::new();
     let mut waiting: BTreeMap<EntityId, String> = BTreeMap::new();
     let mut idle = 0;
+    let mut assume = false;
+    let mut forced = false;
     let mut last: Option<Flood> = None;
     let mut rode = 0usize;
     let mut timed_out = false;
     for round in 0..asks.rounds {
+        if !d.on_level() {
+            return ended(level, current, next_name, &notes);
+        }
         let (f, touched, awaited, names) = {
             let session = d.session();
             let g = session.gameplay();
@@ -184,7 +301,8 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
         );
         if f.met {
             let line = format!(
-                "WAYS ok {level} {current} to {next_name}: {} cells, {} rounds, {rode} ride cells{}",
+                "WAYS {} {level} {current} to {next_name}: {} cells, {} rounds, {rode} ride cells{}",
+                if forced { "ok-IF-DOOR-OPENS" } else { "ok" },
                 f.nodes.len(),
                 round + 1,
                 if notes.is_empty() {
@@ -242,33 +360,75 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
                 }
             }
         }
-        // What a script waits for on an object that is no area.
+        // What a script waits for on an object that is no area. When nothing else is left to try, he is taken to have
+        // done what the scripts wait for wherever it is (the arrivals tool is the one that walks there): a few at a
+        // time, the ones nearest the place first, so that what ends the level is left to last.
+        let mut candidates: Vec<(f32, EntityId, String, Option<Vec3>, bool)> = Vec::new();
         for (object, event) in &awaited {
-            if !of_him(event) || told.contains(&(*object, event.clone())) {
+            let wanted =
+                of_him(event) || (assume && (event.ends_with("Picked") || drives_a_mover(event)));
+            if !wanted || told.contains(&(*object, event.clone())) {
                 continue;
             }
             let g = d.session().gameplay();
-            if g.trigger_areas().any(|(a, _)| a == *object) || g.puppet(*object).is_some() {
+            if g.puppet(*object).is_some()
+                || (!assume && g.trigger_areas().any(|(a, _)| a == *object))
+            {
                 continue;
             }
-            let Some(at) = g.entity_position(*object) else {
-                continue;
-            };
+            let at = g.entity_position(*object);
             let r = if shot(event) { SHOOTS } else { NEAR };
-            if near(at, r) {
-                let name = g.entity_name(*object).unwrap_or("?").to_owned();
-                told.insert((*object, event.clone()));
-                d.playing_mut().session.gameplay_mut().send_event_after(
-                    GameEvent::Named {
-                        name: event.clone(),
-                        object: Some(*object),
-                    },
-                    0.0,
-                );
-                acted = true;
-                again_at.push(at);
-                notes.push(format!("{event}@{name} done"));
+            let close = at.is_some_and(|at| near(at, r));
+            if close {
+                candidates.push((0.0, *object, event.clone(), at, true));
+            } else if assume {
+                let name = g.entity_name(*object).unwrap_or("").to_lowercase();
+                let ends = name.contains("end level")
+                    || name.contains("endlevel")
+                    || name.contains("next level")
+                    || name.contains("nextlevel")
+                    || name.contains("end_level");
+                let far = if ends {
+                    1.0e9
+                } else {
+                    at.map_or(1.0e8, |at| at.distance(place))
+                };
+                candidates.push((far, *object, event.clone(), at, false));
             }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut taken_far = 0;
+        for (_, object, event, at, close) in candidates {
+            if !close {
+                if taken_far >= 6 {
+                    continue;
+                }
+                taken_far += 1;
+            }
+            let name = d
+                .session()
+                .gameplay()
+                .entity_name(object)
+                .unwrap_or("?")
+                .to_owned();
+            told.insert((object, event.clone()));
+            d.playing_mut().session.gameplay_mut().send_event_after(
+                GameEvent::Named {
+                    name: event.clone(),
+                    object: Some(object),
+                },
+                0.0,
+            );
+            acted = true;
+            again_at.extend(at);
+            notes.push(format!(
+                "{event}@{name} {}",
+                if close {
+                    "done"
+                } else {
+                    "taken as done (not walked to)"
+                }
+            ));
         }
         // The enemies are dead.
         let enemies: Vec<(EntityId, Vec3)> = d.enemies();
@@ -276,7 +436,6 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
             // They come to him, and he kills them as they come (the arrivals tool follows them): all of them, wherever they are.
             super::super::arrive::kill(&mut d, id);
             killed += 1;
-            acted = true;
             if near(at, SHOOTS) {
                 again_at.push(at);
             }
@@ -290,6 +449,9 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
         for _second in 0..asks.advance as usize {
             for _ in 0..60 {
                 d.frame();
+            }
+            if !d.on_level() {
+                break;
             }
             let carried: Vec<Vec3> = {
                 let g = d.session().gameplay();
@@ -330,6 +492,9 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
                 met_by_ride = true;
             }
             extra.extend(ride.nodes.iter().map(|n| n.at));
+        }
+        if !d.on_level() {
+            continue;
         }
         if met_by_ride {
             notes.push("by a ride".to_owned());
@@ -374,7 +539,43 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
             rode += extra.len();
             acted = true;
         }
-        idle = if acted || f.halted || f.capped { 0 } else { idle + 1 };
+        idle = if acted || f.halted || f.capped {
+            0
+        } else {
+            idle + 1
+        };
+        let quiet = idle >= 1;
+        if idle >= 1 && !assume {
+            assume = true;
+            idle = 0;
+        } else if idle >= 1 && assume {
+            idle = 2;
+        }
+        if quiet && !forced && !waiting.is_empty() {
+            // The doors that wait for a script that this search cannot bring about (a fight, a switch): they are opened by
+            // hand and the search goes on through them, so that what lies beyond is looked at; the answer then says "if".
+            forced = true;
+            idle = 0;
+            let texts = d.session().gameplay().macros().program_texts();
+            for (id, name) in waiting.clone() {
+                let gate = unlock_gates(&texts, id);
+                let at = d
+                    .session()
+                    .gameplay()
+                    .door_placement(id)
+                    .map(|p| p.position);
+                let g = d.playing_mut().session.gameplay_mut();
+                g.door_unlock(id);
+                g.door_open(id);
+                again_at.extend(at);
+                notes.push(format!(
+                    "door {name} #{} opened by hand (its script waits for {gate})",
+                    id.index()
+                ));
+                opened.insert(id);
+            }
+            waiting.clear();
+        }
         if idle >= 2 || began.elapsed().as_secs_f32() > asks.seconds {
             if idle < 2 {
                 timed_out = true;
@@ -386,6 +587,9 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
         if round + 1 == asks.rounds {
             last = resume.take();
         }
+    }
+    if !d.on_level() {
+        return ended(level, current, next_name, &notes);
     }
     // Not reached.
     let f = last.expect("a flood");
@@ -408,8 +612,18 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
             };
             let class = g.entity_class_name(id).unwrap_or_default();
             let moves = [
-                "Mover", "Door", "Lift", "Elevator", "Teleport", "Ride", "Bridge", "Platform",
-                "Barrier", "ForceField", "Bouncer", "Ladder",
+                "Mover",
+                "Door",
+                "Lift",
+                "Elevator",
+                "Teleport",
+                "Ride",
+                "Bridge",
+                "Platform",
+                "Barrier",
+                "ForceField",
+                "Bouncer",
+                "Ladder",
             ]
             .iter()
             .any(|k| class.contains(k) || name.contains(k));
@@ -442,21 +656,40 @@ fn search(level: &str, current: &str, next_name: &str, place: Vec3, asks: &WaysA
             }
         );
     }
-    let waits: Vec<String> = waiting.values().cloned().collect();
+    let waits: Vec<String> = waiting
+        .iter()
+        .map(|(id, name)| {
+            format!(
+                "{name} #{} unlocks after [{}]",
+                id.index(),
+                unlock_gates(&texts, *id)
+            )
+        })
+        .collect();
     let pending: Vec<String> = g
         .macros()
         .awaited_events()
         .into_iter()
-        .filter(|(o, e)| !told.contains(&(*o, e.clone())))
+        .filter(|(o, e)| {
+            !told.contains(&(*o, e.clone()))
+                && !e.contains("Killed")
+                && !e.contains("Spawn")
+                && !e.starts_with("Start")
+        })
         .map(|(o, e)| format!("{e}@{}", g.entity_name(o).unwrap_or("?")))
-        .take(14)
+        .take(24)
         .collect();
     let line = format!(
-        "WAYS {} {level} {current} to {next_name} at {}: {} cells, closest {closest:.0} m, {killed} enemies killed, {} things done, {rode} ride cells; locked doors touched {waits:?}; scripts wait for {pending:?}{between}",
-        if f.capped || timed_out { "NOT COVERED" } else { "NOT REACHED" },
+        "WAYS {} {level} {current} to {next_name} at {}: {} cells, closest {closest:.0} m, {killed} enemies killed, {} things done, {rode} ride cells; locked doors touched {waits:?}; scripts wait for {pending:?}; last done {:?}{between}",
+        if f.capped || timed_out {
+            "NOT COVERED"
+        } else {
+            "NOT REACHED"
+        },
         at(place),
         f.nodes.len(),
         notes.len(),
+        notes.iter().rev().take(10).collect::<Vec<_>>(),
     );
     Pair { met: false, line }
 }
@@ -513,4 +746,72 @@ fn every_chapter_goes_on() {
             began.elapsed().as_secs_f32()
         );
     }
+}
+
+/// What a script waits for before it unlocks a door is read off its text: the event above the `Unlock`, or a time.
+#[test]
+fn the_gate_of_an_unlock_is_read_from_the_script() {
+    let door = EntityId::new(7, 0);
+    let other = EntityId::new(8, 0);
+    let text = "MacroProgram {
+        handlers: [
+            MacroHandler {
+                condition: Event {
+                    kind: Single,
+                    events: [
+                        (
+                            Var(
+                                \"Chapter001\",
+                            ),
+                            \"FightEnded\",
+                        ),
+                    ],
+                },
+                body: MacroBlock {
+                    statements: [
+                        Action {
+                            object: Var(
+                                \"Door001\",
+                            ),
+                            name: \"Unlock\",
+                        },
+                        Action {
+                            object: Var(
+                                \"Other\",
+                            ),
+                            name: \"Unlock\",
+                        },
+                    ],
+                },
+            },
+        ],
+    }"
+    .to_owned();
+    let texts = vec![(
+        "Main".to_owned(),
+        vec![("Door001".to_owned(), door), ("Other".to_owned(), other)],
+        text,
+    )];
+    assert_eq!(unlock_gates(&texts, door), "Chapter001.FightEnded");
+    assert_eq!(unlock_gates(&texts, EntityId::new(9, 0)), "no script");
+}
+
+/// A level that ends while the way is searched is a way found only when the last thing done on foot was its end.
+#[test]
+fn a_level_end_is_reached_only_on_foot() {
+    let walked = vec!["Activated@End Level_TF done".to_owned()];
+    assert!(ended("l", "a", "b", &walked).met);
+    let assumed = vec!["Activated@End Level_TF taken as done (not walked to)".to_owned()];
+    assert!(!ended("l", "a", "b", &assumed).met);
+    assert!(!ended("l", "a", "b", &[]).met);
+}
+
+/// The names of the events that send a lift on its way are told when the search has nothing else; others are not.
+#[test]
+fn events_that_drive_a_mover_are_known_by_name() {
+    assert!(drives_a_mover("liftDown"));
+    assert!(drives_a_mover("StartMove02"));
+    assert!(drives_a_mover("ElevatorStop"));
+    assert!(!drives_a_mover("FightEnded"));
+    assert!(!drives_a_mover("Finished"));
 }

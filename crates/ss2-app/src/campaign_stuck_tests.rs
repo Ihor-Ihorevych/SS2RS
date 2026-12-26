@@ -1032,7 +1032,11 @@ fn nowhere_to_be_stuck() {
                 for (function, vars, text) in g.macros().program_texts() {
                     let named: Vec<&str> = vars
                         .iter()
-                        .filter(|(n, e)| *n == who || g.entity_name(*e) == Some(who.as_str()))
+                        .filter(|(n, e)| {
+                            *n == who
+                                || g.entity_name(*e) == Some(who.as_str())
+                                || who == format!("#{}", e.index())
+                        })
                         .map(|(n, _)| n.as_str())
                         .collect();
                     if named.is_empty() {
@@ -1041,8 +1045,14 @@ fn nowhere_to_be_stuck() {
                     let lines: Vec<&str> = text.lines().collect();
                     let bound: Vec<String> = vars
                         .iter()
-                        .filter(|(n, e)| *n == who || g.entity_name(*e) == Some(who.as_str()))
-                        .map(|(n, e)| format!("{n}=#{} {}", e.index(), g.entity_name(*e).unwrap_or("?")))
+                        .filter(|(n, e)| {
+                            *n == who
+                                || g.entity_name(*e) == Some(who.as_str())
+                                || who == format!("#{}", e.index())
+                        })
+                        .map(|(n, e)| {
+                            format!("{n}=#{} {}", e.index(), g.entity_name(*e).unwrap_or("?"))
+                        })
                         .collect();
                     eprintln!(
                         "STUCK SCRIPT function {function} names {who} as {named:?} ({bound:?}), {} lines",
@@ -1052,7 +1062,8 @@ fn nowhere_to_be_stuck() {
                     for (i, line) in lines.iter().enumerate() {
                         if named.iter().any(|n| line.contains(&format!("\"{n}\""))) && i >= last {
                             let window = asked("SS2_STUCK_SCRIPT_LINES", 14);
-                            let (from, to) = (i.saturating_sub(window), (i + window).min(lines.len()));
+                            let (from, to) =
+                                (i.saturating_sub(window), (i + window).min(lines.len()));
                             for l in &lines[from.max(last)..to] {
                                 eprintln!("STUCK SCRIPT | {l}");
                             }

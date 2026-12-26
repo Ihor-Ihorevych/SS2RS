@@ -1015,14 +1015,11 @@ fn every_enemy_arrives() {
             ghost.run();
             played += ghost.d.time();
             if doors && let Some(log) = ghost.d.door_log.take() {
-                let g = ghost.d.session().gameplay();
-                for (id, (unlocked, opened)) in log {
-                    let time = |t: Option<f32>| t.map_or("never".to_owned(), |t| format!("{t:.0} s"));
+                for (_, (unlocked, opened, what)) in log {
+                    let time =
+                        |t: Option<f32>| t.map_or("never".to_owned(), |t| format!("{t:.0} s"));
                     eprintln!(
-                        "ARRIVE DOOR {level} from {chapter:?}: {} #{} at {:?}: unlocked {}, open {}",
-                        g.entity_name(id).unwrap_or("?"),
-                        id.index(),
-                        g.door_placement(id).map(|p| p.position),
+                        "ARRIVE DOOR {level} from {chapter:?}: {what}: unlocked {}, open {}",
                         time(unlocked),
                         time(opened)
                     );

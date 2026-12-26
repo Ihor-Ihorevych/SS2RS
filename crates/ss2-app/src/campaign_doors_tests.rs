@@ -9,9 +9,9 @@
 
 use super::*;
 use ss2_game::entities::{GameplayWorld, player_entity_id};
+use ss2_game::mechanisms::DoorState;
 use ss2_game::player_hull::PlayerHull;
 use ss2_game::triggers::{AreaShape, Toucher};
-use ss2_game::mechanisms::DoorState;
 use std::collections::BTreeSet;
 
 /// How far before the door the player is put, metres.
@@ -43,7 +43,10 @@ fn script_calls(texts: &[ss2_game::macros::ProgramText], id: EntityId) -> Vec<(S
                 if *line == quoted {
                     for next in lines.iter().skip(i + 1).take(3) {
                         if let Some(action) = next.strip_prefix("name: \"") {
-                            out.insert((action.trim_end_matches("\",").to_owned(), function.clone()));
+                            out.insert((
+                                action.trim_end_matches("\",").to_owned(),
+                                function.clone(),
+                            ));
                             any = true;
                         }
                     }
@@ -100,7 +103,10 @@ fn doors_of(g: &GameplayWorld) -> Vec<Door> {
             .transform_vector3(Vec3::Z)
             .with_y(0.0)
             .normalize_or_zero();
-        let area = g.trigger_areas().find(|(a, _)| *a == id).map(|(_, a)| a.clone());
+        let area = g
+            .trigger_areas()
+            .find(|(a, _)| *a == id)
+            .map(|(_, a)| a.clone());
         let detect = area.map(|a| {
             let size = match a.shape {
                 AreaShape::Box { half_extents, .. } => half_extents * 2.0,
@@ -147,7 +153,6 @@ struct Walk {
     through: bool,
     /// How far he got along the axis at the end, metres from the door's middle (negative: still before it).
     ended: f32,
-    state: DoorState,
 }
 
 fn walk_at(d: &mut Driver, door: &Door, side: f32, seconds: f32) -> Walk {
@@ -177,7 +182,9 @@ fn walk_at(d: &mut Driver, door: &Door, side: f32, seconds: f32) -> Walk {
     let end = d.time() + SETTLE;
     while d.time() < end && d.frame() {}
     let put = d.session().feet();
-    let stood = floor.is_some() && put.y > feet.y - 0.6 && Vec3::new(put.x - feet.x, 0.0, put.z - feet.z).length() < 1.0;
+    let stood = floor.is_some()
+        && put.y > feet.y - 0.6
+        && Vec3::new(put.x - feet.x, 0.0, put.z - feet.z).length() < 1.0;
     let along = |p: Vec3| (p - door.centre).dot(door.axis) * side;
     let mut opened = false;
     let mut in_box = false;
@@ -214,18 +221,12 @@ fn walk_at(d: &mut Driver, door: &Door, side: f32, seconds: f32) -> Walk {
     if d.on_level() {
         d.set_walking(false);
     }
-    let state = d
-        .session()
-        .gameplay()
-        .door(door.id)
-        .map_or(DoorState::Closed, |x| x.state);
     Walk {
         stood,
         opened,
         in_box,
         through: best > 0.4,
         ended: best.max(ended),
-        state,
     }
 }
 
@@ -235,7 +236,11 @@ fn side_text(w: &Walk) -> String {
         if w.stood { "" } else { "NO FLOOR " },
         if w.in_box { "in the box, " } else { "" },
         if w.opened { "opened" } else { "shut" },
-        if w.through { ", through" } else { ", not through" },
+        if w.through {
+            ", through"
+        } else {
+            ", not through"
+        },
         w.ended
     )
 }
@@ -319,9 +324,11 @@ fn every_door_opens() {
                 )
             } else if ways != [false, false] {
                 "passes shut from one side".to_owned()
-            } else if door.calls.iter().any(|(a, _)| {
-                matches!(a.as_str(), "Open" | "Unlock" | "AssureOpened")
-            }) {
+            } else if door
+                .calls
+                .iter()
+                .any(|(a, _)| matches!(a.as_str(), "Open" | "Unlock" | "AssureOpened"))
+            {
                 let who: Vec<&str> = door
                     .calls
                     .iter()
@@ -340,15 +347,35 @@ fn every_door_opens() {
                 door.name,
                 door.id.index(),
                 at(door.position),
-                if door.locked { "locked at start" } else { "unlocked" },
-                if door.players_only { "players only" } else { "anything" },
+                if door.locked {
+                    "locked at start"
+                } else {
+                    "unlocked"
+                },
+                if door.players_only {
+                    "players only"
+                } else {
+                    "anything"
+                },
                 detects,
                 door.hulls,
-                if stays { "stays open after the first walk" } else { "shut again" },
+                if stays {
+                    "stays open after the first walk"
+                } else {
+                    "shut again"
+                },
                 side_text(&plus),
                 side_text(&minus),
-                if calls.is_empty() { "none".to_owned() } else { calls.join("; ") },
-                if door.vars.is_empty() { String::new() } else { format!(" (as {:?})", door.vars) },
+                if calls.is_empty() {
+                    "none".to_owned()
+                } else {
+                    calls.join("; ")
+                },
+                if door.vars.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (as {:?})", door.vars)
+                },
             );
         }
         eprintln!(
