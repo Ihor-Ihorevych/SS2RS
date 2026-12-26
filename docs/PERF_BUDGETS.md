@@ -541,13 +541,14 @@ the passes plus 4.5, 0.883 with the frame plus 4.3. `1_1_jungle` 0.755 to 0.758,
 did not count). With shadows in view the frame is up to 0.9 ms longer than the passes at the first frame and the scale
 follows.
 
-*The outline shadows* (`gpu_time_of_a_busy_fight`, `SS2_FIGHT_ENEMIES=24`, `SS2_FIGHT_SHADOWS=high|medium`): 0.11 ms on
-the Intel chip at high, 0.05 at medium, 0.01 to 0.09 on the RTX; 0.86 ms in the first frame (the picture is made).
-The picture they are drawn into was always 8 tiles by 8 (4,096 pixels a side at high, 64 MB, cleared and stored every
-frame); a few shadows now use a picture of 2 by 2 tiles (up to four shadows; the full one for more). On the RTX the
-outline pass went from 0.08 to 0.09 ms to 0.01 to 0.04, on the Intel chip it did not change (0.11, 0.05; the chip clears
-and stores that picture at no cost it could be measured with). It is memory that is saved most while a few shadows are in
-view, and one more small picture is kept (a 16th of the full one).
+*The outline shadows* (`gpu_time_of_a_busy_fight`, `SS2_FIGHT_ENEMIES=3|24`, shadows high, three rounds, old and new in
+turns): the pass costs 0.10 to 0.11 ms on the Intel chip (0.05 at medium; 0.86 ms in the first frame, when the picture is
+made) and 0.05 to 0.09 ms on the RTX. The picture they are drawn into was always 8 tiles by 8 (4,096 pixels a side at
+high, 64 MB, cleared and stored every frame); up to four shadows now use a picture of 2 by 2 tiles (the full one for
+more, both kept: a 16th more memory when both have been needed). Three shadows: Intel 0.10 to 0.09 ms, RTX 0.05 to 0.08
+before, 0.01 to 0.04 after (the RTX's clock moves between runs, so only the order is certain); 24 shadows (the full
+picture either way): Intel 0.11 to 0.10. So the clearing and storing of a large picture costs the Intel chip next to
+nothing; what is saved is memory while a few shadows are in view, and a few hundredths of a millisecond.
 
 *Not measured:* the present, the compositor and the display's sync (window only); the game in play; an AMD chip.
 
