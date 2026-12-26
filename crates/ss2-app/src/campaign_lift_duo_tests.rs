@@ -149,10 +149,8 @@ fn two_on_a_lift() {
             .unwrap_or(middle);
         let now = placed(run.d.session(), mover);
         let board = now.transform_point3(middle);
-        let Some(outside) = one::beside(&run.d, mover, board) else {
-            eprintln!("LIFT DUO {level} {only}: no place beside it");
-            return;
-        };
+        // Where nothing beside it can be stood on, the one left behind waits where the chapter put him.
+        let outside = one::beside(&run.d, mover, board).unwrap_or_else(|| run.d.session().feet());
         let (host_at, guest_at) = match who {
             Who::Both | Who::Dies => (board, now.transform_point3(second)),
             Who::Host => (board, outside),
@@ -375,6 +373,34 @@ fn two_on_a_lift() {
                     there.distance(placed(session, mover).transform_point3(middle))
                 );
             }
+        }
+        // Or he goes over the edge where the lift stood: does he land on it, or die and come back, and where?
+        if who == Who::Host {
+            run.d
+                .playing_mut()
+                .session
+                .as_seat(GUEST, |s| s.teleport(board + Vec3::Y * 0.1));
+            let (mut died, mut lowest) = (None, board.y);
+            let from = run.time();
+            while run.time() - from < 14.0 && run.step() {
+                run.kill_old();
+                if let Some(p) = run.d.session().player_info(GUEST) {
+                    if !p.alive && died.is_none() {
+                        died = Some(run.time() - from);
+                    }
+                    lowest = lowest.min(p.feet.y);
+                }
+            }
+            let session = run.d.session();
+            let there = session.player_info(GUEST).map_or(board, |p| p.feet);
+            eprintln!(
+                "LIFT DUO   he jumps after it: died {died:?}, fell {:.1} m, 14 s later at {}, {:.1} m from the host, {:.1} m from the lift; he stands on {:?}",
+                board.y - lowest,
+                super::super::stuck::at(there),
+                there.distance(session.feet()),
+                there.distance(placed(session, mover).transform_point3(middle)),
+                guest_on(&run).map(|(_, id)| id.index()),
+            );
         }
         if who != Who::Guest {
             eprintln!("LIFT DUO   the host on the host's: {}", host_slip.text());

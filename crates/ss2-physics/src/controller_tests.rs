@@ -2503,8 +2503,13 @@ fn a_jump_onto_moving_ground_is_not_carried_twice() {
 
 #[test]
 fn ground_that_rises_as_fast_as_he_jumps_does_not_go_through_him() {
-    for speed in [4.0, 6.0, 9.0, 16.0] {
+    for speed in [4.0, 6.0, 9.0, 16.0, 19.0] {
         let (mut ride, mut p) = stands_on_a_slab(1.0, Vec3::new(0.0, speed, 0.0));
+        // The floor of a lift is a plate he is through in a frame.
+        ride.slab.shape = Shape::Box {
+            half_extents: Vec3::new(2.0, 0.02, 2.0),
+        };
+        ride.slab.position.y = 1.0 - 0.02;
         let from = p.position;
         for i in 0..120 {
             ride.step(
