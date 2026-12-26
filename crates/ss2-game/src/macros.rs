@@ -631,6 +631,9 @@ fn kind_name(expr: &BoolExpr) -> &'static str {
     }
 }
 
+/// One instance for a tool: its function, the entities its variables name, its program as debug text.
+pub type ProgramText = (String, Vec<(String, EntityId)>, String);
+
 impl MacroRuntime {
     /// An empty runtime at tick 0, converting delays at `tick_hz` ticks per second.
     #[must_use]
@@ -752,7 +755,7 @@ impl MacroRuntime {
     /// For tools (T07-098): each instance's function, the entities its variables name (by variable name) and its program as
     /// debug text, to find which scripts use an entity.
     #[must_use]
-    pub fn program_texts(&self) -> Vec<(String, Vec<(String, EntityId)>, String)> {
+    pub fn program_texts(&self) -> Vec<ProgramText> {
         self.instances
             .iter()
             .map(|i| {

@@ -773,10 +773,7 @@ fn route(f: &Flood, node: u32) -> String {
 
 /// What the level's scripts do to an entity by its name: the actions called on it (`Open`, `Activate`, `PlayAnim`...), or
 /// `none`; `a script names it` when only a condition or an argument does.
-fn scripted_with(
-    texts: &[(String, Vec<(String, ss2_sim::EntityId)>, String)],
-    name: &str,
-) -> String {
+fn scripted_with(texts: &[ss2_game::macros::ProgramText], name: &str) -> String {
     let quoted = format!("\"{name}\",");
     let mut actions: BTreeSet<String> = BTreeSet::new();
     let mut named = false;
@@ -1643,6 +1640,11 @@ fn nowhere_to_be_stuck() {
                         Fate::Inside => "INSIDE A WALL".to_owned(),
                         Fate::Adrift => "still in the air after the time".to_owned(),
                     };
+                    let how_text = if heading > 0 {
+                        format!("{} heading {}", how.letter(), heading - 1)
+                    } else {
+                        how.letter().to_owned()
+                    };
                     eprintln!(
                         "STUCK PAD {}{}{} at {} {:.0} m/s dir ({:.2}, {:.2}, {:.2}), {}: {} at {} ({:.0} m across, {:+.0} m up)",
                         g.entity_name(id).unwrap_or("?"),
@@ -1657,15 +1659,7 @@ fn nowhere_to_be_stuck() {
                         dir.x,
                         dir.y,
                         dir.z,
-                        format!(
-                            "{}{}",
-                            how.letter(),
-                            if heading > 0 {
-                                format!(" heading {}", heading - 1)
-                            } else {
-                                String::new()
-                            }
-                        ),
+                        how_text,
                         word,
                         at(o.at),
                         flat(o.at, centre),
