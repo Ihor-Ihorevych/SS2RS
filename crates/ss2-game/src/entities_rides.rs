@@ -1717,6 +1717,58 @@ impl GameplayWorld {
         Some(ActionOutcome::Done)
     }
 
+    /// T08-120: the craft a player has just got into (by a script or by the use key, the session calls it as he takes
+    /// the wheel) is not left standing in another player's craft. A level puts each player's craft by how many players
+    /// are still to be born (the Pyramid's fighters stand 5 m apart in a row, the last born at the row's end); a player
+    /// who comes in later is the last born again, so his craft came to the same spot as the one before it. It is moved
+    /// along its own width, to the left first, in whole 5 m steps, to the first place that is clear of every other craft
+    /// that carries a player.
+    pub(crate) fn clear_of_the_craft_of_others(&mut self, ride: EntityId) {
+        const ROOM: f32 = 4.5;
+        const STEP: f32 = 5.0;
+        // A gun on its post or a thing that does not move is where the level put it.
+        if !matches!(
+            self.ride_profile(ride).map(|p| p.kind),
+            Some(crate::rides::RideKind::Ground(_) | crate::rides::RideKind::Air(_))
+        ) {
+            return;
+        }
+        let Some(here) = self.puppets.get(&ride).map(|p| p.position) else {
+            return;
+        };
+        let others: Vec<Vec3> = self
+            .rides
+            .riders
+            .iter()
+            .filter(|(rider, seated)| seated.ride != ride && self.players.contains_key(rider))
+            .filter_map(|(_, seated)| self.puppets.get(&seated.ride).map(|p| p.position))
+            .collect();
+        let taken = |at: Vec3| {
+            others.iter().any(|o| {
+                Vec3::new(o.x - at.x, 0.0, o.z - at.z).length() < ROOM && (o.y - at.y).abs() < 20.0
+            })
+        };
+        if !taken(here) {
+            return;
+        }
+        let right = self
+            .puppets
+            .get(&ride)
+            .map(|p| p.model_transform.x_axis.truncate())
+            .map(|r| Vec3::new(r.x, 0.0, r.z).normalize_or_zero())
+            .filter(|r| *r != Vec3::ZERO)
+            .unwrap_or(Vec3::X);
+        for n in 1..=8 {
+            let k = (n + 1) / 2;
+            let side = if n % 2 == 1 { -1.0 } else { 1.0 };
+            let to = here + right * (side * STEP * k as f32);
+            if !taken(to) {
+                self.place_upright(ride, to, None);
+                return;
+            }
+        }
+    }
+
     /// The script calls of rides: `GetRide` and `GetRiderOnSeat`.
     pub(super) fn ride_call(
         &self,

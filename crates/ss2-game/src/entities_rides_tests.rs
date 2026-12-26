@@ -603,3 +603,70 @@ fn four_players_and_two_seats_two_ride_and_the_others_wait_for_a_seat() {
     assert_eq!(world.ride_to_board(Vec3::Y, Vec3::NEG_Z), None);
     assert_eq!(world.riders_of(ride).len(), 2);
 }
+
+/// T08-120: the Pyramid's script puts each fighter by how many players are still to be born, so a player who comes in
+/// late gets the spot of the one born last. The craft he takes the wheel of is moved clear of the other player's.
+#[test]
+fn a_craft_of_a_late_player_is_not_left_inside_another_players() {
+    use crate::rides::Mobility;
+    let mut world = GameplayWorld::new();
+    let mut craft = profile(0);
+    craft.kind = RideKind::Ground(Mobility {
+        forward: 10.0,
+        backward: 6.0,
+        side: 6.0,
+        accel: 30.0,
+        decel: 15.0,
+        jump: 5.0,
+        turn: crate::rides::VEHICLE_TURN,
+        turn_accel: None,
+        lean: None,
+        hover: None,
+        turns_to_walk: false,
+        ball_jump: None,
+        seat_follows_keys: false,
+        footing: None,
+    });
+    world.set_ride_profile(RIDE, craft);
+    let rides: Vec<EntityId> = (1..=3u32)
+        .map(|id| {
+            world.spawn_records(&[ride_record(id)]).entities[0]
+                .1
+                .expect("spawned")
+        })
+        .collect();
+    for n in 0..3u32 {
+        world.sync_player(n, Vec3::ZERO, true, 100.0);
+    }
+    // The first two are put apart by the script; the third is put where the second stands.
+    world.place_upright(rides[0], Vec3::new(71.0, 0.0, -3.0), None);
+    world.place_upright(rides[1], Vec3::new(66.0, 0.0, -3.0), None);
+    world.place_upright(rides[2], Vec3::new(66.0, 0.0, -3.0), None);
+    for (n, ride) in rides.iter().enumerate() {
+        assert!(world.board(player_entity_id(n as u32), *ride, 0));
+        world.clear_of_the_craft_of_others(*ride);
+    }
+    let at: Vec<Vec3> = rides
+        .iter()
+        .map(|r| world.puppet(*r).expect("a ride").position)
+        .collect();
+    assert_eq!(
+        at[0],
+        Vec3::new(71.0, 0.0, -3.0),
+        "the first is where it was put"
+    );
+    assert_eq!(at[1], Vec3::new(66.0, 0.0, -3.0), "so is the second");
+    for (i, a) in at.iter().enumerate() {
+        for b in &at[i + 1..] {
+            assert!(a.distance(*b) >= 4.5, "two crafts at {a} and {b}");
+        }
+    }
+    // A gun on its post is left where the level put it.
+    world.set_ride_profile(RIDE, profile(0));
+    world.place_upright(rides[2], Vec3::new(66.0, 0.0, -3.0), None);
+    world.clear_of_the_craft_of_others(rides[2]);
+    assert_eq!(
+        world.puppet(rides[2]).unwrap().position,
+        Vec3::new(66.0, 0.0, -3.0)
+    );
+}
