@@ -692,8 +692,7 @@ bodies and their weapons; no measurement here), a phone.
 **When memory is short:** a large allocation that fails ends the game without a word (the allocator's answer is an abort, which neither the panic
 hook nor the crash report sees, and a window has no console to print on). Nothing here fills the memory to
 see it. A line that says so before a level was tried and left out: Windows tells how much memory is free only through `unsafe`, a new dependency
-or another program, and a game that starts PowerShell at every start is what virus scanners look for; on a phone 1.5 GB free is rare and the
-line would always stand there.
+or another program, and a game that starts PowerShell at every start is what virus scanners look for.
 
 ## 6. Regression policy
 
