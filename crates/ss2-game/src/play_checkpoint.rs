@@ -494,6 +494,7 @@ impl PlaySession {
     /// the start of the portal's chapter ([`crate::entities`], `entities_portals`), and `dt` seconds of their animations pass.
     pub(super) fn step_portals(&mut self, dt: f32) {
         if !self.is_coop() {
+            self.gameplay.rest_portals();
             return;
         }
         self.gameplay.step_portal_looks(dt);

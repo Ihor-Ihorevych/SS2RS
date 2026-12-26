@@ -25,11 +25,11 @@ const SIZE: (u32, u32) = (640, 360);
 pub(super) struct Stage {
     pub(super) game: GameData,
     pub(super) renderer: Renderer,
-    uploaded: WorldUpload,
+    pub(super) uploaded: WorldUpload,
     pub(super) session: PlaySession,
-    cache: PuppetModelCache,
-    draws: PuppetDraws,
-    anims: crate::script_anim::ScriptDraw,
+    pub(super) cache: PuppetModelCache,
+    pub(super) draws: PuppetDraws,
+    pub(super) anims: crate::script_anim::ScriptDraw,
     pub(super) particles: LevelParticles,
     projectiles: crate::projectile_render::ProjectileModels,
     /// Projectiles to draw that the game does not have, for pictures.

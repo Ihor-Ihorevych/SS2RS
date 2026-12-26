@@ -9,7 +9,11 @@
 //!
 //! | Variable | Meaning | Default |
 //! |---|---|---|
-//! | `SS2_VRAM` | `levels`: every level in turn, one line each | none: nothing happens |
+//! | `SS2_VRAM` | `levels`: every level in turn, one line each; `memory`: the main memory of the process in the same walk (T03-110) | none: nothing happens |
+//! | `SS2_VRAM_FIGHT` | `1` (with `memory`): spawn every kind of enemy of the level, 8 of each, and fire for 8 seconds | off |
+//! | `SS2_VRAM_TRIM` | `1` (with `memory`): empty the working set after the level's play and play two more seconds; the `active_*` columns are what came back (what the level really touches). The working set of the next level starts low then, so the other columns are not comparable with a run without it | off |
+//! | `SS2_KEEP_IMAGE_PIXELS` | any value: the renderer keeps the interface pictures' pixels as before T03-110 (to measure what that saves) | off |
+//! | `SS2_VRAM_CHANGES` | with `memory`: how many level changes in a row (the first ten levels, again) | 0 |
 //! | `SS2_VRAM_TIERS` | `low,medium,high,ultra` (any of them) | all four |
 //! | `SS2_VRAM_SIZES` | `1920x1080,3840x2160` | both |
 //! | `SS2_VRAM_LEVELS` | level ids, comma separated | every level |
@@ -289,6 +293,56 @@ fn tiers_from_env() -> Vec<QualityTier> {
         .collect()
 }
 
+/// What the process held at the three moments of entering a level (MiB, working set and private bytes each): the most while it was
+/// read (the worker is busy and nothing is in play yet), what it held when the reading was done, and the most while it was sent to
+/// the card.
+struct Entering {
+    read_peak: (u64, u64),
+    read_done: (u64, u64),
+    upload_peak: (u64, u64),
+}
+
+impl Rig {
+    /// [`Rig::enter`] with the process's memory taken at the moments of [`Entering`].
+    fn enter_phases(&mut self, sampler: &Sampler, id: &str) -> (Entering, Duration) {
+        let at = Instant::now();
+        let _ = sampler.take_peak();
+        if self.app.is_playing() {
+            self.app.start_loading(id);
+        } else {
+            self.app.start_level = Some(id.to_owned());
+        }
+        let mut read_peak = None;
+        let mut read_done = (0, 0);
+        loop {
+            self.frame(Duration::ZERO);
+            if read_peak.is_none() && self.app.start_level.is_none() && self.app.is_playing() {
+                // The level is read: the session stands, and the card has none of it yet.
+                read_done = sampler.now();
+                read_peak = Some(sampler.take_peak());
+            }
+            if self.app.start_level.is_none()
+                && self.app.is_playing()
+                && !self.app.entering()
+                && self.app.covered == 0
+            {
+                break;
+            }
+            assert!(at.elapsed() < Duration::from_secs(240), "{id} never loaded");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let upload_peak = sampler.take_peak();
+        (
+            Entering {
+                read_peak: read_peak.unwrap_or(upload_peak),
+                read_done,
+                upload_peak,
+            },
+            at.elapsed(),
+        )
+    }
+}
+
 fn mib(bytes: u64) -> f64 {
     bytes as f64 / MIB
 }
@@ -420,6 +474,8 @@ fn vram() {
     let _gpu = crate::test_frames::gpu_guard();
     match mode.as_str() {
         "levels" => levels(&dir),
+        "memory" => memory(&dir),
+        "parts" => parts(&dir),
         "stills" => stills(&dir),
         other => panic!("SS2_VRAM is levels, not {other}"),
     }
@@ -506,6 +562,298 @@ fn stills(dir: &std::path::Path) {
                 }
                 None => println!("NO PICTURE for {id} at {}", tier.name()),
             }
+        }
+    }
+}
+
+/// A sampler of this process's working set and private bytes (MiB, ten a second), taken by a PowerShell loop that this test starts
+/// and ends: the numbers the task manager shows, which the allocator of the graphics card cannot say (`Get-Process` of itself would
+/// stop the frames for the length of a command each time).
+struct Sampler {
+    /// Working set and private bytes now, then the largest of each since [`Sampler::reset`].
+    seen: Arc<std::sync::Mutex<[u64; 4]>>,
+    child: std::process::Child,
+}
+
+impl Sampler {
+    fn start() -> Option<Self> {
+        use std::io::BufRead;
+        // The loop also empties this process's working set when the flag file is there (`Sampler::trim`): what is touched again
+        // after that is the memory the game uses, the rest only stays because nothing took it back.
+        let script = "Add-Type -Name W -Namespace N -MemberDefinition '[DllImport(\"psapi.dll\")] public static extern bool EmptyWorkingSet(IntPtr h);'; $p = Get-Process -Id PID; while ($true) { if (Test-Path 'FLAG') { Remove-Item 'FLAG'; [N.W]::EmptyWorkingSet($p.Handle) | Out-Null }; $p.Refresh(); '{0} {1}' -f [int]($p.WorkingSet64 / 1MB), [int]($p.PrivateMemorySize64 / 1MB); Start-Sleep -Milliseconds 100 }"
+            .replace("PID", &std::process::id().to_string())
+            .replace("FLAG", &Self::flag().display().to_string());
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let out = child.stdout.take()?;
+        let seen = Arc::new(std::sync::Mutex::new([0u64; 4]));
+        let reader = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let mut numbers = line
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<u64>().ok());
+                let (Some(ws), Some(private)) = (numbers.next(), numbers.next()) else {
+                    continue;
+                };
+                let mut seen = reader.lock().unwrap();
+                seen[0] = ws;
+                seen[1] = private;
+                seen[2] = seen[2].max(ws);
+                seen[3] = seen[3].max(private);
+            }
+        });
+        let sampler = Self { seen, child };
+        let until = Instant::now() + Duration::from_secs(20);
+        while sampler.now().0 == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Some(sampler)
+    }
+
+    fn flag() -> std::path::PathBuf {
+        std::env::temp_dir().join("ss2_vram_trim.flag")
+    }
+
+    /// Have the working set emptied and wait until it is done.
+    fn trim(&self) {
+        let _ = std::fs::write(Self::flag(), b"1");
+        let until = Instant::now() + Duration::from_secs(10);
+        while Self::flag().exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// Working set and private bytes now.
+    fn now(&self) -> (u64, u64) {
+        let seen = self.seen.lock().unwrap();
+        (seen[0], seen[1])
+    }
+
+    /// The largest of each since the last reset; then the peaks start again from now.
+    fn take_peak(&self) -> (u64, u64) {
+        std::thread::sleep(Duration::from_millis(250));
+        let mut seen = self.seen.lock().unwrap();
+        let peak = (seen[2], seen[3]);
+        seen[2] = seen[0];
+        seen[3] = seen[1];
+        peak
+    }
+}
+
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// What the CPU side of a level weighs by itself (`SS2_VRAM=parts`, T03-110): no window, no card and no sound, only what
+/// [`Levels::load`] reads. Per level: the process's working set and private bytes before, while the level is held, and after
+/// it is dropped (MiB); the level's textures (every mip level, as it holds them before they are sent), the other lists
+/// of the scene by kind, and the raw `.wld`.
+fn parts(dir: &std::path::Path) {
+    let only: Option<Vec<String>> = std::env::var("SS2_VRAM_LEVELS")
+        .ok()
+        .map(|v| v.split(',').map(str::to_owned).collect());
+    let Some(sampler) = Sampler::start() else {
+        eprintln!("SKIPPED (no PowerShell)");
+        return;
+    };
+    let levels = Levels::new(Some(GameData::open(dir).unwrap()));
+    let ids: Vec<String> = levels
+        .entries()
+        .into_iter()
+        .map(|e| e.id)
+        .filter(|id| id != crate::play::TEST_ROOM_ID)
+        .filter(|id| only.as_ref().is_none_or(|o| o.contains(id)))
+        .collect();
+    println!(
+        "level,before_ws,before_private,held_ws,held_private,after_ws,after_private,textures,lightmaps,meshes,skinned,animations,collision,crumbs,wld"
+    );
+    let m = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+    for id in &ids {
+        std::thread::sleep(Duration::from_millis(400));
+        let (bws, bp) = sampler.now();
+        let _ = sampler.take_peak();
+        let Ok(level) = levels.load(id, &mut |_| {}) else {
+            println!("{id},failed");
+            continue;
+        };
+        let textures: usize = level
+            .textures
+            .iter()
+            .flat_map(|t| &t.mips)
+            .map(Vec::len)
+            .sum();
+        let s = level.scene.memory();
+        let wld = level.wld_bytes.len();
+        std::thread::sleep(Duration::from_millis(400));
+        let (hws, hp) = sampler.now();
+        drop(level);
+        std::thread::sleep(Duration::from_millis(400));
+        let (aws, ap) = sampler.now();
+        println!(
+            "{id},{bws},{bp},{hws},{hp},{aws},{ap},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1},{:.1}",
+            m(textures),
+            m(s.lightmaps),
+            m(s.meshes),
+            m(s.skinned_meshes),
+            m(s.animations),
+            m(s.collision),
+            m(s.crumbs),
+            m(wld)
+        );
+    }
+}
+
+/// The main memory of the process level by level (`SS2_VRAM=memory`, T03-110): what it holds in the menu, the most while a level
+/// loads, when it has settled, the most in play (and in a fight with `SS2_VRAM_FIGHT=1`), and how it moves over level changes.
+fn memory(dir: &std::path::Path) {
+    let only: Option<Vec<String>> = std::env::var("SS2_VRAM_LEVELS")
+        .ok()
+        .map(|v| v.split(',').map(str::to_owned).collect());
+    let seconds: f64 = env_or("SS2_VRAM_SECONDS", 4.0);
+    let fight = std::env::var("SS2_VRAM_FIGHT").is_ok_and(|v| v == "1");
+    let changes: usize = env_or("SS2_VRAM_CHANGES", 0);
+    let Some(sampler) = Sampler::start() else {
+        eprintln!("SKIPPED (no PowerShell)");
+        return;
+    };
+    for tier in tiers_from_env() {
+        for size in sizes_from_env().into_iter().take(1) {
+            wait_for_the_card();
+            let Some(mut rig) = Rig::new(dir, tier, size) else {
+                return;
+            };
+            let ids: Vec<String> = rig
+                .app
+                .levels
+                .entries()
+                .into_iter()
+                .map(|e| e.id)
+                .filter(|id| id != crate::play::TEST_ROOM_ID)
+                .filter(|id| only.as_ref().is_none_or(|o| o.contains(id)))
+                .collect();
+            for _ in 0..30 {
+                rig.frame(Duration::from_millis(16));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let (ws, private) = sampler.now();
+            println!(
+                "== {} {}x{}: {} levels; the menu: {ws} MiB working set, {private} MiB private",
+                tier.name(),
+                size.0,
+                size.1,
+                ids.len()
+            );
+            println!(
+                "level,tier,before_ws,before_private,load_peak_ws,load_peak_private,settled_ws,settled_private,play_peak_ws,play_peak_private,fight_peak_ws,fight_peak_private,load_ms,gpu_mib,read_peak_ws,read_done_ws,upload_peak_ws,active_ws,active_private,sound_mib,images_mib"
+            );
+            let _ = sampler.take_peak();
+            let mut walk: Vec<String> = ids.clone();
+            for i in 0..changes {
+                let id = ids[i % ids.len().min(10)].clone();
+                walk.push(id);
+            }
+            for (n, id) in walk.iter().enumerate() {
+                wait_for_the_card();
+                let (before_ws, before_private) = sampler.now();
+                let (phases, took) = rig.enter_phases(&sampler, id);
+                let load = (
+                    phases.read_peak.0.max(phases.upload_peak.0),
+                    phases.read_peak.1.max(phases.upload_peak.1),
+                );
+                rig.app.dev.run("sv_cheats 1");
+                rig.app.dev.run("give all");
+                rig.app.dev.run("god");
+                for _ in 0..30 {
+                    rig.frame(Duration::from_millis(16));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                let settled = sampler.now();
+                let _ = sampler.take_peak();
+                for f in 0..(seconds * 60.0) as u32 {
+                    if f % 30 == 0 {
+                        rig.click(f % 60 < 30);
+                    }
+                    rig.frame(Duration::from_nanos(16_666_667));
+                }
+                let play = sampler.take_peak();
+                // The memory the game keeps in use: empty the working set, play two more seconds, and see what came back.
+                let trimming = std::env::var("SS2_VRAM_TRIM").is_ok_and(|v| v == "1");
+                if trimming {
+                    sampler.trim();
+                }
+                let _ = sampler.take_peak();
+                for f in 0..120u32 {
+                    if f % 30 == 0 {
+                        rig.click(f % 60 < 30);
+                    }
+                    rig.frame(Duration::from_nanos(16_666_667));
+                }
+                let active = sampler.take_peak();
+                let mut fought = (0, 0);
+                if fight && n < ids.len() {
+                    let names = match &rig.app.phase {
+                        Some(Phase::Playing(p)) => p.session.gameplay().cheat_spawn_names(),
+                        _ => Vec::new(),
+                    };
+                    for name in names.iter().take(6) {
+                        rig.app.dev.run(&format!("spawn {name} 8"));
+                        for _ in 0..10 {
+                            rig.frame(Duration::from_millis(16));
+                        }
+                    }
+                    for f in 0..8 * 60 {
+                        if f % 30 == 0 {
+                            rig.click(f % 60 < 30);
+                        }
+                        rig.frame(Duration::from_nanos(16_666_667));
+                    }
+                    fought = sampler.take_peak();
+                }
+                let gpu = rig.gpu().map_or(0, |m| m.allocated_bytes);
+                println!(
+                    "{id},{},{before_ws},{before_private},{},{},{},{},{},{},{},{},{},{:.1},{},{},{},{},{},{:.1},{:.1}",
+                    tier.name(),
+                    load.0,
+                    load.1,
+                    settled.0,
+                    settled.1,
+                    play.0,
+                    play.1,
+                    fought.0,
+                    fought.1,
+                    took.as_millis(),
+                    mib(gpu),
+                    phases.read_peak.0,
+                    phases.read_done.0,
+                    phases.upload_peak.0,
+                    active.0,
+                    active.1,
+                    mib(rig.app.sound.decoded_bytes()),
+                    mib(rig
+                        .app
+                        .renderer
+                        .as_ref()
+                        .map_or(0, |r| r.image_pixel_bytes()))
+                );
+            }
+            rig.app.leave_game();
+            for _ in 0..60 {
+                rig.frame(Duration::from_millis(16));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let (ws, private) = sampler.now();
+            println!(
+                "after the last level, in the menu again: {ws} MiB working set, {private} MiB private"
+            );
         }
     }
 }

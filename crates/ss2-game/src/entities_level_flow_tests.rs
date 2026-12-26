@@ -650,11 +650,11 @@ fn a_portal_leads_to_its_chapters_start_by_seat_while_it_is_active() {
     assert_eq!(at(&world, Vec3::ZERO, 40), Some(Vec3::new(12.0, 0.0, 22.0)));
     assert_eq!(at(&world, Vec3::new(4.0, 0.0, 0.0), 0), None, "not touched");
     assert_eq!(world.portal_models().len(), 1);
-    // T08-085: it stands; for a team it comes up out of the ground in the time of its animation.
+    // T08-085: for a team it comes up out of the ground in the time of its animation.
     assert_eq!(
         world.portal_open(ids[1]),
-        Some(1.0),
-        "alone nothing steps it"
+        Some(0.0),
+        "T08-125: a level starts with every portal in the ground"
     );
     world.set_portal_anim_len(ids[1], 2.0);
     world.step_portal_looks(0.5);

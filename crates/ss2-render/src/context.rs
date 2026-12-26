@@ -87,6 +87,9 @@ pub struct GpuMemory {
     pub by_label: Vec<(String, usize, u64)>,
 }
 
+/// Reads a picture of the install again by the name it was made with ([`Renderer::create_image_named`]).
+pub type ImageReloader = Arc<dyn Fn(&str) -> Option<ImageRgba8> + Send + Sync>;
+
 /// An RGBA8 image (row-major, tightly packed, 4 bytes per pixel).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImageRgba8 {
@@ -189,6 +192,8 @@ pub struct Renderer {
     /// A white texel, bound for flat quads.
     white: wgpu::BindGroup,
     images: ImageStore,
+    /// Reads a named picture again ([`Renderer::create_image_named`]); the new renderer of a rebuilt device has the same one.
+    image_reloader: Option<ImageReloader>,
     uniform: wgpu::Buffer,
     vertices: wgpu::Buffer,
     vertex_capacity: u64,
@@ -482,6 +487,7 @@ impl Renderer {
             samplers,
             white,
             images: ImageStore::default(),
+            image_reloader: None,
             uniform,
             vertices,
             vertex_capacity,
@@ -669,6 +675,7 @@ impl Renderer {
         let mut fresh = Self::build(gpu, target, self.size);
         // Every image is uploaded again, and every render target drawn again from its recipe.
         fresh.images = self.images.clone_cpu();
+        fresh.image_reloader = self.image_reloader.clone();
         fresh.restore_images()?;
         fresh.tracker = self.tracker.clone();
         fresh.stats = self.stats;
@@ -1418,6 +1425,7 @@ impl Renderer {
                 let mut temporary = Self::build(gpu, Target::Offscreen { texture }, size);
                 // The images are made again in the temporary renderer's own format.
                 temporary.images = self.images.clone_cpu();
+                temporary.image_reloader = self.image_reloader.clone();
                 temporary.gamma_ramp = self.gamma_ramp;
                 temporary.color_correction = self.color_correction;
                 temporary.restore_images()?;
@@ -2775,6 +2783,48 @@ impl Renderer {
         self.world.generation()
     }
 
+    /// The bytes of pixels the renderer keeps on the CPU for the images it was given (T03-110): what a rebuilt device is
+    /// filled from.
+    #[must_use]
+    pub fn image_pixel_bytes(&self) -> u64 {
+        self.images.pixel_bytes()
+    }
+
+    /// Say how a picture made by [`Renderer::create_image_named`] is read again, by its name. `None` (the start) makes those
+    /// pictures keep their pixels like any other.
+    pub fn set_image_reloader(&mut self, reloader: Option<ImageReloader>) {
+        self.image_reloader = reloader;
+    }
+
+    /// [`Renderer::create_image`] for a picture that can be read again from the install by `name`
+    /// ([`Renderer::set_image_reloader`]): the renderer keeps no copy of the pixels (91 MiB of interface pictures at the
+    /// highest quality) and reads them again only when it has to fill a new device. Without a reloader it keeps them as
+    /// `create_image` does. A picture that cannot be read then is a transparent one of the same size.
+    pub fn create_image_named(
+        &mut self,
+        image: &ImageRgba8,
+        name: &str,
+    ) -> Result<ImageHandle, RenderError> {
+        if self.image_reloader.is_none() {
+            return self.create_image(image);
+        }
+        let (w, h) = (image.width, image.height);
+        self.check_image_size((w, h))?;
+        let expected = w as usize * h as usize * 4;
+        if image.pixels.len() != expected {
+            return Err(RenderError::Image(format!(
+                "a {w}x{h} image needs {expected} bytes of RGBA8, got {}",
+                image.pixels.len()
+            )));
+        }
+        let handle = self
+            .images
+            .insert((w, h), Source::Named(name.into()))
+            .ok_or_else(|| RenderError::Image("out of image handles".into()))?;
+        self.make_gpu_image_from(handle, Some(image));
+        Ok(handle)
+    }
+
     /// Make an image the renderer can draw: `image` is uploaded and a copy of its pixels is kept, so that it
     /// can be uploaded again after the GPU device is rebuilt. Nothing changes if it returns an error.
     ///
@@ -2823,7 +2873,8 @@ impl Renderer {
         };
         let Source::Pixels(kept) = &mut entry.source else {
             return Err(RenderError::Image(
-                "a render target is drawn into, not updated".into(),
+                "a render target is drawn into, and a picture read from the install is not updated"
+                    .into(),
             ));
         };
         if entry.size != (w, h) {
@@ -3035,6 +3086,11 @@ impl Renderer {
         if let Source::Pixels(pixels) = &entry.source {
             return Ok((**pixels).clone());
         }
+        if let Source::Named(name) = &entry.source {
+            return self
+                .reload(name, entry.size)
+                .ok_or_else(|| RenderError::Image(format!("{name} cannot be read again")));
+        }
         let size = entry.size;
         let Some(gpu) = &entry.gpu else {
             return Err(RenderError::Image("the image has no GPU texture".into()));
@@ -3062,10 +3118,27 @@ impl Renderer {
         })
     }
 
+    /// The picture `name` read again, if the reloader gives one of the size `size`.
+    fn reload(&self, name: &str, size: (u32, u32)) -> Option<ImageRgba8> {
+        let image = (self.image_reloader.as_ref()?)(name)?;
+        ((image.width, image.height) == size
+            && image.pixels.len() == size.0 as usize * size.1 as usize * 4)
+            .then_some(image)
+    }
+
     /// Make the GPU objects of image `handle` (its content is uploaded, or left transparent for a target).
     fn make_gpu_image(&mut self, handle: ImageHandle) {
+        self.make_gpu_image_from(handle, None);
+    }
+
+    /// The GPU objects of an image; `given` are the pixels of a picture that has just been made by name (no reading again).
+    fn make_gpu_image_from(&mut self, handle: ImageHandle, given: Option<&ImageRgba8>) {
         let Some(entry) = self.images.get(handle) else {
             return;
+        };
+        let reloaded: Option<ImageRgba8> = match (&entry.source, given) {
+            (Source::Named(name), None) => self.reload(name, entry.size),
+            _ => None,
         };
         let (w, h) = entry.size;
         let extent = wgpu::Extent3d {
@@ -3073,8 +3146,19 @@ impl Renderer {
             height: h,
             depth_or_array_layers: 1,
         };
+        let named = given.or(reloaded.as_ref());
+        let blank;
         let texture = match &entry.source {
-            Source::Pixels(image) => {
+            Source::Pixels(_) | Source::Named(_) => {
+                let pixels: &[u8] = match (&entry.source, named) {
+                    (Source::Pixels(image), _) => &image.pixels,
+                    (_, Some(image)) => &image.pixels,
+                    _ => {
+                        // Read again and not found: transparent, so that the picture is left out and nothing else is.
+                        blank = vec![0u8; w as usize * h as usize * 4];
+                        &blank
+                    }
+                };
                 let format = if self.format.is_srgb() {
                     wgpu::TextureFormat::Rgba8UnormSrgb
                 } else {
@@ -3093,7 +3177,7 @@ impl Renderer {
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     },
-                    &image.pixels,
+                    pixels,
                 )
             }
             Source::Target(_) => crate::guarded::texture(
