@@ -132,6 +132,12 @@ struct Arena<'a> {
     trace: std::cell::Cell<bool>,
     /// Whether the level's force fields push him (`SS2_STUCK_FIELDS=0` leaves them out).
     fields: bool,
+    /// Areas whose touch by a try's body is noted (T07-099: a door's detection box, a detector a script waits for).
+    areas: Vec<(EntityId, ss2_game::triggers::TriggerArea)>,
+    /// The ids of [`Self::areas`] a try has been in since [`Self::take_touched`].
+    touched: std::cell::RefCell<BTreeSet<EntityId>>,
+    /// A flood stops as soon as a try has touched a watched area.
+    halt_on_touch: bool,
 }
 
 impl<'a> Arena<'a> {
@@ -166,6 +172,36 @@ impl<'a> Arena<'a> {
             level,
             trace: std::cell::Cell::new(false),
             fields: std::env::var("SS2_STUCK_FIELDS").map_or(true, |v| v != "0"),
+            areas: Vec::new(),
+            touched: std::cell::RefCell::new(BTreeSet::new()),
+            halt_on_touch: false,
+        }
+    }
+
+    /// Note which of `areas` the tries touch (T07-099).
+    fn watching(mut self, areas: Vec<(EntityId, ss2_game::triggers::TriggerArea)>) -> Self {
+        self.areas = areas;
+        self.halt_on_touch = true;
+        self
+    }
+
+    /// The watched areas the tries have been in, and forget them.
+    fn take_touched(&self) -> BTreeSet<EntityId> {
+        std::mem::take(&mut self.touched.borrow_mut())
+    }
+
+    /// Note the watched areas the body at `feet` is in.
+    fn note(&self, feet: Vec3, crouched: bool) {
+        let hull = PlayerHull::posed(feet, crouched);
+        let toucher = Toucher::player(player_entity_id(0), &hull);
+        let mut touched = self.touched.borrow_mut();
+        for (id, area) in &self.areas {
+            if area.position.distance(feet) <= area.radius + 3.0
+                && !touched.contains(id)
+                && area.touches(&toucher)
+            {
+                touched.insert(*id);
+            }
         }
     }
 
@@ -345,6 +381,9 @@ impl<'a> Arena<'a> {
             if step % 3 == 0 {
                 seen(walker.position);
             }
+            if !self.areas.is_empty() {
+                self.note(walker.position, walker.crouched());
+            }
             if self.trace.get() && step % 60 == 59 {
                 eprintln!(
                     "STUCK CONTACTS at {}:{}",
@@ -460,6 +499,8 @@ struct Flood {
     capped: bool,
     /// The goal was met.
     met: bool,
+    /// Stopped because a try touched a watched area ([`Arena::watching`]).
+    halted: bool,
     tries: u64,
     cells: BTreeMap<Key, u32>,
 }
@@ -511,19 +552,44 @@ fn key_of(at: Vec3, cell: f32) -> Key {
 }
 
 fn flood(arena: &Arena<'_>, seeds: &[Vec3], p: &Params<'_>) -> Flood {
-    let mut f = Flood {
-        nodes: Vec::new(),
-        edges: Vec::new(),
-        deaths: BTreeMap::new(),
-        through: Vec::new(),
-        inside: Vec::new(),
-        air: BTreeSet::new(),
-        capped: false,
-        met: false,
-        tries: 0,
-        cells: BTreeMap::new(),
+    flood_from(arena, seeds, p, None)
+}
+
+/// [`flood`], or the same flood taken up again (T07-099): from the cells of an earlier one, those for which `again` is
+/// true tried anew (a door opened near them, something moved), the others only known.
+fn flood_from(
+    arena: &Arena<'_>,
+    seeds: &[Vec3],
+    p: &Params<'_>,
+    resume: Option<(Flood, &dyn Fn(Vec3) -> bool)>,
+) -> Flood {
+    let (mut f, mut cells, mut done) = match resume {
+        Some((mut f, again)) => {
+            let cells = std::mem::take(&mut f.cells);
+            let done: Vec<bool> = f.nodes.iter().map(|n| !again(n.at)).collect();
+            f.met = false;
+            f.capped = false;
+            f.halted = false;
+            (f, cells, done)
+        }
+        None => (
+            Flood {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                deaths: BTreeMap::new(),
+                through: Vec::new(),
+                inside: Vec::new(),
+                air: BTreeSet::new(),
+                capped: false,
+                met: false,
+                halted: false,
+                tries: 0,
+                cells: BTreeMap::new(),
+            },
+            BTreeMap::new(),
+            Vec::new(),
+        ),
     };
-    let mut cells: BTreeMap<Key, u32> = BTreeMap::new();
     for &seed in seeds {
         if cells
             .insert(key_of(seed, p.cell), f.nodes.len() as u32)
@@ -538,7 +604,6 @@ fn flood(arena: &Arena<'_>, seeds: &[Vec3], p: &Params<'_>) -> Flood {
         }
     }
     let mut next = 0;
-    let mut done: Vec<bool> = Vec::new();
     loop {
         let from = if let Some(target) = p.toward {
             let nearest = f
@@ -551,6 +616,9 @@ fn flood(arena: &Arena<'_>, seeds: &[Vec3], p: &Params<'_>) -> Flood {
             let Some((i, _)) = nearest else { break };
             i as u32
         } else {
+            while done.get(next).copied().unwrap_or(false) {
+                next += 1;
+            }
             if next >= f.nodes.len() {
                 break;
             }
@@ -669,6 +737,10 @@ fn flood(arena: &Arena<'_>, seeds: &[Vec3], p: &Params<'_>) -> Flood {
                     }
                 }
             }
+        }
+        if arena.halt_on_touch && !arena.touched.borrow().is_empty() {
+            f.halted = true;
+            break;
         }
     }
     f.cells = cells;
@@ -928,6 +1000,7 @@ fn nowhere_to_be_stuck() {
             }
             n_starts += 1;
             let mut d = Driver::start_at(&level, chapter.as_deref()).expect("game data");
+            d.solid_doors();
             // The items fall to the floor and the scripts boot.
             // `SS2_STUCK_SETTLE` frames more let a chapter's own script open what it opens on a timer.
             for _ in 0..asked("SS2_STUCK_SETTLE", 40) {
@@ -966,14 +1039,20 @@ fn nowhere_to_be_stuck() {
                         continue;
                     }
                     let lines: Vec<&str> = text.lines().collect();
+                    let bound: Vec<String> = vars
+                        .iter()
+                        .filter(|(n, e)| *n == who || g.entity_name(*e) == Some(who.as_str()))
+                        .map(|(n, e)| format!("{n}=#{} {}", e.index(), g.entity_name(*e).unwrap_or("?")))
+                        .collect();
                     eprintln!(
-                        "STUCK SCRIPT function {function} names {who} as {named:?}, {} lines",
+                        "STUCK SCRIPT function {function} names {who} as {named:?} ({bound:?}), {} lines",
                         lines.len()
                     );
                     let mut last = 0;
                     for (i, line) in lines.iter().enumerate() {
                         if named.iter().any(|n| line.contains(&format!("\"{n}\""))) && i >= last {
-                            let (from, to) = (i.saturating_sub(14), (i + 14).min(lines.len()));
+                            let window = asked("SS2_STUCK_SCRIPT_LINES", 14);
+                            let (from, to) = (i.saturating_sub(window), (i + window).min(lines.len()));
                             for l in &lines[from.max(last)..to] {
                                 eprintln!("STUCK SCRIPT | {l}");
                             }
@@ -1946,6 +2025,7 @@ fn a_cell_is_known_from_its_neighbours() {
         air: BTreeSet::new(),
         capped: false,
         met: false,
+        halted: false,
         tries: 0,
         cells: BTreeMap::new(),
     };
@@ -1955,3 +2035,6 @@ fn a_cell_is_known_from_its_neighbours() {
     assert!(!f.knows(Vec3::new(16.0, 3.0, 10.0), 2.0));
     assert!(!f.knows(Vec3::new(10.0, 9.0, 10.0), 2.0));
 }
+
+#[path = "campaign_ways_tests.rs"]
+mod ways;

@@ -983,6 +983,12 @@ fn every_enemy_arrives() {
             eprintln!("ARRIVE ==== {level} from {chapter:?}");
             let mut d = Driver::start_at(&level, chapter.as_deref()).expect("game data");
             d.refill_to_the_most();
+            // `SS2_ARRIVE_DOORS` (T07-099): the doors as the app has them, and when each is first seen unlocked and open.
+            let doors = std::env::var_os("SS2_ARRIVE_DOORS").is_some();
+            if doors {
+                d.solid_doors();
+                d.door_log = Some(BTreeMap::new());
+            }
             let g = d.session().gameplay();
             let chain: Vec<String> = g
                 .chapter_chain()
@@ -1008,6 +1014,20 @@ fn every_enemy_arrives() {
             };
             ghost.run();
             played += ghost.d.time();
+            if doors && let Some(log) = ghost.d.door_log.take() {
+                let g = ghost.d.session().gameplay();
+                for (id, (unlocked, opened)) in log {
+                    let time = |t: Option<f32>| t.map_or("never".to_owned(), |t| format!("{t:.0} s"));
+                    eprintln!(
+                        "ARRIVE DOOR {level} from {chapter:?}: {} #{} at {:?}: unlocked {}, open {}",
+                        g.entity_name(id).unwrap_or("?"),
+                        id.index(),
+                        g.door_placement(id).map(|p| p.position),
+                        time(unlocked),
+                        time(opened)
+                    );
+                }
+            }
             eprintln!(
                 "ARRIVE ran {:.0} s, chapters {:?}, on the level {}",
                 ghost.d.time(),
