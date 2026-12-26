@@ -39,12 +39,13 @@
 use ss2_core::math::Quat;
 use ss2_game::entities::GameplayWorld;
 use ss2_game::play::PlayInput;
-use ss2_platform_api::{Binding, InputEvent};
+use ss2_platform::touch::Point;
+use ss2_platform_api::{Binding, InputEvent, TouchPhase};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::{Color, DrawList, Quad, Rect};
 
-use crate::controls::{ALT_FIRE, FIRE, KeyMap};
+use crate::controls::{ALT_FIRE, FIRE, InHand, KeyMap};
 
 /// Whether `input` asks to skip a cutscene (T09-581): the press of a key or button that `keys`
 /// binds to primary or secondary fire. A pulled pad trigger is not an event of its own; the app
@@ -65,32 +66,71 @@ pub(crate) fn is_skip_binding(binding: Binding, keys: &KeyMap) -> bool {
 /// How long the skip prompt stays after the press that asked for it, seconds.
 pub(crate) const SKIP_HINT_SECONDS: f32 = 3.0;
 
+/// The longest a finger stays down in a tap, seconds.
+const TAP_SECONDS: f32 = 0.35;
+
 /// The skip prompt (T10-021): shown for a while after a press that did not skip.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SkipHint {
     left: f32,
-    pad: bool,
+    hand: InHand,
+    /// The finger that may be tapping: its id, when it landed and where (T03-112).
+    finger: Option<(u64, f32, Point)>,
 }
 
 impl SkipHint {
     /// A key or button of the controls went down during a cutscene and did not skip it.
     pub(crate) fn ask(&mut self, binding: Binding) {
         self.left = SKIP_HINT_SECONDS;
-        self.pad = matches!(
+        let pad = matches!(
             binding,
             Binding::GamepadButton(_) | Binding::GamepadAxis { .. }
         );
+        self.hand = InHand::of(false, pad);
     }
 
-    /// `dt` seconds later: whether the prompt shows, and for a gamepad (`Some(true)`) or the keyboard and
-    /// mouse. `skippable` is whether a camera that may be skipped is the view; without one the prompt is over.
-    pub(crate) fn step(&mut self, dt: f32, skippable: bool) -> Option<bool> {
+    /// A report about a finger during a scene (T03-112). The buttons are not drawn then, so nobody can aim at FIRE: the first
+    /// tap, anywhere, asks for the prompt and the next one, while it shows, skips (`true`). A thumb that rests on the
+    /// screen or slides over it, as in play, is no tap. `slop` is how far a tap may slide.
+    pub(crate) fn finger(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        at: Point,
+        now: f32,
+        slop: f32,
+    ) -> bool {
+        match phase {
+            TouchPhase::Started => self.finger = Some((id, now, at)),
+            TouchPhase::Moved => {}
+            TouchPhase::Cancelled => self.finger = None,
+            TouchPhase::Ended => {
+                let tap = self
+                    .finger
+                    .take_if(|(finger, ..)| *finger == id)
+                    .is_some_and(|(_, since, from)| {
+                        now - since <= TAP_SECONDS && (at.x - from.x).hypot(at.y - from.y) <= slop
+                    });
+                if tap {
+                    let asked = self.left > 0.0 && self.hand == InHand::Finger;
+                    self.left = if asked { 0.0 } else { SKIP_HINT_SECONDS };
+                    self.hand = InHand::Finger;
+                    return asked;
+                }
+            }
+        }
+        false
+    }
+
+    /// `dt` seconds later: whether the prompt shows, and for whom.
+    /// `skippable` is whether a camera that may be skipped is the view; without one the prompt is over.
+    pub(crate) fn step(&mut self, dt: f32, skippable: bool) -> Option<InHand> {
         if !skippable {
             self.left = 0.0;
         }
         let shown = self.left > 0.0;
         self.left = (self.left - dt).max(0.0);
-        shown.then_some(self.pad)
+        shown.then_some(self.hand)
     }
 }
 

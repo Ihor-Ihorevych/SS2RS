@@ -203,7 +203,6 @@ impl App {
     pub(super) fn show_device(&mut self) {
         let pad = self.pad_in_use;
         self.menu_view.set_pad(pad);
-        self.hud.set_pad(pad);
         if let Some(Phase::Picking(picker)) = &mut self.phase {
             picker.set_pad(pad);
         }
