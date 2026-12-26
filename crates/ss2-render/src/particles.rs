@@ -285,14 +285,20 @@ impl ParticlesGpu {
         let size = bytes.len() as u64;
         if self.vertices.as_ref().is_none_or(|b| b.size() < size) {
             let capacity = size.next_power_of_two().max(64 * 1024);
-            self.vertices = Some(device.noted_buffer(&wgpu::BufferDescriptor {
-                label: Some("particle vertices"),
-                size: capacity,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            // T04-157: a card without room for more particles draws none this frame (and is asked again the next).
+            self.vertices = crate::guarded::buffer(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("particle vertices"),
+                    size: capacity,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
         }
-        let buffer = self.vertices.as_ref().expect("made just above");
+        let Some(buffer) = self.vertices.as_ref() else {
+            return;
+        };
         queue.write_buffer(buffer, 0, bytes);
         let count = vertices.len() as u32;
         for (texture, view, blend, tiled, range) in batches {

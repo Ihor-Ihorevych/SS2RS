@@ -561,7 +561,7 @@ pub(crate) fn picture(
         .or_insert_with(|| {
             vfs.ok_or_else(|| "no game data".to_string())
                 .and_then(|vfs| memo(PICTURE, &key_of(path), || read_texture(vfs, path)))
-                .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
+                .and_then(|data| renderer.create_texture_whole(&data).map_err(|e| e.to_string()))
                 .inspect_err(|e| {
                     tracing::warn!(texture = %path, error = %e, "particle texture not loaded (drawn white)");
                 })

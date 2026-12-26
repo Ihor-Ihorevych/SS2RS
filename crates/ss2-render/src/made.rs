@@ -94,7 +94,7 @@ pub(crate) fn pipeline() {
     note(|made| made.pipelines += 1);
 }
 
-fn buffer(bytes: u64) {
+pub(crate) fn buffer(bytes: u64) {
     note(|made| {
         made.buffers += u32::from(bytes >= LARGE);
         made.bytes += bytes;

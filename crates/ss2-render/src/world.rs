@@ -534,6 +534,10 @@ const LIGHTING_BYTES: u64 = (LIGHTING_FLOATS * 4) as u64;
 const MATRIX_AT: usize = LIGHTING_FLOATS * 4;
 const PALETTE_AT: usize = (MATRIX_AT + 64).next_multiple_of(pool::STEP);
 
+/// The environment variable that keeps the top mip levels the texture detail leaves out (a diagnostic, T04-157): the card holds them
+/// and the sampler skips them, as before they were left out.
+pub const KEEP_TOP_LEVELS_ENV: &str = "SS2_KEEP_TOP_LEVELS";
+
 /// The floats of one static instance: its matrix, then its level-light coefficients, then its average light's
 /// direction and colour (RFC 0013 amendment 26).
 const INSTANCE_FLOATS: usize = 16 + lighting::SH_FLOATS + 8;
@@ -601,24 +605,48 @@ impl WorldGpu {
         device: &wgpu::Device,
         uvs: Option<&[[f32; 2]]>,
         vertices: usize,
-    ) -> wgpu::Buffer {
+    ) -> Result<wgpu::Buffer, RenderError> {
         if vertices > self.blank_uv_vertices {
             self.blank_uv_vertices = vertices.next_power_of_two();
             self.blank_uvs = blank_uv_buffer(device, self.blank_uv_vertices);
         }
         let Some(uvs) = uvs else {
-            return self.blank_uvs.clone();
+            return Ok(self.blank_uvs.clone());
         };
-        device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world mesh lightmap UVs"),
-            contents: bytemuck::cast_slice(uvs),
-            usage: wgpu::BufferUsages::VERTEX,
-        })
+        with_room(
+            device,
+            "world mesh lightmap UVs",
+            bytemuck::cast_slice(uvs),
+            wgpu::BufferUsages::VERTEX,
+        )
     }
 
     fn wide_or_blank<'a>(&'a self, wide: Option<&'a WideUvs>) -> &'a wgpu::Buffer {
         wide.map_or(&self.blank_uvs, |w| &w.buffer)
     }
+}
+
+/// A buffer holding `contents`, or [`RenderError::OutOfMemory`] when the card has no room for it (T04-157).
+fn with_room(
+    device: &wgpu::Device,
+    label: &'static str,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> Result<wgpu::Buffer, RenderError> {
+    crate::guarded::buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage,
+        },
+    )
+    .ok_or_else(|| {
+        RenderError::OutOfMemory(format!(
+            "{label}, {:.1} MiB",
+            contents.len() as f64 / 1_048_576.0
+        ))
+    })
 }
 
 impl GpuSkinnedMesh {
@@ -658,6 +686,9 @@ pub(crate) struct WorldGpu {
     /// The viewmodel pass's own depth attachment, cleared fresh every frame; never the world's `depth` (module
     /// docs of `ss2_render::viewmodel`: the two passes share no depth buffer, so neither can occlude the other).
     viewmodel_depth: Option<(wgpu::TextureView, (u32, u32))>,
+    /// The size and sample count a target was refused at (T04-157): not asked for again until the world is dropped or the
+    /// size or the count changes, so that a card without room is not asked every frame.
+    no_room: Vec<(&'static str, (u32, u32), u32)>,
     /// Samples per pixel of every target of the world's passes (1: no multisampling).
     samples: u32,
     /// The multisampled colour the passes draw into when `samples > 1`; resolved into the frame's texture.
@@ -710,9 +741,16 @@ pub(crate) struct WorldGpu {
     decoded_budget: u64,
     /// What the uploaded textures take on the GPU (an estimate from their sizes).
     texture_memory: crate::bc::TextureMemory,
+    /// The top mip levels of every texture that are left out (the texture detail option, T04-157).
+    skipped_mips: u32,
+    /// The diagnostic `SS2_KEEP_TOP_LEVELS` is set: what T04-157 saves is not saved, to put two pictures side by side.
+    keep_levels: bool,
+    /// The bytes the level's textures may take together (T04-157): a texture that would take the total past it is sent
+    /// with fewer levels. `None`: no limit.
+    texture_room: Option<u64>,
     /// The textures uploaded so far by what they hold: the same one asked for again is not decoded and stored twice
     /// (T03-095; the weapons, the enemies, the shots and their pieces share many).
-    known_textures: HashMap<texture_key::TextureKey, u32>,
+    known_textures: HashMap<(texture_key::TextureKey, bool), u32>,
     /// What a texture the driver refused is drawn with (T04-153): one mid-grey texel, made on the first need.
     placeholder: Option<wgpu::TextureView>,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
@@ -1019,6 +1057,15 @@ impl WorldGpu {
         let borders = device
             .features()
             .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+        // Diagnostic (T04-157): the levels the texture detail leaves out are kept and the sampler skips them, as it did before they were
+        // left out, to put two pictures side by side.
+        let keep_levels =
+            std::env::var(KEEP_TOP_LEVELS_ENV).is_ok_and(|v| !v.is_empty() && v != "0");
+        let clamp = if keep_levels {
+            f32::from(sampling.skipped_mips)
+        } else {
+            0.0
+        };
         let sampler = |repeat_u: bool, repeat_v: bool, border: bool| {
             let border = border && borders;
             let mode = |repeat| {
@@ -1039,7 +1086,8 @@ impl WorldGpu {
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 anisotropy_clamp: u16::from(sampling.anisotropy.clamp(1, 16)),
-                lod_min_clamp: f32::from(sampling.skipped_mips),
+                // The top levels the texture detail leaves out are not on the card (or not in the view): `crate::trim`.
+                lod_min_clamp: clamp,
                 border_color: border.then_some(wgpu::SamplerBorderColor::TransparentBlack),
                 ..Default::default()
             })
@@ -1060,7 +1108,7 @@ impl WorldGpu {
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             anisotropy_clamp: 1,
-            lod_min_clamp: f32::from(sampling.skipped_mips),
+            lod_min_clamp: clamp,
             ..Default::default()
         });
         let white = device
@@ -1118,6 +1166,7 @@ impl WorldGpu {
             viewmodel_camera_buffer,
             viewmodel_camera_group,
             viewmodel_depth: None,
+            no_room: Vec::new(),
             samples,
             msaa_colour: None,
             sky_mesh,
@@ -1158,6 +1207,13 @@ impl WorldGpu {
                 std::env::var(crate::bc::BUDGET_ENV).ok().as_deref(),
             ),
             texture_memory: crate::bc::TextureMemory::default(),
+            skipped_mips: if keep_levels {
+                0
+            } else {
+                u32::from(sampling.skipped_mips)
+            },
+            keep_levels,
+            texture_room: None,
             known_textures: HashMap::new(),
             placeholder: None,
             debug_lines: DebugLinesGpu::new(device, format, samples),
@@ -1216,6 +1272,15 @@ impl WorldGpu {
         self.texture_memory
     }
 
+    /// [`crate::Renderer::set_texture_room`].
+    pub(crate) fn set_texture_room(&mut self, room: Option<u64>) {
+        self.texture_room = room;
+    }
+
+    pub(crate) fn texture_room(&self) -> Option<u64> {
+        self.texture_room
+    }
+
     /// Drop every mesh, texture and batch; older handles stop working.
     pub(crate) fn clear(&mut self) {
         self.meshes.clear();
@@ -1245,6 +1310,12 @@ impl WorldGpu {
         self.sh_cache.clear();
         self.moving_sh_cache.clear();
         self.kept_list.clear();
+        self.no_room.clear();
+        // The targets of the picture (T04-157): without a level there is no world to draw, and the menu need not hold them (at
+        // 1920 x 1080 with four samples 100 MiB, at 3840 x 2160 500). The next level makes them at its first frame.
+        self.depth = None;
+        self.viewmodel_depth = None;
+        self.msaa_colour = None;
         self.generation += 1;
     }
 
@@ -1267,18 +1338,33 @@ impl WorldGpu {
         }
         let index_count = u32::try_from(mesh.indices.len())
             .map_err(|_| RenderError::World("too many indices".into()))?;
-        let vertices = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world mesh vertices"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let indices = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world mesh indices"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        // T04-157: a card without room for the level's geometry says so (the level is not played with holes in it).
+        let vertices = with_room(
+            device,
+            "world mesh vertices",
+            bytemuck::cast_slice(&mesh.vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        let indices = with_room(
+            device,
+            "world mesh indices",
+            bytemuck::cast_slice(&mesh.indices),
+            wgpu::BufferUsages::INDEX,
+        )?;
         let lightmap_uvs =
-            self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
+            self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len())?;
+        let tangents = mesh
+            .tangents
+            .as_ref()
+            .map(|tangents| {
+                with_room(
+                    device,
+                    "world mesh tangents",
+                    bytemuck::cast_slice(tangents),
+                    wgpu::BufferUsages::VERTEX,
+                )
+            })
+            .transpose()?;
         let index = u32::try_from(self.meshes.len())
             .map_err(|_| RenderError::World("too many meshes".into()))?;
         crate::made::mesh();
@@ -1290,13 +1376,7 @@ impl WorldGpu {
             index_count,
             mask_uvs: None,
             wide_uvs: None,
-            tangents: mesh.tangents.as_ref().map(|tangents| {
-                device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("world mesh tangents"),
-                    contents: bytemuck::cast_slice(tangents),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-            }),
+            tangents,
             bounds: mesh
                 .bounds()
                 .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO)),
@@ -1312,11 +1392,12 @@ impl WorldGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         texture: &TextureData,
+        whole: bool,
     ) -> Result<TextureHandle, RenderError> {
         texture
             .validate()
             .map_err(|e| RenderError::World(e.to_string()))?;
-        let key = texture_key::of(texture);
+        let key = (texture_key::of(texture), whole);
         if let Some(&index) = self.known_textures.get(&key) {
             return Ok(TextureHandle {
                 index,
@@ -1370,48 +1451,74 @@ impl WorldGpu {
             && (w > 1 || h > 1))
             .then(|| crate::mips::rgba8_chain(w, h, &texture.mips[0]));
         let mip_data: &[Vec<u8>] = generated.as_deref().unwrap_or(&texture.mips);
-        let mip_level_count = u32::try_from(mip_data.len())
+        u32::try_from(mip_data.len())
             .map_err(|_| RenderError::World("too many mip levels".into()))?;
         let layers = if texture.cube { 6 } else { 1 };
-        self.texture_memory.add(
-            mip_data.iter().map(|l| l.len() as u64).sum(),
-            was_decoded,
-            dropped_levels,
-        );
-        // Each level holds a cube map's six faces; the upload wants each face's levels together.
-        let data: Vec<u8> = if texture.cube {
-            (0..6)
-                .flat_map(|f| {
-                    mip_data.iter().flat_map(move |level| {
-                        let face = level.len() / 6;
-                        level[f * face..(f + 1) * face].iter().copied()
-                    })
-                })
-                .collect()
+        // T04-157: the top levels the texture detail leaves out are not sent; a level that would take the textures past
+        // their room goes the same way, and so does one the card refuses (a smaller one is tried before a grey one).
+        // A texture read through a sampler that never skipped levels keeps them: the glows, flares and particles (`whole`) and every
+        // cube map (a reflection's, read only through the cube sampler).
+        let asked = if whole || texture.cube {
+            0
         } else {
-            mip_data.concat()
+            self.skipped_mips
+                .min(mip_data.len().saturating_sub(1) as u32)
         };
-        // A texture the driver refuses (too large, a format it does not take, no memory) is drawn as a mid-grey one,
-        // for what is drawn with an invalid texture would take the whole picture with it (T04-153).
-        let gpu = crate::guarded::texture_with_data(
-            device,
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("world texture"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: layers,
+        let room = self
+            .texture_room
+            .map(|room| room.saturating_sub(self.texture_memory.bytes));
+        let mut skip = crate::trim::skip_for_room(w, h, block, mip_data, asked, room);
+        let (gpu, trim) = loop {
+            let trim = crate::trim::plan(w, h, mip_data.len(), block, skip);
+            let kept = &mip_data[trim.dropped as usize..];
+            let (kw, kh) = crate::trim::level_size(w, h, trim.dropped);
+            // Each level holds a cube map's six faces; the upload wants each face's levels together.
+            let data: Vec<u8> = if texture.cube {
+                (0..6)
+                    .flat_map(|f| {
+                        kept.iter().flat_map(move |level| {
+                            let face = level.len() / 6;
+                            level[f * face..(f + 1) * face].iter().copied()
+                        })
+                    })
+                    .collect()
+            } else {
+                kept.concat()
+            };
+            // A texture the driver refuses (too large, a format it does not take, no memory) is drawn as a mid-grey one,
+            // for what is drawn with an invalid texture would take the whole picture with it (T04-153).
+            let gpu = crate::guarded::texture_with_data(
+                device,
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("world texture"),
+                    size: wgpu::Extent3d {
+                        width: kw,
+                        height: kh,
+                        depth_or_array_layers: layers,
+                    },
+                    mip_level_count: kept.len() as u32,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
                 },
-                mip_level_count,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            &data,
-        );
+                &data,
+            );
+            if gpu.is_some() || skip + 1 >= mip_data.len() as u32 {
+                break (gpu, trim);
+            }
+            skip += 1;
+        };
+        let sent = if gpu.is_some() {
+            crate::trim::bytes_from(mip_data, trim.dropped)
+        } else {
+            0
+        };
+        self.texture_memory.add(sent, was_decoded, dropped_levels);
+        self.texture_memory
+            .left_out(trim.dropped, skip > asked && gpu.is_some());
         let index = u32::try_from(self.textures.len())
             .map_err(|_| RenderError::World("too many textures".into()))?;
         let (view, cube) = match &gpu {
@@ -1419,11 +1526,13 @@ impl WorldGpu {
                 gpu.create_view(&wgpu::TextureViewDescriptor {
                     dimension: Some(wgpu::TextureViewDimension::D2),
                     array_layer_count: Some(1),
+                    base_mip_level: trim.hidden,
                     ..Default::default()
                 }),
                 texture.cube.then(|| {
                     gpu.create_view(&wgpu::TextureViewDescriptor {
                         dimension: Some(wgpu::TextureViewDimension::Cube),
+                        base_mip_level: trim.hidden,
                         ..Default::default()
                     })
                 }),
@@ -1736,14 +1845,24 @@ impl WorldGpu {
         } else if !fits {
             // Some room for what comes and goes with the frames, so that the start can stay.
             let room = instance_count + (instance_count / 4).max(64);
-            self.instances = Some(device.noted_buffer(&wgpu::BufferDescriptor {
-                label: Some("world instances"),
-                size: instance_bytes(room),
-                // COPY_DST: a list that starts the same writes its rest here, and a placement that fades out is written
-                // its faded share every frame it changes (T04-024c).
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            self.instances = crate::guarded::buffer(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("world instances"),
+                    size: instance_bytes(room),
+                    // COPY_DST: a list that starts the same writes its rest here, and a placement that fades out is written
+                    // its faded share every frame it changes (T04-024c).
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
+            if self.instances.is_none() {
+                // T04-157: nothing is drawn from a list that is not there, and the owner is told.
+                return Err(RenderError::OutOfMemory(format!(
+                    "the placements of the level's models, {:.1} MiB",
+                    instance_bytes(room) as f64 / 1_048_576.0
+                )));
+            }
         }
         if let Some(buffer) = &self.instances
             && !matrices.is_empty()
@@ -2068,23 +2187,27 @@ impl WorldGpu {
         let index = u32::try_from(self.skinned_meshes.len())
             .map_err(|_| RenderError::World("too many skinned meshes".into()))?;
         let lightmap_uvs =
-            self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
+            self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len())?;
+        let vertices = with_room(
+            device,
+            "skinned mesh vertices",
+            bytemuck::cast_slice(&mesh.vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        let indices = with_room(
+            device,
+            "skinned mesh indices",
+            bytemuck::cast_slice(&mesh.indices),
+            wgpu::BufferUsages::INDEX,
+        )?;
         crate::made::mesh();
         self.skinned_meshes.push(GpuSkinnedMesh {
             fade_distance: 0.0,
-            vertices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("skinned mesh vertices"),
-                contents: bytemuck::cast_slice(&mesh.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            }),
+            vertices,
             lightmap_uvs,
             second_uvs: None,
             wide_uvs: None,
-            indices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("skinned mesh indices"),
-                contents: bytemuck::cast_slice(&mesh.indices),
-                usage: wgpu::BufferUsages::INDEX,
-            }),
+            indices,
             index_count,
             inverse_bind: mesh.inverse_bind.clone(),
             bounds: Aabb::from_points(mesh.vertices.iter().map(|v| Vec3::from(v.position)))
@@ -2730,26 +2853,8 @@ impl WorldGpu {
         camera: &Camera,
         clear: wgpu::Color,
     ) {
-        if self.depth.as_ref().is_none_or(|(_, s)| *s != size) {
-            let texture = device.noted_texture(&wgpu::TextureDescriptor {
-                label: Some("world depth"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: self.samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            self.depth = Some((
-                texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                size,
-            ));
+        if !self.ensure_depth(device, size) {
+            return;
         }
         let batches = self.batches.iter().flat_map(|b| {
             b.look
@@ -2837,7 +2942,9 @@ impl WorldGpu {
         let lod = &self.lod;
         self.flares
             .prepare(device, queue, camera, size, |p| lod.flare_drawn(p));
-        self.ensure_msaa_colour(device, view, size);
+        if !self.ensure_msaa_colour(device, view, size) {
+            return;
+        }
         let Some((depth, _)) = &self.depth else {
             return;
         };
@@ -2854,7 +2961,9 @@ impl WorldGpu {
                 depth_ops: Some(wgpu::Operations {
                     // Reverse-Z: far is 0.
                     load: wgpu::LoadOp::Clear(0.0),
-                    // Kept for the second part of the pass when something refracts.
+                    // Kept for the second part of the pass when something refracts, and for the flares' glare. The weapon pass
+                    // draws into this depth when there are no flares, but it clears it first and keeps none of it, so a
+                    // discard of the world's depth after the world stays allowed (T04-157).
                     store: if self.refraction.is_empty() && self.flares.is_empty() {
                         wgpu::StoreOp::Discard
                     } else {
@@ -2936,6 +3045,7 @@ impl WorldGpu {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
+                        // The weapon pass clears this depth before it draws, so discarding it here stays allowed (T04-157).
                         store: if self.flares.is_empty() {
                             wgpu::StoreOp::Discard
                         } else {
@@ -3109,15 +3219,77 @@ impl WorldGpu {
         }
     }
 
-    /// Make (or remake) the multisampled colour target for a `view` of `size`; nothing without multisampling.
+    /// A depth target of `size` with the world's sample count, or `None` when the card has no room for it (T04-157): it
+    /// is logged once, and not asked for again at this size and count.
+    fn depth_target(
+        &mut self,
+        device: &wgpu::Device,
+        label: &'static str,
+        size: (u32, u32),
+        usage: wgpu::TextureUsages,
+    ) -> Option<wgpu::TextureView> {
+        if self.no_room.contains(&(label, size, self.samples)) {
+            return None;
+        }
+        let made = crate::guarded::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: self.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage,
+                view_formats: &[],
+            },
+        );
+        if made.is_none() {
+            self.no_room.push((label, size, self.samples));
+        }
+        made.map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()))
+    }
+
+    /// The world's depth for `size`, made or remade; `false` when the card has no room for it.
+    fn ensure_depth(&mut self, device: &wgpu::Device, size: (u32, u32)) -> bool {
+        if self.depth.as_ref().is_none_or(|(_, s)| *s != size) {
+            self.depth = self
+                .depth_target(
+                    device,
+                    "world depth",
+                    size,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .map(|view| (view, size));
+        }
+        self.depth.is_some()
+    }
+
+    /// Whether the targets the world is drawn into (its depth and, with multisampling, its colour) are there for a `view`
+    /// of `size`, made now if they are not. `false`: the card has no room (T04-157), and the owner makes the world cost less.
+    pub(crate) fn targets_fit(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+    ) -> bool {
+        self.ensure_depth(device, size) && self.ensure_msaa_colour(device, view, size)
+    }
+
+    /// Make (or remake) the multisampled colour target for a `view` of `size`; nothing without multisampling. `false`
+    /// when the card has no room for it (T04-157).
     fn ensure_msaa_colour(
         &mut self,
         device: &wgpu::Device,
         view: &wgpu::TextureView,
         size: (u32, u32),
-    ) {
+    ) -> bool {
         if self.samples <= 1 {
-            return;
+            return true;
         }
         let format = view.texture().format();
         if self
@@ -3125,27 +3297,39 @@ impl WorldGpu {
             .as_ref()
             .is_some_and(|m| m.size == size && m.format == format)
         {
-            return;
+            return true;
         }
-        let texture = device.noted_texture(&wgpu::TextureDescriptor {
-            label: Some("world multisampled colour"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
+        let label = "world multisampled colour";
+        self.msaa_colour = None;
+        if self.no_room.contains(&(label, size, self.samples)) {
+            return false;
+        }
+        let Some(texture) = crate::guarded::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: self.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: self.samples,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+        ) else {
+            self.no_room.push((label, size, self.samples));
+            return false;
+        };
         self.msaa_colour = Some(MsaaColor {
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
             size,
             format,
         });
+        true
     }
 
     /// What a pass draws into and what it resolves into: `view` itself without multisampling, else the multisampled
@@ -3240,29 +3424,30 @@ impl WorldGpu {
         let Some(camera) = ViewModel::camera_for(fov_x_at_4_3, near, aspect) else {
             return;
         };
-        if self
+        // The weapon clears its depth and keeps none of it, so it draws into the world's depth when nothing reads that after the
+        // pass (the flares' glare does): the same picture without a second depth target (T04-157, 32 MiB at 1920 x 1080 with four
+        // samples). Without room for a depth of its own the weapon is not drawn; the world is.
+        let shared = !self.keep_levels
+            && self.flares.is_empty()
+            && self.depth.as_ref().is_some_and(|(_, s)| *s == size);
+        if shared {
+            self.viewmodel_depth = None;
+        } else if self
             .viewmodel_depth
             .as_ref()
             .is_none_or(|(_, s)| *s != size)
         {
-            let texture = device.noted_texture(&wgpu::TextureDescriptor {
-                label: Some("viewmodel depth"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: self.samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            self.viewmodel_depth = Some((
-                texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                size,
-            ));
+            self.viewmodel_depth = self
+                .depth_target(
+                    device,
+                    "viewmodel depth",
+                    size,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+                .map(|view| (view, size));
+            if self.viewmodel_depth.is_none() {
+                return;
+            }
         }
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
@@ -3295,8 +3480,14 @@ impl WorldGpu {
         // The pass's particles see through the same camera (its view matrix is the identity).
         self.viewmodel_particles
             .update_camera(queue, camera.view_projection(aspect), &[0.0; 16]);
-        self.ensure_msaa_colour(device, view, size);
-        let Some((depth, _)) = &self.viewmodel_depth else {
+        if !self.ensure_msaa_colour(device, view, size) {
+            return;
+        }
+        let Some((depth, _)) = (if shared {
+            &self.depth
+        } else {
+            &self.viewmodel_depth
+        }) else {
             return;
         };
         let stamp = crate::gpu_timer::stamp("view model");

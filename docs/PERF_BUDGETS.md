@@ -75,7 +75,7 @@ HDD is not a reference tier.
 | Metric | Low | Mid | High | Needs |
 |---|---|---|---|---|
 | Process memory in a level (high-water mark) | TBD | TBD | TBD | cooked cache T02-011; level loads measured in [§5.9](#59-level-load-and-scene-memory-t02-021) |
-| GPU memory in a level (high-water mark) | TBD | TBD | TBD | resource manager T04-003 |
+| GPU memory in a level (high-water mark) | 215 MiB (Low tier) | 284 MiB (Medium tier) | 588 MiB (High tier) | the heaviest of the 58 levels at 1920 x 1080 with the tier's anti-aliasing, as the graphics library counts it; Ultra 646; at 3840 x 2160 288, 400, 950 and 998 ([§5.12](#512-graphics-memory-in-a-level-t04-157)) |
 | Cold start to main menu | TBD | TBD | TBD | measurement |
 | Warm level load (cache present) | TBD | TBD | TBD | measurement |
 | First-run archive indexing and cooking | TBD | TBD | TBD | T02-011, cooker T11-009 |
@@ -551,6 +551,89 @@ picture either way): Intel 0.11 to 0.10. So the clearing and storing of a large 
 nothing; what is saved is memory while a few shadows are in view, and a few hundredths of a millisecond.
 
 *Not measured:* the present, the compositor and the display's sync (window only); the game in play; an AMD chip.
+
+### 5.12 Graphics memory in a level (T04-157)
+
+What a level takes on the graphics card, at every tier, measured with the `vram` tool (`docs/SCENARIOS.md`; a test executable of `ss2-app` that
+enters levels without a window; the allocator's own report, `Renderer::gpu_memory`, split by label; `SS2_VRAM=levels`). Measured on 2026-12-26
+with the release profile, Windows 11, NVIDIA GeForce RTX 4050 Laptop GPU (6 GiB; Intel UHD Graphics 770 not used), every level one after the other
+through the loading screen, two seconds of play in each with every weapon and no damage, the settings of the tier (Low: Quarter textures,
+render scale 0.7, no anti-aliasing, no bloom; Medium: Half, 0.85, FXAA, bloom; High: Full, 1.0, 4x, bloom; Ultra: Full, 1.0, 4x, 16x anisotropy),
+dynamic resolution off. "Before" is `main` at the claim; "now" the T04-157 branch. MiB; one run each, so a figure moves by a few MiB.
+
+**Per level, 1920 x 1080, all 58 levels** (settled: after 30 frames in the level; the most while it loaded in brackets):
+
+| Tier | Before: mean, heaviest | Now: mean, heaviest | Textures now: mean, heaviest | Most while loading, now | The driver's count of the process, heaviest now |
+|---|---|---|---|---|---|
+| Low | 358, 477 | 162, 215 | 21, 32 | 218 | 270 |
+| Medium | 382, 501 | 216, 284 | 59, 84 | 287 | 338 |
+| High | 471, 598 | 452, 588 | 211, 290 | 576 | 653 |
+| Ultra | 503, 646 | 503, 646 | 211, 290 | 649 | 689 |
+
+(The Ultra row is from the pass made before the weapon's depth and the targets' release; with them the ten heaviest levels at Ultra
+settle at 572 mean and 637 heaviest.) **At 3840 x 2160, the ten heaviest levels** (heaviest in brackets): Low 551 before,
+288 now (the driver's count 366); Medium 636, 400 (528); High 954, 950 (1037); Ultra 1002, 998 (1071). The render targets are most of the
+difference between the sizes: 140 at 1920 x 1080 with four samples, 500 at 3840 x 2160.
+
+**The ten heaviest levels at High, 1920 x 1080, now** (settled; textures, meshes, render targets, interface pictures, the rest):
+
+| Level | Settled | Textures | Meshes | Targets | Interface | Rest |
+|---|---|---|---|---|---|---|
+| `7_7_mental` | 588 | 289 | 28 | 143 | 91 | 36 |
+| `5_1_village` | 580 | 290 | 24 | 144 | 91 | 30 |
+| `1_7_city_metropolis` | 545 | 283 | 27 | 130 | 91 | 14 |
+| `1_4_approachingcity` | 532 | 273 | 28 | 130 | 91 | 10 |
+| `5_2_seasidetownapproaching` | 525 | 273 | 23 | 114 | 91 | 24 |
+| `6_2_military_base` | 520 | 258 | 26 | 142 | 91 | 2 |
+| `1_6_inside_temple` | 512 | 254 | 23 | 140 | 91 | 4 |
+| `7_6_city_part_iii` | 509 | 277 | 28 | 107 | 91 | 6 |
+| `1_5_city_suburbs` | 509 | 250 | 21 | 140 | 91 | 6 |
+| `6_1_compound` | 508 | 250 | 26 | 139 | 91 | 2 |
+
+**Old and new level at once?** No: the level's textures are dropped from the card before the next level's are sent (`TextureUpload::begin`
+clears the world), so the most the card holds while loading is no more than when the level has settled (576 against 588 at High). What the
+menu keeps of the previous level is the next point.
+
+**The main memory at the same moments.** The process takes 1.0 to 1.7 GiB of private bytes in a level (working set up to about 600 MiB at High) and 340 MiB
+of working set in the menu; most of the private bytes is the graphics driver's own, and the driver's count of what the process holds on the card is a tenth
+above the allocator's. What the game keeps in main memory that the card has as well is the interface's pictures (91 MiB on the card in every
+level, the same again in main memory: `Renderer::create_image` keeps the pixels so that a rebuilt device can send them again). Not measured:
+which part of the private bytes is the driver's and which the game's.
+
+**What was wasted, and what was done about it** (the sizes at 1920 x 1080 with four samples):
+
+| What | Size | Done |
+|---|---|---|
+| The texture size option sent every level of every texture and only told the sampler to skip the top ones | Medium 157, Low 196 of 211 MiB of textures (mean level) | the top levels are not sent; the picture is the same to the byte at Low, High and Ultra and within 0.3 of 255 on average at Medium (stills below) |
+| The depth, multisampled colour, bloom and refraction pictures of the last level stayed in the menu | 110 MiB (500 at 3840 x 2160) | given back with the level |
+| A depth target of its own for the weapon | 32 MiB (127 at 3840 x 2160) | the weapon draws into the world's depth in a level without lens flares (they read it after the weapon) |
+| The interface's pictures: 176 images, uploaded uncompressed (the menu's 50, the HUD's and the rest) | 91 MiB in every level, 62 of them still in the menu after a level | not changed: compressing them changes the picture, and what a level may free of them was not measured |
+| The outline atlas for shadows, made at the largest size (64 tiles) when the first outline is drawn | 16 MiB in nearly every level | not changed: a smaller atlas changes the coordinates the shadows read |
+| The mip chain of textures the card draws small | not measured | not changed |
+| `mips_to_skip` of `ss2_render_api::texture_sampling` (leave a texture alone below 64 pixels) is not what the renderer does: it skips the same number of levels from every texture | not measured | not changed: it is the behaviour of the old clamp |
+
+**Does the picture stay the same?** Ten levels (`1_1_jungle`, `1_4_approachingcity`, `1_6_inside_temple`, `2_2_deserted_base`,
+`3_1_chifang_suburbs`, `5_1_village`, `5_6_skyislands`, `6_2_military_base`, `7_7_mental`, `dm_dockingbay`), 1280 x 720, the player standing
+still for two seconds, the app's own screenshot, at each tier, the new build against the same build with `SS2_KEEP_TOP_LEVELS=1` (the old way:
+all levels kept, the sampler skips them, a depth target of its own for the weapon). **High, Ultra and Low: all thirty pictures are the same to the
+byte.** **Medium is the same to the byte with the anisotropy at 1 (ten of ten), and not with the tier's 4x**: the mean difference is 0.05 to 0.29
+of 255, 9 to 22 % of the pixels differ at all (by a few steps of one channel), and 0.001 to 0.38 % differ by more than 16 of 255
+(largest: `5_6_skyislands` 0.38 %, the weapon's edges; `6_2_military_base` 0.20 %, `2_2_deserted_base` 0.14 %). The cause is the graphics card's own
+anisotropic filter, which takes its samples a little differently from a texture that has no level above the one it starts at than from one
+that has the level and is told not to read it; it does not show with one sample per axis, which is what the Low tier asks. Medium
+is what a laptop's built-in graphics starts on, and keeping the picture of the old way to the byte would mean keeping the memory that the
+option now gives back (`SS2_KEEP_TOP_LEVELS=1` does that). Two kinds of texture were never cut by the old clamp, because they are not read through the
+world's sampler: lens flares and glows (and the particles and the beams drawn like them) and cube maps. They are not cut now either
+(`Renderer::create_texture_whole`; a cube map is known by what it is); kept whole they cost, against all of them cut, 6.5 MiB in a mean level and 13.7 at the most at Low
+and 5.4 and 11.1 at Medium (all 58 levels at 1920 x 1080, both ways), under the 20 MiB at which they would be cut. Before this, the same stills at Low differed from the old way by 0.006 to 0.46 of 255 and at
+Medium by 0.05 to 0.40, mostly in the weapon (a reflection's cube map was cut) and the glow of lamps.
+
+**A card of 1 GiB and one of 512 MiB, seen from the 6 GiB card** (`SS2_VIDEO_MEMORY_MIB`, the ten heaviest levels, the same rules the game
+applies to a card of that size): 1 GiB at 3840 x 2160 and High: the game lowers four samples to two and the heaviest level settles at 746 (the
+driver's count 846); 1 GiB at 1920 x 1080 and High: 589 (655), as with the whole card; 2 GiB at 3840 x 2160 and High: 950 (1037), as with
+the whole card; 512 MiB at 1920 x 1080 and Medium: 279 (332); 512 MiB at 3840 x 2160 and Low: 267 (334). High with the texture size at Half:
+373 (460) at 1920 x 1080, 734 (781) at 3840 x 2160. (These five were measured before the glows', flares', particles' and beams' textures were kept whole: at Low and Medium they are up to
+14 and 11 MiB more, at 4K 7 more at Low.)
 
 ## 6. Regression policy
 

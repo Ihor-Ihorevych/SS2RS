@@ -89,7 +89,7 @@ impl PlayerParts {
             .or_insert_with(|| {
                 renderer
                     .supports(data.format)
-                    .then(|| renderer.create_texture(data).ok())
+                    .then(|| renderer.create_texture_whole(data).ok())
                     .flatten()
             })
     }
