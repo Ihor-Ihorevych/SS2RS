@@ -94,6 +94,8 @@ mod author.
   place with your name and how far it is, for six seconds; a mark on an enemy is red.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
   the cold, his own blast, another player).
+- Phones: a gamepad (such as an Xbox one) now works in the menus and in play, with the same buttons as on a PC. The on-screen buttons hide
+  while you use it and come back when you touch the screen, and the screen no longer goes dark while the game is open.
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
 - Touch screens: drag every button and the move stick to where you like them (Options, Game options, Controls, MOVE TOUCH BUTTONS;
@@ -118,6 +120,7 @@ mod author.
 - A graphics driver that refuses one thing no longer blanks the picture: a shader it will not compile, a texture too large or of a format it does not take, a post effect (bloom, FXAA, the display ramp) it cannot make is left out or drawn plain, and the rest is drawn as before; what failed is named once in the log (T04-153).
 - A game left running for many hours stays right: the enemies' clock and the time played no longer drift by minutes in a level left running overnight, and the folder of crash reports keeps the newest 50 instead of every one ever written (T03-108).
 - Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
+- On a phone: the menus no longer show keys a phone does not have (Esc, Enter, INS, DEL), "back" and the other words at the bottom are buttons to press, the level list and the game settings have a "back" too, and the prompts name the button on the screen ("Press USE to use"). A cutscene is skipped by two taps anywhere. A tap while the Controls page waits for a key no longer makes a button on the screen fire as well (T03-112).
 - Portals: in single player they no longer stand about without doing anything (the original has none there), and in co-op one is seen from the moment it takes you to your team (T08-125).
 - Co-op: ammunition, health and weapons a guest takes disappear from his screen after the team has died or the chapter was restarted, too, and one who joins or comes back over a bad connection no longer sees coins and other items that were taken before (T08-125).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
@@ -306,6 +309,7 @@ mod author.
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
 - Co-op: two players who start the last level of the seventh world (the Pyramid) together each get a hover fighter now; before, only the second player did, and the host stood on foot far from the fight with no way to join it (T08-117).
 - Co-op: in the biggest fights (the waves of the last levels) an enemy could reach the second player's screen up to half a minute late on a bad connection. In the test it is now 3.5 seconds at worst, and 1.8 seconds near a player (T08-118).
+- Co-op over a bad connection (a phone's, a server far away): enemies near you no longer jump a metre or more in one frame when a snapshot is late or lost. The picture runs at an even pace, a runner is no longer put back where it was 0.15 s ago, and one whose last step was lost slides to its place; for a quarter of a second after that a shot can pass up to a metre or two beside it. On a good connection nothing changes (T08-123).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
 - The Transformer, in the air, goes for the place where the player was a few seconds ago and flies on past it, as in the original, instead of following a helicopter that keeps moving, and his touch counts only where his body touches the helicopter: before, it killed the helicopter at full health from about 8 m away (T09-877).

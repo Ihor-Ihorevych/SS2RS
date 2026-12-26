@@ -15,6 +15,7 @@ use ss2_game::coop::{CoopHost, CoopReplica, NetInput, TICK_HZ};
 use ss2_game::play::coop_replication::{self, events as coop_events};
 use ss2_net::protocol::{Handshake, ProtocolVersion, Schema};
 use ss2_net::session::PeerId;
+use ss2_net::snapshots::RenderSlew;
 use ss2_transport::{
     ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Socket,
     TcpClient, TcpHost, Transport, UdpTransport,
@@ -258,6 +259,10 @@ pub struct NetClientLink<T: Transport> {
     last_wire: u32,
     /// (runtime tick, wire tick) of the inputs not yet acknowledged.
     sent: VecDeque<(u32, u32)>,
+    /// T08-123: the render time as it runs, not as it is found afresh each frame.
+    render_clock: RenderSlew,
+    /// The render time of this frame, found at the last poll.
+    render_time: Option<u64>,
 }
 
 impl<T: Transport> NetClientLink<T> {
@@ -269,6 +274,8 @@ impl<T: Transport> NetClientLink<T> {
             last_snapshot: None,
             last_wire: 0,
             sent: VecDeque::new(),
+            render_clock: RenderSlew::default(),
+            render_time: None,
         }
     }
 
@@ -286,7 +293,24 @@ impl<T: Transport> NetClientLink<T> {
 
     /// The host time the other players are drawn at, in the tick clock of [`ss2_game::play::coop_predict::tick_time_us`]:
     /// the newest snapshot's tick plus the time since it arrived, minus the interpolation delay. `None` before the first snapshot.
+    ///
+    /// T08-123: that time, as found each frame, moves by the jitter at once (a late snapshot, a delay that rises), and a
+    /// running enemy stepped a metre in one frame; it is made to run evenly ([`RenderSlew`]), and a shot is judged
+    /// against the same time.
     pub fn render_time_us(&self) -> Option<u64> {
+        self.render_time
+    }
+
+    /// How far the even render time is from the one found afresh this frame, microseconds (positive: the clock is behind
+    /// what it would be); a diagnostic of the co-op tools.
+    #[must_use]
+    pub fn render_backlog_us(&self) -> Option<i64> {
+        let found = self.found_render_time_us()?;
+        Some(found as i64 - self.render_time? as i64)
+    }
+
+    /// The render time as found now, before it is made even.
+    fn found_render_time_us(&self) -> Option<u64> {
         let (tick, at) = self.last_snapshot?;
         let since = self.now_us.saturating_sub(at);
         let newest = ss2_game::play::coop_predict::tick_time_us(tick) + since;
@@ -339,6 +363,7 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                     self.last_snapshot = None;
                     self.last_wire = 0;
                     self.sent.clear();
+                    self.render_clock.reset();
                     ClientLinkEvent::Connected { slot }
                 }
                 ClientEvent::Refused { reason } => ClientLinkEvent::Refused { reason },
@@ -358,6 +383,9 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                 }
             });
         }
+        self.render_time = self
+            .found_render_time_us()
+            .map(|found| self.render_clock.update(now_us, found));
         out
     }
 

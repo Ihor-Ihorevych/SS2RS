@@ -162,12 +162,7 @@ impl OptionsPanel {
 
     /// The "back" of the original's button bar (the Esc key and its word), which the pointer can click.
     pub(super) fn back_rect() -> Rect {
-        crate::finger::taller(Rect {
-            x: 48.5 * SX,
-            y: 408.5 * SY,
-            w: 90.0 * SX,
-            h: 32.0 * SY,
-        })
+        crate::side_actions::bar_back(crate::side_actions::BAR_LEFT)
     }
 
     /// The links of the hub's page, for [`OptionsPanel::view`].

@@ -534,6 +534,41 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "A keeps them, B goes back to the old ones.",
         "SS2RSPanel.KeepHelpPad",
     ),
+    (
+        "Panel",
+        "Type the text. ENTER keeps it, cancel leaves it as it was.",
+        "SS2RSPanel.TypingTouch",
+    ),
+    (
+        "Panel",
+        "Press the pad button to use. A tap keeps the old one.",
+        "SS2RSPanel.PadCaptureTouch",
+    ),
+    (
+        "Panel",
+        "Press the key or mouse button to use. A tap keeps the old ones.",
+        "SS2RSPanel.KeyCaptureTouch",
+    ),
+    (
+        "Panel",
+        "Tap it, then type; ENTER keeps the text.",
+        "SS2RSPanel.TextRowTouch",
+    ),
+    (
+        "Panel",
+        "Tap it, then press a pad button: the new one goes first, the one before stays second, and no other action keeps it.",
+        "SS2RSPanel.PadRowTouch",
+    ),
+    (
+        "Panel",
+        "Tap it, then press a key: the new key goes first, the one before stays second, and no other action keeps it.",
+        "SS2RSPanel.KeyRowTouch",
+    ),
+    (
+        "Panel",
+        "YES keeps them, NO goes back to the old ones.",
+        "SS2RSPanel.KeepHelpTouch",
+    ),
     ("Panel", "Apply", "SS2RSPanel.Apply"),
     ("Panel", "Defaults", "SS2RSPanel.Defaults"),
     ("Panel", "Back", "SS2RSPanel.Back"),

@@ -60,7 +60,7 @@ use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
 use ss2_world::scene::LevelScene;
 
-use crate::controls::{self, KeyMap};
+use crate::controls::{self, InHand, KeyMap};
 use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
@@ -2994,6 +2994,11 @@ impl App {
             self.run_menu_commands(commands);
             return true;
         }
+        // T03-112: a finger is not the left mouse button here. Bound to one, a button on the screen would fire as well, for it
+        // sends the first binding of its action. The tap goes to the menu, which stops waiting and leaves the old binding.
+        if self.finger_click {
+            return false;
+        }
         let pad = self
             .menu
             .options_capturing_row()
@@ -4220,6 +4225,7 @@ impl App {
                     }
                 }
                 // T08-061 begin: whom a dead co-op player watches, and the keys that switch.
+                let hand = InHand::of(self.touch_prefs.enabled, self.pad_in_use);
                 self.spectating = playing
                     .session
                     .spectated_slot()
@@ -4229,12 +4235,8 @@ impl App {
                         crate::spectate_hud::lines(
                             playing.session.out_of_lives_in_team(),
                             playing.session.player_name(slot),
-                            &keys.prompt_name(
-                                controls::ALT_FIRE,
-                                self.pad_in_use,
-                                "Mouse Button 2",
-                            ),
-                            &keys.prompt_name(controls::JUMP, self.pad_in_use, "Space"),
+                            &keys.prompt_name(controls::ALT_FIRE, hand, "Mouse Button 2"),
+                            &keys.prompt_name(controls::JUMP, hand, "Space"),
                         )
                     });
                 // T08-061 end.
@@ -4335,8 +4337,7 @@ impl App {
                 self.hud.set_boss_invulnerable(gameplay.boss_invulnerable());
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
-                let use_key =
-                    (self.controls.keys()).prompt_name(controls::USE, self.pad_in_use, "E");
+                let use_key = self.controls.keys().prompt_name(controls::USE, hand, "E");
                 let ride = playing.session.ride_to_enter().map(|_| {
                     if playing.session.ride_to_fix() {
                         hud_view::fix_prompt(self.hud.strings(), &use_key)
@@ -4371,19 +4372,12 @@ impl App {
                     .skip_hint
                     .step(dt, camera.is_some_and(|c| c.user_break));
                 let prompt = if camera.is_some() {
-                    hint.map(|pad| {
-                        let key = if pad {
-                            self.controls
-                                .keys()
-                                .pad_names(controls::FIRE)
-                                .into_iter()
-                                .next()
-                                .unwrap_or_else(|| "RT".to_owned())
-                        } else {
-                            self.controls
-                                .keys()
-                                .first_name(controls::FIRE, "Mouse Button 1")
-                        };
+                    hint.map(|by| {
+                        if by == InHand::Finger {
+                            return hud_view::tap_to_skip_prompt(self.hud.strings());
+                        }
+                        let keys = self.controls.keys();
+                        let key = keys.prompt_name(controls::FIRE, by, "Mouse Button 1");
                         hud_view::skip_prompt(self.hud.strings(), &key)
                     })
                 } else {
@@ -5260,13 +5254,11 @@ impl App {
                     playing.session.mode() == Mode::Fly,
                 );
                 // T10-048: the game's own text over the world is the HUD's, in the game's fonts.
-                let fire_key = self.controls.keys().prompt_name(
-                    controls::FIRE,
-                    self.pad_in_use,
-                    "Mouse Button 1",
-                );
-                self.hud
-                    .set_game_over(playing.session.game_over() || playing.team_out);
+                let hand = InHand::of(self.touch_prefs.enabled, self.pad_in_use);
+                let keys = self.controls.keys();
+                let fire_key = keys.prompt_name(controls::FIRE, hand, "Mouse Button 1");
+                let over = playing.session.game_over() || playing.team_out;
+                self.hud.set_game_over(over, hand);
                 self.hud.set_announcements(
                     playing.session.waiting_to_respawn(),
                     playing.the_end > 0.0,

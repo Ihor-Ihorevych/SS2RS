@@ -13,6 +13,7 @@ use ss2_ui::slot_screen::SlotMode;
 
 use super::tests::{app, app_choosing, force_game_over};
 use super::*;
+use crate::controls::InHand;
 use crate::play::TEST_ROOM_ID;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -914,10 +915,15 @@ fn a_quick_load_key_among_the_menus_keys_leaves_the_menus_theirs() {
 #[test]
 fn a_prompt_names_the_button_of_the_device_in_hand() {
     let keys = crate::controls::KeyMap::standard();
-    assert_eq!(keys.prompt_name(controls::USE, true, "E"), "Pad X");
-    assert_eq!(keys.prompt_name(controls::USE, false, "E"), "E");
+    assert_eq!(keys.prompt_name(controls::USE, InHand::Pad, "E"), "Pad X");
+    assert_eq!(keys.prompt_name(controls::USE, InHand::Keys, "E"), "E");
+    // T03-112: a phone has no E; its button is meant. A pad attached to it comes before the screen.
+    let hand = InHand::of(true, false);
+    assert_eq!(keys.prompt_name(controls::USE, hand, "E"), "USE");
+    let hand = InHand::of(true, true);
+    assert_eq!(keys.prompt_name(controls::USE, hand, "E"), "Pad X");
     // An action the pad has no button for is named by its key.
-    assert_eq!(keys.prompt_name(controls::FLY, true, "L"), "L");
+    assert_eq!(keys.prompt_name(controls::FLY, InHand::Pad, "L"), "L");
 }
 
 // -----------------------------------------------------------------------------------------------------------------------------
@@ -1092,8 +1098,10 @@ fn with_a_finger_every_menu_has_things_a_thumb_can_press() {
     assert!(seen.iter().any(|l| l == "Test room"), "{seen:?}");
     p.tap("Test room");
     assert!(p.a.setup.is_some());
-    p.back();
-    p.back();
+    // T03-112: these two pages have no button bar, and a finger no Esc: "back" is there for it.
+    p.tap("back");
+    assert!(p.a.setup.is_none());
+    p.tap("back");
     assert!(p.at_title());
 
     // The questions.
@@ -1205,6 +1213,30 @@ fn without_a_finger_the_title_and_the_options_are_as_they_were() {
     assert!(!p.a.menu.scrollable());
 }
 
+/// T03-112: a finger that taps while the Controls page waits for a key is no left mouse button: bound to it, the button on the
+/// screen would fire as well, for it sends the first binding of its action. The tap ends the wait and changes nothing; a
+/// real mouse's click is bound as before.
+#[test]
+fn a_tap_while_a_key_is_waited_for_binds_nothing() {
+    let mut p = in_the_test_room();
+    p.pause();
+    p.device = Device::Mouse;
+    for link in ["OPTIONS", "GAME OPTIONS", "CONTROLS", "Jump / up"] {
+        p.choose(link);
+    }
+    assert!(p.a.menu.options_capturing());
+    let jump = |p: &Player| p.a.controls.keys().first_name(controls::JUMP, "?");
+    assert_eq!(jump(&p), "Space");
+    p.a.finger_click = true;
+    p.mouse(MouseButton::Left);
+    p.a.finger_click = false;
+    assert!(!p.a.menu.options_capturing(), "the wait is over");
+    assert_eq!(jump(&p), "Space");
+    p.choose("Jump / up");
+    p.mouse(MouseButton::Left);
+    assert_eq!(jump(&p), "Mouse Button 1");
+}
+
 /// T03-105: from the options of a paused game the player opens the screen of the touch controls, drags one, and is back on the
 /// options with the place kept; Escape keeps the places as they were.
 #[test]
@@ -1257,6 +1289,40 @@ fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
     p.choose("MOVE TOUCH BUTTONS");
     p.a.menu.open_main();
     assert!(!shown(&mut p) && p.a.touch_editor.is_none());
+}
+
+/// T03-111: whoever plays on a phone with a gamepad has no use for the buttons on the screen. They go with the pad's first
+/// press, a hand that lies on the screen does not call them back, and the finger that does presses nothing.
+#[test]
+fn the_touch_controls_go_while_a_pad_is_used_and_a_finger_brings_them_back() {
+    use ss2_platform_api::TouchPhase;
+    let mut p = in_the_test_room();
+    p.a.touch_prefs.enabled = true;
+    let touch = |phase| InputEvent::Touch {
+        id: 0,
+        phase,
+        x: 1157.6,
+        y: 525.6,
+    };
+    p.send(touch(TouchPhase::Started));
+    p.send(touch(TouchPhase::Ended));
+    assert!(p.a.shows_touch_controls());
+    p.send(stick(7, GamepadAxis::LeftStickY, 1.0));
+    assert!(!p.a.shows_touch_controls(), "the pad is in the hands");
+    walked(&mut p);
+    assert!(walked(&mut p) > 1.0, "and walks");
+    p.send(touch(TouchPhase::Moved));
+    p.send(touch(TouchPhase::Ended));
+    assert!(!p.a.shows_touch_controls(), "that finger was there before");
+    let started = touch(TouchPhase::Started);
+    assert!(p.a.follow_device(&started), "it shows them and no more");
+    assert!(p.a.shows_touch_controls());
+    assert!(!p.a.follow_device(&started), "the next one presses");
+    // The pad in the menus: the phone's own controls need not be touched at all.
+    p.button(GamepadButton::Start);
+    assert!(!p.a.is_playing());
+    p.button(GamepadButton::Start);
+    assert!(p.a.is_playing() && !p.a.shows_touch_controls());
 }
 
 /// T03-105: a tap on the sprint button switches it, with no key held; without weapons the combo button does nothing.
