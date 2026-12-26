@@ -74,7 +74,8 @@ pub enum Sample<S> {
     /// Past the newest snapshot, guessed forward for up to `max_extrapolation_us`.
     Extrapolated(S),
     /// Past the newest snapshot by more than the extrapolation limit: the data is stale and the
-    /// entity holds still (a sign of a stalled connection).
+    /// entity holds still where the guess ended (a sign of a stalled connection). T08-123: it
+    /// held at the newest snapshot before, which snapped a running entity back by the whole guess.
     Stale(S),
 }
 
@@ -127,6 +128,14 @@ impl<S: Interpolate> SnapshotBuffer<S> {
         self.despawn_at_us.is_some_and(|at| time_us >= at)
     }
 
+    /// The server times of the newest snapshot and of the one before it (a diagnostic of the co-op tools).
+    #[must_use]
+    pub fn newest_times_us(&self) -> Option<(u64, Option<u64>)> {
+        let mut newest_first = self.entries.values().rev();
+        let last = newest_first.next()?;
+        Some((last.time_us, newest_first.next().map(|e| e.time_us)))
+    }
+
     /// How many snapshots are held.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -169,19 +178,22 @@ impl<S: Interpolate> SnapshotBuffer<S> {
         let mut newest_first = self.entries.values().rev();
         let last = newest_first.next().expect("the buffer is not empty");
         let ahead = render_time_us - last.time_us;
-        if ahead > self.config.max_extrapolation_us {
-            return Sample::Stale(last.state.clone());
-        }
+        let stale = ahead > self.config.max_extrapolation_us;
         let guess = newest_first
             .next()
             .filter(|_| !last.flags.teleport)
             .and_then(|before| {
-                last.state
-                    .extrapolate(&before.state, last.time_us - before.time_us, ahead)
+                last.state.extrapolate(
+                    &before.state,
+                    last.time_us - before.time_us,
+                    ahead.min(self.config.max_extrapolation_us),
+                )
             });
-        match guess {
-            Some(state) => Sample::Extrapolated(state),
-            None => Sample::Held(last.state.clone()),
+        match (guess, stale) {
+            (Some(state), false) => Sample::Extrapolated(state),
+            (Some(state), true) => Sample::Stale(state),
+            (None, false) => Sample::Held(last.state.clone()),
+            (None, true) => Sample::Stale(last.state.clone()),
         }
     }
 }
@@ -263,6 +275,55 @@ impl RenderClock {
     }
 }
 
+/// How a render time that is found afresh every frame is made to run evenly (T08-123).
+///
+/// The time to draw at is the newest snapshot's tick plus the time since it arrived, minus the
+/// delay. A snapshot that arrives late or early, or a delay that rises, moves that time by the
+/// size of the jitter at once (60 ms on a phone's link): a running Rhino steps 1 to 1.5 m in one
+/// frame. This clock runs on with the real time and follows the found one by at most a quarter
+/// of the time that has passed, so the step is spread over several frames (a quarter more or less
+/// speed for a moment). A found time that is within that of the real time's run is taken exactly,
+/// so an even link sees what it saw before; one that is far off (a stalled machine, a new host)
+/// is taken at once.
+#[derive(Clone, Debug, Default)]
+pub struct RenderSlew {
+    /// The render time and the local time it was given at.
+    last: Option<(u64, u64)>,
+}
+
+impl RenderSlew {
+    /// The most the clock departs from the real time's run, in parts per million of the time that passed.
+    pub const SLEW_PPM: u64 = 250_000;
+    /// A found time further than this from where the clock stands is taken at once, microseconds.
+    pub const RESYNC_US: u64 = 200_000;
+
+    /// Forget the clock (a new connection).
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+
+    /// The render time to use at local time `now_us`, given the `found` one.
+    pub fn update(&mut self, now_us: u64, found_us: u64) -> u64 {
+        let value = match self.last {
+            None => found_us,
+            Some((value, at)) => {
+                let passed = now_us.saturating_sub(at);
+                let expected = value.saturating_add(passed);
+                let band = passed.saturating_mul(Self::SLEW_PPM) / MILLION;
+                if found_us.abs_diff(expected) > Self::RESYNC_US {
+                    found_us
+                } else if found_us >= expected {
+                    expected + (found_us - expected).min(band)
+                } else {
+                    expected - (expected - found_us).min(band)
+                }
+            }
+        };
+        self.last = Some((value, now_us));
+        value
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +383,71 @@ mod tests {
     }
 
     #[test]
+    fn a_found_render_time_that_steps_is_followed_over_several_frames() {
+        let frame = 16_667;
+        let mut clock = RenderSlew::default();
+        let mut now = 1_000_000;
+        let mut found = 900_000;
+        assert_eq!(clock.update(now, found), found, "the first is taken");
+        // An even link: what is found is what is used, frame for frame.
+        for _ in 0..30 {
+            now += frame;
+            found += frame;
+            assert_eq!(clock.update(now, found), found);
+        }
+        // A late snapshot: the found time jumps 60 ms ahead at once.
+        let mut shown = vec![found];
+        found += 60_000;
+        for _ in 0..30 {
+            now += frame;
+            found += frame;
+            shown.push(clock.update(now, found));
+        }
+        let steps: Vec<u64> = shown.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(
+            steps.iter().all(|s| *s <= frame + frame / 4 + 1),
+            "no step over a quarter more: {steps:?}"
+        );
+        assert_eq!(*shown.last().unwrap(), found, "and it caught up");
+        assert!(
+            shown[1] < found - 40_000,
+            "the first frame did not jump the whole 60 ms"
+        );
+        // Time never goes backwards, even when the found one does by 60 ms (the delay rose).
+        found -= 60_000;
+        let mut last = *shown.last().unwrap();
+        for _ in 0..30 {
+            now += frame;
+            found += frame;
+            let t = clock.update(now, found);
+            assert!(
+                t > last + frame * 3 / 4 - 1,
+                "slowed by a quarter at most: {} after {}",
+                t,
+                last
+            );
+            last = t;
+        }
+        assert_eq!(last, found);
+    }
+
+    #[test]
+    fn a_found_render_time_far_off_is_taken_at_once() {
+        let mut clock = RenderSlew::default();
+        assert_eq!(clock.update(1_000_000, 900_000), 900_000);
+        // A stalled machine: half a second went by, the found time with it.
+        assert_eq!(clock.update(1_500_000, 1_400_000), 1_400_000);
+        // A new host whose clock is elsewhere.
+        assert_eq!(clock.update(1_516_667, 5_000_000), 5_000_000);
+        clock.reset();
+        assert_eq!(
+            clock.update(1_533_334, 40),
+            40,
+            "after a reset the first is taken"
+        );
+    }
+
+    #[test]
     fn snapshots_may_arrive_out_of_order_and_twice() {
         let mut b = buffer();
         snap(&mut b, 3, 200_000, 200);
@@ -363,8 +489,13 @@ mod tests {
         assert!(matches!(b.sample(150_000 + limit), Sample::Extrapolated(_)));
         assert_eq!(
             b.sample(150_000 + limit + 1),
-            Sample::Stale(Pos(100)),
-            "after that the entity holds still"
+            Sample::Stale(Pos(100 + 2 * (limit / 1000) as i64)),
+            "after that the entity holds still where the guess ended, not back where the snapshot was"
+        );
+        assert_eq!(
+            b.sample(150_000 + limit + 400_000),
+            b.sample(150_000 + limit + 1),
+            "and stays there"
         );
     }
 

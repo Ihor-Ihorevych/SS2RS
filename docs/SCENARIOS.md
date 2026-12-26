@@ -674,6 +674,40 @@ go for a frame the fight ends in 51.7 s (host dies at change 2, 3 or 4), as the 
 `(5999, 5000, 100)` cycle rule, and the heal is not scaled, in ours and in the original. Whether the original also spends a held key on a script's
 respawn is not known.
 
+### Jumps of what is drawn (T08-123)
+
+The guest tool does not draw: its puppets stand where the newest snapshot put them, which a player never sees (the app draws every
+remote puppet between two snapshots, at the render time, `set_render_time_us`). The `GUEST` lines for jumps (`jumps N (M the host's
+own)`) count those held places; the figures of T08-122 (900 on the bad link, 781 on the phone's) were of them, and the picture of a
+player had far fewer. Since T08-123 the tool also asks the session where each puppet is drawn (`remote_puppet_probe`) and counts the steps of
+over 1 m in one frame within 30 m of the guest that the host's puppet did not make: `GUEST DRAWN` (the counts of 1 to 1.5 m, 1.5 to
+2, 2 to 3, over 3), `GUEST JUMPCAUSE` (by how the track was read in the frame before and in this one, whether a snapshot came, whether
+the render clock stepped, how long the puppet had been silent, whether the host's puppet had moved meanwhile) and `GUEST SLEW`
+(how far the render clock was from the time found afresh). `SS2_GUEST_EASE=off` counts without the slide of `Ease`.
+
+Five levels (`1_3`, `3_4`, `5_2`, `2_3`, `7_6`), the guest leading, 300 s each: steps over 1 m in one frame of what is drawn,
+before and after.
+
+| link | at the start | the clock even (`RenderSlew`) and the guess held | and the slide (`Ease`) |
+|---|---|---|---|
+| clean | 0 | 0 | 0 |
+| bad (100 ms, 20 ms jitter, 2 %) | 3 | 7 | 0 (40 starts) |
+| phone (150 ms, 60 ms jitter, 5 % in bursts) | 33 (28 of 1 to 1.5 m, 4 of 1.5 to 2, 1 of 2 to 3) | 7 | 0 (27 starts); 0 more on `1_1`, `2_4`, `5_1`, `5_5`, `6_4` (41 starts) |
+
+Causes of the 33 on the phone's link: 25 the render clock stepped (it was found afresh each frame from the newest snapshot's arrival, so a
+late snapshot or a rising delay moved it by the jitter, and a running Rhino 1.0 to 1.4 m in one frame), 4 the guess forward ended
+(150 ms after the newest snapshot a runner was put back at the newest snapshot, the whole guess at once), 4 the end of a silence of 200 to 300 ms
+(the last record of an enemy that had stopped was lost: nothing tells the guest it stopped, the guess ran on, and the host, which learns of a loss when
+the confirmation fails to come, tells it again after 7 snapshots). The same enemies jump on the bad and the phone's link (`Clown` at
+293 s of `3_4`, `Neanderthal` at 14 s of `1_3`): the loss is the same in both. Not one of them was left out by the host's choice: the puppets
+were within 30 m, where everything that changed is sent. The host's player, drawn on the guest's screen, made no step of a metre that he did not make.
+
+Unchanged by it, to the digit: joining (0.07 s clean, 1.07 s at most on the bad link, 0.88 s on the phone's), the bytes a second (the most 138.7, 269.7
+and 279.1 kB/s), the lines of the ledger (every `GUEST` line of the clean link is identical before and after), and the interpolation delay
+(66, 145 and 215 ms behind at most). The render clock itself: on the clean link it is the time found, frame for frame; on the bad link it was at most
+26 ms behind the time found afresh and 79 ms ahead of it (2 ms off on average), on the phone's 63 ms behind and 150 ms ahead (8 ms off on
+average; ahead while a rise of the delay is spread out), over 153,000 to 169,000 frames each.
+
 ## Where the player can get to, and whether he can leave
 
 `crates/ss2-app/src/campaign_stuck_tests.rs` (T07-097) loads a level as the app does (from its start and from each chapter's
