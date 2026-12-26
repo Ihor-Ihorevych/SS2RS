@@ -388,7 +388,7 @@ fifth cell as a probe of the floors only. It tells, per start:
 | `STUCK POOL name ...` | a pool (a water box) he cannot leave from the bottom, from five places |
 | `STUCK UNREACHED`, `STUCK NOT COVERED` | an item, a key, a weapon, a secret or a detector area that no cell and no fine walk near it touches, and one that the flood did not come near (cap or budget) |
 | `STUCK REACH level kind: a of b` | the sum |
-| `STUCK NEXT ok / NOT REACHED / NOT COVERED level A to B` | T07-098: from chapter A's place, a search that always takes the cell nearest chapter B's place (walking, crouching, jumping, running and jumping, up to `SS2_STUCK_NEXT_CAP` cells): found; the flood ended with no way (`NOT REACHED`, with how near it came); or it was stopped by the cap (`NOT COVERED`) |
+| `STUCK NEXT ok / NOT REACHED / NOT COVERED level A to B` | T07-098: from chapter A's place, a search that always takes the cell nearest chapter B's place (walking, crouching, jumping, running and jumping, up to `SS2_STUCK_NEXT_CAP` cells): found; the flood ended with no way (`NOT REACHED`, with how near it came); or it was stopped by the cap (`NOT COVERED`); a `NOT REACHED` also tells whether it is reached with every barrier field off (a script switches them), the nearest cell, and the named doors, movers, lifts, teleporters and barrier fields between it and the place, with what the level's scripts do to each (`[script: Open]`, or `none`) |
 | `STUCK PADWAY pad from chapter` | T07-098: for a pad whose throw kills, whether he can walk to it from that chapter's place (same search) |
 | `STUCK CLOSED ... FORCE FIELD name` | a closed group with a force field (an updraught) over it: the flood pushes him with the fields as the game does, so one that is still closed with a field over it needs a look |
 | `STUCK LOOK ...` | with `SS2_STUCK_LOOK`: what stands round a place |
@@ -412,6 +412,8 @@ SS2_STUCK_LEVEL=1_2_ApproachingVillage SS2_STUCK_STARTS=1 \
 | `SS2_STUCK_PART` | `i/n`: every n-th level from number `i` on | all of them |
 | `SS2_STUCK_NEXT_CAP` | the most cells of the search from a chapter's place to the next chapter's place (T07-098) | 6000 |
 | `SS2_STUCK_HOWS` | `walk`: only walking and crouching (what a player does without jumping) | all |
+| `SS2_STUCK_SETTLE` | the frames the game runs before a start is flooded (a chapter's script opens what it opens on a timer: 900 is 15 s) | 40 |
+| `SS2_STUCK_SCRIPT` | an entity's name: tell the lines of every script program round that name (what the scripts do to it), and stop | none |
 | `SS2_STUCK_FIELDS` | `0`: the level's force fields do not push him | on |
 | `SS2_STUCK_LOOK` | `x,y,z[,radius]`: tell the named things, force fields, collision models (with or without their own collision mesh), killers and barrier fields round a place, what the body touches there and the height of the surfaces round it, and stop | none |
 | `SS2_STUCK_DUMP_FILE` | with `SS2_STUCK_LOOK`: write the level's static triangles round the place to this file, and the barrier faces to the same name plus `.barriers` | none |

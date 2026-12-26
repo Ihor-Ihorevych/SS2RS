@@ -749,6 +749,23 @@ impl MacroRuntime {
         self.instances.len()
     }
 
+    /// For tools (T07-098): each instance's function, the entities its variables name (by variable name) and its program as
+    /// debug text, to find which scripts use an entity.
+    #[must_use]
+    pub fn program_texts(&self) -> Vec<(String, Vec<(String, EntityId)>, String)> {
+        self.instances
+            .iter()
+            .map(|i| {
+                let vars = i
+                    .vars
+                    .iter()
+                    .filter_map(|(name, v)| Some((name.clone(), v.entity()?)))
+                    .collect();
+                (i.function.clone(), vars, format!("{:#?}", i.program))
+            })
+            .collect()
+    }
+
     /// The current tick.
     #[must_use]
     pub const fn tick(&self) -> u64 {

@@ -2328,8 +2328,16 @@ fn a_body_that_presses_into_a_corner_falls_as_fast_as_one_beside_it() {
         let w = if let Some(corner) = corner {
             let turn = Quat::from_rotation_y(corner);
             rotated_boxes(&[
-                (turn * Vec3::new(5.0, 0.0, -5.0), Vec3::new(5.0, 200.0, 10.0), turn),
-                (turn * Vec3::new(-5.0, 0.0, 5.0), Vec3::new(10.0, 200.0, 5.0), turn),
+                (
+                    turn * Vec3::new(5.0, 0.0, -5.0),
+                    Vec3::new(5.0, 200.0, 10.0),
+                    turn,
+                ),
+                (
+                    turn * Vec3::new(-5.0, 0.0, 5.0),
+                    Vec3::new(10.0, 200.0, 5.0),
+                    turn,
+                ),
             ])
         } else {
             rotated_boxes(&[(Vec3::new(1000.0, 0.0, 0.0), Vec3::ONE, Quat::IDENTITY)])

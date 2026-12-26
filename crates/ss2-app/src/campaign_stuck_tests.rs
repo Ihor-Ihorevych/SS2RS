@@ -748,6 +748,63 @@ fn bbox(points: impl Iterator<Item = Vec3>) -> (Vec3, Vec3) {
     )
 }
 
+/// The tries that lead to a cell from the start of its flood, by kind (the ones that are not walks, in order).
+fn route(f: &Flood, node: u32) -> String {
+    let mut tries = 0;
+    let mut steps: Vec<String> = Vec::new();
+    let mut at_node = node;
+    while let Some((from, how, _)) = f.nodes[at_node as usize].via {
+        tries += 1;
+        let (a, b) = (f.nodes[from as usize].at, f.nodes[at_node as usize].at);
+        if !matches!(how, How::Walk | How::Crouch) || a.y - b.y > 3.0 {
+            steps.push(format!(
+                "{} {:+.1} m {:.1} across at {}",
+                how.letter(),
+                b.y - a.y,
+                flat(a, b),
+                at(a)
+            ));
+        }
+        at_node = from;
+    }
+    steps.reverse();
+    format!("{tries} tries [{}]", steps.join("; "))
+}
+
+/// What the level's scripts do to an entity by its name: the actions called on it (`Open`, `Activate`, `PlayAnim`...), or
+/// `none`; `a script names it` when only a condition or an argument does.
+fn scripted_with(
+    texts: &[(String, Vec<(String, ss2_sim::EntityId)>, String)],
+    name: &str,
+) -> String {
+    let quoted = format!("\"{name}\",");
+    let mut actions: BTreeSet<String> = BTreeSet::new();
+    let mut named = false;
+    for (_, vars, text) in texts {
+        if !vars.iter().any(|(n, _)| n == name) && !text.contains(&quoted) {
+            continue;
+        }
+        named = true;
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (i, line) in lines.iter().enumerate() {
+            if *line == quoted {
+                for next in lines.iter().skip(i + 1).take(3) {
+                    if let Some(action) = next.strip_prefix("name: \"") {
+                        actions.insert(action.trim_end_matches("\",").to_owned());
+                    }
+                }
+            }
+        }
+    }
+    if !actions.is_empty() {
+        actions.into_iter().collect::<Vec<_>>().join(", ")
+    } else if named {
+        "a script names it".to_owned()
+    } else {
+        "none".to_owned()
+    }
+}
+
 fn at(p: Vec3) -> String {
     format!("({:.1}, {:.1}, {:.1})", p.x, p.y, p.z)
 }
@@ -875,7 +932,8 @@ fn nowhere_to_be_stuck() {
             n_starts += 1;
             let mut d = Driver::start_at(&level, chapter.as_deref()).expect("game data");
             // The items fall to the floor and the scripts boot.
-            for _ in 0..40 {
+            // `SS2_STUCK_SETTLE` frames more let a chapter's own script open what it opens on a timer.
+            for _ in 0..asked("SS2_STUCK_SETTLE", 40) {
                 d.frame();
             }
             let session = d.session();
@@ -899,6 +957,36 @@ fn nowhere_to_be_stuck() {
                 ..QueryFilter::default()
             };
             let arena = Arena::new(&world, g, session.scene().gravity, level_filter);
+            if let Ok(who) = std::env::var("SS2_STUCK_SCRIPT") {
+                // Which scripts name this entity, and the lines of their programs round the name.
+                for (function, vars, text) in g.macros().program_texts() {
+                    let named: Vec<&str> = vars
+                        .iter()
+                        .filter(|(n, e)| *n == who || g.entity_name(*e) == Some(who.as_str()))
+                        .map(|(n, _)| n.as_str())
+                        .collect();
+                    if named.is_empty() {
+                        continue;
+                    }
+                    let lines: Vec<&str> = text.lines().collect();
+                    eprintln!(
+                        "STUCK SCRIPT function {function} names {who} as {named:?}, {} lines",
+                        lines.len()
+                    );
+                    let mut last = 0;
+                    for (i, line) in lines.iter().enumerate() {
+                        if named.iter().any(|n| line.contains(&format!("\"{n}\""))) && i >= last {
+                            let (from, to) = (i.saturating_sub(14), (i + 14).min(lines.len()));
+                            for l in &lines[from.max(last)..to] {
+                                eprintln!("STUCK SCRIPT | {l}");
+                            }
+                            eprintln!("STUCK SCRIPT ----");
+                            last = to;
+                        }
+                    }
+                }
+                return;
+            }
             if let Ok(spec) = std::env::var("SS2_STUCK_LOOK") {
                 // `x,y,z[,radius]`: what stands round a place: the level's named things, the killers, the heights of the
                 // surfaces round it (which are barrier fields, which are the level's own), and what the body touches there.
@@ -1143,12 +1231,59 @@ fn nowhere_to_be_stuck() {
                         way.nodes.len()
                     );
                 } else {
-                    let closest = way
+                    let nearest = way
                         .nodes
                         .iter()
                         .map(|n| n.at)
-                        .min_by(|a, b| a.distance(place).total_cmp(&b.distance(place)))
-                        .map_or(f32::NAN, |n| n.distance(place));
+                        .min_by(|a, b| a.distance(place).total_cmp(&b.distance(place)));
+                    let closest = nearest.map_or(f32::NAN, |n| n.distance(place));
+                    // What stands between the nearest cell and the place (a door, a lift, a bridge a script lowers).
+                    let mut between = String::new();
+                    let texts = g.macros().program_texts();
+                    if let Some(c) = nearest {
+                        let mid = (c + place) * 0.5;
+                        let reach = c.distance(place) * 0.5 + 4.0;
+                        let mut told = 0;
+                        for (id, name) in g.named_entities() {
+                            let Some(pos) = g.entity_position(id) else {
+                                continue;
+                            };
+                            let class = g.entity_class_name(id).unwrap_or_default();
+                            let moves = [
+                                "Mover",
+                                "Door",
+                                "Lift",
+                                "Elevator",
+                                "Teleport",
+                                "Ride",
+                                "Bridge",
+                                "Platform",
+                                "Barrier",
+                                "ForceField",
+                                "Bouncer",
+                                "Ladder",
+                            ]
+                            .iter()
+                            .any(|k| class.contains(k) || name.contains(k));
+                            if moves && pos.distance(mid) < reach && told < 6 {
+                                told += 1;
+                                between += &format!(
+                                    " {name} ({class}) at {} [script: {}];",
+                                    at(pos),
+                                    scripted_with(&texts, name)
+                                );
+                            }
+                        }
+                        between = format!(
+                            "; nearest cell {}, between: {}",
+                            at(c),
+                            if between.is_empty() {
+                                " nothing named"
+                            } else {
+                                &between
+                            }
+                        );
+                    }
                     // With every barrier field off (what a script's switching them off would give)?
                     let mut without = String::new();
                     if !way.capped {
@@ -1176,7 +1311,7 @@ fn nowhere_to_be_stuck() {
                         );
                     }
                     eprintln!(
-                        "STUCK NEXT {} {level} {current} to {next_name} at {}: {} cells{}, closest {closest:.0} m{without}",
+                        "STUCK NEXT {} {level} {current} to {next_name} at {}: {} cells{}, closest {closest:.0} m{without}{between}",
                         if way.capped {
                             "NOT COVERED"
                         } else {
@@ -1471,7 +1606,20 @@ fn nowhere_to_be_stuck() {
                 });
                 let yaw = (-dir.x).atan2(-dir.z);
                 let mut dies = false;
-                for how in [How::PadStill, How::PadForward] {
+                // A throw straight up has no heading of its own: steer him every way (8 headings).
+                let mut tries = vec![(How::PadStill, yaw, 0), (How::PadForward, yaw, 0)];
+                if dir.y.abs() > 0.95 {
+                    tries.clear();
+                    tries.push((How::PadStill, yaw, 0));
+                    for k in 0..8 {
+                        tries.push((
+                            How::PadForward,
+                            k as f32 * std::f32::consts::TAU / 8.0,
+                            k * 45 + 1,
+                        ));
+                    }
+                }
+                for (how, yaw, heading) in tries {
                     let o = arena.trial(
                         (Vec3::new(centre.x, floor, centre.z), false),
                         yaw,
@@ -1509,7 +1657,15 @@ fn nowhere_to_be_stuck() {
                         dir.x,
                         dir.y,
                         dir.z,
-                        how.letter(),
+                        format!(
+                            "{}{}",
+                            how.letter(),
+                            if heading > 0 {
+                                format!(" heading {}", heading - 1)
+                            } else {
+                                String::new()
+                            }
+                        ),
                         word,
                         at(o.at),
                         flat(o.at, centre),
@@ -1536,8 +1692,14 @@ fn nowhere_to_be_stuck() {
                             toward: Some(place),
                         },
                     );
+                    let nearest = way
+                        .nodes
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| a.1.at.distance(place).total_cmp(&b.1.at.distance(place)))
+                        .map(|(i, _)| i as u32);
                     eprintln!(
-                        "STUCK PADWAY {} at {} from {current}: {} ({} cells{})",
+                        "STUCK PADWAY {} at {} from {current}: {} ({} cells{}){}",
                         g.entity_name(id).unwrap_or("?"),
                         at(place),
                         if way.met {
@@ -1546,7 +1708,12 @@ fn nowhere_to_be_stuck() {
                             "NOT REACHED"
                         },
                         way.nodes.len(),
-                        if way.capped { ", CAP" } else { "" }
+                        if way.capped { ", CAP" } else { "" },
+                        if way.met {
+                            nearest.map_or(String::new(), |n| format!(": {}", route(&way, n)))
+                        } else {
+                            String::new()
+                        }
                     );
                 }
             }
