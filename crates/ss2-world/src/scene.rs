@@ -334,7 +334,7 @@ pub struct BoneTrack {
 /// [`SkeletalAnimation::duration`] seconds. Between keys translations are interpolated linearly and rotations
 /// spherically along the shorter arc (`docs/re/ans.md`, reader invariant 6); before the first key the first is held, and
 /// after the last key the last is held when it plays once ([`SkeletalAnimation::local_pose_once`]), but a loop goes on
-/// from the last key to the first over the rest of its length (RFC 0013 amendment 68: the original's loop wraps from its
+/// from the last key to the first over the rest of its length (RFC 0013 amendment 69: the original's loop wraps from its
 /// last key to its first as it does between any two, and an animation is one frame longer than its last key).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletalAnimation {

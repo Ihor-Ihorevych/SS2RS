@@ -1445,7 +1445,7 @@ the 134 placements with a list and levels of detail in `3_1_chifang_suburbs` wer
   with a finest part.
 - No renderer change.
 
-### Amendment 68: a looping animation goes from its last key to its first (T09-881)
+### Amendment 69: a looping animation goes from its last key to its first (T09-881)
 
 Every walk and run of the game's characters, and every looping animation of a placement, held its last key for one frame
 of the file and then jumped to its first: the data has a frame more than keys (4,467 of the 4,725 clips of the character

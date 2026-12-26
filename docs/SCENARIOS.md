@@ -752,7 +752,7 @@ What it found, and what the fixes did (numbers of the 119 kinds, finds of `Jerk`
   than their last key; the original goes from the last key to the first like between any two keys). Every walk, run and idle of
   every character stood for a frame or two at the end of each stride and then stepped a stride's frame in one frame (up to 66
   degrees on a bone: the Cerberus, the Kleer and Fido walking; the Rhino's legs). Found 524 / 412 finds, now 514 / 83 (RFC 0013
-  amendment 68, `SkeletalAnimation::local_pose`).
+  amendment 69, `SkeletalAnimation::local_pose`).
 - **A body that stood and turned a little, or ran against a crowd, showed two clips in turns, frame by frame, at 144 frames a
   second** (the simulation chooses the clip by the step it just made, and a step is as short as a frame): a clip is drawn for at
   least 50 ms, one step of the original (`puppet_glide::Dwell`, in the drawing only: a first version in the simulation moved
