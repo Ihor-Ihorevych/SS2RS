@@ -582,6 +582,39 @@ Half of the first oddities were the tool's own (a place only a crouch gets to mu
 slope is not a fall through it): look at one with `SS2_STUCK_TRACE` before believing it. What it prints is game content: keep
 it out of the repository.
 
+## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
+
+Single stills cannot show a thing that flickers or pops, so this tool looks at a level the way a player does: a camera that
+stands still, walks, turns and lets time pass, with the grey picture of every frame compared with its neighbours. It draws
+with the real renderer (the level's own fog, blooms, particles and shadows) and needs a window-less GPU, no sound and no game
+in play.
+
+```text
+SS2_SHOT_FLICKER=<folder> ss2-app --level 1_5_city_suburbs --screenshot x.png --size 800x450 --data "<install>"
+```
+
+The camera visits the level's start and up to `SS2_FLICKER_PLACES` (default 4) of its chapter places, each in three
+headings. At every view it makes four runs and judges each by blocks of the grey picture (4 px for the still run, 8 px for
+the moving ones):
+
+| Run | What the camera does | A find is |
+| --- | --- | --- |
+| `still` | six frames, the camera moved by 0.4 mm or 0.01 degrees | `unstable`: a patch that changes when nothing moved by more than a hair (depth fighting, a draw order that flips) |
+| `walk` | 3 cm steps forward, up to 200 frames, at most 6 m, stopped by a wall | `pop`: a patch that jumps in one frame and stays changed, while its neighbouring frames move little |
+| `turn` | 0.15 degrees a frame over 30 degrees | `pop`, as above (a thing that appears or vanishes at the view's edge) |
+| `time` | 120 frames of 1/60 s, the camera still | `blink`: a patch that is different for a frame or two and then back (a draw order that flips, a shadow that jumps) |
+
+Each find prints one line, `FLICK spot <view> <run> <kind> frames a..b rect ... peak P total T means [...]`, with what the
+camera looks at (the solid's distance and the placements whose boxes the ray crosses, with their switch distances) and, for a
+`pop`, `split r`: the picture half way between the two frames is drawn too, and `r` is how far along the jump it already
+is; a jump that falls entirely in one half (`r` under 0.25 or over 0.75) is a real pop, one near 0.5 is a thing that moves
+over the picture, and a near texture that moves a few pixels a frame is the commonest false find. The worst
+`SS2_FLICKER_KEEP` (default 3) finds of a run get a strip of three frames and their enlarged difference, written to the
+folder: it is game content and stays out of the repository. `SS2_FLICKER_ONLY` (`still,walk,turn,time`),
+`SS2_FLICKER_VIEW` (a part of a view's name), `SS2_FLICKER_VIEWS` and `SS2_FLICKER_PLACES` narrow the run; `--no-particles`
+leaves the particles out, to tell a blink of the fires from one of the models; `SS2_FLICKER_LODBIAS=<n>` draws every model at the level of detail of a distance 2^n times as far (a pop that goes away with it is a level swap) and `SS2_FLICKER_MATERIALS=1` prints the material and the shape of every part of every level of detail of the models a find looks at. The thresholds and the grouping of cells into
+finds are unit-tested in `flicker_scan.rs`; what a find is has still to be decided by looking at its strip.
+
 ## The save audit
 
 `crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays

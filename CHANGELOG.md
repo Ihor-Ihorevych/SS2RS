@@ -105,6 +105,7 @@ mod author.
 ### Fixed
 
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
+- Walking through a level, fires no longer blink between bright and dim, and a house, tower or wall that a level tints no longer changes colour in one step where it changes to its simpler model (T04-158).
 - Computers whose graphics card has only OpenGL (no Vulkan or DirectX 12) can play: the game stopped as soon as a level opened. Anti-aliasing there is FXAA (T04-149).
 - A mod or damaged file can no longer close or freeze the game from a few places: models that break into each other, a looped sound of a few frames played fast, a throw with its speed limits the wrong way round, a shot of a billion bullets; and the touch controls no longer stop the game in a window much taller than wide (T12-025).
 - The view no longer stutters on a screen that does not run at 60: at 75, 90, 100, 144, 165, 240 Hz and above, walking and running stood still for a frame now and then and jumped on the next (smooth only at exactly 60 and 120 a second); it moves evenly now at any rate, in the third person too. A click or a jump tap shorter than one frame is no longer lost, which happened on a slow computer (about 20 frames a second or fewer, a tap is some 40 ms) and for a jump above 120 frames a second; in a co-op game the use key, the grenade and the mark pressed in a frame that ran no step of the game are no longer lost either (T03-107).

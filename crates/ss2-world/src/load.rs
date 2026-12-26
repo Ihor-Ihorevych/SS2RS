@@ -148,7 +148,8 @@
 //! in its frame of modifiers (T04-077, RFC 0013 amendment 24, `frame.rs`): a constant modifier sets its argument (a
 //! leaves material's `LeavesColor` → `constant color`), and a value a placement hands down (its model instance's
 //! list) wins over the material's own, under the name the material renames it to; the first value pushed for a
-//! name wins. Each placement whose list changes a part's material gets its own [`LevelScene::material_sets`] list.
+//! name wins. Each placement whose list changes a part's material gets its own [`LevelScene::material_sets`] list, which
+//! covers the parts of every level of detail of its model (T04-158).
 //! A material that renames its placement's lightmap away (`3 texture` to `Ignore Texture` or `Null`; T04-079,
 //! `frame::drops_lightmap`) gets [`MaterialData::drops_lightmap`]: the original's argument then finds no lightmap, so
 //! the part is drawn without it. A normal-mapped config
@@ -1057,11 +1058,9 @@ fn scene_of_world(
     let mut material_sets: Vec<Vec<u32>> = Vec::new();
     let mut sets_by_frame = BTreeMap::new();
     for (instance, m) in instances.iter_mut().zip(&instance_source) {
-        let own: Vec<u32> = models[instance.model as usize]
-            .parts
-            .iter()
-            .map(|p| p.material)
-            .collect();
+        // T04-158: the coarser levels of detail take what the placement hands down too, or a house changes colour at the
+        // distance the level of detail changes.
+        let own = models[instance.model as usize].materials_in_all_levels();
         instance.materials = placement_set(
             &mut loader,
             (&mut material_sets, &mut sets_by_frame),

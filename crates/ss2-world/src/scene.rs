@@ -164,6 +164,37 @@ impl ModelCull {
 }
 
 impl ModelData {
+    /// How many parts the model has in all its levels of detail: the length of a placement's material list
+    /// ([`LevelScene::material_sets`], RFC 0013 amendment 67).
+    pub fn parts_in_all_levels(&self) -> usize {
+        self.parts.len() + self.lods.coarser.iter().map(Vec::len).sum::<usize>()
+    }
+
+    /// The material of every part of every level of detail: the finest level's parts first, then each coarser level's, in
+    /// the order of the parts. A placement's material list ([`Instance::materials`]) has one entry for each.
+    pub fn materials_in_all_levels(&self) -> Vec<u32> {
+        let levels = std::iter::once(&self.parts).chain(&self.lods.coarser);
+        levels.flatten().map(|p| p.material).collect()
+    }
+
+    /// Where part `part` of level `level` (0 is the finest) is in a placement's material list
+    /// ([`ModelData::materials_in_all_levels`]).
+    pub fn list_index(&self, level: usize, part: usize) -> usize {
+        let before: usize = if level == 0 {
+            0
+        } else {
+            self.parts.len()
+                + self
+                    .lods
+                    .coarser
+                    .iter()
+                    .take(level - 1)
+                    .map(Vec::len)
+                    .sum::<usize>()
+        };
+        before + part
+    }
+
     /// The box around every vertex of the finest level, in the model's own space; `None` without vertices.
     pub fn bounds(&self) -> Option<Aabb> {
         self.parts
@@ -708,7 +739,8 @@ pub struct LevelScene {
     pub lights: Vec<SceneLight>,
     /// Per-placement material lists (RFC 0013 amendment 24, T04-077): each is one material per part of the models
     /// whose placements name it ([`Instance::materials`], [`SkinnedInstance::materials`]), as many as the model has
-    /// parts. The original reads a material's arguments from what the placement hands down (its own colours, a
+    /// parts; a static model's list reaches over all its levels of detail, the finest level's parts first
+    /// ([`ModelData::materials_in_all_levels`], amendment 67, T04-158). The original reads a material's arguments from what the placement hands down (its own colours, a
     /// tree's `LeavesColor`, a terrain's layer colours) before the stored values.
     pub material_sets: Vec<Vec<u32>>,
     /// The placements that collide with their own primitive hulls and not their model's collision mesh (T09-139),
@@ -1388,7 +1420,7 @@ impl LevelScene {
             self.validate_material_set(
                 &format!("instance {i}"),
                 inst.materials,
-                self.models[inst.model as usize].parts.len(),
+                self.models[inst.model as usize].parts_in_all_levels(),
             )?;
         }
         for (i, set) in self.material_sets.iter().enumerate() {
@@ -2217,6 +2249,50 @@ mod tests {
         assert!(b.max.y >= 3.0);
         // A spawn stands on the floor.
         assert_eq!(room.start().position.y, 0.0);
+    }
+
+    /// A placement's material list reaches every level of detail of its model, finest level first (T04-158).
+    #[test]
+    fn a_material_list_covers_every_level_of_detail() {
+        let mut room = LevelScene::test_room();
+        let part = |material| ModelPart {
+            mesh: MeshData::default(),
+            material,
+            mask_uvs: None,
+            third_uvs: None,
+        };
+        let model = &mut room.models[0];
+        let finest = model.parts.len();
+        let first = model.parts[0].material;
+        model.lods = Lods {
+            limits: vec![30.0, 100.0, 1000.0],
+            coarser: vec![vec![part(first), part(first)], vec![part(first)]],
+        };
+        assert_eq!(model.parts_in_all_levels(), finest + 3);
+        assert_eq!(model.materials_in_all_levels().len(), finest + 3);
+        assert_eq!(model.list_index(0, finest - 1), finest - 1);
+        assert_eq!(model.list_index(1, 0), finest);
+        assert_eq!(model.list_index(1, 1), finest + 1);
+        assert_eq!(model.list_index(2, 0), finest + 2);
+        // A list of the finest level's parts alone no longer fits; one that covers every level does.
+        let own = model.materials_in_all_levels();
+        room.material_sets.push(own[..finest].to_vec());
+        room.instances[0].materials = Some(0);
+        assert!(room.validate().is_err());
+        room.material_sets[0] = own.clone();
+        room.validate().unwrap();
+        // A coarse part takes its own entry of the list.
+        let mut list = own;
+        list[finest + 1] = list[0] + 1;
+        room.material_sets[0] = list.clone();
+        assert_eq!(
+            room.part_material(Some(0), room.models[0].list_index(1, 1), first),
+            list[0] + 1
+        );
+        assert_eq!(
+            room.part_material(Some(0), room.models[0].list_index(1, 0), first),
+            first
+        );
     }
 
     #[test]
