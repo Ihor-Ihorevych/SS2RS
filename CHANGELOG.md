@@ -111,6 +111,8 @@ mod author.
 
 ### Fixed
 
+- Jumping on a moving lift or platform works as in the original: you fly along with it and come down where you jumped, instead of being left behind or falling through a lift that goes up fast, and whoever jumps or walks off one keeps its speed (T07-100).
+- Co-op over a slow connection: whom a portal, a respawn or a late moment of the connection puts on a fast lift stands on it at once, instead of hanging over it until it stops (T07-100).
 - Co-op host: at high frame rates lifts and platforms moved with every second or third frame and the view of a player riding one stood still between steps; they now move with every frame (T09-882).
 - Characters no longer stop for a moment at the end of every step: every walk, run and idle held its last pose for a thirtieth of a second and then jumped to the first (up to 66 degrees on a leg, for every enemy and friend); the loop now goes on from its end to its start. At 144 frames a second, bodies that stood and turned no longer flicker between two poses, and in co-op the host's enemies move with every frame instead of every second or third (T09-881).
 - Co-op with four to eight players, seen in pictures: the names over the heads of players who stand together no longer lie on each other (they move apart, a long one is cut), the chat ends above the lines of the level's scripts and no longer shows the end of a message without its beginning, "Watching ..." stands on a dark strip clear of the script lines, the death lines are not drawn under the score table, and a very wide name is cut to its column of the table (T08-120).

@@ -206,7 +206,9 @@ const VIEW_RAY_DISTANCE: f32 = 1000.0;
 
 /// T07-056: the mover's part the walker stood on last tick has moved since; the walker goes with
 /// it (a rise or fall at once, a sideways move as a slide that a wall stops), if it still stands
-/// on that part. T07-069: the same for a door's hull it stood on.
+/// on that part. T07-069: the same for a door's hull it stood on. T07-100: the walker is told how
+/// fast that ground goes, which it takes along when it jumps or walks off; the part it left is kept in
+/// `rider` while it is in the air, and picks it up again if it rises faster than the walker.
 fn carry_walker(
     walker: &mut Walker,
     rider: &mut Option<crate::entities::Riding>,
@@ -214,15 +216,24 @@ fn carry_walker(
     gameplay: &GameplayWorld,
     walk: &WalkConfig,
     world: &dyn SpatialQuery,
+    dt: f32,
 ) {
-    if let Some(riding) = rider.take() {
-        let stands = walker.grounded
-            && gameplay
-                .rider_on(walker.ground_collider())
-                .is_some_and(|now| now.part == riding.part);
-        if stands && let Some((to, _)) = gameplay.carry_rider(riding, walker.position) {
-            walker.ride(world, walk, to - walker.position);
+    let mut ground = Vec3::ZERO;
+    let speed = |moved: Vec3| if dt > 0.0 { moved / dt } else { Vec3::ZERO };
+    if let Some(riding) = rider.take()
+        && let Some((to, now)) = gameplay.carry_rider(riding, walker.position)
+    {
+        let moved = to - walker.position;
+        let same = |c| gameplay.part_of(c) == Some(riding.part);
+        if walker.grounded {
+            if walker.ground_collider().is_some_and(same) {
+                walker.ride(world, walk, moved);
+                ground = speed(moved);
+            }
+        } else if walker.picked_up(world, walk, moved.y, same) {
+            ground = speed(moved);
         }
+        *rider = Some(now);
     }
     if let Some(riding) = door_rider.take() {
         let stands = walker.grounded
@@ -230,9 +241,12 @@ fn carry_walker(
                 .door_rider_on(walker.ground_collider(), walker.position)
                 .is_some();
         if stands && let Some((to, _)) = gameplay.carry_door_rider(riding, walker.position) {
-            walker.ride(world, walk, to - walker.position);
+            let moved = to - walker.position;
+            walker.ride(world, walk, moved);
+            ground = speed(moved);
         }
     }
+    walker.set_ground_velocity(ground);
 }
 
 /// One level being played.
@@ -1509,6 +1523,7 @@ impl PlaySession {
                     &self.gameplay,
                     &self.walk,
                     &world,
+                    dt,
                 );
                 self.ridden = Self::way_of(before_carry, self.walker.position, dt);
                 // T09-205: the characters' bodies are in the way too.
@@ -1523,7 +1538,10 @@ impl PlaySession {
                     &walk,
                     dt,
                 );
-                self.rider = self.gameplay.rider_on(self.walker.ground_collider());
+                // In the air the part he left is kept (T07-100).
+                if self.walker.grounded {
+                    self.rider = self.gameplay.rider_on(self.walker.ground_collider());
+                }
                 self.door_rider = self
                     .gameplay
                     .door_rider_on(self.walker.ground_collider(), self.walker.position);
@@ -3571,6 +3589,12 @@ impl PlaySession {
                 PlayerHull::standing(self.camera.position() - Vec3::Y * self.walk.eye_height)
             }
         }
+    }
+
+    /// The mover's part the walker stood on at the end of the last tick, if any (T07-056, T07-100: for tools).
+    #[must_use]
+    pub fn stands_on_part(&self) -> Option<usize> {
+        self.rider.filter(|_| self.walker.grounded).map(|r| r.part)
     }
 
     /// Whether the walker stands on ground.
