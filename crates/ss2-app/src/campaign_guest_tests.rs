@@ -303,6 +303,32 @@ struct Moves {
     own: f32,
     /// Where his own body was a frame ago.
     own_before: Option<Vec3>,
+    /// How each puppet was read a frame ago, by his entity ids (T08-123).
+    probes: BTreeMap<EntityId, ss2_game::play::coop_predict::RemoteProbe>,
+    /// Where each puppet was drawn a frame ago, as the app draws them between snapshots (T08-123).
+    drawn_before: BTreeMap<EntityId, Vec3>,
+    /// Where the host's player was drawn a frame ago, and where he really stood, with how many frames ago he last moved
+    /// over a metre in one frame himself (T08-123).
+    host_drawn: Option<Vec3>,
+    host_real: Option<Vec3>,
+    host_moved_ago: u32,
+    /// For the puppets that are stale now: where the host's puppet was when it began and where it is now.
+    stale_host: BTreeMap<EntityId, (Vec3, Vec3)>,
+    /// Whether each puppet was stale a frame ago.
+    stale_seen: BTreeMap<EntityId, bool>,
+    /// How far the render clock was behind the one found afresh, at most either way, and the sum of its size over the
+    /// frames (T08-123), microseconds, and the frames.
+    backlog_max: (i64, i64),
+    backlog_sum: (u64, u64),
+    /// The ease of each puppet's drawn place, by its host id.
+    eases: BTreeMap<u64, ss2_game::play::coop_predict::Ease>,
+    /// The jumps of the host's player as drawn, and the biggest, metres.
+    player_jumps: u32,
+    player_worst: f32,
+    /// The jumps of what is drawn, not the host's own: by size (1 to 1.5, 1.5 to 2, 2 to 3, over 3 metres).
+    drawn_sizes: [u32; 4],
+    /// The jumps of what is drawn by the way the track was read: count, the biggest step, an example (T08-123).
+    causes: BTreeMap<String, (u32, f32, String)>,
 }
 
 /// A second player: his game and what he met.
@@ -527,6 +553,15 @@ impl Guest {
             self.moves.own = self.moves.own.max(was.distance(me));
         }
         let mut now = BTreeMap::new();
+        let probes: BTreeMap<EntityId, _> = self
+            .rt
+            .link()
+            .render_time_us()
+            .map(|at| self.s.remote_puppet_probe(at))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (self.s.gameplay().replica_local_id(r.key), r))
+            .collect();
         for p in self.s.gameplay().alive_puppets().filter(|p| !p.hidden) {
             now.insert(p.entity, p.position);
             let Some(&was) = self.before.get(&p.entity) else {
@@ -551,7 +586,8 @@ impl Guest {
             // The host moved it so, a moment ago: his own doing (a scripted jump, a teleport).
             if moved_by_host.contains_key(&p.entity) {
                 self.moves.host_did += 1;
-            } else if moved > self.moves.worst.0 {
+            }
+            if !moved_by_host.contains_key(&p.entity) && moved > self.moves.worst.0 {
                 let what = format!(
                     "{} {:.1} m in one frame at {:.0}s, {:.0} m from him",
                     file_name(p.params_path.as_deref()),
@@ -562,7 +598,160 @@ impl Guest {
                 self.moves.worst = (moved, what);
             }
         }
+        // The host's player, as the guest draws him: no step of a metre that he did not make himself.
+        let real = host.player_info(PlayerSlot(0)).map(|p| p.feet);
+        if let (Some(was), Some(now)) = (self.moves.host_real, real) {
+            self.moves.host_moved_ago = if was.distance(now) > 0.5 {
+                0
+            } else {
+                self.moves.host_moved_ago.saturating_add(1)
+            };
+        }
+        self.moves.host_real = real;
+        let drawn_host = self
+            .rt
+            .link()
+            .render_time_us()
+            .and_then(|at| {
+                self.s
+                    .remote_player_probe(at)
+                    .into_iter()
+                    .find(|(k, _)| *k == 0)
+            })
+            .map(|(_, feet)| feet);
+        if let (Some(was), Some(now)) = (self.moves.host_drawn, drawn_host) {
+            let moved = was.distance(now);
+            if moved > JUMP && self.moves.host_moved_ago > 30 {
+                self.moves.player_jumps += 1;
+                self.moves.player_worst = self.moves.player_worst.max(moved);
+            }
+        }
+        self.moves.host_drawn = drawn_host;
+        for (id, probe) in &probes {
+            let at = host
+                .gameplay()
+                .puppet(EntityId::from_u64(probe.key))
+                .map(|h| h.position);
+            match (probe.kind == "stale", at) {
+                (true, Some(at)) => {
+                    let e = self.moves.stale_host.entry(*id).or_insert((at, at));
+                    e.1 = at;
+                }
+                _ => {
+                    // The entry of a puppet that is no longer stale lives one more frame, for the jump that ends it.
+                    if self.moves.stale_seen.get(id) == Some(&false) {
+                        self.moves.stale_host.remove(id);
+                    }
+                }
+            }
+            let was = probe.kind == "stale";
+            self.moves.stale_seen.insert(*id, was);
+        }
+        let mut drawn_now = BTreeMap::new();
+        if let Some(backlog) = self.rt.link().render_backlog_us() {
+            self.moves.backlog_max.0 = self.moves.backlog_max.0.max(backlog);
+            self.moves.backlog_max.1 = self.moves.backlog_max.1.min(backlog);
+            self.moves.backlog_sum.0 += backlog.unsigned_abs();
+            self.moves.backlog_sum.1 += 1;
+        }
+        // The app eases what it draws ([`ss2_game::play::coop_predict::Ease`]); the same here, so that what is counted is
+        // what a player sees (`SS2_GUEST_EASE=off` counts the steps of the places found without it).
+        let ease_on = std::env::var("SS2_GUEST_EASE").map_or(true, |v| v != "off");
+        let dt = self.moves.probes.values().next().map_or(STEP, |p| {
+            probes
+                .values()
+                .next()
+                .map_or(STEP, |q| {
+                    (q.render_us.saturating_sub(p.render_us)) as f32 / 1.0e6
+                })
+                .clamp(0.0, 0.1)
+        });
+        self.moves
+            .eases
+            .retain(|k, _| probes.values().any(|p| p.key == *k));
+        for (id, probe) in &probes {
+            let Some(found) = probe.drawn else {
+                continue;
+            };
+            let at = if ease_on {
+                let e = self
+                    .moves
+                    .eases
+                    .entry(probe.key)
+                    .or_insert_with(|| ss2_game::play::coop_predict::Ease::new(found));
+                found + e.next(found, dt)
+            } else {
+                found
+            };
+            drawn_now.insert(*id, at);
+            let Some(&was) = self.moves.drawn_before.get(id) else {
+                continue;
+            };
+            let moved = at.distance(was);
+            if moved < JUMP || at.distance(me) > NEAR || moved_by_host.contains_key(id) {
+                continue;
+            }
+            let size =
+                usize::from(moved >= 1.5) + usize::from(moved >= 2.0) + usize::from(moved >= 3.0);
+            self.moves.drawn_sizes[size] += 1;
+            let cause = match self.moves.probes.get(id) {
+                Some(a) => {
+                    let step = (probe.render_us as i64 - a.render_us as i64) / 1000;
+                    let gap = probe.before_us.map_or(0, |t| (probe.newest_us - t) / 1000);
+                    // How long it had gone without a snapshot before this frame, in 100 ms, and whether the host's puppet
+                    // moved on while the guest had none (it was left out while it changed) or stood still.
+                    let silent = a.render_us.saturating_sub(a.newest_us) / 100_000;
+                    let host_moves = match self.moves.stale_host.get(id) {
+                        Some((first, last)) if first.distance(*last) > 1.0 => {
+                            "the host's puppet moved over a metre meanwhile"
+                        }
+                        Some(_) => "the host's puppet stood still meanwhile",
+                        None => "no silence before",
+                    };
+                    format!(
+                        "{} -> {} (silent {}00 ms, {host_moves}){}{}{}",
+                        a.kind,
+                        probe.kind,
+                        silent,
+                        if probe.newest_us != a.newest_us {
+                            ", a snapshot came"
+                        } else {
+                            ""
+                        },
+                        if (step - 17).abs() > 6 {
+                            ", the clock stepped"
+                        } else {
+                            ""
+                        },
+                        if gap > 50 {
+                            ", snapshots over 50 ms apart"
+                        } else {
+                            ""
+                        },
+                    )
+                }
+                None => "new".to_string(),
+            };
+            let e = self
+                .moves
+                .causes
+                .entry(cause)
+                .or_insert((0, 0.0, String::new()));
+            e.0 += 1;
+            if moved > e.1 {
+                let file = self
+                    .s
+                    .gameplay()
+                    .puppet(*id)
+                    .and_then(|p| p.params_path.as_deref().map(|f| file_name(Some(f))))
+                    .unwrap_or_default();
+                e.1 = moved;
+                e.2 = format!("{file} at {time:.0}s");
+            }
+        }
+        self.moves.drawn_before = drawn_now;
         self.before = now;
+        self.moves.probes = probes;
     }
 }
 
@@ -1298,11 +1487,12 @@ impl Run {
             {
                 crate::coop_net::set_max_players(n);
             }
-            a.coop = Some(CoopApp::host_for_test(
-                boxed,
-                AppClock::manual(clock.clone()),
-                "Host",
-            ));
+            let mut host = CoopApp::host_for_test(boxed, AppClock::manual(clock.clone()), "Host");
+            // T08-121: `SS2_DUO_DEDICATED` makes it a dedicated server (seat 0 empty).
+            if std::env::var_os("SS2_DUO_DEDICATED").is_some() {
+                host.serve_dedicated_for_test();
+            }
+            a.coop = Some(host);
         })?;
         let mut d = d;
         // As the app does once it has drawn the doors.
@@ -2022,6 +2212,30 @@ impl Run {
             g.said,
             self.peak,
         );
+        eprintln!(
+            "GUEST DRAWN {} {} {what}: {} jumps over 1 m in what is drawn (1 to 1.5 m, 1.5 to 2, 2 to 3, over 3): {:?}; the host's player {} jumps, biggest {:.1} m",
+            self.level,
+            g.name,
+            g.moves.drawn_sizes.iter().sum::<u32>(),
+            g.moves.drawn_sizes,
+            g.moves.player_jumps,
+            g.moves.player_worst
+        );
+        eprintln!(
+            "GUEST SLEW {} {} {what}: the render clock was at most {} ms behind and {} ms ahead of the time found afresh, {:.1} ms off on average over {} frames",
+            self.level,
+            g.name,
+            g.moves.backlog_max.0 / 1000,
+            -g.moves.backlog_max.1 / 1000,
+            g.moves.backlog_sum.0 as f64 / g.moves.backlog_sum.1.max(1) as f64 / 1000.0,
+            g.moves.backlog_sum.1
+        );
+        for (cause, (n, biggest, example)) in &g.moves.causes {
+            eprintln!(
+                "GUEST JUMPCAUSE {} {} {what}: {n}x {cause}; biggest {biggest:.1} m ({example})",
+                self.level, g.name
+            );
+        }
         let slid: Vec<String> = g
             .moves
             .slides

@@ -9,8 +9,11 @@
 
 use std::cell::Cell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+#[cfg(feature = "gamepad")]
+use crate::gamepad::android_pads::PadDevice;
 
 /// The environment variable that gives the insets on a platform that has none of its own.
 pub const SAFE_INSETS_ENV: &str = "SS2_SAFE_INSETS";
@@ -106,6 +109,12 @@ pub trait SystemUi: Send + Sync {
         false
     }
 
+    /// The gamepads the system has now (Android, T03-111). `None` when it cannot say.
+    #[cfg(feature = "gamepad")]
+    fn pads(&self) -> Option<Vec<PadDevice>> {
+        None
+    }
+
     /// Take every touch and key that waits and answer it unseen ([`answer_input`]). Returns how many there were.
     fn answer_input(&self) -> usize {
         0
@@ -131,6 +140,7 @@ thread_local! {
     static ANSWERED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 static DROPPED: AtomicBool = AtomicBool::new(false);
+static DROPS: AtomicU32 = AtomicU32::new(0);
 
 /// For work on the window thread that takes long and cannot be split over frames (T03-095): call it between its parts.
 /// Android shows "isn't responding" when a touch or a key has waited five seconds; this answers those that wait, unseen.
@@ -149,7 +159,13 @@ pub fn answer_input() {
     ANSWERED.set(Some(now));
     if ui.answer_input() > 0 {
         DROPPED.store(true, Ordering::Relaxed);
+        DROPS.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// How often [`answer_input`] has thrown input away, for a reader of its own that keeps what is held (it wraps).
+pub fn dropped_inputs() -> u32 {
+    DROPS.load(Ordering::Relaxed)
 }
 
 /// Whether [`answer_input`] threw input away since the last call: a key or a finger that went down before may be up now.

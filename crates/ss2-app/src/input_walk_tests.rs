@@ -1259,6 +1259,40 @@ fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
     assert!(!shown(&mut p) && p.a.touch_editor.is_none());
 }
 
+/// T03-111: whoever plays on a phone with a gamepad has no use for the buttons on the screen. They go with the pad's first
+/// press, a hand that lies on the screen does not call them back, and the finger that does presses nothing.
+#[test]
+fn the_touch_controls_go_while_a_pad_is_used_and_a_finger_brings_them_back() {
+    use ss2_platform_api::TouchPhase;
+    let mut p = in_the_test_room();
+    p.a.touch_prefs.enabled = true;
+    let touch = |phase| InputEvent::Touch {
+        id: 0,
+        phase,
+        x: 1157.6,
+        y: 525.6,
+    };
+    p.send(touch(TouchPhase::Started));
+    p.send(touch(TouchPhase::Ended));
+    assert!(p.a.shows_touch_controls());
+    p.send(stick(7, GamepadAxis::LeftStickY, 1.0));
+    assert!(!p.a.shows_touch_controls(), "the pad is in the hands");
+    walked(&mut p);
+    assert!(walked(&mut p) > 1.0, "and walks");
+    p.send(touch(TouchPhase::Moved));
+    p.send(touch(TouchPhase::Ended));
+    assert!(!p.a.shows_touch_controls(), "that finger was there before");
+    let started = touch(TouchPhase::Started);
+    assert!(p.a.follow_device(&started), "it shows them and no more");
+    assert!(p.a.shows_touch_controls());
+    assert!(!p.a.follow_device(&started), "the next one presses");
+    // The pad in the menus: the phone's own controls need not be touched at all.
+    p.button(GamepadButton::Start);
+    assert!(!p.a.is_playing());
+    p.button(GamepadButton::Start);
+    assert!(p.a.is_playing() && !p.a.shows_touch_controls());
+}
+
 /// T03-105: a tap on the sprint button switches it, with no key held; without weapons the combo button does nothing.
 #[test]
 fn a_tap_on_the_sprint_button_switches_sprinting() {

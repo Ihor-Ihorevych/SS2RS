@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use ss2_core::math::{Vec2, Vec3};
 use ss2_game::play::PlayInput;
 use ss2_game::weapon_switch::SwitchRequest;
-use ss2_platform_api::{Binding, GamepadAxis, InputEvent};
+use ss2_platform_api::{Binding, GamepadAxis, InputEvent, TouchPhase};
 use ss2_ui::accessibility::{HoldMode, HoldToggle};
 
 use crate::controls::{
@@ -53,7 +53,8 @@ pub(crate) fn binding_of(event: &InputEvent) -> Option<(Binding, bool, bool)> {
 }
 
 /// Whether `event` shows that a pad is in use (`Some(true)`) or that the keyboard, mouse or screen is
-/// (`Some(false)`); `None` says nothing. The mouse moving does not count, so a nudged mouse changes no picture.
+/// (`Some(false)`); `None` says nothing. The mouse moving does not count, so a nudged mouse changes no picture, and nor
+/// does a finger that has been on the screen all along.
 pub(crate) fn device_of(event: &InputEvent) -> Option<bool> {
     match *event {
         InputEvent::GamepadButton { pressed: true, .. } => Some(true),
@@ -61,7 +62,10 @@ pub(crate) fn device_of(event: &InputEvent) -> Option<bool> {
         InputEvent::Key { pressed: true, .. }
         | InputEvent::MouseButton { pressed: true, .. }
         | InputEvent::Scroll { .. }
-        | InputEvent::Touch { .. } => Some(false),
+        | InputEvent::Touch {
+            phase: TouchPhase::Started,
+            ..
+        } => Some(false),
         _ => None,
     }
 }
