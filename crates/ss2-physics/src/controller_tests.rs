@@ -2385,7 +2385,7 @@ impl Ride {
     fn new(top: f32, velocity: Vec3) -> Self {
         let mut world = world(&[floor()]);
         let slab = slab(top);
-        world.set_dynamic(vec![slab.clone()]);
+        world.set_dynamic(vec![slab]);
         Self {
             world,
             slab,
@@ -2399,7 +2399,7 @@ impl Ride {
         let moved = self.velocity * DT;
         self.gone += moved;
         self.slab.position += moved;
-        self.world.set_dynamic(vec![self.slab.clone()]);
+        self.world.set_dynamic(vec![self.slab]);
         let on_it = |c| c == self.slab.id;
         let mut ground = Vec3::ZERO;
         if walker.grounded && walker.ground_collider().is_some_and(on_it) {
