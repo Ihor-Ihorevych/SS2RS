@@ -718,6 +718,8 @@ pub(super) struct Bot {
     /// person, who lets go of the key), so a bot that holds the key down never fires again.
     dead_since: Option<f32>,
     was_dead: bool,
+    /// T08-121: the fire key stays up until this time after a respawn (the new body's weapon takes a moment to be ready).
+    quiet_until: f32,
     /// T08-118: whether a new place is taken every few seconds, whatever the boss's health does. The single player's bot
     /// stays where it stands while the boss loses health; beside a second shooter it then stands where it hits
     /// nothing for as long as the other one does the work.
@@ -747,6 +749,7 @@ impl Bot {
             mended: 0,
             dead_since: None,
             was_dead: false,
+            quiet_until: 0.0,
             keep_moving: false,
             pilot: (level == "6_5_bossarena")
                 .then(|| env("SS2_BOSSES_PILOT"))
@@ -760,9 +763,15 @@ impl Bot {
     pub(super) fn step(&mut self, d: &mut Driver, w: &mut Watch) -> bool {
         // T08-118: dead, he waits out the view of his body and presses fire once; alive again, he lets go for a frame.
         let alive = d.session().health() > 0.0;
-        if !alive || self.was_dead {
+        if !alive || self.was_dead || d.time() < self.quiet_until {
             let now = d.time();
             if alive {
+                if self.was_dead {
+                    self.quiet_until = now
+                        + env("SS2_BOSSES_QUIET")
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0.0);
+                }
                 self.was_dead = false;
                 self.dead_since = None;
                 d.set_firing(false);
@@ -1125,8 +1134,8 @@ impl Bot {
             .map(|p| p.aim_point())
             .unwrap_or(at);
         d.playing_mut().session.look_at(aim);
-        // One press a shot: the fire key starts the rockets' series.
-        d.set_firing(!d.firing);
+        // One press a shot: the fire key starts the rockets' series (`SS2_BOSSES_MUTE`, T08-121: this one does not shoot).
+        d.set_firing(!d.firing && env("SS2_BOSSES_MUTE").is_none());
     }
 
     /// The Pyramid: the fighter shoots at the crystal and flies backwards as the Pyramid walks up to it.

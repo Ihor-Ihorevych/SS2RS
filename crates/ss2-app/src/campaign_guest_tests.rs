@@ -43,7 +43,7 @@ const JUMP: f32 = 1.0;
 /// The seat of the guest.
 const GUEST: PlayerSlot = PlayerSlot(1);
 
-type Link = Impaired<LoopbackTransport>;
+type Link = Bursty<Impaired<LoopbackTransport>>;
 
 #[path = "boss_duo_tests.rs"]
 mod duo;
@@ -52,6 +52,8 @@ mod duo;
 struct Asks {
     /// The link of the guests.
     link: LinkConfig,
+    /// T08-121: the link loses its packets in bursts too (`SS2_GUEST_LINK=phone`).
+    bursts: bool,
     /// The guest, not the host, does what the scripts wait for.
     guest_does: bool,
     /// Seconds of play for one start.
@@ -75,9 +77,100 @@ struct Asks {
 /// The names of the guests of a pack.
 const PACK: [&str; 7] = ["Ann", "Bob", "Cy", "Dee", "Eve", "Fay", "Gus"];
 
-/// How a link is named.
-fn link_by(word: &str) -> LinkConfig {
+/// T08-121: packets lost in bursts, in both directions: a link is *good* or *bad* and moves from one to the other by a
+/// chance at every packet; every packet of a bad stretch is lost. 1.05 % to go bad and 20 % to come back make a stretch of
+/// five packets on average and 5 % of all packets lost.
+pub(super) struct Bursty<T: Transport> {
+    inner: T,
+    /// What this node sends, what it receives.
+    out: Gilbert,
+    inn: Gilbert,
+    on: bool,
+}
+
+/// One direction of [`Bursty`].
+struct Gilbert {
+    rng: u64,
+    bad: bool,
+}
+
+impl Gilbert {
+    fn new(seed: u64) -> Self {
+        Self {
+            rng: seed ^ 0x9E37_79B9_7F4A_7C15,
+            bad: false,
+        }
+    }
+
+    /// Whether the next packet is lost.
+    fn lost(&mut self) -> bool {
+        // SplitMix64.
+        self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let chance = (z ^ (z >> 31)) % 1_000_000;
+        self.bad = if self.bad {
+            chance >= 200_000
+        } else {
+            chance < 10_500
+        };
+        self.bad
+    }
+}
+
+impl<T: Transport> Bursty<T> {
+    pub(super) fn new(inner: T, on: bool, seed: u64) -> Self {
+        Self {
+            inner,
+            out: Gilbert::new(seed),
+            inn: Gilbert::new(seed ^ 0xD1B5_4A32_D192_ED03),
+            on,
+        }
+    }
+}
+
+impl<T: Transport> Transport for Bursty<T> {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), ss2_transport::TransportError> {
+        if self.on && self.out.lost() {
+            return Ok(());
+        }
+        self.inner.send(to, bytes)
+    }
+
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        loop {
+            let got = self.inner.recv()?;
+            if self.on && self.inn.lost() {
+                continue;
+            }
+            return Some(got);
+        }
+    }
+
+    fn forget(&mut self, peer: PeerId) {
+        self.inner.forget(peer);
+    }
+
+    fn advance(&mut self, now_us: u64) {
+        self.inner.advance(now_us);
+    }
+}
+
+/// Whether a link is named one that loses in bursts.
+pub(super) fn bursts_by(word: &str) -> bool {
+    word == "phone"
+}
+
+/// How a link is named. `phone` (T08-121) is a phone's: 150 ms, 60 ms jitter each way, and 5 % loss in bursts
+/// ([`Bursty`]).
+pub(super) fn link_by(word: &str) -> LinkConfig {
     match word {
+        "phone" => LinkConfig {
+            latency_us: 150_000,
+            jitter_us: 60_000,
+            ..LinkConfig::default()
+        },
         "bad" => LinkConfig {
             latency_us: 100_000,
             jitter_us: 20_000,
@@ -1266,7 +1359,11 @@ impl Run {
         } else {
             self.asks.link.clone()
         };
-        let t = Impaired::new(self.net.node(), cfg, self.seeds);
+        let t = Bursty::new(
+            Impaired::new(self.net.node(), cfg, self.seeds),
+            self.asks.bursts && !(self.asks.bad_last && name != "Cy"),
+            self.seeds,
+        );
         let now = self.clock.load(Ordering::Relaxed);
         let rt = client_over(t, self.server, name, now);
         self.guests.push(Guest {
@@ -2056,9 +2153,11 @@ fn the_guest_meets_what_the_host_meets() {
     {
         crate::coop_net::set_max_players(n);
     }
-    let link = link_by(&std::env::var("SS2_GUEST_LINK").unwrap_or_default());
+    let word = std::env::var("SS2_GUEST_LINK").unwrap_or_default();
+    let link = link_by(&word);
     let asks = Arc::new(Asks {
         link,
+        bursts: bursts_by(&word),
         guest_does: std::env::var("SS2_GUEST_DOES").is_ok_and(|v| v == "guest"),
         most: number("SS2_GUEST_MOST", 600.0),
         late: number("SS2_GUEST_LATE", 12.0),

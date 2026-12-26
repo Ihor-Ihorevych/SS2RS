@@ -436,7 +436,7 @@ SS2_GUEST_LEVEL=1_1_jungle SS2_GUEST_LINK=bad \
 |---|---|---|
 | `SS2_GUEST_LEVEL` | level ids, comma separated, or `all` | none: the test does nothing |
 | `SS2_GUEST_PART` | `i/n`: every n-th level from number `i` on | all of them |
-| `SS2_GUEST_LINK` | `clean`, or `bad` | `clean` |
+| `SS2_GUEST_LINK` | `clean`, `bad`, or `phone` (T08-121: 150 ms, 60 ms jitter each way, 5 % of the packets lost in bursts of five on average) | `clean` |
 | `SS2_GUEST_DOES` | `host`, or `guest` (whose seat is led) | `host` |
 | `SS2_GUEST_MOST` | seconds of play from one start | 600 |
 | `SS2_GUEST_LATE` | second of a chapter at which "Late" joins | 12 |
